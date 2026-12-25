@@ -1,7 +1,9 @@
-//! The Where Jnana looks dialog (board ConnFindSources): every place Jnana
-//! reads, its switches, the scan's progress and Stop, and Scan again.
+//! The places Jnana reads, in words: what a scan's title says and what came
+//! of each place, the one source for the start view's log and for the Where
+//! Jnana looks dialog (board ConnFindSources), which is here too: every place,
+//! its switches, the scan's progress and Stop, and Scan again.
 //!
-//! Not here: the start view's one-line scan state (`crate::start_view`).
+//! Not here: the start view's log as drawn (`crate::start_view`).
 
 use std::time::SystemTime;
 
@@ -42,7 +44,7 @@ pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme,
     // A scan ran, this run or before (its end time may not be kept), as the
     // Connections page and the palette read it (QA 11e).
     let scanned = discovery.read(cx).has_scanned() || progress.done > 0 || progress.finished_at.is_some();
-    let title = if crate::discovery::scanning_off() && !progress.running { OFF_TITLE.to_string() } else { header_title(progress.running, scanned, total) };
+    let title = scan_title(progress, scanned);
     let right: AnyElement = if progress.running {
         let discovery = discovery.clone();
         h_flex()
@@ -76,6 +78,75 @@ pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme,
                 .child(right),
         )
         .child(KitProgress::new("places-progress").xsmall().value(value).accessibility_label("Places read"))
+}
+
+/// The line that heads a scan: looking, looked, stopped part way, never
+/// looked, or looking switched off with no earlier result to show.
+pub(crate) fn scan_title(progress: &Progress, scanned: bool) -> String {
+    if progress.running {
+        return header_title(true, scanned, progress.total);
+    }
+    if crate::discovery::scanning_off() && progress.finished_at.is_none() {
+        return OFF_TITLE.to_string();
+    }
+    // Stopped now, or (read back at a later start) finished with places unread.
+    let stopped = progress.places.iter().any(|p| p.state == PlaceState::Stopped)
+        || (progress.finished_at.is_some() && progress.done > 0 && progress.done < progress.total);
+    if stopped {
+        format!("Stopped after {} of {}", progress.done, progress.total)
+    } else {
+        header_title(false, scanned, progress.total)
+    }
+}
+
+/// How one place stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Came {
+    Found,
+    Nothing,
+    Unread,
+    Off,
+    Reading,
+    Waiting,
+    NotRead,
+}
+
+/// What came of a place: its state, the few words at its line's end and,
+/// where they don't say it all, the reader's own note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub came: Came,
+    pub words: String,
+    pub detail: Option<String>,
+}
+
+/// A note longer than this would squeeze the place's name out of a column.
+const SHORT_NOTE: usize = 18;
+
+/// Whether a reader's note says it failed (the readers word their errors so).
+fn says_unreadable(note: &str) -> bool {
+    let note = note.to_lowercase();
+    ["couldn't", "couldn’t", "too large", "isn't valid", "took longer"].iter().any(|sign| note.contains(sign))
+}
+
+/// What came of `place`; `running`: the scan is still under way.
+pub(crate) fn outcome(place: &PlaceStatus, running: bool) -> Outcome {
+    let say = |came, words: &str, detail: Option<String>| Outcome { came, words: words.to_string(), detail };
+    match place.state {
+        PlaceState::Looking if running => say(Came::Reading, "reading…", None),
+        PlaceState::Waiting if running => say(Came::Waiting, "", None),
+        PlaceState::Looking | PlaceState::Waiting | PlaceState::Stopped => say(Came::NotRead, "not read", None),
+        PlaceState::Done => match (place.found, place.note.as_deref()) {
+            (0, None) => say(Came::Nothing, "none", None),
+            (0, Some("Switched off")) => say(Came::Off, "Switched off", None),
+            (0, Some(note)) if says_unreadable(note) => say(Came::Unread, "Couldn’t be read", Some(note.to_string())),
+            (0, Some(note)) if note.chars().count() <= SHORT_NOTE => say(Came::Nothing, note, None),
+            (0, Some(note)) => say(Came::Nothing, "none", Some(note.to_string())),
+            // Ports says how many are open.
+            (_, Some(note)) if note.ends_with(" open") => say(Came::Found, note, None),
+            (n, note) => say(Came::Found, &n.to_string(), note.map(str::to_string)),
+        },
+    }
 }
 
 /// The places header while looking is switched off for this run
@@ -118,16 +189,16 @@ fn tilde(path: &std::path::Path) -> String {
     }
 }
 
-/// What a place's Found column says: "9 · 7 with passwords", "Not installed".
-fn found_text(place: &PlaceStatus) -> String {
-    match (place.state, place.found, &place.note) {
-        (PlaceState::Done, 0, Some(note)) => note.clone(),
-        (PlaceState::Done, 0, None) => "None".into(),
-        (PlaceState::Done, n, Some(note)) => format!("{n} · {note}"),
-        (PlaceState::Done, n, None) => n.to_string(),
-        (PlaceState::Looking, ..) => "Reading…".into(),
-        (PlaceState::Stopped, ..) => "Stopped".into(),
-        (PlaceState::Waiting, ..) => "Not read yet".into(),
+/// What a place's Found column says: the log's words, with the reader's note
+/// in full ("9 · 7 with passwords", "Couldn’t be read: …").
+fn found_text(place: &PlaceStatus, running: bool) -> String {
+    let said = outcome(place, running);
+    match (said.came, said.detail) {
+        (Came::Waiting, _) => "waiting".into(),
+        (Came::Found, Some(detail)) => format!("{} · {detail}", said.words),
+        (Came::Unread, Some(detail)) => format!("{}: {detail}", said.words),
+        (Came::Nothing, Some(detail)) => detail,
+        _ => said.words,
     }
 }
 
@@ -220,7 +291,7 @@ impl Render for WhereJnanaLooks {
             let found: AnyElement = if place.id == "dbeaver" && unread {
                 h_flex()
                     .gap_2()
-                    .child(div().text_color(theme.muted_foreground).child(found_text(place)))
+                    .child(div().text_color(theme.muted_foreground).child(found_text(place, progress.running)))
                     .child(
                         Button::new("where-import-dbeaver")
                             .outline()
@@ -237,7 +308,7 @@ impl Render for WhereJnanaLooks {
                 div()
                     .truncate()
                     .when(place.found == 0, |d| d.text_color(theme.muted_foreground))
-                    .child(found_text(place))
+                    .child(found_text(place, progress.running))
                     .into_any_element()
             };
             table.push(
@@ -367,7 +438,29 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{header_title, middle_ellipsis};
+    use jnana_db::found::PlaceGroup;
+
+    use super::{Came, PlaceState, PlaceStatus, header_title, middle_ellipsis, outcome};
+
+    #[test]
+    fn what_came_of_a_place_in_words() {
+        let place = |state, found, note: Option<&str>| PlaceStatus { id: "x", label: "X", group: PlaceGroup::SqlClients, state, found, note: note.map(str::to_string), paths: Vec::new() };
+        let said = |state, found, note, running| {
+            let o = outcome(&place(state, found, note), running);
+            (o.came, o.words)
+        };
+        let done = |found, note| said(PlaceState::Done, found, note, false);
+        assert_eq!(done(2, Some("2 with passwords")), (Came::Found, "2".into()));
+        assert_eq!(done(3, Some("3 open")), (Came::Found, "3 open".into()));
+        assert_eq!(done(0, Some("Not installed")), (Came::Nothing, "Not installed".into()));
+        assert_eq!(done(0, Some("No forwards to a database port")), (Came::Nothing, "none".into()));
+        assert_eq!(done(0, Some("couldn't read ~/.pgpass (denied)")), (Came::Unread, "Couldn’t be read".into()));
+        assert_eq!(done(0, Some("Switched off")), (Came::Off, "Switched off".into()));
+        assert_eq!(said(PlaceState::Looking, 0, None, true), (Came::Reading, "reading…".into()));
+        assert_eq!(said(PlaceState::Waiting, 0, None, true), (Came::Waiting, String::new()));
+        assert_eq!(said(PlaceState::Stopped, 0, None, false), (Came::NotRead, "not read".into()));
+        assert_eq!(said(PlaceState::Waiting, 0, None, false), (Came::NotRead, "not read".into()), "no turn to wait for");
+    }
 
     #[test]
     fn the_header_says_looked_only_once_a_scan_ran() {

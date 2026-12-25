@@ -1,14 +1,21 @@
 //! The start view (board `start-view`): the first page, shown beside the
 //! Connections panel when no connection tab is open and when "New
-//! connection…" is picked in the palette. One column: the name, the scan in
-//! one line, the find field and the connections, one of them lit with the
-//! page's one filled button; nothing found has its own two ways in.
+//! connection…" is picked in the palette. A column with the name, the find
+//! field and the connections, one of them lit with the page's one filled
+//! button, and beside it the scan's log (across the foot where there is no
+//! room for both); nothing found has its own two ways in.
 //!
 //! The view never opens a connection tab itself: it emits
 //! [`jnana_ui::intent::Intent::OpenConnection`] and the shell goes there.
 //!
-//! Children: `head.rs` (title, scan line, promise), `rows.rs` (one row, its
-//! state, words and menu), `order.rs` (the order and when it is taken).
+//! The log's fold is kept here, for as long as the window: on the first page
+//! beside the list it is open after a scan of this run and folded on a later
+//! start, until the user says otherwise; over open tabs and at the foot it
+//! is folded after a scan. A scan that starts opens it and forgets both.
+//!
+//! Children: `head.rs` (title), `scan_log.rs` (the scan and its places),
+//! `rows.rs` (one row, its state, words and menu), `order.rs` (the order and
+//! when it is taken).
 //!
 //! Not here: scanning and signing in (`crate::discovery`), and when the page
 //! shows over open tabs (the shell's `workspace/start_page.rs`).
@@ -16,7 +23,9 @@
 mod head;
 mod order;
 mod rows;
+mod scan_log;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -27,7 +36,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, actions, div, rems,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, actions, div, rems,
 };
 use jnana_db::ConnectionProfile;
 use jnana_db::found::SignIn;
@@ -40,7 +49,7 @@ use uuid::Uuid;
 use self::order::{Order, Standing};
 use self::rows::{Row, State};
 use crate::dialog::{Entry, Mode, logic, open_connection_dialog, open_with};
-use crate::discovery::{Discovery, Progress};
+use crate::discovery::Discovery;
 use crate::profiles::ProfileStore;
 
 actions!(connect_start, [
@@ -54,6 +63,11 @@ const CONTEXT: &str = "ConnectStart";
 
 /// The page's column (rem): 660 px.
 const COLUMN: f32 = 44.;
+/// The room between the list and the log (rem).
+const BETWEEN: f32 = 2.;
+/// The narrowest pane with room for the list and the log side by side (rem):
+/// about 990 px.
+const WIDE: f32 = 66.;
 /// A button, and the place of ⋯ at a row's end (rem): 24 px.
 const TARGET: f32 = 1.6;
 
@@ -89,6 +103,15 @@ pub struct StartView {
     order: Order,
     /// How long each field's text was at its last change, to know a paste.
     lengths: std::collections::HashMap<EntityId, usize>,
+    /// The pane's width as last drawn, and whether the log stood beside.
+    width: Option<Pixels>,
+    wide_drawn: bool,
+    /// What the user last chose for the log beside the first page.
+    log_kept: Option<bool>,
+    /// The same over open tabs or at the foot, for this showing alone.
+    log_here: Option<bool>,
+    /// The scans seen: a new one opens the log.
+    scans: u32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -115,6 +138,11 @@ impl StartView {
             open: Vec::new(),
             order: Order::default(),
             lengths: Default::default(),
+            width: None,
+            wide_drawn: true,
+            log_kept: None,
+            log_here: None,
+            scans: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -127,6 +155,7 @@ impl StartView {
         self.menu = None;
         self.paste_error = None;
         self.lengths.clear();
+        self.log_here = None;
         for input in [&self.find, &self.paste] {
             input.update(cx, |s, cx| {
                 s.set_value("", window, cx);
@@ -241,8 +270,12 @@ impl StartView {
 
     /// The rows listed: what the find field matches, in the page's order.
     fn visible(&self, cx: &App) -> Vec<Row> {
+        self.arranged(self.all_rows(cx), cx)
+    }
+
+    fn arranged(&self, all: Vec<Row>, cx: &App) -> Vec<Row> {
         let needle = self.find.read(cx).value().trim().to_lowercase();
-        let mut rows: Vec<Row> = self.all_rows(cx).into_iter().filter(|r| r.matches(&needle)).collect();
+        let mut rows: Vec<Row> = all.into_iter().filter(|r| r.matches(&needle)).collect();
         rows.sort_by_key(|r| self.order.place(r.profile.id));
         rows
     }
@@ -308,6 +341,32 @@ impl StartView {
         }
     }
 
+    /// Whether the log's places are listed: always while a scan runs.
+    fn log_open(&self, running: bool, wide: bool) -> bool {
+        if running {
+            true
+        } else if wide && self.open.is_empty() {
+            self.log_kept.unwrap_or(self.scans > 0)
+        } else {
+            self.log_here.unwrap_or(false)
+        }
+    }
+
+    fn is_wide(&self, window: &Window) -> bool {
+        self.width.is_none_or(|w| w >= rems(WIDE).to_pixels(window.rem_size()))
+    }
+
+    /// The chevron on the log's first line.
+    fn fold_log(&mut self, open: bool, cx: &mut Context<Self>) {
+        // Which of the two it was drawn from, as `log_open` reads them.
+        if self.open.is_empty() && self.wide_drawn {
+            self.log_kept = Some(open);
+        } else {
+            self.log_here = Some(open);
+        }
+        cx.notify();
+    }
+
     fn select(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.order.touch();
         self.selected = Some(id);
@@ -352,6 +411,11 @@ fn twin_notice_text(a: &ConnectionProfile, b: &ConnectionProfile, more: usize) -
     text
 }
 
+/// A quiet button beside the words it belongs to.
+fn small(id: &'static str, label: &'static str) -> Button {
+    Button::new(id).ghost().xsmall().h(rems(TARGET)).label(label)
+}
+
 fn new_connection() -> Button {
     Button::new("start-new-connection").label("New connection…").on_click(|_, window, cx| open_connection_dialog(Mode::New, window, cx))
 }
@@ -369,7 +433,7 @@ fn find_dbeaver(cx: &App) -> Option<AnyElement> {
             .gap_1()
             .items_center()
             .child(Caption::new("start-dbeaver", "Using DBeaver from another folder?"))
-            .child(head::small("start-find-dbeaver", "Find DBeaver…").on_click(|_, window, cx| crate::doors::open_import_dbeaver(window, cx)))
+            .child(small("start-find-dbeaver", "Find DBeaver…").on_click(|_, window, cx| crate::doors::open_import_dbeaver(window, cx)))
             .into_any_element(),
     )
 }
@@ -383,7 +447,7 @@ impl StartView {
         let pairs = store.asking_pairs();
         let (a, b) = *pairs.first()?;
         let text = twin_notice_text(store.profile(a)?, store.profile(b)?, pairs.len() - 1);
-        let compare = head::small("start-twin-compare", "Compare…").on_click(cx.listener(move |_, _, _, cx| cx.emit(Intent::CompareConnections { a, b })));
+        let compare = small("start-twin-compare","Compare…").on_click(cx.listener(move |_, _, _, cx| cx.emit(Intent::CompareConnections { a, b })));
         Some(
             h_flex()
                 .id("start-twin-notice")
@@ -400,7 +464,7 @@ impl StartView {
     }
 
     /// The find field with the second way beside it, then the rows.
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, all: Vec<Row>, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         // Its icon stands on the rows' mark line, its words on their name line.
         let find = Input::new(&self.find)
@@ -412,10 +476,10 @@ impl StartView {
             .prefix(MarkColumn::new(Icon::new(AppIcon::Search).small().text_color(muted)))
             .aria_label("Find a connection, or paste a connection string");
         let bar = h_flex().w_full().gap_2().items_center().child(find).child(new_connection().outline());
-        let rows = self.visible(cx);
-        let lit = self.lit(&rows);
         // "New" is said only among older ones.
-        let older = self.all_rows(cx).iter().any(|r| !r.new);
+        let older = all.iter().any(|r| !r.new);
+        let rows = self.arranged(all, cx);
+        let lit = self.lit(&rows);
         let empty = rows.is_empty() && !ProfileStore::global(cx).read(cx).profiles().is_empty();
         let rows: Vec<AnyElement> =
             rows.iter().map(|r| rows::row(r, lit == Some(r.profile.id), older && r.new, self.menu == Some(r.profile.id), cx)).collect();
@@ -466,23 +530,78 @@ impl StartView {
 }
 
 impl Render for StartView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let progress: Progress = Discovery::try_global(cx).map(|d| d.read(cx).progress().clone()).unwrap_or_default();
-        let standings: Vec<(Uuid, Standing)> = self.all_rows(cx).iter().map(|r| (r.profile.id, r.standing())).collect();
-        let busy = progress.running
-            || Discovery::try_global(cx).is_some_and(|d| d.read(cx).is_checking())
-            || self.all_rows(cx).iter().any(|r| r.state == State::SigningIn);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let discovery = Discovery::try_global(cx);
+        let (progress, scans, scanned, first_run, checking) = discovery.as_ref().map_or_else(Default::default, |d| {
+            let d = d.read(cx);
+            (d.progress().clone(), d.scans(), d.has_scanned(), d.is_first_run(), d.is_checking())
+        });
+        if scans != self.scans {
+            self.scans = scans;
+            self.log_kept = None;
+            self.log_here = None;
+        }
+        let all = self.all_rows(cx);
+        let standings: Vec<(Uuid, Standing)> = all.iter().map(|r| (r.profile.id, r.standing())).collect();
+        let busy = progress.running || checking || all.iter().any(|r| r.state == State::SigningIn);
         self.order.arrange(&standings, busy);
 
-        let mut parts = vec![head::head(&progress, cx)];
+        let wide = self.is_wide(window);
+        self.wide_drawn = wide;
+        let scanned = scanned || progress.done > 0 || progress.finished_at.is_some();
+        let shown = scan_log::Shown {
+            progress: &progress,
+            open: self.log_open(progress.running, wide),
+            // Said of a scan, never of a run that reads nothing.
+            first: first_run && (progress.running || progress.finished_at.is_some()),
+            scanned,
+        };
+
+        let mut parts = vec![head::title()];
         if Self::nothing(cx) {
             parts.push(self.render_nothing(cx));
         } else {
-            parts.push(self.render_list(cx));
+            parts.push(self.render_list(all, cx));
             parts.extend(self.saved_twice(cx));
         }
         parts.extend(find_dbeaver(cx));
+        // The list's column: the log coming, folding or a scan ending never
+        // moves it.
+        let column = v_flex().flex_1().min_w_0().max_w(rems(COLUMN)).gap(rems(1.)).children(parts);
+        let body = if wide {
+            div()
+                .id("start-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    v_flex().w_full().items_center().px(rems(1.5)).pt(rems(2.5)).pb(rems(2.)).child(
+                        h_flex()
+                            .w_full()
+                            .max_w(rems(COLUMN + BETWEEN + scan_log::LOG))
+                            .items_start()
+                            .gap(rems(BETWEEN))
+                            .child(column)
+                            .child(scan_log::beside(&shown, cx)),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .size_full()
+                .child(
+                    div()
+                        .id("start-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .child(v_flex().w_full().items_center().px(rems(1.5)).py(rems(1.)).child(column.w_full())),
+                )
+                .child(scan_log::below(&shown, cx))
+                .into_any_element()
+        };
 
+        let (known, view) = (self.width, cx.entity().downgrade());
         div()
             .id("start-view")
             .test_support()
@@ -491,17 +610,20 @@ impl Render for StartView {
             .on_action(cx.listener(Self::select_next))
             .capture_action(cx.listener(Self::clear_find))
             .size_full()
-            .overflow_y_scroll()
             .bg(cx.theme().background)
-            .child(
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .px(rems(1.5))
-                    .pt(rems(2.5))
-                    .pb(rems(2.))
-                    .child(v_flex().w_full().max_w(rems(COLUMN)).gap(rems(1.)).children(parts)),
-            )
+            .child(body)
+            // Draws again only when the width changed.
+            .on_prepaint(move |bounds, window, cx| {
+                let width = bounds.size.width;
+                if known != Some(width) {
+                    window.defer(cx, move |_, cx| {
+                        _ = view.update(cx, |this, cx| {
+                            this.width = Some(width);
+                            cx.notify();
+                        });
+                    });
+                }
+            })
     }
 }
 

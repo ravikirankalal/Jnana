@@ -127,6 +127,8 @@ pub struct Discovery {
     arrived: HashSet<Uuid>,
     /// Nothing had ever been scanned when Jnana started.
     first_run: bool,
+    /// Scans started since Jnana started.
+    scans: u32,
     /// Keys the user forgot: the next scans skip them.
     forgotten: HashSet<String>,
     scanned_once: bool,
@@ -179,6 +181,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             seen: HashSet::new(),
             arrived: HashSet::new(),
             first_run: !state.scanned_once,
+            scans: 0,
             forgotten: state.forgotten.clone(),
             scanned_once: state.scanned_once,
             brought: state.brought.clone(),
@@ -342,6 +345,11 @@ impl Discovery {
         self.options().project_dirs
     }
 
+    /// How many scans have started since Jnana started.
+    pub fn scans(&self) -> u32 {
+        self.scans
+    }
+
     /// A scan has run on this computer before (first launch: false).
     pub fn has_scanned(&self) -> bool {
         self.scanned_once
@@ -365,6 +373,7 @@ impl Discovery {
         self.progress.total = self.progress.places.len();
         self.seen.clear();
         self.arrived.clear();
+        self.scans += 1;
         let mut rx = {
             // The scanner spawns its readers on the database runtime.
             let _rt = jnana_db::runtime().enter();
@@ -560,6 +569,7 @@ impl Discovery {
         self.progress.total = self.progress.places.len();
         self.seen.clear();
         self.arrived.clear();
+        self.scans += 1;
         self.scan = None;
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
