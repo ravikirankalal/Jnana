@@ -171,7 +171,7 @@ fn open(ui: &Ui, cx: &mut TestAppContext, id: uuid::Uuid) {
 fn close(ui: &Ui, cx: &mut TestAppContext, id: uuid::Uuid) {
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
-    ui.confirm_disconnect(cx);
+    ui.confirm_close(cx);
     cx.run_until_parked();
 }
 

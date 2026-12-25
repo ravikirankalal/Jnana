@@ -85,7 +85,7 @@ fn connection_actions(item: &Item) -> Vec<ActionEntry> {
         ];
         out.extend(merge);
         out.push(entry(A::MoveToGroup, "Move to group…", AppIcon::Schema, None));
-        out.push(entry(A::Disconnect, "Disconnect", AppIcon::Power, None));
+        out.push(entry(A::Disconnect, "Close connection", AppIcon::Close, None));
         return out;
     }
     let mut out = if info.needs_password() {
@@ -660,7 +660,7 @@ mod tests {
         );
         assert_eq!(
             labels(&twin(ConnGroup::Open)),
-            vec!["Switch to", "New terminal", "Edit connection…", "Merge with Ledger dev…", "Move to group…", "Disconnect"]
+            vec!["Switch to", "New terminal", "Edit connection…", "Merge with Ledger dev…", "Move to group…", "Close connection"]
         );
         assert_eq!(default_action(&twin(ConnGroup::Saved)), RowAction::Primary, "↵ still connects");
         // No twin: no other palette change.
@@ -686,7 +686,7 @@ mod tests {
         let ok = Sign::Ok { user: "u".into(), server: String::new() };
         assert_eq!(
             labels(&connection(ConnGroup::Open, Sign::Untried)),
-            vec!["Switch to", "New terminal", "Edit connection…", "Move to group…", "Disconnect"]
+            vec!["Switch to", "New terminal", "Edit connection…", "Move to group…", "Close connection"]
         );
         let connect = vec!["Connect", "Edit connection…", "Move to group…", "Duplicate…", "Copy connection string"];
         assert_eq!(labels(&connection(ConnGroup::Found, ok.clone())), connect, "board ConnGroups: found ones are just connections");

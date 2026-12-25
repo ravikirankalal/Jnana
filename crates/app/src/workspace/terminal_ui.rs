@@ -241,6 +241,7 @@ impl Workspace {
         self.terminals.push((connection, tab.clone()));
         // After the bar's last tab, like any tab.
         self.place_in_bar(connection, tab.entity_id());
+        self.dismiss_closed_note(cx);
         self.number_terminals(connection, cx);
         if front {
             self.conns.show_other(connection, tab.entity_id().as_u64());
@@ -534,6 +535,9 @@ impl Workspace {
             TerminalEvent::RunningChanged => {
                 if tab.read(cx).is_running() {
                     self.ensure_agent_run_tick(cx);
+                    if tab.read(cx).blocks().last().is_some_and(|b| b.run_by == jnana_terminal::RunBy::You) {
+                        self.dismiss_closed_note(cx);
+                    }
                 }
                 self.record_user_run(tab, cx)
             }

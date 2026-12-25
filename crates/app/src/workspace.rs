@@ -115,6 +115,8 @@ pub enum ShellCommand {
     CloseTab,
     /// Closes the connection tab in front, asking first when work would be lost.
     CloseConnection,
+    /// Reopens the connection just closed, while the status bar offers it.
+    ReopenConnection,
     /// Shows or hides the inspector at the window's right edge (⌘I).
     ToggleDetails,
     /// Hides the output panel down to its tab row, or shows it (⇧⌘J).
@@ -436,6 +438,11 @@ pub struct Workspace {
     rolled_back_on_close: HashMap<Uuid, usize>,
     /// Watches that question's answers while it is asked.
     close_watch: Option<Subscription>,
+    /// The connection just closed: the status bar says so and offers
+    /// Reopen until the user opens a connection or a tab, or runs.
+    closed_note: Option<Uuid>,
+    /// Reopen was asked for (it may still wait for a password).
+    reopening: bool,
     /// The Restore card's "Connect nfs-prod" has the default focus.
     restore_focus: FocusHandle,
     restore_focus_first: Rc<Cell<bool>>,
@@ -701,7 +708,8 @@ impl Workspace {
                 }
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
                 E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
-                E::Disconnect(id) => this.request_disconnect(*id, window, cx),
+                E::EndSession(id) => this.request_disconnect(*id, window, cx),
+                E::Close(id) => this.request_close_connection(*id, window, cx),
                 // Phase 15: Merge with {other}… and Undo merge on the row menu.
                 E::MergeWith { id, other } => {
                     let (a, b) = (*id, *other);
@@ -803,6 +811,8 @@ impl Workspace {
             leave_drafts: HashMap::new(),
             rolled_back_on_close: HashMap::new(),
             close_watch: None,
+            closed_note: None,
+            reopening: false,
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view,
@@ -1025,35 +1035,20 @@ impl Workspace {
         });
     }
 
-    /// Disconnect…: the Disconnect dialog, "Forget these tabs" unticked.
-    pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_close(id, false, window, cx);
-    }
-
-    /// The Disconnect dialog with "Forget these tabs" ticked (14l's Close
-    /// and forget tabs): its tabs don't come back next time.
-    pub fn request_close_and_forget(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_close(id, true, window, cx);
-    }
-
-    /// Phase 21 (decision 19): one Disconnect question for the whole
-    /// connection, naming what is at stake (disconnect_ui.rs).
-    fn request_close(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_disconnect_dialog(id, forget, window, cx);
-    }
-
-    /// Closes the connection's tab and query tabs and ends its session. Its
-    /// tabs are remembered for the next time it opens (14l), unless
-    /// `forget` or Preferences › General › Reopen a connection's tabs is off.
-    fn close_connection(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Before anything closes: the terminals' open transactions count.
-        let remember = !forget && restore_ui::reopens_tabs(cx);
-        log::info!("connection closed with its tabs ({id}): Disconnect, tabs {}", if remember { "remembered" } else { "forgotten" });
-        self.remember_tabs(id, remember, cx);
+    /// Closes the connection's tabs and ends its session (the question, when
+    /// there is one, is answered). Its tabs are always remembered, so that
+    /// opening it again brings them back; only closing a tab forgets it.
+    fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // What was typed is on disk before anything goes.
+        if let Err(why) = self.keep_typed(id, cx) {
+            self.say_not_closed(id, &why, window, cx);
+            return;
+        }
+        log::info!("connection closed with its tabs ({id}): tabs remembered");
+        self.remember_tabs(id, cx);
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_disconnected(&tab.strip(), cx);
-        // A remembered terminal keeps its saved blocks.
-        self.drop_terminals(id, remember, cx);
+        self.drop_terminals(id, true, cx);
         self.recheck_holds(id, cx);
         self.held.remove(&id);
         self.applied.remove(&id);
@@ -1062,9 +1057,41 @@ impl Workspace {
         txn::forget_connection(id, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         self.restored.retain(|r| *r != id);
+        // Closed from the Connections panel: the user stays in it.
+        let in_panel = self.show_sidebar && self.sidebar_view == SidebarView::Connections;
         self.sync_active(window, cx);
+        // The last one: the start view, with the Connections panel beside it.
+        if in_panel || self.conns.tabs().is_empty() {
+            self.sidebar_view = SidebarView::Connections;
+            self.show_sidebar = true;
+            self.connections_page.update(cx, |page, cx| page.refresh(cx));
+        }
+        self.closed_note = Some(id);
+        self.reopening = false;
         self.persist_session(cx);
         cx.notify();
+    }
+
+    /// The name of the connection just closed, while Reopen is offered.
+    pub fn closed_connection_name(&self, cx: &App) -> Option<String> {
+        let id = self.closed_note?;
+        ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name())
+    }
+
+    /// Reopen: the connection just closed, as it was left.
+    pub fn reopen_closed_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.closed_note else { return };
+        self.reopening = true;
+        self.open_connection(id, window, cx);
+    }
+
+    /// The user did something else: Reopen is offered no longer. Not for an
+    /// agent's work, nor for what Jnana restores.
+    pub(super) fn dismiss_closed_note(&mut self, cx: &mut Context<Self>) {
+        if !self.panels_held && !self.restoring && self.closed_note.take().is_some() {
+            self.reopening = false;
+            cx.notify();
+        }
     }
 
     /// Points the global active connection at the tab in front (or at none).
@@ -1300,6 +1327,7 @@ impl Workspace {
         }
         // After the bar's last tab, whatever its kind.
         self.place_in_bar(connection, tab.entity_id());
+        self.dismiss_closed_note(cx);
         self.wire_tab(&tab, window, cx);
     }
 
@@ -1340,6 +1368,14 @@ impl Workspace {
                 && let Some(key) = tab.read(cx).session_key_or_primary(cx)
             {
                 this.last_ran.insert(key, tab.downgrade());
+            }
+            // A run of the user's ends the offer to reopen; a table's own
+            // read is not one.
+            if matches!(event, QueryTabEvent::RunningChanged) {
+                let t = tab.read(cx);
+                if t.is_running() && !t.is_agent_run() && !t.is_table_tab() {
+                    this.dismiss_closed_note(cx);
+                }
             }
             // The waiting panel's links: the connection's popover, a tab.
             match event {
@@ -1571,6 +1607,7 @@ impl Workspace {
                     self.request_close_connection(id, window, cx);
                 }
             }
+            ShellCommand::ReopenConnection => self.reopen_closed_connection(window, cx),
             ShellCommand::NewConnection => self.open_connections_palette(window, cx),
             ShellCommand::Preferences => crate::preferences::open_preferences(window, cx),
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),

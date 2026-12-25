@@ -89,7 +89,7 @@ const FILE: &[Line] = &[
     Sep,
     On("Close Tab", "⌘W"),
     On("Reopen Closed Tab", "⇧⌘T"),
-    On("Close Connection…", ""),
+    On("Close Connection", ""),
     On("Close Window", "⇧⌘W"),
 ];
 
@@ -182,7 +182,7 @@ const FILE_NOTHING_OPEN: &[Line] = &[
     Sep,
     Off("Close Tab", "⌘W"),
     Off("Reopen Closed Tab", "⇧⌘T"),
-    Off("Close Connection…", ""),
+    Off("Close Connection", ""),
     On("Close Window", "⇧⌘W"),
 ];
 

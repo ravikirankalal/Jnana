@@ -9,6 +9,33 @@
 use super::*;
 
 impl Workspace {
+    /// "Closed Shop" and Reopen, after Close connection, until the user
+    /// opens a connection or a tab, or runs.
+    fn render_closed_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let words = format!("Closed {}", self.closed_connection_name(cx)?);
+        Some(
+            h_flex()
+                .id("closed-note")
+                .test_support()
+                .aria_label(SharedString::from(words.clone()))
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .text_xs()
+                .child(words)
+                .child(
+                    Button::new("closed-reopen")
+                        .ghost()
+                        .xsmall()
+                        .label("Reopen")
+                        .text_color(cx.theme().link)
+                        .on_click(cx.listener(|this, _, window, cx| this.reopen_closed_connection(window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The last save's outcome: "Saved 3 files in nfs-prod", or a failure
     /// that brings forward the tab that failed.
     fn render_save_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -394,6 +421,9 @@ impl Workspace {
         }
         if let Some(status) = self.render_save_status(cx) {
             bar = bar.right(status);
+        }
+        if let Some(note) = self.render_closed_note(cx) {
+            bar = bar.right(note);
         }
         // The editor's segments (Statements, Saved, the cursor) only while
         // a query tab is in front, not a terminal.

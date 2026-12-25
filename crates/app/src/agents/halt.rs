@@ -60,8 +60,9 @@ impl Ticket {
         let Some(workspace) = workspace else { return Some("Jnana's window is closing") };
         let ws = workspace.read(cx);
         let open = ws.terminal_tabs();
-        if self.terminals.iter().any(|(tab, _)| !open.contains(tab)) {
-            return Some("its terminal was closed");
+        if let Some((tab, _)) = self.terminals.iter().find(|(tab, _)| !open.contains(tab)) {
+            let connection = tab.read(cx).connection();
+            return Some(if ws.open_connections().contains(&connection) { "its terminal was closed" } else { "the user closed the connection" });
         }
         if self.file.as_ref().is_some_and(|f| !ws.shared_files(cx).contains(f)) {
             return Some("the user closed its tab");

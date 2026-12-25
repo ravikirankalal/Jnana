@@ -1,0 +1,335 @@
+//! Headless UI tests of Close connection (board `close-connection`): the ✕ on
+//! an open row of the Connections panel and the switcher, when it asks, the
+//! status bar's Reopen, what stays on disk, and what an agent is told.
+//!
+//! Run: `cargo test -p jnana --test app close_connection::`.
+
+use crate::common::*;
+use gpui_kit::{ElementId, TestAppContext};
+#[allow(unused_imports)]
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use jnana::ShellCommand;
+use jnana_db::{ConnectionProfile, Engine};
+use jnana_ui::AppPrefs;
+use uuid::Uuid;
+
+const TWO: Uuid = Uuid::from_u128(0x636c_6f73_6500_0000_0000_0000_0000_0002);
+const TWO_NAME: &str = "shop two";
+
+fn command(ui: &Ui, cx: &mut TestAppContext, command: ShellCommand) {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(command, window, cx)));
+}
+
+fn open(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    cx.run_until_parked();
+}
+
+fn ask(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    cx.run_until_parked();
+}
+
+fn is_open(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> bool {
+    ui.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&id))
+}
+
+fn there(ui: &Ui, cx: &mut TestAppContext, id: impl Into<ElementId>) -> bool {
+    let id = id.into();
+    ui.look(cx, |w, _| shown(w, id))
+}
+
+fn panel_close(id: Uuid) -> ElementId {
+    ElementId::Name(format!("connections-page-close-{id}").into())
+}
+
+fn switcher_close(id: Uuid) -> ElementId {
+    ElementId::Name(format!("switcher-close-{id}").into())
+}
+
+fn note(ui: &Ui, cx: &mut TestAppContext) -> Option<String> {
+    ui.look(cx, |w, _| w.try_find("closed-note").and_then(|e| e.label().map(str::to_string)))
+}
+
+/// A second saved connection, opened and in front.
+fn open_two(ui: &Ui, cx: &mut TestAppContext) {
+    ui.act(cx, |_, cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = TWO;
+        p.name = TWO_NAME.into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "shop".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    open(ui, cx, TWO);
+}
+
+fn texts(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    ui.tabs(cx).iter().map(|t| t.read_with(cx, |q, cx| q.sql(cx))).collect()
+}
+
+/// An untitled tab with its own text and a terminal with an unrun prompt.
+fn type_two_things(ui: &Ui, cx: &mut TestAppContext) -> String {
+    let id = profile().id;
+    let text = format!("SELECT 'typed {}';", Uuid::new_v4().simple());
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, text.clone(), window, cx)));
+    ui.press(cx, "ctrl-`");
+    ui.type_text(cx, "SELECT 41 + 1");
+    text
+}
+
+fn typed_is_back(ui: &Ui, cx: &mut TestAppContext, text: &str) {
+    assert!(texts(ui, cx).iter().any(|t| t == text), "the untitled text is back");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs()).into_iter().next().expect("the terminal is back");
+    assert_eq!(terminal.read_with(cx, |t, cx| t.input(cx)), "SELECT 41 + 1", "with its unrun prompt");
+}
+
+#[gpui_kit::test]
+fn the_only_connection_closes_at_once_and_reopen_brings_it_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    command(&ui, cx, ShellCommand::ShowConnectionsView);
+    ui.click(cx, panel_close(id));
+    assert!(!is_open(&ui, cx, id), "closed");
+    assert!(!there(&ui, cx, "close-go"), "nothing at stake: no question");
+    assert_eq!(note(&ui, cx), Some(format!("Closed {PROFILE_NAME}")));
+    assert!(there(&ui, cx, "no-connection"), "the start view");
+    assert!(there(&ui, cx, "connections-page-name"), "the Connections panel beside it");
+    ui.click(cx, "closed-reopen");
+    assert!(is_open(&ui, cx, id), "reopened");
+    assert_eq!(note(&ui, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_x_of_a_connection_behind_closes_it_without_selecting_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    open_two(&ui, cx);
+    command(&ui, cx, ShellCommand::ShowConnectionsView);
+    ui.click(cx, panel_close(id));
+    assert!(!is_open(&ui, cx, id), "the one behind closed");
+    assert!(is_open(&ui, cx, TWO));
+    ui.state_words(cx, TWO);
+    assert!(there(&ui, cx, "connections-page-name"), "still in the panel");
+    // A second close replaces the note.
+    ui.click(cx, panel_close(TWO));
+    assert_eq!(note(&ui, cx), Some(format!("Closed {TWO_NAME}")));
+}
+
+#[gpui_kit::test]
+fn the_switchers_x_closes_without_switching(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    open_two(&ui, cx);
+    ui.click(cx, "connection-switcher");
+    ui.click(cx, switcher_close(id));
+    assert!(!is_open(&ui, cx, id));
+    assert!(is_open(&ui, cx, TWO));
+    ui.state_words(cx, TWO);
+    assert!(!ui.workspace.read_with(cx, |ws, _| ws.switcher_open()));
+}
+
+#[gpui_kit::test]
+fn a_new_tab_ends_the_offer_to_reopen(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    open_two(&ui, cx);
+    ask(&ui, cx, id);
+    assert!(note(&ui, cx).is_some());
+    command(&ui, cx, ShellCommand::NewTab);
+    assert_eq!(note(&ui, cx), None);
+}
+
+#[gpui_kit::test]
+fn the_palette_reopens_what_was_just_closed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ask(&ui, cx, id);
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, "Reopen shop");
+    ui.press(cx, "enter");
+    assert!(is_open(&ui, cx, id));
+}
+
+#[gpui_kit::test]
+fn the_x_is_reached_with_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "secondary-shift-o");
+    let focused = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find(panel_close(id)).focused() == Some(true));
+    for _ in 0..40 {
+        if focused(&ui, cx) {
+            break;
+        }
+        ui.press(cx, "tab");
+    }
+    assert!(focused(&ui, cx), "Tab reaches the ✕");
+    ui.press(cx, "enter");
+    assert!(!is_open(&ui, cx, id), "Enter closes, and does not open the selected row instead");
+}
+
+#[gpui_kit::test]
+fn a_running_query_is_asked_about_and_shown(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let tab = ui.front(cx);
+    let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+    tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
+    command(&ui, cx, ShellCommand::NewTab);
+    ask(&ui, cx, id);
+    ui.look(cx, |w, _| assert_eq!(w.find("close-line-0").value(), Some("The running query stops")));
+    ui.click(cx, "close-show-0");
+    assert!(is_open(&ui, cx, id), "Show closes nothing");
+    assert_eq!(ui.front(cx), tab, "the running tab in front");
+    ask(&ui, cx, id);
+    ui.click(cx, "close-go");
+    assert!(!is_open(&ui, cx, id));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agents_hold_is_asked_about(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| {
+        jnana::agents::hold_for_test("Claude Code", id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.run_until_parked();
+    ask(&ui, cx, id);
+    ui.look(cx, |w, _| assert_eq!(w.find("close-line-0").value(), Some("RaviBot loses the connection")));
+    ui.click(cx, "close-go");
+    assert!(!is_open(&ui, cx, id));
+}
+
+#[gpui_kit::test]
+fn nothing_typed_is_lost(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let text = type_two_things(&ui, cx);
+    ask(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "typed text is no stake: no question");
+    open(&ui, cx, id);
+    typed_is_back(&ui, cx, &text);
+    // And again, from the drafts the tabs came back from.
+    ask(&ui, cx, id);
+    open(&ui, cx, id);
+    typed_is_back(&ui, cx, &text);
+}
+
+#[gpui_kit::test]
+fn nothing_typed_is_lost_with_reopening_off(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = false));
+    let text = type_two_things(&ui, cx);
+    ui.open_table(cx, "public", "orders");
+    ask(&ui, cx, id);
+    // Reopen: everything, as it was left.
+    ui.click(cx, "closed-reopen");
+    typed_is_back(&ui, cx, &text);
+    assert!(ui.tabs(cx).iter().any(|t| t.read_with(cx, |q, _| q.table_target().is_some())), "the table tab too");
+    // Opened any other way: what was typed, and no more.
+    ask(&ui, cx, id);
+    command(&ui, cx, ShellCommand::ShowConnectionsView);
+    open(&ui, cx, id);
+    typed_is_back(&ui, cx, &text);
+    assert!(ui.tabs(cx).iter().all(|t| t.read_with(cx, |q, _| q.table_target().is_none())));
+    cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
+}
+
+#[gpui_kit::test]
+fn a_draft_that_cannot_be_written_keeps_the_connection_open_and_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let text = type_two_things(&ui, cx);
+    // A file where the drafts folder would be.
+    let base = config_dir().join(format!("nodrafts-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("drafts"), "in the way").unwrap();
+    ui.act(cx, |_, cx| jnana::scratch::set_dir(base.join("scratch"), cx));
+    ask(&ui, cx, id);
+    assert!(is_open(&ui, cx, id), "still open");
+    assert!(texts(&ui, cx).iter().any(|t| t == &text));
+    let said = ui.look(cx, |w, _| w.find("save-status").label().map(str::to_string)).unwrap_or_default();
+    assert!(said.starts_with(&format!("{PROFILE_NAME} stays open.")), "{said}");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_file_whose_edits_cannot_be_saved_is_named(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let dir = config_dir().join(format!("unsavable-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("daily.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    // A folder where the file was: the next save fails.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    ui.type_text(cx, " -- more");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| t.edits_unsavable(cx)), "the save failed");
+    ask(&ui, cx, id);
+    let line = ui.look(cx, |w, _| w.find("close-line-0").value().map(str::to_string)).unwrap_or_default();
+    assert!(line.starts_with("Your edits to daily") && line.ends_with("are lost"), "{line}");
+    ui.click(cx, "close-cancel");
+    assert!(is_open(&ui, cx, id));
+}
+
+/// An agent's run that is going on when the user closes the connection ends
+/// saying so, and never as done.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agents_running_call_is_told_the_connection_closed(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| jnana::agents::hold_for_test("Claude Code", id, cx));
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
+    // Its runs never finish.
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(Rc::new(|_| None))));
+
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let args = serde_json::json!({ "sql": "select 1;", "reason": "Check", "connection": PROFILE_NAME });
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "run", args, cx));
+    let done: Rc<RefCell<Option<serde_json::Value>>> = Rc::default();
+    let out = done.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let answer = task.await.unwrap_or_else(|refused| refused);
+            *out.borrow_mut() = Some(answer);
+        })
+        .detach()
+    });
+    let pump = |ui: &Ui, cx: &mut TestAppContext, until: &dyn Fn(&mut TestAppContext) -> bool| {
+        for _ in 0..600 {
+            if until(cx) {
+                return;
+            }
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            ui.look(cx, |_, _| ());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the call didn't get there");
+    };
+    pump(&ui, cx, &|cx| terminal.read_with(cx, |t, _| t.is_running()));
+    ask(&ui, cx, id);
+    ui.click(cx, "close-go");
+    pump(&ui, cx, &|_| done.borrow().is_some());
+    let answer = done.borrow_mut().take().expect("answered");
+    let said = answer["message"].as_str().unwrap_or_default();
+    assert!(said.starts_with("The user closed the connection"), "{answer}");
+}

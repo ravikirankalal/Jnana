@@ -159,7 +159,7 @@ Until 16 Dec each connection had an access level set by its environment (No acce
 
   A saved session that still has a Result history tab (the tab is gone since phase 23) restores without it; the other tabs come back as they were.
 
-  An open transaction can't come back. The terminal says "Rolled back when the connection closed" or "when Jnana quit", with "(N writes)" if there were any. Production connections wait for their Connect click first. Turn this off in **Preferences › General › Reopen a connection's tabs**. **Close and forget tabs** in a connection tab's right-click menu closes it without saving them; deleting a connection forgets its tabs too.
+  An open transaction can't come back. The terminal says "Rolled back when the connection closed" or "when Jnana quit", with "(N writes)" if there were any. Production connections wait for their Connect click first. Turn this off in **Preferences › General › Reopen a connection's tabs** (untitled text and a terminal's unrun prompt are kept even then). **Close connection** always remembers the tabs; a call running when the user closes the connection is answered saying so. Deleting a connection forgets its tabs.
 - **Agents' terminals after a restart.** They come back with the rest (14l) as the user's terminals, with their blocks and "Claude Code · not connected" until the agent resumes or adopts them (see Sessions and resume).
 - **Activity while agents work (14m).** While a client is connected or a tool call runs, Jnana holds a macOS activity (App Nap off, "Agents are working in Jnana"), so a background Jnana keeps its speed. It lets the Mac sleep when idle. Nothing to set.
 

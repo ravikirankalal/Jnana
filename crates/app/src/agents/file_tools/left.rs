@@ -17,7 +17,7 @@ use crate::agents::errors::Code;
 fn did(left: Left) -> &'static str {
     match left {
         Left::TabClosed => "The user closed the file's tab",
-        Left::Disconnected => "The user disconnected the connection, which closed the file's tab,",
+        Left::Disconnected => "The user closed the connection, which closed the file's tab,",
     }
 }
 
@@ -25,14 +25,14 @@ fn did(left: Left) -> &'static str {
 fn next(left: Left) -> &'static str {
     match left {
         Left::TabClosed => "The tab is closed: open_file opens the file again. Check the data before you run again anything that changes it.",
-        Left::Disconnected => "The tab is closed and the connection disconnected: ask the user before you go on there, and check the data before you run again anything that changes it.",
+        Left::Disconnected => "The tab and the connection are closed: ask the user before you go on there, and check the data before you run again anything that changes it.",
     }
 }
 
 /// Each `why` in `not_run` after the user left.
 pub(super) fn not_sent_why(left: Option<Left>) -> &'static str {
     match left {
-        Some(Left::Disconnected) => "not sent: the user disconnected the connection before its turn",
+        Some(Left::Disconnected) => "not sent: the user closed the connection before its turn",
         _ => "not sent: the user closed the file's tab before its turn",
     }
 }
@@ -51,7 +51,7 @@ pub(super) const TAB_CLOSED_WHY: &str = "the user closed the file's tab";
 pub(super) fn closed_before_the_run(chosen: Vec<Value>) -> Value {
     json!({
         "status": "cancelled",
-        "message": "The user closed the file's tab (or disconnected its connection) before anything in the file was sent: nothing reached the server, and nothing will be sent later.",
+        "message": "The user closed the file's tab (or its connection) before anything in the file was sent: nothing reached the server, and nothing will be sent later.",
         "not_run": chosen,
         "next": next(Left::TabClosed),
     })

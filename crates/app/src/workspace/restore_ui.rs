@@ -56,6 +56,19 @@ fn only_scratch(saved: &SavedConnection, cx: &App) -> bool {
 /// name went with it).
 const MERGED_SCRATCH: &str = "Scratch (from a merged copy)";
 
+/// What is kept of a connection with "Reopen a connection's tabs" off: what
+/// was typed and is nowhere else, untitled text and a terminal holding a
+/// prompt that wasn't run.
+fn typed_only(saved: &SavedConnection, cx: &App) -> SavedConnection {
+    let mut kept = saved.clone();
+    kept.tabs.retain(|t| match t {
+        SavedTab::Draft(_) => true,
+        SavedTab::Terminal { id, .. } => jnana_terminal::store::has_input(*id, cx),
+        _ => false,
+    });
+    kept
+}
+
 /// Lets go of a remembered connection's tabs: its terminals' saved blocks
 /// and its drafts.
 fn forget_entry(entry: &Remembered, cx: &App) {
@@ -138,8 +151,8 @@ impl Workspace {
         let all = reopens_tabs(cx);
         for saved in session.connections.iter().filter(|c| known.contains(&c.id)) {
             let ix = self.remembered.iter().position(|r| r.saved.id == saved.id);
-            let has_draft = ix.is_some_and(|ix| self.remembered[ix].saved.tabs.iter().any(|t| matches!(t, SavedTab::Draft(_))));
-            if (!all && !has_draft) || !self.conns.open(saved.id) {
+            let has_typed = ix.is_some_and(|ix| !typed_only(&self.remembered[ix].saved, cx).tabs.is_empty());
+            if (!all && !has_typed) || !self.conns.open(saved.id) {
                 continue;
             }
             // What was remembered of it (its tabs, its front tab) comes back.
@@ -155,12 +168,11 @@ impl Workspace {
                 self.panels_come_back(saved.id, cx);
             }
             if !all {
-                let mut kept = entry.saved.clone();
-                kept.tabs.retain(|t| matches!(t, SavedTab::Draft(_)));
+                let kept = typed_only(&entry.saved, cx);
                 forget_entry_except(&entry, &kept, cx);
                 (entry.saved, entry.front) = (kept, None);
             }
-            self.restore_connection(&entry.saved, entry.front, entry.ended, true, window, cx);
+            self.restore_connection(&entry.saved, entry.front, entry.ended, window, cx);
         }
         let Some(front) = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id()) else { return };
         self.conns.activate(front);
@@ -203,7 +215,7 @@ impl Workspace {
             for entry in &dropped {
                 forget_entry_except(entry, saved, cx);
             }
-            self.restore_connection(saved, None, Ended::Quit, false, window, cx);
+            self.restore_connection(saved, None, Ended::Quit, window, cx);
         }
         let front = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id());
         let Some(front) = front else { return };
@@ -230,17 +242,14 @@ impl Workspace {
     /// must be open. The one path for launch restore and for reopening a
     /// connection (14l). `front`: the tab to put in front, an index into
     /// `saved.tabs`. `ended`: how a transaction left open was rolled back.
-    /// `keep_drafts` (launch restore): an untitled tab's draft stays on
-    /// disk as that tab's until a durable replacement is written (the next
-    /// quit's draft, or closing its connection), so a crash before then
-    /// still brings the text back. Reopening a connection (14l) consumes
-    /// them as before.
+    /// An untitled tab's draft stays on disk as that tab's until a durable
+    /// replacement is written (the next quit's draft, or closing its
+    /// connection), so a crash before then still brings the text back.
     pub(super) fn restore_connection(
         &mut self,
         saved: &SavedConnection,
         front: Option<usize>,
         ended: Ended,
-        keep_drafts: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -279,13 +288,8 @@ impl Workspace {
                 // An untitled tab's text comes back in an untitled tab.
                 SavedTab::Draft(path) => match std::fs::read_to_string(path) {
                     Ok(text) => {
-                        if !keep_drafts {
-                            restore::drafts::remove(path, cx);
-                        }
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
-                        if keep_drafts {
-                            self.leave_drafts.insert(query.entity_id(), path.clone());
-                        }
+                        self.leave_drafts.insert(query.entity_id(), path.clone());
                         Some(Made::Query(self.restore_query(id, query, window, cx)))
                     }
                     Err(_) => None,
@@ -374,23 +378,36 @@ impl Workspace {
         if !self.conns.open(id) {
             return false;
         }
+        // Reopen brings back everything, whatever the preference says.
+        let reopening = self.reopening && self.closed_note == Some(id);
+        if self.closed_note == Some(id) {
+            self.closed_note = None;
+            self.reopening = false;
+        } else {
+            self.dismiss_closed_note(cx);
+        }
         let Some(ix) = self.remembered.iter().position(|r| r.saved.id == id) else {
             self.panels_start_fresh(id, cx);
             return true;
         };
-        let entry = self.remembered.remove(ix);
-        if !reopens_tabs(cx) {
-            // Off: it opens empty, as before 14l; what it had is let go.
-            forget_entry(&entry, cx);
-            self.panels_start_fresh(id, cx);
-            return true;
+        let mut entry = self.remembered.remove(ix);
+        if !reopening && !reopens_tabs(cx) {
+            // Off: what it had is let go, except what was typed and is
+            // nowhere else.
+            let kept = typed_only(&entry.saved, cx);
+            forget_entry_except(&entry, &kept, cx);
+            if kept.tabs.is_empty() {
+                self.panels_start_fresh(id, cx);
+                return true;
+            }
+            (entry.saved, entry.front) = (kept, None);
         }
         if only_scratch(&entry.saved, cx) {
             self.panels_start_fresh(id, cx);
         } else {
             self.panels_come_back(id, cx);
         }
-        self.restore_connection(&entry.saved, entry.front, entry.ended, false, window, cx);
+        self.restore_connection(&entry.saved, entry.front, entry.ended, window, cx);
         if !is_production(id, cx) {
             self.release_held(id, cx);
         }
@@ -398,34 +415,76 @@ impl Workspace {
         true
     }
 
-    /// Remembers `id`'s tabs as they are now, before its tab closes (14l);
-    /// with `remember` false, forgets what was remembered of it instead.
-    pub(super) fn remember_tabs(&mut self, id: Uuid, remember: bool, cx: &App) {
+    /// Before connection `id` closes: everything typed in it is put on disk.
+    /// Pending edits are written to their files, untitled text to new drafts
+    /// (the older draft goes only once the new one is there) and each
+    /// terminal with its unrun prompt. A file whose edits can't be written
+    /// is left to the question, which names it. `Err` says what could not be
+    /// kept: the connection must then stay open.
+    pub(super) fn keep_typed(&mut self, id: Uuid, cx: &mut Context<Self>) -> Result<(), String> {
+        let tabs: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
+        for q in tabs {
+            let tab = q.read(cx);
+            if tab.table_target().is_some() {
+                continue;
+            }
+            if scripts::tab_file(&q, cx).is_some() {
+                if tab.is_unsaved(cx) && !tab.edits_unsavable(cx) {
+                    let title = tab.title();
+                    scripts::save_now(&q, cx).map_err(|e| format!("{title} couldn\u{2019}t be saved ({e})."))?;
+                }
+                // Its file has the text now.
+                if let Some(old) = self.leave_drafts.remove(&q.entity_id()) {
+                    restore::drafts::remove(&old, cx);
+                }
+                continue;
+            }
+            let (title, text) = (tab.title(), tab.sql(cx));
+            let new = if text.trim().is_empty() {
+                None
+            } else {
+                Some(restore::drafts::write(id, &text, cx).map_err(|e| format!("The text of {title} couldn\u{2019}t be saved ({e})."))?)
+            };
+            let old = match new {
+                Some(path) => self.leave_drafts.insert(q.entity_id(), path),
+                None => self.leave_drafts.remove(&q.entity_id()),
+            };
+            if let Some(old) = old {
+                restore::drafts::remove(&old, cx);
+            }
+        }
+        for terminal in self.terminals_of(id) {
+            let title = self.terminal_title_of(&terminal);
+            terminal.update(cx, |t, cx| t.keep_saved(cx)).map_err(|e| format!("{title} couldn\u{2019}t be saved ({e})."))?;
+        }
+        Ok(())
+    }
+
+    /// Remembers `id`'s tabs as they are now, before its tab closes (14l).
+    /// [`Self::keep_typed`] has run: untitled text is in its drafts.
+    pub(super) fn remember_tabs(&mut self, id: Uuid, cx: &App) {
         // Its panels as they stand, before anything of it goes.
         let panels = self.panels_to_keep(id, cx);
         // An open connection is remembered too only after a merge brought it
         // a copy's closed tabs: they are kept with its own.
-        let brought = self.remembered.iter().position(|r| r.saved.id == id).filter(|_| remember).map(|ix| self.remembered.remove(ix));
+        let brought = self.remembered.iter().position(|r| r.saved.id == id).map(|ix| self.remembered.remove(ix));
         self.forget_remembered(id, cx);
-        if remember && let Some(panels) = panels {
+        if let Some(panels) = panels {
             self.panel_states.insert(id, panels);
         }
         if self.panels_of == Some(id) {
             self.panels_of = None;
         }
-        // Drafts written when Jnana began to quit (and stayed): closing
-        // writes its own, so these go.
-        let tabs: Vec<gpui_kit::EntityId> = self.conns.get(id).map(|c| c.all().map(|q| q.entity_id()).collect()).unwrap_or_default();
-        for tab in tabs {
-            if let Some(path) = self.leave_drafts.remove(&tab) {
-                restore::drafts::remove(&path, cx);
-            }
-        }
-        if remember && let Some((mut saved, mut front)) = self.saved_connection(id, true, cx) {
+        if let Some((mut saved, mut front)) = self.saved_connection(id, cx) {
             if let Some(brought) = brought {
                 front = restore::join_tabs(&mut saved.tabs, front, brought.saved.tabs, brought.front, false);
             }
             self.remembered.push(Remembered { saved, front, ended: Ended::Closed });
+        }
+        // The drafts are the remembered tabs' now.
+        let tabs: Vec<gpui_kit::EntityId> = self.conns.get(id).map(|c| c.all().map(|q| q.entity_id()).collect()).unwrap_or_default();
+        for tab in tabs {
+            self.leave_drafts.remove(&tab);
         }
         // What Close connection's question rolled back is now said (or not).
         let terminals: Vec<Uuid> = self.terminals_of(id).iter().map(|t| t.read(cx).id()).collect();
@@ -475,24 +534,29 @@ impl Workspace {
             self.conns.tabs().iter().flat_map(|c| c.all().map(move |q| (c.id, q.clone()))).collect();
         let mut old = std::mem::take(&mut self.leave_drafts);
         for (connection, q) in tabs {
-            if let Some(path) = old.remove(&q.entity_id()) {
-                restore::drafts::remove(&path, cx);
-            }
+            let before = old.remove(&q.entity_id());
             let tab = q.read(cx);
-            if tab.table_target().is_some() || scripts::tab_file(&q, cx).is_some() {
-                continue;
-            }
             let text = tab.sql(cx);
-            if text.trim().is_empty() {
+            if tab.table_target().is_some() || scripts::tab_file(&q, cx).is_some() || text.trim().is_empty() {
+                if let Some(path) = before {
+                    restore::drafts::remove(&path, cx);
+                }
                 continue;
             }
+            // The older draft goes only once the new one is written.
             match restore::drafts::write(connection, &text, cx) {
                 Ok(path) => {
                     self.leave_drafts.insert(q.entity_id(), path);
+                    if let Some(path) = before {
+                        restore::drafts::remove(&path, cx);
+                    }
                 }
                 Err(e) => {
                     log::warn!("couldn’t keep an untitled tab’s text: {e}");
                     failed += 1;
+                    if let Some(path) = before {
+                        self.leave_drafts.insert(q.entity_id(), path);
+                    }
                 }
             }
         }
@@ -515,9 +579,8 @@ impl Workspace {
 
     /// Open connection `id`'s tabs in bar order (the scratch, then every
     /// kind as the bar shows them) and the one in front, as
-    /// session.txt keeps them. `drafts`: untitled query tabs with text are
-    /// written to draft files and kept (on close); else they are skipped.
-    fn saved_connection(&self, id: Uuid, drafts: bool, cx: &App) -> Option<(SavedConnection, Option<usize>)> {
+    /// session.txt keeps them. An untitled tab is kept as the draft it has.
+    fn saved_connection(&self, id: Uuid, cx: &App) -> Option<(SavedConnection, Option<usize>)> {
         let conn = self.conns.get(id)?;
         let mut tabs = Vec::new();
         let mut front = None;
@@ -543,15 +606,9 @@ impl Workspace {
                 Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
             } else if let Some(path) = scripts::tab_file(q, cx) {
                 Some(SavedTab::File(path))
-            } else if drafts {
-                let text = q.read(cx).sql(cx);
-                (!text.trim().is_empty())
-                    .then(|| restore::drafts::write(id, &text, cx).map_err(|e| log::warn!("couldn’t keep an untitled tab’s text: {e}")).ok())
-                    .flatten()
-                    .map(SavedTab::Draft)
             } else {
-                // Written when Jnana last began to quit (14l): kept for the
-                // next launch, whatever is saved after.
+                // Written on closing or when Jnana last began to quit (14l),
+                // or the draft it came back from.
                 self.leave_drafts.get(&q.entity_id()).filter(|p| p.is_file()).cloned().map(SavedTab::Draft)
             };
             if let Some(saved) = saved {
@@ -573,7 +630,7 @@ impl Workspace {
         let mut connections = Vec::new();
         let mut fronts = Vec::new();
         for c in self.conns.tabs() {
-            let Some((saved, front)) = self.saved_connection(c.id, false, cx) else { continue };
+            let Some((saved, front)) = self.saved_connection(c.id, cx) else { continue };
             if let Some(front) = front {
                 fronts.push((c.id, front));
             }
@@ -618,7 +675,7 @@ impl Workspace {
     /// What the session file would keep for open connection `id` now
     /// (tests).
     pub fn saved_tabs_of(&self, id: Uuid, cx: &App) -> Option<SavedConnection> {
-        self.saved_connection(id, false, cx).map(|(saved, _)| saved)
+        self.saved_connection(id, cx).map(|(saved, _)| saved)
     }
 
     /// Whether Jnana is quitting, so nothing more is written (tests).

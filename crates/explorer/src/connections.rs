@@ -108,8 +108,12 @@ pub enum ConnectionsPageEvent {
     NewQueryTab(Uuid),
     /// A new terminal on it.
     NewTerminal(Uuid),
-    /// Disconnect it (the shell asks about open transactions).
-    Disconnect(Uuid),
+    /// End its session and keep its tabs (the shell asks about open
+    /// transactions).
+    EndSession(Uuid),
+    /// Close connection: its tabs close and are remembered (the shell asks
+    /// when something would be lost or stop).
+    Close(Uuid),
     /// "Merge with {other}…" (phase 15f): the merge sheet for `id` and its
     /// twin `other`; the sheet decides which copy is kept.
     MergeWith { id: Uuid, other: Uuid },
@@ -460,7 +464,7 @@ impl ConnectionsPage {
                 }
                 // From the filter: ↵ opens the selected row, ⌘↵ edits it.
                 InputEvent::PressEnter { secondary: true, .. } => this.on_edit_selected(&EditSelected, window, cx),
-                InputEvent::PressEnter { .. } => this.on_open_selected(&OpenSelected, window, cx),
+                InputEvent::PressEnter { .. } => this.open_selected(cx),
                 _ => {}
             }),
         ];
@@ -610,7 +614,17 @@ impl ConnectionsPage {
         }
     }
 
-    fn on_open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter on a control inside the list (a row's ✕) is that control's.
+        if !self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        self.open_selected(cx);
+    }
+
+    /// Opens the selected connection, or folds the selected group.
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
         match self.selected.clone() {
             Some(Sel::Open(id) | Sel::Conn(id)) => self.open_connection(id, cx),
             Some(Sel::Group(path)) => {
@@ -1057,8 +1071,17 @@ impl ConnectionsPage {
             Some(marker) => line.trailing(marker),
             None => line,
         };
-        // Last: the right-edge column, always there so the dots line up.
+        // The right-edge column, always there so the dots line up.
         let line = line.trailing(MarkColumn::new(edge));
+        // Last, a column of its own on every row: an open connection's ✕,
+        // under "Open" only. A click on it never reaches the row.
+        let close = matches!(place, Place::Open { .. }).then(|| {
+            IconButton::row_end(format!("connections-page-close-{id}"), AppIcon::Close, format!("Close {name}")).on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ConnectionsPageEvent::Close(id));
+            }))
+        });
+        let line = line.trailing(div().flex_none().w(rems(24. / 15.)).children(close));
         // The row's drag, drops, clicks, tooltip and menu are on the box
         // around it. Its words (board "connections-rows") are the row's label.
         div()
@@ -1257,14 +1280,17 @@ fn conn_menu(
             }
         }))
         .separator();
-    let menu = if open { menu.item(emit("Disconnect", ConnectionsPageEvent::Disconnect)) } else { menu };
-    menu.item(
+    let connected = ConnectionRegistry::global(cx).read(cx).status(id) == ConnStatus::Connected;
+    let menu = if open && connected { menu.item(emit("End session, keep tabs", ConnectionsPageEvent::EndSession)) } else { menu };
+    let menu = menu.item(
         MenuRow::new("conn-menu-delete", "Delete…")
             .danger()
             .into_item(cx)
             .action(Box::new(DeleteSelected))
             .on_click(move |_, window, cx| jnana_connections::confirm_delete_connection(id, window, cx)),
-    )
+    );
+    // Last and apart.
+    if open { menu.separator().item(emit("Close connection", ConnectionsPageEvent::Close)) } else { menu }
 }
 
 /// The row menu's first lines for a connection saved twice (phase 15f,

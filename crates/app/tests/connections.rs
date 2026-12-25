@@ -135,6 +135,17 @@ fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<Qu
 }
 
 #[gpui_kit::test]
+fn closing_a_connection_with_an_open_transaction_asks_and_names_the_rollback(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![0]);
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.look(cx, |window, _| assert_eq!(window.find("close-line-0").value(), Some("1 change rolls back")));
+    ui.click(cx, "close-cancel");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&id)), "Cancel keeps it open");
+}
+
+#[gpui_kit::test]
 fn each_state_shows_its_shape_and_words_in_the_tab_the_sidebar_and_the_status_bar(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
@@ -398,13 +409,13 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
 fn the_header_menu_reconnects_and_offers_edit_and_duplicate(cx: &mut TestAppContext) {
     // Phase 21: the connection tab's menu is the connection header's ▾
     // (the switcher), whose last part is the current connection's commands;
-    // Close connection is Disconnect… there (EP board).
+    // Close connection is the menu's last line.
     let ui = boot(cx);
     ui.settle_connection(cx);
     ui.click(cx, "connection-switcher");
     ui.look(cx, |window, _| {
         let edit = format!("Edit {PROFILE_NAME}…");
-        for label in ["Reconnect", edit.as_str(), "Duplicate connection…", "Disconnect…"] {
+        for label in ["Reconnect", edit.as_str(), "Duplicate connection…", "Close connection"] {
             assert!(has_visible_label(window, label), "{label}");
         }
     });

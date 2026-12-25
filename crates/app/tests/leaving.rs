@@ -85,7 +85,7 @@ fn text_typed_at_a_terminal_prompt_comes_back(cx: &mut TestAppContext) {
     ui.type_text(cx, "SELECT 41 + 1");
     let id = profile().id;
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
-    ui.confirm_disconnect(cx);
+    ui.confirm_close(cx);
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
     let terminal = ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs()).into_iter().next().expect("the terminal is back");
     assert_eq!(terminal.read_with(cx, |t, cx| t.input(cx)), "SELECT 41 + 1");

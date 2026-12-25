@@ -188,6 +188,11 @@ pub fn terminal_commands(terminal: Option<&FrontTerminal>) -> Vec<PaletteCommand
     out
 }
 
+/// "Reopen Shop": the connection just closed, while Reopen is offered.
+pub fn reopen_connection(name: &str) -> PaletteCommand {
+    command("reopen-connection", format!("Reopen {name}"), AppIcon::Reconnect, Route::Shell(ShellCommand::ReopenConnection), None)
+}
+
 /// The commands (the Actions group).
 pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
     use ShellCommand as C;
@@ -261,7 +266,7 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
             keywords: "find discover import found",
             ..command("scan-for-databases", "Scan for databases", AppIcon::Refresh, Route::ScanForDatabases, None)
         },
-        command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
+        command("close-connection", "Close connection", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         // Phase 21: the header's switcher, and the "+" menu's Table or view….
         command("switch-connection", "Switch connection…", AppIcon::Connections, Route::Shell(C::OpenSwitcher), None),
         command("new-table-tab", "Open table or view…", AppIcon::Table, Route::Shell(C::NewTableTab), Some(Box::new(jnana_ui::actions::NewTableTab))),

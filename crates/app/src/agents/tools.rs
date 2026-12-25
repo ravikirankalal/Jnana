@@ -1200,6 +1200,19 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         sleep(cx, POLL).await;
     };
+    // The user closed the connection while it ran: said so, never as done.
+    let closed = cx.update(|cx| {
+        t.startup.read(cx).workspace().is_some_and(|w| {
+            let w = w.read(cx);
+            !w.terminal_tabs().contains(&tab) && !w.open_connections().contains(&tab.read(cx).connection())
+        })
+    });
+    if closed {
+        let mut out = cx.update(|cx| read_call(&tab, last, Some(step), cx));
+        out["step"] = json!(step);
+        out["message"] = json!(CONNECTION_CLOSED);
+        return Ok(out);
+    }
     // Stopped while the terminal still waited for its connection: nothing
     // was sent, so the answer says why and when to call again, not a bare
     // "cancelled".
@@ -1628,6 +1641,9 @@ fn with_cancelled(mut out: Value, cancelled: Option<Vec<String>>) -> Value {
 
 /// What a run that is still running says to do next.
 const STILL_RUNNING_NEXT: &str = "read_terminal (or wait) to see it finish, or stop to cancel";
+
+/// A run whose connection the user closed while it went on.
+const CONNECTION_CLOSED: &str = "The user closed the connection while this ran. A transaction open there was rolled back. Jnana does not know whether the server finished the statement: check the data before you run it again.";
 
 /// Agents' runs as the app saw them: when each began (a running block's
 /// time so far) and which ones an agent stopped (`cancelled_by`).
