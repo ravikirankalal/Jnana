@@ -351,6 +351,10 @@ fn without_an_open_connection_the_start_view_lists_the_saved_ones(cx: &mut TestA
         assert!(!shown(w, "start-commands"));
     });
 
+    // The other tests' connections are listed too, and may push it out of
+    // sight: found by its name.
+    ui.click(cx, "start-find");
+    ui.type_text(cx, PROFILE_NAME);
     // Its server doesn't answer (port 1), so its button is Check again: a
     // double click connects all the same.
     ui.act(cx, |window, cx| window.click_with_options(row.clone(), gpui_kit::test::ClickOptions::new().with_count(2), cx));
