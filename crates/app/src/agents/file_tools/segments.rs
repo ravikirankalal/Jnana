@@ -144,6 +144,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
         if !running && (started || begun.elapsed() > Duration::from_secs(2)) {
             break false;
         }
+        // The user closed the tab: nothing of this part starts any more.
+        if !running && cx.update(|cx| file.read(cx).left().is_some()) {
+            break false;
+        }
         if begun.elapsed() > wait {
             break true;
         }
@@ -227,9 +231,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
         // the user stopped it (Esc). Nothing of it was sent, and nothing
         // after it may be (it would run behind the user's stop).
         let stopped_waiting = waited && !waiting && !began && !timed_out && error_text.is_none();
-        // Closed while this part still waited for its connection: nothing of
-        // it was sent, and the tab shows an earlier run's receipts.
-        let left_waiting = left.is_some() && waited && !was_busy;
+        // Closed before this part began (it still waited for its
+        // connection): nothing of it was sent, and the tab shows an earlier
+        // run's receipts.
+        let left_waiting = left.is_some() && !was_busy && !began;
         let none = declined || (timed_out && waiting) || stopped_waiting || left_waiting;
         let unsent_command = sqlplus.as_ref().is_some_and(|s| s.first);
         FileRun {
