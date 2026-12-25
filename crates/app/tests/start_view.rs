@@ -9,8 +9,8 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::*;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, Focusable as _, TestAppContext};
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+use gpui_kit::{ClipboardItem, ElementId, Focusable as _, TestAppContext};
 use jnana_connections::{Discovery, ProfileStore};
 use jnana_db::found::reach::Reach;
 use jnana_db::found::{Candidate, ScanEvent, SignIn, SourceRef};
@@ -86,7 +86,7 @@ fn pick_new_connection(ui: &Ui, cx: &mut TestAppContext) {
     ui.look(cx, |w, _| {
         assert!(!shown(w, "command"), "the palette closed");
         assert!(shown(w, "start-view"), "the first page");
-        assert!(shown(w, "connections-page-where"), "with the Connections panel beside it");
+        assert!(shown(w, "connections-page-name"), "with the Connections panel beside it");
     });
 }
 
@@ -243,8 +243,10 @@ fn finding_pasting_and_enter_work_from_the_field(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, row(other)) && !shown(w, row(saved))));
     ui.press(cx, "escape");
     ui.look(cx, |w, _| assert!(shown(w, row(saved)), "Esc empties the field"));
-    ui.type_text(cx, "postgres://jnana@db.example.com:5432/pasted");
-    ui.look(cx, |w, _| assert!(shown(w, "connection-dialog"), "a pasted string opens the form"));
+    // A real paste: typed text would open the form at its first readable part.
+    cx.write_to_clipboard(ClipboardItem::new_string("postgres://jnana@db.example.com:5432/pasted".into()));
+    ui.press(cx, "secondary-v");
+    ui.look(cx, |w, _| assert!(shown(w, "address-input"), "a pasted string opens the form"));
     ui.press(cx, "escape");
     forget(cx, &[other]);
 }
@@ -312,7 +314,10 @@ fn from_no_connection_the_palette_shows_the_page_and_its_connect_leaves_it(cx: &
     let saved = profile().id;
     ui.disconnect(cx, saved);
     pick_new_connection(&ui, cx);
-    ui.click(cx, part(saved, "go"));
+    // Its server doesn't answer (port 1), so its button may be Check again:
+    // a double click connects whatever the button says.
+    let twice = row(saved);
+    ui.act(cx, move |window, cx| window.click_with_options(twice, ClickOptions::new().with_count(2), cx));
     ui.look(cx, |w, _| assert!(!shown(w, "start-view")));
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(saved));
 
@@ -364,7 +369,7 @@ fn a_typed_connection_name_connects_and_only_new_connection_leads_to_the_page(cx
     ui.press(cx, "enter");
     ui.look(cx, |w, _| {
         assert!(!shown(w, "command") && shown(w, "start-view"));
-        assert!(!shown(w, "connection-dialog"), "the page, not the form");
+        assert!(!shown(w, "address-input"), "the page, not the form");
     });
     forget(cx, &[east]);
 }

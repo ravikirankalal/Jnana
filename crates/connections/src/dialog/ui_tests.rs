@@ -183,7 +183,8 @@ fn find_on_this_computer_takes_the_forms_place_and_esc_returns(cx: &mut TestAppC
     let (window, view) = open(cx, Mode::New);
     act(cx, window, |window, cx| window.click("find-on-computer", cx));
     look(cx, window, |window, _| {
-        assert!(window.try_find("local-off").is_some(), "looking is off in tests, and says so");
+        // The panel itself isn't in the test tree; its words are.
+        assert!(window.try_find("local-off-note").is_some(), "looking is off in tests, and says so");
         assert!(window.try_find("host").is_none() && window.try_find("connect").is_none());
     });
     act(cx, window, |window, cx| window.press("escape", cx));
