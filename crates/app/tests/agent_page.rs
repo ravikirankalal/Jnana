@@ -1395,6 +1395,8 @@ fn line_2_names_the_agent_waiting_for_your_commit(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn line_2_shows_the_agents_own_transaction(cx: &mut TestAppContext) {
     let Some((ui, terminal)) = live_agent_terminal(cx, "Shop live line 2") else { return };
+    // The status bar names a connected agent.
+    cx.update(|cx| jnana::agents::connect_for_test(AGENT, cx));
     for (sql, why, step) in [("begin;", "Open a transaction", 3), ("update customers set full_name = full_name where id = 1;", "Bump row 1", 4)] {
         ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent(sql, why, Some(step), window, cx)));
         let t = terminal.clone();

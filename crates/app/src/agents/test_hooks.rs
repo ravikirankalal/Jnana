@@ -44,6 +44,18 @@ pub fn hold_by_another_for_test(name: &str, connection: uuid::Uuid, cx: &mut App
     });
 }
 
+/// For the headless tests: [`hold_for_test`]'s agent has a client that is
+/// connected (one end of a socket pair), which the status bar names.
+#[doc(hidden)]
+pub fn connect_for_test(name: &str, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+    hub.update(cx, |h, cx| {
+        h.clients.push(super::Client { id: TEST_CLIENT, name: name.to_string(), path: "/test".into(), stream });
+        cx.notify();
+    });
+}
+
 /// The client id [`hold_for_test`]'s session is held by.
 const TEST_CLIENT: ClientId = 9_000;
 
