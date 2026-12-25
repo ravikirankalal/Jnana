@@ -1,22 +1,38 @@
 //! Board `close-connection`: a way to close any open connection, the last one
-//! included. A ✕ on every open row of the Connections panel and the switcher,
-//! the menus' words ("Close connection…"), the question and the window with
-//! no connection open.
+//! included. A ✕ on each row under "Open" and on the switcher's connected
+//! rows, "Close connection" in the menus, the question and the window with no
+//! connection open.
 //!
 //! Closing a connection always remembers its tabs: they come back when it is
-//! opened again (only closing a tab forgets it). So the question names only
-//! what really is lost or stops, and with nothing of that kind there is no
-//! question, only a note.
+//! opened again (only closing a tab forgets it). So nothing is asked unless
+//! something is lost or stops: it closes at once, and the status bar offers
+//! Reopen.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. The ✕ is muted ink; danger stays on the question's
-//!   button.
+//! - Colour: none new. The ✕ is quiet ink until the pointer or the keyboard
+//!   reaches it; danger stays on the question's button.
 //! - Type: the rows' and menus' own.
-//! - Layout: the ✕ stands just before the state dot, so the right edge's
-//!   column of dots does not move and closed rows are unchanged.
-//! - One idea: an open row is the row with a ✕, drawn at rest. A ✕ that only
-//!   a hover shows would not be found by the person who is looking for a way
-//!   to close.
+//! - Layout: the ✕ is the last thing on a row, in a column of its own, which
+//!   every other row keeps empty so the state dots stay in line.
+//! - One idea: an open connection is closed from the end of its row, in one
+//!   click, and Reopen takes it back.
+//!
+//! Order is by importance:
+//! - the question goes from what can't be got back (changes that roll back,
+//!   changes that haven't run, edits to a file) to what merely stops (the
+//!   running query, the agent's hold); its first line carries the most weight;
+//! - the panel lists open connections first, the one in front first; a row
+//!   reads name, environment (Production before anything else beside the
+//!   name), state, then the ✕, quiet;
+//! - a menu has what is used most first and "Close connection" last, apart.
+//!
+//! Where another guideline breaks that order:
+//! - "All connections" keeps the list's own order, not the open ones first:
+//!   a row never moves when it is opened or closed, and "Open" above already
+//!   puts the open ones on top;
+//! - "Delete…" costs more than closing but is not last: the menu's last,
+//!   separate place belongs to "Close connection", and "End session, keep
+//!   tabs" therefore stands above it.
 //!
 //! The rows are `ListRow`s; the app's Connections panel already draws its rows
 //! with it. The switcher's rows are its own element in a kit popup: the app
@@ -29,9 +45,11 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
+use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
 use jnana_db::{EngineMark, Environment};
-use jnana_ui::system::{BottomLine, Caption, DialogWords, IconButton, ListRow, MarkColumn, MenuRow, Reach, SectionHeader, StatusDot, Tone, divider};
+use jnana_ui::system::{
+    AgentMark, BottomLine, Caption, DialogWords, EmptyState, IconButton, ListRow, MarkColumn, MarkKind, MenuRow, Reach, SectionHeader, StateMark, StatusDot, Tone, divider,
+};
 use jnana_ui::{AppIcon, engine_icon, environment_color};
 
 use crate::{Board, EntryPoint};
@@ -40,16 +58,17 @@ pub const CLOSE_CONNECTION: Board = Board {
     id: "close-connection",
     phase: "33",
     title: "Close any connection",
-    note: "Every open connection has a ✕, the only one too. Its tabs come back when it is opened again; it asks only when something would be lost or stop.",
+    note: "Every open connection has a ✕, the only one too. It closes at once, with Reopen in the status bar; it asks only where something would be lost or stop.",
     entry_points: &[
-        EntryPoint { place: "✕ on an open row of the Connections panel", opens: "closes that connection (asks if something would be lost or stop)", new: true },
-        EntryPoint { place: "✕ on an open row of the switcher (▾)", opens: "the same, without switching to it first", new: true },
-        EntryPoint { place: "the panel row's right-click menu, \"Close connection…\"", opens: "the same; in place of today's \"Disconnect\", which kept the tabs", new: true },
+        EntryPoint { place: "✕ on a row under Open in the Connections panel", opens: "closes that connection (asks only if something would be lost or stop)", new: true },
+        EntryPoint { place: "✕ on a connected row of the switcher (▾)", opens: "the same, without switching to it first", new: true },
+        EntryPoint { place: "the panel row's right-click menu, \"Close connection\"", opens: "the same; in place of today's \"Disconnect\", which kept the tabs", new: true },
         EntryPoint { place: "the panel row's right-click menu, \"End session, keep tabs\"", opens: "ends the session only", new: true },
-        EntryPoint { place: "the ▾ menu's last line, \"Close connection…\"", opens: "closes the current connection; was \"Disconnect…\"", new: false },
-        EntryPoint { place: "⌘K, \"Close connection…\"", opens: "closes the current connection", new: false },
-        EntryPoint { place: "⌘K, a connection row's actions, \"Close connection…\"", opens: "closes that connection; was \"Disconnect\"", new: false },
-        EntryPoint { place: "macOS menu bar, File, \"Close Connection…\"", opens: "closes the current connection", new: false },
+        EntryPoint { place: "the ▾ menu's last line, \"Close connection\"", opens: "closes the current connection; was \"Disconnect…\"", new: false },
+        EntryPoint { place: "⌘K, \"Close connection\"", opens: "closes the current connection", new: false },
+        EntryPoint { place: "⌘K, a connection row's actions, \"Close connection\"", opens: "closes that connection; was \"Disconnect\"", new: false },
+        EntryPoint { place: "macOS menu bar, File, \"Close Connection\"", opens: "closes the current connection", new: false },
+        EntryPoint { place: "\"Reopen\" beside the status bar's note", opens: "the connection just closed, as it was", new: true },
         EntryPoint { place: "shortcut: none", opens: "⌘W closes a tab; ⇧⌘W and Ctrl+Shift+W close the window", new: false },
     ],
     size: (1440., 1800.),
@@ -57,19 +76,26 @@ pub const CLOSE_CONNECTION: Board = Board {
     render,
 };
 
-/// An open connection's row: its tabs (under "Open" only), whether its
-/// session is live, whether it is the current one.
+/// An open connection's row under "Open": its tabs and whether its session is
+/// live.
 #[derive(Clone, Copy)]
 struct Open {
-    tabs: Option<&'static str>,
+    tabs: &'static str,
     live: bool,
-    current: bool,
 }
 
-const SHOP: Open = Open { tabs: Some("4 tabs"), live: true, current: true };
-const WAREHOUSE: Open = Open { tabs: Some("2 tabs"), live: true, current: false };
-/// The same connection where "All connections" lists it again.
-const LISTED: Open = Open { tabs: None, live: true, current: false };
+const SHOP: Open = Open { tabs: "4 tabs", live: true };
+const WAREHOUSE: Open = Open { tabs: "2 tabs", live: true };
+
+/// What one connection's row shows after its name.
+#[derive(Clone, Copy)]
+enum State {
+    Closed,
+    /// Under "All connections" while open: its dot, no ✕.
+    Listed,
+    /// Under "Open", with the ✕ as a board draws it.
+    Open(Open, Option<Reach>),
+}
 
 fn env_tag(env: Environment, cx: &App) -> AnyElement {
     div().min_w_0().truncate().text_xs().text_color(environment_color(env, cx.theme())).child(env.label()).into_any_element()
@@ -81,14 +107,19 @@ fn quiet(text: &'static str, cx: &App) -> AnyElement {
 
 /// The ✕ of an open connection, named for it.
 fn close(id: &str, name: &str, reach: Option<Reach>) -> IconButton {
-    let button = IconButton::new(format!("{id}-close"), AppIcon::Close, format!("Close {name}")).tone(Tone::Muted);
+    let button = IconButton::row_end(format!("{id}-close"), AppIcon::Close, format!("Close {name}"));
     match reach {
         Some(reach) => button.reached_by(reach),
         None => button,
     }
 }
 
-/// The right edge's column: the green dot of a live session, else empty.
+/// The ✕'s column at a row's very end: 24 px, empty where nothing closes.
+fn end(content: Option<IconButton>) -> AnyElement {
+    div().flex_none().w(rems(24. / 15.)).children(content).into_any_element()
+}
+
+/// The dot's column: the green dot of a live session, else empty.
 fn dot(id: &str, live: bool) -> MarkColumn {
     if live {
         MarkColumn::new(StatusDot::new(Tone::Success).label("Connected").id(SharedString::from(format!("{id}-live"))))
@@ -97,49 +128,50 @@ fn dot(id: &str, live: bool) -> MarkColumn {
     }
 }
 
-/// One connection's row in the panel. `open` is `None` for a closed one.
-fn row(id: &'static str, mark: EngineMark, name: &'static str, env: Option<Environment>, open: Option<Open>, reach: Option<Reach>, cx: &App) -> AnyElement {
+/// One connection's row in the panel: name, environment, state, ✕.
+fn row(id: &'static str, mark: EngineMark, name: &'static str, env: Option<Environment>, state: State, cx: &App) -> AnyElement {
     let mut line = ListRow::new(id, name).leading(MarkColumn::new(engine_icon(mark, cx).small()));
     if let Some(env) = env {
         line = line.after_title(env_tag(env, cx));
     }
-    if let Some(open) = open {
-        if open.current {
-            line = line.trailing(div().flex_none().text_xs().text_color(cx.theme().link).child("this tab"));
+    let (live, button) = match state {
+        State::Closed => (false, None),
+        State::Listed => (true, None),
+        State::Open(open, reach) => {
+            line = line.trailing(quiet(open.tabs, cx));
+            (open.live, Some(close(id, name, reach)))
         }
-        if let Some(tabs) = open.tabs {
-            line = line.trailing(quiet(tabs, cx));
-        }
-        line = line.trailing(close(id, name, reach));
-    }
-    line.trailing(dot(id, open.is_some_and(|o| o.live))).into_any_element()
+    };
+    line.trailing(dot(id, live)).trailing(end(button)).into_any_element()
 }
 
-/// The connection header over every panel: two lines, or first run's words
-/// when none is open.
+/// The connection header over every panel: the current connection and its
+/// address, or that there is none.
 fn header(id: &'static str, open: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let chevron = || MarkColumn::new(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground));
     let (first, second) = if open {
         (
             ListRow::new(format!("{id}-name"), "Shop")
                 .leading(MarkColumn::new(engine_icon(EngineMark::Postgres, cx).small()))
                 .after_title(env_tag(Environment::Production, cx))
-                .trailing(MarkColumn::new(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground))),
-            ListRow::new(format!("{id}-url"), "app@db.shop:5432/shop").tone(Tone::Muted).leading(MarkColumn::new(div())).trailing(dot(id, true)),
+                .trailing(chevron()),
+            Some(ListRow::new(format!("{id}-url"), "app@db.shop:5432/shop").tone(Tone::Muted).leading(MarkColumn::new(div())).trailing(dot(id, true))),
         )
     } else {
         (
             ListRow::new(format!("{id}-name"), "No connection")
+                .tone(Tone::Muted)
                 .leading(MarkColumn::new(Icon::new(AppIcon::Connections).small().text_color(theme.muted_foreground)))
-                .trailing(MarkColumn::new(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground))),
-            ListRow::new(format!("{id}-url"), "Pick a connection, or add one (⌘N)").tone(Tone::Muted).leading(MarkColumn::new(div())),
+                .trailing(chevron()),
+            None,
         )
     };
-    v_flex().w_full().p_1().border_b_1().border_color(theme.border).child(first).child(second).into_any_element()
+    v_flex().w_full().p_1().border_b_1().border_color(theme.border).child(first).children(second).into_any_element()
 }
 
 /// The Connections panel: the header, the panel's bar, the open rows (if
-/// any) and the rest.
+/// any) and the whole list.
 fn panel(id: &'static str, open: Vec<AnyElement>, open_meta: &'static str, all: Vec<AnyElement>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let ids: [&'static str; 3] = match id {
@@ -175,54 +207,52 @@ fn panel(id: &'static str, open: Vec<AnyElement>, open_meta: &'static str, all: 
         .into_any_element()
 }
 
-/// The closed rows every panel lists.
-fn closed(ids: [&'static str; 4], cx: &App) -> Vec<AnyElement> {
+/// Every saved connection, in the list's own order. `shop` and `warehouse`:
+/// whether each is open.
+fn all(ids: [&'static str; 6], shop: State, warehouse: State, cx: &App) -> Vec<AnyElement> {
+    let [analytics, archive, ledger, reporting, shop_id, warehouse_id] = ids;
     vec![
-        row(ids[0], EngineMark::Postgres, "reporting", Some(Environment::Production), None, None, cx),
-        row(ids[1], EngineMark::Oracle, "ledger", Some(Environment::Staging), None, None, cx),
-        row(ids[2], EngineMark::MySql, "analytics", None, None, None, cx),
-        row(ids[3], EngineMark::MariaDb, "archive 2024", None, None, None, cx),
+        row(analytics, EngineMark::MySql, "analytics", None, State::Closed, cx),
+        row(archive, EngineMark::MariaDb, "archive 2024", None, State::Closed, cx),
+        row(ledger, EngineMark::Oracle, "ledger", Some(Environment::Staging), State::Closed, cx),
+        row(reporting, EngineMark::Postgres, "reporting", Some(Environment::Production), State::Closed, cx),
+        row(shop_id, EngineMark::Postgres, "Shop", Some(Environment::Production), shop, cx),
+        row(warehouse_id, EngineMark::MariaDb, "Warehouse", None, warehouse, cx),
     ]
 }
 
 fn two_open(cx: &App) -> AnyElement {
     let open = vec![
-        row("cc-two-shop", EngineMark::Postgres, "Shop", Some(Environment::Production), Some(SHOP), None, cx),
-        row("cc-two-wh", EngineMark::MariaDb, "Warehouse", None, Some(WAREHOUSE), None, cx),
+        row("cc-two-shop", EngineMark::Postgres, "Shop", Some(Environment::Production), State::Open(SHOP, None), cx),
+        row("cc-two-wh", EngineMark::MariaDb, "Warehouse", None, State::Open(WAREHOUSE, None), cx),
     ];
-    let mut all = vec![
-        row("cc-two-shop-all", EngineMark::Postgres, "Shop", Some(Environment::Production), Some(LISTED), None, cx),
-        row("cc-two-wh-all", EngineMark::MariaDb, "Warehouse", None, Some(LISTED), None, cx),
-    ];
-    all.extend(closed(["cc-two-r", "cc-two-l", "cc-two-a", "cc-two-h"], cx));
-    panel("cc-two", open, "6 tabs", all, cx)
+    let ids = ["cc-two-a", "cc-two-h", "cc-two-l", "cc-two-r", "cc-two-shop-all", "cc-two-wh-all"];
+    panel("cc-two", open, "6 tabs", all(ids, State::Listed, State::Listed, cx), cx)
 }
 
 fn one_open(cx: &App) -> AnyElement {
-    let open = vec![row("cc-one-shop", EngineMark::Postgres, "Shop", Some(Environment::Production), Some(SHOP), None, cx)];
-    let mut all = vec![
-        row("cc-one-shop-all", EngineMark::Postgres, "Shop", Some(Environment::Production), Some(LISTED), None, cx),
-        row("cc-one-wh", EngineMark::MariaDb, "Warehouse", None, None, None, cx),
-    ];
-    all.extend(closed(["cc-one-r", "cc-one-l", "cc-one-a", "cc-one-h"], cx));
-    panel("cc-one", open, "4 tabs", all, cx)
+    let open = vec![row("cc-one-shop", EngineMark::Postgres, "Shop", Some(Environment::Production), State::Open(SHOP, None), cx)];
+    let ids = ["cc-one-a", "cc-one-h", "cc-one-l", "cc-one-r", "cc-one-shop-all", "cc-one-wh"];
+    panel("cc-one", open, "4 tabs", all(ids, State::Listed, State::Closed, cx), cx)
 }
 
 /// The ✕ in each of its states, on a row of its own.
 fn button_states(cx: &App) -> AnyElement {
-    let shop = |id: &'static str, reach: Option<Reach>| row(id, EngineMark::Postgres, "Shop", Some(Environment::Production), Some(SHOP), reach, cx);
-    let ended = Open { tabs: Some("4 tabs"), live: false, current: false };
+    let shop = |id: &'static str, open: Open, reach: Option<Reach>| {
+        row(id, EngineMark::Postgres, "Shop", Some(Environment::Production), State::Open(open, reach), cx)
+    };
+    let ended = Open { tabs: "4 tabs", live: false };
     v_flex()
         .w_full()
         .gap_px()
         .child(Caption::new("cc-st-rest-c", "At rest"))
-        .child(shop("cc-st-rest", None))
-        .child(Caption::new("cc-st-over-c", "Under the pointer: “Close Shop”"))
-        .child(shop("cc-st-over", Some(Reach::Pointer)))
+        .child(shop("cc-st-rest", SHOP, None))
+        .child(Caption::new("cc-st-over-c", "Under the pointer"))
+        .child(shop("cc-st-over", SHOP, Some(Reach::Pointer)))
         .child(Caption::new("cc-st-keys-c", "With the keyboard"))
-        .child(shop("cc-st-keys", Some(Reach::Keyboard)))
+        .child(shop("cc-st-keys", SHOP, Some(Reach::Keyboard)))
         .child(Caption::new("cc-st-end-c", "Session ended, still open"))
-        .child(row("cc-st-end", EngineMark::Postgres, "Shop", Some(Environment::Production), Some(ended), None, cx))
+        .child(shop("cc-st-end", ended, None))
         .into_any_element()
 }
 
@@ -251,7 +281,7 @@ fn line() -> AnyElement {
     div().w_full().py_0p5().child(divider("")).into_any_element()
 }
 
-/// A connected row of the switcher.
+/// A connected row of the switcher: name, environment, tabs, key, ✕.
 #[allow(clippy::too_many_arguments)]
 fn switch_row(id: &'static str, mark: EngineMark, name: &'static str, env: Option<Environment>, tabs: &'static str, key: &'static str, reach: Option<Reach>, cx: &App) -> AnyElement {
     let mut row = ListRow::new(id, name).leading(MarkColumn::new(engine_icon(mark, cx).small()));
@@ -262,7 +292,7 @@ fn switch_row(id: &'static str, mark: EngineMark, name: &'static str, env: Optio
         .quiet_selection()
         .trailing(quiet(tabs, cx))
         .trailing(quiet(key, cx))
-        .trailing(close(id, name, reach))
+        .trailing(end(Some(close(id, name, reach))))
         .into_any_element()
 }
 
@@ -294,13 +324,13 @@ fn switcher(cx: &App) -> AnyElement {
             item("cc-sw-all", "All connections…"),
             item("cc-sw-new", "New connection…"),
             line(),
-            item("cc-sw-edit", "Edit Shop…"),
             item("cc-sw-term", "New terminal here"),
+            item("cc-sw-edit", "Edit Shop…"),
+            item("cc-sw-dup", "Duplicate connection…"),
             item("cc-sw-re", "Reconnect"),
             item("cc-sw-end", "End session, keep tabs"),
-            item("cc-sw-dup", "Duplicate connection…"),
             line(),
-            item("cc-sw-close", "Close connection…"),
+            item("cc-sw-close", "Close connection"),
         ],
         cx,
     )
@@ -309,7 +339,7 @@ fn switcher(cx: &App) -> AnyElement {
 /// The panel row's right-click menu on an open connection. `ids` are its own;
 /// `live`: its session is still up, so it can be ended.
 fn row_menu(id: &'static str, ids: [&'static str; 11], live: bool, cx: &App) -> AnyElement {
-    let [switch, query, term, edit, rename, dup, group, check, copy, end, close] = ids;
+    let [switch, query, term, edit, rename, dup, group, check, copy, end_session, close_item] = ids;
     let mut rows = vec![
         item(switch, "Switch to its tab"),
         item(query, "New query tab in it"),
@@ -318,22 +348,49 @@ fn row_menu(id: &'static str, ids: [&'static str; 11], live: bool, cx: &App) -> 
         item(edit, "Edit connection…"),
         item(rename, "Rename"),
         item(dup, "Duplicate…"),
+        item(copy, "Copy connection string"),
         MenuRow::new(group, "Move to group").hint("▸").into_any_element(),
         item(check, "Check again"),
-        item(copy, "Copy connection string"),
         line(),
     ];
     if live {
-        rows.push(item(end, "End session, keep tabs"));
+        rows.push(item(end_session, "End session, keep tabs"));
     }
-    rows.push(MenuRow::new(close, "Close connection…").highlighted(live).into_any_element());
     rows.push(MenuRow::new(SharedString::from(format!("{id}-delete")), "Delete…").danger().into_any_element());
+    rows.push(line());
+    rows.push(item(close_item, "Close connection"));
     menu(id, rows, cx)
+}
+
+/// One stake of the question: its mark, what happens, and "Show" where there
+/// is a tab to show. The first line carries the most weight.
+fn stake(id: &'static str, mark: AnyElement, words: &'static str, show: bool, first: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let button = show.then(|| {
+        Button::new(SharedString::from(format!("{id}-show"))).ghost().xsmall().text_color(theme.muted_foreground).label("Show")
+    });
+    h_flex()
+        .w_full()
+        .h(rems(24. / 15.))
+        .gap_2()
+        .items_center()
+        .child(MarkColumn::new(mark))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(if first { theme.popover_foreground } else { theme.muted_foreground })
+                .font_weight(if first { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .child(DialogWords::new(id, words)),
+        )
+        .children(button)
+        .into_any_element()
 }
 
 /// The question, in the dialog's parts.
 fn question(cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let state = |kind: MarkKind| StateMark::new(kind).tight().into_any_element();
     v_flex()
         .id("cc-question")
         .w(rems(29.3333))
@@ -343,39 +400,49 @@ fn question(cx: &App) -> AnyElement {
         .border_1()
         .border_color(theme.border)
         .rounded(theme.radius_lg)
-        .child(div().text_color(theme.popover_foreground).child(DialogWords::new("cc-q-title", "Close Shop?")))
+        .child(div().text_color(theme.popover_foreground).font_weight(FontWeight::SEMIBOLD).child(DialogWords::new("cc-q-title", "Close Shop?")))
         .child(
             v_flex()
                 .gap_1()
                 .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(DialogWords::new("cc-q-txn", "\u{25CB} A query session has an open transaction: it rolls back."))
-                .child(DialogWords::new("cc-q-edits", "2 changes in orders haven\u{2019}t run: they are discarded."))
-                .child(DialogWords::new("cc-q-running", "Query 2 is running: it stops."))
-                .child(DialogWords::new("cc-q-disk", "\u{2022} report.sql changed on disk: your edits in its tab are lost."))
-                .child(DialogWords::new("cc-q-agent", "Claude Code loses the connection.")),
+                .child(stake("cc-q-txn", state(MarkKind::Uncommitted), "2 changes roll back", true, true, cx))
+                .child(stake("cc-q-edits", state(MarkKind::NotRun), "1 change that hasn\u{2019}t run is discarded", true, false, cx))
+                .child(stake("cc-q-disk", state(MarkKind::Failed), "Your edits to report.sql are lost", true, false, cx))
+                .child(stake("cc-q-running", state(MarkKind::Running), "The running query stops", true, false, cx))
+                .child(stake(
+                    "cc-q-agent",
+                    AgentMark::new("cc-q-agent-mark", "RaviBot").small().into_any_element(),
+                    "RaviBot loses the connection",
+                    false,
+                    false,
+                    cx,
+                )),
         )
         .child(
             h_flex()
                 .w_full()
+                .justify_end()
                 .gap_2()
                 .child(Button::new("cc-q-cancel").outline().label("Cancel"))
-                .child(div().flex_1())
-                .child(Button::new("cc-q-review").outline().label("Review tabs"))
                 .child(Button::new("cc-q-go").danger().label("Close connection")),
         )
         .into_any_element()
 }
 
-/// The status bar with a note where a save's outcome shows.
-fn status(id: &'static str, note: &'static str, cx: &App) -> AnyElement {
+/// The status bar's right end after a close: the note and Reopen.
+fn status(id: &'static str, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let note = h_flex()
+        .gap_2()
+        .items_center()
+        .child(Caption::new(format!("{id}-note"), "Closed Shop"))
+        .child(Button::new(SharedString::from(format!("{id}-reopen"))).ghost().xsmall().text_color(theme.link).label("Reopen"));
     div()
         .id(id)
         .w_full()
         .border_1()
         .border_color(theme.border)
-        .child(BottomLine::new().count(Some(note.into())))
+        .child(BottomLine::new().end(Some(note.into_any_element())))
         .into_any_element()
 }
 
@@ -384,9 +451,7 @@ fn nothing_at_stake(cx: &App) -> AnyElement {
         .w_full()
         .gap_1()
         .child(Caption::new("cc-ns-c", "Closes at once; the status bar says"))
-        .child(status("cc-ns", "Closed Shop. Its tabs come back when you open it.", cx))
-        .child(Caption::new("cc-ns-off-c", "With “Reopen a connection’s tabs” off"))
-        .child(status("cc-ns-off", "Closed Shop.", cx))
+        .child(status("cc-ns", cx))
         .into_any_element()
 }
 
@@ -404,38 +469,11 @@ fn empty_window(cx: &App) -> AnyElement {
         .child(IconButton::in_rail("cc-rail-db", AppIcon::Schema, "Database"))
         .child(IconButton::in_rail("cc-rail-scripts", AppIcon::Query, "Scripts"))
         .child(IconButton::in_rail("cc-rail-agent", AppIcon::Agent, "Agent"));
-    let mut rows = vec![
-        row("cc-none-shop", EngineMark::Postgres, "Shop", Some(Environment::Production), None, None, cx),
-        row("cc-none-wh", EngineMark::MariaDb, "Warehouse", None, None, None, cx),
-    ];
-    rows.extend(closed(["cc-none-r", "cc-none-l", "cc-none-a", "cc-none-h"], cx));
-    let saved = |id: &'static str, mark: EngineMark, name: &'static str, at: &'static str| {
-        ListRow::new(id, name).leading(MarkColumn::new(engine_icon(mark, cx).small())).meta([at]).into_any_element()
-    };
-    let main = v_flex()
-        .flex_1()
-        .min_w_0()
-        .child(div().w_full().px_2().py_1().border_b_1().border_color(theme.border).child(IconButton::in_bar_end("cc-new-tab", AppIcon::Add, "Pick a connection")))
-        .child(
-            v_flex().w_full().items_center().pt_8().child(
-                v_flex()
-                    .w(rems(34.))
-                    .gap_2()
-                    .child(div().w_full().px_2().py_1().border_1().border_color(theme.border).rounded(theme.radius).child(Caption::new("cc-start-find", "Find a connection…")))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .p_1()
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(theme.radius_lg)
-                            .child(saved("cc-start-shop", EngineMark::Postgres, "Shop", "db.shop:5432/shop"))
-                            .child(saved("cc-start-wh", EngineMark::MariaDb, "Warehouse", "db.shop:3306/warehouse"))
-                            .child(saved("cc-start-rep", EngineMark::Postgres, "reporting", "reports.shop:5432/reporting"))
-                            .child(saved("cc-start-led", EngineMark::Oracle, "ledger", "ledger.shop:1521/FREEPDB1")),
-                    ),
-            ),
-        );
+    let ids = ["cc-none-a", "cc-none-h", "cc-none-l", "cc-none-r", "cc-none-shop", "cc-none-wh"];
+    let rows = all(ids, State::Closed, State::Closed, cx);
+    let main = v_flex().flex_1().min_w_0().h(rems(24.)).items_center().justify_center().child(
+        EmptyState::new("cc-empty", AppIcon::Connections, "No connection open").action("cc-empty-new", "New connection…", |_, _, _| {}),
+    );
     v_flex()
         .id("cc-window")
         .w_full()
@@ -449,7 +487,7 @@ fn empty_window(cx: &App) -> AnyElement {
                 .child(div().flex_none().w(rems(22.)).child(panel("cc-none", Vec::new(), "", rows, cx)))
                 .child(main),
         )
-        .child(status("cc-none-status", "No connection · Closed Shop. Its tabs come back when you open it.", cx))
+        .child(status("cc-none-status", cx))
         .into_any_element()
 }
 

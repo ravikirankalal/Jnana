@@ -38,9 +38,12 @@
 //!   (Word wrap on or off), unless the button opens a menu or reports
 //!   `expanded`, where pressed only means "open".
 //!
-//! [`IconButton::reached_by`] (board "close-connection") draws the inline or
-//! labelled role as it looks under the pointer or with the keyboard on it,
-//! for a board, which has neither. A screen never calls it.
+//! [`IconButton::row_end`] (board "close-connection") is the one command at a
+//! list row's end (✕ Close Shop): a 24 px ghost square, its icon quiet at
+//! rest and in full ink under the pointer or with the keyboard on it, its
+//! label its tooltip and name. [`IconButton::reached_by`] draws it in either
+//! state for a board, which has no pointer or keyboard; a screen never calls
+//! it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -70,6 +73,8 @@ enum Role {
     Rail,
     /// The narrow ▾ beside a bar button (Copy's "Copy as…").
     MenuPart,
+    /// The one command at a list row's end.
+    RowEnd,
 }
 
 /// What has reached a button that a board draws in a fixed state.
@@ -180,9 +185,14 @@ impl IconButton {
         }
     }
 
-    /// Drawn as it looks under the pointer or with the keyboard on it, for a
-    /// board's fixed state. For the inline and labelled roles; the size does
-    /// not change.
+    /// The one command at a list row's end (close this connection): 24 px,
+    /// quiet until the pointer or the keyboard reaches it.
+    pub fn row_end(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::RowEnd, ..Self::new(id, icon, label) }
+    }
+
+    /// The row-end role drawn as it looks under the pointer or with the
+    /// keyboard on it, for a board's fixed state. The size does not change.
     pub fn reached_by(mut self, reach: Reach) -> Self {
         self.reached = Some(reach);
         self
@@ -561,8 +571,57 @@ impl IconButton {
     }
 }
 
+impl IconButton {
+    /// The row-end role. It keeps its own hover and focus, so that the icon
+    /// takes full ink under either; the kit draws the real focus ring.
+    fn render_row_end(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let id = self.id.clone();
+        let key = |part: &'static str| ElementId::NamedChild(std::sync::Arc::new(id.clone().into()), part.into());
+        let over = window.use_keyed_state(key("over"), cx, |_, _| false);
+        let focus = window.use_keyed_state(key("focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let reach = self.reached;
+        let full = reach.is_some() || *over.read(cx) || focus.is_focused(window);
+        let theme = cx.theme();
+        let (radius, hover, ring) = (theme.radius, theme.secondary_hover, theme.ring);
+        let ink = if full { theme.foreground } else { theme.muted_foreground };
+        let button = Button::new(id.clone())
+            .ghost()
+            .small()
+            .p_0()
+            .w(rems(24. / 15.))
+            .h(rems(24. / 15.))
+            .icon(Icon::new(self.icon).text_color(ink))
+            .accessibility_label(self.label.clone())
+            .tooltip(self.label.clone())
+            .track_focus(&focus);
+        let button = match self.on_click {
+            Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
+            None => button,
+        };
+        div()
+            .id(SharedString::from(format!("{id}-over")))
+            .relative()
+            .flex()
+            .flex_none()
+            .rounded(radius)
+            .when(reach == Some(Reach::Pointer), |d| d.bg(hover))
+            .on_hover(move |on, window, cx| {
+                over.update(cx, |o, _| *o = *on);
+                window.refresh();
+            })
+            .child(button)
+            .when(reach == Some(Reach::Keyboard), |d| {
+                d.child(div().id(SharedString::from(format!("{id}-ring"))).test_support().absolute().inset_0().rounded(radius).border_1().border_color(ring))
+            })
+            .into_any_element()
+    }
+}
+
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.role == Role::RowEnd {
+            return self.render_row_end(window, cx);
+        }
         if matches!(self.role, Role::Bar | Role::MenuPart) {
             return self.render_bar(window, cx);
         }
@@ -625,7 +684,7 @@ impl RenderOnce for IconButton {
                 if tone != Tone::Normal { b.text_color(tone.fg(cx)) } else { b }
             }
             Role::Rail => button.ghost().w(crate::RAIL_BUTTON).h(crate::RAIL_BUTTON),
-            Role::Inline | Role::Bar | Role::MenuPart => button.ghost().xsmall(),
+            Role::Inline | Role::Bar | Role::MenuPart | Role::RowEnd => button.ghost().xsmall(),
         };
         let button = match (tip, self.shortcut) {
             (Some(tip), Some((action, context))) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
@@ -664,21 +723,6 @@ impl RenderOnce for IconButton {
                 }
             }
             None => button.into_any_element(),
-        };
-        let element = match self.reached {
-            None => element,
-            Some(reach) => {
-                let theme = cx.theme();
-                let (radius, hover, ring) = (theme.radius, theme.secondary_hover, theme.ring);
-                let drawn = div().relative().flex().flex_none().rounded(radius);
-                match reach {
-                    Reach::Pointer => drawn.bg(hover).child(element).into_any_element(),
-                    Reach::Keyboard => drawn
-                        .child(element)
-                        .child(div().id(SharedString::from(format!("{id}-focus"))).test_support().absolute().inset_0().rounded(radius).border_1().border_color(ring))
-                        .into_any_element(),
-                }
-            }
         };
         match rich {
             Some((title, lines)) => div()
@@ -996,27 +1040,29 @@ mod tests {
         });
     }
 
-    /// Board "close-connection": the states a board draws keep the button's
-    /// size, name and click; only the keyboard's has a ring.
+    /// Board "close-connection": a row's end command is a 24 px square, and
+    /// the states a board draws keep its size, name and click; only the
+    /// keyboard's has a ring.
     #[gpui_kit::test]
-    fn a_drawn_state_keeps_the_size_the_name_and_the_click(cx: &mut TestAppContext) {
+    fn a_row_end_button_is_24px_in_every_state(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
         let seen = clicks.clone();
         let window = harness::mount(cx, move |_, _| {
             let (a, b, c) = (seen.clone(), seen.clone(), seen.clone());
             gpui_kit::component::h_flex()
-                .child(IconButton::new("rest", AppIcon::Close, "Close Shop").tone(Tone::Muted).on_click(move |_, _, _| a.set(a.get() + 1)))
-                .child(IconButton::new("over", AppIcon::Close, "Close Shop").reached_by(Reach::Pointer).on_click(move |_, _, _| b.set(b.get() + 10)))
-                .child(IconButton::new("keys", AppIcon::Close, "Close Shop").reached_by(Reach::Keyboard).on_click(move |_, _, _| c.set(c.get() + 100)))
+                .child(IconButton::row_end("rest", AppIcon::Close, "Close Shop").on_click(move |_, _, _| a.set(a.get() + 1)))
+                .child(IconButton::row_end("over", AppIcon::Close, "Close Shop").reached_by(Reach::Pointer).on_click(move |_, _, _| b.set(b.get() + 10)))
+                .child(IconButton::row_end("keys", AppIcon::Close, "Close Shop").reached_by(Reach::Keyboard).on_click(move |_, _, _| c.set(c.get() + 100)))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
             let size = window.find("rest").bounds().size;
+            assert_eq!((size.width, size.height), (gpui_kit::px(24.), gpui_kit::px(24.)));
             for id in ["rest", "over", "keys"] {
                 assert_eq!(window.find(id).label(), Some("Close Shop"));
                 assert_eq!(window.find(id).bounds().size, size, "{id}");
             }
-            assert_eq!(window.find("keys-focus").bounds().size, size, "the ring is around the button");
+            assert_eq!(window.find("keys-ring").bounds().size, size, "the ring is around the button");
         });
         harness::act(cx, window, |window, cx| {
             window.click("rest", cx);
