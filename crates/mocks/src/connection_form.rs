@@ -240,7 +240,13 @@ fn select(id: SharedString, value: Val, about: Option<&'static str>, cx: &App) -
         .border_1()
         .border_color(theme.input)
         .child(div().flex_none().child(Label::new(value.0).id(id.clone()).text_sm().text_color(ink)))
-        .child(div().flex_1().min_w_0().children(about.map(|words| Caption::new(format!("{id}-about"), words))))
+        // One line: a long service name is cut, never wrapped.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .children(about.map(|words| Label::new(words).id(SharedString::from(format!("{id}-about"))).truncate().text_xs().text_color(theme.muted_foreground))),
+        )
         .child(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground))
         .into_any_element()
 }
