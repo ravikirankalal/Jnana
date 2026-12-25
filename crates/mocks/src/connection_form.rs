@@ -8,7 +8,8 @@
 //!   changed, danger for a failed try.
 //! - Type: 12 px medium labels, 13 px values, the connection string in the
 //!   code face.
-//! - Layout: two label columns, so every control starts on one of two edges;
+//! - Layout: two label columns, so every control starts on one of two edges
+//!   (all but Oracle's Service / SID / TNS, which needs its label's room too);
 //!   one row height (a control's) and one gap; host beside port, user beside
 //!   password; the other pages keep their list at the left, one line each
 //!   saying what is set there; a place of one height under the form for the
@@ -47,7 +48,7 @@ const WIDE: f32 = 848. / 15.;
 const BODY: f32 = 28.;
 /// The other pages' list, and the form's second column.
 const NAV: f32 = 12.;
-const SIDE: f32 = 16.;
+const SIDE: f32 = 14.;
 
 pub const CONNECTION_FORM: Board = Board {
     id: "connection-form",
@@ -206,7 +207,7 @@ fn swatches(chosen: usize, cx: &App) -> AnyElement {
 
 /// A row of two fields: the first takes what is left, the second the side
 /// column (empty when this engine has nothing there).
-fn pair(main: impl IntoElement, side: Option<FormField>) -> AnyElement {
+fn pair(main: impl IntoElement, side: Option<AnyElement>) -> AnyElement {
     h_flex()
         .w_full()
         .items_start()
@@ -242,7 +243,7 @@ fn engine(p: &str, f: Form, cx: &App) -> FormField {
 fn name_row(p: &str, f: Form, cx: &App) -> AnyElement {
     pair(
         FormField::new("Name").beside().child(input(key(p, "name"), f.name, cx)),
-        Some(FormField::new("Group").second().child(select(key(p, "group"), f.group, cx))),
+        Some(FormField::new("Group").second().child(select(key(p, "group"), f.group, cx)).into_any_element()),
     )
 }
 
@@ -261,12 +262,13 @@ fn environment(p: &str, f: Form) -> FormField {
 fn host_row(p: &str, f: Form, cx: &App) -> AnyElement {
     pair(
         FormField::new("Host").beside().was(f.host_was).child(input(key(p, "host"), f.host, cx)),
-        Some(FormField::new("Port").second().child(input(key(p, "port"), f.port, cx))),
+        Some(FormField::new("Port").second().child(input(key(p, "port"), f.port, cx)).into_any_element()),
     )
 }
 
 /// Database; on Oracle the service name, SID or TNS alias, with the choice
-/// of which beside it.
+/// of which beside it, across the whole side column: with a label of its own
+/// ("By") the three options do not fit.
 fn database_row(p: &str, f: Form, cx: &App) -> AnyElement {
     if f.db != Db::Oracle {
         return pair(FormField::new("Database").beside().child(input(key(p, "database"), f.database, cx)), None);
@@ -277,20 +279,20 @@ fn database_row(p: &str, f: Form, cx: &App) -> AnyElement {
         _ => FormField::new("TNS alias").beside().child(select(key(p, "database"), f.database, cx)),
     };
     let by = SegmentedChoice::new(key(p, "by"), f.by, |_, _, _| {}).option("Service").option("SID").option("TNS").fill();
-    pair(field, Some(FormField::new("By").second().child(by)))
+    pair(field, Some(v_flex().min_h(rems(2.)).justify_center().child(by).into_any_element()))
 }
 
 fn user_row(p: &str, f: Form, cx: &App) -> AnyElement {
     pair(
         FormField::new("User").beside().child(input(key(p, "user"), f.user, cx)),
-        Some(FormField::new("Password").second().child(input(key(p, "password"), f.password, cx))),
+        Some(FormField::new("Password").second().child(input(key(p, "password"), f.password, cx)).into_any_element()),
     )
 }
 
 /// Where the password is kept, read-only, and on Oracle SYSDBA.
 fn keep_row(p: &str, f: Form) -> AnyElement {
     let switches = h_flex()
-        .gap_4()
+        .gap_2()
         .items_center()
         .child(Switch::new(key(p, "read-only")).checked(f.read_only).accessibility_label("Read-only"))
         .children((f.db == Db::Oracle).then(|| Checkbox::new(key(p, "sysdba")).label("SYSDBA").checked(false)));
@@ -298,7 +300,7 @@ fn keep_row(p: &str, f: Form) -> AnyElement {
         FormField::new("Keep password")
             .beside()
             .child(SegmentedChoice::new(key(p, "keep"), 0, |_, _, _| {}).option("Keychain").option("Ask each time")),
-        Some(FormField::new("Read-only").second().child(switches)),
+        Some(FormField::new("Read-only").second().child(switches).into_any_element()),
     )
 }
 
@@ -448,7 +450,7 @@ fn rows(p: &str, f: Form, address: AddressLine, under: AnyElement, cx: &App) -> 
         .py(rems(0.75))
         .gap(rems(8. / 15.))
         .child(FormField::new("Address").beside().child(address))
-        .child(pair(engine(p, f, cx), Some(FormField::new("Colour").second().child(swatches(f.colour, cx)))))
+        .child(pair(engine(p, f, cx), Some(FormField::new("Colour").second().child(swatches(f.colour, cx)).into_any_element())))
         .child(name_row(p, f, cx))
         .child(environment(p, f))
         .child(host_row(p, f, cx))
