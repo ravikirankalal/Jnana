@@ -8,6 +8,7 @@ use anyhow::{Result, anyhow};
 use oracle_rs::types::{OracleVector, VectorData};
 use oracle_rs::{ColumnInfo, Config, Connection, ImplicitResult, LobValue, OracleType, Row, Value};
 
+use super::zone::LocalTimes;
 use crate::bind::Bind;
 use crate::{
     connect::Endpoint,
@@ -358,11 +359,29 @@ FROM dual";
         Ok((backend, info))
     }
 
-    /// A row's cells as text, by each column's type.
-    async fn cells(&self, row: &Row, types: &[CellType]) -> Vec<Option<Box<str>>> {
+    /// Learns how to show the local timestamps of `rows`.
+    async fn localize(&self, rows: &[Row], types: &[CellType], zones: &mut LocalTimes) {
+        let mut values = Vec::new();
+        for (i, _) in types.iter().enumerate().filter(|(_, t)| t.oracle_type == OracleType::TimestampLtz) {
+            values.extend(rows.iter().filter_map(|row| match row.get(i) {
+                Some(Value::Timestamp(ts)) => Some(ts),
+                _ => None,
+            }));
+        }
+        zones.read(&self.session, &values).await;
+    }
+
+    /// A row's cells as text, by each column's type; `zones` has read its
+    /// local timestamps.
+    async fn cells(&self, row: &Row, types: &[CellType], zones: &LocalTimes) -> Vec<Option<Box<str>>> {
         let mut cells = Vec::with_capacity(types.len());
         for (i, t) in types.iter().enumerate() {
             cells.push(match row.get(i) {
+                Some(Value::Timestamp(ts)) if t.oracle_type == OracleType::TimestampLtz => Some(match zones.local(ts) {
+                    Some((local, None)) => timestamp_text(&local, t.scale).into(),
+                    Some((local, Some(offset))) => format!("{} {offset}", timestamp_text(&local, t.scale)).into(),
+                    None => crate::undecodable("TIMESTAMP WITH LOCAL TIME ZONE: the session's zone couldn't be read").into(),
+                }),
                 Some(Value::Timestamp(ts)) => Some(timestamp_text(ts, t.scale).into()),
                 Some(v) => self.render(v, t).await,
                 None => None,
@@ -433,7 +452,7 @@ FROM dual";
         let cols = set.columns;
         let types: Vec<CellType> = cols.iter().map(CellType::of).collect();
         let columns = cols.iter().map(column).collect();
-        let cursor = oracle_rs::types::RefCursor::new(id, cols.clone());
+        let cursor = oracle_rs::types::RefCursor::new(id, cols);
         let mut result = match self.session.fetch_cursor_with_size(&cursor, FIRST_FETCH_BATCH).await {
             Ok(r) => r,
             Err(e) => {
@@ -441,28 +460,27 @@ FROM dual";
                 return Some(MoreResult::Error(describe_error(&e)));
             }
         };
-        let (mut cells, mut rows, mut truncated, mut fetched_more) = (Vec::new(), 0, false, false);
+        let (mut cells, mut rows, mut truncated) = (Vec::new(), 0, false);
+        let mut zones = LocalTimes::default();
         loop {
-            for row in &result.rows {
-                if rows >= limit {
-                    truncated = true;
-                    break;
-                }
-                cells.extend(self.cells(row, &types).await);
+            let take = result.rows.len().min(limit - rows);
+            truncated = truncated || take < result.rows.len();
+            self.localize(&result.rows[..take], &types, &mut zones).await;
+            for row in &result.rows[..take] {
+                cells.extend(self.cells(row, &types, &zones).await);
                 rows += 1;
             }
             if truncated || !result.has_more_rows {
                 break;
             }
-            fetched_more = true;
-            result = match self.session.fetch_more(id, &cols, FETCH_BATCH).await {
+            // A returned cursor's further batches are asked for as its first.
+            result = match self.session.fetch_cursor_with_size(&cursor, FETCH_BATCH).await {
                 Ok(next) => next,
                 Err(e) => return Some(MoreResult::Error(format!("{} (after {rows} rows)", describe_error(&e)))),
             };
         }
-        // `fetch_more` closes a cursor it read to the end; the first fetch
-        // doesn't.
-        if !fetched_more || result.has_more_rows {
+        // The driver closes a cursor it read to the end.
+        if result.has_more_rows {
             self.session.release_cursor(id).await;
         }
         Some(MoreResult::Rows(ResultSet { columns, cells, truncated }))
@@ -519,12 +537,17 @@ FROM dual";
         let cursor_id = result.cursor_id;
         sink.set_columns(columns).await;
         let mut batch = FIRST_FETCH_BATCH;
+        let mut zones = LocalTimes::default();
         'fetch: loop {
+            {
+                let _running = Running::start(&self.running);
+                self.localize(&result.rows, &types, &mut zones).await;
+            }
             for row in &result.rows {
                 if !sink.accept() {
                     break 'fetch;
                 }
-                for cell in self.cells(row, &types).await {
+                for cell in self.cells(row, &types, &zones).await {
                     sink.push(cell);
                 }
                 sink.end_row().await;

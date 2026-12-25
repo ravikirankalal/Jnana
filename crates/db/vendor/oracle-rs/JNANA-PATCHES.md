@@ -271,11 +271,11 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
 32. **SQL NULL in a JSON column** (`parse_lob_value`). It came back as the
     JSON value `null`; it is now `Value::Null`. An OSON value that cannot be
     decoded reads `<undecodable JSON>`, not `null`.
-33. **Empty CLOB fetched inline** (`parse_row_data_with_bitvector`). With
-    patch 21 an empty CLOB and a NULL one both arrive with no bytes, and the
-    null indicator and return code after a LONG value were skipped. They are
-    now read: indicator 0 with return code 0 is an empty CLOB (to be checked
-    live: `live_oracle_null_and_empty_values`).
+33. **Empty CLOB fetched inline** (withdrawn). Reading "indicator 0, return
+    code 0" after a LONG value as an empty CLOB did not hold live (23ai): an
+    empty CLOB fetched as LONG arrives as NULL does. python-oracledb's thin
+    mode reads None there too (`base.pyx` `_process_column_data`, `buffer.pyx`
+    `read_oracle_data`), so the two are not told apart in an inline CLOB.
 34. **Implicit results of a block or CALL** (`parse_dml_response`, new
     `Connection::take_implicit_results`). `DBMS_SQL.RETURN_RESULT` answers
     an execute with message 27, which the DML parser did not know and read
@@ -291,7 +291,8 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
 36. **ROWID and UROWID** (`parse_rowid_value`, `parse_urowid_value`,
     `ColumnInfo::defined_as_text`). Natively fetched, their parts were read
     as text bytes. They are decoded as python-oracledb does; in a query
-    re-executed with LOB defines they arrive as VARCHAR2 and are read so.
+    re-executed with LOB defines they are asked for as VARCHAR2 and read by
+    what the server describes then (patch 40).
 37. **NCHAR and NVARCHAR2** (`parse_column_value`). Values of charset form 2
     travel in UTF-16BE when the national character set is AL16UTF16 and were
     read as UTF-8.
@@ -304,3 +305,27 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     type's OID, and in rows the type OID and OID, are a UB4 length followed
     by length-prefixed bytes; reading them without the second length byte
     lost the place in the stream. The type's schema and name are now kept.
+40. **Rows after a define, returned cursors and NCLOB.** Checked against
+    python-oracledb 26.2.0 `thin/messages/base.pyx`, `execute.pyx`,
+    `thin/lob.pyx` and `thin/packet.pyx`.
+    - A define that changes a column's type (ROWID to VARCHAR2) is answered
+      with a new describe, which names a CLOB a CLOB although its rows carry
+      the LONG it was defined as. It replaced the defined columns, the text
+      was read as a locator and the call never ended. `redescribed` keeps
+      the define (`_adjust_metadata`); a ROWID's rows are read as text only
+      when the server says VARCHAR2.
+    - A returned cursor is fetched with an execute, whose answer has return
+      parameters (8) before the status. The fetch parser stopped at them as
+      "no more rows", losing the rest. It now reads them, seeds duplicate
+      columns from the batch before, runs the reset on a MARKER and closes a
+      finished cursor. Callers ask for every batch with
+      `fetch_cursor_with_size` (`cursor.pyx` `fetch_rows`).
+    - Both row parsers read warnings and tokens, and fail on a message they
+      don't know instead of returning the rows before it as all of them.
+    - Return parameters: a key/value pair's values follow their lengths only
+      when those aren't 0.
+    - `ColumnInfo::buffer_size` is filled by the describe (it was 0 in every
+      define); defines size text at 4 bytes a character and LONG unbounded.
+    - A NULL UROWID (length 0) no longer reads a second value.
+    - NCLOB data is UTF-16BE whatever the locator's flags say
+      (`LobLocator::decode_text`, `_get_encoding`).

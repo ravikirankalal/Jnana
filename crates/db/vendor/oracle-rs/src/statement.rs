@@ -350,8 +350,8 @@ pub struct ColumnInfo {
     /// so its rows carry the text instead of a locator. `oracle_type` stays
     /// `Clob` for display; parsing goes by [`ColumnInfo::fetch_type`].
     pub fetch_as_long: bool,
-    /// jnana patch: a ROWID column of a query re-executed with defines, so
-    /// its rows carry text rather than the ROWID form.
+    /// jnana patch: a ROWID column the server described again as VARCHAR2
+    /// after a define, so its rows carry text rather than the ROWID form.
     pub defined_as_text: bool,
 }
 

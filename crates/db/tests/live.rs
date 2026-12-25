@@ -4109,11 +4109,14 @@ fn live_oracle_null_and_empty_values() {
         done(&conn, "INSERT INTO jnana_empties VALUES (2, JSON('null'), EMPTY_CLOB(), EMPTY_CLOB(), EMPTY_BLOB())").await;
         done(&conn, "INSERT INTO jnana_empties VALUES (3, NULL, 'x', NULL, NULL)").await;
         let r = one(&conn, "SELECT j, c, n, b FROM jnana_empties ORDER BY id", 100).await;
+        // A CLOB comes as text with its row (LONG), where an empty one is
+        // sent exactly as NULL; python-oracledb reads None there too. NCLOB
+        // and BLOB come as locators, which tell the two apart.
         assert_eq!(
             text_rows(rows(&r)),
             [
                 vec![None, None, None, None],
-                vec![Some("null"), Some(""), Some(""), Some("")],
+                vec![Some("null"), None, Some(""), Some("")],
                 vec![None, Some("x"), None, None],
             ]
         );
@@ -4144,6 +4147,21 @@ fn live_oracle_implicit_results_arrive() {
         assert!((0..600).all(|i| first.cell(i, 0) == Some("x") && first.cell(i, 1) == Some((i + 1).to_string().as_str())));
         assert_eq!((rows(&got[2]).columns[0].name.as_str(), rows(&got[2]).row_count()), ("NONE", 0));
         commit_open(&conn).await;
+        // None lost, and none marked cut that wasn't, around the fetch sizes.
+        for (n, limit) in [(0, 600), (1, 600), (99, 600), (100, 600), (101, 600), (100, 100), (101, 100), (600, 600)] {
+            let block = format!(
+                "DECLARE a SYS_REFCURSOR; BEGIN OPEN a FOR SELECT 'x' AS k, LEVEL AS n FROM dual \
+                 WHERE {n} > 0 CONNECT BY LEVEL <= {n}; DBMS_SQL.RETURN_RESULT(a); END;"
+            );
+            let got = script(&conn, &block, limit).await;
+            let set = rows(&got[1]);
+            assert_eq!((set.row_count(), set.truncated), (n.min(limit), n > limit), "{n} rows, limit {limit}");
+            assert!(
+                (0..set.row_count()).all(|i| set.cell(i, 0) == Some("x") && set.cell(i, 1) == Some((i + 1).to_string().as_str())),
+                "{n} rows, limit {limit}"
+            );
+            commit_open(&conn).await;
+        }
         assert_eq!(count(&conn, "SELECT 2 FROM dual").await, "2", "the session is usable");
         step("close", conn.close()).await;
     });
@@ -4210,6 +4228,46 @@ fn live_oracle_intervals_booleans_rowids_and_national_text() {
                 assert_eq!(rs.cell(i, 0), rs.cell(i, 1), "{sql}");
             }
         }
+        // Every new type first, between and last beside a LOB, NULL and not.
+        let plain = "SELECT ROWIDTOCHAR(rowid), ym, ds, ok, nv FROM jnana_spans ORDER BY id";
+        let plain = one(&conn, plain, 100).await;
+        for (sql, rowid, shift) in [
+            ("SELECT rowid, ym, ds, ok, nv, TO_CLOB('c') FROM jnana_spans ORDER BY id", 0, 1),
+            ("SELECT TO_CLOB('c'), ym, ds, ok, nv, rowid FROM jnana_spans ORDER BY id", 5, 1),
+            ("SELECT ym, ds, rowid, TO_CLOB('c'), ok, nv FROM jnana_spans ORDER BY id", 2, 0),
+        ] {
+            let r = one(&conn, sql, 100).await;
+            let (rs, want) = (rows(&r), rows(&plain));
+            assert_eq!(rs.row_count(), 3, "{sql}");
+            for i in 0..3 {
+                assert_eq!(rs.cell(i, rowid), want.cell(i, 0), "{sql}");
+                // `ym` and `ds` sit at `shift`, `ok` and `nv` behind them.
+                assert_eq!([rs.cell(i, shift), rs.cell(i, shift + 1)], [want.cell(i, 1), want.cell(i, 2)], "{sql}");
+                let ok = if shift == 1 { 3 } else { 4 };
+                assert_eq!([rs.cell(i, ok), rs.cell(i, ok + 1)], [want.cell(i, 3), want.cell(i, 4)], "{sql}");
+            }
+        }
+        // NCLOB (UTF-16) beside a CLOB, many rows, long and beyond the BMP.
+        let r = one(
+            &conn,
+            "SELECT TO_NCLOB('n' || LEVEL), LEVEL, TO_CLOB('c' || LEVEL), TO_NCLOB(UNISTR('\\D83D\\DE00')), \
+             TO_NCLOB(RPAD('é', 4000, 'é')) || TO_NCLOB(RPAD('中', 4000, '中')) FROM dual CONNECT BY LEVEL <= 120",
+            200,
+        )
+        .await;
+        let rs = rows(&r);
+        assert_eq!(rs.row_count(), 120);
+        // RPAD stops at 4000 bytes: at least 1000 of each letter arrive.
+        let long = |c: char| std::iter::repeat_n(c, 1000).collect::<String>();
+        for i in 0..120 {
+            let n = (i + 1).to_string();
+            assert_eq!(rs.cell(i, 0), Some(format!("n{n}").as_str()));
+            assert_eq!(rs.cell(i, 1), Some(n.as_str()));
+            assert_eq!(rs.cell(i, 2), Some(format!("c{n}").as_str()));
+            assert_eq!(rs.cell(i, 3), Some("😀"));
+            let text = rs.cell(i, 4).unwrap_or_default();
+            assert!(text.starts_with(&long('é')) && text.ends_with(&long('中')), "{}", text.chars().count());
+        }
         done(&conn, "DROP TABLE jnana_spans PURGE").await;
         done(&conn, "DROP TABLE jnana_iot PURGE").await;
         step("close", conn.close()).await;
@@ -4230,6 +4288,23 @@ fn live_oracle_local_timestamps_read_in_the_session_zone() {
         done(&conn, "INSERT INTO jnana_ltz VALUES (TIMESTAMP '2026-03-01 10:00:00.000001 +00:00')").await;
         let r = one(&conn, "SELECT t, TO_CHAR(t, 'YYYY-MM-DD HH24:MI:SS.FF6') FROM jnana_ltz", 10).await;
         assert_eq!(rows(&r).cell(0, 0), rows(&r).cell(0, 1), "{r:?}");
+        // A named zone, changed in the same session: summer time, and the
+        // hour that comes twice when it ends.
+        done(&conn, "ALTER SESSION SET TIME_ZONE = 'Europe/London'").await;
+        done(&conn, "DELETE FROM jnana_ltz").await;
+        for at in ["2026-07-01 12:00:00", "2026-10-25 00:30:00", "2026-10-25 01:30:00"] {
+            done(&conn, &format!("INSERT INTO jnana_ltz VALUES (TIMESTAMP '{at} +00:00')")).await;
+        }
+        let r = one(&conn, "SELECT t FROM jnana_ltz ORDER BY t", 10).await;
+        let shown: Vec<String> = (0..3).map(|i| rows(&r).cell(i, 0).unwrap_or_default().to_string()).collect();
+        assert_eq!(shown[0], "2026-07-01 13:00:00.000000");
+        assert!(shown[1..].iter().all(|s| s.starts_with("2026-10-25 01:30:00.000000")), "{shown:?}");
+        assert_ne!(shown[1], shown[2], "the two 01:30s are told apart");
+        // Each, written back as shown, is the same moment.
+        for text in &shown {
+            let sql = format!("SELECT COUNT(*) FROM jnana_ltz WHERE t = TIMESTAMP '{text}'");
+            assert_eq!(count(&conn, &sql).await, "1", "{text}");
+        }
         done(&conn, "DROP TABLE jnana_ltz PURGE").await;
         step("close", conn.close()).await;
     });
@@ -4377,7 +4452,11 @@ fn live_mysql_a_call_delivers_every_result_set() {
         assert_eq!(text_rows(rows(&got[1])), [[Some("1"), Some("1")]]);
         assert_eq!((rows(&got[2]).columns[0].name.as_str(), rows(&got[2]).row_count()), ("none", 0));
         assert_eq!(text_rows(rows(&got[3])), [[Some("last")]]);
-        assert_eq!(affected(&got[4]), 0);
+        // The CALL's closing OK is the server's own count. MariaDB's is the
+        // last change made inside (the INSERT), whatever ran after it;
+        // MySQL's is the last statement's (a SELECT: none).
+        let changed = u64::from(conn.server_info().version.starts_with("MariaDB"));
+        assert_eq!(affected(&got[4]), changed);
         assert_eq!(count(&conn, "SELECT count(*) FROM jnana_sets_log").await, "1");
 
         let streamed = summaries(&conn, "CALL jnana_sets()", 2).await;

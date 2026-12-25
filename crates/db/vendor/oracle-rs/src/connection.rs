@@ -73,7 +73,8 @@ fn parse_rowid_value(buf: &mut ReadBuffer) -> Result<Value> {
 /// jnana patch: a UROWID (python-oracledb's `read_urowid`): its length, then
 /// the bytes, the first saying physical (a ROWID) or logical (`*` and base64).
 fn parse_urowid_value(buf: &mut ReadBuffer) -> Result<Value> {
-    if buf.read_bytes_with_length()?.is_none() {
+    // A NULL one is a single 0, which reads as no bytes rather than none.
+    if buf.read_bytes_with_length()?.is_none_or(|b| b.is_empty()) {
         return Ok(Value::Null);
     }
     let Some(data) = buf.read_bytes_with_length()? else { return Ok(Value::Null) };
@@ -2424,26 +2425,42 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             let error_response = inner.handle_marker_reset(&response).await?;
+            inner.queue_cursor_close(cursor.cursor_id());
             let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
             return inner.answered(parsed);
         }
 
         // Parse query response - use cursor's columns since they're already defined
         let caps = inner.capabilities.clone();
-        // REF CURSOR fetches start fresh; no earlier row is known here.
         // jnana patch: a batch can span several packets, and its last row
-        // seeds the duplicate columns of the next fetch (patch 16).
+        // seeds the duplicate columns of the next fetch (patch 16). This is
+        // called again for each further batch of a returned cursor (patch 40).
         let mut response = response.to_vec();
+        let previous_row = inner.last_rows.get(&cursor.cursor_id()).cloned();
         let parsed = loop {
-            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], cursor.columns(), &caps, None) {
-                Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
+            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], cursor.columns(), &caps, previous_row.clone()) {
+                Err(Error::BufferUnderflow { .. }) => {
+                    if let Some(marker) = inner.append_next_packet_or_marker(&mut response).await? {
+                        let error_response = inner.handle_marker_reset(&marker).await?;
+                        inner.queue_cursor_close(cursor.cursor_id());
+                        let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+                        return inner.answered(parsed);
+                    }
+                }
                 other => break other,
             }
         };
-        if let Ok(result) = &parsed {
-            if let (true, Some(last)) = (result.has_more_rows, result.rows.last()) {
-                inner.last_rows.insert(cursor.cursor_id(), last.values().to_vec());
+        // jnana patch 40: as after `fetch_more`, a finished or failed cursor
+        // is closed with the next request.
+        match &parsed {
+            Ok(result) if !result.has_more_rows => inner.queue_cursor_close(cursor.cursor_id()),
+            Ok(result) => {
+                if let Some(last) = result.rows.last() {
+                    inner.last_rows.insert(cursor.cursor_id(), last.values().to_vec());
+                }
             }
+            Err(Error::OracleError { .. }) => inner.queue_cursor_close(cursor.cursor_id()),
+            _ => {}
         }
         inner.answered(parsed)
     }
@@ -2587,8 +2604,12 @@ impl Connection {
                 }
                 x if x == MessageType::Status as u8 => {
                     // Status message - usually marks end
-                    complete = true;
-                    break;
+                    let _call_status = buf.read_ub4()?;
+                    let _end_to_end_seq = buf.read_ub2()?;
+                    if buf.remaining() == 0 {
+                        complete = true;
+                        break;
+                    }
                 }
                 x if x == MessageType::EndOfResponse as u8 => {
                     complete = true;
@@ -2600,11 +2621,22 @@ impl Connection {
                     skip_server_side_piggyback(&mut buf)?;
                 }
 
-                _ => {
-                    // Unknown message type - stop processing
-                    complete = true;
-                    break;
+                // jnana patch 40: a fetch sent as an execute (a returned
+                // cursor's) answers with return parameters before the status.
+                // Stopping there read as "no more rows".
+                x if x == MessageType::Parameter as u8 => {
+                    self.parse_return_parameters(&mut buf)?;
                 }
+                x if x == MessageType::DescribeInfo as u8 => {
+                    buf.skip_raw_bytes_chunked()?;
+                    self.parse_describe_info(&mut buf, caps.ttc_field_version)?;
+                }
+                x if x == MessageType::Warning as u8 => skip_warning(&mut buf)?,
+                x if x == MessageType::Token as u8 => {
+                    buf.read_ub8()?;
+                }
+
+                other => return Err(unknown_message(other)),
             }
         }
         if !complete {
@@ -3034,11 +3066,6 @@ impl Connection {
             // value cost its own round trip (six CLOBs x 100 rows took 20 s
             // on a remote server). NCLOB (csfrm 2) stays a locator.
             let mut define_cols = result.columns.clone();
-            // jnana patch: ROWID columns are defined as VARCHAR2 (see
-            // write_column_defines); their rows then carry text.
-            for col in &mut define_cols {
-                col.defined_as_text = matches!(col.oracle_type, OracleType::Rowid | OracleType::Urowid);
-            }
             if self.config.clobs_as_long {
                 for col in &mut define_cols {
                     if col.oracle_type == OracleType::Clob && col.csfrm == 1 {
@@ -3314,7 +3341,8 @@ impl Connection {
                 x if x == MessageType::DescribeInfo as u8 => {
                     // Skip chunked bytes first
                     buf.skip_raw_bytes_chunked()?;
-                    columns = self.parse_describe_info(&mut buf, caps.ttc_field_version)?;
+                    let described = self.parse_describe_info(&mut buf, caps.ttc_field_version)?;
+                    columns = redescribed(known_columns, described);
                 }
 
                 // RowHeader (6) - header info for rows
@@ -3395,11 +3423,15 @@ impl Connection {
                     skip_server_side_piggyback(&mut buf)?;
                 }
 
-                _ => {
-                    // Unknown message type - break to avoid parsing errors
-                    end_of_response = true;
-                    break;
+                x if x == MessageType::Warning as u8 => skip_warning(&mut buf)?,
+                x if x == MessageType::Token as u8 => {
+                    buf.read_ub8()?;
                 }
+                x if x == MessageType::EndOfResponse as u8 => end_of_response = true,
+
+                // jnana patch 40: rows after this would be lost without a
+                // word, so it is an error.
+                other => return Err(unknown_message(other)),
             }
         }
         if !end_of_response {
@@ -3728,9 +3760,15 @@ impl Connection {
         // num key/value pairs - skip for now
         let num_pairs = buf.read_ub2()?;
         for _ in 0..num_pairs {
-            buf.read_bytes_with_length()?;  // text value
-            buf.read_bytes_with_length()?;  // binary value
-            buf.skip_ub2()?;  // keyword num
+            // jnana patch 40: each value follows its length only when that
+            // isn't 0 (python-oracledb's `_process_keyword_value_pairs`).
+            if buf.read_ub2()? > 0 {
+                buf.read_bytes_with_length()?; // text value
+            }
+            if buf.read_ub2()? > 0 {
+                buf.read_bytes_with_length()?; // binary value
+            }
+            buf.skip_ub2()?; // keyword num
         }
 
         // registration
@@ -3869,23 +3907,15 @@ impl Connection {
                 values.push(Value::Null);
             } else {
                 // Read actual value from buffer
-                let mut value = self.parse_column_value(buf, col, caps)?;
+                let value = self.parse_column_value(buf, col, caps)?;
                 // jnana patch: in fetched rows a LONG / LONG RAW value is
                 // followed by a null indicator (SB4) and a return code (UB4),
                 // as in python-oracledb's _process_column_data.
                 if matches!(col.fetch_type(), OracleType::Long | OracleType::LongRaw) {
                     // SB4: a length byte whose top bit is the sign.
                     let length = buf.read_u8()? & 0x7f;
-                    let mut indicator = 0u32;
-                    for _ in 0..length {
-                        indicator = (indicator << 8) | u32::from(buf.read_u8()?);
-                    }
-                    let return_code = buf.read_ub4()?;
-                    // An empty CLOB fetched inline has no bytes either, but
-                    // the server does not flag it NULL.
-                    if col.fetch_as_long && value.is_null() && indicator == 0 && return_code == 0 {
-                        value = Value::String(String::new());
-                    }
+                    buf.skip(usize::from(length))?;
+                    buf.skip_ub4()?;
                 }
                 values.push(value);
             }
@@ -4758,6 +4788,8 @@ impl Connection {
                 col.type_name = Some(format!("type {ora_type_num}"));
             }
             col.data_size = if max_size > 0 { max_size } else { buffer_size };
+            // jnana patch 40: kept, for the defines (it was left 0).
+            col.buffer_size = buffer_size;
             col.precision = precision as i16;
             col.scale = scale as i16;
             col.csfrm = csfrm;
@@ -5205,19 +5237,8 @@ impl Connection {
                 if locator.is_blob() || locator.is_bfile() {
                     Ok(LobData::Bytes(bytes::Bytes::from(data)))
                 } else {
-                    // CLOB - decode based on encoding
-                    let text = if locator.uses_var_length_charset() {
-                        // UTF-16 BE encoding
-                        let chars: Vec<u16> = data
-                            .chunks_exact(2)
-                            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                            .collect();
-                        String::from_utf16_lossy(&chars)
-                    } else {
-                        // UTF-8 encoding
-                        String::from_utf8_lossy(&data).to_string()
-                    };
-                    Ok(LobData::String(text))
+                    // CLOB / NCLOB (jnana patch 40: NCLOB is UTF-16)
+                    Ok(LobData::String(locator.decode_text(&data)))
                 }
             }
             None => {
@@ -5246,7 +5267,7 @@ impl Connection {
 
         // Encode data for CLOB if necessary
         let encoded_data: Vec<u8>;
-        let write_data = if locator.is_clob() && locator.uses_var_length_charset() {
+        let write_data = if locator.is_clob() && locator.uses_utf16() {
             // Convert UTF-8 to UTF-16 BE for CLOB with var length charset
             let text = String::from_utf8_lossy(data);
             encoded_data = text
@@ -6154,15 +6175,54 @@ impl Drop for Connection {
     }
 }
 
-// =============================================================================
-// Helper functions for get_type()
-// =============================================================================
+/// jnana patch 40: the columns of rows that follow a new describe in the
+/// answer to a define. The server sends one when a define changes a column's
+/// type (a ROWID asked for as VARCHAR2), and it describes a CLOB as a CLOB
+/// although its rows carry the LONG it was defined as: taken as it stood,
+/// the LONG text was read as a locator and the call waited for bytes that
+/// never came. As python-oracledb's `_adjust_metadata`.
+fn redescribed(defined: &[ColumnInfo], described: Vec<ColumnInfo>) -> Vec<ColumnInfo> {
+    described
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut col)| match defined.get(i) {
+            Some(before) if before.fetch_as_long && col.oracle_type == OracleType::Clob => {
+                col.fetch_as_long = true;
+                col.csfrm = before.csfrm;
+                col
+            }
+            // Still a ROWID to whoever reads the columns; its rows are text.
+            Some(before)
+                if matches!(before.oracle_type, OracleType::Rowid | OracleType::Urowid)
+                    && col.oracle_type == OracleType::Varchar =>
+            {
+                ColumnInfo { defined_as_text: true, data_size: col.data_size, ..before.clone() }
+            }
+            // A type with no number of its own was asked for as text, and
+            // is still not one to show.
+            Some(before) if before.oracle_type == OracleType::Unknown => before.clone(),
+            _ => col,
+        })
+        .collect()
+}
 
-/// Parse a type name into (schema, name) components
-///
-/// Handles formats like:
-/// - "SCHEMA.TYPE_NAME" -> ("SCHEMA", "TYPE_NAME")
-/// - "TYPE_NAME" -> (default_schema, "TYPE_NAME")
+/// jnana patch 40: skips a warning message (15), as python-oracledb's
+/// `_process_warning_info` reads it.
+fn skip_warning(buf: &mut ReadBuffer) -> Result<()> {
+    let number = buf.read_ub2()?;
+    let length = buf.read_ub2()?;
+    buf.skip_ub2()?; // flags
+    if number != 0 && length > 0 {
+        buf.read_bytes_with_length()?;
+    }
+    Ok(())
+}
+
+/// jnana patch 40: a message the row parsers don't know.
+fn unknown_message(message: u8) -> Error {
+    Error::Protocol(format!("Oracle's response holds a message ({message}) this driver can't read"))
+}
+
 /// Skips a server-side piggyback message (type 23) after its type byte
 /// (jnana patch). The server sends one with a response when session state
 /// changed, e.g. `ALTER SESSION SET CURRENT_SCHEMA` on 23ai (SESS_RET).
@@ -6247,6 +6307,15 @@ fn skip_server_side_piggyback(buf: &mut ReadBuffer) -> Result<()> {
     Ok(())
 }
 
+// =============================================================================
+// Helper functions for get_type()
+// =============================================================================
+
+/// Parse a type name into (schema, name) components
+///
+/// Handles formats like:
+/// - "SCHEMA.TYPE_NAME" -> ("SCHEMA", "TYPE_NAME")
+/// - "TYPE_NAME" -> (default_schema, "TYPE_NAME")
 fn parse_type_name(type_name: &str, default_schema: &str) -> (String, String) {
     let parts: Vec<&str> = type_name.split('.').collect();
     match parts.len() {

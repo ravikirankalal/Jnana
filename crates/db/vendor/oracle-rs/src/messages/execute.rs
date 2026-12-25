@@ -492,10 +492,20 @@ impl<'a> ExecuteMessage<'a> {
             let mut ora_type_num = col.oracle_type as u8;
             let mut buffer_size = col.buffer_size;
 
+            // jnana patch 40: sized as python-oracledb sizes a define. Text
+            // may grow to 4 bytes a character; LONG has no bound.
+            match col.oracle_type {
+                OracleType::Varchar | OracleType::Char => {
+                    buffer_size = buffer_size.max(col.data_size.saturating_mul(4));
+                }
+                OracleType::Long | OracleType::LongRaw => buffer_size = MAX_LONG_LENGTH,
+                _ => {}
+            }
+
             // Handle ROWID/UROWID by treating as VARCHAR
             if col.oracle_type == OracleType::Rowid || col.oracle_type == OracleType::Urowid {
                 ora_type_num = OracleType::Varchar as u8;
-                buffer_size = 4000; // MAX_UROWID_LENGTH
+                buffer_size = 5267; // TNS_MAX_UROWID_LENGTH
             }
 
             // jnana patch: an unknown type is asked for as text (0 is no

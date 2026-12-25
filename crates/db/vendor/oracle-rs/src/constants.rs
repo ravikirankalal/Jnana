@@ -826,6 +826,8 @@ pub mod lob_flags {
     // LOB locator flags (byte 4 at offset 7)
     pub const LOC_FLAGS_TEMP: u8 = 0x01;
     pub const LOC_FLAGS_VAR_LENGTH_CHARSET: u8 = 0x80;
+    /// jnana patch: UTF-16 data is little endian (also byte 4).
+    pub const LOC_FLAGS_LITTLE_ENDIAN: u8 = 0x40;
 
     // LOB open modes
     pub const OPEN_READ_WRITE: u8 = 2;
