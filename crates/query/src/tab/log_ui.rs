@@ -1,7 +1,8 @@
-//! Drawing a tab's Activity (phase 29, board `result-activity`): the blocks
-//! of [`super::log`] as `LogBlock`s, oldest first and the newest at the
-//! bottom, its commands (go to the statement, copy, show Jnana's own reads)
-//! and ⌘F over its statements. It has no prompt and takes no input. Blocks
+//! Drawing a tab's Activity (phase 29, boards `result-activity` and
+//! `activity-open`): the blocks of [`super::log`] as `LogBlock`s, oldest
+//! first and the newest at the bottom, a result as its first five rows, its
+//! count and "Open", the blocks' commands (go to the statement, copy, show
+//! Jnana's own reads) and ⌘F over its statements. It has no prompt and takes no input. Blocks
 //! far out of view are spacers and their grids wait, so a long log stays
 //! cheap; a first look builds the newest blocks and measures the older ones
 //! over the next frames. Colours are made once a statement. It follows new
@@ -11,7 +12,8 @@
 //! Not here: what the log holds ([`super::log`]), the view that draws this
 //! only when it has to ([`super::log_view`]), the block itself
 //! (`jnana_ui::system`), the grid (`crate::mounted`), the tab row
-//! (`output_ui`, `table_tab`), the Agent panel.
+//! (`output_ui`, `table_tab`), what "Open" does ([`super::opened`]), the
+//! Agent panel.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,24 +33,22 @@ use jnana_activity::OpenActivityQuery;
 use jnana_activity::groups::{self, Own};
 use jnana_db::{ActivityEntry, Engine, Origin, ResultSet, fmt};
 use jnana_terminal::block::step_selection;
-use jnana_terminal::{NextBlock, OpenBlockMenu, PrevBlock};
+use jnana_terminal::{NextBlock, OpenBlockMenu, OpenBlockResult, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
 use jnana_ui::sql_hl::Styles;
 use jnana_ui::system::{
-    AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, UNIT_EDGE, UNIT_ROW, WhoMark, fold_in_place, follows, offscreen_spacers,
-    spacer, sql_type,
+    AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, TxnEnding, UNIT_EDGE, UNIT_ROW, WhoMark, follows, offscreen_spacers, spacer, sql_type,
 };
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
-use super::log::{Block, BlockText, KEPT_ENTRIES, KEPT_ROWS, Key, KeptResult};
+use super::log::{Block, BlockText, KEPT_ENTRIES, Key, KeptResult};
 use super::not_sent::{NotSentRow, RowKind};
 use super::{OpenMenu, QueryTab, empty_state};
-use crate::formats::{FormatOptions, ResultRows, TextFormat};
+use crate::formats::{FormatOptions, ResultRows};
 
-/// Rows a result shows in Activity before its "Show all" line (the user's:
-/// five, where the Terminal shows ten).
+/// Rows a result shows in Activity, over its count and "Open" (the user's:
+/// five, where the Terminal shows ten before "Show all").
 const ROWS_SHOWN: usize = 5;
-const REVEAL: RowReveal = RowReveal { limit: ROWS_SHOWN, cap: KEPT_ROWS };
 /// Grids made in one frame at most for blocks not on screen: each costs far
 /// more than its block. Those on screen are made at once.
 const GRIDS_PER_FRAME: usize = 2;
@@ -90,17 +90,9 @@ impl Find {
     }
 }
 
-/// The text of the first `rows` rows of a kept result.
-fn text_of(result: &KeptResult, rows: usize, format: TextFormat, options: &FormatOptions) -> String {
-    kept_rows(result, rows).render(format, options)
-}
-
-/// The first `rows` rows of a kept result.
-fn kept_rows(result: &KeptResult, rows: usize) -> ResultRows {
-    let width = result.columns.len().max(1);
-    let rows = rows.min(result.cells.len() / width);
-    let cells = Arc::new(result.cells[..rows * result.columns.len()].to_vec());
-    ResultRows::new(result.columns.clone(), cells, Arc::new((0..rows).collect()))
+/// Every kept row of a result, as they are copied.
+fn kept_rows(result: &KeptResult) -> ResultRows {
+    ResultRows::new(result.columns.clone(), result.cells.clone(), Arc::new((0..result.kept()).collect()))
 }
 
 /// Says so when a copied result holds markers for values.
@@ -114,7 +106,7 @@ fn say_not_shown(told: Option<String>, window: &mut Window, cx: &mut App) {
 impl QueryTab {
     /// Whether the block of entry `seq` shows a grid it has not got yet.
     fn wants_log_grid(&self, seq: u64) -> bool {
-        !self.log.grids.contains_key(&seq) && !self.log.raw.contains(&seq) && self.log.results.get(&seq).is_some_and(|r| !r.columns.is_empty())
+        !self.log.grids.contains_key(&seq) && self.log.results.get(&seq).is_some_and(|r| !r.columns.is_empty() && r.total > 0)
     }
 
     /// How far a block was from what shows, by last frame's bounds (0 on
@@ -163,7 +155,7 @@ impl QueryTab {
     fn log_result_text(&self, seq: u64) -> Option<(String, Option<String>)> {
         let result = self.log.results.get(&seq).filter(|r| !r.columns.is_empty())?;
         let options = FormatOptions { header: self.copy_header, ..FormatOptions::default() };
-        let rows = kept_rows(result, result.cells.len() / result.columns.len());
+        let rows = kept_rows(result);
         Some((rows.render(self.copy_format, &options), rows.not_shown(self.copy_format)))
     }
 
@@ -199,21 +191,6 @@ impl QueryTab {
         said
     }
 
-    /// The first `shown` rows as a text table's lines, formatted once.
-    fn raw_lines(&self, seq: u64, result: &KeptResult, shown: usize) -> Rc<[SharedString]> {
-        let mut words = self.log.words.borrow_mut();
-        let kept = words.entry(seq).or_default();
-        if let Some((rows, lines)) = &kept.raw
-            && *rows == shown
-        {
-            return lines.clone();
-        }
-        let text = text_of(result, shown, TextFormat::TextTable, &FormatOptions::default());
-        let lines: Rc<[SharedString]> = text.lines().map(|l| SharedString::from(l.to_string())).collect();
-        kept.raw = Some((shown, lines.clone()));
-        lines
-    }
-
     /// The height a block not built yet is guessed to have: its rows of the
     /// block's, so that it does not jump when it is built (a wrapped line, an
     /// error or a second note can still add to it).
@@ -232,11 +209,11 @@ impl QueryTab {
         };
         // The hairline and the space in it, then the head.
         let frame = px(1.) + rem * (2. * UNIT_EDGE) + row;
-        // The grid's header and first rows, and the result's last line.
-        let grid = result.map_or(px(0.), |r| {
-            let rows = r.cells.len() / r.columns.len();
-            let none = if rows == 0 { row } else { px(0.) };
-            crate::mounted::estimated_height(rows.min(ROWS_SHOWN), cx) + none + row
+        // The grid's header and first rows (none without any), and the
+        // result's last line.
+        let grid = result.map_or(px(0.), |r| match r.kept() {
+            0 => row,
+            rows => crate::mounted::estimated_height(rows.min(ROWS_SHOWN), cx) + row,
         });
         frame + row * (above + usize::from(said)) as f32 + sql_type(cx).1 * lines as f32 + grid
     }
@@ -299,8 +276,19 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// ↵ or Shift+F10 with the log itself focused: the chosen block's menu,
-    /// under the block, as a right-click opens it.
+    /// ↵ with the log itself focused: the chosen block's "Open", and its
+    /// menu where it has none.
+    fn open_log_block_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.log.opener.clone().filter(|_| self.log.focus.is_focused(window) && self.log.selected.is_some()) {
+            // Opening updates this tab, which is being updated: after it.
+            Some(open) => window.defer(cx, move |window, cx| open(window, cx)),
+            None => self.open_log_block_menu(window, cx),
+        }
+    }
+
+    /// Shift+F10 (and ↵ on a block without "Open") with the log itself
+    /// focused: the chosen block's menu, under the block, as a right-click
+    /// opens it.
     fn open_log_block_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self.log.selected.as_ref();
         let ix = chosen.and_then(|chosen| self.log.items.iter().position(|(key, _)| key == chosen));
@@ -404,7 +392,7 @@ impl QueryTab {
         let seq = e.seq;
         let id = SharedString::from(format!("log-{seq}"));
         let engine = e.engine.or(engine);
-        let mut block = LogBlock::new(id.clone(), text.sql.clone()).row_limit(ROWS_SHOWN);
+        let mut block = LogBlock::new(id.clone(), text.sql.clone());
         // A block built only to be measured has no colours to make.
         let known = engine.filter(|_| colour).map(|engine| self.log_styles(&text.sql, engine, cx));
         if let Some((styles, _)) = &known {
@@ -500,79 +488,27 @@ impl QueryTab {
         block
     }
 
-    /// The result bar and the grid (or its text), five rows until opened.
+    /// The result's first rows as a grid, over its count and "Open". A
+    /// result without rows is its count alone.
     fn with_result(&self, mut block: LogBlock, seq: u64, result: &KeptResult, cx: &Context<Self>) -> LogBlock {
-        let total = result.total;
-        let kept = result.cells.len() / result.columns.len();
-        let opened = self.log.opened.contains(&seq);
-        let raw = self.log.raw.contains(&seq);
-        let shown = REVEAL.drawn(opened).min(kept);
         let tab = cx.weak_entity();
-        block = block.rows(total, raw, move |ix, _, cx| {
-            _ = tab.update(cx, |this, cx| {
-                if ix == 1 {
-                    this.log.raw.insert(seq);
-                } else {
-                    this.log.raw.remove(&seq);
-                }
-                cx.notify();
-            });
+        block = block.opens(result.total, move |window, cx| {
+            _ = tab.update(cx, |this, cx| this.open_result(seq, window, cx));
         });
-        if raw {
-            for line in self.raw_lines(seq, result, shown).iter() {
-                block = block.raw_line(line.clone());
-            }
-        } else if let Some(grid) = self.log.grids.get(&seq) {
+        let shown = result.kept().min(ROWS_SHOWN);
+        if shown == 0 {
+            return block;
+        }
+        if let Some(grid) = self.log.grids.get(&seq) {
             let (height, grew) = grid.height(shown, cx);
             if grew {
                 self.log.refit.set(true);
             }
-            block = block.grid(self.grid_said(seq, result, shown, true), height, grid.element());
+            block.grid(self.grid_said(seq, result, shown, true), height, grid.element())
         } else {
             // Its turn comes in a frame or two: its box is held.
-            block = block.grid(self.grid_said(seq, result, shown, false), crate::mounted::estimated_height(shown, cx), div());
+            block.grid(self.grid_said(seq, result, shown, false), crate::mounted::estimated_height(shown, cx), div())
         }
-        if !opened {
-            let tab = cx.weak_entity();
-            block = block.row_cap(kept).show_all(total, !raw, move |_, _, cx| {
-                _ = tab.update(cx, |this, cx| this.open_log_result(seq, cx));
-            });
-            if self.log.folded == Some(seq) {
-                block = block.show_all_focus(&self.log.fold_focus);
-            }
-        } else {
-            let (foot, bar) = (cx.weak_entity(), cx.weak_entity());
-            block = block
-                .show_less(move |_, window, cx| {
-                    _ = foot.update(cx, |this, cx| this.fold_log_result(seq, true, window, cx));
-                })
-                .show_less_from_bar(move |_, window, cx| {
-                    _ = bar.update(cx, |this, cx| this.fold_log_result(seq, false, window, cx));
-                });
-            if total > kept {
-                block = block.capped(format!("Showing the first {kept} of {total} rows; the other {} are not kept here.", total - kept));
-            }
-        }
-        block
-    }
-
-    /// Every kept row of the result of statement `seq`.
-    fn open_log_result(&mut self, seq: u64, cx: &mut Context<Self>) {
-        self.log.opened.insert(seq);
-        self.log.grids.remove(&seq);
-        cx.notify();
-    }
-
-    /// The result back to its first rows. From its foot (or the menu) a head
-    /// above the view comes to the top; from its bar nothing scrolls. The
-    /// kept rows stay, and nothing runs.
-    fn fold_log_result(&mut self, seq: u64, from_foot: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.log.opened.remove(&seq);
-        self.log.grids.remove(&seq);
-        self.log.folded = Some(seq);
-        self.log.hold();
-        fold_in_place(&self.log.scroll, &self.log.items, &Key::Entry(seq), &mut self.log.seen.borrow_mut(), from_foot, &self.log.fold_focus, window, cx);
-        cx.notify();
     }
 
     /// Jnana's own statements, folded.
@@ -647,7 +583,7 @@ impl QueryTab {
             });
         }
         let Some(result) = seq.and_then(|seq| self.log.results.get(&seq)).filter(|r| !r.columns.is_empty()) else { return block };
-        let kept = result.cells.len() / result.columns.len();
+        let kept = result.kept();
         let (label_result, label_both): (SharedString, SharedString) = if result.total > kept {
             (format!("Copy first {kept} rows").into(), format!("Copy statement and first {kept} rows").into())
         } else {
@@ -656,10 +592,7 @@ impl QueryTab {
         // The rows' text is made when asked for, not every frame.
         let seq = seq.unwrap_or_default();
         let (one, two) = (cx.weak_entity(), cx.weak_entity());
-        // Opening and folding the result, after the copies: only where there
-        // is something to fold.
-        let fold = (result.total > ROWS_SHOWN).then(|| (self.log.opened.contains(&seq), cx.weak_entity()));
-        let block = block
+        block
             .action(label_result, move |_, window, cx| {
                 if let Some((rows, told)) = one.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(rows));
@@ -671,16 +604,7 @@ impl QueryTab {
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("{}\n\n{rows}", text.copied)));
                     say_not_shown(told, window, cx);
                 }
-            });
-        match fold {
-            None => block,
-            Some((true, tab)) => block.action("Show less", move |_, window, cx| {
-                _ = tab.update(cx, |this, cx| this.fold_log_result(seq, true, window, cx));
-            }),
-            Some((false, tab)) => block.action("Show all rows", move |_, _, cx| {
-                _ = tab.update(cx, |this, cx| this.open_log_result(seq, cx));
-            }),
-        }
+            })
     }
 
     /// The tab's Activity, in the place of a result.
@@ -773,7 +697,7 @@ impl QueryTab {
                 }
             }
             let Some(r) = self.log.results.get(&seq) else { continue };
-            let rows = REVEAL.drawn(self.log.opened.contains(&seq)).min(r.cells.len() / r.columns.len());
+            let rows = r.kept().min(ROWS_SHOWN);
             let rows = ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false };
             let grid = crate::mounted_grid(rows, window, cx);
             self.log.grids.insert(seq, grid);
@@ -792,6 +716,7 @@ impl QueryTab {
         let mut drawn_blocks: Vec<AnyElement> = Vec::new();
         let mut past = 0;
         let mut commands = None;
+        let mut opener = None;
         for (block, key) in blocks.iter().zip(&keys) {
             if let Some(height) = spacers.get(key) {
                 if matches!(block, Block::Unsent { current: None, .. }) {
@@ -843,6 +768,7 @@ impl QueryTab {
             };
             if selected {
                 commands = drawn.command_menu();
+                opener = drawn.opener();
             }
             let tab = cx.weak_entity();
             let key = key.clone();
@@ -859,6 +785,7 @@ impl QueryTab {
             );
         }
         self.log.commands = commands;
+        self.log.opener = opener;
         #[cfg(test)]
         {
             self.log.work.built = total - spaced;
@@ -923,6 +850,7 @@ impl QueryTab {
             .on_action(cx.listener(|this, _: &PrevBlock, _, cx| this.step_log_block(true, cx)))
             .on_action(cx.listener(|this, _: &NextBlock, _, cx| this.step_log_block(false, cx)))
             .on_action(cx.listener(|this, _: &OpenBlockMenu, window, cx| this.open_log_block_menu(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenBlockResult, window, cx| this.open_log_block_result(window, cx)))
             .on_action(cx.listener(|this, _: &FindInResults, window, cx| this.open_log_find(window, cx)))
             .on_action(cx.listener(|this, action: &CancelRun, window, cx| {
                 if this.log.find.is_some() {

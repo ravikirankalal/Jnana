@@ -278,6 +278,8 @@ pub struct ResultsGrid {
     header_menu: Option<HeaderMenu>,
     /// The data column whose column menu (the controls') is open.
     menu_column: Option<usize>,
+    /// No filter can be added: a tab opened on kept rows has none to run.
+    pub(crate) filterless: bool,
     /// The focus of the last header menu opened here: the grid stays live
     /// while it has the keyboard.
     menu_focus: Rc<RefCell<Option<FocusHandle>>>,
@@ -338,11 +340,30 @@ impl ResultsGrid {
             hovered_header: None,
             header_menu: None,
             menu_column: None,
+            filterless: false,
             menu_focus: Rc::default(),
             live: true,
             loaded_at: None,
             overflow: Rc::default(),
         }
+    }
+
+    /// A grid over rows Activity kept: the cells are shared, not copied.
+    pub(crate) fn of_kept(columns: Vec<jnana_db::Column>, cells: Arc<Vec<Option<Box<str>>>>, window: &mut Window, cx: &App) -> Self {
+        let rows = cells.len() / columns.len().max(1);
+        let mut grid = Self::from_result(ResultSet { columns, cells: Vec::new(), truncated: false });
+        grid.cells = cells;
+        grid.order = Arc::new((0..rows).collect());
+        grid.compact = (rows > 0).then_some(rows > COMPACT_OVER);
+        grid.filterless = true;
+        grid.size_columns(window, cx);
+        grid
+    }
+
+    /// Whether the rows here still begin with `cells`: false once a filter,
+    /// a sort on the server or an edit has replaced them.
+    pub(crate) fn holds(&self, cells: &[Option<Box<str>>]) -> bool {
+        self.cells.len() >= cells.len() && self.cells[..cells.len()] == *cells
     }
 
     /// The first `max` rows as the server sent them, their columns and how

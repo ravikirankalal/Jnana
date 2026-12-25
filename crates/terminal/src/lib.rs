@@ -79,8 +79,10 @@ actions!(
         /// ⌘↑ / ⌘↓: the block before or after.
         PrevBlock,
         NextBlock,
-        /// Shift+F10 (↵ too in a tab's Activity): the chosen block's menu.
+        /// Shift+F10: the chosen block's menu.
         OpenBlockMenu,
+        /// ↵ in a tab's Activity: the chosen block's result, else its menu.
+        OpenBlockResult,
         /// ⌃R: search History.
         SearchHistory,
         /// ⌘C with a block selected: the copy menu.
@@ -130,12 +132,12 @@ pub fn init(cx: &mut App) {
         ]);
     }
     // A query or table tab's Activity is a log of blocks too: the same keys
-    // step through it, and open a block's menu (↵ only there: a terminal's ↵
-    // is the prompt's).
+    // step through it, open a block's menu, and ↵ opens its result (only
+    // there: a terminal's ↵ is the prompt's).
     bindings.extend([
         key_binding("secondary-up", Box::new(PrevBlock), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-down", Box::new(NextBlock), Some(RESULTS_CONTEXT), cx),
-        key_binding("enter", Box::new(OpenBlockMenu), Some(RESULTS_CONTEXT), cx),
+        key_binding("enter", Box::new(OpenBlockResult), Some(RESULTS_CONTEXT), cx),
         key_binding("shift-f10", Box::new(OpenBlockMenu), Some(RESULTS_CONTEXT), cx),
     ]);
     bindings.extend([

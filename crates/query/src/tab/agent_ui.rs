@@ -200,6 +200,7 @@ impl QueryTab {
         let Some(ix) = number.checked_sub(1).and_then(|n| self.outputs.iter().position(|o| o.statement == Some(n))) else { return false };
         self.select_output(ix, window, cx);
         self.activity_front = false;
+        self.opened.leave();
         cx.notify();
         true
     }

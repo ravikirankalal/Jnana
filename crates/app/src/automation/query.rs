@@ -318,7 +318,10 @@ fn read_query(tab: &Entity<QueryTab>, args: &Value, cx: &App) -> Value {
         })).collect::<Vec<_>>(),
         "filters": { "filters": filters, "any": q.any, "sorts": q.sorts, "limit": q.limit, "table_sql": controls.table_sql() },
         "edit": { "availability": edit, "on": controls.is_edit_mode() },
-        "grid": t.shown_results().map(|table| grid_json(&table, &controls.agent_pending_changes(cx), offset, count, cx)),
+        // The tabs opened from Activity; "outputs" and "shown_output" stay
+        // the latest run's, and "grid" is what is on screen.
+        "opened": t.opened_summary().into_iter().map(|(name, from, kept, total, front)| json!({ "name": name, "from": from, "kept": kept, "rows": total, "front": front })).collect::<Vec<_>>(),
+        "grid": t.front_results().map(|table| grid_json(&table, &controls.agent_pending_changes(cx), offset, count, cx)),
     })
 }
 
@@ -410,7 +413,7 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
         }
         _ => {}
     }
-    let table = cx.update(|cx| tab.read(cx).shown_results()).ok_or("the tab shows no result with rows")?;
+    let table = cx.update(|cx| tab.read(cx).front_results()).ok_or("the tab shows no result with rows")?;
     match action.as_str() {
         "sort" | "filter" | "exclude" => {
             let (c, handler) = cx.update(|cx| {

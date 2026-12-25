@@ -96,7 +96,6 @@ pub struct LogBlock {
     offers: Vec<(SharedString, SharedString, OnClick)>,
     actions: Vec<(SharedString, OnClick)>,
     opens: Option<(usize, BlockOpen)>,
-    time_in_line: bool,
 }
 
 impl LogBlock {
@@ -134,7 +133,6 @@ impl LogBlock {
             offers: Vec::new(),
             actions: Vec::new(),
             opens: None,
-            time_in_line: false,
         }
     }
 
@@ -143,13 +141,6 @@ impl LogBlock {
     /// "Open". It takes the place of the result bar and "Show all".
     pub fn opens(mut self, rows: usize, on_open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.opens = Some((rows, Rc::new(on_open)));
-        self
-    }
-
-    /// The time taken is said on the result's line ([`Self::opens`], with at
-    /// least one row) instead of in the head.
-    pub fn time_in_line(mut self) -> Self {
-        self.time_in_line = true;
         self
     }
 
@@ -386,7 +377,6 @@ impl RenderOnce for LogBlock {
         let commands = self.command_menu();
         let open = self.opener();
         let result_rows = self.opens.as_ref().map(|(rows, _)| *rows);
-        let (head_took, line_took) = if self.time_in_line && result_rows.is_some_and(|rows| rows > 0) { (None, self.took) } else { (self.took, None) };
 
         let who = self.who.unwrap_or_else(|| {
             let (said, mark): (SharedString, AnyElement) = match &self.by {
@@ -422,7 +412,7 @@ impl RenderOnce for LogBlock {
         if let Some(at) = self.finished {
             head = head.time(BlockTime::finished(eid("at"), at));
         }
-        if let Some(took) = head_took {
+        if let Some(took) = self.took {
             head = head.time(BlockTime::taken(eid("took"), took));
         }
         head = head.outcome(match self.outcome {
@@ -495,10 +485,7 @@ impl RenderOnce for LogBlock {
         // A result read in a tab ends in its count and "Open", nothing else.
         if let Some(rows) = result_rows {
             let count = format!("{} row{}", jnana_db::fmt::count(rows as u64), if rows == 1 { "" } else { "s" });
-            let said = match &line_took {
-                Some(took) => format!("{count} \u{b7} {took}"),
-                None => count.clone(),
-            };
+            let said = count.clone();
             let line = h_flex()
                 .h(rems(UNIT_ROW))
                 .pl(rems(1.25))
@@ -722,17 +709,14 @@ mod tests {
             let seen = seen.clone();
             LogBlock::new("log", "DELETE FROM refunds RETURNING id;")
                 .outcome(MarkKind::InTransaction, "In transaction")
-                .took("6 ms")
-                .time_in_line()
                 .rows(10_000, false, |_, _, _| {})
                 .show_all(10_000, true, |_, _, _| {})
                 .opens(10_000, move |_, _| seen.set(seen.get() + 1))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("log-count").label(), Some("10,000 rows \u{b7} 6 ms"));
+            assert_eq!(window.find("log-count").label(), Some("10,000 rows"));
             assert!(window.try_find_by_label("Open 10,000 rows in a tab").is_some());
-            assert!(window.try_find("log-took").is_none(), "the time is on the line");
             assert!(window.try_find("log-bar").is_none() && window.try_find("log-show-all").is_none());
         });
         harness::act(cx, window, |window, cx| {
@@ -769,15 +753,13 @@ mod tests {
         }
     }
 
-    /// A SELECT of nothing says "0 rows" and nothing beside it; its time
-    /// stays in the head.
+    /// A SELECT of nothing says "0 rows" and nothing beside it.
     #[gpui_kit::test]
     fn no_rows_is_a_count_alone(cx: &mut TestAppContext) {
-        let window = harness::mount_sized(cx, 760., 200., |_, _| LogBlock::new("log", "SELECT 1 WHERE false;").took("4 ms").time_in_line().opens(0, |_, _| {}).into_any_element());
+        let window = harness::mount_sized(cx, 760., 200., |_, _| LogBlock::new("log", "SELECT 1 WHERE false;").opens(0, |_, _| {}).into_any_element());
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("log-count").label(), Some("0 rows"));
             assert!(window.try_find("log-open").is_none());
-            assert!(window.try_find("log-took").is_some());
         });
     }
 
