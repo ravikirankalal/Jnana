@@ -47,6 +47,14 @@ impl HandleBook {
         format!("{}{n}", kind.prefix())
     }
 
+    /// Tab `old`'s handle names tab `new` from now on (the same file, opened
+    /// again), whatever `new` had.
+    pub fn rebind(&mut self, kind: Kind, old: u64, new: u64) {
+        if let Some(n) = self.by_id.remove(&(kind, old)) {
+            self.by_id.insert((kind, new), n);
+        }
+    }
+
     /// The handle tab `id` has, if any.
     pub fn get(&self, kind: Kind, id: u64) -> Option<String> {
         self.by_id.get(&(kind, id)).map(|n| format!("{}{n}", kind.prefix()))

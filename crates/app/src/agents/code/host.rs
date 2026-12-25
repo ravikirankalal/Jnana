@@ -152,6 +152,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     // Its run and step go with the call: a statement its card lets run
     // after the run ended still carries them (QA pass 3, 64).
     args["_code_step"] = json!({ "run": id.to_string(), "n": n });
+    cx.update(|cx| super::super::tab_return::mark_step(&id.to_string(), &mut args, cx));
     // The step begins: in the run, and tagged in the session's tabs.
     cx.update(|cx| {
         let step = Step {

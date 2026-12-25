@@ -1001,6 +1001,14 @@ html { scroll-behavior: smooth; }
           <dt>Why</dt><dd>Every statement has a query, a result and a status, so it reads best as the Terminal reads; a tab beside the results gives it the room a docked strip did not.</dd>
         </dl>
       </div>
+      <div class="dec">
+        <h4><span>D36</span>Jnana opens the tab and the panels the work is in</h4>
+        <dl>
+          <dt>Decision</dt><dd>The user&#x27;s rule. <b>Tabs:</b> every agent step that acts or reads in a tab brings it forward (not while the user types, and a read never while they decide). A tab a call needs that isn&#x27;t there is brought back by <code>agents/tab_return.rs</code>: <code>run</code>, <code>ask_to_run</code>, <code>explain</code> and <code>export</code> with no terminal on the connection open one (<code>run</code> takes <code>connection</code>; without it, the only connection the session works on, else the only connected one, else a refusal naming the choices), and <code>read_file</code>, <code>edit_file</code>, <code>run_file</code> and the <code>table_*</code> tools reopen a closed file or table. The answer says so. A tab the user closed while the call ran or waited is never reopened by it. <b>Panels</b> (<code>workspace/panels_follow.rs</code>, a pure table): an agent in any tab shows the Agent page; the user in a table tab gets Database with the table revealed and Table details; in a query tab, Scripts with the file revealed; a terminal tab changes neither. A panel follows a change of worker or tab only, so one the user picks or hides stands until then, and an automatic opening is not saved as their layout. At launch with no connection open when Jnana was left, the sidebar opens on Connections; with one, nothing moves until someone works in a tab.</dd>
+          <dt>Why</dt><dd>Nothing an agent does should happen out of sight, and what is beside a tab should be about that tab, without fighting the user&#x27;s own choice.</dd>
+          <dt>Trade-off</dt><dd>Opening a table now opens Table details, narrowing the grid; the user closes it and it stays closed while on that tab.</dd>
+        </dl>
+      </div>
     </section>
 
     <section id="runtime">
@@ -1423,6 +1431,7 @@ html { scroll-behavior: smooth; }
         <li>The user opens a connection from the start view, the Connections page or the palette. A Production connection is connected only by its Connect click (the palette and tab switching bring its tab forward, nothing more). A connection that asks for its password asks first, then opens.</li>
         <li>When a connection opens, from here, from the sidebar or ⌘K, or because an agent called <code>open_terminal</code>, its remembered tabs are restored by one <code>restore_connection</code> path (D22): files, scratch, drafts, table tabs with their filters and terminals with their blocks (a saved Result history tab is skipped, phase 23). Nothing is restored if the user turned it off or ticked Forget these tabs when disconnecting. Orphan drafts are removed once, at launch.</li>
         <li>Each tab reads the server only when it is first shown.</li>
+        <li>With no connection open when Jnana was left (or a first start) the sidebar opens on Connections; otherwise the panels come back as they were left (D36).</li>
       </ol>
 
       <h3>Browsing and editing a table</h3>

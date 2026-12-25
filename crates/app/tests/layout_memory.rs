@@ -9,6 +9,21 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use jnana_ui::{OutputDock, PaneLayout};
 
+/// Left with no connection open, Jnana starts on Connections even when the
+/// sidebar was hidden.
+#[gpui_kit::test]
+fn a_hidden_sidebar_opens_on_connections_when_none_was_open(first: &mut TestAppContext, second: &mut TestAppContext) {
+    let _layout = own_layout();
+    let ui = boot_with(first, true);
+    ui.press(first, "secondary-b");
+    assert!(!ui.workspace.read_with(first, |ws, _| ws.is_sidebar_visible()));
+    let next = boot_bare(second, false);
+    assert_eq!(
+        next.workspace.read_with(second, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible())),
+        (jnana::workspace::SidebarView::Connections, true)
+    );
+}
+
 #[gpui_kit::test]
 fn dock_side_and_inspector_are_restored_by_a_new_workspace(first: &mut TestAppContext, second: &mut TestAppContext) {
     let _layout = own_layout();

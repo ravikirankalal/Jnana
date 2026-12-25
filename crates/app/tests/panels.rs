@@ -1,0 +1,290 @@
+//! Which side panels follow the user and an agent from tab to tab, and the
+//! tabs Jnana brings back for an agent's call: a terminal for `run`, a
+//! closed file or table. Through clicks, keys and the tools; no database.
+//!
+//! Run: `cargo test -p jnana --test app panels::`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use crate::common::*;
+use gpui_kit::{Task, TestAppContext};
+use jnana::workspace::{ShellCommand, SidebarView};
+use jnana_connections::{ConnectionRegistry, ProfileStore};
+use jnana_db::{ConnectionProfile, Engine};
+use serde_json::{Value, json};
+
+const AGENT: &str = "Claude Code";
+
+/// The sidebar's view, whether it shows, and whether Table details does.
+fn panels(ui: &Ui, cx: &mut TestAppContext) -> (SidebarView, bool, bool) {
+    ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible(), ws.is_inspector_visible()))
+}
+
+/// Long enough after a key for the user to count as not typing.
+fn pause(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+}
+
+fn command(ui: &Ui, cx: &mut TestAppContext, command: ShellCommand) {
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(command, window, cx)));
+}
+
+/// The test agent, registered, on the fixture's connection.
+fn agent(ui: &Ui, cx: &mut TestAppContext) {
+    let id = profile().id;
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(AGENT, id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.run_until_parked();
+    ui.look(cx, |_, _| ());
+}
+
+fn call(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Task<Result<Value, Value>> {
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, tool, args, cx))
+}
+
+fn pump(ui: &Ui, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    for _ in 0..800 {
+        if done(cx) {
+            return;
+        }
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        ui.look(cx, |_, _| ());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the call didn't get there");
+}
+
+fn wait_for(ui: &Ui, cx: &mut TestAppContext, task: Task<Result<Value, Value>>) -> Value {
+    let done: Rc<RefCell<Option<Value>>> = Rc::default();
+    let out = done.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let answer = task.await.unwrap_or_else(|refused| refused);
+            *out.borrow_mut() = Some(answer);
+        })
+        .detach()
+    });
+    pump(ui, cx, |_| done.borrow().is_some());
+    done.borrow_mut().take().expect("answered")
+}
+
+fn answer(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Value {
+    let task = call(ui, cx, tool, args);
+    wait_for(ui, cx, task)
+}
+
+fn open_file(ui: &Ui, cx: &mut TestAppContext, path: &str) -> Value {
+    answer(ui, cx, "open_file", json!({ "path": path, "text": "select 1;", "connection": PROFILE_NAME, "reason": "Count" }))
+}
+
+fn file_names(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    ui.tabs(cx).iter().filter_map(|t| t.read_with(cx, |t, _| t.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()))).collect()
+}
+
+#[gpui_kit::test]
+fn a_first_start_opens_on_connections(cx: &mut TestAppContext) {
+    let ui = boot_bare(cx, true);
+    assert_eq!(panels(&ui, cx), (SidebarView::Connections, true, false));
+}
+
+#[gpui_kit::test]
+fn the_panels_follow_the_users_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true), "a table tab: Database and Table details");
+    ui.press(cx, "secondary-t");
+    assert_eq!(panels(&ui, cx), (SidebarView::Scripts, true, true), "a query tab: Scripts, Table details as it was");
+    command(&ui, cx, ShellCommand::NewTerminal);
+    assert_eq!(panels(&ui, cx), (SidebarView::Scripts, true, true), "a terminal tab: both stay");
+}
+
+#[gpui_kit::test]
+fn a_panel_the_user_hid_stays_until_the_tab_changes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    command(&ui, cx, ShellCommand::ToggleSidebar);
+    command(&ui, cx, ShellCommand::ToggleDetails);
+    ui.click(cx, "path-table");
+    let (_, sidebar, details) = panels(&ui, cx);
+    assert!(!sidebar && !details, "the same tab: hidden stays hidden");
+    ui.open_table(cx, "public", "customers");
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true));
+}
+
+#[gpui_kit::test]
+fn connections_chosen_by_hand_stays_while_on_the_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    ui.click(cx, "path-table");
+    assert_eq!(panels(&ui, cx).0, SidebarView::Connections);
+}
+
+#[gpui_kit::test]
+fn an_agents_step_shows_the_agent_page_and_the_user_takes_the_panels_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let table = ui.open_table(cx, "public", "orders");
+    ui.press(cx, "secondary-t");
+    pause(cx);
+    // A table tab: the Agent page, Table details as it was.
+    answer(&ui, cx, "table_read", json!({ "file": table.entity_id().as_u64() }));
+    assert_eq!(ui.front(cx), table);
+    assert_eq!(panels(&ui, cx), (SidebarView::Agent, true, true));
+    // The user acts there.
+    ui.click(cx, "path-table");
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true));
+    // A query tab.
+    open_file(&ui, cx, "panels-agent.sql");
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
+    command(&ui, cx, ShellCommand::RunStatement);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Scripts, "the user ran there");
+    // The agent starts there again, and the user hides the panel: its next
+    // step on the same tab leaves it hidden.
+    pause(cx);
+    answer(&ui, cx, "read_file", json!({ "file": "panels-agent.sql" }));
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
+    command(&ui, cx, ShellCommand::ToggleSidebar);
+    answer(&ui, cx, "read_file", json!({ "file": "panels-agent.sql" }));
+    assert!(!panels(&ui, cx).1, "the user's hidden sidebar is kept");
+    // Another tab: it opens again.
+    open_file(&ui, cx, "panels-agent-2.sql");
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
+    assert!(panels(&ui, cx).1);
+}
+
+#[gpui_kit::test]
+fn nothing_an_agent_does_moves_the_view_or_a_panel_while_the_user_types(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let mine = ui.front(cx);
+    ui.type_text(cx, "select 2");
+    open_file(&ui, cx, "panels-typing.sql");
+    assert_eq!(ui.front(cx), mine);
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false));
+    // It catches up on the agent's next step after a pause.
+    pause(cx);
+    answer(&ui, cx, "read_file", json!({ "file": "panels-typing.sql" }));
+    assert_ne!(ui.front(cx), mine);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
+}
+
+#[gpui_kit::test]
+fn run_with_no_terminal_opens_one_on_the_only_connection_and_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let out = answer(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Count", "preview_ms": 0 }));
+    assert!(out["opened_terminal"].is_object(), "{out}");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().len()), 1, "{out}");
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
+    // The same terminal again.
+    let out = answer(&ui, cx, "run", json!({ "sql": "select 2;", "reason": "Count", "preview_ms": 0 }));
+    assert!(out.get("opened_terminal").is_none(), "{out}");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().len()), 1, "{out}");
+}
+
+#[gpui_kit::test]
+fn run_with_no_terminal_and_two_connections_asks_which(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let mut second = ConnectionProfile::new(Engine::Postgres);
+    second.name = "panels-second".into();
+    second.host = "127.0.0.1".into();
+    second.port = 1;
+    let id = second.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(second, cx)));
+    // A file on each: the session works on both.
+    open_file(&ui, cx, "panels-one.sql");
+    answer(&ui, cx, "open_file", json!({ "path": "panels-two.sql", "text": "select 1;", "connection": "panels-second", "reason": "Count" }));
+    let out = answer(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Count" }));
+    let message = out["message"].as_str().unwrap_or_default();
+    assert!(message.contains(PROFILE_NAME) && message.contains("panels-second") && message.contains("Nothing was run"), "{out}");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().len()), 0, "{out}");
+    // Named, it opens there.
+    let out = answer(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Count", "connection": "panels-second", "preview_ms": 0 }));
+    assert_eq!(out["opened_terminal"]["connection"], "panels-second", "{out}");
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
+}
+
+/// A write with no terminal open: the terminal opens and its card waits
+/// there.
+#[gpui_kit::test]
+fn a_write_with_no_terminal_waits_on_its_card_in_the_one_opened(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let run = call(&ui, cx, "run", json!({ "sql": "delete from t where id = 1;", "reason": "Tidy", "preview_ms": 0 }));
+    let terminal = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().first().cloned());
+    pump(&ui, cx, |cx| terminal(cx).is_some());
+    let tab = terminal(cx).expect("the terminal");
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|_| None));
+            t.force_link_state_for_test(Some(jnana_terminal::LinkState::Open));
+        })
+    });
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.awaits_approval()));
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.answer_approval(false, cx)));
+    let out = wait_for(&ui, cx, run);
+    assert_eq!(out["status"], "declined", "{out}");
+    assert!(out["opened_terminal"].is_object(), "{out}");
+}
+
+#[gpui_kit::test]
+fn a_closed_file_and_table_are_opened_again(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let opened = open_file(&ui, cx, "panels-closed.sql");
+    ui.press(cx, "secondary-w");
+    assert!(!file_names(&ui, cx).contains(&"panels-closed.sql".to_string()));
+    pause(cx);
+    let out = answer(&ui, cx, "read_file", json!({ "file": opened["handle"] }));
+    assert!(out["reopened"].is_object(), "{out}");
+    assert!(out["text"].as_str().is_some_and(|t| t.contains("select 1")), "{out}");
+    assert!(file_names(&ui, cx).contains(&"panels-closed.sql".to_string()));
+
+    let table = ui.open_table(cx, "public", "orders");
+    let id = table.entity_id().as_u64();
+    pause(cx);
+    answer(&ui, cx, "table_read", json!({ "file": id }));
+    ui.press(cx, "secondary-w");
+    pause(cx);
+    let out = answer(&ui, cx, "table_read", json!({ "file": id }));
+    assert!(out["reopened"].is_object(), "{out}");
+    assert!(ui.front(cx).read_with(cx, |t, _| t.is_table_tab()), "{out}");
+}
+
+/// Closed while the call ran: the user took it back.
+#[gpui_kit::test]
+fn a_file_closed_during_the_call_is_not_opened_again(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let opened = open_file(&ui, cx, "panels-taken.sql");
+    let batch = call(
+        &ui,
+        cx,
+        "batch",
+        json!({ "stop_on_error": false, "steps": [
+            { "tool": "edit_file", "args": { "file": opened["handle"], "start_line": 1, "text": "select 2;", "reason": "Change" } },
+            { "tool": "read_file", "args": { "file": opened["handle"] } },
+        ] }),
+    );
+    // The edit shows its lines for a moment before it changes them.
+    cx.run_until_parked();
+    ui.press(cx, "secondary-w");
+    let out = wait_for(&ui, cx, batch);
+    assert!(!file_names(&ui, cx).contains(&"panels-taken.sql".to_string()), "{out}");
+    assert!(out["results"][1].to_string().contains("may have closed it"), "{out}");
+    // A later call may open it.
+    pause(cx);
+    let out = answer(&ui, cx, "read_file", json!({ "file": opened["handle"] }));
+    assert!(out["reopened"].is_object(), "{out}");
+}

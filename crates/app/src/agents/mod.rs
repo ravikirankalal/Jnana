@@ -24,6 +24,7 @@
 //! - `hello.rs`: a client coming in (its hello, the allow dialog, the
 //!   connect news).
 //! - `status_pill.rs`: the status bar's connected pill.
+//! - `tab_return.rs`: a tab a call needs that isn't there, brought back.
 //! - `test_hooks.rs`: headless-test hooks (test builds only).
 //!
 //! Not here: any of the above's code; add new behaviour to the child that
@@ -74,6 +75,7 @@ mod session_state;
 pub mod sessions;
 mod socket;
 mod status_pill;
+pub(crate) mod tab_return;
 #[cfg(any(test, feature = "test-support"))]
 mod test_hooks;
 mod unknown_args;

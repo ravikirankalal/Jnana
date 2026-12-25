@@ -668,7 +668,7 @@ fn a_regular_tab_keeps_the_last_table_tab_in_the_inspector(cx: &mut TestAppConte
     assert_eq!(ui.inspected(cx), (customers_table(), Some("customers".into())), "the last table tab used");
     assert_eq!(ui.revealed(cx), customers_table(), "the sidebar keeps its table selected");
 
-    ui.press(cx, "secondary-i");
+    // Opening a table opened Table details (the panels follow the user).
     ui.look(cx, |w, _| {
         assert!(shown(w, "inspector-from-tab"));
         assert!(shown(w, "inspector-go-to-tab"));

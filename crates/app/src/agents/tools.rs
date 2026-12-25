@@ -14,6 +14,9 @@
 //! - `open`: `open_terminal`. `terminals`: which terminal a call uses.
 //! - `run_stages`: the steps around a run. `run_answer`: what its answer says.
 //! - `transaction`: what the agent is told about a transaction.
+//!
+//! A tab a call needs that isn't there (no terminal, a closed file or
+//! table) is brought back first by `super::tab_return`.
 
 use std::time::{Duration, Instant};
 
@@ -40,16 +43,16 @@ mod run_stages;
 mod block_json;
 pub(super) use block_json::{add_error_parts, block_json, db_error_of, line_column, run_blocked, run_by_word, step_name};
 mod open;
-use open::open_terminal;
+pub(super) use open::open_terminal;
 #[cfg(test)]
 pub(crate) use open::open_failed_outcome;
 #[cfg(test)]
 use open::{open_wait_over, opened_for, stopped_by_user_answer};
 mod terminals;
-pub(super) use terminals::{left_terminals, own_terminal, readable_terminal, runnable_terminal, too_many_terminals};
+pub(super) use terminals::{left_terminals, no_terminal, own_terminal, readable_terminal, runnable_terminal, too_many_terminals};
 use terminals::{Pick, adoptable, pick_terminal};
 #[cfg(test)]
-use terminals::{Left, may_adopt, no_terminal, terminal_key};
+use terminals::{Left, may_adopt, terminal_key};
 mod transaction;
 pub(crate) use transaction::since_clock;
 pub(super) use transaction::{ABORTED, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, uncommitted_elsewhere};
@@ -131,6 +134,9 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 }
 
 async fn run_marked(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // Where the user's closes stand as the call begins (`tab_return`).
+    let marked = cx.update(|cx| super::tab_return::mark(args, cx));
+    let args = &marked;
     let result = match cx.update(|cx| merged_connection_arg(args, cx)) {
         None => run_tool(client, tool, args, t, cx).await,
         Some((was, now, name)) => {
@@ -350,6 +356,21 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
     if matches!(tool, "run" | "run_file") && args.get("_request").is_none() {
         return run_within_wait(client, tool, args, t, cx).await;
     }
+    // No terminal to run in, or the file or table's tab is closed.
+    let Some(back) = Box::pin(super::tab_return::bring_back(client, tool, args, t, cx)).await? else {
+        return dispatch(client, tool, args, t, cx).await;
+    };
+    let (args, answer, note) = back.into_parts();
+    let mut result = match answer {
+        Some(answer) => answer,
+        None => dispatch(client, tool, &args, t, cx).await,
+    };
+    super::tab_return::Back::say(&note, &mut result);
+    result
+}
+
+/// Each tool's own run.
+async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     match tool {
         "list_connections" => Ok(cx.update(|cx| list_connections(client, cx))),
         // 17g: names the session (the gate before every other tool is the hub's).
@@ -359,6 +380,10 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
         "read_terminal" => {
             let tab = readable_terminal(client, args, t, cx)?;
             let since = args.get("since_block").and_then(Value::as_u64);
+            // A read is never held: it moves nothing while the user decides.
+            if super::hold::deciding(t, cx).is_none() {
+                show_tab(&tab, t, cx)?;
+            }
             Ok(cx.update(|cx| {
                 let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()));
                 let mut out = read(&tab, since, cx);
@@ -505,7 +530,7 @@ pub(super) fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 
 /// The connections an agent may see: every saved one, Production too
 /// (16 Dec: no access by environment).
-fn visible(cx: &App) -> Vec<(ConnectionProfile, AgentAccess)> {
+pub(super) fn visible(cx: &App) -> Vec<(ConnectionProfile, AgentAccess)> {
     ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| (p.clone(), access_of(p))).collect()
 }
 
@@ -1451,7 +1476,7 @@ async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target,
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
     // The terminal and its last block before the run, to say what ran
     // before the statement it stops at.
-    let before = cx.update(|cx| own_terminal(client, args, cx).ok().map(|tab| {
+    let before = cx.update(|cx| terminal_on(client, args, cx).ok().map(|tab| {
         let last = tab.read(cx).blocks().last().map_or(0, |b| b.id);
         (tab, last)
     }));
@@ -1479,6 +1504,14 @@ async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target,
             let mut out = needs_user(&id, true, choices);
             if let Some((tab, last)) = &before {
                 cx.update(|cx| stopped_at(&mut out, tab, *last, cx));
+            }
+            // Its terminal was opened for it: said now, not only when the
+            // request is collected.
+            if before.is_none()
+                && let Ok(tab) = cx.update(|cx| terminal_on(client, args, cx))
+            {
+                let opened = cx.update(|cx| json!({ "terminal": tab.read(cx).title().to_string(), "message": "You had no terminal there, so Jnana opened one." }));
+                out["opened_terminal"] = opened;
             }
             return Ok(out);
         }
@@ -1719,7 +1752,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in a terminal, your own (open_terminal first; the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both, as typed at its prompt: SQL statements (SQL writes go here: add or delete a row with INSERT or DELETE) or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; check says beforehand what a write needs): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). There is no autocommit: a write of yours is not committed, it stays in your own transaction (the answer says so, next: COMMIT) until you send COMMIT or ROLLBACK, which run without a second card; a failed write's aborted transaction needs ROLLBACK. A statement that takes effect at once (DDL on MySQL and Oracle; PostgreSQL VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) is saved as it runs, can't be rolled back, and is covered by its write's Allow; the PostgreSQL ones are refused while a transaction is open. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in a terminal, your own (the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both. With no terminal of yours on the connection (the one you name with connection; else the only one you work on, else the only connected one), Jnana opens one first, as open_terminal does, and the answer says so (opened_terminal). The terminal comes to the front as you run. It runs as typed at its prompt: SQL statements (SQL writes go here: add or delete a row with INSERT or DELETE) or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; check says beforehand what a write needs): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). There is no autocommit: a write of yours is not committed, it stays in your own transaction (the answer says so, next: COMMIT) until you send COMMIT or ROLLBACK, which run without a second card; a failed write's aborted transaction needs ROLLBACK. A statement that takes effect at once (DDL on MySQL and Oracle; PostgreSQL VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) is saved as it runs, can't be rolled back, and is covered by its write's Allow; the PostgreSQL ones are refused while a transaction is open. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1727,6 +1760,7 @@ pub fn tool_list() -> Vec<Value> {
                     "name": super::names::schema(),
                     "reason": { "type": "string", "description": "Why you run it, in one sentence the user will read." },
                     "terminal": terminal,
+                    "connection": { "type": "string", "description": "Which connection to run on (name or id): your latest terminal there, or one opened now. Leave it out to use your latest terminal." },
                     "wait_ms": { "type": "integer", "description": "How long to wait for it (default 120000)." },
                     "preview_ms": { "type": "integer", "description": "How long your input shows on your line before it runs (default 150, at most 3000)." },
                     "async": super::requests::async_schema(),

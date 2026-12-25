@@ -15,6 +15,7 @@
 //! - `rail.rs`: the view rail and the sidebar panel.
 //! - `status_bar.rs`: the status bar and its fit rules.
 //! - `update_ui.rs`: the "Update ready" item and the restart to update.
+//! - `panels_follow.rs`: which side panels follow who works in which tab.
 //! - the other children (`connection.rs`, `files.rs`, `terminal_ui.rs`,
 //!   `agent_*_ui.rs`, ...) each own one feature's part of the shell.
 //!
@@ -23,6 +24,7 @@
 
 mod agent_status_ui;
 mod agent_ui;
+mod panels_follow;
 mod path_bar;
 mod rail;
 mod status_bar;
@@ -303,6 +305,11 @@ pub struct Workspace {
     /// before any agent connected this run: its empty state shows, with
     /// the rail's icon (grey) while it is open.
     agent_forced: bool,
+    /// Who was last followed by the side panels, and where
+    /// (`panels_follow.rs`).
+    panels: panels_follow::Following<EntityId>,
+    /// While set, tabs brought forward move no panel.
+    panels_held: bool,
     /// QA Run 11b D1: each finished block of a terminal that closed, as the
     /// Agent panel read it, so its step keeps its outcome (Failed, its
     /// time) after the terminal is gone.
@@ -726,6 +733,8 @@ impl Workspace {
             sidebar_view: SidebarView::default(),
             agent_page_closed: Default::default(),
             agent_forced: false,
+            panels: Default::default(),
+            panels_held: false,
             agent_block_memo: HashMap::new(),
             save_status: None,
             save_status_clear: None,
@@ -796,6 +805,7 @@ impl Workspace {
         crate::menus::follow_full_screen(window, cx);
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
+        this.start_panels(cx);
         // Phase 15c: a pass at launch that ran before this window listened
         // still gets its one toast.
         cx.defer_in(window, |_, window, cx| crate::merge::toast_pass(window, cx));
@@ -1064,6 +1074,8 @@ impl Workspace {
             self.explorer.update(cx, |explorer, cx| explorer.table_opened(cx));
         }
         self.open_table_tab(connection, schema, name, window, cx);
+        // Chosen again while in front already.
+        self.user_acted(cx);
     }
 
     /// Brings the table tab of `schema.name` on `connection` to the front,
@@ -1204,6 +1216,7 @@ impl Workspace {
         if !self.show_sidebar {
             self.set_sidebar_visible(true, cx);
         }
+        self.panels_chosen(cx);
         cx.notify();
     }
 
@@ -1223,6 +1236,7 @@ impl Workspace {
     fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.show_sidebar = visible;
         PaneLayout::update(cx, |layout| layout.set_sidebar_visible(visible));
+        self.panels_chosen(cx);
         cx.notify();
     }
 
@@ -1357,6 +1371,8 @@ impl Workspace {
             }
         });
         for q in queries {
+            // An agent's running call never opens it again (`tab_return`).
+            crate::agents::tab_return::note_closed_tab(q.entity_id(), cx);
             self.last_table_tab.retain(|_, id| *id != q.entity_id());
             self.query_subscriptions.remove(&q.entity_id());
             self.nav.remove(q.entity_id());
@@ -1402,6 +1418,8 @@ impl Workspace {
     fn select_query_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.select_query(ix) {
             self.focus_front(window, cx);
+            // Chosen, in front already or not.
+            self.user_acted(cx);
             cx.notify();
         }
     }
@@ -1423,6 +1441,7 @@ impl Workspace {
                 terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
             }
             self.sync_table_context(cx);
+            self.user_came(cx);
             return;
         }
         match self.active_tab().cloned() {
@@ -1448,6 +1467,7 @@ impl Workspace {
             }
         }
         self.sync_table_context(cx);
+        self.user_came(cx);
     }
 
     /// Runs a shell command; the single owner of what each entry point does.
@@ -1455,11 +1475,13 @@ impl Workspace {
         match command {
             ShellCommand::RunStatement => {
                 if let Some(tab) = self.active_tab().cloned() {
+                    self.user_acted(cx);
                     tab.update(cx, |tab, cx| tab.run_statement(window, cx));
                 }
             }
             ShellCommand::RunScript => {
                 if let Some(tab) = self.active_tab().cloned() {
+                    self.user_acted(cx);
                     tab.update(cx, |tab, cx| tab.run_script(window, cx));
                 }
             }
@@ -1628,6 +1650,7 @@ impl Workspace {
     fn set_inspector_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.show_inspector = visible;
         PaneLayout::update(cx, |layout| layout.set_inspector_visible(visible));
+        self.panels_chosen(cx);
         cx.notify();
     }
 

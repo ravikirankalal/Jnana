@@ -82,6 +82,7 @@ pub(crate) fn claim_file(client: ClientId, file: &Entity<jnana_query::QueryTab>,
             h.hold(client, connection, cx);
         }
     });
+    super::tab_return::remember(client, file, cx);
     Ok(())
 }
 

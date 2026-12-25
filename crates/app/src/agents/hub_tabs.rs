@@ -36,6 +36,15 @@ impl Hub {
         Some(self.live.entry(token).or_default().book.assign(kind, id))
     }
 
+    /// A file tab opened again takes over the closed one's handle for
+    /// client `client` (it names the same file). Its handle now.
+    pub(crate) fn rebind_file(&mut self, client: ClientId, old: u64, new: u64) -> Option<String> {
+        let token = self.session_token(client)?;
+        let book = &mut self.live.entry(token).or_default().book;
+        book.rebind(handles::Kind::File, old, new);
+        Some(book.assign(handles::Kind::File, new))
+    }
+
     /// The handle tab `id` has for client `client`, if any.
     pub(crate) fn handle_of(&self, client: ClientId, kind: handles::Kind, id: u64) -> Option<String> {
         self.live_of(client)?.book.get(kind, id)

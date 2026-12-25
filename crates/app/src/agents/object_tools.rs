@@ -28,8 +28,8 @@ pub const TOOLS: [&str; 3] = ["describe", "search_objects", "explain"];
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     Some(match tool {
-        "describe" => describe(client, args, cx).await,
-        "search_objects" => search_objects(client, args, cx).await,
+        "describe" => describe(client, args, t, cx).await,
+        "search_objects" => search_objects(client, args, t, cx).await,
         "explain" => explain(client, args, t, cx).await,
         _ => return None,
     })
@@ -81,7 +81,7 @@ const MAX_DESCRIBE: usize = 20;
 
 /// Columns, keys, indexes and constraints of tables and views: `object`,
 /// or (14f) up to 20 `objects` in one answer.
-async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+async fn describe(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let names = describe_names(args)?;
     // `connection`, else the agent's terminal's: a named one needs no
     // terminal (and none is said there when the agent has none).
@@ -105,6 +105,7 @@ async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         let mut out = describe_one(&source, &all, &names[0]).await?;
         let title = format!("Described {}.{}", out["schema"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""));
         if let Some(tab) = &tab {
+            super::tools::show_tab(tab, t, cx)?;
             let (step, ix) = begin_step(tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
             outcome(tab, ix, format!("{} columns", out["columns"].as_array().map_or(0, Vec::len)), cx);
             out["step"] = json!(step);
@@ -124,6 +125,7 @@ async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     }
     let mut out = json!({ "objects": found });
     if let Some(tab) = &tab {
+        super::tools::show_tab(tab, t, cx)?;
         let (step, ix) = begin_step(tab, RunBy::Agent, &format!("Described {} objects", names.len()), &reason, AgentState::Idle, cx);
         outcome(tab, ix, if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) }, cx);
         out["step"] = json!(step);
@@ -199,7 +201,7 @@ pub(super) async fn describe_one(source: &MetaSource, all: &[DbObject], name: &s
 
 /// Tables and views whose name has every word of `query`; without words,
 /// all of them.
-async fn search_objects(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+async fn search_objects(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
@@ -213,6 +215,7 @@ async fn search_objects(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Re
         .collect();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let title = if query.is_empty() { "Listed tables and views".to_string() } else { format!("Searched for “{query}”") };
+    super::tools::show_tab(&tab, t, cx)?;
     let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
     outcome(&tab, ix, format!("{} found", hits.len()), cx);
     Ok(json!({
@@ -298,7 +301,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "explain",
-            "description": "The plan of one statement, run as EXPLAIN in your terminal (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. name is the statement's name, as for run (optional: Jnana names it when you leave it out; the answer says named_by). Returns the block like run.",
+            "description": "The plan of one statement, run as EXPLAIN in your terminal, opened when you have none (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. name is the statement's name, as for run (optional: Jnana names it when you leave it out; the answer says named_by). Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
                 "connection": { "type": "string", "description": "Instead of terminal: your terminal on this connection." },

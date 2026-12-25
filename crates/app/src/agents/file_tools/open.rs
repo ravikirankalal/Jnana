@@ -318,7 +318,7 @@ fn note_user_opened(id: gpui_kit::EntityId, cx: &mut gpui_kit::App) {
     }
 }
 
-fn note_agent_opened(id: gpui_kit::EntityId, cx: &mut gpui_kit::App) {
+pub(in crate::agents) fn note_agent_opened(id: gpui_kit::EntityId, cx: &mut gpui_kit::App) {
     cx.default_global::<UserOpened>().agents.insert(id);
 }
 

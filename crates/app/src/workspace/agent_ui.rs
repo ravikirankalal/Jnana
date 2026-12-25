@@ -170,14 +170,19 @@ impl Workspace {
     /// there in the bar with the agent's mark, and what they type in stays in
     /// front with the keyboard.
     pub(super) fn holding_view<R>(&mut self, window: &mut Window, cx: &mut Context<Self>, open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> R) -> R {
+        // No panel moves for what comes forward here: the caller says
+        // whether the agent works in it (`agent_works`).
         if !crate::typing::user_typing(window, cx) {
-            return open(self, window, cx);
+            return self.holding_panels(|this| open(this, window, cx));
         }
         let connection = self.conns.active_id();
+        if let Some(connection) = connection {
+            self.keep_panels(connection, cx);
+        }
         let other = self.conns.front_other();
         let query = self.active_tab().cloned();
         let focused = window.focused(cx);
-        let out = open(self, window, cx);
+        let out = self.holding_panels(|this| open(this, window, cx));
         if let Some(connection) = connection {
             self.conns.activate(connection);
             match (other, &query) {
@@ -202,32 +207,45 @@ impl Workspace {
     /// The tab an agent acts in comes to the front, every time: an agent
     /// never works in a tab the user can't see (the user's rule). Nothing
     /// moves, and focus stays, when it is in front already, or while the
-    /// user is typing elsewhere (it waits in the bar).
+    /// user is typing elsewhere (it waits in the bar). The sidebar turns to
+    /// the Agent page with it (`panels_follow.rs`).
     pub(crate) fn show_agent_file(&mut self, tab: &Entity<jnana_query::QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab() == Some(tab) || crate::typing::user_typing(window, cx) {
+        if crate::typing::user_typing(window, cx) {
+            if let Some(connection) = tab.read(cx).connection(cx) {
+                self.keep_panels(connection, cx);
+            }
             return;
         }
-        self.show_tab(tab.entity_id(), window, cx);
+        if self.active_tab() != Some(tab) {
+            self.holding_panels(|this| this.show_tab(tab.entity_id(), window, cx));
+        }
+        self.agent_works(tab.entity_id(), window, cx);
     }
 
     /// The query tab showing `path` on `connection`, opening it (in front)
     /// when none does.
     pub(crate) fn open_agent_file(&mut self, connection: Uuid, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
         self.holding_view(window, cx, |this, window, cx| this.open_script(connection, path, window, cx));
-        self.conns.get(connection).and_then(|c| c.all().find(|q| crate::scripts::tab_file(q, cx).as_deref() == Some(path)).cloned())
+        let tab = self.conns.get(connection).and_then(|c| c.all().find(|q| crate::scripts::tab_file(q, cx).as_deref() == Some(path)).cloned());
+        if let Some(tab) = &tab {
+            self.agent_works(tab.entity_id(), window, cx);
+        }
+        tab
     }
 
     /// 17l `open_file` with no path: a new untitled query tab on
     /// `connection` (as ⌘T), held by `agent`, in front.
     pub(crate) fn open_agent_untitled(&mut self, connection: Uuid, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
         jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
-        self.holding_view(window, cx, |this, window, cx| {
+        let tab = self.holding_view(window, cx, |this, window, cx| {
             this.open_conn_tab(connection, window, cx);
             jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
             let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_untitled(connection, agent, window, cx));
             this.add_tab(connection, tab.clone(), window, cx);
-            Some(tab)
-        })
+            tab
+        });
+        self.agent_works(tab.entity_id(), window, cx);
+        Some(tab)
     }
 
     /// 17l `open_table`: the table's tab on `connection` (one per table and
@@ -245,17 +263,19 @@ impl Workspace {
         jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
         let target = jnana_query::TableTarget::new(schema.to_string(), name.to_string());
         let existing = self.conns.get(connection).and_then(|c| c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned());
-        self.holding_view(window, cx, |this, window, cx| {
+        let (tab, opened) = self.holding_view(window, cx, |this, window, cx| {
             if let Some(tab) = existing {
                 this.open_table_tab(connection, schema.to_string().into(), name.to_string().into(), window, cx);
-                return Some((tab, false));
+                return (tab, false);
             }
             this.open_conn_tab(connection, window, cx);
             jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
             let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_table(connection, target, agent, window, cx));
             this.add_tab(connection, tab.clone(), window, cx);
-            Some((tab, true))
-        })
+            (tab, true)
+        });
+        self.agent_works(tab.entity_id(), window, cx);
+        Some((tab, opened))
     }
 
     /// Query tabs an allowed agent may use: every open one (board AN: no
@@ -266,14 +286,15 @@ impl Workspace {
 
     pub(crate) fn show_agent_tab(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let connection = tab.read(cx).connection();
-        if self.conns.active_id() == Some(connection) && self.conns.front_other() == Some(tab.entity_id().as_u64()) {
-            return;
-        }
         // Typing elsewhere: it waits in the bar.
         if crate::typing::user_typing(window, cx) {
+            self.keep_panels(connection, cx);
             return;
         }
-        self.select_terminal(tab, window, cx);
+        if self.conns.active_id() != Some(connection) || self.conns.front_other() != Some(tab.entity_id().as_u64()) {
+            self.holding_panels(|this| this.select_terminal(tab, window, cx));
+        }
+        self.agent_works(tab.entity_id(), window, cx);
     }
 
     /// A Step chip, a block's label, the query tab's step chip (EP4): the
@@ -442,6 +463,15 @@ impl Workspace {
     /// terminal comes forward scrolled to the block, which flashes; a file
     /// step's file tab comes forward.
     pub(super) fn show_agent_entry_in_place(&mut self, connection: Uuid, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // The user goes there from the Agent panel: the panel stays.
+        self.holding_panels(|this| this.go_to_agent_entry(connection, ix, window, cx));
+        if let Some((_, id, _)) = self.front_tab(cx) {
+            self.panels.settle(id);
+        }
+        cx.notify();
+    }
+
+    fn go_to_agent_entry(&mut self, connection: Uuid, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let statement = AgentSteps::try_global(cx).and_then(|s| s.read(cx).entries(connection).get(ix).and_then(|e| agent_log::statement_number(&e.title)));
         match self.agent_target(connection, ix, cx) {
             Some(Target::File(id)) => {
@@ -465,7 +495,6 @@ impl Workspace {
             }
             None => {}
         }
-        cx.notify();
     }
 
     /// A step brought forward from elsewhere (a strip, the pill, a

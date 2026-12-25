@@ -11,6 +11,7 @@ mod common;
 use common::*;
 use gpui_kit::TestAppContext;
 use jnana::restore::SESSION_FILE;
+use jnana::workspace::SidebarView;
 use jnana_db::{ConnectionProfile, Engine, Environment};
 use jnana_ui::status::ConnState;
 use uuid::Uuid;
@@ -27,7 +28,7 @@ fn production() -> ConnectionProfile {
 }
 
 #[gpui_kit::test]
-fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut TestAppContext) {
+fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut TestAppContext, next: &mut TestAppContext) {
     let dir = config_dir().to_path_buf();
     let shop = profile().clone();
     let prod = production();
@@ -70,4 +71,13 @@ fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut Tes
     }
     assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)), "Production in front asks before connecting");
     ui.look(cx, |w, _| assert!(!shown(w, "start-view"), "the restored connections, not the start view"));
+    // Connections were open when Jnana was left: restoring them moves no
+    // panel.
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible())), (SidebarView::Database, true));
+
+    // Left with the sidebar hidden: it stays hidden.
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ToggleSidebar, window, cx)));
+    let again = boot_bare(next, false);
+    assert!(!again.workspace.read_with(next, |ws, _| ws.is_sidebar_visible()));
 }

@@ -27,10 +27,10 @@ pub const RESOURCE_CALLS: [&str; 2] = ["resources_list", "resource_read"];
 const MAX_COLUMNS: usize = 100;
 const MAX_DEPTH: u64 = 3;
 
-pub(super) async fn run(client: ClientId, tool: &str, args: &Value, _t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     Some(match tool {
-        "search_columns" => search_columns(client, args, cx).await,
-        "relations" => relations(client, args, cx).await,
+        "search_columns" => search_columns(client, args, t, cx).await,
+        "relations" => relations(client, args, t, cx).await,
         "resources_list" => Ok(resources_list(cx)),
         "resource_read" => resource_read(args, cx).await,
         _ => return None,
@@ -104,7 +104,7 @@ pub fn column_matches(name: &str, data_type: &str, words: &[String], types: &[St
     words.iter().all(|w| name.contains(w.as_str())) && (types.is_empty() || types.iter().any(|t| data_type.contains(t.as_str())))
 }
 
-async fn search_columns(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+async fn search_columns(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim().to_string();
     // "customer id" also finds customer_id.
     let words: Vec<String> = query.split(|c: char| c.is_whitespace() || c == '_').filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
@@ -132,6 +132,7 @@ async fn search_columns(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Re
         .collect();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let title = if query.is_empty() { format!("Searched columns of type {}", types.join(", ")) } else { format!("Searched columns for “{query}”") };
+    super::tools::show_tab(&tab, t, cx)?;
     let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
     super::object_tools::outcome(&tab, ix, format!("{} found", hits.len()), cx);
     Ok(json!({
@@ -144,7 +145,7 @@ async fn search_columns(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Re
     }))
 }
 
-async fn relations(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+async fn relations(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let name = str_arg(args, "object").ok_or_else(|| bad_args("object", "\"object\" is required: a table, as name or schema.name"))?.to_string();
     let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(1);
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
@@ -157,6 +158,7 @@ async fn relations(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     let full = format!("{}.{}", object.schema, object.name);
     let (references, referenced_by) = around(&edges, &full, depth);
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    super::tools::show_tab(&tab, t, cx)?;
     let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Looked up the relations of {full}"), &reason, AgentState::Idle, cx);
     super::object_tools::outcome(&tab, ix, format!("{} references, {} referenced by", references.len(), referenced_by.len()), cx);
     Ok(json!({
