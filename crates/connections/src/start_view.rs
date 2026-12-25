@@ -185,6 +185,29 @@ impl StartView {
         });
     }
 
+    /// The page draws one of its two fields: the paste field while it is
+    /// empty, else the find field. When a connection arrives (or the last one
+    /// goes) under the user's typing, the keys and what is typed so far move
+    /// to the one drawn, so no letter is lost.
+    fn keep_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (drawn, gone) = if Self::nothing(cx) { (self.paste.clone(), self.find.clone()) } else { (self.find.clone(), self.paste.clone()) };
+        if !gone.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let typed = gone.read(cx).value().to_string();
+        if !typed.is_empty() {
+            self.clear(&gone, window, cx);
+            self.lengths.insert(drawn.entity_id(), typed.chars().count());
+            // Masked first where either field would mask it.
+            let secret = logic::may_hold_secret(&typed) || logic::find_may_hold_secret(&typed);
+            drawn.update(cx, |s, cx| {
+                s.set_masked(secret, window, cx);
+                s.set_value(typed, window, cx);
+            });
+        }
+        drawn.focus_handle(cx).focus(window, cx);
+    }
+
     /// A readable connection string pasted into either field, or typed and
     /// entered, opens the New connection form with it; Enter on anything
     /// else connects the lit row. A field holding what could be a password
@@ -590,6 +613,7 @@ impl Render for StartView {
             scanned,
         };
 
+        self.keep_typing(window, cx);
         let mut parts = vec![head::title()];
         if Self::nothing(cx) {
             parts.push(self.render_nothing(cx));
@@ -775,6 +799,24 @@ mod tests {
 
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
         shows(cx, "db.local/postgres, open now", "Go to tab");
+    }
+
+    /// On an empty page the paste field has the keys; a connection found
+    /// meanwhile puts the find field in its place, and no letter is lost.
+    #[gpui_kit::test]
+    fn typing_goes_on_when_the_first_connection_arrives(cx: &mut TestAppContext) {
+        let window = open(cx);
+        act(cx, window, |window, cx| window.click("start-paste", cx));
+        cx.simulate_input(window, "sh");
+        cx.run_until_parked();
+        saved(cx, "Shop");
+        act(cx, window, |window, _| assert_eq!(window.find("start-find").value(), Some("sh"), "what was typed came along"));
+        cx.simulate_input(window, "op");
+        cx.run_until_parked();
+        act(cx, window, |window, _| {
+            assert_eq!(window.find("start-find").value(), Some("shop"));
+            assert_eq!(window.find("start-find").focused(), Some(true));
+        });
     }
 
     /// What is typed into the find field is masked as soon as it could hold
