@@ -4522,6 +4522,12 @@ fn live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit() {
             assert_eq!((t.rows_changed, t.uncounted()), (0, true), "{sql}: no number that isn't one");
             step("roll back", conn.rollback(t.id)).await.expect("rollback");
         }
+        // One that ends the open transaction itself says so.
+        script(&conn, "UPDATE jnana_prog SET id = 40 WHERE id = 4", 100).await;
+        assert!(conn.snapshot().txn.is_some(), "the write waits for Commit");
+        let got = script(&conn, "BEGIN NOT ATOMIC COMMIT; END", 100).await;
+        assert!(conn.snapshot().txn.is_none(), "{got:?}");
+        assert!(got.iter().any(|r| r.note.as_deref().is_some_and(|n| n.contains("ended the open transaction (1 write)"))), "{got:?}");
         done(&conn, "DROP PROCEDURE jnana_reads").await;
         done(&conn, "DROP PROCEDURE jnana_writes").await;
         done(&conn, "DROP PROCEDURE jnana_writes_and_reads").await;

@@ -926,6 +926,11 @@ impl UserSession {
         if !lost && !server_rolled_back && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {
             let verb = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
             let ends = matches!(step, session::TxnStep::Commits | session::TxnStep::RollsBack);
+            let what = |writes: usize, uncounted: bool| match writes {
+                _ if uncounted => "writes not counted".to_string(),
+                1 => "1 write".to_string(),
+                n => format!("{} writes", crate::fmt::count(n as u64)),
+            };
             let told = match (verb.as_str(), held) {
                 ("COMMIT", None) if ends && !failed => Some("No transaction was open, so there was nothing to commit.".to_string()),
                 ("ROLLBACK", None) if ends && !failed => Some("No transaction was open, so there was nothing to roll back.".to_string()),
@@ -937,12 +942,15 @@ impl UserSession {
                         && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens)
                         && open_after != in_txn =>
                 {
-                    let what = match writes {
-                        _ if uncounted => "writes not counted".to_string(),
-                        1 => "1 write".to_string(),
-                        n => format!("{} writes", crate::fmt::count(n as u64)),
-                    };
-                    Some(format!("This statement committed the open transaction ({what})."))
+                    Some(format!("This statement committed the open transaction ({}).", what(writes, uncounted)))
+                }
+                // A procedure or block with a COMMIT or ROLLBACK of its own:
+                // the server only says that none is open any more, not which.
+                (_, Some((writes, uncounted))) if (writes > 0 || uncounted) && step_ends_nothing(step) && open_after != in_txn => {
+                    Some(format!(
+                        "This statement ended the open transaction ({}) with a COMMIT or ROLLBACK of its own. The server doesn't say which: check what was saved.",
+                        what(writes, uncounted)
+                    ))
                 }
                 _ => None,
             };
@@ -1358,6 +1366,11 @@ fn closes_guard(purpose: session::Purpose, stmt: &str) -> bool {
         // A stopped read still leaves the edit transaction usable.
         session::Purpose::Statement => stmt == UNDO_READ,
     }
+}
+
+/// Whether the statement's own words end no transaction.
+fn step_ends_nothing(step: session::TxnStep) -> bool {
+    matches!(step, session::TxnStep::None | session::TxnStep::Opens)
 }
 
 /// The savepoint a read in the grid's edit transaction runs behind.
