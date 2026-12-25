@@ -1,7 +1,8 @@
 //! SegmentedChoice: pick one of a few options in a row, the kit's segmented
 //! tab bar as Jnana draws it (board "bands-notes-segments", 19 Dec 2026): a
-//! muted track with the chosen option raised on it. Options are words, or an
-//! icon with the words as its name (Pills | SQL). It is as wide as its
+//! muted track with the chosen option raised on it. Options are words, an
+//! icon with the words as its name (Pills | SQL), or marks before the words
+//! (the connection dialog's engines, board "connection-form"). It is as wide as its
 //! options; `fill()` makes it span the row, sharing the spare width. Its
 //! `<id>-value` node says which option is chosen ("Grid selected, of Grid,
 //! Raw"), which the kit's tab bar does not.
@@ -28,7 +29,7 @@ type OnChange = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct SegmentedChoice {
     id: SharedString,
-    options: Vec<(SharedString, Option<Icon>)>,
+    options: Vec<(SharedString, Option<Icon>, Vec<Icon>)>,
     selected: usize,
     fill: bool,
     in_row: bool,
@@ -50,13 +51,20 @@ impl SegmentedChoice {
 
     /// An option shown as its words.
     pub fn option(mut self, label: impl Into<SharedString>) -> Self {
-        self.options.push((label.into(), None));
+        self.options.push((label.into(), None, Vec::new()));
+        self
+    }
+
+    /// An option shown as its marks, then its words (two marks where one
+    /// option covers two products: MySQL and MariaDB).
+    pub fn marked_option(mut self, label: impl Into<SharedString>, marks: impl IntoIterator<Item = Icon>) -> Self {
+        self.options.push((label.into(), None, marks.into_iter().collect()));
         self
     }
 
     /// An option shown as an icon; `label` is its accessible name.
     pub fn icon_option(mut self, label: impl Into<SharedString>, icon: impl Into<Icon>) -> Self {
-        self.options.push((label.into(), Some(icon.into())));
+        self.options.push((label.into(), Some(icon.into()), Vec::new()));
         self
     }
 
@@ -74,18 +82,20 @@ impl RenderOnce for SegmentedChoice {
         let on_change = self.on_change;
         // Which option is chosen, for assistive tech and the live tree: the
         // kit's tab bar names its options but not its selection.
-        let words: Vec<SharedString> = self.options.iter().map(|(label, _)| label.clone()).collect();
+        let words: Vec<SharedString> = self.options.iter().map(|(label, _, _)| label.clone()).collect();
         let said = format!("{} selected, of {}", words.get(self.selected).map(SharedString::as_ref).unwrap_or(""), words.iter().map(SharedString::as_ref).collect::<Vec<_>>().join(", "));
         let value_id = SharedString::from(format!("{}-value", self.id));
         let bar = TabBar::new(SharedString::from(self.id))
             .segmented()
             .selected_index(self.selected)
             .on_click(move |ix, window, cx| on_change(*ix, window, cx))
-            .children(self.options.into_iter().map(|(label, icon)| {
+            .children(self.options.into_iter().map(|(label, icon, marks)| {
                 let tab = Tab::new().aria_label(label.clone());
                 let tab = match icon {
                     Some(icon) => tab.icon(icon),
-                    None => tab.label(label),
+                    None if marks.is_empty() => tab.label(label),
+                    // The kit's tab draws an icon or a label, not both.
+                    None => tab.child(h_flex().gap_1p5().items_center().children(marks).child(label)),
                 };
                 // The words never clip; a filled row shares what is left.
                 if fill { tab.flex_grow_1().flex_shrink_0() } else { tab.flex_shrink_0() }
@@ -120,6 +130,17 @@ mod tests {
         let fill = harness::mount(cx, |_, _| choice(true));
         let fill_width = harness::look(cx, fill, |window, _| window.find_by_label("Any of").bounds().right() - window.find_by_label("All of").bounds().left());
         assert!(fill_width > fit_width, "filled shares the row's spare width");
+    }
+
+    #[gpui_kit::test]
+    fn a_marked_option_is_named_by_its_words_and_takes_room_for_its_marks(cx: &mut TestAppContext) {
+        let plain = harness::mount(cx, |_, _| SegmentedChoice::new("plain", 0, |_, _, _| {}).option("Oracle").option("Other").into_any_element());
+        let bare = harness::look(cx, plain, |window, _| window.find_by_label("Other").bounds().left() - window.find_by_label("Oracle").bounds().left());
+        let marked = harness::mount(cx, |_, _| {
+            SegmentedChoice::new("marked", 0, |_, _, _| {}).marked_option("Oracle", [Icon::new(AppIcon::Query)]).option("Other").into_any_element()
+        });
+        let with_mark = harness::look(cx, marked, |window, _| window.find_by_label("Other").bounds().left() - window.find_by_label("Oracle").bounds().left());
+        assert!(with_mark > bare, "the mark has its room beside the words");
     }
 
     /// The tree says which option is chosen.

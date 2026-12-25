@@ -74,7 +74,8 @@ impl RenderOnce for AddressLine {
         let lit: Vec<(Range<usize>, HighlightStyle)> = if empty { Vec::new() } else { self.lit.into_iter().map(|range| (range, style)).collect() };
         let id = self.id;
         let on_copy = self.on_copy;
-        let copy = IconButton::new(format!("{id}-copy"), AppIcon::Copy, "Copy connection string")
+        // Its word beside the icon: a 24 px target.
+        let copy = IconButton::labelled(format!("{id}-copy"), AppIcon::Copy, "Copy")
             .tooltip("Copy connection string · password left out")
             .when(empty, |b| b.disabled_because("nothing to copy yet"))
             .when_some(on_copy, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)));
@@ -128,7 +129,10 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(harness::labels(window), ["postgres://app@db.example.com:5432/shop", "Paste a connection string"]);
+            let said = harness::labels(window);
+            for line in ["postgres://app@db.example.com:5432/shop", "Paste a connection string"] {
+                assert!(said.iter().any(|w| w == line), "{line}: {said:?}");
+            }
             assert_eq!(window.find("full").bounds().size.height, window.find("empty").bounds().size.height, "the same height empty or full");
             assert!(window.try_find("full-copy").is_some() && window.try_find("empty-copy").is_some(), "the button keeps its place");
         });

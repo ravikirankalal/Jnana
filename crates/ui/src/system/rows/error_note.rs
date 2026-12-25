@@ -34,10 +34,9 @@ impl ErrorNote {
         Self { key: key.into(), title: title.into(), body: SharedString::default(), fix: None, quiet: Vec::new(), clamped: false }
     }
 
-    /// For a place of a fixed height (board "connection-form"): the title
-    /// keeps to one line and the body to two, each cut with an ellipsis, so
-    /// the actions stay where they are. The owner offers the whole text
-    /// ("Copy details").
+    /// For a band of a fixed height (board "connection-form"): two lines, the
+    /// title and the body each cut with an ellipsis, and the actions at the
+    /// right, 24 px tall. The owner offers the whole text ("Copy details").
     pub fn clamped(mut self) -> Self {
         self.clamped = true;
         self
@@ -68,22 +67,31 @@ impl RenderOnce for ErrorNote {
         let part = |name: &str| SharedString::from(format!("{key}-{name}"));
         let has_actions = self.fix.is_some() || !self.quiet.is_empty();
         let link = Tone::Agent.fg(cx);
-        let fix = self.fix.map(|(text, on_click)| Button::new(part("fix")).outline().xsmall().label(text).on_click(move |e, w, cx| on_click(e, w, cx)));
+        let clamped = self.clamped;
+        let fix = self.fix.map(|(text, on_click)| {
+            let button = Button::new(part("fix")).outline().xsmall().label(text).on_click(move |e, w, cx| on_click(e, w, cx));
+            button.when(clamped, |b| b.h(rems(1.6)))
+        });
         let quiet = self.quiet.into_iter().enumerate().map(|(n, (text, on_click))| {
-            Button::new(part(&format!("action-{n}"))).ghost().xsmall().label(text).text_color(link).on_click(move |e, w, cx| on_click(e, w, cx))
+            let button = Button::new(part(&format!("action-{n}"))).ghost().xsmall().label(text).text_color(link).on_click(move |e, w, cx| on_click(e, w, cx));
+            button.when(clamped, |b| b.h(rems(1.6)))
         });
         let body = self.body;
-        let clamped = self.clamped;
         let title = words(self.title).id(part("error")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM).text_color(Tone::Danger.fg(cx));
-        v_flex()
+        let text = v_flex()
             .min_w_0()
             .gap(rems(2. / 15.))
             .child(title.when(clamped, |t| t.truncate()))
             .when(!body.is_empty(), |col| {
                 let body = words(body).id(part("error-body")).text_xs().line_height(phi()).text_color(Tone::Normal.fg(cx));
-                col.child(body.when(clamped, |b| b.line_clamp(2).text_ellipsis()))
-            })
-            .when(has_actions, |col| col.child(h_flex().gap(rems(10. / 15.)).pt(rems(2. / 15.)).children(fix).children(quiet)))
+                col.child(body.when(clamped, |b| b.truncate()))
+            });
+        let actions = has_actions.then(|| h_flex().flex_none().gap(rems(10. / 15.)).children(fix).children(quiet));
+        if clamped {
+            h_flex().w_full().min_w_0().gap_3().items_center().child(text.flex_1()).children(actions).into_any_element()
+        } else {
+            text.children(actions.map(|row| row.pt(rems(2. / 15.)))).into_any_element()
+        }
     }
 }
 
@@ -98,7 +106,8 @@ mod tests {
     use super::*;
     use crate::system::harness;
 
-    /// A clamped note with a long body is shorter than the same note unclamped.
+    /// A clamped note with a long body is shorter than the same note unclamped,
+    /// and its actions stand at the right of its words.
     #[gpui_kit::test]
     fn a_clamped_note_keeps_a_long_error_to_its_place(cx: &mut TestAppContext) {
         use gpui_kit::component::v_flex;
@@ -108,13 +117,15 @@ mod tests {
             let long = "Nothing answers on port 6543 and the server did not say why. ".repeat(12);
             let boxed = |id: &'static str, note: ErrorNote| gpui_kit::div().id(id).test_support().w_full().child(note);
             v_flex()
-                .w(px(240.))
+                .w(px(360.))
                 .child(boxed("free", ErrorNote::new("a", "Can't reach db:6543.").body(long.clone())))
-                .child(boxed("cut", ErrorNote::new("b", "Can't reach db:6543.").body(long).clamped()))
+                .child(boxed("cut", ErrorNote::new("b", "Can't reach db:6543.").body(long).clamped().fix("Retry", |_, _, _| {})))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert!(window.find("cut").bounds().size.height < window.find("free").bounds().size.height, "clamped to two lines of body");
+            assert!(window.find("cut").bounds().size.height < window.find("free").bounds().size.height, "kept to two lines");
+            let (words, fix) = (window.find("b-error-body").bounds(), window.find("b-fix").bounds());
+            assert!(fix.left() >= words.right() && fix.top() < words.bottom(), "the fix is at the right of the words");
         });
     }
 

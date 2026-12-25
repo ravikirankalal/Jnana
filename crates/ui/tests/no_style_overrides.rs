@@ -120,7 +120,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("divider", &[]),
     // The UI refactor (19 Dec 2026): the dialog's labelled field and the
     // tabs' Running bar.
-    ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child", "beside", "second", "was"]),
+    ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child", "was", "menu", "quiet"]),
     ("ErrorNote::new", &["body", "fix", "quiet_action", "clamped"]),
     // Board "connection-form".
     ("AddressLine::new", &["part", "changed", "placeholder", "on_copy"]),
@@ -149,7 +149,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("TabDropMark::gap", &[]),
     ("TabDropMark::refused", &[]),
     ("TabDropMark::edge_scroll", &[]),
-    ("SegmentedChoice::new", &["option", "icon_option", "fill", "in_row"]),
+    ("SegmentedChoice::new", &["option", "icon_option", "marked_option", "fill", "in_row"]),
     // Board "app-update": the card that offers an action, and the command to
     // copy.
     ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),

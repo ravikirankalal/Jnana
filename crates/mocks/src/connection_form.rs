@@ -2,30 +2,44 @@
 //! connection, one form for both, with every detail of the connection in sight
 //! and nothing to scroll, down to the smallest window (880 x 560).
 //!
+//! The page is ordered by importance, in place and in weight:
+//! 1. to connect at all: engine, host, port, database, user, password (engine
+//!    first, though rarely changed: it decides the fields; port beside host);
+//! 2. to be safe: environment and read-only;
+//! 3. to recognise it: name;
+//! 4. to arrange it: group and colour, last, with quiet labels.
+//! Where the password is kept stands with the password. A failed try outranks
+//! everything while it is there. The page list follows the same order
+//! (Connection, Safety, SSH tunnel, TLS, session, Connections), and a page
+//! that holds something is in ink, one at its defaults muted.
+//!
+//! Where the order is broken, and why:
+//! - the Address line comes before the engine: it is all of rank 1 in one
+//!   line, and where a string is pasted;
+//! - Name (rank 3) leads Environment (rank 2) on their row: it is what a
+//!   person looks for later, and it names the group of fields that are
+//!   Jnana's own;
+//! - "Connect as SYSDBA" (rank 1, Oracle) is a checkbox under User, after the
+//!   fields every connection has;
+//! - an error is low in place, beside Test and Connect that made it, and first
+//!   in weight: tinted, in danger, with its field marked.
+//!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Ink for values, muted ink for labels' quiet words and
-//!   placeholders, the accent for the one primary button and for what Edit
-//!   changed, danger for a failed try.
-//! - Type: 12 px medium labels, 13 px values, the connection string in the
-//!   code face.
-//! - Layout: two label columns, so every control starts on one of two edges
-//!   (all but Oracle's Service / SID / TNS, which needs its label's room too);
-//!   one row height (a control's) and one gap; host beside port, user beside
-//!   password; the other pages keep their list at the left, one line each
-//!   saying what is set there; a place of one height under the form for the
-//!   result of Test or an error, so nothing moves.
+//! - Colour: none new. Ink for values, muted for placeholders and extras, the
+//!   accent for the one primary button and for what Edit changed, danger for a
+//!   failed try.
+//! - Type: 12 px labels (medium; regular and muted for extras), 13 px values,
+//!   the connection string in the code face.
+//! - Layout: labels above their fields; three groups told apart by space alone
+//!   (headings would add 54 px that the smallest window doesn't have, and
+//!   would repeat the labels); two column edges, at the left and where Port
+//!   starts; the result in a band on the footer.
 //! - One idea: the Address line. The connection spelled out whole at the top,
-//!   where a string is pasted and where the changed part is lit, as the mark
-//!   lights the part a query found. Everything under it is quiet.
+//!   where the changed part is lit, as the mark lights the part a query found.
+//!   Nothing else on the page repeats it.
 //!
-//! Checked against the defaults it could fall into: labels above each field
-//! (eight rows of them do not fit the smallest window), cards around groups
-//! (they add height and say nothing), a help line under each field (that is
-//! today's page), a single sheet with the other pages as rows below (with
-//! five more rows it does not fit the smallest window).
-//!
-//! The text boxes and swatches are flat stand-ins for the kit's inputs, which
-//! need state a board has none of.
+//! The text boxes are flat stand-ins for the kit's inputs, which need state a
+//! board has none of.
 //!
 //! Not here: the components (`jnana_ui::system`), the live dialog
 //! (`jnana_connections::dialog`), the other pages and the Start step.
@@ -34,9 +48,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
-use jnana_db::EngineMark;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div, rems,
+};
+use jnana_db::{EngineMark, Environment};
 use jnana_ui::system::{AddressLine, Band, Caption, ErrorNote, FormField, IconButton, ListRow, SectionHeader, SegmentedChoice, StatusDot, Tone};
 use jnana_ui::{AppIcon, engine_icon};
 
@@ -46,15 +63,24 @@ use crate::{Board, EntryPoint};
 const WIDE: f32 = 848. / 15.;
 /// The body between header and footer: the same for every state.
 const BODY: f32 = 28.;
-/// The other pages' list, and the form's second column.
+/// The other pages' list.
 const NAV: f32 = 12.;
-const SIDE: f32 = 14.;
+/// The columns: the port, the database, the colour button. The group takes
+/// what the colour leaves of the two, so it starts where the port does.
+const PORT: f32 = 5.5;
+const THIRD: f32 = 14.;
+const COLOUR: f32 = 3.5;
+const GROUP: f32 = PORT + THIRD - COLOUR;
+/// Between fields side by side, within a group, and between groups.
+const GAP: f32 = 0.75;
+const NEAR: f32 = 6. / 15.;
+const APART: f32 = 14. / 15.;
 
 pub const CONNECTION_FORM: Board = Board {
     id: "connection-form",
     phase: "34",
     title: "New connection and Edit connection: the first page",
-    note: "One page for both dialogs. Every detail at once, no scrolling, in the smallest window too; the other pages say in one line what they hold.",
+    note: "One page for both dialogs, the most needed first and largest. Every detail at once, no scrolling, in the smallest window too.",
     entry_points: &[
         EntryPoint { place: "⌘N: the palette at Connections, then ⌘N again or its \"+ New connection…\"", opens: "New connection, on this page", new: false },
         EntryPoint { place: "macOS menu File, \"New Connection…\"; the switcher's \"New connection…\"; ⌘K; a tab's \"New connection\"", opens: "the same, by way of the palette", new: false },
@@ -84,6 +110,8 @@ enum Db {
 enum Look {
     Typed,
     Placeholder,
+    /// The keyboard is here.
+    Focused,
     /// Read from elsewhere (a TNS alias), not typed here.
     Fixed,
     /// The last try says this value is wrong.
@@ -105,12 +133,6 @@ fn ghost(text: &'static str) -> Val {
 struct Form {
     db: Db,
     edit: bool,
-    name: Val,
-    group: Val,
-    /// 0 none, then blue, green, amber, red.
-    colour: usize,
-    /// None, Local, Development, Staging, Production.
-    environment: usize,
     host: Val,
     /// The host was changed from this.
     host_was: &'static str,
@@ -120,56 +142,91 @@ struct Form {
     database: Val,
     user: Val,
     password: Val,
+    /// None, Local, Development, Staging, Production.
+    environment: usize,
     read_only: bool,
+    name: Val,
+    group: Val,
+    /// 0 none, then blue, green, amber, red.
+    colour: usize,
 }
 
 const EMPTY: Form = Form {
     db: Db::Postgres,
     edit: false,
-    name: ("localhost", Look::Placeholder),
-    group: ("No group", Look::Placeholder),
-    colour: 0,
-    environment: 0,
-    host: ("localhost", Look::Placeholder),
+    host: ("localhost", Look::Focused),
     host_was: "",
     port: ("5432", Look::Placeholder),
     by: 0,
-    database: ("Leave empty to choose after connecting", Look::Placeholder),
+    database: ("Choose after connecting", Look::Placeholder),
     user: ("postgres", Look::Placeholder),
     password: ("", Look::Typed),
+    environment: 0,
     read_only: false,
+    name: ("localhost", Look::Placeholder),
+    group: ("No group", Look::Placeholder),
+    colour: 0,
 };
 
 fn key(p: &str, part: &str) -> SharedString {
     format!("{p}-{part}").into()
 }
 
-/// A text box.
-fn input(id: SharedString, value: Val, cx: &App) -> AnyElement {
+/// A text box, with what stands at its end inside it.
+fn boxed(id: SharedString, value: Val, end: Option<AnyElement>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (text, look) = value;
     let ink = match look {
         Look::Typed | Look::Wrong => theme.foreground,
-        Look::Placeholder | Look::Fixed => theme.muted_foreground,
+        Look::Placeholder | Look::Focused | Look::Fixed => theme.muted_foreground,
     };
-    let edge = if look == Look::Wrong { Tone::Danger.fg(cx) } else { theme.input };
-    let fill = if look == Look::Fixed { theme.muted } else { theme.transparent };
-    h_flex()
+    let edge = match look {
+        Look::Wrong => Tone::Danger.fg(cx),
+        Look::Focused => theme.ring,
+        _ => theme.input,
+    };
+    let row = h_flex()
         .w_full()
         .min_w_0()
         .h(rems(2.))
-        .px(rems(0.6))
+        .pl(rems(0.6))
+        .pr(rems(0.2))
+        .gap_1()
         .items_center()
         .rounded(theme.radius)
-        .border_1()
         .border_color(edge)
-        .bg(fill)
-        .child(Label::new(text).id(id).min_w_0().truncate().text_sm().text_color(ink))
-        .into_any_element()
+        .bg(if look == Look::Fixed { theme.muted } else { theme.transparent });
+    let row = if look == Look::Focused { row.border_2() } else { row.border_1() };
+    // The border is not the only sign: a mark for the eye, words for a
+    // screen reader.
+    let wrong = (look == Look::Wrong).then(|| {
+        div()
+            .id(SharedString::from(format!("{id}-wrong")))
+            .test_support()
+            .role(Role::Image)
+            .aria_label("The last try says this is wrong")
+            .flex_none()
+            .child(Icon::new(AppIcon::Error).small().text_color(Tone::Danger.fg(cx)))
+    });
+    row.child(div().flex_1().min_w_0().child(Label::new(text).id(id).truncate().text_sm().text_color(ink))).children(wrong).children(end).into_any_element()
 }
 
-/// A box that opens a list (the group, a TNS alias).
-fn select(id: SharedString, value: Val, cx: &App) -> AnyElement {
+fn input(id: SharedString, value: Val, cx: &App) -> AnyElement {
+    boxed(id, value, None, cx)
+}
+
+/// The password, with its show button inside.
+/// Only for one typed now (New): a saved password is never shown again.
+fn password(p: &str, f: Form, cx: &App) -> AnyElement {
+    let show = (!f.edit).then(|| {
+        Button::new(key(p, "show")).ghost().xsmall().icon(IconName::Eye).accessibility_label("Show password").w(rems(1.6)).h(rems(1.6)).into_any_element()
+    });
+    boxed(key(p, "password"), f.password, show, cx)
+}
+
+/// A box that opens a list (the group, a TNS alias), with what the choice
+/// stands for in quiet words.
+fn select(id: SharedString, value: Val, about: Option<&'static str>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let ink = if value.1 == Look::Placeholder { theme.muted_foreground } else { theme.foreground };
     h_flex()
@@ -182,183 +239,223 @@ fn select(id: SharedString, value: Val, cx: &App) -> AnyElement {
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.input)
-        .child(div().flex_1().min_w_0().child(Label::new(value.0).id(id).truncate().text_sm().text_color(ink)))
+        .child(div().flex_none().child(Label::new(value.0).id(id.clone()).text_sm().text_color(ink)))
+        .child(div().flex_1().min_w_0().children(about.map(|words| Caption::new(format!("{id}-about"), words))))
         .child(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground))
         .into_any_element()
 }
 
-fn swatches(chosen: usize, cx: &App) -> AnyElement {
+/// The tab colour: a small swatch that opens its choices.
+fn colour(p: &str, chosen: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let fills = [None, Some(theme.primary), Some(theme.success), Some(theme.warning), Some(theme.danger)];
-    h_flex()
-        .gap(rems(0.5))
-        .items_center()
-        .children(fills.into_iter().enumerate().map(|(ix, fill)| {
-            let on = ix == chosen;
-            let dot = div().flex_none().size(rems(1.1)).rounded_full();
-            let dot = match fill {
-                Some(color) => dot.bg(color),
-                None => dot.border_1().border_dashed().border_color(theme.muted_foreground),
-            };
-            if on { dot.border_2().border_color(theme.foreground) } else { dot }
-        }))
+    let (name, fill) = match chosen {
+        1 => ("Tab colour: blue", Some(theme.primary)),
+        2 => ("Tab colour: green", Some(theme.success)),
+        3 => ("Tab colour: amber", Some(theme.warning)),
+        4 => ("Tab colour: red", Some(theme.danger)),
+        _ => ("Tab colour: none", None),
+    };
+    let dot = div().flex_none().size(rems(1.)).rounded_full();
+    let dot = match fill {
+        Some(color) => dot.bg(color),
+        None => dot.border_1().border_dashed().border_color(theme.muted_foreground),
+    };
+    Button::new(key(p, "colour"))
+        .outline()
+        .accessibility_label(name)
+        .w(rems(COLOUR))
+        .h(rems(2.))
+        .child(h_flex().gap_1().items_center().child(dot).child(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground)))
         .into_any_element()
 }
 
-/// A row of two fields: the first takes what is left, the second the side
-/// column (empty when this engine has nothing there).
-fn pair(main: impl IntoElement, side: Option<AnyElement>) -> AnyElement {
-    h_flex()
-        .w_full()
-        .items_start()
-        .gap(rems(0.75))
-        .child(div().flex_1().min_w_0().child(main))
-        .child(div().flex_none().w(rems(SIDE)).children(side))
-        .into_any_element()
+/// A column of a fixed width.
+fn column(width: f32, content: impl IntoElement) -> AnyElement {
+    div().flex_none().w(rems(width)).child(content).into_any_element()
 }
 
-fn mark(db: Db) -> (EngineMark, &'static str) {
+/// The column that takes what is left.
+fn rest(content: impl IntoElement) -> AnyElement {
+    div().flex_1().min_w_0().child(content).into_any_element()
+}
+
+fn mark(db: Db) -> (EngineMark, &'static str, &'static str) {
     match db {
-        Db::Postgres => (EngineMark::Postgres, "PostgreSQL 17.2"),
-        Db::MariaDb => (EngineMark::MariaDb, "MariaDB 11.4"),
-        Db::Oracle => (EngineMark::Oracle, "Oracle 23ai"),
+        Db::Postgres => (EngineMark::Postgres, "PostgreSQL", "17.2"),
+        Db::MariaDb => (EngineMark::MariaDb, "MariaDB", "11.4"),
+        Db::Oracle => (EngineMark::Oracle, "Oracle", "23ai"),
     }
 }
 
-/// The engine: chosen in New, fixed once saved.
-fn engine(p: &str, f: Form, cx: &App) -> FormField {
-    let field = FormField::new("Engine").beside();
+/// The engine: chosen in New, said in words once saved. The same height
+/// either way.
+fn engine(p: &str, f: Form, cx: &App) -> AnyElement {
+    let line = h_flex().w_full().h(rems(2.)).items_center().gap_2();
     if f.edit {
-        let (brand, words) = mark(f.db);
-        return field.child(h_flex().gap_2().items_center().child(engine_icon(brand, cx).small()).child(Label::new(words).id(key(p, "engine-words")).text_sm()));
+        let (brand, name, version) = mark(f.db);
+        return line
+            .child(engine_icon(brand, cx).small())
+            .child(Label::new(name).id(key(p, "engine-name")).text_sm().font_weight(FontWeight::MEDIUM))
+            .child(Caption::new(key(p, "engine-version"), version))
+            .into_any_element();
     }
     let chosen = match f.db {
         Db::Postgres => 0,
         Db::MariaDb => 1,
         Db::Oracle => 2,
     };
-    field.child(SegmentedChoice::new(key(p, "engine"), chosen, |_, _, _| {}).option("PostgreSQL").option("MySQL/MariaDB").option("Oracle").fill())
-}
-
-fn name_row(p: &str, f: Form, cx: &App) -> AnyElement {
-    pair(
-        FormField::new("Name").beside().child(input(key(p, "name"), f.name, cx)),
-        Some(FormField::new("Group").second().child(select(key(p, "group"), f.group, cx)).into_any_element()),
+    let icon = |brand| engine_icon(brand, cx).small();
+    line.child(
+        SegmentedChoice::new(key(p, "engine"), chosen, |_, _, _| {})
+            .marked_option("PostgreSQL", [icon(EngineMark::Postgres)])
+            .marked_option("MySQL / MariaDB", [icon(EngineMark::MySql), icon(EngineMark::MariaDb)])
+            .marked_option("Oracle", [icon(EngineMark::Oracle)]),
     )
+    .into_any_element()
 }
 
-fn environment(p: &str, f: Form) -> FormField {
-    FormField::new("Environment").beside().child(
+/// Database; on Oracle the service name, SID or TNS alias, and the label
+/// chooses which.
+fn database(p: &str, f: Form, cx: &App) -> FormField {
+    if f.db != Db::Oracle {
+        return FormField::new("Database").child(input(key(p, "database"), f.database, cx));
+    }
+    let (label, control) = match f.by {
+        0 => ("Service name", input(key(p, "database"), f.database, cx)),
+        1 => ("SID", input(key(p, "database"), f.database, cx)),
+        _ => ("TNS alias", select(key(p, "database"), f.database, Some("shoppdb.example.com"), cx)),
+    };
+    FormField::new(label).menu(|menu, _, _| menu).child(control)
+}
+
+/// Rank 1: where the server is.
+fn server(p: &str, f: Form, cx: &App) -> AnyElement {
+    let fields = h_flex()
+        .w_full()
+        .items_start()
+        .gap(rems(GAP))
+        .child(rest(FormField::new("Host").was(f.host_was).child(input(key(p, "host"), f.host, cx))))
+        .child(column(PORT, FormField::new("Port").child(input(key(p, "port"), f.port, cx))))
+        .child(column(THIRD, database(p, f, cx)));
+    v_flex().w_full().gap(rems(NEAR)).child(engine(p, f, cx)).child(fields).into_any_element()
+}
+
+/// Rank 1: who signs in, and where the password is kept.
+fn sign_in(p: &str, f: Form, cx: &App) -> AnyElement {
+    let fields = h_flex()
+        .w_full()
+        .items_start()
+        .gap(rems(GAP))
+        .child(rest(FormField::new("User").child(input(key(p, "user"), f.user, cx))))
+        .child(column(PORT + GAP + THIRD, FormField::new("Password").child(password(p, f, cx))));
+    let sysdba = (f.db == Db::Oracle).then(|| Checkbox::new(key(p, "sysdba")).label("Connect as SYSDBA").checked(false).h(rems(1.6)));
+    let checks = h_flex()
+        .w_full()
+        .h(rems(1.6))
+        .items_center()
+        .gap(rems(GAP))
+        .child(div().flex_1().min_w_0().children(sysdba))
+        .child(column(PORT + GAP + THIRD, Checkbox::new(key(p, "keep")).label("Keep in Keychain").checked(true).h(rems(1.6))));
+    v_flex().w_full().gap(rems(2. / 15.)).child(fields).child(checks).into_any_element()
+}
+
+/// Ranks 2 to 4: what Jnana keeps about it.
+fn in_jnana(p: &str, f: Form, cx: &App) -> AnyElement {
+    let environment = FormField::new("Environment").child(
         SegmentedChoice::new(key(p, "environment"), f.environment, |_, _, _| {})
             .option("None")
             .option("Local")
             .option("Development")
             .option("Staging")
-            .option("Production")
-            .fill(),
-    )
+            .option("Production"),
+    );
+    let first = h_flex()
+        .w_full()
+        .items_start()
+        .gap(rems(GAP))
+        .child(rest(FormField::new("Name").child(input(key(p, "name"), f.name, cx))))
+        .child(div().flex_none().child(environment));
+    let second = h_flex()
+        .w_full()
+        .items_end()
+        .gap(rems(GAP))
+        .child(rest(Switch::new(key(p, "read-only")).checked(f.read_only).label("Read-only").h(rems(2.))))
+        .child(column(GROUP, FormField::new("Group").quiet().child(select(key(p, "group"), f.group, None, cx))))
+        .child(column(COLOUR, FormField::new("Colour").quiet().child(colour(p, f.colour, cx))));
+    v_flex().w_full().gap(rems(NEAR)).child(first).child(second).into_any_element()
 }
 
-fn host_row(p: &str, f: Form, cx: &App) -> AnyElement {
-    pair(
-        FormField::new("Host").beside().was(f.host_was).child(input(key(p, "host"), f.host, cx)),
-        Some(FormField::new("Port").second().child(input(key(p, "port"), f.port, cx)).into_any_element()),
-    )
+/// What stands on the footer, beside the buttons that made it.
+enum Outcome {
+    Nothing,
+    Production,
+    Connected(&'static str, &'static str),
+    Failed(ErrorNote),
 }
 
-/// Database; on Oracle the service name, SID or TNS alias, with the choice
-/// of which beside it, across the whole side column: with a label of its own
-/// ("By") the three options do not fit.
-fn database_row(p: &str, f: Form, cx: &App) -> AnyElement {
-    if f.db != Db::Oracle {
-        return pair(FormField::new("Database").beside().child(input(key(p, "database"), f.database, cx)), None);
+/// The band's place: always this high, and only the page's bottom air when
+/// there is nothing to say.
+fn result(p: &str, what: Outcome, cx: &App) -> AnyElement {
+    let band = h_flex().w_full().flex_none().h(rems(3.25)).px(rems(1.)).gap_3().items_center();
+    match what {
+        Outcome::Nothing => band,
+        Outcome::Production => band
+            .child(StatusDot::environment(Environment::Production))
+            .child(Label::new("Commits always wait for your OK").id(key(p, "production")).text_sm()),
+        Outcome::Connected(server, took) => band
+            .bg(Tone::Success.faint(cx))
+            .child(StatusDot::new(Tone::Success))
+            .child(Label::new("Connected").id(key(p, "ok")).text_sm().font_weight(FontWeight::MEDIUM))
+            .child(Caption::new(key(p, "server"), server))
+            .child(Caption::new(key(p, "took"), took))
+            .child(div().flex_1())
+            .child(Caption::new(key(p, "unsaved"), "Nothing is saved yet")),
+        Outcome::Failed(note) => band.bg(Tone::Danger.faint(cx)).child(div().w_full().min_w_0().child(note)),
     }
-    let field = match f.by {
-        0 => FormField::new("Service name").beside().child(input(key(p, "database"), f.database, cx)),
-        1 => FormField::new("SID").beside().child(input(key(p, "database"), f.database, cx)),
-        _ => FormField::new("TNS alias").beside().child(select(key(p, "database"), f.database, cx)),
-    };
-    let by = SegmentedChoice::new(key(p, "by"), f.by, |_, _, _| {}).option("Service").option("SID").option("TNS").fill();
-    pair(field, Some(v_flex().min_h(rems(2.)).justify_center().child(by).into_any_element()))
+    .into_any_element()
 }
 
-fn user_row(p: &str, f: Form, cx: &App) -> AnyElement {
-    pair(
-        FormField::new("User").beside().child(input(key(p, "user"), f.user, cx)),
-        Some(FormField::new("Password").second().child(input(key(p, "password"), f.password, cx)).into_any_element()),
-    )
-}
+/// What one page holds, and whether that is more than its defaults.
+type Held = (&'static str, bool);
 
-/// Where the password is kept, read-only, and on Oracle SYSDBA.
-fn keep_row(p: &str, f: Form) -> AnyElement {
-    let switches = h_flex()
-        .gap_2()
-        .items_center()
-        .child(Switch::new(key(p, "read-only")).checked(f.read_only).accessibility_label("Read-only"))
-        .children((f.db == Db::Oracle).then(|| Checkbox::new(key(p, "sysdba")).label("SYSDBA").checked(false)));
-    pair(
-        FormField::new("Keep password")
-            .beside()
-            .child(SegmentedChoice::new(key(p, "keep"), 0, |_, _, _| {}).option("Keychain").option("Ask each time")),
-        Some(FormField::new("Read-only").second().child(switches).into_any_element()),
-    )
-}
-
-/// What stands under the form, in a place of one height.
-fn slot(content: AnyElement) -> AnyElement {
-    div().w_full().h(rems(5.5)).flex_none().overflow_hidden().pl(rems(6.25 + 8. / 15.)).child(content).into_any_element()
-}
-
-fn nothing() -> AnyElement {
-    div().into_any_element()
-}
-
-fn said(p: &str, words: &'static str) -> AnyElement {
-    Caption::new(key(p, "said"), words).into_any_element()
-}
-
-fn connected(p: &str, words: &'static str, then: &'static str) -> AnyElement {
-    v_flex()
-        .gap_1()
-        .child(h_flex().gap_2().items_center().child(StatusDot::new(Tone::Success)).child(Label::new(words).id(key(p, "ok")).text_sm()))
-        .child(Caption::new(key(p, "ok-then"), then))
-        .into_any_element()
-}
-
-/// What each page holds, in the list at the left.
 struct Pages {
-    connection: &'static str,
-    safety: &'static str,
-    ssh: &'static str,
-    tls: &'static str,
-    session: (&'static str, &'static str),
-    connections: &'static str,
+    safety: Held,
+    ssh: Held,
+    tls: Held,
+    session: (&'static str, Held),
+    connections: Held,
     /// The Connection page has an unsaved change.
     changed: bool,
     /// The last try failed on this page.
-    wrong: bool,
+    failed: bool,
 }
 
 const UNTOUCHED: Pages = Pages {
-    connection: "postgres@localhost:5432",
-    safety: "Defaults",
-    ssh: "Off",
-    tls: "Preferred",
-    session: ("PostgreSQL session", "Default"),
-    connections: "Up to 4 for queries",
+    safety: ("Defaults", false),
+    ssh: ("Off", false),
+    tls: ("Preferred", false),
+    session: ("PostgreSQL session", ("Default", false)),
+    connections: ("Up to 4 for queries", false),
     changed: false,
-    wrong: false,
+    failed: false,
 };
 
 fn list(p: &str, pages: Pages, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let row = |id: &str, title: &'static str, words: &'static str| ListRow::new(key(p, id), title).summary(Tone::Muted, words);
-    let first = if pages.wrong {
-        ListRow::new(key(p, "page-connection"), "Connection").summary(Tone::Danger, pages.connection).selected(true)
-    } else {
-        row("page-connection", "Connection", pages.connection).selected(true)
+    // In ink when it holds something, muted at its defaults.
+    let row = |id: &str, title: &'static str, held: Held| {
+        let tone = if held.1 { Tone::Normal } else { Tone::Muted };
+        ListRow::new(key(p, id), title).tone(tone).summary(tone, held.0)
     };
-    let first = if pages.changed { first.trailing(StatusDot::accent().label("Changed").id(key(p, "page-changed"))) } else { first };
+    // The Address line says what this page holds: only its marks are here.
+    let first = ListRow::new(key(p, "page-connection"), "Connection").selected(true);
+    let first = if pages.failed {
+        first.tone(Tone::Danger).trailing(StatusDot::new(Tone::Danger).label("Failed").id(key(p, "page-failed")))
+    } else if pages.changed {
+        first.trailing(StatusDot::accent().label("Changed").id(key(p, "page-changed")))
+    } else {
+        first
+    };
     v_flex()
         .flex_none()
         .w(rems(NAV))
@@ -393,8 +490,8 @@ fn header(p: &str, foot: &Foot, cx: &App) -> AnyElement {
         band = band.child(h_flex().gap_1p5().items_center().child(dot).child(Label::new(words).id(key(p, "open")).text_xs().text_color(cx.theme().muted_foreground)));
     }
     band.child(div().flex_1())
-        .child(IconButton::in_header(key(p, "more"), AppIcon::More, "More"))
-        .child(IconButton::new(key(p, "close"), AppIcon::Close, "Close"))
+        .child(IconButton::in_bar_end(key(p, "more"), AppIcon::More, "More"))
+        .child(IconButton::in_bar_end(key(p, "close"), AppIcon::Close, "Close"))
         .into_any_element()
 }
 
@@ -419,13 +516,13 @@ fn footer(p: &str, foot: &Foot, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-/// The dialog's surface around `body`.
-fn surface(p: &str, head: AnyElement, body: AnyElement, foot: AnyElement, cx: &App) -> AnyElement {
+/// The dialog's surface, named `p` (every part's ids are under it).
+fn surface(p: &str, width: f32, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
     v_flex()
         .id(SharedString::from(p.to_string()))
         .flex_none()
-        .w(rems(WIDE))
+        .w(rems(width))
         .overflow_hidden()
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
@@ -433,37 +530,24 @@ fn surface(p: &str, head: AnyElement, body: AnyElement, foot: AnyElement, cx: &A
         .border_1()
         .border_color(theme.border)
         .rounded(theme.radius_lg)
-        .child(head)
-        .child(body)
-        .child(foot)
-        .into_any_element()
 }
 
-/// The form's rows, under the Address line.
-fn rows(p: &str, f: Form, address: AddressLine, under: AnyElement, cx: &App) -> AnyElement {
-    v_flex()
+/// The three groups under the Address line.
+fn groups(p: &str, f: Form, address: AddressLine, cx: &App) -> gpui_kit::Div {
+    v_flex().w_full().px(rems(1.)).pt(rems(8. / 15.)).gap(rems(APART)).child(address).child(server(p, f, cx)).child(sign_in(p, f, cx))
+}
+
+fn dialog(p: &'static str, f: Form, address: AddressLine, pages: Pages, under: Outcome, foot: Foot, cx: &App) -> AnyElement {
+    let page = v_flex()
         .flex_1()
         .min_w_0()
         .h_full()
         .overflow_hidden()
-        .px(rems(1.))
-        .py(rems(0.75))
-        .gap(rems(8. / 15.))
-        .child(FormField::new("Address").beside().child(address))
-        .child(pair(engine(p, f, cx), Some(FormField::new("Colour").second().child(swatches(f.colour, cx)).into_any_element())))
-        .child(name_row(p, f, cx))
-        .child(environment(p, f))
-        .child(host_row(p, f, cx))
-        .child(database_row(p, f, cx))
-        .child(user_row(p, f, cx))
-        .child(keep_row(p, f))
-        .child(slot(under))
-        .into_any_element()
-}
-
-fn dialog(p: &'static str, f: Form, address: AddressLine, pages: Pages, under: AnyElement, foot: Foot, cx: &App) -> AnyElement {
-    let body = h_flex().w_full().h(rems(BODY)).items_start().child(list(p, pages, cx)).child(rows(p, f, address, under, cx));
-    surface(p, header(p, &foot, cx), body.into_any_element(), footer(p, &foot, cx), cx)
+        .child(groups(p, f, address, cx).child(in_jnana(p, f, cx)))
+        .child(div().flex_1())
+        .child(result(p, under, cx));
+    let body = h_flex().w_full().h(rems(BODY)).items_start().child(list(p, pages, cx)).child(page);
+    surface(p, WIDE, cx).child(header(p, &foot, cx)).child(body).child(footer(p, &foot, cx)).into_any_element()
 }
 
 fn address(p: &str) -> AddressLine {
@@ -472,48 +556,37 @@ fn address(p: &str) -> AddressLine {
 
 fn new_empty(cx: &App) -> AnyElement {
     let p = "cf-new";
-    dialog(p, EMPTY, address(p).placeholder("Paste a connection string, or fill in the fields below"), UNTOUCHED, nothing(), Foot::New(false), cx)
+    dialog(p, EMPTY, address(p).placeholder("Paste a connection string, or fill in the details"), UNTOUCHED, Outcome::Nothing, Foot::New(false), cx)
 }
 
 const FILLED: Form = Form {
-    name: ("Shop", Look::Typed),
-    group: ("Store", Look::Typed),
-    colour: 1,
-    environment: 3,
     host: ("db.example.com", Look::Typed),
     port: ("5432", Look::Typed),
     database: ("shop", Look::Typed),
     user: ("app", Look::Typed),
     password: ("••••••••", Look::Typed),
+    environment: 3,
+    name: ("Shop", Look::Typed),
+    group: ("Store", Look::Typed),
+    colour: 1,
     ..EMPTY
 };
 
-const FILLED_PAGES: Pages = Pages { connection: "app@db.example.com:5432/shop", ..UNTOUCHED };
-
 fn new_tested(cx: &App) -> AnyElement {
     let p = "cf-test";
-    dialog(
-        p,
-        FILLED,
-        address(p).part("postgres://app:••••@db.example.com:5432/shop"),
-        FILLED_PAGES,
-        connected(p, "Connected · PostgreSQL 17.2 · 14 ms", "A test only: nothing is saved until you choose Connect."),
-        Foot::New(false),
-        cx,
-    )
+    dialog(p, FILLED, address(p).part("postgres://app:••••@db.example.com:5432/shop"), UNTOUCHED, Outcome::Connected("PostgreSQL 17.2", "14 ms"), Foot::New(false), cx)
 }
 
 const EDITED: Form = Form { edit: true, environment: 4, colour: 4, host_was: "db-1.example.com", read_only: true, ..FILLED };
 
 const EDITED_PAGES: Pages = Pages {
-    connection: "app@db.example.com:5432/shop",
-    safety: "Read-only · Manual reconnect",
-    ssh: "Via bastion.example.com",
-    tls: "Required · verify full",
-    session: ("PostgreSQL session", "Opens in sales"),
-    connections: "Up to 8 for queries",
+    safety: ("Read-only, manual reconnect", true),
+    ssh: ("Via bastion.example.com", true),
+    tls: ("Required, verify full", true),
+    session: ("PostgreSQL session", ("Opens in sales", true)),
+    connections: ("Up to 8 for queries", true),
     changed: true,
-    wrong: false,
+    failed: false,
 };
 
 /// Edit, with one value changed; `p` keeps the ids of each place it is drawn
@@ -524,65 +597,35 @@ fn edit(p: &'static str, cx: &App) -> AnyElement {
         EDITED,
         address(p).part("postgres://app:••••@").changed("db.example.com").part(":5432/shop?sslmode=verify-full"),
         EDITED_PAGES,
-        said(p, "Production: commits always wait for your OK. Host was db-1.example.com."),
-        Foot::Edit(true, "Shop reconnects; an open transaction is rolled back.", "Save and reconnect"),
+        Outcome::Production,
+        Foot::Edit(true, "Shop reconnects. An open transaction is rolled back.", "Save and reconnect"),
         cx,
     )
 }
 
 const ORACLE: Form = Form {
     db: Db::Oracle,
-    name: ("Shop ledger", Look::Typed),
-    environment: 2,
     host: ("oracle.example.com", Look::Typed),
     port: ("1521", Look::Typed),
     database: ("shoppdb.example.com", Look::Typed),
+    environment: 2,
     read_only: true,
+    name: ("Shop ledger", Look::Typed),
     ..FILLED
 };
 
 fn oracle(cx: &App) -> AnyElement {
     let p = "cf-ora";
-    let pages = Pages {
-        connection: "app@oracle.example.com:1521/…",
-        safety: "Read-only, checked by Jnana",
-        session: ("Oracle session", "No wallet · NLS default"),
-        ..UNTOUCHED
-    };
-    dialog(p, ORACLE, address(p).part("oracle://app:••••@oracle.example.com:1521/shoppdb.example.com"), pages, nothing(), Foot::New(false), cx)
+    let pages = Pages { safety: ("Read-only, checked by Jnana", true), session: ("Oracle session", ("No wallet, default NLS", false)), ..UNTOUCHED };
+    dialog(p, ORACLE, address(p).part("oracle://app:••••@oracle.example.com:1521/shoppdb.example.com"), pages, Outcome::Nothing, Foot::New(false), cx)
 }
 
-/// Oracle by a TNS alias: the rows that differ. Host and port are the
+/// Oracle by a TNS alias: the groups that differ. Host and port are the
 /// alias's, shown where they always stand.
 fn oracle_tns(cx: &App) -> AnyElement {
-    let theme = cx.theme();
     let p = "cf-tns";
-    let f = Form {
-        by: 2,
-        host: ("oracle.example.com", Look::Fixed),
-        port: ("1521", Look::Fixed),
-        database: ("SHOPPROD · shoppdb.example.com", Look::Typed),
-        ..ORACLE
-    };
-    v_flex()
-        .id(p)
-        .flex_none()
-        .w(rems(WIDE - NAV))
-        .px(rems(1.))
-        .py(rems(0.75))
-        .gap(rems(8. / 15.))
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .text_sm()
-        .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius_lg)
-        .child(FormField::new("Address").beside().child(address(p).part("oracle://app:••••@SHOPPROD")))
-        .child(host_row(p, f, cx))
-        .child(database_row(p, f, cx))
-        .child(user_row(p, f, cx))
-        .child(keep_row(p, f))
-        .into_any_element()
+    let f = Form { by: 2, host: ("oracle.example.com", Look::Fixed), port: ("1521", Look::Fixed), database: ("SHOPPROD", Look::Typed), ..ORACLE };
+    surface(p, WIDE - NAV, cx).pb(rems(0.75)).child(groups(p, f, address(p).part("oracle://app:••••@SHOPPROD"), cx)).into_any_element()
 }
 
 fn maria(cx: &App) -> AnyElement {
@@ -590,21 +633,22 @@ fn maria(cx: &App) -> AnyElement {
     let f = Form {
         db: Db::MariaDb,
         edit: true,
-        name: ("Shop reports", Look::Typed),
-        colour: 2,
+        host: typed("mariadb.example.com"),
+        port: typed("3306"),
+        user: typed("reports"),
         environment: 2,
-        host: ("mariadb.example.com", Look::Typed),
-        port: ("3306", Look::Typed),
-        user: ("reports", Look::Typed),
+        name: typed("Shop reports"),
+        colour: 2,
+        group: ghost("No group"),
         ..FILLED
     };
-    let pages = Pages { connection: "reports@mariadb.example.com:3306/shop", session: ("MySQL session", "utf8mb4"), ..UNTOUCHED };
+    let pages = Pages { session: ("MySQL session", ("utf8mb4", false)), ..UNTOUCHED };
     dialog(
         p,
         f,
         address(p).part("mysql://reports:••••@mariadb.example.com:3306/shop"),
         pages,
-        nothing(),
+        Outcome::Nothing,
         Foot::Edit(false, "Not open, so changes apply the next time you connect.", "Save"),
         cx,
     )
@@ -613,24 +657,24 @@ fn maria(cx: &App) -> AnyElement {
 fn refused(cx: &App) -> AnyElement {
     let p = "cf-refused";
     let f = Form { password: ("••••••••", Look::Wrong), ..FILLED };
-    let pages = Pages { connection: "Password refused", wrong: true, ..UNTOUCHED };
     let error = ErrorNote::new(key(p, "password"), "The server refused the password for app.")
-        .body("Check the password, or the user name, then choose Connect again. Your details are kept.")
+        .body("Check the password or the user, then connect again.")
         .clamped()
         .quiet_action("Copy details", |_, _, _| {});
-    dialog(p, f, address(p).part("postgres://app:••••@db.example.com:5432/shop"), pages, error.into_any_element(), Foot::New(false), cx)
+    let pages = Pages { failed: true, ..UNTOUCHED };
+    dialog(p, f, address(p).part("postgres://app:••••@db.example.com:5432/shop"), pages, Outcome::Failed(error), Foot::New(false), cx)
 }
 
 fn unreachable(cx: &App) -> AnyElement {
     let p = "cf-away";
     let f = Form { host: ("reporting-db.eu-central.example.com", Look::Wrong), port: ("6543", Look::Wrong), ..FILLED };
-    let pages = Pages { connection: "Can’t reach the server", wrong: true, ..UNTOUCHED };
     let error = ErrorNote::new(key(p, "host"), "Can’t reach reporting-db.eu-central.example.com:6543.")
-        .body("Nothing answers on port 6543; PostgreSQL answers on port 5432. Are you on the VPN, and is the server running? Your details are kept, and you can save them without connecting.")
+        .body("PostgreSQL answers on port 5432. Are you on the VPN, and is the server running?")
         .clamped()
         .fix("Use port 5432 and retry", |_, _, _| {})
         .quiet_action("Copy details", |_, _, _| {});
-    dialog(p, f, address(p).part("postgres://app:••••@reporting-db.eu-central.example.com:6543/shop"), pages, error.into_any_element(), Foot::New(true), cx)
+    let pages = Pages { failed: true, ..UNTOUCHED };
+    dialog(p, f, address(p).part("postgres://app:••••@reporting-db.eu-central.example.com:6543/shop"), pages, Outcome::Failed(error), Foot::New(true), cx)
 }
 
 /// The smallest window Jnana allows, with the dialog over it.
