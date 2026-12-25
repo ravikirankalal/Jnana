@@ -4265,7 +4265,8 @@ fn live_oracle_intervals_booleans_rowids_and_national_text() {
             assert_eq!(rs.cell(i, 1), Some(n.as_str()));
             assert_eq!(rs.cell(i, 2), Some(format!("c{n}").as_str()));
             assert_eq!(rs.cell(i, 3), Some("😀"));
-            let text = rs.cell(i, 4).unwrap_or_default();
+            // The byte three-byte letters leave over is padded with a space.
+            let text = rs.cell(i, 4).unwrap_or_default().trim_end();
             assert!(text.starts_with(&long('é')) && text.ends_with(&long('中')), "{}", text.chars().count());
         }
         done(&conn, "DROP TABLE jnana_spans PURGE").await;

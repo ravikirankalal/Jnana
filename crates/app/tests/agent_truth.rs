@@ -78,8 +78,10 @@ fn allowed_after_an_edit(cx: &mut TestAppContext, path: &str, always: bool) {
     cx.update(|cx| terminal.update(cx, |t, cx| t.set_agent(asking, cx)));
     let open = json!({ "path": path, "text": "update accounts set status = 'x';", "connection": PROFILE_NAME, "reason": "Freeze" });
     let opened = answer(&ui, cx, "open_file", open);
-    let file = ui.front(cx);
-    pump(&ui, cx, |cx| file.read_with(cx, |t, cx| t.sql(cx).contains("status = 'x'")));
+    // Opened behind the agent's terminal, which is in front.
+    let holds = |cx: &mut TestAppContext| ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, cx| t.sql(cx).contains("status = 'x'")));
+    pump(&ui, cx, |cx| holds(cx).is_some());
+    let file = holds(cx).expect("the file's tab");
     let sent: Rc<RefCell<Vec<String>>> = Rc::default();
     let seen = sent.clone();
     ui.act(cx, |_, cx| {

@@ -148,8 +148,10 @@ impl QueryTab {
     /// come up: the user asked to run, the connection was `Connecting`, and
     /// the run is kept until it is `Connected` or `Failed`.
     ///
-    /// Not the same wait as [`Self::waiting_for`], which is the queue for a
-    /// busy query connection. A run in either wait has sent nothing.
+    /// Or while it stands in the queue for a busy query connection
+    /// ([`Self::waiting_for`]): a run in either wait has sent nothing, and an
+    /// agent told "done" for it would be told a write that is still to come
+    /// had ended.
     ///
     /// `run_file` needs this because such a run is not
     /// [`Self::is_running`] — nothing is on the server yet — so without it
@@ -160,7 +162,7 @@ impl QueryTab {
     /// cancelled ([`Self::cancel_by`], which Esc reaches), so a run_file
     /// never waits on a connection the user has already abandoned.
     pub fn is_waiting_for_connection(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.waiting.is_some()
     }
 
     /// Drops the tab's run (cancelled, then it drains) and its wait for a

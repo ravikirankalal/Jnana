@@ -149,7 +149,7 @@ pub(super) fn connecting_answer(out: &mut Value, statements: &[String], all: &Fi
     out["nothing_sent"] = json!(!all.ran.iter().any(|r| r.body != "pending"));
     out["waiting_for_connection"] = json!({ "first": first, "last": last });
     out["message"] = json!(format!(
-        "wait_ms ended while Jnana was still connecting, so {which} started: nothing of {them} has been sent. It runs once the connection opens, unless the connect fails or the user stops waiting; the tab shows which.{after}"
+        "wait_ms ended while Jnana was still waiting for a connection (connecting, or every one is busy), so {which} started: nothing of {them} has been sent. It runs once there is one, unless the connect fails or the user stops waiting; the tab shows which.{after}"
     ));
 }
 
@@ -186,7 +186,7 @@ pub(super) const CONNECTING_AFTER_WHY: &str = "not sent: wait_ms ended while an 
 
 /// Each statement of the part still waiting for its connection when
 /// wait_ms ended, in `statements` (never `not_run`: it may yet run).
-const CONNECTING_MESSAGE: &str = "Not started: Jnana is still connecting, and nothing of it has been sent. It runs once the connection opens, unless the connect fails or the user stops waiting.";
+const CONNECTING_MESSAGE: &str = "Not started: Jnana is still waiting for a connection, and nothing of it has been sent. It runs once there is one, unless the connect fails or the user stops waiting.";
 
 /// A SQL*Plus command's own `why` in `not_run`.
 const SQLPLUS_WHY: &str = "not sent: a SQL*Plus command, not SQL (see error in this answer)";
