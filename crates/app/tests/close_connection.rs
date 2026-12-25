@@ -334,10 +334,117 @@ fn an_agents_running_call_is_told_the_connection_closed(cx: &mut TestAppContext)
         panic!("the call didn't get there");
     };
     pump(&ui, cx, &|cx| terminal.read_with(cx, |t, _| t.is_running()));
+    // A second thing running, so the question names each: the agent's
+    // terminal as its tab does.
+    command(&ui, cx, ShellCommand::NewTab);
+    let tab = ui.front(cx);
+    let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+    tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
     ask(&ui, cx, id);
+    let lines = lines(&ui, cx);
+    assert!(lines.iter().any(|l| l.starts_with("The query running in ") && l.ends_with(" \u{00B7} Terminal 1 stops")), "{lines:?}");
     ui.click(cx, "close-go");
     pump(&ui, cx, &|_| done.borrow().is_some());
     let answer = done.borrow_mut().take().expect("answered");
     let said = answer["message"].as_str().unwrap_or_default();
     assert!(said.starts_with("The user closed the connection"), "{answer}");
+    // Every part of the answer agrees: ended, outcome unknown, not done.
+    assert_eq!(answer["status"], "failed", "{answer}");
+    assert_eq!(answer["running"], false, "{answer}");
+    assert!(answer.get("next").is_none(), "{answer}");
+    for block in answer["blocks"].as_array().expect("its block") {
+        assert_eq!(block["status"], "unknown", "{answer}");
+        assert!(block.get("next").is_none(), "{answer}");
+    }
+}
+
+/// The question's lines, in order.
+fn lines(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    ui.look(cx, |w, _| {
+        (0..8)
+            .map_while(|i| w.try_find(ElementId::Name(format!("close-line-{i}").into())).and_then(|e| e.value().map(str::to_string)))
+            .collect()
+    })
+}
+
+/// An agent's write waiting at its card when the connection goes is answered
+/// at once: not run, and why. `end`: End session in place of Close.
+#[cfg(unix)]
+fn a_waiting_write_is_answered(cx: &mut TestAppContext, end: bool) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| jnana::agents::hold_for_test("Claude Code", id, cx));
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
+    let asking = jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true };
+    cx.update(|cx| terminal.update(cx, |t, cx| t.set_agent(asking, cx)));
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(Rc::new(|_| None))));
+
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let args = serde_json::json!({ "sql": "update accounts set status = 'x';", "reason": "Freeze", "connection": PROFILE_NAME });
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "run", args, cx));
+    let done: Rc<RefCell<Option<serde_json::Value>>> = Rc::default();
+    let out = done.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let answer = task.await.unwrap_or_else(|refused| refused);
+            *out.borrow_mut() = Some(answer);
+        })
+        .detach()
+    });
+    let pump = |ui: &Ui, cx: &mut TestAppContext, until: &dyn Fn(&mut TestAppContext) -> bool| {
+        for _ in 0..600 {
+            if until(cx) {
+                return;
+            }
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            ui.look(cx, |_, _| ());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the call didn't get there");
+    };
+    pump(&ui, cx, &|cx| terminal.read_with(cx, |t, _| t.awaits_approval()));
+    let why = if end {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_disconnect(id, window, cx)));
+        "the user ended the connection's session"
+    } else {
+        ask(&ui, cx, id);
+        let lines = lines(&ui, cx);
+        assert!(lines.iter().any(|l| l.ends_with("statement waiting for your answer won\u{2019}t run")), "{lines:?}");
+        ui.click(cx, "close-go");
+        "the user closed the connection"
+    };
+    pump(&ui, cx, &|_| done.borrow().is_some());
+    let answer = done.borrow_mut().take().expect("answered");
+    assert_eq!(answer["status"], "not_run", "{answer}");
+    assert!(answer["message"].as_str().unwrap_or_default().contains(why), "{answer}");
+    assert!(!terminal.read_with(cx, |t, _| t.awaits_approval()), "no card waits");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn closing_answers_a_write_waiting_at_its_card(cx: &mut TestAppContext) {
+    a_waiting_write_is_answered(cx, false);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn ending_the_session_answers_a_write_waiting_at_its_card(cx: &mut TestAppContext) {
+    a_waiting_write_is_answered(cx, true);
+}
+
+#[gpui_kit::test]
+fn the_closed_note_is_read(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ask(&ui, cx, id);
+    let said = format!("Closed {PROFILE_NAME}");
+    let read = ui.look(cx, |w, _| w.find_all_by_role(gpui_kit::Role::Label).iter().any(|e| e.value() == Some(said.as_str())));
+    assert!(read, "the note is in the accessibility tree");
 }

@@ -32,6 +32,7 @@ use jnana_ui::system::{AgentMark, DialogWords, MarkColumn, MarkKind, StateMark};
 use uuid::Uuid;
 
 use super::{Workspace, connection};
+use crate::agents::closing::Gone;
 
 /// One thing closing would cost.
 struct Stake {
@@ -71,7 +72,7 @@ impl Workspace {
             // Which one, when there are several.
             let place = match (&terminal, &query) {
                 _ if keys.len() == 1 => String::new(),
-                (Some(t), _) => format!(" in {}", self.terminal_title_of(t)),
+                (Some(t), _) => format!(" in {}", self.bar_title_of(t, cx)),
                 (None, Some(q)) => format!(" in {}", q.read(cx).title()),
                 (None, None) => String::new(),
             };
@@ -103,12 +104,37 @@ impl Workspace {
         let mut running: Vec<(SharedString, Review)> =
             queries.iter().filter(|q| q.read(cx).is_running()).map(|q| (q.read(cx).title(), Review::Query(q.clone()))).collect();
         for t in terminals.iter().filter(|t| t.read(cx).is_running()) {
-            running.push((self.terminal_title_of(t), Review::Terminal(t.clone())));
+            running.push((self.bar_title_of(t, cx), Review::Terminal(t.clone())));
         }
         let one = running.len() == 1;
         for (title, review) in running {
             let words: SharedString = if one { "The running query stops".into() } else { format!("The query running in {title} stops").into() };
             stakes.push(Stake { mark: Mark::State(MarkKind::Running), words, show: Some(review) });
+        }
+        // What an agent asked and the user hasn't answered: it won't run.
+        let holder = crate::agents::hold_of(id, cx).map(|h| h.agent);
+        let named = |program: Option<String>, cx: &gpui_kit::App| {
+            program.or_else(|| holder.clone()).map_or_else(|| "The agent".to_string(), |p| crate::agents::shown_name(Some(id), &p, cx))
+        };
+        let mut waiting: Vec<(String, &str, Review)> = Vec::new();
+        for t in &terminals {
+            let tab = t.read(cx);
+            if tab.awaits_approval() || tab.ask().is_some() {
+                let program = tab.agent_name().map(str::to_string);
+                waiting.push((named(program, cx), "statement", Review::Terminal(t.clone())));
+            }
+        }
+        for q in &queries {
+            let tab = q.read(cx);
+            if let Some(agent) = tab.delete_asking() {
+                waiting.push((named(Some(agent.to_string()), cx), "deletion", Review::Query(q.clone())));
+            } else if tab.results_controls().read(cx).agent_asking() {
+                waiting.push((named(None, cx), "change", Review::Query(q.clone())));
+            }
+        }
+        for (agent, what, review) in waiting {
+            let words = format!("{agent}\u{2019}s {what} waiting for your answer won\u{2019}t run");
+            stakes.push(Stake { mark: Mark::State(MarkKind::Waiting), words: words.into(), show: Some(review) });
         }
         if let Some(hold) = crate::agents::hold_of(id, cx) {
             let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
@@ -222,6 +248,14 @@ impl Workspace {
         }
     }
 
+    /// Answers every question an agent waits at on `id`, which is going
+    /// (`gone`), before anything there is cancelled or closed.
+    pub(super) fn answer_agent_waits(&mut self, id: Uuid, gone: Gone, window: &mut Window, cx: &mut Context<Self>) {
+        let terminals = self.terminals_of(id);
+        let files: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
+        crate::agents::closing::connection_gone(id, gone, &terminals, &files, window, cx);
+    }
+
     /// The connection stays open: what was typed could not be kept.
     pub(super) fn say_not_closed(&mut self, id: Uuid, why: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
@@ -237,6 +271,9 @@ impl Workspace {
             self.say_not_closed(id, &why, window, cx);
             return;
         }
+        // What an agent waits for here is answered first: the user took the
+        // connection away, and everything after says so.
+        self.answer_agent_waits(id, Gone::Closed, window, cx);
         let keys = connection::sessions_with_transaction(id, cx);
         if keys.is_empty() {
             // Nothing to roll back: close now, inside this update (the

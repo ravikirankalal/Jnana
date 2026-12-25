@@ -454,7 +454,7 @@ impl Workspace {
             }
         }
         for terminal in self.terminals_of(id) {
-            let title = self.terminal_title_of(&terminal);
+            let title = self.bar_title_of(&terminal, cx);
             terminal.update(cx, |t, cx| t.keep_saved(cx)).map_err(|e| format!("{title} couldn\u{2019}t be saved ({e})."))?;
         }
         Ok(())

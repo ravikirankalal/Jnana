@@ -93,6 +93,11 @@ impl Workspace {
         terminal_title(self.terminal_number(tab))
     }
 
+    /// `tab` as its own tab names it: an agent's with the agent's name.
+    pub(super) fn bar_title_of(&self, tab: &Entity<TerminalTab>, cx: &gpui_kit::App) -> SharedString {
+        bar_title(tab, self.terminal_number(tab), cx)
+    }
+
     /// The number `tab` got when it opened (1 for the first on its
     /// connection). Never recomputed from the strip: closing or moving
     /// another terminal must not rename it.

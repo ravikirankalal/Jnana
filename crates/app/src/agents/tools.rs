@@ -1200,17 +1200,16 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         sleep(cx, POLL).await;
     };
-    // The user closed the connection while it ran: said so, never as done.
-    let closed = cx.update(|cx| {
-        t.startup.read(cx).workspace().is_some_and(|w| {
-            let w = w.read(cx);
-            !w.terminal_tabs().contains(&tab) && !w.open_connections().contains(&tab.read(cx).connection())
-        })
-    });
-    if closed {
-        let mut out = cx.update(|cx| read_call(&tab, last, Some(step), cx));
-        out["step"] = json!(step);
-        out["message"] = json!(CONNECTION_CLOSED);
+    // The user took the connection away while it ran (a rollback cancels it
+    // first): one story, never done.
+    let gone = cx.update(|cx| super::closing::gone_since(tab.read(cx).connection(), begun, cx));
+    if let Some(gone) = gone {
+        let out = cx.update(|cx| connection_gone_answer(read_call(&tab, last, Some(step), cx), gone, step, txn_before.is_some()));
+        cx.update(|cx| {
+            let connection = tab.read(cx).connection();
+            let outcome = format!("{}: outcome unknown", gone.why());
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome), cx));
+        });
         return Ok(out);
     }
     // Stopped while the terminal still waited for its connection: nothing
@@ -1642,8 +1641,37 @@ fn with_cancelled(mut out: Value, cancelled: Option<Vec<String>>) -> Value {
 /// What a run that is still running says to do next.
 const STILL_RUNNING_NEXT: &str = "read_terminal (or wait) to see it finish, or stop to cancel";
 
-/// A run whose connection the user closed while it went on.
-const CONNECTION_CLOSED: &str = "The user closed the connection while this ran. A transaction open there was rolled back. Jnana does not know whether the server finished the statement: check the data before you run it again.";
+/// The answer `read` of a run whose connection went (`gone`) while it ran:
+/// it ended by that, its outcome unknown, nothing still running, nothing to
+/// wait for, and a transaction rolled back because of it.
+fn connection_gone_answer(mut out: Value, gone: super::closing::Gone, step: u32, had_txn: bool) -> Value {
+    let why = gone.why();
+    let mut message = format!("{}{} while this ran. Jnana does not know whether the server finished the statement: check the data before you run it again.", why[..1].to_uppercase(), &why[1..]);
+    // Ending a session asks the user to Commit or Roll back first.
+    if had_txn && gone != super::closing::Gone::Ended {
+        message.push_str(&format!(" The transaction open there is rolled back, because {why}."));
+    }
+    out["step"] = json!(step);
+    out["status"] = json!("failed");
+    out["connected"] = json!(false);
+    out["running"] = json!(false);
+    out["timed_out"] = json!(false);
+    out["message"] = json!(message);
+    out["error"] = json!({ "code": "connection_closed", "message": message });
+    for block in out["blocks"].as_array_mut().into_iter().flatten() {
+        if let Some(o) = block.as_object_mut() {
+            o.remove("next");
+        }
+        if matches!(block["status"].as_str(), Some("running" | "waiting" | "cancelled")) {
+            block["status"] = json!("unknown");
+            block["error"] = json!({ "code": "connection_closed", "message": message });
+        }
+        if block["transaction_end"].as_str().is_some_and(|line| line.starts_with("Rolled back")) {
+            block["transaction_end"] = json!(format!("Rolled back: {why} \u{00B7} nothing from it was saved"));
+        }
+    }
+    out
+}
 
 /// Agents' runs as the app saw them: when each began (a running block's
 /// time so far) and which ones an agent stopped (`cancelled_by`).

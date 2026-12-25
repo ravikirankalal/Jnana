@@ -228,7 +228,10 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                     break Ok(answer);
                 }
                 if let Some(why) = stopped(cx) {
-                    break Err(("declined", why));
+                    // The user said no to the call, not to the card, when
+                    // the connection went.
+                    let status = if super::super::closing::is_gone(why) { "not_run" } else { "declined" };
+                    break Err((status, why));
                 }
                 if asked.elapsed() >= wait {
                     break Err(("no_answer", "the user didn't answer"));

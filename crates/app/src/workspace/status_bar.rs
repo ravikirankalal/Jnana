@@ -23,7 +23,8 @@ impl Workspace {
                 .gap_2()
                 .px_2()
                 .text_xs()
-                .child(words)
+                // A label of its own, so it is read beside Reopen.
+                .child(jnana_ui::system::Caption::new("closed-note-words", words))
                 .child(
                     Button::new("closed-reopen")
                         .ghost()

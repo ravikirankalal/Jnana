@@ -568,6 +568,8 @@ pub struct TerminalTab {
     save_due: Option<Task<()>>,
     /// This terminal's file writes, in order, off the UI thread.
     writer: store::Writer,
+    /// The user is closing its connection: a rollback now is theirs.
+    closed_by_user: bool,
     /// Run 9: which transcript item each block was drawn as last frame
     /// (block id, item index), to find its bounds in the scroll handle: a
     /// block well out of view is drawn as a spacer of its last height.
@@ -781,6 +783,7 @@ impl TerminalTab {
             _subscriptions: subscriptions,
             save_due: None,
             writer: store::Writer::default(),
+            closed_by_user: false,
             block_items: Vec::new(),
             draw_all_blocks: false,
             spacers_seen: Default::default(),

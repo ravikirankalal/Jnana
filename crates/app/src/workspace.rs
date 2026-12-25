@@ -669,6 +669,8 @@ impl Workspace {
                 if !removed.is_empty() {
                     for tab in removed {
                         log::info!("connection closed with its tabs: its profile is gone ({})", tab.id);
+                        let terminals = this.terminals_of(tab.id);
+                        crate::agents::closing::connection_gone(tab.id, crate::agents::closing::Gone::Deleted, &terminals, &tab.strip(), window, cx);
                         this.drop_disconnected(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
                         this.recheck_holds(tab.id, cx);

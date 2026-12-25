@@ -709,6 +709,27 @@ impl TerminalTab {
         true
     }
 
+    /// Takes a waiting ask out of the prompt because `why` (its connection
+    /// goes): nothing of it ran, and its block says so.
+    pub fn withdraw_ask(&mut self, why: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(sql) = self.collab.ask.as_ref().map(|a| a.asked.clone()) else { return false };
+        let Some(ask) = self.collab.ask.clone() else { return false };
+        let typed = self.input(cx);
+        // What the user typed over it is theirs: kept.
+        let theirs = one_line(&typed) != one_line(&sql);
+        if theirs && !typed.trim().is_empty() {
+            self.recall.push(&typed);
+        }
+        let title = (!ask.name.is_empty()).then(|| ask.name.clone());
+        self.push_unrun_block(ask.guest.clone(), &ask.asked, title, ask.reason.clone(), ask.step, ask.code_run.clone(), format!("Not run \u{00B7} {why}"), cx);
+        self.end_ask(AskOutcome::NoAnswer);
+        if !theirs {
+            self.set_input("", window, cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// The kind of the user's submit: assisted while an ask waits (the
     /// user ran what the agent put there, maybe edited).
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
@@ -722,6 +743,8 @@ impl TerminalTab {
     /// Stamps a new block with who runs it, and tells the session (the
     /// agent's access applies only to its own runs).
     pub(super) fn stamp_block(&mut self, block: &mut crate::Block) {
+        // It runs again: the connection stayed.
+        self.closed_by_user = false;
         let next = self.collab.next.take();
         let by = match &next {
             Some(n) => n.by,
