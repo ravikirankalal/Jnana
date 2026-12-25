@@ -101,7 +101,7 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 )
                 .item(PopupMenuItem::new("Copy connection string").on_click(move |_, window, cx| {
                     b.update(cx, |this, cx| {
-                        this.settle_address(window, cx);
+                        this.settle_typed(window, cx);
                         this.copy_connection_string(cx)
                     })
                 }))
@@ -208,7 +208,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                         .label("Find on this computer…")
                         .on_click(move |_, window, cx| {
                             v.update(cx, |this, cx| {
-                                this.settle_address(window, cx);
+                                this.settle_typed(window, cx);
                                 this.open_find(cx)
                             })
                         })
@@ -396,7 +396,7 @@ impl ConnectionDialog {
                 };
                 row.when(clickable, |r| {
                     r.on_click(cx.listener(move |this, _, window, cx| {
-                        this.settle_address(window, cx);
+                        this.settle_typed(window, cx);
                         this.show_page(page, cx)
                     }))
                 })

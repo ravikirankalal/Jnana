@@ -374,6 +374,10 @@ pub struct ConnectionDialog {
     address_unread: bool,
     /// The same length for Host, where a whole string may be pasted too.
     host_len: usize,
+    /// Host was typed in since its "host:port" was last split.
+    host_typed: bool,
+    /// What the footer says after Stop: the step the connect was at.
+    pub(crate) stopped: Option<String>,
     /// The footer's "Find on this computer…", where Esc from the scan's list
     /// returns.
     pub(crate) find_focus: FocusHandle,
@@ -559,6 +563,7 @@ impl ConnectionDialog {
         // must outlast the field's own change.
         subscriptions.push(cx.subscribe_in(&inputs.host, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
+                this.host_typed = true;
                 this.host_pasted(window, cx);
             }
         }));
@@ -610,6 +615,8 @@ impl ConnectionDialog {
             address_len: 0,
             address_unread: false,
             host_len: 0,
+            host_typed: false,
+            stopped: None,
             find_focus: cx.focus_handle(),
             inputs,
             recent,
@@ -846,6 +853,10 @@ impl ConnectionDialog {
     /// "db:5433" in Host: the port goes to the Port field.
     fn split_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = Self::value(&self.inputs.host, cx);
+        // A string in Host is not a host with a port; it stays as typed.
+        if typed.contains("://") {
+            return;
+        }
         if let Ok((host, Some(port))) = logic::split_host_port(&typed) {
             self.inputs.host.update(cx, |s, cx| s.set_value(host, window, cx));
             self.inputs.port.update(cx, |s, cx| s.set_value(port.to_string(), window, cx));
@@ -895,11 +906,16 @@ impl ConnectionDialog {
         }
     }
 
-    /// Reads a line typed and not yet read; `false` when it can't be read, its
-    /// reason shown. Whatever leaves the line or acts on the fields calls this
-    /// first: the Blur alone is not enough (an input gets none while its window
-    /// isn't active, and a button or a page takes no focus).
-    pub(crate) fn settle_address(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Brings the fields up to what was typed: a "host:port" in Host is split,
+    /// and a line typed and not yet read is read; `false` when that line can't
+    /// be read, its reason shown. Whatever leaves a field or acts on the fields
+    /// calls this first: the Blur alone is not enough (an input gets none while
+    /// its window isn't active, and a button or a page takes no focus).
+    pub(crate) fn settle_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Before the line: a field's change clears the line's reason.
+        if std::mem::take(&mut self.host_typed) {
+            self.split_host(window, cx);
+        }
         if self.address_unread {
             self.address_changed(true, window, cx);
         }
@@ -984,6 +1000,7 @@ impl ConnectionDialog {
 
     /// Back to the fields: a finished try's steps go, as the user goes on.
     fn leave_log(&mut self) {
+        self.stopped = None;
         if matches!(self.attempt, Attempt::Failed { .. } | Attempt::Tested { .. }) {
             self.attempt = Attempt::Idle;
         }
@@ -1415,7 +1432,7 @@ impl ConnectionDialog {
                     return;
                 }
                 // The string is read before anything acts on the fields.
-                if !self.settle_address(window, cx) {
+                if !self.settle_typed(window, cx) {
                     return;
                 }
                 // New with the line "Already saved as …": ↵ is its primary,
@@ -1502,7 +1519,7 @@ impl ConnectionDialog {
     /// session afterwards; otherwise success moves on to Save.
     pub(crate) fn connect(&mut self, test_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A line that can't be read says why, in place of anything else.
-        if !self.settle_address(window, cx) {
+        if !self.settle_typed(window, cx) {
             return;
         }
         // A connect that would save a second copy of a saved connection is
@@ -1536,6 +1553,7 @@ impl ConnectionDialog {
         let rows = core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
         self.attempt = Attempt::Running { rows, test_only, started: Instant::now() };
         self.log_hidden = false;
+        self.stopped = None;
         self.page = Page::Connection;
         self.finding = false;
         self.field_error = None;
@@ -1666,8 +1684,13 @@ impl ConnectionDialog {
         cx.notify();
     }
 
+    /// Stops the connect under way; the footer says where it was.
     pub(crate) fn cancel_connect(&mut self, cx: &mut Context<Self>) {
-        if self.attempt.is_running() {
+        if let Attempt::Running { rows, started, .. } = &self.attempt {
+            // The step under way, or the next one when none has said so yet.
+            let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(_)))).or_else(|| rows.iter().find(|r| r.state.is_none()));
+            let at = at.map(|r| format!(" at {}", r.stage.label(self.profile.engine))).unwrap_or_default();
+            self.stopped = Some(format!("Stopped{at}, after {}", jnana_db::fmt::duration(started.elapsed())));
             self.tasks.clear();
             self.attempt = Attempt::Idle;
             self.pending_focus = Some(Focus::Host);
@@ -1968,7 +1991,7 @@ impl ConnectionDialog {
 
     /// Unreachable: keep the details and connect later from its tab.
     pub(crate) fn save_without_connecting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.settle_address(window, cx) {
+        if !self.settle_typed(window, cx) {
             return;
         }
         let mut profile = match self.collect(cx) {
@@ -1993,6 +2016,7 @@ impl ConnectionDialog {
 
     /// Edit: save, and reconnect when the connection is open.
     pub(crate) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_typed(window, cx);
         let mut profile = match self.collect(cx) {
             Ok(p) => p,
             Err(e) => {
@@ -2126,10 +2150,11 @@ impl ConnectionDialog {
         put(&self.inputs.alias_host, host, window, cx);
         put(&self.inputs.alias_port, port, window, cx);
         let typing = self.inputs.address.focus_handle(cx).is_focused(window);
-        // The focus left the line (Tab, a click on another field): it is read
-        // now, whether or not a Blur comes.
-        if self.address_unread && !typing {
-            self.settle_address(window, cx);
+        // The focus left the line or Host (Tab, a click on another field):
+        // what was typed is taken now, whether or not a Blur comes.
+        let host_left = self.host_typed && !self.inputs.host.focus_handle(cx).is_focused(window);
+        if (self.address_unread && !typing) || host_left {
+            self.settle_typed(window, cx);
             // The header and footer were drawn from the fields as they were.
             cx.defer_in(window, |_, _, cx| cx.notify());
         }

@@ -145,7 +145,7 @@ impl ConnectionDialog {
             let view = cx.entity();
             move |_, window, cx| {
                 view.update(cx, |this, cx| {
-                    this.settle_address(window, cx);
+                    this.settle_typed(window, cx);
                     this.copy_connection_string(cx)
                 })
             }
@@ -409,7 +409,7 @@ impl ConnectionDialog {
     }
 
     /// One thing on the footer, by importance: a problem with the fields, a
-    /// try whose steps are hidden, "Already saved as …", a found connection's
+    /// stopped connect, a try whose steps are hidden, "Already saved as …", a found connection's
     /// sign-in, the Production line, where the form was filled from.
     fn render_band(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let said = self.band_content(cx);
@@ -425,10 +425,25 @@ impl ConnectionDialog {
 
     fn band_content(&mut self, cx: &mut Context<Self>) -> Option<Said> {
         self.band_error(cx)
+            .or_else(|| self.band_stopped())
             .or_else(|| self.band_hidden(cx))
             .or_else(|| self.band_twin(cx))
             .or_else(|| self.band_found(cx))
             .or_else(|| self.band_quiet(cx))
+    }
+
+    /// Stop was pressed: where the connect was. Nothing failed.
+    fn band_stopped(&self) -> Option<Said> {
+        let words = self.stopped.clone()?;
+        let element = h_flex()
+            .id("stopped-line")
+            .test_support()
+            .gap_2()
+            .items_center()
+            .child(StatusDot::new(Tone::Muted).ring())
+            .child(div().child(words.clone()))
+            .into_any_element();
+        Some(Said { element, words, tone: None })
     }
 
     fn band_error(&mut self, cx: &mut Context<Self>) -> Option<Said> {

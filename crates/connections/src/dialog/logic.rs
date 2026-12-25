@@ -35,6 +35,26 @@ pub fn may_hold_secret(text: &str) -> bool {
     }
 }
 
+/// Whether a find field that also takes connection strings could hold a
+/// password. A search is words and "host:port"; anything past that is masked,
+/// readable string or not: an "@" or "=", a command line, and in a first word
+/// a "/" after it began, or a ":" followed by more than digits. A needless
+/// mask ("host/db") costs less than a password in sight.
+pub fn find_may_hold_secret(text: &str) -> bool {
+    let t = text.trim_start();
+    let mut words = t.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let command = matches!(first, "mysql" | "mariadb" | "mysqldump" | "mycli" | "psql" | "pgcli" | "pg_dump" | "sqlplus" | "sqlcl")
+        && words.next().is_some();
+    if t.contains('@') || t.contains('=') || t.contains(" -h ") || command {
+        return true;
+    }
+    match first.find(['/', ':']) {
+        Some(at) if at > 0 => first[at..].starts_with('/') || !first[at + 1..].chars().all(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
 /// Why a string couldn't be read, without quoting back what may be a
 /// password (a parse error quotes the part it didn't understand).
 pub fn safe_reason(text: &str, why: String) -> String {

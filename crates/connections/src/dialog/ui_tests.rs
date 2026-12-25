@@ -337,6 +337,63 @@ fn test_reads_the_typed_line_first(cx: &mut TestAppContext) {
     look(cx, window, |window, _| assert!(window.find("result-band").label().is_some_and(|l| !l.contains("s3cret"))));
 }
 
+/// A password that starts with "/" goes to the password, never to a field
+/// that shows it.
+#[gpui_kit::test]
+fn a_typed_password_beginning_with_a_slash_is_read_whole(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let view = address_typed(cx, window, "postgres://kavi:/s3cret@db.example.test/ledger");
+    act(cx, window, |window, cx| window.click("user", cx));
+    look(cx, window, |_, _| {});
+    let p = collected(cx, &view);
+    assert_eq!((p.host.as_str(), p.database.as_str(), p.user.as_str(), p.password.as_str()), ("db.example.test", "ledger", "kavi", "/s3cret"));
+    let line = shown(cx, window, "address-input").expect("Jnana's own line");
+    assert!(!line.contains("s3cret"), "{line}");
+}
+
+/// Types `text` into Host, which has the focus on New.
+fn host_typed(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) -> Entity<ConnectionDialog> {
+    let view = open_in(cx, window, Mode::New);
+    look(cx, window, |_, _| {});
+    key_by_key(cx, window, text, |_, _| {});
+    view
+}
+
+/// "host:port" typed into Host shows in Port as soon as Host is left, and
+/// before Test uses it.
+#[gpui_kit::test]
+fn a_port_typed_in_host_moves_to_port(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    for id in ["user", "test-only", "page-safety"] {
+        let view = host_typed(cx, window, "db.example.test:6543");
+        assert_eq!(value(cx, &view, |d| &d.inputs.port), "", "not split while typing");
+        act(cx, window, |window, cx| {
+            window.click(id, cx);
+            view.update(cx, |d, cx| d.cancel_connect(cx));
+        });
+        look(cx, window, |_, _| {});
+        assert_eq!(value(cx, &view, |d| &d.inputs.host), "db.example.test", "{id}");
+        assert_eq!(value(cx, &view, |d| &d.inputs.port), "6543", "{id}");
+        act(cx, window, |window, cx| window.close_dialog(cx));
+    }
+}
+
+/// Stop says where the connect was, and claims no failure.
+#[gpui_kit::test]
+fn stop_says_at_which_step_it_stopped(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let view = host_typed(cx, window, "db.example.com");
+    under_way(cx, window, &view, vec![done(12, ""), done(9, "Encrypted"), StageState::Running]);
+    act(cx, window, |window, cx| window.click("stop", cx));
+    let said = line(cx, window, "result-band").expect("the band says it");
+    assert!(said.starts_with("Stopped at Sign in as ") && said.contains(", after "), "{said}");
+    look(cx, window, |window, _| {
+        assert!(window.try_find("connection-log").is_none() && window.try_find("page-connection-dot").is_none());
+    });
+    typed(cx, window, &view, |d| &d.inputs.host, "db2.example.com");
+    look(cx, window, |window, _| assert!(window.try_find("stopped-line").is_none()));
+}
+
 /// The same for the libpq form, a command line and Oracle's `user/password@`,
 /// finished or not.
 #[gpui_kit::test]

@@ -199,9 +199,10 @@ impl StartView {
                 }
                 let looks_like_one = looks_like_one(&text);
                 let before = self.lengths.insert(input.entity_id(), text.chars().count()).unwrap_or(0);
-                // The find field also searches "host:port": it is masked only
-                // for what reads as a string.
-                if logic::may_hold_secret(&text) && (input == &self.paste || looks_like_one || text.contains('=')) {
+                // The find field also searches names and "host:port": it has
+                // its own, narrower test.
+                let secret = if input == &self.paste { logic::may_hold_secret(&text) } else { logic::find_may_hold_secret(&text) };
+                if secret {
                     input.update(cx, |s, cx| s.set_masked(true, window, cx));
                 } else if text.is_empty() {
                     self.clear(input, window, cx);
@@ -774,6 +775,45 @@ mod tests {
 
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
         shows(cx, "db.local, open now", "Go to tab");
+    }
+
+    /// What is typed into the find field is masked as soon as it could hold
+    /// a password, readable string or not; names and "host:port" stay.
+    #[gpui_kit::test]
+    fn the_find_field_masks_what_could_hold_a_password(cx: &mut TestAppContext) {
+        let window = open(cx);
+        saved(cx, "Shop");
+        act(cx, window, |window, cx| window.click("start-find", cx));
+        let empty = |cx: &mut TestAppContext| {
+            act(cx, window, |window, cx| window.press("secondary-a", cx));
+            act(cx, window, |window, cx| window.press("backspace", cx));
+        };
+        // (text, how much of it may be read)
+        for (text, open_part) in [
+            ("app/s3cret@db:1521/x", 3),
+            ("postgrs//kavi:s3cret@db/shop", 7),
+            ("postgres:/kavi:s3cret@db", 9),
+            ("kavi:s3cret", 5),
+            ("mysql -ps3cret", 6),
+        ] {
+            for (at, ch) in text.char_indices() {
+                cx.simulate_input(window, &ch.to_string());
+                cx.run_until_parked();
+                let typed = &text[..at + ch.len_utf8()];
+                act(cx, window, |window, _| {
+                    assert!(typed.len() <= open_part || window.find("start-find").value().is_none(), "{typed}");
+                });
+            }
+            empty(cx);
+        }
+        for search in ["Shop", "Prod shop", "db.local:5432"] {
+            for ch in search.chars() {
+                cx.simulate_input(window, &ch.to_string());
+                cx.run_until_parked();
+            }
+            act(cx, window, |window, _| assert_eq!(window.find("start-find").value(), Some(search)));
+            empty(cx);
+        }
     }
 
     /// Enter on a typed address means that address, never the lit row,

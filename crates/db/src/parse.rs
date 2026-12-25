@@ -307,10 +307,14 @@ fn url_form(t: &str, source: SourceKind) -> Result<ParsedConnection> {
         ),
     };
     // Query parameters the URL parser does not know.
-    let (base, query) = match t.split_once('?') {
-        Some((b, q)) => (b, q),
-        None => (t, ""),
-    };
+    let rest = &t[scheme.len() + 3..];
+    let (before, query) = url::split_query(rest)?;
+    let base = &t[..scheme.len() + 3 + before.len()];
+    // A "&" typed raw in `password=` would cut it in pieces.
+    let pairs = || query.split('&').filter(|s| !s.is_empty());
+    if pairs().any(|p| p.to_ascii_lowercase().starts_with("password=")) && pairs().any(|p| !p.contains('=')) {
+        bail!(url::UNREADABLE);
+    }
     let mut kept = Vec::new();
     let mut extra_user = None;
     let mut extra_password = None;
@@ -370,7 +374,7 @@ fn jdbc(t: &str) -> Result<ParsedConnection> {
     }
     let mut p = url_form(rest, SourceKind::Jdbc)?;
     // JDBC drivers spell TLS their own ways.
-    for pair in rest.split_once('?').map(|(_, q)| q).unwrap_or("").split('&') {
+    for pair in url::split_query(rest.split_once("://").map_or(rest, |(_, r)| r))?.1.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         match (k.to_ascii_lowercase().as_str(), v.to_ascii_lowercase().as_str()) {
             ("usessl", "true") | ("requiressl", "true") | ("sslmode", "required") => p.tls_mode = TlsMode::Require,
@@ -451,7 +455,9 @@ fn split_host_port_sid(s: &str) -> Result<(String, Option<u16>, Option<String>)>
 fn parse_port(p: &str) -> Result<u16> {
     match p.parse::<u16>() {
         Ok(n) if n > 0 => Ok(n),
-        _ => bail!("Invalid port “{p}”: expected a number from 1 to 65535."),
+        // Only a number is quoted back: anything else may be part of a password.
+        _ if p.chars().all(|c| c.is_ascii_digit()) => bail!("Invalid port “{p}”: expected a number from 1 to 65535."),
+        _ => bail!("Invalid port: expected a number from 1 to 65535."),
     }
 }
 
@@ -710,6 +716,24 @@ mod tests {
         let p = parse("  'postgres://u@[::1]:6543/x'  ");
         assert_eq!((p.host.as_str(), p.port), ("::1", 6543));
         assert!(connection_string("mongodb://x/y").unwrap_err().to_string().contains("mongodb"));
+    }
+
+    #[test]
+    fn a_raw_password_in_any_form_reads_whole() {
+        for s in [
+            "postgres://kavi:/s3?c#r@db:5432/shop",
+            "DATABASE_URL=postgres://kavi:/s3?c#r@db:5432/shop",
+            "jdbc:postgresql://kavi:/s3?c#r@db:5432/shop",
+            "psql postgres://kavi:/s3?c#r@db:5432/shop",
+        ] {
+            let p = parse(s);
+            assert_eq!(fields(&p), (Engine::Postgres, "db", 5432, "shop", "kavi", "/s3?c#r"), "{s}");
+            assert!(!p.notes.iter().any(|n| n.contains("s3")), "{s}: {:?}", p.notes);
+        }
+        let p = parse("kavi/s3/c@r@db:1521/FREEPDB1");
+        assert_eq!(fields(&p), (Engine::Oracle, "db", 1521, "FREEPDB1", "kavi", "s3/c@r"));
+        let e = connection_string("postgres://db/shop?password=s3&cret").unwrap_err().to_string();
+        assert!(!e.contains("s3") && !e.contains("cret"), "{e}");
     }
 
     #[test]
