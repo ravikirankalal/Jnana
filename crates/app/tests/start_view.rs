@@ -172,6 +172,31 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
     forget(cx, &[other]);
 }
 
+/// The user's report: keys on the first page were slow with many
+/// connections. The panel beside it is not built again for them.
+#[gpui_kit::test]
+fn ten_keys_in_the_find_field_build_no_connections_panel(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    let other = save(cx, "panel-keys", 5491);
+    ui.disconnect(cx, saved);
+    ui.click(cx, "start-find");
+    // The first key after the pointer draws the whole window once.
+    let key = |cx: &mut TestAppContext, key: &str| {
+        cx.simulate_input(ui.window, key);
+        cx.run_until_parked();
+    };
+    key(cx, "p");
+    let built = jnana_explorer::panel_draws();
+    assert!(built > 0, "the panel is there");
+    for ch in "anel-keys1".chars() {
+        key(cx, &ch.to_string());
+    }
+    assert_eq!(jnana_explorer::panel_draws(), built);
+    ui.look(cx, |w, _| assert_eq!(w.find("start-find").value(), Some("panel-keys1"), "the keys arrived"));
+    forget(cx, &[other]);
+}
+
 #[gpui_kit::test]
 fn one_row_is_lit_and_no_row_changes_its_height(cx: &mut TestAppContext) {
     let ui = boot(cx);

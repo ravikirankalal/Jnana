@@ -2274,7 +2274,7 @@ impl Render for Workspace {
         let status_bar = self.render_status_bar(window, cx);
         let rail = self.render_rail(cx);
         let header = self.render_connection_header(window, cx);
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = self.render_sidebar(window, cx);
 
         let root = v_flex()
             .id("workspace")
