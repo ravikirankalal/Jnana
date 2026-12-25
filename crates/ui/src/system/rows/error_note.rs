@@ -24,13 +24,23 @@ pub struct ErrorNote {
     body: SharedString,
     fix: Option<(SharedString, OnClick)>,
     quiet: Vec<(SharedString, OnClick)>,
+    clamped: bool,
 }
 
 impl ErrorNote {
     /// `key` prefixes the ids: "{key}-error", "{key}-error-body",
     /// "{key}-fix", "{key}-action-{n}".
     pub fn new(key: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { key: key.into(), title: title.into(), body: SharedString::default(), fix: None, quiet: Vec::new() }
+        Self { key: key.into(), title: title.into(), body: SharedString::default(), fix: None, quiet: Vec::new(), clamped: false }
+    }
+
+    /// For a place of a fixed height (board "connection-form"): the title
+    /// keeps to one line and the body to two, each cut with an ellipsis, so
+    /// the actions stay where they are. The owner offers the whole text
+    /// ("Copy details").
+    pub fn clamped(mut self) -> Self {
+        self.clamped = true;
+        self
     }
 
     /// What to do about it, in ink. Empty draws nothing.
@@ -63,10 +73,16 @@ impl RenderOnce for ErrorNote {
             Button::new(part(&format!("action-{n}"))).ghost().xsmall().label(text).text_color(link).on_click(move |e, w, cx| on_click(e, w, cx))
         });
         let body = self.body;
+        let clamped = self.clamped;
+        let title = words(self.title).id(part("error")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM).text_color(Tone::Danger.fg(cx));
         v_flex()
+            .min_w_0()
             .gap(rems(2. / 15.))
-            .child(words(self.title).id(part("error")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM).text_color(Tone::Danger.fg(cx)))
-            .when(!body.is_empty(), |col| col.child(words(body).id(part("error-body")).text_xs().line_height(phi()).text_color(Tone::Normal.fg(cx))))
+            .child(title.when(clamped, |t| t.truncate()))
+            .when(!body.is_empty(), |col| {
+                let body = words(body).id(part("error-body")).text_xs().line_height(phi()).text_color(Tone::Normal.fg(cx));
+                col.child(body.when(clamped, |b| b.line_clamp(2).text_ellipsis()))
+            })
             .when(has_actions, |col| col.child(h_flex().gap(rems(10. / 15.)).pt(rems(2. / 15.)).children(fix).children(quiet)))
     }
 }
@@ -81,6 +97,26 @@ mod tests {
 
     use super::*;
     use crate::system::harness;
+
+    /// A clamped note with a long body is shorter than the same note unclamped.
+    #[gpui_kit::test]
+    fn a_clamped_note_keeps_a_long_error_to_its_place(cx: &mut TestAppContext) {
+        use gpui_kit::component::v_flex;
+        use gpui_kit::{InteractiveElement as _, TestSupportExt as _, px};
+
+        let window = harness::mount(cx, |_, _| {
+            let long = "Nothing answers on port 6543 and the server did not say why. ".repeat(12);
+            let boxed = |id: &'static str, note: ErrorNote| gpui_kit::div().id(id).test_support().w_full().child(note);
+            v_flex()
+                .w(px(240.))
+                .child(boxed("free", ErrorNote::new("a", "Can't reach db:6543.").body(long.clone())))
+                .child(boxed("cut", ErrorNote::new("b", "Can't reach db:6543.").body(long).clamped()))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert!(window.find("cut").bounds().size.height < window.find("free").bounds().size.height, "clamped to two lines of body");
+        });
+    }
 
     /// Words first, then the actions; a click on either reaches the owner;
     /// no body and no actions draw nothing extra.

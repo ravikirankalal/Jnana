@@ -12,6 +12,13 @@
 //! owner decides whether the error or the hints show (an error replaces the
 //! "Was: ..." line of an edited value by not passing it).
 //!
+//! A form on a grid (board "connection-form") sets the label beside the
+//! control instead: `beside` in the form's label column, `second` in the
+//! narrower label column of a second field on the same row. Both columns have
+//! one width each, so every control of a form starts on one of two edges. The
+//! row is at least one control tall. `was` marks a changed value with an
+//! accent dot after the label, named "Was: ...", taking no row of its own.
+//!
 //! Not here: a setting with its control on the right (`SettingRow`), the
 //! control's own danger border (the owner's input), the connect attempt that
 //! produced the error (the dialog's), or a row of several controls under one
@@ -22,7 +29,20 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, phi, rems,
 };
 
-use crate::system::{ErrorNote, OnClick, Tone, words};
+use crate::system::{ErrorNote, OnClick, StatusDot, Tone, words};
+
+/// Where the label stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Above,
+    Beside,
+    Second,
+}
+
+/// The label columns (rem) and the height of a row beside them: a control's.
+const LEAD: f32 = 6.25;
+const SECOND: f32 = 4.5;
+const ROW: f32 = 2.;
 
 /// One labelled control.
 #[derive(IntoElement)]
@@ -35,6 +55,8 @@ pub struct FormField {
     fix: Option<(SharedString, OnClick)>,
     quiet: Vec<(SharedString, OnClick)>,
     hints: Vec<SharedString>,
+    place: Place,
+    was: Option<SharedString>,
 }
 
 impl FormField {
@@ -42,7 +64,27 @@ impl FormField {
     /// ("{label}-label", "{label}-suffix", "{label}-message",
     /// "{label}-hint-{n}").
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), suffix: None, control: None, message: None, error: None, fix: None, quiet: Vec::new(), hints: Vec::new() }
+        Self { label: label.into(), suffix: None, control: None, message: None, error: None, fix: None, quiet: Vec::new(), hints: Vec::new(), place: Place::Above, was: None }
+    }
+
+    /// The label beside the control, in the form's label column.
+    pub fn beside(mut self) -> Self {
+        self.place = Place::Beside;
+        self
+    }
+
+    /// A second field on a row: its label beside the control, in the
+    /// narrower second column.
+    pub fn second(mut self) -> Self {
+        self.place = Place::Second;
+        self
+    }
+
+    /// The value was changed from `old`: an accent dot after the label, named
+    /// "Was: {old}" (id "{label}-was"). Empty words draw nothing.
+    pub fn was(mut self, old: impl Into<SharedString>) -> Self {
+        self.was = Some(old.into()).filter(|t: &SharedString| !t.is_empty());
+        self
     }
 
     /// What went wrong with the value, and what to do about it: `title` in
@@ -107,13 +149,12 @@ impl RenderOnce for FormField {
         // window's default), so a field draws as the dialog's plain text
         // did; a Label would otherwise set its own.
         let label = words(self.label).id(part("label")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM);
-        let head = match self.suffix {
-            None => label.into_any_element(),
-            Some(suffix) => h_flex()
-                .gap_1()
-                .child(label)
-                .child(words(suffix).id(part("suffix")).text_xs().line_height(phi()).font_weight(FontWeight::NORMAL).text_color(muted))
-                .into_any_element(),
+        let dot = self.was.map(|old| StatusDot::accent().label(format!("Was: {old}")).id(part("was")));
+        let suffix = self.suffix.map(|suffix| words(suffix).id(part("suffix")).text_xs().line_height(phi()).font_weight(FontWeight::NORMAL).text_color(muted));
+        let head = if suffix.is_none() && dot.is_none() {
+            label.into_any_element()
+        } else {
+            h_flex().gap_1().items_center().child(label).children(suffix).children(dot).into_any_element()
         };
         let message = self.message.map(|(tone, text)| words(text).id(part("message")).text_xs().line_height(phi()).text_color(tone.fg(cx)));
         let hints = self
@@ -131,7 +172,20 @@ impl RenderOnce for FormField {
             }
             note
         });
-        v_flex().gap(rems(6. / 15.)).min_w_0().child(head).children(self.control).children(message).children(error).children(hints)
+        let column = match self.place {
+            Place::Above => return v_flex().gap(rems(6. / 15.)).min_w_0().child(head).children(self.control).children(message).children(error).children(hints).into_any_element(),
+            Place::Beside => LEAD,
+            Place::Second => SECOND,
+        };
+        let control = self.control.map(|control| v_flex().min_h(rems(ROW)).justify_center().child(control));
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_start()
+            .gap(rems(8. / 15.))
+            .child(h_flex().flex_none().w(rems(column)).h(rems(ROW)).items_center().child(head))
+            .child(v_flex().flex_1().min_w_0().gap(rems(6. / 15.)).children(control).children(message).children(error).children(hints))
+            .into_any_element()
     }
 }
 
@@ -202,6 +256,31 @@ mod tests {
             window.click("Host-action-0", cx);
         });
         assert_eq!(clicks.get(), (1, 2));
+    }
+
+    #[gpui_kit::test]
+    fn labels_beside_their_controls_share_two_edges_and_a_changed_one_says_what_it_was(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+
+        let window = harness::mount(cx, |_, _| {
+            let control = |id: &'static str| gpui_kit::div().id(id).test_support().child("control");
+            v_flex()
+                .child(FormField::new("Host").beside().was("db-old.example.com").child(control("beside-host")))
+                .child(FormField::new("Database").beside().child(control("beside-database")))
+                .child(FormField::new("Port").second().was("").child(control("second-port")))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (host, database, port) = (window.find("beside-host").bounds(), window.find("beside-database").bounds(), window.find("second-port").bounds());
+            assert_eq!(host.left(), database.left(), "one label column: the controls start on one edge");
+            assert!(port.left() < host.left(), "the second column is narrower");
+            let label = window.find_all_by_role(gpui_kit::Role::Label).into_iter().find(|e| e.value() == Some("Host")).expect("the label").bounds();
+            assert!(label.right() <= host.left(), "the control stands after its label");
+            assert!(database.top() > host.bottom(), "one row under the other");
+            assert_eq!(window.find("Host-was").label(), Some("Was: db-old.example.com"));
+            assert!(window.try_find("Port-was").is_none(), "nothing to say, no dot");
+        });
     }
 
     #[gpui_kit::test]

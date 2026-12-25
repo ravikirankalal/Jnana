@@ -119,8 +119,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("divider", &[]),
     // The UI refactor (19 Dec 2026): the dialog's labelled field and the
     // tabs' Running bar.
-    ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child"]),
-    ("ErrorNote::new", &["body", "fix", "quiet_action"]),
+    ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child", "beside", "second", "was"]),
+    ("ErrorNote::new", &["body", "fix", "quiet_action", "clamped"]),
+    // Board "connection-form".
+    ("AddressLine::new", &["part", "changed", "placeholder", "on_copy"]),
     ("ProgressBar::new", &["value"]),
     ("MarkConstruction::new", &[]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
