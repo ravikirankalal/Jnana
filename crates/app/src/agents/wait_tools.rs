@@ -492,6 +492,10 @@ async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: b
 
 async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = super::file_tools::readable_file(client, args, t, cx)?;
+    // The wait is shown where it waits, never over what the user decides.
+    if super::hold::deciding(t, cx).is_none() {
+        super::file_tools::show(&file, t, cx)?;
+    }
     // A table tab's edit transaction is the grid's to watch.
     if let Some(answer) = super::table_tools::wait_end(client, &file, wait, cx).await {
         return Ok(answer);
@@ -571,6 +575,9 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         return wait_file_transaction(client, args, &reason, wait, t, cx).await;
     }
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    if super::hold::deciding(t, cx).is_none() {
+        super::tools::show_tab(&tab, t, cx)?;
+    }
     // Nothing open: still a step of its own (live retest 2: it had none).
     let none_open = |last: Option<Ended>, cx: &mut AsyncApp| {
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Checked for an open transaction", &reason, AgentState::Idle, cx);

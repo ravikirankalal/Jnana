@@ -609,7 +609,7 @@ fn marks_for(query: &TableQuery, grid: &ResultsGrid) -> crate::grid::HeaderMarks
 }
 
 /// Scrolls to a match (its tint marks it; the selection stays put).
-fn reveal(grid: &Entity<TableState<ResultsGrid>>, (row, col): (usize, usize), cx: &mut App) {
+pub(crate) fn reveal(grid: &Entity<TableState<ResultsGrid>>, (row, col): (usize, usize), cx: &mut App) {
     grid.update(cx, |t, cx| {
         t.scroll_to_row(row, cx);
         t.scroll_to_col(col, cx);

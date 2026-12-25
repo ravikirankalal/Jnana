@@ -1,10 +1,11 @@
 //! Which output is in front (phase 29): Activity, one of the last run's
-//! results, or the plan; and the row of tabs that says and picks it, with
-//! what that row remembers (its scroll, what is out of view, what of Activity
-//! has been looked at).
+//! results, the plan, or a tab opened from Activity; and the row of tabs
+//! that says and picks it, with what that row remembers (its scroll, what is
+//! out of view, what of Activity has been looked at).
 //!
-//! Not here: what each shows (`log_ui`, `output_ui`), the run that decides
-//! which comes forward ([`super::run`]), how the row looks
+//! Not here: what each shows (`log_ui`, `output_ui`, `opened`), opening and
+//! closing a tab ([`super::opened`]), the run that decides which comes
+//! forward ([`super::run`]), how the row looks
 //! (`jnana_ui::system::ResultStrip`).
 
 use std::cell::Cell;
@@ -54,6 +55,14 @@ fn short(name: &str) -> Option<String> {
         let tail: String = chars[chars.len() - 8..].iter().collect();
         format!("{}…{}", head.trim_end(), tail.trim_start())
     })
+}
+
+/// A result's tab, its long name cut and kept whole for the tooltip.
+pub(super) fn named_item(number: usize, name: SharedString) -> ResultItem {
+    match short(&name) {
+        Some(cut) => ResultItem::new(number, cut).whole(name),
+        None => ResultItem::new(number, name),
+    }
 }
 
 impl QueryTab {
@@ -109,7 +118,7 @@ impl QueryTab {
     /// The results that have a tab, in order: each result set of the outputs
     /// with rows, as (output, set, the output). After a failed run, the
     /// earlier rows the tab kept.
-    fn result_outputs(&self) -> Vec<(Option<usize>, usize, &StatementOutput)> {
+    pub(super) fn result_outputs(&self) -> Vec<(Option<usize>, usize, &StatementOutput)> {
         if self.stale
             && let Some(kept) = &self.kept
         {
@@ -129,6 +138,9 @@ impl QueryTab {
         if self.activity_front {
             return 0;
         }
+        if let Some(at) = self.opened_at() {
+            return self.latest_tab_count() + at + 1;
+        }
         let results = self.result_outputs();
         if self.output_kind == OutputKind::Plan {
             return results.len() + 1;
@@ -139,13 +151,20 @@ impl QueryTab {
             .map_or(usize::MAX, |at| at + 1)
     }
 
-    /// Chooses tab `n` of the row: Activity, the `n`th result, or after them
-    /// the plan.
+    /// Chooses tab `n` of the row: Activity, the `n`th result, after them
+    /// the plan, then the tabs opened from Activity.
     pub fn select_result_tab(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         if n == 0 {
             self.show_activity(window, cx);
             return;
         }
+        let latest = self.latest_tab_count();
+        if n > latest {
+            self.log.find = None;
+            self.show_opened(n - latest - 1, cx);
+            return;
+        }
+        self.opened.leave();
         let results = self.result_outputs();
         let count = results.len();
         let picked = results.get(n - 1).map(|(ix, set, _)| (*ix, *set));
@@ -199,11 +218,7 @@ impl QueryTab {
         // A statement's further results are told apart from its first.
         let name: SharedString = if set == 0 { name } else { format!("{name} · result {}", set + 1).into() };
         let grid = table.read(cx).delegate();
-        let mut item = match short(&name) {
-            Some(cut) => ResultItem::new(number, cut).whole(name),
-            None => ResultItem::new(number, name),
-        }
-        .rows(grid.fetched_rows());
+        let mut item = named_item(number, name).rows(grid.fetched_rows());
         if grid.truncated() {
             item = item.more();
         }
@@ -236,7 +251,8 @@ impl QueryTab {
         let selected = self.selected_result_tab();
         let results: Vec<ResultItem> =
             self.result_outputs().into_iter().filter_map(|(ix, set, output)| self.result_item(ix.unwrap_or(0), set, output, cx)).collect();
-        let count = results.len() + usize::from(self.plan.is_some());
+        let opened = self.opened_items();
+        let count = results.len() + usize::from(self.plan.is_some()) + opened.len();
         // A tab newly chosen, or a new set of them: bring it into view.
         if self.tab_row.revealed != Some((selected, count)) {
             self.tab_row.revealed = Some((selected, count));
@@ -261,10 +277,14 @@ impl QueryTab {
 
         let me = cx.entity().downgrade();
         let pager = me.clone();
+        let closer = me.clone();
         let mut tabs = ResultStrip::named("output-kind", selected, move |n, window, cx| {
             _ = me.update(cx, |this, cx| this.select_result_tab(n, window, cx));
         })
         .statements(statements)
+        .on_close(move |n, window, cx| {
+            _ = closer.update(cx, |this, cx| this.close_result_tab(n, window, cx));
+        })
         .unseen(unseen)
         .scroll(&self.tab_row.scroll)
         .hidden(before, after)
@@ -282,6 +302,9 @@ impl QueryTab {
         }
         if self.plan.is_some() {
             tabs = tabs.item(ResultItem::view("Plan"));
+        }
+        for item in opened {
+            tabs = tabs.item(item);
         }
         tabs
     }

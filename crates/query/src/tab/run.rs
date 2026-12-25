@@ -359,6 +359,7 @@ impl QueryTab {
         self.next_run_source = None;
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
+        self.leave_opened_for_run(req.agent.is_some());
         // The table query is Jnana's SQL, not the user's: Activity, not History.
         let unrecorded = kind == RunKind::Table;
         if kind == RunKind::Table {

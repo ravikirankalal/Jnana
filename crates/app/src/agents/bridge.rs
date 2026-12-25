@@ -32,7 +32,7 @@ codemode.search(words) and codemode.describe(\"jnana.run\") give functions and t
 Pick the tab that fits; the user watches it. \
 Table tab (open_table): one table's data, to look at and edit. \
 Query tab (open_file): queries kept in a file, to explore, change data or write a migration, saved and run again. \
-Terminal tab (open_terminal, then run): live debugging with the user, for queries you won't need back. \
+Terminal tab (run; it opens your terminal when you have none, or use open_terminal): live debugging with the user, for queries you won't need back. The tab you work in comes to the front; one the user closed is opened again by a later call, and the answer says so (opened_terminal, reopened). \
 codemode.describe(\"table tab\"), (\"query tab\") and (\"terminal tab\") say more. A table tab may be mid-edit: read tab_state; tab_changed means look again.\n\
 Writes: your access is the same on every connection, Production too (ask_writes, or read_only where the user marked it: writes refused), and you may work in any terminal, the user's included, under one set of rules. \
 Reads run at once; each write waits for the user's Allow or Deny on one write card (approved, declined, no_answer), and Always allow lets later ones run unasked. \

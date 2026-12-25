@@ -47,6 +47,15 @@ enum Made {
     Other(u64),
 }
 
+/// Nothing but the scratch tab was kept: every other tab had been closed.
+fn only_scratch(saved: &SavedConnection, cx: &App) -> bool {
+    saved.tabs.iter().all(|t| matches!(t, SavedTab::File(path) if crate::scratch::connection_of(path, cx) == Some(saved.id)))
+}
+
+/// The title of a tab showing the scratch file of a copy merged away (its
+/// name went with it).
+const MERGED_SCRATCH: &str = "Scratch (from a merged copy)";
+
 /// Lets go of a remembered connection's tabs: its terminals' saved blocks
 /// and its drafts.
 fn forget_entry(entry: &Remembered, cx: &App) {
@@ -81,6 +90,7 @@ impl Workspace {
         let mut last_session = None;
         if let Some(file) = restore::load_file(cx) {
             last_session = Some(file.session.clone());
+            self.panel_states = file.panels.iter().copied().collect();
             self.remembered = file.remembered_at_launch();
             // Drafts nothing remembers (a quit cut short, a crash) go: the
             // list first, then exactly those paths (connections' drafts
@@ -134,10 +144,16 @@ impl Workspace {
             }
             // What was remembered of it (its tabs, its front tab) comes back.
             let Some(ix) = ix else {
+                self.panels_start_fresh(saved.id, cx);
                 self.ensure_scratch_tab(saved.id, true, window, cx);
                 continue;
             };
             let mut entry = self.remembered.remove(ix);
+            if !all || only_scratch(&entry.saved, cx) {
+                self.panels_start_fresh(saved.id, cx);
+            } else {
+                self.panels_come_back(saved.id, cx);
+            }
             if !all {
                 let mut kept = entry.saved.clone();
                 kept.tabs.retain(|t| matches!(t, SavedTab::Draft(_)));
@@ -243,10 +259,21 @@ impl Workspace {
         let mut opened = usize::from(scratch.is_some());
         let mut front_tab: Option<Made> = None;
         for (ix, tab) in saved.tabs.iter().enumerate() {
-            let is_scratch = matches!(tab, SavedTab::File(path) if crate::scratch::connection_of(path, cx).is_some());
+            // Its own scratch file; another's is that of a copy merged into
+            // it, whose text comes back in a tab of its own.
+            let owner = match tab {
+                SavedTab::File(path) => crate::scratch::connection_of(path, cx),
+                _ => None,
+            };
+            let is_scratch = owner == Some(id);
             let made = match tab {
                 // The scratch tab is already there.
                 SavedTab::File(_) if is_scratch => scratch.clone().map(Made::Query),
+                SavedTab::File(path) if owner.is_some() => std::fs::read_to_string(path).ok().filter(|text| !text.trim().is_empty()).map(|_| {
+                    let query = scripts::open_file_tab(path, id, window, cx);
+                    query.update(cx, |q, cx| q.set_custom_title(Some(MERGED_SCRATCH.into()), cx));
+                    Made::Query(self.restore_query(id, query, window, cx))
+                }),
                 SavedTab::File(path) if path.is_file() => Some(Made::Query(self.restore_query(id, scripts::open_file_tab(path, id, window, cx), window, cx))),
                 SavedTab::File(_) => None,
                 // An untitled tab's text comes back in an untitled tab.
@@ -347,12 +374,21 @@ impl Workspace {
         if !self.conns.open(id) {
             return false;
         }
-        let Some(ix) = self.remembered.iter().position(|r| r.saved.id == id) else { return true };
+        let Some(ix) = self.remembered.iter().position(|r| r.saved.id == id) else {
+            self.panels_start_fresh(id, cx);
+            return true;
+        };
         let entry = self.remembered.remove(ix);
         if !reopens_tabs(cx) {
             // Off: it opens empty, as before 14l; what it had is let go.
             forget_entry(&entry, cx);
+            self.panels_start_fresh(id, cx);
             return true;
+        }
+        if only_scratch(&entry.saved, cx) {
+            self.panels_start_fresh(id, cx);
+        } else {
+            self.panels_come_back(id, cx);
         }
         self.restore_connection(&entry.saved, entry.front, entry.ended, false, window, cx);
         if !is_production(id, cx) {
@@ -365,7 +401,18 @@ impl Workspace {
     /// Remembers `id`'s tabs as they are now, before its tab closes (14l);
     /// with `remember` false, forgets what was remembered of it instead.
     pub(super) fn remember_tabs(&mut self, id: Uuid, remember: bool, cx: &App) {
+        // Its panels as they stand, before anything of it goes.
+        let panels = self.panels_to_keep(id, cx);
+        // An open connection is remembered too only after a merge brought it
+        // a copy's closed tabs: they are kept with its own.
+        let brought = self.remembered.iter().position(|r| r.saved.id == id).filter(|_| remember).map(|ix| self.remembered.remove(ix));
         self.forget_remembered(id, cx);
+        if remember && let Some(panels) = panels {
+            self.panel_states.insert(id, panels);
+        }
+        if self.panels_of == Some(id) {
+            self.panels_of = None;
+        }
         // Drafts written when Jnana began to quit (and stayed): closing
         // writes its own, so these go.
         let tabs: Vec<gpui_kit::EntityId> = self.conns.get(id).map(|c| c.all().map(|q| q.entity_id()).collect()).unwrap_or_default();
@@ -374,7 +421,10 @@ impl Workspace {
                 restore::drafts::remove(&path, cx);
             }
         }
-        if remember && let Some((saved, front)) = self.saved_connection(id, true, cx) {
+        if remember && let Some((mut saved, mut front)) = self.saved_connection(id, true, cx) {
+            if let Some(brought) = brought {
+                front = restore::join_tabs(&mut saved.tabs, front, brought.saved.tabs, brought.front, false);
+            }
             self.remembered.push(Remembered { saved, front, ended: Ended::Closed });
         }
         // What Close connection's question rolled back is now said (or not).
@@ -457,6 +507,7 @@ impl Workspace {
     pub(super) fn forget_remembered(&mut self, id: Uuid, cx: &App) {
         let (gone, kept): (Vec<Remembered>, Vec<Remembered>) = std::mem::take(&mut self.remembered).into_iter().partition(|r| r.saved.id == id);
         self.remembered = kept;
+        self.panel_states.remove(&id);
         for entry in &gone {
             forget_entry(entry, cx);
         }
@@ -528,10 +579,17 @@ impl Workspace {
             }
             connections.push(saved);
         }
+        let panels = connections
+            .iter()
+            .map(|c| c.id)
+            .chain(self.remembered.iter().map(|r| r.saved.id).filter(|id| self.conns.get(*id).is_none()))
+            .filter_map(|id| Some((id, self.panels_to_keep(id, cx)?)))
+            .collect();
         let file = restore::SessionFile {
             session: SavedSession { connections, front: self.conns.active_id() },
             fronts,
             remembered: self.remembered.clone(),
+            panels,
         };
         restore::save_file(&file, cx);
     }

@@ -264,6 +264,9 @@ impl Workspace {
             .relative()
             .size_full()
             .min_w_0()
+            // A click in the tab is the user acting in it (the panels follow,
+            // once the click has done its own work: nothing moves under it).
+            .capture_any_mouse_up(cx.listener(|_, _, window, cx| cx.defer_in(window, |this, _, cx| this.user_acted(cx))))
             .children(self.render_location(window, cx))
             .children(self.render_apply_notice(cx))
             .child(div().flex_1().min_h_0().child(body))

@@ -79,7 +79,8 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
         if tool == "batch" {
             return Err(bad_args(&format!("steps[{i}].tool"), format!("step {i}: a batch can't hold a batch")));
         }
-        let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+        let mut step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+        super::tab_return::mark_batch_step(args, &mut step_args);
         let call: futures::future::LocalBoxFuture<'_, Res> = Box::pin(super::tools::run(client, &tool, &step_args, t, cx));
         match call.await {
             // The user's rule: a step that waits for the user (Run it, Run
@@ -316,6 +317,10 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 }
             });
         }
+        // Each file listed can be opened again by its handle once closed.
+        for file in ws.as_ref().map(|w| w.read(cx).shared_files(cx)).unwrap_or_default() {
+            super::tab_return::remember(client, &file, cx);
+        }
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
         let mine = Hub::global(cx).read(cx).terminals(client);
         let users = ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default();
@@ -497,7 +502,7 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "its terminal was closed", cx));
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
     log::info!("tab close asked: an agent's close_terminal tool");
-    cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.close_terminal(&tab, window, cx))).map_err(window_gone)?;
+    cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.holding_panels(|w| w.close_terminal(&tab, window, cx)))).map_err(window_gone)?;
     Ok(close_answer(&title, writes.is_some(), cancelled))
 }
 
@@ -849,7 +854,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "ask_to_run",
-            "description": "Puts a statement in the user's prompt, in their terminal (the one in front, or terminal), with your reason in a box under it, and waits for the user to run it (maybe edited). Only for when you want the user to run a statement themselves: by default you run your statements yourself with run (reads at once, writes on the write card). The run is the user's (\"assisted\"): your access and Always allow don't apply to it; only the user's own rules do (their read-only; their writes wait for their Commit). Returns status ran with the block (edited: whether the user changed it; when its statement failed, status failed, failed and message say so at the top), or, when the user didn't run it before wait_ms ended, status not_run with why no_answer: the request is taken out of their prompt and nothing ran (ask again if it is still needed). async: true returns a request at once; collect it with wait.",
+            "description": "Puts a statement in the user's prompt, in their terminal (the one in front, or terminal; with neither and none of yours, Jnana opens one and says opened_terminal), with your reason in a box under it, and waits for the user to run it (maybe edited). Only for when you want the user to run a statement themselves: by default you run your statements yourself with run (reads at once, writes on the write card). The run is the user's (\"assisted\"): your access and Always allow don't apply to it; only the user's own rules do (their read-only; their writes wait for their Commit). Returns status ran with the block (edited: whether the user changed it; when its statement failed, status failed, failed and message say so at the top), or, when the user didn't run it before wait_ms ended, status not_run with why no_answer: the request is taken out of their prompt and nothing ran (ask again if it is still needed). async: true returns a request at once; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

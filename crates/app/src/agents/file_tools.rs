@@ -57,7 +57,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "edit_file" => edit_file(client, args, t, cx).await,
         "save_file" => save_file(client, args, t, cx),
         "run_file" => run_file(client, args, t, cx).await,
-        "release_file" => release_file(client, args, cx),
+        "release_file" => release_file(client, args, t, cx),
         "open_table" => open_table(client, args, t, cx).await,
         "delete_file" => delete_file(client, args, t, cx).await,
         "move_file" => move_or_rename(client, args, t, Change::Move, cx),
@@ -81,7 +81,7 @@ fn tab_connection(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<(
 
 mod open;
 pub(crate) use open::default_schema;
-pub(super) use open::opened_by_user;
+pub(super) use open::{note_agent_opened, opened_by_user};
 use open::{open_file, open_table};
 #[cfg(test)]
 use open::pick_table;
@@ -118,7 +118,9 @@ fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<
         if mine.is_empty() {
             return Err(err(Code::NoFile, "you have no file open; call open_file first"));
         }
-        pick(client, mine, args, cx).ok_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))
+        let file = pick(client, mine, args, cx).ok_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))?;
+        super::tab_return::remember(client, &file, cx);
+        Ok(file)
     })
 }
 
@@ -131,7 +133,10 @@ pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut
         let mine = Hub::global(cx).read(cx).files(client);
         tabs.retain(|q| !mine.contains(q));
         tabs.extend(mine);
-        pick(client, tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no open file by that id, path or title (see list_tabs; the user may have closed it)"))
+        let file = pick(client, tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no open file by that id, path or title (see list_tabs; the user may have closed it)"))?;
+        // To open it again, should it be closed.
+        super::tab_return::remember(client, &file, cx);
+        Ok(file)
     })
 }
 
@@ -255,6 +260,11 @@ fn file_json_named(client: ClientId, file: &Entity<QueryTab>, engine: Option<jna
 
 fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = readable_file(client, args, t, cx)?;
+    // A read shows the tab, as every act does; it is never held, so it
+    // moves nothing while the user decides.
+    if super::hold::deciding(t, cx).is_none() {
+        show(&file, t, cx)?;
+    }
     let mine = cx.update(|cx| Hub::global(cx).read(cx).files(client).contains(&file));
     let engine = engine_of(&file, cx);
     // Changed since the version the agent names, else since it last saw
@@ -598,7 +608,7 @@ pub(super) fn saving(tab: &QueryTab, cx: &gpui_kit::App) -> bool {
 }
 
 /// `release_file { file }`: the file tab is the user's again.
-fn release_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+fn release_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     if args.get("file").is_none_or(Value::is_null) {
         return Err(bad_args("file", "\"file\" is required: the id, handle (f1), path or title of a file tab of yours (see list_tabs)"));
     }
@@ -608,6 +618,7 @@ fn release_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     if cx.update(|cx| file.read(cx).is_running()) {
         return Err(busy("the file is running; wait for it (or stop it) before releasing it"));
     }
+    show(&file, t, cx)?;
     // QA Run 23 (phase 23, defect 3): letting go of the user's file is a
     // step like the others, never silent: a numbered row in Activity (the
     // tab's and the connection's), and the strip says so in words, as a
@@ -685,7 +696,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "read_file",
-            "description": "A file's text with 1-based line numbers, unsaved changes included: one you opened, or any the user has open. queries lists each statement with its line and name (its -- jnana: comment; label is Query N for one without a name).",
+            "description": "A file's text with 1-based line numbers, unsaved changes included: one you opened, or any the user has open. Its tab comes to the front. If the tab was closed since, give its handle or path: Jnana opens it again and says so (reopened); edit_file, run_file and the table tools do the same.queries lists each statement with its line and name (its -- jnana: comment; label is Query N for one without a name).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "since_version": { "type": "string", "description": "A version from an earlier read_file or edit_file: changed_since says whether the text changed since then (default: since your last read or edit of this file). Every answer has the text's version; user_typing is true while the user's cursor is in the editor and the text moved since you last saw it." },

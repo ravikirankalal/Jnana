@@ -195,7 +195,7 @@ impl QueryTab {
     }
 
     /// "Export…" and its formats.
-    fn render_export_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    pub(super) fn render_export_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let entity = cx.entity().downgrade();
         jnana_ui::IconButton::labelled("export", AppIcon::Export, "Export…")
             .when(self.exporting, |b| b.disabled_because("exporting"))
@@ -213,7 +213,7 @@ impl QueryTab {
 
     /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
     /// column names and NULLs. After a copy it says what it copied.
-    fn render_copy_button(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    pub(super) fn render_copy_button(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         if let Some((label, _)) = &self.copied {
             return jnana_ui::IconButton::labelled("copy-results", AppIcon::Copied, label.clone())
                 .tone(jnana_ui::Tone::Success)
@@ -347,7 +347,7 @@ impl QueryTab {
     pub(super) fn render_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         self.sync_raw(window, cx);
         let editor = self.raw_editor.clone()?;
-        let rows = self.selected_table()?.read(cx).delegate().row_count();
+        let rows = self.front_table()?.read(cx).delegate().row_count();
         let theme = cx.theme().clone();
         let format = self.raw_format;
         let entity = cx.entity().downgrade();

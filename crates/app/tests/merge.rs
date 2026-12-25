@@ -53,6 +53,56 @@ fn a_merge_moves_the_tabs_in_place_and_undo_moves_them_back(cx: &mut TestAppCont
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(dropped, cx)));
 }
 
+/// The pass at start runs in the same update as the list's load, so the
+/// window hears of the changed list before it hears of the merge: the
+/// merged-away copy's tabs still move, and it keeps its place in front.
+#[gpui_kit::test]
+fn a_merge_announced_after_the_list_changed_keeps_the_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (kept, dropped) = own_pair(cx, "Shop start", |_| {});
+    let ws = ui.workspace.clone();
+    ui.act(cx, {
+        let ws = ws.clone();
+        move |window, cx| ws.update(cx, |ws, cx| ws.open_sql_on(dropped, "select 42".into(), false, window, cx))
+    });
+    let tab = ui.front(cx);
+
+    ui.act(cx, move |_, cx| {
+        let plan = MergePlan::Ask { keep: kept, drop: dropped, differences: Vec::new(), password: PasswordPick::Kept };
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            // Queued before the merge's own events, with the merge done by
+            // the time it is heard: as at start.
+            cx.emit(jnana_connections::ProfileEvent::Changed);
+            s.merge(&plan, MergeChoice::Stricter { password: PasswordPick::Kept }, true, cx);
+        });
+    });
+
+    assert!(ui.tabs(cx).contains(&tab), "the tab is still there");
+    assert_eq!(cx.update(|cx| tab.read(cx).connection(cx)), Some(kept));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(kept));
+    assert_eq!(ui.front(cx), tab, "and still in front");
+
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(kept, cx)));
+}
+
+/// What was remembered under a merged-away id may name its scratch file:
+/// the text comes back in a tab of its own, beside the kept scratch.
+#[gpui_kit::test]
+fn the_scratch_text_of_a_merged_away_copy_comes_back(cx: &mut TestAppContext) {
+    use jnana::restore::{SavedConnection, SavedSession, SavedTab};
+    // No connection tab yet: restoring opens it.
+    let ui = boot_bare(cx, true);
+    let (kept, gone) = (profile().id, Uuid::new_v4());
+    let path = cx.update(|cx| jnana::scratch::path(gone, cx));
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("make it");
+    std::fs::write(&path, "select 'typed in the copy';").expect("write");
+    let session = SavedSession { connections: vec![SavedConnection { id: kept, tabs: vec![SavedTab::File(path)] }], front: Some(kept) };
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    let found = ui.tabs(cx).iter().any(|t| cx.update(|cx| t.read(cx).sql(cx).contains("typed in the copy")));
+    assert!(found, "the merged-away copy's scratch text has a tab");
+}
+
 /// A second saved copy of the fixture's connection, changed by `edit`.
 fn save_twin(cx: &mut TestAppContext, name: &str, edit: impl FnOnce(&mut jnana_db::ConnectionProfile)) -> Uuid {
     let mut twin = profile().clone();

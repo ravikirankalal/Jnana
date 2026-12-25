@@ -100,9 +100,13 @@ impl QueryTab {
         let theme = cx.theme().clone();
         let rem = window.rem_size();
         let front = self.activity_front;
-        let raw = if !front && self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
+        // A tab opened from Activity draws itself, its own Raw included.
+        let opened = self.render_opened(window, cx);
+        let raw = if opened.is_none() && !front && self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
         let output = match self.output_kind {
             _ if front => self.log_element(window),
+            // Some only for Results, with Activity not in front.
+            OutputKind::Results if opened.is_some() => opened.unwrap_or_else(|| div().into_any_element()),
             OutputKind::Results => {
                 // The line under the result: the grid's count and paging,
                 // then how long it took and the result's commands.
@@ -282,7 +286,11 @@ impl QueryTab {
             }))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
-                this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                // An opened tab is read only; the run's rows behind it
+                // don't change mode unseen.
+                if this.opened_front().is_none() {
+                    this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                }
             }))
             .on_action(cx.listener(Self::on_explain))
             .on_action(cx.listener(Self::on_explain_analyze))

@@ -227,6 +227,7 @@ impl Workspace {
             BarTab::Terminal(t) => {
                 let t = t.clone();
                 self.select_terminal(&t, window, cx);
+                self.user_acted(cx);
             }
         }
     }

@@ -12,17 +12,32 @@
 //! owner decides whether the error or the hints show (an error replaces the
 //! "Was: ..." line of an edited value by not passing it).
 //!
+//! For a form ordered by importance (board "connection-form"): `was` shows a
+//! changed value on the label's line (an accent dot and "was ..."), `menu`
+//! makes the label the choice of what the control holds ("Service name" with a
+//! chevron), and `quiet` sets an extra's label in muted ink. None of them adds
+//! a row, so fields side by side keep their controls level.
+//!
 //! Not here: a setting with its control on the right (`SettingRow`), the
 //! control's own danger border (the owner's input), the connect attempt that
 //! produced the error (the dialog's), or a row of several controls under one
 //! label (the owner composes it).
 
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, phi, rems,
+    AnyElement, App, ClickEvent, Context, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, phi, rems,
 };
 
-use crate::system::{ErrorNote, OnClick, Tone, words};
+use crate::system::{ErrorNote, OnClick, StatusDot, Tone, words};
+
+type Items = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// The label line's height (rem): 12 px words at their line height.
+const LINE: f32 = 0.75 * 1.618;
 
 /// One labelled control.
 #[derive(IntoElement)]
@@ -35,6 +50,9 @@ pub struct FormField {
     fix: Option<(SharedString, OnClick)>,
     quiet: Vec<(SharedString, OnClick)>,
     hints: Vec<SharedString>,
+    was: Option<SharedString>,
+    menu: Option<Items>,
+    muted: bool,
 }
 
 impl FormField {
@@ -42,7 +60,29 @@ impl FormField {
     /// ("{label}-label", "{label}-suffix", "{label}-message",
     /// "{label}-hint-{n}").
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), suffix: None, control: None, message: None, error: None, fix: None, quiet: Vec::new(), hints: Vec::new() }
+        Self { label: label.into(), suffix: None, control: None, message: None, error: None, fix: None, quiet: Vec::new(), hints: Vec::new(), was: None, menu: None, muted: false }
+    }
+
+    /// The value was changed from `old`: an accent dot and "was {old}" after
+    /// the label (id "{label}-was"), cut with an ellipsis where the line has
+    /// no more room. Empty words draw nothing.
+    pub fn was(mut self, old: impl Into<SharedString>) -> Self {
+        self.was = Some(old.into()).filter(|t: &SharedString| !t.is_empty());
+        self
+    }
+
+    /// The label is a choice of what the control holds: it is drawn as a
+    /// small button with a chevron that opens `items` (id "{label}-menu").
+    pub fn menu(mut self, items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static) -> Self {
+        self.menu = Some(Rc::new(items));
+        self
+    }
+
+    /// An extra, not needed for the form's purpose: its label in muted ink
+    /// and regular weight.
+    pub fn quiet(mut self) -> Self {
+        self.muted = true;
+        self
     }
 
     /// What went wrong with the value, and what to do about it: `title` in
@@ -106,14 +146,43 @@ impl RenderOnce for FormField {
         // The field's words keep the line height text inherits (the
         // window's default), so a field draws as the dialog's plain text
         // did; a Label would otherwise set its own.
-        let label = words(self.label).id(part("label")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM);
-        let head = match self.suffix {
-            None => label.into_any_element(),
-            Some(suffix) => h_flex()
-                .gap_1()
-                .child(label)
-                .child(words(suffix).id(part("suffix")).text_xs().line_height(phi()).font_weight(FontWeight::NORMAL).text_color(muted))
+        let label = match self.menu {
+            None => {
+                let label = words(self.label).id(part("label")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM);
+                if self.muted { label.font_weight(FontWeight::NORMAL).text_color(muted).into_any_element() } else { label.into_any_element() }
+            }
+            // A 24 px target on a line of words: the button overlaps the
+            // line's edges instead of making it taller.
+            Some(items) => div()
+                .h(rems(LINE))
+                .flex()
+                .items_center()
+                .child(
+                    Button::new(part("menu"))
+                        .ghost()
+                        .xsmall()
+                        .px_0()
+                        .h(rems(1.6))
+                        .label(self.label.clone())
+                        .accessibility_label(self.label)
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, window, cx| items(menu, window, cx)),
+                )
                 .into_any_element(),
+        };
+        let suffix = self.suffix.map(|suffix| words(suffix).id(part("suffix")).text_xs().line_height(phi()).font_weight(FontWeight::NORMAL).text_color(muted));
+        let was = self.was.map(|old| {
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .items_center()
+                .child(StatusDot::accent())
+                .child(words(format!("was {old}")).id(part("was")).min_w_0().truncate().text_xs().line_height(phi()).text_color(muted))
+        });
+        let head = if suffix.is_none() && was.is_none() {
+            label
+        } else {
+            h_flex().min_w_0().gap_1().items_center().child(label).children(suffix).children(was).into_any_element()
         };
         let message = self.message.map(|(tone, text)| words(text).id(part("message")).text_xs().line_height(phi()).text_color(tone.fg(cx)));
         let hints = self
@@ -202,6 +271,33 @@ mod tests {
             window.click("Host-action-0", cx);
         });
         assert_eq!(clicks.get(), (1, 2));
+    }
+
+    /// What was changed, a label that is a choice and a quiet one add no
+    /// row: fields side by side keep their controls level.
+    #[gpui_kit::test]
+    fn a_changed_a_chosen_and_a_quiet_label_keep_the_controls_level(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+
+        let window = harness::mount(cx, |_, _| {
+            let control = |id: &'static str| gpui_kit::div().id(id).test_support().child("control");
+            h_flex()
+                .items_start()
+                .child(FormField::new("Host").was("db-old").child(control("level-host")))
+                .child(FormField::new("Service name").menu(|menu, _, _| menu).child(control("level-service")))
+                .child(FormField::new("Group").quiet().was("").child(control("level-group")))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(harness::labels(window), ["Host", "was db-old", "Group"], "a choice's words are its button's");
+            assert_eq!(window.find("Service name-menu").label(), Some("Service name"));
+            let top = window.find("level-host").bounds().top();
+            for id in ["level-service", "level-group"] {
+                // Within a device pixel: the line's height is the words'.
+                assert!((window.find(id).bounds().top() - top).abs() <= gpui_kit::px(0.5), "{id} is level with the others");
+            }
+        });
     }
 
     #[gpui_kit::test]

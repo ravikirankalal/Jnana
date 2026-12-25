@@ -61,14 +61,24 @@ impl QueryTab {
     pub fn render_path_actions(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.table.as_ref()?;
         // The result's commands go with the result, not with Activity.
-        if self.activity_front || self.load_problem().is_some() {
+        if self.activity_front {
             return None;
         }
-        let output = self.outputs.get(self.selected_output)?;
-        let OutputBody::Rows(table) = &output.body else { return None };
-        let table = table.clone();
+        // A tab opened from Activity: its own rows and find; no run time and
+        // no Edit, whatever the latest load came to.
+        let opened = self.opened_front().map(|o| (o.grid.clone(), self.opened_find()));
+        let (table, find, elapsed) = match opened {
+            Some((grid, find)) => (grid, find?, None),
+            None => {
+                if self.load_problem().is_some() {
+                    return None;
+                }
+                let output = self.outputs.get(self.selected_output)?;
+                let OutputBody::Rows(table) = &output.body else { return None };
+                (table.clone(), self.results_ui.read(cx).find_bar().clone(), Some(output.elapsed))
+            }
+        };
         let theme = cx.theme().clone();
-        let elapsed = output.elapsed;
         let n = table.read(cx).delegate().row_count();
         let selected = selected_rows(table.read(cx), false).len();
         let raw = self.raw;
@@ -81,8 +91,8 @@ impl QueryTab {
                 .items_center()
                 // Find in results (⌘F from anywhere in the tab, TT15): its
                 // field opens here, at the row's start; closed it draws nothing.
-                .when(!raw, |row| row.child(self.results_ui.read(cx).find_bar().clone()))
-                .when(self.running.is_none(), |row| {
+                .when(!raw, |row| row.child(find))
+                .when_some(elapsed.filter(|_| self.running.is_none()), |row, elapsed| {
                     row.child(
                         div()
                             .px_1()
@@ -92,7 +102,7 @@ impl QueryTab {
                             .child(SharedString::from(fmt::duration(elapsed))),
                     )
                 })
-                .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(false, cx)))
+                .children(elapsed.and_then(|_| self.results_ui.update(cx, |c, cx| c.render_edit_toggle(false, cx))))
                 .child(
                     IconButton::in_bar("raw-results", AppIcon::RawText, "Raw")
                         .pressed(raw)
@@ -123,9 +133,11 @@ impl QueryTab {
         }
         let theme = cx.theme().clone();
         let front = self.activity_front;
-        let raw = if !front && self.raw { self.render_raw(window, cx) } else { None };
-        let body = match raw {
-            Some(raw) => raw,
+        // A tab opened from Activity draws itself, its own Raw included.
+        let opened = self.render_opened(window, cx);
+        let raw = if opened.is_none() && !front && self.raw { self.render_raw(window, cx) } else { None };
+        let body = match opened.or(raw) {
+            Some(shown) => shown,
             // Activity takes the whole area: no edit strip, no paging line.
             None if front => self.log_element(window),
             None => {
@@ -160,7 +172,10 @@ impl QueryTab {
             .on_action(cx.listener(|_, _: &OpenStatements, _, _| {}))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
-                this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                // An opened tab is read only.
+                if this.opened_front().is_none() {
+                    this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                }
             }))
             .on_action(cx.listener(Self::on_copy_results))
             .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
@@ -173,7 +188,7 @@ impl QueryTab {
                     .on_action(cx.listener(|this, _: &FindInResults, window, cx| {
                         if this.activity_front {
                             this.open_log_find(window, cx);
-                        } else {
+                        } else if !this.open_opened_find(window, cx) {
                             this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
                         }
                     }))

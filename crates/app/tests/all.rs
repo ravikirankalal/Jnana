@@ -37,6 +37,8 @@ mod merge;
 mod mocks_window;
 mod palette;
 mod palette_focus;
+#[cfg(unix)]
+mod panels;
 mod reconnect;
 mod reporting;
 mod reopen_tabs;

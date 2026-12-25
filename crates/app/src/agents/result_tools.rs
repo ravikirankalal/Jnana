@@ -229,7 +229,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "export",
-            "description": "Runs a query again in your terminal and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. Give sql, block to export what one of your blocks ran, or file + statement for a statement of a file tab (refused with transaction_open while that file's transaction is open: your terminal's session can't see its uncommitted rows). Returns status (done, empty, failed, running), exported_rows, path and bytes; 0 rows comes with a warning.",
+            "description": "Runs a query again in your terminal (opened when you have none) and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. Give sql, block to export what one of your blocks ran, or file + statement for a statement of a file tab (refused with transaction_open while that file's transaction is open: your terminal's session can't see its uncommitted rows). Returns status (done, empty, failed, running), exported_rows, path and bytes; 0 rows comes with a warning.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" },
                 "file": { "type": ["integer", "string"], "description": "Instead of sql: a file tab (handle f1, id, path or title)." },

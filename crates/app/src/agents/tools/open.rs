@@ -25,7 +25,7 @@ use crate::agents::{ClientId, Hub, Target};
 
 /// `open_terminal`: a terminal of the agent's own on any connection (board
 /// AN: no agent mode; allowing the agent once is the permission).
-pub(super) async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+pub(in crate::agents) async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let mut out = open_terminal_inner(client, args, t, cx).await?;
     // An autocommit asked for is answered, never ignored.
     if args.get("autocommit").is_some_and(|v| !v.is_null()) {

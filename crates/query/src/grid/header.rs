@@ -63,11 +63,14 @@ impl ResultsGrid {
         let show = table.clone();
         // A table tab groups by a column (Q22-4): the count per value.
         let group = table.upgrade().and_then(|t| t.read(cx).delegate().marks.as_ref().map(|m| m.group));
+        let filters = !table.upgrade().is_some_and(|t| t.read(cx).delegate().filterless);
         let mut menu = menu
             .item(PopupMenuItem::new("Sort ascending").on_click(request(GridRequest::Sort(c, Some(false)))))
             .item(PopupMenuItem::new("Sort descending").on_click(request(GridRequest::Sort(c, Some(true)))))
-            .separator()
-            .item(PopupMenuItem::new("Filter…").on_click(request(GridRequest::Filter(c))));
+            .separator();
+        if filters {
+            menu = menu.item(PopupMenuItem::new("Filter…").on_click(request(GridRequest::Filter(c))));
+        }
         if let Some(group) = group {
             menu = match group {
                 Some(g) if g == c => menu.item(PopupMenuItem::new("Stop grouping").on_click(request(GridRequest::Group(None)))),

@@ -112,6 +112,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_opened_for_run(false);
         self.begin_outputs();
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
@@ -127,6 +128,7 @@ impl QueryTab {
         // connection to connect): it starts, as a real one takes `pending`.
         self.pending = None;
         self.results_ui.update(cx, |c, cx| c.table_run_sent(cx));
+        self.leave_opened_for_run(false);
         self.begin_outputs();
         self.run_kind = Some(super::RunKind::Table);
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
@@ -141,6 +143,7 @@ impl QueryTab {
     /// gutter shows ✓ and ✗ until the next edit.
     pub fn replay_file_run(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let total = self.statements.len();
+        self.leave_opened_for_run(false);
         self.begin_outputs();
         self.run_kind = Some(super::RunKind::Script);
         self.run_base = Some(0);
@@ -352,6 +355,7 @@ impl QueryTab {
         if kind == super::RunKind::Table {
             self.results_ui.update(cx, |c, cx| c.table_run_sent(cx));
         }
+        self.leave_opened_for_run(false);
         self.begin_outputs();
         self.front_for_run(total, cx);
         self.run_kind = Some(kind);

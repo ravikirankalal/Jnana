@@ -83,6 +83,10 @@ fn about(client: ClientId, tool: &str, args: &Value, result: &Res, t: &Target, c
         return None;
     }
     if terminal {
+        // A named connection with no terminal: the agent's latest there.
+        if named("terminal").is_none() && named("connection").is_some() {
+            return cx.update(|cx| super::tools::terminal_on(client, args, cx)).ok().map(About::Terminal);
+        }
         return super::tools::readable_terminal(client, args, t, cx).ok().map(About::Terminal);
     }
     if !FILE_TOOLS.contains(&tool) {

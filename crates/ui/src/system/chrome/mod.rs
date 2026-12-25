@@ -57,7 +57,7 @@ pub use edge_jumps::{Edge, EdgeJumps, EdgeTrack};
 pub use edit_strip::{CommitGuard, EditStrip, OpenLine};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
 pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};
-pub use icon_button::{IconButton, REVEAL_INTENT};
+pub use icon_button::{IconButton, REVEAL_INTENT, Reach};
 pub use link_button::LinkButton;
 pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
 pub use query_bar::QueryBar;

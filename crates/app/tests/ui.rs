@@ -668,7 +668,7 @@ fn a_regular_tab_keeps_the_last_table_tab_in_the_inspector(cx: &mut TestAppConte
     assert_eq!(ui.inspected(cx), (customers_table(), Some("customers".into())), "the last table tab used");
     assert_eq!(ui.revealed(cx), customers_table(), "the sidebar keeps its table selected");
 
-    ui.press(cx, "secondary-i");
+    // Opening a table opened Table details (the panels follow the user).
     ui.look(cx, |w, _| {
         assert!(shown(w, "inspector-from-tab"));
         assert!(shown(w, "inspector-go-to-tab"));
@@ -756,8 +756,8 @@ fn a_table_tab_s_path_row_has_no_editor_commands(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    // Opening a table opens Table details.
     ui.open_table(cx, "public", "orders");
-    ui.press(cx, "secondary-i");
     ui.look(cx, |w, _| {
         let close = w.find("inspector-close").bounds();
         let path = w.find("path-table").bounds();
@@ -773,10 +773,10 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     let table = ui.open_table(cx, "public", "orders");
     ui.settle_connection(cx);
     // Insert goes into an editor: a query tab's, with the last table tab's
-    // table in the inspector (a table tab has none, below).
+    // table in the inspector (a table tab has none, below). Table details
+    // opened with the table and stay open in the query tab.
     ui.press(cx, "secondary-t");
     let tab = ui.front(cx);
-    ui.press(cx, "secondary-i");
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     let id = profile().id;
     ui.act(cx, move |_, cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));

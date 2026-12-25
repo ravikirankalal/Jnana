@@ -31,6 +31,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
             "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "badge",
         ],
     ),
+    ("IconButton::row_end", &["on_click", "reached_by"]),
     ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
     ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle", "told"]),
@@ -119,8 +120,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("divider", &[]),
     // The UI refactor (19 Dec 2026): the dialog's labelled field and the
     // tabs' Running bar.
-    ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child"]),
-    ("ErrorNote::new", &["body", "fix", "quiet_action"]),
+    ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child", "was", "menu", "quiet"]),
+    ("ErrorNote::new", &["body", "fix", "quiet_action", "clamped"]),
+    // Board "connection-form".
+    ("AddressLine::new", &["part", "changed", "placeholder", "on_copy"]),
     ("ProgressBar::new", &["value"]),
     ("MarkConstruction::new", &[]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
@@ -146,7 +149,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("TabDropMark::gap", &[]),
     ("TabDropMark::refused", &[]),
     ("TabDropMark::edge_scroll", &[]),
-    ("SegmentedChoice::new", &["option", "icon_option", "fill", "in_row"]),
+    ("SegmentedChoice::new", &["option", "icon_option", "marked_option", "fill", "in_row"]),
     // Board "app-update": the card that offers an action, and the command to
     // copy.
     ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
@@ -162,7 +165,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "LogBlock::new",
         &[
             "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
-            "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "selected", "on_select", "offer", "action", "opens", "time_in_line",
+            "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "selected", "on_select", "offer", "action", "opens",
         ],
     ),
     // The parts a log block is drawn from, shared with the Terminal.

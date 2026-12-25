@@ -153,7 +153,12 @@ impl Workspace {
     ) -> Option<Entity<TerminalTab>> {
         // Never in front of a user who is typing, asked for or not.
         let focus = focus && !crate::typing::user_typing(window, cx);
-        self.holding_view(window, cx, |this, window, cx| this.add_agent_terminal(connection, agent, identity, focus, window, cx))
+        let tab = self.holding_view(window, cx, |this, window, cx| this.add_agent_terminal(connection, agent, identity, focus, window, cx));
+        // Opened in front: the agent works there.
+        if focus && let Some(tab) = &tab {
+            self.agent_works(tab.entity_id(), window, cx);
+        }
+        tab
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,6 +352,11 @@ impl Workspace {
         // An agent's write waiting for the user never runs once its
         // terminal is gone (the agent's close says which; none left here).
         crate::agents::cancel_approvals(tab, "its terminal was closed", cx);
+        // Closed by the user, not by an agent's close_terminal: a call
+        // already running never opens one in its place (`tab_return`).
+        if !self.panels_held {
+            crate::agents::tab_return::note_closed_terminal(tab.entity_id(), tab.read(cx).connection(), cx);
+        }
         self.remember_agent_blocks(tab, cx);
         let next = self.next_front_after_close(tab.entity_id());
         let (connection, _) = self.terminals.remove(ix);
@@ -471,6 +481,7 @@ impl Workspace {
         log::info!("tab closed: {} terminal(s) with their connection (drop_terminals, blocks {})", tabs.len(), if keep { "kept" } else { "forgotten" });
         self.terminals.retain(|(c, _)| *c != connection);
         for tab in tabs {
+            crate::agents::tab_return::note_closed_terminal(tab.entity_id(), connection, cx);
             self.terminal_subscriptions.remove(&tab.entity_id());
             self.terminal_numbers.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());

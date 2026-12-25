@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::{App, Context, EntityId, FocusHandle, ScrollHandle, SharedString, Subscription};
@@ -23,7 +24,7 @@ use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Engine, Origin, TxnId};
 use jnana_terminal::grid_host::MountedGrid;
 use jnana_ui::sql_hl::Styles;
-use jnana_ui::system::{BlockCommandMenu, NoteTone, TxnEnding};
+use jnana_ui::system::{BlockCommandMenu, BlockOpen, NoteTone, TxnEnding};
 
 use super::not_sent::NotSentRow;
 use super::{OutputBody, QueryTab};
@@ -43,14 +44,45 @@ const KEPT_PAST: usize = 200;
 /// arrives; a block reads it while drawing, so there is one copy of the fact.
 pub(super) type TxnEndings = Rc<RefCell<HashMap<TxnId, TxnEnding>>>;
 
-/// The first rows of one result.
+/// The first rows of one result. The cells are shared, never copied, with
+/// every tab opened on them ([`super::opened`]).
+#[derive(Clone)]
 pub(super) struct KeptResult {
     pub(super) columns: Vec<jnana_db::Column>,
-    pub(super) cells: Vec<Option<Box<str>>>,
+    pub(super) cells: Arc<Vec<Option<Box<str>>>>,
     /// Rows the result had, kept or not.
     pub(super) total: usize,
     /// How many result sets the statement returned; this is the first.
     pub(super) sets: usize,
+    pub(super) source: Source,
+}
+
+impl KeptResult {
+    /// How many rows are kept.
+    pub(super) fn kept(&self) -> usize {
+        self.cells.len() / self.columns.len().max(1)
+    }
+
+    /// Rows a test puts in Activity by hand.
+    #[cfg(test)]
+    pub(super) fn of(columns: Vec<jnana_db::Column>, cells: Vec<Option<Box<str>>>, total: usize) -> Self {
+        let source = Source { sql: "select * from orders".into(), engine: Engine::Postgres, number: 1, name: None, agent: None, grid: None };
+        Self { columns, cells: Arc::new(cells), total, sets: 1, source }
+    }
+}
+
+/// Where a result came from: what a tab opened on it says and does.
+#[derive(Clone)]
+pub(super) struct Source {
+    pub(super) sql: String,
+    pub(super) engine: Engine,
+    /// The statement's number in the file when it ran (1-based).
+    pub(super) number: usize,
+    /// The query's name then; `None`: "Statement n".
+    pub(super) name: Option<SharedString>,
+    pub(super) agent: Option<SharedString>,
+    /// The result tab's grid the rows were taken from.
+    pub(super) grid: Option<EntityId>,
 }
 
 /// What a statement's block and menu say that takes work to make: made once
@@ -70,8 +102,6 @@ pub(super) struct ResultText {
     /// The grid's spoken name, with the rows shown and whether the grid was
     /// there.
     pub(super) said: Option<(usize, bool, SharedString)>,
-    /// Raw: that many first rows as a text table's lines.
-    pub(super) raw: Option<(usize, Rc<[SharedString]>)>,
 }
 
 /// What drawing Activity has cost, for the headless tests of scrolling.
@@ -180,8 +210,6 @@ pub(super) struct LogFacts {
     /// Nor do kept rows: which statements have them.
     results: Vec<u64>,
     grids: usize,
-    opened: HashSet<u64>,
-    raw: HashSet<u64>,
     reads_open: HashSet<u64>,
     /// Never-sent and transaction rows, earlier runs' and the newest's.
     past: Vec<NotSentRow>,
@@ -203,8 +231,6 @@ impl QueryTab {
             entries: (log.entries.len(), log.entries.front().map(|e| e.seq), log.entries.back().map(|e| e.seq)),
             results: log.results.keys().copied().collect(),
             grids: log.grids.len(),
-            opened: log.opened.clone(),
-            raw: log.raw.clone(),
             reads_open: log.reads_open.clone(),
             past: log.past.iter().cloned().collect(),
             current: self.not_sent.clone(),
@@ -244,13 +270,6 @@ pub(super) struct TabLog {
     pub(super) grids: HashMap<u64, MountedGrid>,
     /// A grid drew past its box this frame: draw once more.
     pub(super) refit: std::cell::Cell<bool>,
-    /// Results opened past their first rows.
-    pub(super) opened: HashSet<u64>,
-    /// The result last folded back, and its "Show all" line's focus.
-    pub(super) folded: Option<u64>,
-    pub(super) fold_focus: FocusHandle,
-    /// Results shown as text.
-    pub(super) raw: HashSet<u64>,
     /// Folds of Jnana's own statements the user opened, by their first one.
     pub(super) reads_open: HashSet<u64>,
     /// Unsent rows of earlier runs.
@@ -289,6 +308,8 @@ pub(super) struct TabLog {
     pub(super) drew_at: Option<Instant>,
     /// The chosen block's menu as last drawn, for opening it by keyboard.
     pub(super) commands: Option<BlockCommandMenu>,
+    /// The chosen block's Open, when it has one: what Enter does.
+    pub(super) opener: Option<BlockOpen>,
     pub(super) find: Option<super::log_ui::Find>,
     pub(super) endings: TxnEndings,
     pub(super) _subscription: Option<Subscription>,
@@ -316,10 +337,6 @@ impl TabLog {
             results: BTreeMap::new(),
             grids: HashMap::new(),
             refit: Default::default(),
-            opened: HashSet::new(),
-            folded: None,
-            fold_focus: cx.focus_handle(),
-            raw: HashSet::new(),
             reads_open: HashSet::new(),
             past: VecDeque::new(),
             count: None,
@@ -340,6 +357,7 @@ impl TabLog {
             switched: None,
             drew_at: None,
             commands: None,
+            opener: None,
             find: None,
             endings: Default::default(),
             _subscription: subscription,
@@ -360,13 +378,7 @@ impl TabLog {
         self.measured.clear();
         self.styles.borrow_mut().1.clear();
         self.selected = None;
-        self.folded = None;
-    }
-
-    /// The next draw leaves the view where it is, at the foot too.
-    pub(super) fn hold(&mut self) {
-        self.scrolls += 1;
-        self.aimed = true;
+        self.opener = None;
     }
 
     /// The next draw is at the foot.
@@ -478,7 +490,7 @@ impl QueryTab {
     /// Keeps the first rows of each result the run returned.
     pub(super) fn keep_results(&mut self, cx: &App) {
         let most = if self.table.is_some() { TABLE_KEPT_ROWS } else { KEPT_ROWS };
-        for output in &self.outputs {
+        for (ix, output) in self.outputs.iter().enumerate() {
             // A stopped read's rows stay in the grid alone, as not all of it.
             let (OutputBody::Rows(table), None) = (&output.body, &output.error) else { continue };
             if !self.log.kept_grids.insert(table.entity_id()) {
@@ -487,7 +499,16 @@ impl QueryTab {
             let (columns, cells, total) = table.read(cx).delegate().first_rows(most);
             let since = self.log.run_since;
             let sets = output.more.len() + 1;
-            self.log.pending.push(Pending { since, sql: output.sql.clone(), rows: KeptResult { columns, cells, total, sets } });
+            let source = Source {
+                sql: output.sql.clone(),
+                engine: output.engine,
+                number: output.statement.unwrap_or(ix) + 1,
+                name: if self.table.is_some() { Some("Rows".into()) } else { output.name.clone().map(SharedString::from) },
+                agent: output.agent.clone().map(SharedString::from),
+                grid: Some(table.entity_id()),
+            };
+            let rows = KeptResult { columns, cells: Arc::new(cells), total, sets, source };
+            self.log.pending.push(Pending { since, sql: output.sql.clone(), rows });
         }
         self.sync_log(cx);
     }

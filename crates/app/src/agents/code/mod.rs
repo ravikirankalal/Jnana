@@ -330,6 +330,8 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         .begin_run(NewRun { session: &token, client: &client_name, agent_name: Some(agent.as_str()), reason: &reason, code: &code, start: Utc::now() })
         .map_err(|e| err(Code::BadArgs, e.to_string()).hint("code is at most 64 KB"))?;
     let id = entry.run;
+    // A tab the user closes during the run is never reopened by its steps.
+    cx.update(|cx| super::tab_return::note_run(&id.to_string(), args, cx));
     // Its home terminal: the one named, else the agent's in front.
     let home = cx.update(|cx| {
         if args.get("terminal").is_some() {

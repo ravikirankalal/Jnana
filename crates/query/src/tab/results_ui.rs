@@ -119,8 +119,10 @@ impl QueryTab {
         (receipts, self.selected_output)
     }
 
-    fn open_cell_menu(&mut self, table: Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_cell_menu(&mut self, table: Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut Context<Self>) {
         let focus = table.focus_handle(cx);
+        // An opened tab's rows are read only: no filter to run again.
+        let opened = self.opened_front().is_some();
         // The column right-clicked, unless it is the row-number column.
         let column = {
             let state = table.read(cx);
@@ -139,7 +141,7 @@ impl QueryTab {
             match state.right_clicked_cell().and_then(|(row, col)| Some((row, col, grid.data_col(col)?))) {
                 Some((row, col, c)) => (
                     // A marker is no value to filter by or to exclude.
-                    grid.data_row(row).filter(|_| grid.unshown_in(row, Some(c)) == 0).and_then(|_| grid.columns().get(c).cloned()),
+                    grid.data_row(row).filter(|_| !opened && grid.unshown_in(row, Some(c)) == 0).and_then(|_| grid.columns().get(c).cloned()),
                     grid.value(row, c).map(str::to_string),
                     grid.is_editing().then_some((row, col, grid.data_row(row).is_some() && grid.columns().get(c).is_some_and(|column| self.results_ui.read(cx).is_not_null(&column.name)))),
                 ),
@@ -240,13 +242,12 @@ impl QueryTab {
         FormatOptions { header: self.copy_header, null_as_empty: self.copy_null_as_empty, ..FormatOptions::default() }
     }
 
-    /// The shown result's rows (with its source table for INSERTs), the
+    /// The rows on screen (with their source table for INSERTs), the
     /// selected view rows, and the struck rows, which are left out.
     fn shown_rows(&self, with_cell: bool, cx: &App) -> Option<(ResultRows, Vec<usize>, BTreeSet<usize>)> {
-        let table = self.selected_table()?;
-        let output = self.outputs.get(self.selected_output)?;
+        let (table, sql, engine) = self.front_source()?;
         let state = table.read(cx);
-        let rows = state.delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
+        let rows = state.delegate().export_rows().with_source(export_table_name(&sql, engine), engine);
         Some((rows, selected_rows(state, with_cell), state.delegate().struck_rows()))
     }
 
@@ -304,7 +305,7 @@ impl QueryTab {
 
     /// One column's values in the order shown, one per line.
     fn copy_column(&mut self, c: usize, cx: &mut Context<Self>) {
-        let Some(table) = self.selected_table() else { return };
+        let Some(table) = self.front_table() else { return };
         let grid = table.read(cx).delegate();
         let (text, unshown) = (grid.column_text(c), grid.column_unshown(c));
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -319,7 +320,7 @@ impl QueryTab {
     }
 
     pub(super) fn on_copy_results(&mut self, _: &CopyResults, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_table().is_none() {
+        if self.front_table().is_none() {
             cx.propagate();
             return;
         }
@@ -370,7 +371,7 @@ impl QueryTab {
     /// Makes the Raw view's text again when the result, its order, the format
     /// or the copy options changed since it was last made.
     pub(super) fn sync_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(editor), Some(table)) = (self.raw_editor.clone(), self.selected_table()) else { return };
+        let (Some(editor), Some(table)) = (self.raw_editor.clone(), self.front_table()) else { return };
         let grid = table.read(cx).delegate();
         let key = RawKey {
             table: table.entity_id(),
@@ -401,13 +402,12 @@ impl QueryTab {
     /// Asks where to save, then formats and writes the shown result off the
     /// UI thread. The rows are shared with the grid, not copied.
     pub fn export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(table) = self.selected_table() else { return };
+        let Some((table, sql, engine)) = self.front_source() else { return };
         if self.exporting {
             return;
         }
-        let Some(output) = self.outputs.get(self.selected_output) else { return };
         let grid = table.read(cx).delegate();
-        let rows = grid.export_rows().without(&grid.struck_rows()).with_source(export_table_name(&output.sql, output.engine), output.engine);
+        let rows = grid.export_rows().without(&grid.struck_rows()).with_source(export_table_name(&sql, engine), engine);
         // The file holds what is shown, so it says what isn't in the table yet.
         let uncommitted = match grid.uncommitted_rows() {
             0 => String::new(),
@@ -472,7 +472,7 @@ impl QueryTab {
     }
 
     pub(super) fn copy_cell(&mut self, _: &CopyCell, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(table) = self.selected_table() else { return };
+        let Some(table) = self.front_table() else { return };
         let state = table.read(cx);
         let grid = state.delegate();
         let (text, unshown) = match state.selected_cell() {
@@ -497,7 +497,7 @@ impl QueryTab {
 
     /// Pins the selected cell's column, or unpins it.
     pub(super) fn toggle_pin_column(&mut self, _: &TogglePinColumn, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(table) = self.selected_table() else { return };
+        let Some(table) = self.front_table() else { return };
         table.update(cx, |state, cx| {
             let Some(c) = state.selected_cell().and_then(|(_, col)| state.delegate().data_col(col)) else { return };
             ResultsGrid::change_pins(state, cx, |grid| grid.toggle_pin(c));

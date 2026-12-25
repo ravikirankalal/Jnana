@@ -395,6 +395,7 @@ impl QueryTab {
     /// Shows one of the outputs, in front of Activity.
     pub fn set_output_kind(&mut self, kind: OutputKind, cx: &mut Context<Self>) {
         self.activity_front = false;
+        self.opened.leave();
         self.output_kind = kind;
         // Asking for an output shows it.
         if self.panel == PanelSize::Collapsed {

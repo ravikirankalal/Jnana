@@ -15,6 +15,7 @@
 //! - `rail.rs`: the view rail and the sidebar panel.
 //! - `status_bar.rs`: the status bar and its fit rules.
 //! - `update_ui.rs`: the "Update ready" item and the restart to update.
+//! - `panels_follow.rs`: which side panels follow who works in which tab.
 //! - the other children (`connection.rs`, `files.rs`, `terminal_ui.rs`,
 //!   `agent_*_ui.rs`, ...) each own one feature's part of the shell.
 //!
@@ -23,6 +24,7 @@
 
 mod agent_status_ui;
 mod agent_ui;
+mod panels_follow;
 mod path_bar;
 mod rail;
 mod status_bar;
@@ -303,6 +305,17 @@ pub struct Workspace {
     /// before any agent connected this run: its empty state shows, with
     /// the rail's icon (grey) while it is open.
     agent_forced: bool,
+    /// Who was last followed by the side panels, and where
+    /// (`panels_follow.rs`).
+    panels: panels_follow::Following<EntityId>,
+    /// While set, tabs brought forward move no panel.
+    panels_held: bool,
+    /// Each connection's panels as it was left, open or remembered, and the
+    /// connection whose panels show now.
+    panel_states: HashMap<Uuid, crate::restore::SavedPanels>,
+    panels_of: Option<Uuid>,
+    /// Connections opened fresh that the user has not acted in yet.
+    fresh_panels: HashSet<Uuid>,
     /// QA Run 11b D1: each finished block of a terminal that closed, as the
     /// Agent panel read it, so its step keeps its outcome (Failed, its
     /// time) after the terminal is gone.
@@ -626,7 +639,14 @@ impl Workspace {
                 }
                 this.check_applied(cx);
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
-                let removed = this.conns.retain(|id| known.contains(&id));
+                // A merged-away copy is not a deleted one: its tabs wait for
+                // `Merged`, which may be announced after this (the pass at
+                // start runs in the same update as the list's load).
+                let merged_away = |id: Uuid| {
+                    let to = profiles.read(cx).resolve(id);
+                    to != id && known.contains(&to)
+                };
+                let removed = this.conns.retain(|id| known.contains(&id) || merged_away(id));
                 // A renamed connection's scratch tab follows its name.
                 this.sync_scratch_titles(cx);
                 // A deleted profile's settings (and credentials) go too.
@@ -675,7 +695,10 @@ impl Workspace {
         subscriptions.push(cx.subscribe_in(&connections_page, window, |this, _, event: &jnana_explorer::ConnectionsPageEvent, window, cx| {
             use jnana_explorer::ConnectionsPageEvent as E;
             match event {
-                E::Open(id) => this.open_connection(*id, window, cx),
+                E::Open(id) => {
+                    this.open_connection(*id, window, cx);
+                    this.leave_connections_panel(*id, cx);
+                }
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
                 E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
                 E::Disconnect(id) => this.request_disconnect(*id, window, cx),
@@ -726,6 +749,11 @@ impl Workspace {
             sidebar_view: SidebarView::default(),
             agent_page_closed: Default::default(),
             agent_forced: false,
+            panels: Default::default(),
+            panels_held: false,
+            panel_states: HashMap::new(),
+            panels_of: None,
+            fresh_panels: HashSet::new(),
             agent_block_memo: HashMap::new(),
             save_status: None,
             save_status_clear: None,
@@ -796,6 +824,7 @@ impl Workspace {
         crate::menus::follow_full_screen(window, cx);
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
+        this.start_panels(cx);
         // Phase 15c: a pass at launch that ran before this window listened
         // still gets its one toast.
         cx.defer_in(window, |_, window, cx| crate::merge::toast_pass(window, cx));
@@ -923,7 +952,11 @@ impl Workspace {
     }
 
     pub fn shown_sidebar_view(&self, cx: &App) -> SidebarView {
-        let front = self.conns.active_id();
+        self.shown_view_for(self.conns.active_id(), cx)
+    }
+
+    /// The view the sidebar shows with connection `front` in front.
+    fn shown_view_for(&self, front: Option<Uuid>, cx: &App) -> SidebarView {
         let worked = front.filter(|c| agent_ui::agent_worked_here(*c, cx));
         match worked {
             Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
@@ -949,6 +982,10 @@ impl Workspace {
     /// Brings the connection's tab forward, opening it (on its scratch tab)
     /// and connecting when it is not open yet.
     pub fn open_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.arriving(window, cx, |this, window, cx| this.open_connection_now(id, window, cx));
+    }
+
+    fn open_connection_now(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if ConnectionRegistry::global(cx).read(cx).profile(id).is_none() {
             return;
         }
@@ -977,13 +1014,15 @@ impl Workspace {
     }
 
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self.conns.activate(id) {
-            self.bring_forward(id, cx);
-            self.persist_session(cx);
-            self.sync_open_tables(cx);
-            self.focus_front(window, cx);
-            cx.notify();
-        }
+        self.arriving(window, cx, |this, window, cx| {
+            if this.conns.activate(id) {
+                this.bring_forward(id, cx);
+                this.sync_open_tables(cx);
+                this.focus_front(window, cx);
+                this.persist_session(cx);
+                cx.notify();
+            }
+        });
     }
 
     /// Disconnect…: the Disconnect dialog, "Forget these tabs" unticked.
@@ -1030,11 +1069,18 @@ impl Workspace {
 
     /// Points the global active connection at the tab in front (or at none).
     fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.conns.active_id() {
-            Some(id) => self.point_at(id, cx),
-            None => ConnectionRegistry::global(cx).update(cx, |c, cx| c.clear_active(cx)),
+        // The connection in front closed: the next one is arrived at.
+        let arrived = self.panels_of != self.conns.active_id();
+        self.holding_panels(|this| {
+            match this.conns.active_id() {
+                Some(id) => this.point_at(id, cx),
+                None => ConnectionRegistry::global(cx).update(cx, |c, cx| c.clear_active(cx)),
+            }
+            this.focus_front(window, cx);
+        });
+        if arrived {
+            self.settle_arrival(cx);
         }
-        self.focus_front(window, cx);
     }
 
     // ----------------------------------------------------------------------
@@ -1064,6 +1110,8 @@ impl Workspace {
             self.explorer.update(cx, |explorer, cx| explorer.table_opened(cx));
         }
         self.open_table_tab(connection, schema, name, window, cx);
+        // Chosen again while in front already.
+        self.user_acted(cx);
     }
 
     /// Brings the table tab of `schema.name` on `connection` to the front,
@@ -1190,6 +1238,11 @@ impl Workspace {
 
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        if view == SidebarView::Connections
+            && let Some(front) = self.conns.active_id()
+        {
+            self.keep_view(front, cx);
+        }
         self.sidebar_view = view;
         if view != SidebarView::Agent {
             self.agent_forced = false;
@@ -1204,6 +1257,8 @@ impl Workspace {
         if !self.show_sidebar {
             self.set_sidebar_visible(true, cx);
         }
+        self.panels_chosen(cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -1223,6 +1278,8 @@ impl Workspace {
     fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.show_sidebar = visible;
         PaneLayout::update(cx, |layout| layout.set_sidebar_visible(visible));
+        self.panels_chosen(cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -1256,6 +1313,11 @@ impl Workspace {
                 && this.active_tab() == Some(&tab)
             {
                 this.cursor = (*line, *col);
+                // The user typing or moving in this editor is acting in
+                // the tab.
+                if crate::typing::user_typing(window, cx) && tab.read(cx).editor().focus_handle(cx).is_focused(window) {
+                    this.user_acted(cx);
+                }
             }
             if matches!(event, QueryTabEvent::FileChanged | QueryTabEvent::SaveStateChanged) {
                 this.sync_scripts(cx);
@@ -1357,6 +1419,8 @@ impl Workspace {
             }
         });
         for q in queries {
+            // An agent's running call never opens it again (`tab_return`).
+            crate::agents::tab_return::note_closed_tab(q.entity_id(), cx);
             self.last_table_tab.retain(|_, id| *id != q.entity_id());
             self.query_subscriptions.remove(&q.entity_id());
             self.nav.remove(q.entity_id());
@@ -1402,6 +1466,8 @@ impl Workspace {
     fn select_query_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.select_query(ix) {
             self.focus_front(window, cx);
+            // Chosen, in front already or not.
+            self.user_acted(cx);
             cx.notify();
         }
     }
@@ -1413,6 +1479,7 @@ impl Workspace {
         // switched tab) is brought forward but not focused, so nothing can
         // be typed or run behind it. Closing it hands focus back.
         let behind = overlay_open(window, cx);
+        self.sync_connection_panels(cx);
         // A terminal in front takes the keyboard at its prompt; focusing it
         // reopens its connection when that was closed (decision 8).
         if let Some(terminal) = self.front_terminal() {
@@ -1423,6 +1490,7 @@ impl Workspace {
                 terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
             }
             self.sync_table_context(cx);
+            self.user_came(cx);
             return;
         }
         match self.active_tab().cloned() {
@@ -1448,6 +1516,7 @@ impl Workspace {
             }
         }
         self.sync_table_context(cx);
+        self.user_came(cx);
     }
 
     /// Runs a shell command; the single owner of what each entry point does.
@@ -1455,11 +1524,13 @@ impl Workspace {
         match command {
             ShellCommand::RunStatement => {
                 if let Some(tab) = self.active_tab().cloned() {
+                    self.user_acted(cx);
                     tab.update(cx, |tab, cx| tab.run_statement(window, cx));
                 }
             }
             ShellCommand::RunScript => {
                 if let Some(tab) = self.active_tab().cloned() {
+                    self.user_acted(cx);
                     tab.update(cx, |tab, cx| tab.run_script(window, cx));
                 }
             }
@@ -1628,6 +1699,8 @@ impl Workspace {
     fn set_inspector_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.show_inspector = visible;
         PaneLayout::update(cx, |layout| layout.set_inspector_visible(visible));
+        self.panels_chosen(cx);
+        self.persist_session(cx);
         cx.notify();
     }
 

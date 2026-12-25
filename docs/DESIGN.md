@@ -456,6 +456,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Empty states are command lists with shortcuts; no connection lists saved connections.
 - Sidebar: Favorites, Recent, schemas; row "⋯" menu; Group and sort (by schema/type, by name/size).
 - Pane layout is remembered in `layout.json` beside the preferences.
+- The panels follow the work (HLD D36): a table tab opens the Database view and Table details, a query tab the Scripts view, an agent's step the Agent page; a panel the user picks or hides stands until the tab or the worker changes, and an automatic opening is not remembered. With no connection open when Jnana was left, it starts on Connections. Each connection keeps its own panels: a fresh one shows its scratch tab beside Database, any other comes back as it was left.
 
 ## Table tab parts (phase 22, board DS22)
 
@@ -467,13 +468,15 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 - The output of a query or table tab is one tab row (`ResultTabs`): Activity pinned at the left, then one tab per result of the last run, then Plan; the receipt and commands stay at the right end while a result is in front.
 - Activity is drawn as the Terminal is: one `LogBlock` per statement, oldest first, newest at the bottom, no prompt. The two share one set of block parts.
-- A result in Activity shows 5 rows, then "Show all"; the Terminal shows 10.
+- A result in Activity shows its first 5 rows, then the row count and Open; it is never opened out there (board `activity-open`). The Terminal shows 10, then "Show all".
+- Open stands only on a result with at least one row; nothing marks its absence. It chooses the latest run's tab, or adds a read-only tab after the run's ("from 18:42", a close button) that stays until closed. Kept in part: "500 of 10,000 rows kept", and Run again for a read.
+- In Activity ↵ on a chosen block opens its result (its menu when it has none); Shift+F10 opens the menu.
 
 ## A statement and its result as one unit (board `statement-unit`)
 
 - Every line of a block is a 22 px row: the head, each statement line, the grid's header (two lines with column types on) and the result's last line. Nothing is apart inside a block; one hairline with equal space (0.4 rem) parts blocks. No cards, no new colours.
-- A result's last line: "Show all" or "Show less" at its left when there is one; at its right end the row count, then Grid | Raw, also in Raw. Narrow, the count gives way, never the switch. With no rows the count is said once, under the grid's header.
-- An opened result also has "Show less" on its head. An agent's reason has a line of its own.
+- A result's last line in the Terminal: "Show all" or "Show less" at its left when there is one; at its right end the row count, then Grid | Raw, also in Raw. Narrow, the count gives way, never the switch. With no rows the count is said once, under the grid's header. In Activity: the row count and Open.
+- An opened result in the Terminal also has "Show less" on its head. An agent's reason has a line of its own.
 - SQL is one size everywhere, the editor font size preference: 12.5 px on a 22 px line, growing with a larger size. Both editors, the Terminal's prompt and statements, Activity, a table tab's query. Results keep theirs.
 - ⌘J ("Show activity") goes to Activity and back. Esc closes nothing there: it cancels the run.
 
