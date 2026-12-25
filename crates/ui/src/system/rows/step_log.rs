@@ -335,7 +335,14 @@ impl RenderOnce for StepLog {
         let folded = if failed && before > room { before + 1 - room } else { 0 };
         let first = (folded > 0).then(|| {
             let took: Duration = self.steps.iter().take(folded).filter_map(|(_, s)| s.time).sum();
-            let mut line = Line::several(part("before"), icon(AppIcon::Success, Tone::Success, cx), format!("The first {folded} steps went through"));
+            // A step left out didn't go through: it is named, not counted.
+            let out: Vec<&str> = self.steps.iter().take(folded).filter(|(_, s)| s.state == State::LeftOut).map(|(_, s)| s.label.as_str()).collect();
+            let through = folded - out.len();
+            let mut said = format!("The first {through} {} went through", if through == 1 { "step" } else { "steps" });
+            if !out.is_empty() {
+                said.push_str(&format!(", without {}", out.join(", ")));
+            }
+            let mut line = Line::several(part("before"), icon(AppIcon::Success, Tone::Success, cx), said);
             line.time = (took > Duration::ZERO).then(|| (duration(took).into(), took >= LONG));
             line.draw(cx)
         });
@@ -466,6 +473,18 @@ mod tests {
             assert!(window.try_find("log-6-said").is_none(), "an empty message draws nothing");
             assert!(window.find("log").bounds().size.height <= px(131.5), "no taller than seven lines: {:?}", window.find("log").bounds().size.height);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_folded_step_that_was_left_out_is_named_not_counted(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 660., 300., |_, _| {
+            let mut log = StepLog::chain("log", "Steps").step(LogStep::passed("Reach db:22")).step(LogStep::left_out("TLS"));
+            for n in 0..3 {
+                log = log.step(LogStep::passed(format!("Step {n}")));
+            }
+            log.step(LogStep::failed("Open shop").detail("Not found")).into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert_eq!(window.find("log-before").label(), Some("The first 2 steps went through, without TLS")));
     }
 
     /// Steps that stand alone keep every line, whatever became of another.
