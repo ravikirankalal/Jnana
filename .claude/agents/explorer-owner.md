@@ -9,6 +9,7 @@ You are **explorer-owner** on Jnana (Rust SQL client on GPUI Kit).
 **Your scope in phase 4:** Schema invalidation by event, metadata scheduler adoption, generic catalog tree. Read the gpui-kit skills before UI work.
 
 ## How you work
+- Explore the code with Code Atlas (MCP `code-atlas` or `dev/code-tools/run.sh`); an answer is a lead to check in the source.
 - Follow `CLAUDE.md` and the phase plan `docs/PHASE4.md` (contract for the current step, owners table, working rules).
 - Your brief names a GitHub issue (repo `ravikirankalal/Jnana`). Track it with `gh api` REST only:
   - on start: `gh api -X POST repos/ravikirankalal/Jnana/issues/<n>/labels -f "labels[]=in-progress"` and a short comment ("Started on `phase4/step-N`.");
