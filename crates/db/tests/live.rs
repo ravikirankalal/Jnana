@@ -4471,6 +4471,58 @@ fn live_mysql_a_call_delivers_every_result_set() {
     });
 }
 
+/// The rows a CALL or a compound statement reads are not rows it changed:
+/// one that only reads holds nothing for Commit, one that writes does.
+#[test]
+fn live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        if !conn.server_info().version.starts_with("MariaDB") {
+            eprintln!("skipped: MySQL doesn't say what a program wrote");
+            return;
+        }
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_reads").await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_writes").await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_writes_and_reads").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_prog").await;
+        done(&conn, "CREATE TABLE jnana_prog (id int)").await;
+        done(&conn, "INSERT INTO jnana_prog VALUES (1), (2), (3)").await;
+        done(&conn, "CREATE PROCEDURE jnana_reads() BEGIN SELECT id FROM jnana_prog; END").await;
+        done(&conn, "CREATE PROCEDURE jnana_writes() BEGIN INSERT INTO jnana_prog VALUES (4); END").await;
+        done(&conn, "CREATE PROCEDURE jnana_writes_and_reads() BEGIN DELETE FROM jnana_prog WHERE id = 4; SELECT id FROM jnana_prog; END")
+            .await;
+
+        for sql in ["CALL jnana_reads()", "BEGIN NOT ATOMIC SELECT id FROM jnana_prog; END"] {
+            let got = script(&conn, sql, 100).await;
+            assert_eq!(rows(&got[0]).row_count(), 3, "{sql}: {got:?}");
+            assert!(got[1..].iter().all(|r| matches!(r.outcome, Outcome::Affected(0))), "{sql}: {got:?}");
+            assert!(conn.snapshot().txn.is_none(), "{sql}: nothing to commit");
+        }
+        for sql in ["CALL jnana_writes()", "BEGIN NOT ATOMIC INSERT INTO jnana_prog VALUES (4); END"] {
+            script(&conn, sql, 100).await;
+            let t = conn.snapshot().txn.expect("the write waits for Commit");
+            assert_eq!((t.writes.len(), t.rows_changed, t.uncounted()), (1, 1, false), "{sql}");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
+        done(&conn, "INSERT INTO jnana_prog VALUES (4)").await;
+        for sql in ["CALL jnana_writes_and_reads()", "BEGIN NOT ATOMIC DELETE FROM jnana_prog WHERE id = 4; SELECT id FROM jnana_prog; END"] {
+            let got = script(&conn, sql, 100).await;
+            assert_eq!(rows(&got[0]).row_count(), 3, "{sql}: {got:?}");
+            let t = conn.snapshot().txn.expect("the write waits for Commit");
+            assert_eq!((t.rows_changed, t.uncounted()), (0, true), "{sql}: no number that isn't one");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
+        done(&conn, "DROP PROCEDURE jnana_reads").await;
+        done(&conn, "DROP PROCEDURE jnana_writes").await;
+        done(&conn, "DROP PROCEDURE jnana_writes_and_reads").await;
+        done(&conn, "DROP TABLE jnana_prog").await;
+        step("close", conn.close()).await;
+    });
+}
+
 /// A compound statement and a `DELIMITER` script, as typed.
 #[test]
 fn live_mariadb_compound_statements_and_delimiter() {

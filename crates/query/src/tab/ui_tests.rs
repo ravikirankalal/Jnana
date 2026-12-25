@@ -1162,6 +1162,22 @@ fn commit_bar_shows_with_an_agent_strip(cx: &mut TestAppContext, uncounted: bool
     });
 }
 
+/// A `CALL` that may have written: the tab holds it for Commit and gives no
+/// number of rows.
+#[gpui_kit::test]
+fn a_call_nobody_can_count_is_held_without_a_row_count(cx: &mut TestAppContext) {
+    let writes = jnana_db::Writes::for_test(vec!["CALL refresh_totals()".into()]).with_uncounted();
+    let id = connection_with_writes(cx, writes, 0, true, true);
+    let (_tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "CALL refresh_totals();".into(), false, window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let strip = window.try_find("commit-strip").expect("the Commit bar shows");
+        let label = strip.label().unwrap_or_default().to_string();
+        assert!(label.contains("writes not counted") && !label.contains("changed"), "{label}");
+    });
+}
+
 #[gpui_kit::test]
 fn the_commit_bar_shows_under_an_agent_strip_after_a_counted_write(cx: &mut TestAppContext) {
     commit_bar_shows_with_an_agent_strip(cx, false);
@@ -2460,7 +2476,8 @@ mod query_results {
         for (agent, listens) in [(Some("LedgerBot"), true), (None, false)] {
             let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
             tab.update(&mut vcx, |t, cx| {
-                t.run_by = agent.map(str::to_string);
+                // An agent's run is one it gave a reason for.
+                t.set_next_run_reason(agent.map(|a| format!("{a}’s check")));
                 t.simulate_running(handle, false, cx);
                 t.leave_run(cx);
             });

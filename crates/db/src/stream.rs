@@ -189,6 +189,11 @@ impl<'a> Sink<'a> {
         self.more.push(m);
     }
 
+    /// The later results, to correct what a driver's counts meant.
+    pub(crate) fn more_mut(&mut self) -> &mut Vec<MoreResult> {
+        &mut self.more
+    }
+
     /// The error a statement ended with after its first result, if it did.
     pub fn more_error(&self) -> Option<&str> {
         self.more.iter().find_map(|m| match m {

@@ -160,6 +160,21 @@ fn executable_comment_writes(stmt: &str, rules: &LexRules) -> bool {
         })
 }
 
+/// A statement that runs code on the server, whose returned rows are what it
+/// read: `CALL`, and on MySQL / MariaDB a compound statement sent on its own
+/// (`BEGIN NOT ATOMIC`, `IF`, `CASE`, a loop, a label).
+pub(crate) fn runs_a_program(stmt: &str, engine: Engine) -> bool {
+    let words = sql::leading_keywords(stmt, 3);
+    let word = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
+    match word(0) {
+        "CALL" => true,
+        _ if engine != Engine::MySql => false,
+        "BEGIN" => word(1) == "NOT" && word(2) == "ATOMIC",
+        "IF" | "CASE" | "LOOP" | "WHILE" | "REPEAT" | "FOR" => true,
+        _ => stmt.split_whitespace().next().is_some_and(|w| w.ends_with(':')),
+    }
+}
+
 /// Data-changing words inside a WITH or EXPLAIN (not REPLACE: also a function).
 const DML: [&str; 4] = ["INSERT", "UPDATE", "DELETE", "MERGE"];
 

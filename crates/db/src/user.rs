@@ -14,6 +14,7 @@
 //!   reads on the backend.
 //! - `transactions`: commit, rollback, grid edits and replayed settings.
 //! - `edit_txn`: the grid's edit transaction, one action at a time.
+//! - `program`: what a MySQL or MariaDB `CALL` or compound statement changed.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
 //! connection's pool and lanes (`connection.rs`, `pool.rs`), the gate's rules
@@ -22,6 +23,7 @@
 mod edit_txn;
 mod gating;
 mod link;
+mod program;
 mod starts;
 mod state;
 mod transactions;
@@ -752,6 +754,10 @@ impl UserSession {
         // dropped) stops the wait: the statement is left to the server and
         // the session's link is treated as lost (below).
         let stop = crate::run::RUN.try_with(Arc::clone).ok();
+        // A CALL or compound statement: what MariaDB had written before it.
+        let program = safety::runs_a_program(stmt, engine);
+        let mariadb = engine == Engine::MySql && self.server_info().version.to_ascii_lowercase().contains("mariadb");
+        let written_before = if program && mariadb { self.rows_written().await } else { None };
         let exec = match &stop {
             Some(r) => tokio::select! {
                 biased;
@@ -772,7 +778,7 @@ impl UserSession {
             });
         }
         sink.flush().await;
-        let outcome = match exec {
+        let mut outcome = match exec {
             Some(Ok(Exec::Rows)) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
             Some(Ok(Exec::Affected(n))) => StreamOutcome::Affected(n),
             Some(Ok(Exec::Error(e))) => StreamOutcome::Error(e),
@@ -805,6 +811,24 @@ impl UserSession {
             };
             *self.warning_rows.lock() = rows;
         }
+        // After the warnings: this read would replace them.
+        let changed = if program && engine == Engine::MySql && !failed && !lost {
+            let wrote = match written_before {
+                Some(before) => self.rows_written().await.and_then(|after| after.checked_sub(before)),
+                None => None,
+            };
+            let changed = program::Changed::of(wrote, &outcome);
+            if let Some(said) = changed.correct(mariadb, &mut outcome, sink) {
+                let said = match sink.take_note() {
+                    Some(other) => format!("{other}\n{said}"),
+                    None => said.to_string(),
+                };
+                sink.set_note(said);
+            }
+            Some(changed)
+        } else {
+            None
+        };
         guard.disarm();
         // Who asked to stop it, if it didn't complete: a statement that
         // finished before the cancel took is not "stopped".
@@ -832,6 +856,12 @@ impl UserSession {
                 Err(_) => {}
             }
         }
+        // A program that changed nothing is a read: it opens nothing and is
+        // no write of the transaction's (which it may still have ended).
+        let (class, step) = match changed {
+            Some(program::Changed::Nothing) => (StatementClass::Read, session::TxnStep::None),
+            _ => (class, step),
+        };
         // Phase 14n: what the server says about the transaction now.
         let server = if lost || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
             None
@@ -858,15 +888,22 @@ impl UserSession {
             purpose,
             ok: !failed,
             // A write with RETURNING comes back as rows: those it changed.
-            rows_changed: match &outcome {
-                StreamOutcome::Affected(n) => *n,
-                StreamOutcome::Rows { count, .. } if matches!(class, StatementClass::Write) => *count as u64,
+            // A CALL's rows are what it read.
+            rows_changed: match (changed, &outcome) {
+                (Some(program::Changed::Counted(n)), _) => n,
+                (Some(_), _) => 0,
+                (None, StreamOutcome::Affected(n)) => *n,
+                (None, StreamOutcome::Rows { count, .. }) if matches!(class, StatementClass::Write) && !program => *count as u64,
                 _ => 0,
             },
             server_rolled_back,
             server,
         });
         *end_gone = applied.gone;
+        // It may have written and nobody can say how much: no number.
+        if changed == Some(program::Changed::Uncounted) {
+            self.actor.apply(session::Input::WritesUncounted);
+        }
         // The transaction it ran in (Activity marks its rows with that
         // transaction's fate later): the one open when it was sent, else
         // the one it opened.
