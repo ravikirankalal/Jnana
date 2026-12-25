@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui_kit::{App, AsyncApp, Entity, EntityId, Global};
+use gpui_kit::{App, AppContext as _, AsyncApp, Entity, EntityId, Global};
 use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_query::QueryTab;
 use serde_json::{Value, json};
