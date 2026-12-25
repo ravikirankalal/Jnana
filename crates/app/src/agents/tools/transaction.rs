@@ -6,13 +6,20 @@
 //! (`run_answer.rs`).
 
 use gpui_kit::App;
-use jnana_connections::ConnectionRegistry;
+use jnana_connections::{ConnectionRegistry, SessionKey};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// "since 16:58" or "since 5 December", from a stored RFC 3339 time.
+use crate::agents::handles::Kind;
+use crate::agents::{ClientId, Hub};
+
+/// "since 16:58 +05:30" or "since 5 December", from a stored RFC 3339
+/// time: an agent's clock times carry their offset.
 pub(in crate::agents) fn since_word(stamp: &str) -> String {
-    format!("since {}", since_clock(stamp))
+    match chrono::DateTime::parse_from_rfc3339(stamp) {
+        Ok(at) if at.with_timezone(&chrono::Local).date_naive() == chrono::Local::now().date_naive() => format!("since {}", crate::agents::sessions::clock(at)),
+        _ => format!("since {}", since_clock(stamp)),
+    }
 }
 
 /// "16:58" today, else "5 December", from a stored RFC 3339 time.
@@ -185,6 +192,102 @@ pub(in crate::agents) fn users_transaction(mut open: Value) -> Value {
         "The user has a transaction of their own open in this terminal ({writes}, not committed yet). It is theirs to commit or roll back: don't send COMMIT or ROLLBACK. A write you run here waits for their Commit or Roll back before they can allow it. Call wait_transaction to learn how it ended."
     ));
     open
+}
+
+/// The uncommitted writes client `client`'s agent holds in its tabs other
+/// than the one whose session is `here` (each tab has its own session): the
+/// tab by handle, the writes (null: not counted) and what to `call`.
+pub(in crate::agents) fn uncommitted_elsewhere(client: ClientId, here: Option<SessionKey>, ending: &str, cx: &mut App) -> Vec<Value> {
+    let verb = if ending == "rolled_back" { "ROLLBACK" } else { "COMMIT" };
+    let hub = Hub::global(cx);
+    let (terminals, files) = {
+        let hub = hub.read(cx);
+        (hub.terminals(client), hub.files(client))
+    };
+    // Writes that can still be saved: an aborted transaction holds none.
+    let held = |key: SessionKey, cx: &App| {
+        let txn = ConnectionRegistry::global(cx).read(cx).txn(key)?;
+        let uncounted = txn.uncounted();
+        (!txn.aborted() && (uncounted || !txn.writes.is_empty())).then(|| (!uncounted).then(|| txn.writes.len()))
+    };
+    // (tab id, its handle's kind, writes, whether it is the agent's alone)
+    let mut found = Vec::new();
+    for tab in terminals {
+        let t = tab.read(cx);
+        let Some(key) = t.session_key().filter(|k| Some(*k) != here) else { continue };
+        let Some(writes) = held(key, cx) else { continue };
+        if t.txn_writers().0.is_none() {
+            continue;
+        }
+        let own = transaction_in(t, cx).is_some_and(|x| x["opened_by"] == "agent");
+        found.push((tab.entity_id().as_u64(), Kind::Terminal, writes, own));
+    }
+    for tab in files {
+        let f = tab.read(cx);
+        let Some(key) = f.session_key(cx).filter(|k| Some(*k) != here) else { continue };
+        let Some(writes) = held(key, cx) else { continue };
+        let by_agent = jnana_query::txn::Transactions::try_global(cx)
+            .and_then(|t| t.read(cx).pending(key).map(|p| p.writers().iter().any(Option::is_some)))
+            .unwrap_or(false);
+        if !by_agent {
+            continue;
+        }
+        let own = transaction_of(Some(key), key.connection, cx).is_some_and(|x| x["opened_by"] == "agent");
+        found.push((tab.entity_id().as_u64(), Kind::File, writes, own));
+    }
+    found
+        .into_iter()
+        .filter_map(|(id, kind, writes, own)| {
+            let handle = hub.update(cx, |h, _| h.handle(client, kind, id))?;
+            let (place, call) = match (kind, own) {
+                (Kind::Terminal, true) => ("terminal", format!("run {{ terminal: \"{handle}\", sql: \"{verb};\" }}")),
+                (Kind::Terminal, false) => ("terminal", format!("wait_transaction {{ terminal: \"{handle}\" }}")),
+                (_, true) => ("file", format!("add {verb}; to {handle} with edit_file, then run_file {{ file: \"{handle}\", statement: its number }}")),
+                (_, false) => ("file", format!("wait_transaction {{ file: \"{handle}\" }}")),
+            };
+            let mut entry = json!({ "writes": writes, "call": call });
+            entry[place] = json!(handle);
+            Some(entry)
+        })
+        .collect()
+}
+
+/// Says on `out` where the agent's uncommitted writes are (`elsewhere`, as
+/// [`uncommitted_elsewhere`] gives them), after its message, with `next`.
+pub(in crate::agents) fn say_elsewhere(out: &mut Value, elsewhere: Vec<Value>) {
+    let Some(first) = elsewhere.first() else { return };
+    out["next"] = first["call"].clone();
+    let places: Vec<String> = elsewhere
+        .iter()
+        .map(|e| {
+            let place = e["file"].as_str().or_else(|| e["terminal"].as_str()).unwrap_or_default();
+            format!("Your uncommitted write is in {place}: {}.", e["call"].as_str().unwrap_or_default())
+        })
+        .collect();
+    add_message(out, &places.join(" "));
+    out["uncommitted_elsewhere"] = Value::Array(elsewhere);
+}
+
+/// A COMMIT or ROLLBACK (`ending`) that ran with nothing open in its tab:
+/// nothing was committed or rolled back, and `status` says so when the call
+/// was nothing but that (`only`) or the agent's writes wait elsewhere.
+pub(in crate::agents) fn say_nothing_ended(out: &mut Value, ending: &str, only: bool, elsewhere: Vec<Value>) {
+    let (verb, done, status) = if ending == "rolled_back" { ("ROLLBACK", "rolled back", "nothing_to_roll_back") } else { ("COMMIT", "committed", "nothing_to_commit") };
+    // A failure or a stop already said stays.
+    let plain = out["status"].as_str().is_none_or(|s| matches!(s, "done" | "ok" | "completed" | "ran"));
+    if plain && (only || !elsewhere.is_empty()) {
+        out["status"] = json!(status);
+    }
+    add_message(out, &format!("No transaction was open in this tab, so your {verb} {done} nothing."));
+    say_elsewhere(out, elsewhere);
+}
+
+fn add_message(out: &mut Value, more: &str) {
+    let message = match out["message"].as_str() {
+        Some(said) => format!("{said} {more}"),
+        None => more.to_string(),
+    };
+    out["message"] = json!(message);
 }
 
 /// PostgreSQL: a statement failed in the open transaction, so only

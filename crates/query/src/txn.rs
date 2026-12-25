@@ -908,7 +908,10 @@ pub fn guard(
     let first = Cell::new(true);
     // 440px as drawn (at Jnana's 15px rem).
     let width = rems(29.3333).to_pixels(window.rem_size());
+    // Named to an agent that waits for it.
+    let asked = jnana_ui::ask_question(title.clone(), cx);
     window.open_dialog(cx, move |dialog, window, cx| {
+        let _asked = asked.clone();
         if first.replace(false) {
             cancel_focus.focus(window, cx);
         }

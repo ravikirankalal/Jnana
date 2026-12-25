@@ -86,7 +86,7 @@ pub(crate) fn claim_file(client: ClientId, file: &Entity<jnana_query::QueryTab>,
 }
 
 /// What a refused agent's line says (canvas agent activity, Spec (d)), the
-/// time local (IST here). `left`: when a holder that left did, and when
+/// time local. `left`: when a holder that left did, and when
 /// its hold frees.
 pub(super) fn busy_line(
     who: &str,
@@ -98,12 +98,11 @@ pub(super) fn busy_line(
     if let Some((at, frees)) = left {
         return format!(
             "A {holder} session that left at {} still holds {connection} (it frees at {}), so nothing {who} asked ran here.",
-            sessions::ist(at),
-            sessions::ist(frees)
+            sessions::clock(at),
+            sessions::clock(frees)
         );
     }
-    let at = sessions::ist(since);
-    let at = at.trim_end_matches(" IST");
+    let at = sessions::clock(since);
     format!("{holder} holds {connection} since {at}, so nothing {who} asked ran here.")
 }
 

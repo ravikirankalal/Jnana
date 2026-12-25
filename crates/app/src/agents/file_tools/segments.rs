@@ -185,6 +185,9 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             let shown = rows.only(&(0..n).collect::<Vec<_>>());
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             let mut out = json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() });
+            if out["truncated"] == json!(true) {
+                out["more"] = json!(format!("Only {n} rows are here: export {{ file, statement, reason }} writes every row, or page with LIMIT/OFFSET."));
+            }
             if shown.unshown() > 0 {
                 out["values_not_shown"] = json!(jnana_query::not_shown_note(shown.unshown()));
             }

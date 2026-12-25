@@ -317,7 +317,8 @@ pub(super) async fn approve(
     if let Some((agent, kind, since)) = always
         && !held
     {
-        let how = format!("Always allowed · {} {}", super::allow::owned_kind(Some(&agent), kind), super::tools::since_word(&since));
+        // On the block, so as the screen says times.
+        let how = format!("Always allowed · {} since {}", super::allow::owned_kind(Some(&agent), kind), super::tools::since_clock(&since));
         return Ok(Approval::AlwaysAllowed { how, kind, since });
     }
     // The write's kind ("writes"), said in the card's answer.

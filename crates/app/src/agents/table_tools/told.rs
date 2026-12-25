@@ -213,7 +213,7 @@ pub(super) fn loaded_rows_note(down: &Value, at: Option<chrono::DateTime<chrono:
         "lost"
     };
     match at {
-        Some(at) => format!("connection to {name} is {state}; these are the rows loaded at {}", at.format("%H:%M")),
+        Some(at) => format!("connection to {name} is {state}; these are the rows loaded at {}", crate::agents::sessions::clock(at)),
         None => format!("connection to {name} is {state}; these are the rows loaded before"),
     }
 }
@@ -267,10 +267,11 @@ mod tests {
     fn rows_read_while_down_say_when_they_were_loaded() {
         use chrono::TimeZone as _;
         let at = chrono::Local.with_ymd_and_hms(2026, 12, 18, 17, 20, 0).unwrap();
+        let local = at.format("%H:%M %:z").to_string();
         let lost = json!({ "status": "not_connected", "connection": "Shop" });
-        assert_eq!(loaded_rows_note(&lost, Some(at)), "connection to Shop is lost; these are the rows loaded at 17:20");
+        assert_eq!(loaded_rows_note(&lost, Some(at)), format!("connection to Shop is lost; these are the rows loaded at {local}"));
         let connecting = json!({ "status": "reconnecting", "connection": "Shop" });
-        assert_eq!(loaded_rows_note(&connecting, Some(at)), "connection to Shop is reconnecting; these are the rows loaded at 17:20");
+        assert_eq!(loaded_rows_note(&connecting, Some(at)), format!("connection to Shop is reconnecting; these are the rows loaded at {local}"));
         assert_eq!(loaded_rows_note(&lost, None), "connection to Shop is lost; these are the rows loaded before");
     }
 }

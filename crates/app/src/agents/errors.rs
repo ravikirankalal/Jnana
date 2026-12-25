@@ -150,7 +150,7 @@ pub struct AgentError {
     /// (`connecting`).
     pub retry_after_ms: Option<u64>,
     /// `connection_busy` from a session that left: when its hold frees
-    /// (IST), unless that agent resumes.
+    /// (local time), unless that agent resumes.
     pub frees_at: Option<String>,
     /// More fields of the refusal (`user_prompt_open`: `prompt`, `request`,
     /// `next`), merged into its JSON.

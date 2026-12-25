@@ -262,6 +262,9 @@ What `run` and `read_terminal` send back, beyond the basics:
 - **`transaction`.**
   - `aborted: true` (PostgreSQL, after an error inside a transaction) means only ROLLBACK works; a COMMIT would roll back. `wait_transaction`'s `still_open` carries it too.
   - `ended` (`"committed"` or `"rolled_back"`) is left out when nothing ended. It is never guessed from the SQL text.
+- **A COMMIT or ROLLBACK with nothing open.** Every tab has its own session, so it can't end what another tab holds. `run` and `run_file` say nothing was open there (`status: "nothing_to_commit"` or `"nothing_to_roll_back"` when the call was nothing else, or a write of yours waits in another tab), with `uncommitted_elsewhere` (the terminal or file by handle, and what to `call`) and `next`. `wait_transaction`'s `no_transaction` names them too.
+- **The file and the user.** `run_file` and `edit_file` add `changed_by_user` (`from_line`, `was`, `now`) when the user changed the file since the agent last saw it. `run_file` adds `lines_moved` when its `-- jnana:` lines moved the lines below, and `open_file` says in `message` when `text` was not written because the file exists.
+- **A held code step.** While the user is deciding (a question of theirs, a card, Preferences), a code run's `paused` answer says `waits_for: "user_deciding"` and which, and that the step hasn't started.
 - **`busy`.** While one of Jnana's questions is waiting for the user, `run` refuses with code `busy` and the hint "call again once the user has answered".
 - **Long output.** A block's `output_note` says what was cut and how to get the rest (LIMIT or OFFSET). A long result keeps its footer. Values over 500 characters are cut and marked "…(N chars)".
 - **`dry_run` is gone (19 Dec 2026).** The tool and a `dry_run` argument on any tool answer `bad_args`: "dry_run no longer exists in Jnana; run the write, and the user decides on the approval card (check says what a write needs). Nothing was run." In code mode, `jnana.dry_run(...)` throws the same message as a `JnanaError`.
@@ -319,7 +322,7 @@ The agent tells the user, waits `retry_after_ms` and calls again. `open_terminal
 **Async requests.** The tools that can wait on the user (`ask_to_run`, `run`, `table_edit`, `wait_transaction`) take `async: true`. They answer at once with `{request: "r7", status: "pending"}`, and the agent carries on:
 - `wait { request, wait_ms? }` waits for that request (default 30 s). A finished request is collected once. When it returns the request's final answer, it also carries `step` and `connection` (the connection id) of the step the request began, unless the tool's own answer already has them.
 - The immediate answer (`{request, status: "pending"}`) can't name the step, because the run hasn't begun one yet. The Agent page keeps both answers on the step, in order: the pending one first, then the one `wait` collected.
-- `requests {}` lists the open ones, with the tool and since when (IST).
+- `requests {}` lists the open ones, with the tool and since when.
 - Requests belong to the agent session, not the socket: they survive a dropped connection for the grace, and `resume` lists them. They go when the session expires, and are not saved across a Jnana restart.
 
 ### Waiting for the user
@@ -473,7 +476,7 @@ Reaching a limit ends the run as `stopped`, `by: "limit"`.
 
 ### One agent per connection (14i)
 
-- An agent session holds a connection from its first `open_terminal` or `open_file` there. Another agent session gets `connection_busy` (the message names the holder by its registered name and says since when, in IST), and Activity shows a "busy" line. When the holder has left, it also says when it frees ("frees HH:MM IST unless that agent resumes"): the error has `frees_at`, and the hint says to Release or wait until then. `list_connections` says it too.
+- An agent session holds a connection from its first `open_terminal` or `open_file` there. Another agent session gets `connection_busy` (the message names the holder by its registered name and says since when), and Activity shows a "busy" line. When the holder has left, it also says when it frees ("frees HH:MM +05:30 unless that agent resumes"): the error has `frees_at`, and the hint says to Release or wait until then. `list_connections` says it too.
 - `list_connections` shows `busy_by {agent, since}` and `held_by_you`, and `always_allow` (what the user has always allowed this agent there).
 - `open_terminal` never hangs on a terminal the user took over: it says what it waits for, and `list_tabs` shows left terminals. It opens its session at once, waits the whole `wait_ms` for the macOS keychain, and answers `waited_ms` and `connection_status`; every call carries `agent_mode`. `run_file` says it is waiting for the keychain before any card appears. The agent's status reads Working while a terminal opens.
 - Files and `list_tabs` say `saving: true` while autosave's write is pending; a file back at its saved text is not unsaved.
@@ -492,7 +495,8 @@ Reaching a limit ends the run as `stopped`, `by: "limit"`.
 - **`resume { session }`** takes a session back: `{session, name, terminals, files, requests, notes, code_runs?}` (the session keeps its name; a session the user renamed resumes under the new one). `code_runs` holds the session's code runs that ended while the agent was away and whose end it never got (stopped because it left, or by Jnana's quit), oldest first, each in the shape of its answer (`status: "stopped"`, `by`, `message`, `not_run`, `steps`, plus `ended_at`), and `notes` gets a line for each ("Code run c4 ended while you were away: …"). Each is told once. A run that Jnana's quit ended before this start is told from its record: `by: "jnana"`, `ended_at`, `during` (the step that was running, or null when it is "not known": Jnana closed without a clean quit), `not_run` and a hint to check what its steps did (`read_terminal`) before running it again, since an open transaction was not committed. Only the session's last such run is told. Each terminal has its handle, title, connection, blocks, the last block, whether it is running, its transaction, and `transaction_lost: {writes}` if the transaction did not survive. A wrong client or an expired token gives `no_session`.
 - **`list_tabs { resumable: true }`** lists every disconnected session of the same client name and program within the grace, even while that session still holds a connection. So a second agent of the same client (a second Claude Code, say) can see and resume the first one's detached session. That is the current design: the client name and program are the identity, not the individual agent.
 - Jnana saves the sessions when it quits, including a quit from outside the app. A resume after a quit then reports `transaction_lost` and the note.
-- `notes` explain what changed, in IST: "Jnana restarted at 16:49 IST: the open transaction in t1 (2 writes) was rolled back", or that a connection was closed and reopened.
+- Every clock time an agent reads is the computer's local time, as the screen shows it, with its offset ("16:49 +05:30").
+- `notes` explain what changed: "Jnana restarted at 16:49 +05:30: the open transaction in t1 (2 writes) was rolled back", or that a connection was closed and reopened.
 - Resume reopens the connections that hold the session's terminals. The tabs that moved are numbered again after the session's own handles.
 - A transaction never survives a restart. `transaction_lost` says so, and keeps saying so on a later resume while the terminal still shows the rolled-back line.
 
@@ -589,6 +593,8 @@ async () => {
 **Another tab fits better** when you look at or edit one table's rows (table tab), or won't need the statements again (terminal tab).
 
 **Functions.** `open_file`, `read_file`, `edit_file`, `save_file`, `run_file`, `release_file`, `move_file`, `rename_file`, `delete_file`, `explain`, `export`.
+
+A run that writes asks on a card in your terminal on that connection: `open_terminal` there first. The file has its own session, so `COMMIT` it from the same file.
 
 ```js
 async () => {

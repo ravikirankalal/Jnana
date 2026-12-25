@@ -60,9 +60,9 @@ fn activity(connection: Uuid, title: String, cx: &mut App) {
 }
 
 /// A real change only (callers return early when nothing changed), told
-/// once, with when the user made it (`at`, IST like the agents' times).
+/// once, with when the user made it (`at`, local like the agents' times).
 fn tell(agent: &str, mut notice: Value, cx: &mut App) {
-    notice["at"] = json!(super::sessions::ist(chrono::Utc::now()));
+    notice["at"] = json!(super::sessions::clock(chrono::Utc::now()));
     cx.default_global::<Notices>().0.entry(agent.to_string()).or_default().push(notice);
 }
 
@@ -132,7 +132,7 @@ fn access_maybe_changed(cx: &mut App) {
                 "access": is.word(),
                 "message": format!("The user changed your access on {name} from {} to {}: {}.", was.word(), is.word(), access_meaning(is)),
             });
-            notice["at"] = json!(super::sessions::ist(chrono::Utc::now()));
+            notice["at"] = json!(super::sessions::clock(chrono::Utc::now()));
             cx.default_global::<AccessNotices>().0.entry(agent).or_default().push(notice);
         }
     }

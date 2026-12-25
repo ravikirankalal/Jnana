@@ -504,7 +504,10 @@ impl Workspace {
         let this = cx.entity().downgrade();
         // 420px as drawn (at Jnana's 15px rem).
         let width = rems(28.).to_pixels(window.rem_size());
+        // Named to an agent that waits for it.
+        let asked = jnana_ui::ask_question(title.clone(), cx);
         window.open_dialog(cx, move |dialog, _, cx| {
+            let _asked = asked.clone();
             let answer = |go_on: bool, save: bool| {
                 let then = then.clone();
                 let this = this.clone();

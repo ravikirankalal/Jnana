@@ -17,7 +17,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::sessions::ist;
+use super::sessions::clock;
 use super::{ClientId, Hub, Target};
 
 /// A transaction a terminal lost while away: its rolled-back note
@@ -45,12 +45,12 @@ fn writes_word(n: usize) -> String {
     if n == 1 { "1 write".into() } else { format!("{n} writes") }
 }
 
-/// The note a lost transaction gives the agent, with its time in IST.
+/// The note a lost transaction gives the agent, with its local time.
 fn lost_note(lost: &Lost, handle: &str, connection: &str) -> String {
     let what = format!("the open transaction in {handle} ({}) was rolled back", writes_word(lost.writes));
     match lost.when {
-        RolledBackWhen::JnanaQuit => format!("Jnana restarted at {}: {what}", ist(lost.at)),
-        RolledBackWhen::ConnectionClosed => format!("{connection} was closed (reopened at {}): {what}", ist(lost.at)),
+        RolledBackWhen::JnanaQuit => format!("Jnana restarted at {}: {what}", clock(lost.at)),
+        RolledBackWhen::ConnectionClosed => format!("{connection} was closed (reopened at {}): {what}", clock(lost.at)),
         RolledBackWhen::Automatically(cause) => format!("Jnana rolled it back by itself ({}): {what}", super::wait_tools::rollback_why(cause)),
     }
 }
@@ -258,7 +258,7 @@ pub(crate) fn resumable(client: ClientId, t: &Target, cx: &App) -> Value {
                 .collect();
             json!({
                 "session": s.token,
-                "last_seen": ist(s.last_seen),
+                "last_seen": clock(s.last_seen),
                 "terminals": terminals,
                 "files": s.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
             })
@@ -292,14 +292,15 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_transaction_reads_as_a_note_in_ist() {
+    fn a_lost_transaction_reads_as_a_note_in_local_time() {
         let at = DateTime::parse_from_rfc3339("2026-12-08T11:19:00Z").unwrap().with_timezone(&Utc);
+        let local = at.with_timezone(&chrono::Local).format("%H:%M %:z").to_string();
         let quit = Lost { when: RolledBackWhen::JnanaQuit, writes: 2, at };
-        assert_eq!(lost_note(&quit, "t1", "Local Postgres"), "Jnana restarted at 16:49 IST: the open transaction in t1 (2 writes) was rolled back");
+        assert_eq!(lost_note(&quit, "t1", "Local Postgres"), format!("Jnana restarted at {local}: the open transaction in t1 (2 writes) was rolled back"));
         let closed = Lost { when: RolledBackWhen::ConnectionClosed, writes: 1, at };
         assert_eq!(
             lost_note(&closed, "t1", "Local Postgres"),
-            "Local Postgres was closed (reopened at 16:49 IST): the open transaction in t1 (1 write) was rolled back"
+            format!("Local Postgres was closed (reopened at {local}): the open transaction in t1 (1 write) was rolled back")
         );
     }
 }

@@ -343,7 +343,7 @@ fn nothing_to_commit(commit: &str) -> Value {
     json!({
         "commit": {
             "status": "nothing_to_commit",
-            "message": format!("No transaction is open on this connection, so there was nothing to commit and your {commit} wasn't sent. What you ran before already ended (its block and the Activity list say how it ended). There is nothing to wait for."),
+            "message": format!("No transaction is open in this tab, so there was nothing to commit and your {commit} wasn't sent. There is nothing to wait for."),
         },
         "transaction": { "open": false },
         "not_run": [commit],

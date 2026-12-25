@@ -35,7 +35,10 @@ pub(super) fn open(question: Question, on_choice: impl Fn(Choice, &mut Window, &
     let (counts, offers) = (question.counts, question.offers);
     // 30rem, as the board's question.
     let width = rems(30.).to_pixels(window.rem_size());
+    // Named to an agent that waits for it.
+    let asked = jnana_ui::ask_question(title.clone(), cx);
     window.open_dialog(cx, move |dialog, _, _| {
+        let _asked = asked.clone();
         let button = |choice: Choice| {
             let on_choice = on_choice.clone();
             let button = match choice {
@@ -83,7 +86,9 @@ pub(super) fn open_run_again(on_run: impl Fn(&mut Window, &mut App) + 'static, w
     let title = SharedString::from("Run these changes again?");
     let body = SharedString::from("The connection dropped during COMMIT, so they may be in the database already. Running them again would apply them twice.");
     let width = rems(30.).to_pixels(window.rem_size());
+    let asked = jnana_ui::ask_question(title.clone(), cx);
     window.open_dialog(cx, move |dialog, _, _| {
+        let _asked = asked.clone();
         let on_run = on_run.clone();
         dialog
             .w(width)

@@ -20,11 +20,11 @@ use super::naming::{name_statements, names_json, names_landed};
 use super::segments::{plan_segments, run_segments};
 use super::settle::settle_when_ended;
 use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
-use super::{LOOK, RUN_WAIT, begin_step, calm_strip, engine_of, file_connection_gone, finish, name_of, own_file, set_queries, show};
+use super::{LOOK, RUN_WAIT, begin_step, calm_strip, changed_by_user, engine_of, file_connection_gone, finish, name_of, own_file, saw_text, set_queries, show};
 use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::access::AgentAccess;
 use crate::agents::errors::{Code, bad_args, busy, client_gone, err, window_gone};
-use crate::agents::tools::{Res, sleep, str_arg};
+use crate::agents::tools::{Res, last_ending, say_nothing_ended, sleep, str_arg, uncommitted_elsewhere};
 use crate::agents::{ClientId, Hub, Target};
 
 /// Runs the file (or statement `statement`, 1-based) in its tab, like
@@ -61,13 +61,6 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         Some((crate::agents::access::access_of(&profile), profile.engine))
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
-    // The file session's open transaction before the run, for what a
-    // ROLLBACK in it undid (explore-pg trace: it said "0 rows changed").
-    let open_before = cx.update(|cx| {
-        let key = file.read(cx).session_key(cx)?;
-        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        registry.txn(key).map(|t| ((!t.uncounted()).then(|| t.writes.len()), t.rows_changed))
-    });
     // The user's Always allow for these writes, said in the answer.
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
     // Approved on the card: the writes' kind and the card's Always allow.
@@ -131,7 +124,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
                                 v
                             })
                             .collect();
-                        return Ok(file_stopped(client, args, &file, reply, &covered, all_chosen, &reason, cx));
+                        let mut out = file_stopped(client, args, &file, reply, &covered, all_chosen, &reason, cx);
+                        if let Some(users) = cx.update(|cx| changed_by_user(&file, cx)) {
+                            out["changed_by_user"] = users;
+                        }
+                        return Ok(out);
                     }
                     FileApproval::Approved { kind, always_since, .. } => {
                         on_card = Some((kind, always_since));
@@ -184,6 +181,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
     // Shown as "by X" / "Named by X": the registered name (QA).
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
+    // The user's edits since the agent saw the file: this run is of them.
+    let users = cx.update(|cx| changed_by_user(&file, cx));
     let text_now = cx.update(|cx| file.read(cx).sql(cx));
     let all = jnana_db::sql::split_with_ranges(&text_now, engine);
     let chosen: Vec<usize> = match statement {
@@ -232,6 +231,18 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results show below, and what didn't run shows in the tab's Activity.", AgentState::Working("Running a file".into()), cx)?;
     crate::agents::record::claim_file(args, &file, ix, cx);
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
+    // Name lines added above statements move the lines below them.
+    let name_lines = |text: &str| text.lines().filter(|l| l.trim_start().starts_with("-- jnana:")).count();
+    let moved = name_lines(&named_text).saturating_sub(name_lines(&text_now));
+    cx.update(|cx| saw_text(&file, cx));
+    // The file session's open transaction before the run, for what a
+    // ROLLBACK in it undid (explore-pg trace: it said "0 rows changed"),
+    // and for a COMMIT that has nothing to end.
+    let open_before = cx.update(|cx| {
+        let key = file.read(cx).session_key(cx)?;
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        registry.txn(key).map(|t| ((!t.uncounted()).then(|| t.writes.len()), t.rows_changed))
+    });
     set_queries(&file, ix, crate::agents::names::listed(&named_text, engine, Some(&chosen)), cx);
     cx.update_window(t.window, |_, window, cx| {
         file.update(cx, |f, cx| match statement {
@@ -433,6 +444,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         "cancelled at the confirmation".to_string()
     } else if out["status"] == json!("no_answer") {
         "waits for the user".to_string()
+    } else if out["status"] == json!("nothing_to_commit") {
+        "nothing to commit".to_string()
     } else if out["failed"].as_u64().unwrap_or(0) > 0 {
         "failed".to_string()
     } else {
@@ -469,6 +482,32 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
                 });
             }
         }
+        // A COMMIT or ROLLBACK with nothing open in this tab ended nothing,
+        // though the server took it: each tab has its own transaction.
+        let ran = || all.ran.iter();
+        if open_before.is_none()
+            && out["transaction"]["open"] == json!(false)
+            && ran().all(|r| last_ending(&r.sql).is_some() || jnana_db::gate::is_plain_read(&r.sql, engine))
+            && let Some(ending) = ran().rev().filter(|r| r.body != "error").find_map(|r| last_ending(&r.sql))
+        {
+            if let Some(ss) = out["statements"].as_array_mut() {
+                for s in ss.iter_mut().filter(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| last_ending(q).is_some())) {
+                    s["message"] = json!("No transaction was open in this tab, so this ended nothing.");
+                }
+            }
+            let only = ran().all(|r| last_ending(&r.sql).is_some());
+            cx.update(|cx| {
+                let here = file.read(cx).session_key(cx);
+                let elsewhere = uncommitted_elsewhere(client, here, ending, cx);
+                say_nothing_ended(&mut out, ending, only, elsewhere);
+            });
+        }
+    }
+    if let Some(users) = users {
+        out["changed_by_user"] = users;
+    }
+    if moved > 0 {
+        out["lines_moved"] = json!(format!("Jnana added {moved} -- jnana: name line(s), so lines below moved: read_file before edit_file."));
     }
     finish(&file, ix, Some(outcome), cx);
     if timed_out {

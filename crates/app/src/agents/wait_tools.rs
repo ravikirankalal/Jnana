@@ -267,7 +267,7 @@ fn lost_json(where_: &str, handle: Option<String>, why: &str, e: &Ended, at: &st
 /// automatically", with what the agent is told) and, when the session was an agent's
 /// terminal or file, its `transaction_lost` for the agent's next answer.
 fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &mut App) {
-    let at = chrono::Local::now().format("%H:%M").to_string();
+    let at = super::sessions::clock(chrono::Local::now());
     let terminal = terminal_of(key, t, cx);
     let file = terminal.is_none().then(|| file_of(key, t, cx)).flatten();
     let hub = Hub::try_global(cx);
@@ -343,7 +343,7 @@ pub(super) fn last_ended_of(key: SessionKey, cx: &App) -> Option<(jnana_db::TxnI
 
 /// `wait_transaction`'s answer once the transaction ended.
 pub fn ended_json(e: &Ended) -> Value {
-    let mut v = json!({ "status": e.status, "writes": e.writes, "rows_changed": e.rows_changed, "ended_by": e.ended_by, "at": at_ist(e.at) });
+    let mut v = json!({ "status": e.status, "writes": e.writes, "rows_changed": e.rows_changed, "ended_by": e.ended_by, "at": super::sessions::clock_s(e.at) });
     // Jnana's automatic commit says why it was allowed (also in `last`).
     if let Some(by) = e.by {
         v["by"] = json!(by);
@@ -506,6 +506,11 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         super::file_tools::finish(&file, ix, Some("none open".into()), cx);
         let mut v = no_transaction(last, 0, WATCHING_SINCE.get().copied());
         v["step"] = json!(step);
+        cx.update(|cx| {
+            let here = file.read(cx).session_key(cx);
+            let elsewhere = super::tools::uncommitted_elsewhere(client, here, "committed", cx);
+            super::tools::say_elsewhere(&mut v, elsewhere);
+        });
         Ok(v)
     };
     let Some(key) = cx.update(|cx| file.read(cx).session_key(cx).or_else(|| cx.try_global::<FileSessions>().and_then(|f| f.0.get(&id).copied()))) else {
@@ -575,6 +580,11 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         let saved = cx.update(|cx| writes_after(&tab, last.as_ref().map(|l| l.at), cx));
         let mut v = no_transaction(last, saved, WATCHING_SINCE.get().copied());
         v["step"] = json!(step);
+        cx.update(|cx| {
+            let here = tab.read(cx).session_key();
+            let elsewhere = super::tools::uncommitted_elsewhere(client, here, "committed", cx);
+            super::tools::say_elsewhere(&mut v, elsewhere);
+        });
         v
     };
     let Some(key) = cx.update(|cx| tab.read(cx).session_key()) else {
@@ -667,12 +677,6 @@ pub(super) fn note_file_session(file: gpui_kit::EntityId, key: SessionKey, cx: &
     cx.default_global::<FileSessions>().0.insert(file, key);
 }
 
-/// "16:52:07 IST", to the second (the agent tells one end from the next).
-fn at_ist(at: chrono::DateTime<chrono::Local>) -> String {
-    let offset = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("IST");
-    format!("{} IST", at.with_timezone(&offset).format("%H:%M:%S"))
-}
-
 /// No transaction open there: how the last one ended, with its time, if
 /// Jnana saw it, else "none since"; `saved_since`: the writes that ran
 /// after it with none open (each commits by itself), so `last`
@@ -692,13 +696,13 @@ fn no_transaction(last: Option<Ended>, saved_since: usize, since: Option<chrono:
             v["message"] = json!(format!(
                 "No transaction is open. The last one Jnana saw end was {} at {} (ended_by {}).{autocommit}",
                 last.status.replace('_', " "),
-                at_ist(last.at),
+                super::sessions::clock_s(last.at),
                 last.ended_by
             ));
         }
         None => {
             v["last"] = Value::Null;
-            let since = since.map(|s| format!(" since {}", at_ist(s))).unwrap_or_default();
+            let since = since.map(|s| format!(" since {}", super::sessions::clock_s(s))).unwrap_or_default();
             v["message"] = json!(format!("No transaction is open, and none ended{since}.{autocommit}"));
         }
     }
@@ -840,7 +844,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "requests",
-            "description": "Your open requests (pending, or done and not collected yet), with the tool and since when (IST).",
+            "description": "Your open requests (pending, or done and not collected yet), with the tool and since when.",
             "inputSchema": { "type": "object", "properties": {} },
         }),
     ]
@@ -933,18 +937,19 @@ mod tests {
     #[test]
     fn no_transaction_tells_how_the_last_one_ended() {
         use chrono::TimeZone;
-        // 16:30:00 IST.
+        // Times are read in the computer's local zone, with its offset.
+        let local = |t: chrono::DateTime<chrono::Local>| t.format("%H:%M:%S %:z").to_string();
         let since = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 11, 0, 0).unwrap().with_timezone(&chrono::Local);
         let none = no_transaction(None, 0, Some(since));
         assert_eq!(none["status"], "no_transaction");
         assert_eq!(none["last"], Value::Null);
-        assert_eq!(none["message"], "No transaction is open, and none ended since 16:30:00 IST.");
+        assert_eq!(none["message"], format!("No transaction is open, and none ended since {}.", local(since)));
         let at = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 11, 22, 7).unwrap().with_timezone(&chrono::Local);
         let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", by: None, writes: Some(1), rows_changed: 3, at, why: None };
         let v = no_transaction(Some(e.clone()), 0, Some(since));
         assert_eq!(
             v["last"],
-            json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user", "at": "16:52:07 IST",
+            json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user", "at": local(at),
                 "why": "the user committed it in Jnana (the Commit bar's Commit, or their own COMMIT)", "message": "The user committed it: the writes are saved." })
         );
         assert!(v.get("saved_since_last").is_none());
@@ -952,6 +957,6 @@ mod tests {
         // they ran; `last` doesn't read as the latest.
         let v = no_transaction(Some(e), 2, Some(since));
         assert_eq!(v["saved_since_last"], 2);
-        assert!(v["message"].as_str().unwrap().contains("at 16:52:07 IST (ended_by user). 2 writes ran after it with no transaction open"), "{v}");
+        assert!(v["message"].as_str().unwrap().contains(&format!("at {} (ended_by user). 2 writes ran after it with no transaction open", local(at))), "{v}");
     }
 }

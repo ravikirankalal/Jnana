@@ -56,7 +56,7 @@ pub(crate) struct Released {
 
 impl Released {
     pub(crate) fn json(&self) -> Value {
-        let at = super::sessions::ist(self.at);
+        let at = super::sessions::clock(self.at);
         let mut message = format!(
             "The user released {} from you at {at} (Release). You no longer hold it: the terminals and files you worked in there are the user's now (the ones you opened still say you opened them).",
             self.name
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(v["status"], "released");
         assert_eq!(v["transaction"]["owner"], "user");
         let message = v["message"].as_str().unwrap();
-        assert!(message.starts_with("The user released Local Postgres from you at 15:20 IST"));
+        assert!(message.starts_with(&format!("The user released Local Postgres from you at {}", super::super::sessions::clock(r.at))));
         assert!(message.contains("stays open and is the user's now"));
         assert!(message.contains("Cancelled by the user's release, never run: your question in Terminal 1."));
     }

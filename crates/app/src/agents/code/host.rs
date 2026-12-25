@@ -171,6 +171,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             name: ["name", "path", "file"].iter().find_map(|k| args.get(*k).and_then(Value::as_str)).map(str::to_string),
             request: None,
             asks_user: None,
+            held: None,
         };
         let runs = CodeRuns::global(cx);
         runs.update(cx, |r, cx| {

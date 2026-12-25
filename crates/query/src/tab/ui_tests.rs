@@ -2680,6 +2680,25 @@ mod query_results {
         assert!(line(&mut vcx).is_some_and(|l| l.ends_with(WHY)));
     }
 
+    /// While an agent's run goes on, the same line says whose it is.
+    #[gpui_kit::test]
+    fn run_pressed_during_an_agents_run_names_whose_it_is(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(&mut vcx, |t, cx| {
+            t.set_agent_strip(Some(("RaviBot", None, "is running this file.")), cx);
+            t.set_next_run_reason(Some("Count the orders".into()));
+            t.simulate_running(handle, false, cx);
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
+        vcx.run_until_parked();
+        let line = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("running-line").label().map(|l| l.to_string())
+        });
+        assert!(line.as_deref().is_some_and(|l| l.ends_with("This is RaviBot’s run. Nothing else runs until it ends (Esc stops it).")), "{line:?}");
+    }
+
     /// Under a sort of the fetched rows, rows arriving slot in and the chosen
     /// cell goes with its value.
     #[gpui_kit::test]

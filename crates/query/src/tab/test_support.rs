@@ -76,6 +76,8 @@ impl QueryTab {
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. `cancel_off`: the connection can't cancel.
     pub fn simulate_running(&mut self, handle: jnana_db::RunHandle, cancel_off: bool, cx: &mut Context<Self>) {
+        // As `start` does: an agent's run is one it gave a reason for.
+        self.run_by = self.next_run_reason.take().map(|_| self.agent_strip.as_ref().map_or_else(|| "The agent".to_string(), |s| s.agent.clone()));
         self.begin_outputs();
         self.run_kind = Some(super::RunKind::Statement);
         self.run_base = Some(0);

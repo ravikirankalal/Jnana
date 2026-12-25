@@ -124,6 +124,8 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
         shown = Some(d.waiting.clone());
         let state = AgentState::Waiting(d.waiting.clone());
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| connections.iter().for_each(|c| s.set_state(*c, state.clone(), cx))));
+        // A code run's paused answers say what holds this step.
+        step_held(args, Some(&d.what), cx);
         // Run 9: its terminals' strips say why it waits.
         let rest = d.waiting.strip_prefix("Waiting for ").unwrap_or(&d.waiting).to_string();
         strip_words(client, Some(&rest), cx);
@@ -140,6 +142,7 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
     log::debug!("hold: {tool} {} after {ms} ms", if outcome.is_some() { "answered user_deciding" } else { "goes on" });
     let for_what = shown.as_deref().map(|w| w.strip_prefix("Waiting for ").unwrap_or(w).to_string()).unwrap_or_default();
     // Its state as it was, unless something else changed it meanwhile.
+    step_held(args, None, cx);
     strip_words(client, None, cx);
     if let Some(words) = shown {
         cx.update(|cx| {
@@ -160,6 +163,18 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
         cx.update(|cx| end_held_line(connection, ix, outcome.as_ref(), ms, &for_what, &result, cx));
     }
     result
+}
+
+/// Marks the code run's step this call is (if it is one) as held by `what`,
+/// or no longer held.
+fn step_held(args: &Value, what: Option<&str>, cx: &mut AsyncApp) {
+    let Some(step) = args.get("_code_step") else { return };
+    let (Some(run), Some(n)) = (step.get("run").and_then(Value::as_str), step.get("n").and_then(Value::as_u64)) else { return };
+    cx.update(|cx| {
+        if let Some(runs) = super::code::run::CodeRuns::try_global(cx) {
+            runs.update(cx, |r, _| r.set_held(run, n as u32, what.map(str::to_string)));
+        }
+    });
 }
 
 /// The Agent panel's line for a held call: who, what it would do, waiting

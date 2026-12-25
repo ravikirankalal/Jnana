@@ -108,10 +108,15 @@ pub fn new_token() -> String {
     format!("as_{}", &Uuid::new_v4().simple().to_string()[..26])
 }
 
-/// "16:49 IST": times in the agents' answers are India Standard Time.
-pub fn ist(at: DateTime<Utc>) -> String {
-    let offset = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("IST");
-    format!("{} IST", at.with_timezone(&offset).format("%H:%M"))
+/// "16:49 +05:30": every clock time an agent reads is this computer's local
+/// time, as the screen shows it, with its offset.
+pub fn clock<Tz: chrono::TimeZone>(at: DateTime<Tz>) -> String {
+    at.with_timezone(&chrono::Local).format("%H:%M %:z").to_string()
+}
+
+/// [`clock`] to the second: "16:52:07 +05:30".
+pub fn clock_s<Tz: chrono::TimeZone>(at: DateTime<Tz>) -> String {
+    at.with_timezone(&chrono::Local).format("%H:%M:%S %:z").to_string()
 }
 
 /// Every session Jnana knows.
@@ -268,14 +273,14 @@ impl Sessions {
 /// holder that left did, and when its hold frees (said, with `frees_at`).
 pub fn busy_refusal(who: &str, name: &str, connection_name: &str, since: DateTime<Utc>, left: Option<(DateTime<Utc>, DateTime<Utc>)>) -> AgentError {
     match left {
-        None => err(Code::ConnectionBusy, format!("{who} is working on {connection_name} since {}", ist(since))).hint("ask the user to release it, or wait"),
+        None => err(Code::ConnectionBusy, format!("{who} is working on {connection_name} since {}", clock(since))).hint("ask the user to release it, or wait"),
         Some((at, frees)) => {
             let mut e = err(
                 Code::ConnectionBusy,
-                format!("{connection_name} is held by a {name} session that left at {}; it frees at {} unless that agent resumes", ist(at), ist(frees)),
+                format!("{connection_name} is held by a {name} session that left at {}; it frees at {} unless that agent resumes", clock(at), clock(frees)),
             )
             .hint("ask the user to release it (the Release button on the Agent page's hold line, or Release connection… in the agent strip's ⋯ menu), or wait until frees_at");
-            e.frees_at = Some(ist(frees));
+            e.frees_at = Some(clock(frees));
             e
         }
     }
@@ -633,15 +638,17 @@ mod tests {
         assert!(s.check_hold(&first, conn, "Local Postgres", at(2)).is_ok(), "its own hold");
         let busy = s.check_hold(&second, conn, "Local Postgres", at(2)).unwrap_err();
         assert_eq!(busy.code, Code::ConnectionBusy);
-        assert_eq!(busy.message, "Claude Code (another session) is working on Local Postgres since 16:31 IST");
+        // Local time with its offset, whatever zone the computer is in.
+        let since = at(1).with_timezone(&chrono::Local).format("%H:%M %:z").to_string();
+        assert_eq!(busy.message, format!("Claude Code (another session) is working on Local Postgres since {since}"));
         assert_eq!(busy.hint.as_deref(), Some("ask the user to release it, or wait"));
         let other = s.check_hold(&codex, conn, "Local Postgres", at(2)).unwrap_err();
-        assert_eq!(other.message, "Claude Code is working on Local Postgres since 16:31 IST");
+        assert_eq!(other.message, format!("Claude Code is working on Local Postgres since {since}"));
         assert!(s.check_hold(&second, Uuid::new_v4(), "Other", at(2)).is_ok(), "other connections aren't affected");
         // 17g/17j: once named, the holder is named by its Bot name.
         super::super::identity::register(&mut s, &first, &json!({ "name": "RaviBot" }), at(2)).unwrap();
         let named = s.check_hold(&codex, conn, "Local Postgres", at(2)).unwrap_err();
-        assert_eq!(named.message, "RaviBot is working on Local Postgres since 16:31 IST");
+        assert_eq!(named.message, format!("RaviBot is working on Local Postgres since {since}"));
     }
 
     /// 17g: the name, purpose, folder and start survive a restart.
@@ -682,9 +689,10 @@ mod tests {
         s.detach(1, at(2));
         let busy = s.check_hold(&second, conn, "Local Oracle", at(3)).unwrap_err();
         assert_eq!(busy.code, Code::ConnectionBusy);
-        assert!(busy.message.starts_with("Local Oracle is held by a Claude Code session that left at 16:32 IST; it frees at 16:47 IST unless that agent resumes"));
-        assert_eq!(busy.frees_at.as_deref(), Some("16:47 IST"));
-        assert_eq!(busy.to_json()["frees_at"], "16:47 IST");
+        let (left, frees) = (clock(at(2)), clock(at(17)));
+        assert!(busy.message.starts_with(&format!("Local Oracle is held by a Claude Code session that left at {left}; it frees at {frees} unless that agent resumes")));
+        assert_eq!(busy.frees_at.as_deref(), Some(frees.as_str()));
+        assert_eq!(busy.to_json()["frees_at"], frees);
         // The same program's own earlier session: resume it.
         assert!(busy.message.ends_with("this is your earlier session"), "{}", busy.message);
         assert!(busy.hint.as_deref().unwrap().starts_with("call resume"));

@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use super::errors::{AgentError, Code, bad_args, err};
-use super::sessions::ist;
+use super::sessions::clock;
 
 /// The tools that may run as a request.
 pub const ASYNC_TOOLS: [&str; 4] = ["ask_to_run", "run", "table_edit", "wait_transaction"];
@@ -93,7 +93,7 @@ impl Requests {
         self.list
             .iter()
             .filter(|r| r.token == token)
-            .map(|r| json!({ "request": r.id, "tool": r.tool, "status": if r.done.is_some() { "done" } else { "pending" }, "since": ist(r.started) }))
+            .map(|r| json!({ "request": r.id, "tool": r.tool, "status": if r.done.is_some() { "done" } else { "pending" }, "since": clock(r.started) }))
             .collect()
     }
 

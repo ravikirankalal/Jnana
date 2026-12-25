@@ -223,6 +223,8 @@ pub(super) fn name_of(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> String {
 fn file_json(client: ClientId, file: &Entity<QueryTab>, cx: &mut gpui_kit::App) -> Value {
     // 14g: its short handle (f1…); "file" stays the numeric id for one release.
     let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::File, file.entity_id().as_u64()));
+    // Its answer carries the text: the agent has seen it.
+    saw_text(file, cx);
     let tab = file.read(cx);
     json!({
         "handle": handle,
@@ -255,12 +257,12 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let file = readable_file(client, args, t, cx)?;
     let mine = cx.update(|cx| Hub::global(cx).read(cx).files(client).contains(&file));
     let engine = engine_of(&file, cx);
+    // Changed since the version the agent names, else since it last saw
+    // this file (read before the answer's text is noted as seen).
+    let since = str_arg(args, "since_version").map(str::to_string).or_else(|| cx.update(|cx| seen_text(&file, cx).map(|t| text_version(&t))));
     let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
     out["yours"] = json!(mine);
     let version = out["version"].as_str().unwrap_or_default().to_string();
-    // Changed since the version the agent names, else since its last read
-    // or edit of this file.
-    let since = str_arg(args, "since_version").map(str::to_string).or_else(|| cx.update(|cx| seen_version(&file, cx)));
     out["changed_since"] = json!(since.map(|s| s != version));
     // The user is typing: the editor has focus and the text moved since the
     // agent last saw it.
@@ -271,7 +273,6 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         })
         .unwrap_or(false);
     out["user_typing"] = json!(focused && out["changed_since"] == json!(true));
-    cx.update(|cx| saw_version(&file, version, cx));
     Ok(out)
 }
 
@@ -313,17 +314,63 @@ fn version_refusal(expected: &str, now: &str) -> Option<AgentError> {
     })
 }
 
-/// The text version each file had when an agent last read or edited it.
+/// The text each file had when an agent last saw it: as an answer gave it,
+/// or as its own edit or run left it.
 #[derive(Default)]
-struct SeenVersions(std::collections::HashMap<gpui_kit::EntityId, String>);
-impl gpui_kit::Global for SeenVersions {}
+struct SeenTexts(std::collections::HashMap<gpui_kit::EntityId, String>);
+impl gpui_kit::Global for SeenTexts {}
 
-fn seen_version(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<String> {
-    cx.try_global::<SeenVersions>()?.0.get(&file.entity_id()).cloned()
+fn seen_text(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<String> {
+    cx.try_global::<SeenTexts>()?.0.get(&file.entity_id()).cloned()
 }
 
-fn saw_version(file: &Entity<QueryTab>, version: String, cx: &mut gpui_kit::App) {
-    cx.default_global::<SeenVersions>().0.insert(file.entity_id(), version);
+/// Notes the file's text as seen. An empty one isn't noted: it may not have
+/// loaded yet, and would read as the user's change.
+fn saw_text(file: &Entity<QueryTab>, cx: &mut gpui_kit::App) {
+    let text = file.read(cx).sql(cx);
+    if !text.is_empty() {
+        cx.default_global::<SeenTexts>().0.insert(file.entity_id(), text);
+    }
+}
+
+/// The text on disk as seen, for a tab that hasn't loaded it yet.
+fn saw_file(file: &Entity<QueryTab>, text: String, cx: &mut gpui_kit::App) {
+    if file.read(cx).sql(cx).is_empty() && !text.is_empty() {
+        cx.default_global::<SeenTexts>().0.insert(file.entity_id(), text);
+    }
+}
+
+/// `changed_by_user` for an answer: what the user changed in the file since
+/// the agent last saw it.
+fn changed_by_user(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<Value> {
+    changed_lines(&seen_text(file, cx)?, &file.read(cx).sql(cx))
+}
+
+/// Lines of a change shown at most, each side.
+const CHANGED_LINES: usize = 20;
+
+/// The span of lines that differs between `seen` and `now`: what was there
+/// and what is there.
+fn changed_lines(seen: &str, now: &str) -> Option<Value> {
+    let (was, is): (Vec<&str>, Vec<&str>) = (seen.lines().collect(), now.lines().collect());
+    if was == is {
+        return None;
+    }
+    let head = was.iter().zip(&is).take_while(|(a, b)| a == b).count();
+    let tail = was[head..].iter().rev().zip(is[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let span = |lines: &[&str]| {
+        let mut shown = lines.iter().take(CHANGED_LINES).copied().collect::<Vec<_>>().join("\n");
+        if lines.len() > CHANGED_LINES {
+            shown.push_str(&format!("\n… {} more lines", lines.len() - CHANGED_LINES));
+        }
+        shown
+    };
+    Some(json!({
+        "message": "The user changed this file since you last read or wrote it.",
+        "from_line": head + 1,
+        "was": span(&was[head..was.len() - tail]),
+        "now": span(&is[head..is.len() - tail]),
+    }))
 }
 
 /// A file text's version: short and stable for the same text (read_file's
@@ -385,6 +432,8 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         )));
     }
     let asked = text.clone();
+    // Said on the answer: the user's lines this edit may be writing over.
+    let users = cx.update(|cx| changed_by_user(&file, cx));
     // The lines the edit replaces, as they were (17l: Agent activity shows
     // them struck through under the entry; the agent sees what it replaced).
     let replaced: Vec<String> = if end >= start { before.lines().skip(start.saturating_sub(1)).take(end + 1 - start).map(str::to_string).collect() } else { Vec::new() };
@@ -501,7 +550,10 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // The version after the edit is what the agent knows now.
     let version = text_version(&now);
     out["version"] = json!(version);
-    cx.update(|cx| saw_version(&file, version, cx));
+    cx.update(|cx| saw_text(&file, cx));
+    if let Some(users) = users {
+        out["changed_by_user"] = users;
+    }
     Ok(out)
 }
 

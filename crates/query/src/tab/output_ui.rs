@@ -165,8 +165,12 @@ impl QueryTab {
         } else {
             running_label(running.cancelling, self.running_statement().map(|ix| ix + 1))
         };
-        // Run was pressed meanwhile: why nothing started.
+        // Run was pressed meanwhile: why nothing started, and whose run is
+        // in the way when it is an agent's.
         if self.run_ignored && !running.cancelling {
+            if let Some(agent) = &self.run_by {
+                label.push_str(&format!(" This is {agent}’s run."));
+            }
             label.push_str(if running.cancel_off {
                 " Nothing else runs until it ends."
             } else {

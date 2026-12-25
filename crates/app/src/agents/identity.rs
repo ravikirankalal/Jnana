@@ -58,10 +58,10 @@ pub struct Renamed {
 }
 
 impl Renamed {
-    /// `{"from": "RaviBot", "to": "ShopBot", "by": "user", "at": "15:20:04"}`
-    /// (the time local, as the user saw it).
+    /// `{"from": "RaviBot", "to": "ShopBot", "by": "user", "at": "15:20:04
+    /// +05:30"}` (the time local, as the user saw it).
     pub fn to_json(&self) -> Value {
-        let at = self.at.with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+        let at = super::sessions::clock_s(self.at);
         json!({ "from": self.from, "to": self.to, "by": "user", "at": at })
     }
 }
@@ -156,7 +156,7 @@ pub fn register(sessions: &mut Sessions, token: &str, args: &Value, now: DateTim
             // resume (a drop, or a goodbye with a transaction open): said
             // plainly, never as another agent's.
             if let Some((left, until)) = holder_of_name(sessions, &name, Some(token), now).and_then(|t| sessions.get(t)).and_then(|s| s.left()) {
-                let (left, until) = (super::sessions::ist(left), super::sessions::ist(until));
+                let (left, until) = (super::sessions::clock(left), super::sessions::clock(until));
                 return Err(err(Code::NameTaken, format!("{name} left at {left} and can resume until {until}; call resume with its session token"))
                     .hint("resume { session } with the token open_terminal gave; list_tabs with resumable: true if you lost it")
                     .with(json!({ "left_at": left, "resumable_until": until })));
