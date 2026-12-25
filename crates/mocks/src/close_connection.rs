@@ -248,7 +248,7 @@ fn item(id: &'static str, label: &'static str) -> AnyElement {
 }
 
 fn line() -> AnyElement {
-    div().w_full().py_0p5().child(divider()).into_any_element()
+    div().w_full().py_0p5().child(divider("")).into_any_element()
 }
 
 /// A connected row of the switcher.
