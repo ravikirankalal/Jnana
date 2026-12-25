@@ -30,6 +30,17 @@ pub use reach::{Reach, check, check_all};
 pub use scan::scan;
 pub use signin::try_sign_in;
 
+std::thread_local! {
+    static KEYS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`key`] has run on this thread: tests pin by count that
+/// drawing and typing compare no targets.
+#[doc(hidden)]
+pub fn keys_built() -> u64 {
+    KEYS_BUILT.with(std::cell::Cell::get)
+}
+
 /// One place Jnana reads. `id` is stable ("dbeaver", "pgpass", "docker", …).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
@@ -360,6 +371,7 @@ pub struct AlsoIn {
 ///   filled them, else as the alias (aliases ignore case).
 /// - The password, the name and TLS are not part of it ([`tls_differs`]).
 pub fn key(p: &ConnectionProfile) -> String {
+    KEYS_BUILT.with(|n| n.set(n.get() + 1));
     let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal") || h.starts_with("127.");
     let host = p.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     let host = match &p.ssh {

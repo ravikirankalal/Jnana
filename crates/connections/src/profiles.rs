@@ -1,6 +1,11 @@
 //! `ProfileStore`: the saved connection profiles and the settings store they
 //! live in (phase 4 step 7.1). Nothing here knows about live sessions; the
 //! [`crate::ConnectionRegistry`] follows it through [`ProfileEvent`].
+//!
+//! Children: `list.rs` (the list and which profiles share a target),
+//! `merging.rs` (twins, merge, keep both, undo).
+//!
+//! Not here: live sessions (`crate::model`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,7 +36,9 @@ pub enum ProfileEvent {
 
 const GROUPS_FILE: &str = "groups.txt";
 
+mod list;
 mod merging;
+use list::List;
 pub use merging::{OpenStateHook, PassOutcome};
 
 /// Whether the launch merge pass is off: only in test builds, with
@@ -79,7 +86,7 @@ fn read_groups(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
 
 /// The saved connection profiles. One entity, stored as a global.
 pub struct ProfileStore {
-    profiles: Vec<ConnectionProfile>,
+    profiles: List,
     store: Option<Store>,
     store_error: Option<SharedString>,
     /// What the profiles deleted this run were called.
@@ -245,7 +252,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
     let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
     let links = store.as_ref().and_then(|s| s.load_links().ok()).unwrap_or_default();
     let mut this = ProfileStore {
-        profiles,
+        profiles: profiles.into(),
         store: store.clone(),
         store_error: None,
         deleted: Vec::new(),
@@ -576,7 +583,7 @@ impl ProfileStore {
         }
         self.groups = groups;
         self.folded = self.folded.iter().filter_map(|g| map(g).unwrap_or_else(|| Some(g.clone()))).collect();
-        for p in &mut self.profiles {
+        for p in self.profiles.iter_mut() {
             if let Some(new) = p.group.as_deref().and_then(map) {
                 p.group = new;
             }
@@ -594,7 +601,7 @@ impl ProfileStore {
     /// when it grew.
     fn sync_groups(&mut self) {
         let before = self.groups.len();
-        for p in &self.profiles {
+        for p in self.profiles.iter() {
             if let Some(g) = &p.group
                 && !self.groups.contains(g)
             {
@@ -718,7 +725,7 @@ impl ProfileStore {
                 // Denied (or the item unreadable): the passwords stay unread,
                 // and connects that need one say so (Try again asks again).
                 self.load_error = self.store.as_ref().and_then(|s| s.keychain_error()).map(|e| keychain_failure(&e));
-                let changed = self.profiles != loading.plain;
+                let changed = *self.profiles != loading.plain;
                 merge_loaded(&mut self.profiles, &full, &loading.plain);
                 if changed {
                     self.persist(cx);
@@ -811,7 +818,7 @@ impl ProfileStore {
         let mut hosts: Vec<jnana_db::RecentHost> =
             self.store.as_ref().and_then(|s| s.load_recent_hosts().ok()).map(|r| r.hosts().to_vec()).unwrap_or_default();
         // Saved connections whose host isn't listed yet come after.
-        for p in &self.profiles {
+        for p in self.profiles.iter() {
             if p.host.is_empty() {
                 continue;
             }
