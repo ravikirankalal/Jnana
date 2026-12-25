@@ -1,6 +1,12 @@
 //! Board `start-view`: the first page, shown beside the Connections panel
-//! when Jnana starts for the first time and whenever no connection is open.
+//! when Jnana starts for the first time, whenever no connection is open, and
+//! over open tabs when "New connection…" is picked in the palette.
 //! It has one job: get to a database with one click.
+//!
+//! Jnana signs in by itself only to databases on this computer, so a remote
+//! connection that was just found says nothing about signing in: its row has
+//! Connect. A remote row says so only after the user asked for it. Beside
+//! this page the panel leaves out when Jnana last looked.
 //!
 //! Why it is worth having beside the panel: the panel keeps connections, in
 //! the user's own groups and order, and says a name. This page is where one
@@ -64,6 +70,9 @@ pub const START_VIEW: Board = Board {
         EntryPoint { place: "the first start", opens: "this page, scanning by itself", new: false },
         EntryPoint { place: "a later start with no connection open", opens: "this page, the last used first", new: false },
         EntryPoint { place: "closing the last connection", opens: "this page", new: false },
+        EntryPoint { place: "New connection… picked in the palette (↵ or a click on that row)", opens: "this page over the tabs, none lit; a connection's own row still connects", new: true },
+        EntryPoint { place: "Esc or ⌘W on it, over open tabs", opens: "nothing: back to the tab, focus and panels as before", new: true },
+        EntryPoint { place: "Go to tab on an open connection's row", opens: "its tab", new: true },
         EntryPoint { place: "Connect, a double click, or Enter on the lit row", opens: "the connection's tab", new: false },
         EntryPoint { place: "Enter password…", opens: "the password prompt, which then connects", new: false },
         EntryPoint { place: "Check again", opens: "nothing: asks every saved server once whether it answers", new: false },
@@ -152,7 +161,8 @@ const FOUND: [Conn; 6] = [
     conn("ledger", EngineMark::Oracle, "Ledger", "localhost/FREEPDB1"),
     Conn { env: Some(Environment::Production), ..conn("reports", EngineMark::Postgres, "Reports", "db.example.com/reports") },
     conn("analytics", EngineMark::MySql, "Analytics", "analytics.example.com/events"),
-    Conn { state: State::NoPassword, ..conn("billing", EngineMark::Postgres, "Billing", "billing.example.com needs a password") },
+    // Remote: found, never signed in to by itself.
+    conn("billing", EngineMark::Postgres, "Billing", "billing.example.com/billing"),
 ];
 
 /// A later start.
@@ -292,9 +302,9 @@ fn scan_line(p: &str, scan: Scan) -> AnyElement {
 }
 
 /// The page's name, the scan's line and, on the first start only, what Jnana
-/// does with what it reads. It says that sign-ins are tried, because they are.
+/// does with what it reads: which sign-ins are tried.
 fn head(p: &str, scan: Scan, first: bool) -> AnyElement {
-    let promise = first.then(|| Caption::new(key(p, "promise"), "Jnana only reads these places and tries each sign-in once. It changes nothing."));
+    let promise = first.then(|| Caption::new(key(p, "promise"), "Jnana only reads these places, then signs in once to databases on this computer to see whether it can. It changes nothing."));
     v_flex()
         .w_full()
         .gap_1()
@@ -411,7 +421,7 @@ fn panel_row(p: &str, line: Line, conns: &[Conn], cx: &App) -> AnyElement {
 }
 
 /// The Connections panel under the connection header.
-fn panel(p: &str, conns: &[Conn], lines: &[Line], meta: &'static str, looked: &'static str, cx: &App) -> AnyElement {
+fn panel(p: &str, conns: &[Conn], lines: &[Line], meta: &'static str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let header = ListRow::new(key(p, "current"), "No connection")
         .leading(MarkColumn::new(Icon::new(AppIcon::Connections).small().text_color(theme.muted_foreground)))
@@ -448,7 +458,6 @@ fn panel(p: &str, conns: &[Conn], lines: &[Line], meta: &'static str, looked: &'
         .py(rems(0.625))
         .border_t_1()
         .border_color(theme.border)
-        .child(Caption::new(key(p, "panel-looked"), looked))
         .child(Label::new("Where Jnana looks…").id(key(p, "panel-where")).text_xs().text_color(theme.link));
     v_flex()
         .flex_none()
@@ -523,7 +532,7 @@ fn flat(count: usize) -> Vec<Line> {
 
 fn scanning(cx: &App) -> AnyElement {
     let p = "sv-scan";
-    let panel = panel(p, &ARRIVING, &flat(ARRIVING.len()), "3", "Looking for databases on this computer: 6 of 17 places.", cx);
+    let panel = panel(p, &ARRIVING, &flat(ARRIVING.len()), "3", cx);
     let page = page(vec![head(p, Scan::Running, true), connect(p, &ARRIVING, 0, false, None, cx)]);
     window(p, WINDOW, 480., panel, page, cx)
 }
@@ -531,7 +540,7 @@ fn scanning(cx: &App) -> AnyElement {
 /// The scan done, one connection selected; `p` keeps the two windows it is
 /// drawn in apart.
 fn found(p: &'static str, width: f32, height: f32, cx: &App) -> AnyElement {
-    let panel = panel(p, &FOUND, &flat(FOUND.len()), "6", "Looked for databases on this computer just now.", cx);
+    let panel = panel(p, &FOUND, &flat(FOUND.len()), "6", cx);
     let page = page(vec![head(p, Scan::Done("Looked in 17 places at 10:42"), true), connect(p, &FOUND, 1, false, None, cx)]);
     window(p, width, height, panel, page, cx)
 }
@@ -551,21 +560,21 @@ fn later(cx: &App) -> AnyElement {
         Line::Conn(2, 0),
         Line::Conn(3, 0),
     ];
-    let panel = panel(p, &KEPT, &lines, "8 in 2 groups", "Looked for databases on this computer 3 days ago.", cx);
+    let panel = panel(p, &KEPT, &lines, "8 in 2 groups", cx);
     let page = page(vec![head(p, Scan::Done("Looked in 17 places 3 days ago"), false), connect(p, &KEPT, 0, true, None, cx)]);
     window(p, WINDOW, 690., panel, page, cx)
 }
 
 fn to_fix(cx: &App) -> AnyElement {
     let p = "sv-fix";
-    let panel = panel(p, &TROUBLED, &flat(TROUBLED.len()), "7", "Looked for databases on this computer just now.", cx);
+    let panel = panel(p, &TROUBLED, &flat(TROUBLED.len()), "7", cx);
     let page = page(vec![head(p, Scan::Done("Looked in 17 places at 10:42"), false), connect(p, &TROUBLED, 4, false, Some(saved_twice(p)), cx)]);
     window(p, WINDOW, 690., panel, page, cx)
 }
 
 fn none_found(cx: &App) -> AnyElement {
     let p = "sv-none";
-    let panel = panel(p, &[], &[], "0", "Looked for databases on this computer just now.", cx);
+    let panel = panel(p, &[], &[], "0", cx);
     let page = page(vec![head(p, Scan::Done("Looked in 17 places at 10:42"), true), nothing(p, cx)]);
     window(p, WINDOW, 420., panel, page, cx)
 }

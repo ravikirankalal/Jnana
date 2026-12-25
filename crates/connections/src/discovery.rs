@@ -1,11 +1,18 @@
 //! `Discovery` (phase 11b): finds the databases this computer already knows
-//! about, imports each into [`ProfileStore`] as it arrives and tries to sign
-//! in to it, read only.
+//! about, imports each into [`ProfileStore`] as it arrives and, when it is on
+//! this computer, tries to sign in to it, read only.
 //!
 //! The scanner is [`jnana_db::found`]; this entity owns one run of it, the
 //! progress per place, the sign-in results of this run and the keys the
 //! user asked to forget. The first launch scans by itself; later runs start
 //! only from Scan again.
+//!
+//! The user's rule: Jnana signs in by itself only to a database whose
+//! connection ends on this computer ([`ends_on_this_computer`], the one
+//! gate). Any other waits, untried, until the user asks (Connect, Enter
+//! password…, Try again, saving a password in Edit).
+//!
+//! Not here: the page that shows what was found (`crate::start_view`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -24,6 +31,14 @@ pub use jnana_db::found::reach::Reach;
 /// Whether `host` is this computer.
 pub fn is_local(host: &str) -> bool {
     matches!(host.trim().to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal")
+}
+
+/// Whether opening `p` reaches no other computer: a local host (or a local
+/// socket path) and no SSH tunnel. A TNS alias is judged by the address it
+/// resolves to, never by the host saved beside it; one that doesn't resolve
+/// is not this computer.
+fn ends_on_this_computer(p: &ConnectionProfile) -> bool {
+    p.ssh.is_none() && p.reach_target().is_some_and(|(host, _)| is_local(&host) || host.starts_with('/'))
 }
 
 /// How many sign-in tries run at once.
@@ -108,8 +123,10 @@ pub struct Discovery {
     this_run: HashSet<Uuid>,
     /// Keys seen in this run (counts each connection once).
     seen: HashSet<String>,
-    /// Phase 15e: the user's own connections this run found again.
-    saved_again: HashSet<Uuid>,
+    /// Saved for the first time by this run (or the last one since launch).
+    arrived: HashSet<Uuid>,
+    /// Nothing had ever been scanned when Jnana started.
+    first_run: bool,
     /// Keys the user forgot: the next scans skip them.
     forgotten: HashSet<String>,
     scanned_once: bool,
@@ -160,7 +177,8 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             fresh: HashSet::new(),
             this_run: HashSet::new(),
             seen: HashSet::new(),
-            saved_again: HashSet::new(),
+            arrived: HashSet::new(),
+            first_run: !state.scanned_once,
             forgotten: state.forgotten.clone(),
             scanned_once: state.scanned_once,
             brought: state.brought.clone(),
@@ -250,10 +268,14 @@ impl Discovery {
         self.fresh.contains(&id)
     }
 
-    /// Phase 15e: the user's own connection `id` was found again in this
-    /// run ("Already saved · also in SQL Developer").
-    pub fn is_saved_again(&self, id: Uuid) -> bool {
-        self.saved_again.contains(&id)
+    /// Saved for the first time by the latest run since Jnana started.
+    pub fn is_new(&self, id: Uuid) -> bool {
+        self.arrived.contains(&id)
+    }
+
+    /// Nothing had ever been scanned when Jnana started: the first start.
+    pub fn is_first_run(&self) -> bool {
+        self.first_run
     }
 
     /// The last scan could not read DBeaver: no workspace in the usual
@@ -342,7 +364,7 @@ impl Discovery {
         };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
-        self.saved_again.clear();
+        self.arrived.clear();
         let mut rx = {
             // The scanner spawns its readers on the database runtime.
             let _rt = jnana_db::runtime().enter();
@@ -537,7 +559,7 @@ impl Discovery {
         self.progress = Progress { running: true, places: places_now(&opts).into_iter().map(waiting).collect(), ..Progress::default() };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
-        self.saved_again.clear();
+        self.arrived.clear();
         self.scan = None;
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
@@ -633,7 +655,6 @@ impl Discovery {
                 if first {
                     self.progress.already_saved += 1;
                 }
-                self.saved_again.insert(p.id);
                 if add_also_in(&mut p, &candidate) {
                     store.update(cx, |s, cx| s.save(p, cx));
                 }
@@ -677,11 +698,23 @@ impl Discovery {
                     history: candidate.history,
                 });
                 let id = p.id;
+                self.arrived.insert(id);
                 store.update(cx, |s, cx| s.save(p, cx));
                 cx.emit(DiscoveryEvent::Imported(id));
                 id
             }
         };
+        self.try_by_itself(id, cx);
+    }
+
+    /// A sign-in Jnana starts on its own (a found connection, one a scan
+    /// found a password for, the once-a-run try with none): only where the
+    /// connection ends on this computer. Every such try goes through here.
+    fn try_by_itself(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let here = ProfileStore::global(cx).read(cx).profile(id).is_some_and(ends_on_this_computer);
+        if !here {
+            return;
+        }
         self.fresh.insert(id);
         self.try_sign_in(id, cx);
     }
@@ -763,18 +796,18 @@ impl Discovery {
                 self.sign_ins.insert(p.id, SignIn::Untried);
             }
         }
-        // Live QA (12 Dec): a found connection on this computer that still
-        // asks each time, with no password: one try without one per run,
-        // so a server that needs none (local trust) stops the prompt. Never
-        // a remote one: no sign-in attempts at a server the user didn't open.
+        // Live QA (12 Dec): a found connection that still asks each time,
+        // with no password: one try without one per run, so a server that
+        // needs none (local trust) stops the prompt. Through the gate: this
+        // computer's only.
         let retry: Vec<Uuid> = profiles
             .iter()
-            .filter(|p| p.origin.is_some() && p.password.is_empty() && p.password_source == jnana_db::PasswordSource::AskEachTime && is_local(&p.host))
+            .filter(|p| p.origin.is_some() && p.password.is_empty() && p.password_source == jnana_db::PasswordSource::AskEachTime)
             .filter(|p| !self.this_run.contains(&p.id))
             .map(|p| p.id)
             .collect();
         for id in retry {
-            self.try_sign_in(id, cx);
+            self.try_by_itself(id, cx);
         }
     }
 
@@ -1006,6 +1039,99 @@ mod tests {
             scripts: 0,
             history: 0,
         }
+    }
+
+    /// The user's rule: Jnana signs in by itself only where the connection
+    /// ends on this computer. A tunnel, a remote host or an alias that
+    /// resolves elsewhere gets no attempt, and stays untried.
+    #[gpui_kit::test]
+    fn only_connections_ending_on_this_computer_are_tried(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-gate-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let entry = |alias: &str, host: &str| format!("{alias} = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST={host})(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=X)))\n");
+        std::fs::write(dir.join("tnsnames.ora"), entry("GATE_FAR", "db.example.com") + &entry("GATE_HERE", "localhost")).expect("tnsnames");
+        // Safety: only this test's aliases are looked up through it.
+        unsafe { std::env::set_var("TNS_ADMIN", &dir) };
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+
+        let plain = |host: &str, database: &str| {
+            let mut c = candidate(host);
+            c.profile.database = database.into();
+            c.key = found::key(&c.profile);
+            c
+        };
+        let tns = |alias: &str, user: &str| {
+            let mut c = candidate("localhost");
+            c.profile.engine = Engine::Oracle;
+            c.profile.port = 1521;
+            c.profile.user = user.into();
+            c.profile.database = String::new();
+            c.profile.engine_settings.oracle.connect_by = jnana_db::OracleConnectBy::Tns(alias.into());
+            c.key = found::key(&c.profile);
+            c
+        };
+        let mut tunnelled = plain("localhost", "tunnelled");
+        tunnelled.profile.ssh = Some(jnana_db::SshTunnel::new("bastion", "ops"));
+        tunnelled.key = found::key(&tunnelled.profile);
+        let here = [plain("localhost", "a"), plain("127.0.0.1", "b"), plain("::1", "c"), plain("/var/run/postgresql", "d"), tns("GATE_HERE", "here")];
+        let away = [plain("db.example.com", "e"), plain("10.0.0.9", "f"), tunnelled, tns("GATE_FAR", "far"), tns("GATE_UNKNOWN", "lost")];
+        let ids = |list: &[Candidate]| list.iter().map(|c| c.profile.id).collect::<Vec<_>>();
+        let (here_ids, away_ids) = (ids(&here), ids(&away));
+
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.hold_sign_ins(true);
+                d.begin_simulated(cx);
+                for c in here.iter().chain(away.iter()) {
+                    d.apply(ScanEvent::Found(c.clone()), cx);
+                }
+            })
+        });
+        // A later scan finds a password for a remote one: saved, not tried.
+        let mut again = away[0].clone();
+        again.profile.password = "pw".into();
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(again), cx)));
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let d = discovery.read(cx);
+            for id in &here_ids {
+                assert!(d.queue.contains(id), "tried: {:?}", store.read(cx).profile(*id).map(|p| (p.host.clone(), p.database.clone())));
+            }
+            for id in &away_ids {
+                let p = store.read(cx).profile(*id).expect("saved all the same");
+                assert!(!d.queue.contains(id) && !d.trying.contains_key(id), "not tried: {} {}", p.host, p.database);
+                assert_eq!(d.sign_in(*id), SignIn::Untried);
+                assert!(!d.is_fresh(*id) && d.is_new(*id));
+            }
+            assert_eq!(store.read(cx).profile(away_ids[0]).map(|p| p.password.as_str()), Some("pw"), "the password found is kept");
+        });
+    }
+
+    /// The once-a-run try with no password goes through the same gate: a
+    /// tunnelled "localhost" is not this computer.
+    #[gpui_kit::test]
+    fn the_retry_with_no_password_is_only_for_this_computer(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let kept = |host: &str, tunnel: bool| {
+            let mut p = candidate(host).profile;
+            p.password_source = jnana_db::PasswordSource::AskEachTime;
+            if tunnel {
+                p.ssh = Some(jnana_db::SshTunnel::new("bastion", "ops"));
+            }
+            p.origin = Some(found::Origin { key: found::key(&p), sources: Vec::new(), imported_at: SystemTime::now(), last_sign_in: None, scripts: 0, history: 0 });
+            p
+        };
+        for p in [kept("db.example.com", false), kept("localhost", true)] {
+            cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
+        }
+        let discovery = cx.update(|cx| install(cx, None));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let d = discovery.read(cx);
+            assert!(d.queue.is_empty() && d.trying.is_empty());
+        });
     }
 
     /// QA 2: with JNANA_NO_DISCOVERY, Scan again reads nothing.

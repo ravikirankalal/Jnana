@@ -348,11 +348,10 @@ fn without_an_open_connection_the_start_view_lists_the_saved_ones(cx: &mut TestA
     ui.look(cx, |w, _| {
         assert!(shown(w, "start-view"));
         assert!(shown(w, row.clone()));
-        assert!(shown(w, "start-open-connect"), "the first row is open, with Connect");
         assert!(!shown(w, "start-commands"));
     });
 
-    ui.click(cx, "start-open-connect");
+    ui.click(cx, ElementId::Name(format!("start-row-{id}-go").into()));
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_some());
     ui.look(cx, |w, _| {
         assert!(!shown(w, "start-view"));

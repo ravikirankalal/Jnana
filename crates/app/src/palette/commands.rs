@@ -261,7 +261,9 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
             context: Some(jnana_terminal::CONTEXT),
             ..command("search-terminal-history", "Search terminal history", AppIcon::History, Route::Dispatch, Some(Box::new(jnana_terminal::SearchHistory)))
         },
-        command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
+        // ↵ on it shows the first page; ⌘N keeps opening the palette at
+        // Connections (whose last row is this one).
+        command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::ShowStartPage), Some(Box::new(NewConnection))),
         PaletteCommand {
             keywords: "find discover import found",
             ..command("scan-for-databases", "Scan for databases", AppIcon::Refresh, Route::ScanForDatabases, None)

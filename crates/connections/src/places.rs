@@ -1,6 +1,7 @@
-//! The places column (boards `ConnStart*`): where Jnana looks, with the
-//! scan's progress and Stop, and the small Where Jnana looks dialog that
-//! shows the same list with Scan again.
+//! The Where Jnana looks dialog (board ConnFindSources): every place Jnana
+//! reads, its switches, the scan's progress and Stop, and Scan again.
+//!
+//! Not here: the start view's one-line scan state (`crate::start_view`).
 
 use std::time::SystemTime;
 
@@ -34,35 +35,7 @@ pub fn ago(at: SystemTime) -> String {
     }
 }
 
-/// The mark before a place: ✓ read and found some, ○ being read, · waiting,
-/// – nothing there.
-fn mark(place: &PlaceStatus) -> &'static str {
-    match place.state {
-        PlaceState::Done if place.found > 0 => "✓",
-        PlaceState::Done | PlaceState::Stopped => "–",
-        PlaceState::Looking => "○",
-        PlaceState::Waiting => "·",
-    }
-}
-
-/// What a place's row says at its right: the count, the note, "reading…".
-fn trailing(place: &PlaceStatus) -> SharedString {
-    match place.state {
-        PlaceState::Looking => "reading…".into(),
-        PlaceState::Waiting => "".into(),
-        PlaceState::Stopped => "stopped".into(),
-        // The narrow column shows how many were found; a note ("Not
-        // installed", "password from the container") only when none were.
-        // Where Jnana looks shows the notes in full.
-        PlaceState::Done => match (&place.note, place.found) {
-            (Some(note), 0) => note.clone().into(),
-            (None, 0) => "none".into(),
-            (_, n) => n.to_string().into(),
-        },
-    }
-}
-
-/// The column's head: "Looking in 17 places  5 of 17 · Stop" while a scan
+/// The dialog's head while it scans: "Looking in 17 places  5 of 17 · Stop" while a scan
 /// runs, else "Looked in 17 places  3 days ago"; then the bar.
 pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme, cx: &App) -> impl IntoElement + use<> {
     let total = progress.total;
@@ -121,36 +94,6 @@ pub(crate) fn header_title(running: bool, scanned: bool, total: usize) -> String
     }
 }
 
-/// The list of places, one row each.
-pub fn rows(progress: &Progress, theme: &Theme) -> impl IntoElement + use<> {
-    v_flex().gap_0p5().children(progress.places.iter().map(|place| {
-        let quiet = matches!(place.state, PlaceState::Waiting | PlaceState::Stopped)
-            || (place.state == PlaceState::Done && place.found == 0);
-        let looking = place.state == PlaceState::Looking;
-        let mark_color = match place.state {
-            PlaceState::Done if place.found > 0 => theme.success,
-            _ => theme.muted_foreground,
-        };
-        h_flex()
-            .id(SharedString::from(format!("place-{}", place.id)))
-            .h(rems(1.375))
-            .gap_2()
-            .text_sm()
-            .child(div().w(rems(0.75)).flex_none().text_color(mark_color).child(mark(place)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(rems(6.))
-                    .truncate()
-                    .when(quiet, |d| d.text_color(theme.muted_foreground))
-                    .when(looking, |d| d.font_weight(FontWeight::MEDIUM))
-                    .child(place.label),
-            )
-            // The note gives way before the place's name does.
-            .child(div().flex_shrink_0().min_w_0().max_w(rems(7.5)).truncate().text_xs().text_color(theme.muted_foreground).child(trailing(place)))
-    }))
-}
-
 /// `text` cut to `max` characters by dropping its middle:
 /// "~/Library/…/DBeaverData/workspace6".
 pub fn middle_ellipsis(text: &str, max: usize) -> String {
@@ -187,6 +130,9 @@ fn found_text(place: &PlaceStatus) -> String {
         (PlaceState::Waiting, ..) => "Not read yet".into(),
     }
 }
+
+/// What a scan does, as the dialog says it.
+const WHAT_HAPPENS: &str = "These places are only read. Jnana signs in once to databases on this computer to see whether it can, and changes nothing. Switch off what you’d rather Jnana didn’t read.";
 
 /// The Where Jnana looks dialog (board ConnFindSources): the two switches,
 /// then every place with where it reads and what it found or why not.
@@ -334,7 +280,7 @@ impl Render for WhereJnanaLooks {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("Only read, on this computer; nothing is changed there and nothing leaves it. Switch off what you’d rather Jnana didn’t read."),
+                            .child(WHAT_HAPPENS),
                     ),
             )
             .child(h_flex().gap_3().child(shell).child(projects))

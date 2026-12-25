@@ -213,6 +213,11 @@ impl Workspace {
 
     pub(super) fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let terminal = self.front_terminal();
+        // "New connection…" from the palette: the start view over the tabs,
+        // none of their bars (`start_page.rs`).
+        if self.start_page_open() {
+            return div().id("no-connection").test_support().size_full().child(self.start_view.clone()).into_any_element();
+        }
         let body: AnyElement = match (self.conns.active(), self.active_tab()) {
             // No connection tab open (the first run too): the start view.
             (None, _) => div().id("no-connection").test_support().size_full().child(self.start_view.clone()).into_any_element(),

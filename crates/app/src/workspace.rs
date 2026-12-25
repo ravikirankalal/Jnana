@@ -49,6 +49,7 @@ mod pool_ui;
 mod reopen_ui;
 mod restore_ui;
 mod scratch_ui;
+mod start_page;
 mod terminal_ui;
 mod update_ui;
 pub(crate) use scratch_ui::append_sql;
@@ -108,6 +109,9 @@ pub enum ShellCommand {
     RunScript,
     NewTab,
     NewConnection,
+    /// The palette's "New connection…": the first page, in the documents'
+    /// place.
+    ShowStartPage,
     Preferences,
     ToggleSidebar,
     ToggleActivity,
@@ -449,6 +453,10 @@ pub struct Workspace {
     /// The start view (no connection tab open): saved and found
     /// connections, the scan's places (boards `ConnStart*`).
     start_view: Entity<jnana_connections::StartView>,
+    /// The start view over open tabs (`start_page.rs`).
+    start_page: Option<start_page::StartPage>,
+    /// Whether it was in sight at the last frame.
+    start_view_shown: bool,
     /// The side panel's Connections page (⌘⇧O).
     connections_page: Entity<jnana_explorer::ConnectionsPage>,
     /// The query tab that last started a run on each connection: session
@@ -816,6 +824,8 @@ impl Workspace {
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view,
+            start_page: None,
+            start_view_shown: false,
             connections_page,
             last_ran: HashMap::new(),
             pool_popover: None,
@@ -1008,6 +1018,7 @@ impl Workspace {
             });
             return;
         }
+        self.leave_start_page(cx);
         // Opened by the user: saved connections list last used first (not
         // the registry's own first connect at launch, which is dropped).
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
@@ -1026,6 +1037,7 @@ impl Workspace {
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.arriving(window, cx, |this, window, cx| {
             if this.conns.activate(id) {
+                this.leave_start_page(cx);
                 this.bring_forward(id, cx);
                 this.sync_open_tables(cx);
                 this.focus_front(window, cx);
@@ -1159,6 +1171,7 @@ impl Workspace {
         let existing = self.conns.get(connection).and_then(|c| {
             c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned()
         });
+        self.leave_start_page(cx);
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
@@ -1177,6 +1190,7 @@ impl Workspace {
     fn go_to_last_table_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.active_id().and_then(|id| self.last_table_tab_of(id)) else { return };
         if self.conns.show_query(&tab) {
+            self.leave_start_page(cx);
             self.focus_front(window, cx);
             cx.notify();
         }
@@ -1265,6 +1279,10 @@ impl Workspace {
 
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        // Another panel is the tab's: the first page goes with its own.
+        if view != SidebarView::Connections {
+            self.leave_start_page(cx);
+        }
         if view == SidebarView::Connections
             && let Some(front) = self.conns.active_id()
         {
@@ -1292,7 +1310,11 @@ impl Workspace {
     /// A rail button: shows its view, or hides the sidebar when that view
     /// is already showing.
     fn rail_click(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        if self.show_sidebar && self.shown_sidebar_view(cx) == view {
+        if self.start_page.is_some() {
+            if view != SidebarView::Connections {
+                self.show_sidebar_view(view, cx);
+            }
+        } else if self.show_sidebar && self.shown_sidebar_view(cx) == view {
             self.set_sidebar_visible(false, cx);
         } else {
             self.show_sidebar_view(view, cx);
@@ -1334,6 +1356,8 @@ impl Workspace {
     /// Follows a tab just put in the strip (a query tab or a scratch tab)
     /// and brings what shows it up to date.
     fn wire_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // A new tab is what the user (or an agent in front of them) sees.
+        self.leave_start_page(cx);
         cx.observe(tab, |this, _, cx| this.sync_rail_mark(cx)).detach();
         let subscription = cx.subscribe_in(tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
             let tab = tab.clone();
@@ -1501,6 +1525,7 @@ impl Workspace {
 
     fn select_query_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.select_query(ix) {
+            self.leave_start_page(cx);
             self.focus_front(window, cx);
             // Chosen, in front already or not.
             self.user_acted(cx);
@@ -1514,7 +1539,8 @@ impl Workspace {
         // keyboard: what comes forward behind it (an agent's terminal, a
         // switched tab) is brought forward but not focused, so nothing can
         // be typed or run behind it. Closing it hands focus back.
-        let behind = overlay_open(window, cx);
+        // So does the first page over the tabs: its field keeps the keys.
+        let behind = overlay_open(window, cx) || self.start_page_open();
         self.sync_connection_panels(cx);
         // A terminal in front takes the keyboard at its prompt; focusing it
         // reopens its connection when that was closed (decision 8).
@@ -1557,7 +1583,11 @@ impl Workspace {
 
     /// Runs a shell command; the single owner of what each entry point does.
     pub fn run_command(&mut self, command: ShellCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if self.covered(command, window, cx) {
+            return;
+        }
         match command {
+            ShellCommand::ShowStartPage => self.show_start_page(window, cx),
             ShellCommand::RunStatement => {
                 if let Some(tab) = self.active_tab().cloned() {
                     self.user_acted(cx);
@@ -1760,6 +1790,7 @@ impl Workspace {
         loop {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };
+            self.leave_start_page(cx);
             // A terminal visited comes back as well.
             if self.show_terminal(id, window, cx) {
                 return;
@@ -1797,6 +1828,7 @@ impl Workspace {
             }
         }
         let Some(tab) = owner.or_else(|| self.active_tab().cloned()) else { return };
+        self.leave_start_page(cx);
         if self.conns.show_query(&tab) {
             if let Some(id) = self.conns.active_id() {
                 self.point_at(id, cx);
@@ -2115,8 +2147,10 @@ impl Workspace {
     }
 
     /// Sends a query command to the tab in front, as if pressed there.
-    pub(crate) fn dispatch_to_tab(&self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut App) {
-        if let Some(tab) = self.active_tab() {
+    pub(crate) fn dispatch_to_tab(&mut self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_page_open() {
+            self.show_note(start_page::COVERED, window, cx);
+        } else if let Some(tab) = self.active_tab() {
             let focus = tab.focus_handle(cx);
             focus.focus(window, cx);
             focus.dispatch_action(action, window, cx);
@@ -2188,8 +2222,17 @@ impl Render for Workspace {
                 }
             });
         }
+        self.sync_start_view(window, cx);
         // Checked again when it runs: a dialog may open in between.
-        if lost
+        if lost && self.start_view_showing() {
+            // The start view: its find field, so ⌘K and typing work at once.
+            let start = self.start_view.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    start.focus_handle(cx).focus(window, cx);
+                }
+            });
+        } else if lost
             && let Some(tab) = self.active_tab().cloned()
         {
             cx.defer_in(window, move |_, window, cx| {
@@ -2203,14 +2246,6 @@ impl Render for Workspace {
             cx.defer_in(window, move |_, window, cx| {
                 if !overlay_open(window, cx) {
                     terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
-                }
-            });
-        } else if lost && self.conns.active_id().is_none() {
-            // The start view: its find field, so ⌘K and typing work at once.
-            let start = self.start_view.clone();
-            cx.defer_in(window, move |_, window, cx| {
-                if !overlay_open(window, cx) {
-                    start.focus_handle(cx).focus(window, cx);
                 }
             });
         }
@@ -2260,6 +2295,8 @@ impl Render for Workspace {
                     // Esc closes the Connections popover first; the tab in
                     // front gets the keyboard back.
                     this.focus_front(window, cx);
+                } else if this.start_page.is_some() {
+                    this.return_from_start_page(window, cx);
                 } else if !this.active_tab().is_some_and(|t| t.focus_handle(cx).contains_focused(window, cx)) {
                     // Run 8: Esc cancels only in the tab that runs, with the
                     // keyboard there. An Esc that closes a menu or reaches
@@ -2274,7 +2311,11 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowConnectionsView, window, cx| {
-                this.show_sidebar_view(SidebarView::Connections, cx);
+                // Beside the first page it is there already, and what the
+                // panel showed before stays kept.
+                if this.start_page.is_none() {
+                    this.show_sidebar_view(SidebarView::Connections, cx);
+                }
                 this.connections_page.update(cx, |page, cx| page.refresh(cx));
                 // The render fallback leaves it there (see `lost`).
                 let handle = this.connections_page.read(cx).focus_handle(cx);
@@ -2318,7 +2359,7 @@ impl Render for Workspace {
                         })
                         .child(
                             resizable_panel()
-                                .visible(self.show_sidebar)
+                                .visible(self.sidebar_drawn())
                                 .size(sidebar_width)
                                 .size_range(sidebar_min..sidebar_max)
                                 .fixed()

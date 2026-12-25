@@ -385,11 +385,13 @@ fn run_command(ws: &WeakEntity<Workspace>, command: &PaletteCommand, window: &mu
             jnana_ui::apply_theme_mode(mode, Some(window), cx);
         }
         (Route::TerminalSettings, _) => {
+            _ = ws.update(cx, |ws, cx| ws.return_from_start_page(window, cx));
             if let Some(terminal) = front_terminal(ws, cx) {
                 terminal.update(cx, |t, cx| t.open_settings(window, cx));
             }
         }
         (Route::ResetTerminalSettings, _) => {
+            _ = ws.update(cx, |ws, cx| ws.return_from_start_page(window, cx));
             if let Some(terminal) = front_terminal(ws, cx) {
                 terminal.update(cx, |t, cx| t.reset_settings(window, cx));
             }

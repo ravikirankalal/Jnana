@@ -429,7 +429,7 @@ fn the_launch_pass_toast_names_the_merge_and_its_undo_splits_it_back(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn the_start_view_notice_compares_hides_and_is_back_after_a_restart(cx: &mut TestAppContext) {
+fn the_start_view_notice_compares_and_is_back_after_a_restart(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let open = profile().id;
     // A copy that differs in safety: the pass asks instead of merging. On a
@@ -447,9 +447,6 @@ fn the_start_view_notice_compares_hides_and_is_back_after_a_restart(cx: &mut Tes
     ui.press(cx, "escape");
     settle(&ui, cx);
     assert!(!sheet_open(&ui, cx));
-
-    ui.click(cx, "start-twin-dismiss");
-    ui.look(cx, |w, _| assert!(!shown(w, "start-twin-notice"), "× hides it"));
 
     // A restart: a fresh window, the launch pass again.
     let (window, workspace) = cx.update(|cx| {

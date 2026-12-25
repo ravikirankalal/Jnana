@@ -176,6 +176,8 @@ impl Workspace {
         // opens behind, the front connection and tab stay, unless the call
         // asked for focus.
         let front = self.conns.active_id();
+        // A terminal opened behind leaves the first page where it is.
+        let page = self.start_page.clone();
         if self.conns.position(connection).is_none() {
             self.open_connection(connection, window, cx);
         } else if focus {
@@ -200,6 +202,9 @@ impl Workspace {
         // bring that connection forward (QA Run 12, item 4).
         if !focus && front != Some(connection) {
             self.conns.set_other_front(connection, tab.entity_id().as_u64());
+        }
+        if !focus {
+            self.start_page = page;
         }
         tab.update(cx, |t, cx| t.open_now(cx));
         Some(tab)
@@ -244,6 +249,7 @@ impl Workspace {
         self.dismiss_closed_note(cx);
         self.number_terminals(connection, cx);
         if front {
+            self.leave_start_page(cx);
             self.conns.show_other(connection, tab.entity_id().as_u64());
             self.focus_front(window, cx);
         }
@@ -303,6 +309,7 @@ impl Workspace {
     pub(super) fn select_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.terminals.iter().find(|(_, t)| t == tab).map(|(c, _)| *c) else { return };
         let switched = self.conns.active_id() != Some(connection);
+        self.leave_start_page(cx);
         self.conns.show_other(connection, tab.entity_id().as_u64());
         if switched {
             self.bring_forward(connection, cx);
@@ -615,7 +622,8 @@ impl Workspace {
         labels: &HashMap<EntityId, SharedString>,
         cx: &mut Context<Self>,
     ) -> Vec<Tab> {
-        let front = self.conns.front_other();
+        // Behind the first page no tab is lit.
+        let front = self.conns.front_other().filter(|_| !self.start_page_open());
         let theme = cx.theme().clone();
         self.terminals_of(connection)
             .into_iter()

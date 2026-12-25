@@ -85,13 +85,13 @@ impl Workspace {
     /// window controls, as in the Claude desktop app, then the connection tabs
     /// and their "+". The rest of the bar stays empty so it drags the window.
     pub(super) fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let sidebar_label = if self.show_sidebar { "Hide sidebar" } else { "Show sidebar" };
+        let sidebar_label = if self.sidebar_drawn() { "Hide sidebar" } else { "Show sidebar" };
         // Full screen (phase 21, decision 17): no window buttons, so the
         // bar's inset goes (see render) and the sidebar toggle centres on
         // the rail's axis; Back, Forward and the tabs follow it.
         let full_screen = window.is_fullscreen();
         let toggle = IconButton::in_bar_end("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
-            .pressed(self.show_sidebar)
+            .pressed(self.sidebar_drawn())
             .shortcut(Box::new(ToggleSidebar), None)
             .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
         let controls = h_flex()
@@ -393,7 +393,9 @@ impl Workspace {
         let conn_id = conn.id;
         let bar = self.bar_tabs(conn_id);
         // In the bar's own indexes (after the pinned scratch tab).
-        let bar_selected = self.bar_front(conn_id, &bar);
+        // Behind the first page no tab is the one in front.
+        let covered = self.start_page_open();
+        let bar_selected = self.bar_front(conn_id, &bar).filter(|_| !covered);
         let row = self.plan_row(&bar, bar_selected, conn.scratch.is_some(), room, window, cx);
         let shown: Vec<(EntityId, SharedString)> = bar.iter().map(BarTab::entity_id).zip(row.labels).collect();
         *self.tab_labels_shown.borrow_mut() = shown.clone();
@@ -427,7 +429,7 @@ impl Workspace {
                 // A save pending or failed, or (Ask mode) text never saved.
                 let unsaved = tab.read(cx).is_unsaved(cx);
                 let close = tab.clone();
-                let front = ix == conn.front && conn.other_front.is_none();
+                let front = !covered && ix == conn.front && conn.other_front.is_none();
                 let unseen = self.unseen.contains(&tab.entity_id());
                 let menu_tab = tab.downgrade();
                 let menu_workspace = cx.entity().downgrade();
@@ -581,7 +583,7 @@ impl Workspace {
                     .when(gap == Some(None) && ix == last, |t| t.mr(gap_width))
             })
             .collect();
-        let scratch_front = conn.scratch.is_some() && conn.other_front.is_none() && conn.front == 0;
+        let scratch_front = !covered && conn.scratch.is_some() && conn.other_front.is_none() && conn.front == 0;
         // The strip scrolls: the plan says so (the names don't fit even
         // shortened), or the layout does (the plan's estimate was short).
         let overflows = row.scrolls || self.query_tabs_scroll.max_offset().x > px(0.);

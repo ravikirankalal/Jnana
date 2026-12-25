@@ -775,8 +775,16 @@ fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row
         return Vec::new();
     }
     by_score(items, &mut scored);
-    // The best match that isn't the tab you are on.
-    if let Some(top_pos) = scored.iter().position(|s| !items[s.item].current).or((!scored.is_empty()).then_some(0)) {
+    // The best match that isn't the tab you are on. A typed name that
+    // matches a connection is never outranked by "New connection…" (the
+    // user's rule: ↵ then connects).
+    let mut top = scored.iter().position(|s| !items[s.item].current).or((!scored.is_empty()).then_some(0));
+    if top.is_some_and(|t| items[scored[t].item].key == NEW_CONNECTION)
+        && let Some(conn) = scored.iter().position(|s| items[s.item].kind == Kind::Conn)
+    {
+        top = Some(conn);
+    }
+    if let Some(top_pos) = top {
         let top = scored.remove(top_pos);
         out.push(Row::Header { label: "Top hit".into(), conn: None, show_all: None });
         out.push(Row::Top { item: top.item, hits: top.hits });
@@ -1049,6 +1057,17 @@ fn connection_rows(items: &[Item], query: &str, live: &Live) -> Vec<Row> {
 
 /// The New connection action's key.
 pub const NEW_CONNECTION: &str = "action:new-connection";
+
+/// With something typed, `pick` moved off "New connection…" to the first
+/// connection that matched, the tab you are on included: ↵ on a typed name
+/// connects (the user's rule).
+pub fn connection_over_new(items: &[Item], rows: &[Row], selectable: &[usize], pick: usize) -> usize {
+    let item = |p: usize| selectable.get(p).and_then(|&r| rows[r].item());
+    if item(pick).is_none_or(|i| items[i].key != NEW_CONNECTION) {
+        return pick;
+    }
+    (0..selectable.len()).find(|&p| item(p).is_some_and(|i| items[i].kind == Kind::Conn)).unwrap_or(pick)
+}
 
 /// The row selected when the rows are new: the first that isn't the tab
 /// you are on ("This tab" is listed, never selected first).

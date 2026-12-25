@@ -434,6 +434,8 @@ pub struct ConnectionsPage {
     /// text (phase 21b).
     panel_filter: Entity<PanelFilter>,
     open: Vec<OpenConnection>,
+    /// The start view is beside it: that page says when Jnana looked.
+    beside_start: bool,
     selected: Option<Sel>,
     renaming: Option<(Renaming, Entity<InputState>)>,
     /// The row whose menu was opened last: its tooltip stays off.
@@ -484,6 +486,7 @@ impl ConnectionsPage {
             filter,
             panel_filter,
             open: Vec::new(),
+            beside_start: false,
             selected: None,
             renaming: None,
             menu_row: None,
@@ -498,6 +501,14 @@ impl ConnectionsPage {
     pub fn set_open(&mut self, open: Vec<OpenConnection>, cx: &mut Context<Self>) {
         if open != self.open {
             self.open = open;
+            cx.notify();
+        }
+    }
+
+    /// Whether the start view is beside the panel (the shell says).
+    pub fn beside_start_page(&mut self, beside: bool, cx: &mut Context<Self>) {
+        if self.beside_start != beside {
+            self.beside_start = beside;
             cx.notify();
         }
     }
@@ -801,8 +812,8 @@ impl ConnectionsPage {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(text)
-            .child(" ")
+            // Beside the start view, the page says when Jnana looked.
+            .when(!self.beside_start, |d| d.child(text).child(" "))
             .child(
                 div()
                     .id("connections-page-where")

@@ -182,7 +182,10 @@ impl Workspace {
         let other = self.conns.front_other();
         let query = self.active_tab().cloned();
         let focused = window.focused(cx);
+        // Typing on the first page: it stays.
+        let page = self.start_page.clone();
         let out = self.holding_panels(|this| open(this, window, cx));
+        self.start_page = page;
         if let Some(connection) = connection {
             self.conns.activate(connection);
             match (other, &query) {
@@ -216,6 +219,7 @@ impl Workspace {
             }
             return;
         }
+        self.leave_start_page(cx);
         if self.active_tab() != Some(tab) {
             self.holding_panels(|this| this.show_tab(tab.entity_id(), window, cx));
         }
@@ -291,6 +295,7 @@ impl Workspace {
             self.keep_panels(connection, cx);
             return;
         }
+        self.leave_start_page(cx);
         if self.conns.active_id() != Some(connection) || self.conns.front_other() != Some(tab.entity_id().as_u64()) {
             self.holding_panels(|this| this.select_terminal(tab, window, cx));
         }
