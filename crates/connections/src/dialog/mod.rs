@@ -1,20 +1,28 @@
-//! The New / Edit / Duplicate connection dialog (approved canvas "Jnana v2
-//! phase 3: connections", `ConnDialog.dc.html`), and the start screen the
-//! dialog opens on (`start`).
+//! The New / Edit / Duplicate connection dialog: its state and what each
+//! action does to it.
 //!
-//! One entity, [`ConnectionDialog`], walks the steps: Start (paste, an engine,
-//! find local databases, or enter details) → Which database? → the form
-//! (Connect runs the checklist inline, then saves) → Where to start. The
-//! form is one frame for New, Edit and Duplicate (phase 11): a list of pages
-//! at the left (Connection, Safety and agents, SSH tunnel, TLS, the engine's
-//! session, Connections), the page at the right. The dialog surface is the
-//! kit's `Dialog`; its header and footer are built from the entity's state on
-//! every frame so they stay fixed while the page scrolls.
+//! One entity, [`ConnectionDialog`], has two steps: the form (Connect checks
+//! the connection, then saves) and Where to start. The form is one frame for
+//! New, Edit and Duplicate: a list of pages at the left (Connection, Safety,
+//! SSH tunnel, TLS, the engine's session, Connections), the page at the
+//! right; it opens on Connection (board `connection-form`). The dialog
+//! surface is the kit's `Dialog`; its header and footer are built from the
+//! entity's state on every frame so they stay fixed.
+//!
+//! Children: `connection_page` draws page 1 and its result band; `render` the
+//! header, footer, page list, other pages and Where to start; `find_local`
+//! the local scan's list; `logic` the words and decisions; `pickers` the
+//! fields' lists; `style` shared presentation; `twin` the "Already saved as"
+//! line.
+//!
+//! Not here: the window's start view (`crate::start_view`) or the profile
+//! store (`crate::profiles`).
 
+mod connection_page;
+mod find_local;
 pub(crate) mod logic;
 pub(crate) mod pickers;
 mod render;
-mod start;
 mod style;
 pub(crate) mod twin;
 #[cfg(test)]
@@ -65,9 +73,9 @@ impl From<StageState> for RowState {
         }
     }
 }
+use find_local::{FindEvent, FindPanel};
 use logic::{ErrorCopy, Page, SectionKey};
 use pickers::{RecentHostsDelegate, TnsItem};
-use start::{StartEvent, StartPanel};
 
 actions!(connection_dialog, [
     /// Fill the form from the clipboard (⌘V anywhere in the empty dialog).
@@ -123,18 +131,18 @@ impl From<Option<Uuid>> for Mode {
 /// Opens the connection dialog. Accepts a [`Mode`], or the phase 2
 /// `Option<Uuid>` (`None` new, `Some(id)` edit).
 pub fn open_connection_dialog(mode: impl Into<Mode>, window: &mut Window, cx: &mut App) {
-    open_with(mode.into(), Entry::Start, false, window, cx);
+    open_with(mode.into(), Entry::BLANK, false, window, cx);
 }
 
 #[cfg(test)]
 pub(crate) fn open_for_test(mode: Mode, window: &mut Window, cx: &mut App) -> Entity<ConnectionDialog> {
-    open_with(mode, Entry::Start, false, window, cx)
+    open_with(mode, Entry::BLANK, false, window, cx)
 }
 
 /// New connection with its Group set to `group` (the Connections page's
 /// "New connection in Billing").
 pub fn open_new_connection_in(group: Option<String>, window: &mut Window, cx: &mut App) {
-    let dialog = open_with(Mode::New, Entry::Start, false, window, cx);
+    let dialog = open_with(Mode::New, Entry::BLANK, false, window, cx);
     dialog.update(cx, |d, cx| {
         d.preset_group = group.as_deref().and_then(crate::normalize_group);
         let label = d.preset_group.as_deref().map(crate::group_label).unwrap_or_default();
@@ -152,15 +160,17 @@ pub fn confirm_delete_connection(id: Uuid, window: &mut Window, cx: &mut App) {
 /// Where a New dialog starts.
 #[derive(Debug, Clone)]
 pub(crate) enum Entry {
-    Start,
-    /// "Enter details manually": choose the engine first.
-    ChooseEngine,
-    /// An engine tile: the empty form for it.
+    /// The empty form for an engine.
     Engine(Engine),
     /// A pasted string, already read.
     Pasted(core_api::ParsedConnection),
     /// A database found on this computer.
     Local(Found),
+}
+
+impl Entry {
+    /// New with nothing said: PostgreSQL, the engine a choice on the page.
+    pub(crate) const BLANK: Entry = Entry::Engine(Engine::Postgres);
 }
 
 /// Opens the dialog at `entry`; `connect` starts connecting at once (Enter on
@@ -173,6 +183,7 @@ pub(crate) fn open_with(mode: Mode, entry: Entry, connect: bool, window: &mut Wi
         }
         this
     });
+    // The kit keeps the dialog inside a smaller window.
     let width = style::cv(style::DIALOG_WIDTH).to_pixels(window.rem_size());
     let view = dialog_view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -199,8 +210,6 @@ pub(crate) fn open_with(mode: Mode, entry: Entry, connect: bool, window: &mut Wi
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
-    Start,
-    Engine,
     Form,
     /// Connected and saved: where its first tab opens.
     Pick,
@@ -232,8 +241,9 @@ pub(crate) struct Row {
 pub(crate) enum Attempt {
     Idle,
     Running { rows: Vec<Row>, test_only: bool },
-    /// Test only succeeded.
-    Tested { rows: Vec<Row>, summary: String },
+    /// Test succeeded: the server and the time it took (both empty when
+    /// Connect succeeded and the dialog goes on).
+    Tested { rows: Vec<Row>, server: String, took: String },
     Failed { rows: Vec<Row>, error: ConnectError, copy: ErrorCopy, profile: ConnectionProfile },
 }
 
@@ -274,10 +284,8 @@ pub(crate) enum SshKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Focus {
-    Paste,
-    FirstEngine,
-    Name,
     Host,
+    Port,
     Database,
     Password,
     SshHost,
@@ -323,6 +331,13 @@ pub(crate) struct Inputs {
     pub group: Entity<InputState>,
     /// Opens in (phase 11f): the schema tabs and the sidebar start in.
     pub opens_in: Entity<InputState>,
+    /// The connection string, typed or pasted (New and Duplicate).
+    pub address: Entity<InputState>,
+    /// The server's port; empty is the engine's default.
+    pub port: Entity<InputState>,
+    /// A TNS alias's host and port, read only.
+    pub alias_host: Entity<InputState>,
+    pub alias_port: Entity<InputState>,
 }
 
 /// The NLS settings the dialog offers, in order.
@@ -334,15 +349,17 @@ pub struct ConnectionDialog {
     pub(crate) kind: Kind,
     pub(crate) step: Step,
     pub(crate) origin: Origin,
-    /// Where Back on the form goes.
-    pub(crate) form_back: Option<Step>,
     /// Everything that isn't a text field: engine, TLS mode, SSH on/off,
     /// switches, choices. Text fields are merged in by [`Self::collect`].
     pub(crate) profile: ConnectionProfile,
-    /// A port that came with the details (pasted, found, saved), shown after
-    /// the host; typing `host:port` overrides it.
-    pub(crate) port: Option<u16>,
-    pub(crate) start: Entity<StartPanel>,
+    /// The local scan, shown in the form's place while `finding`.
+    pub(crate) find: Entity<FindPanel>,
+    pub(crate) finding: bool,
+    /// Why the typed or pasted string couldn't be read.
+    pub(crate) address_error: Option<String>,
+    /// How long the string was at its last change: more than one character
+    /// at once is a paste.
+    address_len: usize,
     pub(crate) inputs: Inputs,
     pub(crate) recent: Entity<ListState<RecentHostsDelegate>>,
     pub(crate) group_list: Entity<ListState<pickers::GroupsDelegate>>,
@@ -383,7 +400,6 @@ pub struct ConnectionDialog {
     pub(crate) pending_finish: bool,
     /// The suggested name last shown in an empty Name.
     name_placeholder_shown: String,
-    pub(crate) first_engine: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) copied_at: Option<std::time::Instant>,
@@ -401,7 +417,7 @@ impl ConnectionDialog {
         let inputs = Inputs {
             name: input("", window, cx),
             host: input("localhost", window, cx),
-            database: input("Leave empty to choose after connecting", window, cx),
+            database: input("Choose after connecting", window, cx),
             user: input("postgres", window, cx),
             password: cx.new(|cx| InputState::new(window, cx).masked(true)),
             ssh_host: input("bastion.example.com", window, cx),
@@ -430,6 +446,10 @@ impl ConnectionDialog {
             pick_filter: input("Filter", window, cx),
             group: input("No group", window, cx),
             opens_in: input("Server default", window, cx),
+            address: input("Paste a connection string, or fill in the details", window, cx),
+            port: input("5432", window, cx),
+            alias_host: input("", window, cx),
+            alias_port: input("", window, cx),
         };
         let row_limit = connections.read(cx).row_limit(cx);
         inputs.row_limit.update(cx, |s, cx| s.set_placeholder(logic::thousands(row_limit), window, cx));
@@ -449,10 +469,34 @@ impl ConnectionDialog {
         let tns_aliases = core_api::aliases();
         let items: Vec<TnsItem> = tns_aliases.iter().map(TnsItem::from).collect();
         let tns = cx.new(|cx| SelectState::new(items, None, window, cx));
-        let start = cx.new(|cx| StartPanel::new(false, window, cx));
+        let find = cx.new(|_| FindPanel::new());
 
         let mut subscriptions = vec![
-            cx.subscribe_in(&start, window, |this, _, event: &StartEvent, window, cx| this.on_start_event(event.clone(), window, cx)),
+            cx.subscribe_in(&find, window, |this, _, event: &FindEvent, window, cx| this.on_find_event(event.clone(), window, cx)),
+            cx.subscribe_in(&inputs.address, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.address_changed(false, window, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.address_changed(true, window, cx);
+                    if this.address_error.is_none() {
+                        this.confirm(window, cx);
+                    }
+                }
+                InputEvent::Blur => this.address_changed(true, window, cx),
+                _ => {}
+            }),
+            // "db:5433" typed or pasted into Host: the port moves to its field.
+            cx.subscribe_in(&inputs.host, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Blur = event {
+                    this.split_host(window, cx);
+                }
+            }),
+            // A connection string pasted into the empty form's Host, which
+            // has the focus on New.
+            cx.subscribe_in(&inputs.host, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    this.host_pasted(window, cx);
+                }
+            }),
             cx.subscribe_in(&tns, window, |this, _, event: &SelectEvent<Vec<TnsItem>>, _, cx| {
                 let SelectEvent::Confirm(Some(name)) = event else { return };
                 this.use_tns_alias(name.to_string(), cx);
@@ -489,6 +533,7 @@ impl ConnectionDialog {
             &inputs.nls_numeric,
             &inputs.group,
             &inputs.opens_in,
+            &inputs.port,
         ];
         for field in fields {
             subscriptions.push(cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -536,12 +581,13 @@ impl ConnectionDialog {
 
         let mut this = Self {
             kind: Kind::New,
-            step: Step::Start,
+            step: Step::Form,
             origin: Origin::Manual,
-            form_back: None,
             profile: ConnectionProfile::new(Engine::Postgres),
-            port: None,
-            start,
+            find,
+            finding: false,
+            address_error: None,
+            address_len: 0,
             inputs,
             recent,
             group_list,
@@ -566,10 +612,9 @@ impl ConnectionDialog {
             schemas: Loading::Idle,
             picked_db: None,
             picked_schema: None,
-            pending_focus: Some(Focus::Paste),
+            pending_focus: Some(Focus::Host),
             pending_finish: false,
             name_placeholder_shown: String::new(),
-            first_engine: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             focus_handle: cx.focus_handle(),
             copied_at: None,
@@ -605,17 +650,17 @@ impl ConnectionDialog {
                     this.pending_focus = Some(match section {
                         Some(Section::Ssh) => Focus::SshHost,
                         Some(Section::Password) => Focus::Password,
-                        _ => Focus::Name,
+                        _ => Focus::Host,
                     });
                 } else {
-                    this.enter(Entry::Start, window, cx);
+                    this.enter(Entry::BLANK, window, cx);
                 }
             }
             Mode::Duplicate(id) => {
                 let profile = connections.read(cx).profile(id).cloned();
                 match profile {
                     Some(profile) => this.duplicate_of(profile, None, window, cx),
-                    None => this.enter(Entry::Start, window, cx),
+                    None => this.enter(Entry::BLANK, window, cx),
                 }
             }
         }
@@ -660,23 +705,16 @@ impl ConnectionDialog {
         cx.notify();
     }
 
-    /// Goes to the start of a New flow.
+    /// Fills the New form from `entry`.
     pub(crate) fn enter(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         self.attempt = Attempt::Idle;
         self.field_error = None;
+        self.address_error = None;
+        self.finding = false;
         self.page = Page::Connection;
         self.env_chosen = false;
         match entry {
-            Entry::Start => {
-                self.step = Step::Start;
-                self.pending_focus = Some(Focus::Paste);
-            }
-            Entry::ChooseEngine => {
-                self.step = Step::Engine;
-                self.pending_focus = Some(Focus::FirstEngine);
-            }
             Entry::Engine(engine) => {
-                let from = if self.step == Step::Engine { Step::Engine } else { Step::Start };
                 let mut profile = ConnectionProfile::new(engine);
                 profile.id = self.profile.id;
                 profile.host.clear();
@@ -684,8 +722,8 @@ impl ConnectionDialog {
                 profile.user.clear();
                 self.origin = Origin::Manual;
                 self.fill(&profile, window, cx);
-                self.port = None;
-                self.form_back = Some(from);
+                // Empty: the default shows as the placeholder.
+                self.inputs.port.update(cx, |s, cx| s.set_value("", window, cx));
                 self.step = Step::Form;
                 self.pending_focus = Some(Focus::Host);
             }
@@ -695,8 +733,6 @@ impl ConnectionDialog {
                 parsed.apply_to(&mut profile);
                 self.origin = Origin::Paste;
                 self.fill(&profile, window, cx);
-                self.port = Some(parsed.port);
-                self.form_back = Some(Step::Start);
                 self.step = Step::Form;
                 self.pending_focus = Some(if parsed.password.is_empty() { Focus::Password } else { Focus::Host });
             }
@@ -718,8 +754,6 @@ impl ConnectionDialog {
                     None => found.product.clone(),
                 });
                 self.fill(&profile, window, cx);
-                self.port = Some(found.port);
-                self.form_back = Some(Step::Start);
                 self.step = Step::Form;
                 self.pending_focus = Some(Focus::Password);
             }
@@ -728,17 +762,162 @@ impl ConnectionDialog {
         cx.notify();
     }
 
-    fn on_start_event(&mut self, event: StartEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_find_event(&mut self, event: FindEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            StartEvent::Pasted(parsed) => self.enter(Entry::Pasted(parsed), window, cx),
-            StartEvent::Submitted(parsed) => {
-                self.enter(Entry::Pasted(parsed), window, cx);
-                self.connect(false, window, cx);
-            }
-            StartEvent::Engine(engine) => self.enter(Entry::Engine(engine), window, cx),
-            StartEvent::Manual => self.enter(Entry::ChooseEngine, window, cx),
-            StartEvent::Local(found) => self.enter(Entry::Local(found), window, cx),
+            FindEvent::Picked(found) => self.fill_from_found(found, window, cx),
+            FindEvent::Close => self.close_find(cx),
         }
+    }
+
+    /// "Find on this computer…": the scan in the form's place.
+    pub(crate) fn open_find(&mut self, cx: &mut Context<Self>) {
+        self.cancel_connect(cx);
+        self.finding = true;
+        self.find.update(cx, |find, cx| find.scan(cx));
+        cx.notify();
+    }
+
+    pub(crate) fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.finding = false;
+        self.pending_focus = Some(Focus::Host);
+        cx.notify();
+    }
+
+    /// A found database fills the connection's fields; the name, group and
+    /// the rest the user set stay.
+    fn fill_from_found(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
+        let name = Self::value(&self.inputs.name, cx);
+        let group = self.inputs.group.read(cx).value().to_string();
+        self.enter(Entry::Local(found), window, cx);
+        self.inputs.name.update(cx, |s, cx| s.set_value(name, window, cx));
+        self.inputs.group.update(cx, |s, cx| s.set_value(group, window, cx));
+        self.on_field_changed(cx);
+    }
+
+    /// Another engine: what was typed stays; the defaults follow.
+    pub(crate) fn set_engine(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.profile.engine;
+        if engine == old {
+            return;
+        }
+        // A TLS mode left at its default follows the engine; a chosen one stays.
+        if self.profile.tls_mode == TlsMode::default_for(old) {
+            self.profile.tls_mode = TlsMode::default_for(engine);
+        }
+        self.profile.engine = engine;
+        self.set_placeholders(engine, window, cx);
+        self.on_field_changed(cx);
+    }
+
+    fn set_placeholders(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
+        let database = if engine == Engine::Oracle { "FREEPDB1" } else { "Choose after connecting" };
+        let i = &self.inputs;
+        i.user.update(cx, |s, cx| s.set_placeholder(engine.default_user(), window, cx));
+        i.database.update(cx, |s, cx| s.set_placeholder(database, window, cx));
+        i.port.update(cx, |s, cx| s.set_placeholder(engine.default_port().to_string(), window, cx));
+    }
+
+    /// "db:5433" in Host: the port goes to the Port field.
+    fn split_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = Self::value(&self.inputs.host, cx);
+        if let Ok((host, Some(port))) = logic::split_host_port(&typed) {
+            self.inputs.host.update(cx, |s, cx| s.set_value(host, window, cx));
+            self.inputs.port.update(cx, |s, cx| s.set_value(port.to_string(), window, cx));
+            self.on_field_changed(cx);
+        }
+    }
+
+    /// A whole connection string pasted into the empty New form's Host reads
+    /// as one pasted into the Address line.
+    fn host_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = Self::value(&self.inputs.host, cx);
+        let i = &self.inputs;
+        let empty = [&i.database, &i.user, &i.password].iter().all(|f| f.read(cx).value().is_empty());
+        // A host has no space and no "/": such text is a string, not a host.
+        let a_string = text.contains("://") || text.starts_with("jdbc:") || text.contains('/') || text.contains(char::is_whitespace);
+        if !matches!(self.kind, Kind::New) || !empty || !a_string {
+            return;
+        }
+        let Ok(parsed) = core_api::connection_string(&text) else { return };
+        self.apply_parsed(parsed, window, cx);
+    }
+
+    /// The Address line changed (`settled`: Enter, or the focus left it). A
+    /// string that reads fills the fields; one that doesn't says why and
+    /// changes nothing. A password is never left in the line in clear.
+    fn address_changed(&mut self, settled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.kind, Kind::Edit { .. }) {
+            return;
+        }
+        let text = self.inputs.address.read(cx).value().to_string();
+        let count = text.chars().count();
+        let pasted = count > self.address_len + 1;
+        self.address_len = count;
+        // What the fields already say (the line as Jnana wrote it).
+        if text.trim().is_empty() || text == self.address_preview(cx) {
+            self.address_error = None;
+            cx.notify();
+            return;
+        }
+        match core_api::connection_string(&text) {
+            Ok(parsed) => {
+                let secret = !parsed.password.is_empty();
+                self.apply_parsed(parsed, window, cx);
+                if secret || pasted || settled {
+                    self.write_address(self.address_preview(cx), window, cx);
+                }
+            }
+            Err(why) => {
+                // Half a string being typed is no error yet.
+                if pasted || settled {
+                    self.address_error = Some(why);
+                    let shown = logic::redact(&text);
+                    if shown != text {
+                        self.write_address(shown, window, cx);
+                    }
+                } else {
+                    self.address_error = None;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn write_address(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_len = text.chars().count();
+        self.inputs.address.update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+
+    /// The line as the fields say it: empty until the server is named.
+    pub(crate) fn address_preview(&self, cx: &App) -> String {
+        let p = self.preview_profile(cx);
+        let tns = p.engine == Engine::Oracle && matches!(p.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_));
+        if !tns && self.inputs.host.read(cx).value().trim().is_empty() {
+            return String::new();
+        }
+        logic::preview(&p)
+    }
+
+    /// Writes a read string into the fields. A masked password keeps the one
+    /// typed; a string without one leaves none.
+    fn apply_parsed(&mut self, parsed: core_api::ParsedConnection, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_engine(parsed.engine, window, cx);
+        self.profile.tls_mode = parsed.tls_mode;
+        if parsed.engine == Engine::Oracle {
+            self.profile.engine_settings.oracle.connect_by = parsed.oracle_connect_by.clone();
+        }
+        let set = |state: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        };
+        set(&self.inputs.host, parsed.host.clone(), window, cx);
+        set(&self.inputs.port, parsed.port.to_string(), window, cx);
+        set(&self.inputs.database, parsed.database.clone(), window, cx);
+        set(&self.inputs.user, parsed.user.clone(), window, cx);
+        if parsed.password != logic::MASK {
+            set(&self.inputs.password, parsed.password.clone(), window, cx);
+        }
+        self.origin = Origin::Paste;
+        self.on_field_changed(cx);
     }
 
     /// Writes a profile into the form.
@@ -751,7 +930,12 @@ impl ConnectionDialog {
         set(&i.host, p.host.clone(), window, cx);
         set(&i.database, p.database.clone(), window, cx);
         set(&i.user, p.user.clone(), window, cx);
-        set(&i.password, p.password.clone(), window, cx);
+        // A saved connection's password is never put in the field: its dots
+        // are the placeholder, and typing replaces it.
+        let saved = matches!(self.kind, Kind::Edit { .. }) && !p.password.is_empty();
+        set(&i.password, if saved { String::new() } else { p.password.clone() }, window, cx);
+        i.password.update(cx, |s, cx| s.set_masked(true, window, cx));
+        set(&i.port, p.port.to_string(), window, cx);
         let ssh = p.ssh.clone();
         set(&i.ssh_host, ssh.as_ref().map(|s| s.host.clone()).unwrap_or_default(), window, cx);
         set(&i.ssh_port, ssh.as_ref().map(|s| s.port.to_string()).unwrap_or_else(|| "22".into()), window, cx);
@@ -785,14 +969,8 @@ impl ConnectionDialog {
         let group = p.group.clone().or_else(|| self.preset_group.clone().filter(|_| matches!(self.kind, Kind::New)));
         set(&i.group, group.as_deref().map(crate::group_label).unwrap_or_default(), window, cx);
         set(&i.opens_in, p.opens_in.clone().unwrap_or_default(), window, cx);
-        let user_placeholder = p.engine.default_user();
-        i.user.update(cx, |s, cx| s.set_placeholder(user_placeholder, window, cx));
-        let db_placeholder = match p.engine {
-            Engine::Oracle => "FREEPDB1",
-            _ => "Leave empty to choose after connecting",
-        };
-        i.database.update(cx, |s, cx| s.set_placeholder(db_placeholder, window, cx));
         let pass_placeholder = match &self.origin {
+            _ if saved => "••••••••".to_string(),
             Origin::Paste if p.password.is_empty() => "Not in the string".to_string(),
             Origin::Local(_) => format!("Password for {}", if p.user.is_empty() { p.engine.default_user() } else { &p.user }),
             _ => String::new(),
@@ -805,7 +983,7 @@ impl ConnectionDialog {
             _ => SshKind::Agent,
         };
         self.jumps = ssh.map(|s| s.jumps).unwrap_or_default();
-        self.port = Some(p.port);
+        self.set_placeholders(p.engine, window, cx);
         if let OracleConnectBy::Tns(alias) = &p.engine_settings.oracle.connect_by {
             let ix = self.tns_aliases.iter().position(|a| &a.name == alias);
             self.tns.update(cx, |s, cx| s.set_selected_index(ix.map(gpui_kit::component::IndexPath::new), window, cx));
@@ -835,7 +1013,12 @@ impl ConnectionDialog {
         if !tns {
             let (host, port) = logic::split_host_port(&Self::value(&i.host, cx)).map_err(|e| (Focus::Host, e))?;
             p.host = host;
-            p.port = port.or(self.port).unwrap_or(p.engine.default_port());
+            // "host:port" typed in Host wins over the Port field.
+            let field = match port {
+                Some(port) => Some(port),
+                None => logic::parse_port(&Self::value(&i.port, cx)).map_err(|e| (Focus::Port, e))?,
+            };
+            p.port = field.unwrap_or(p.engine.default_port());
             p.database = Self::value(&i.database, cx);
         }
         p.user = Self::value(&i.user, cx);
@@ -843,6 +1026,12 @@ impl ConnectionDialog {
             p.user = p.engine.default_user().to_string();
         }
         p.password = i.password.read(cx).value().to_string();
+        // Untouched in Edit: the saved one (it is never in the field).
+        if p.password.is_empty()
+            && let Kind::Edit { original, .. } = &self.kind
+        {
+            p.password = original.password.clone();
+        }
         p.ssh = if self.ssh_on {
             let ssh_port = Self::value(&i.ssh_port, cx);
             let port = if ssh_port.is_empty() {
@@ -911,6 +1100,7 @@ impl ConnectionDialog {
     fn on_field_changed(&mut self, cx: &mut Context<Self>) {
         self.field_error = None;
         self.advanced_error = None;
+        self.address_error = None;
         if matches!(self.attempt, Attempt::Failed { .. } | Attempt::Tested { .. }) {
             self.attempt = Attempt::Idle;
         }
@@ -1106,10 +1296,8 @@ impl ConnectionDialog {
     /// Enter: the step's default action.
     pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.step {
-            Step::Start => self.start.update(cx, |s, cx| s.submit(window, cx)),
-            Step::Engine => self.enter(Entry::Engine(Engine::Postgres), window, cx),
             Step::Form => {
-                if self.attempt.is_running() {
+                if self.attempt.is_running() || self.finding {
                     return;
                 }
                 // New with the line "Already saved as …": ↵ is its primary,
@@ -1134,14 +1322,18 @@ impl ConnectionDialog {
             self.cancel_connect(cx);
             return false;
         }
+        if self.finding {
+            self.close_find(cx);
+            return false;
+        }
         self.drop_held();
         true
     }
 
     /// ⌘V where no field has focus: in the empty dialog, the string fills the form.
     pub(crate) fn paste(&mut self, _: &PasteConnectionString, window: &mut Window, cx: &mut Context<Self>) {
-        let empty_form = self.step == Step::Form && matches!(self.kind, Kind::New) && self.form_is_empty(cx);
-        if !matches!(self.step, Step::Start | Step::Engine) && !empty_form {
+        let empty_form = self.step == Step::Form && matches!(self.kind, Kind::New) && !self.finding && self.form_is_empty(cx);
+        if !empty_form {
             cx.propagate();
             return;
         }
@@ -1153,10 +1345,11 @@ impl ConnectionDialog {
     pub(crate) fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         match core_api::connection_string(text) {
             Ok(parsed) => self.enter(Entry::Pasted(parsed), window, cx),
-            Err(_) => {
-                self.enter(Entry::Start, window, cx);
-                let text = text.to_string();
-                self.start.update(cx, |s, cx| s.show_text(&text, window, cx));
+            // Into the Address line, with why; no field changes.
+            Err(why) => {
+                self.write_address(logic::redact(text), window, cx);
+                self.address_error = Some(why);
+                cx.notify();
             }
         }
     }
@@ -1164,30 +1357,24 @@ impl ConnectionDialog {
     pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_connect(cx);
         match self.step {
-            Step::Engine => self.enter(Entry::Start, window, cx),
-            Step::Form => match &self.kind {
-                Kind::Duplicate { from_edit: Some(id), .. } => {
+            // Only a Duplicate made from Edit has somewhere to go back to.
+            Step::Form => {
+                if let Kind::Duplicate { from_edit: Some(id), .. } = &self.kind {
                     let id = *id;
                     if let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(id).cloned() {
                         let open = ConnectionRegistry::global(cx).read(cx).status(id) != crate::ConnStatus::Idle;
                         self.kind = Kind::Edit { original: profile.clone(), open };
                         self.fill(&profile, window, cx);
-                        self.pending_focus = Some(Focus::Name);
+                        self.pending_focus = Some(Focus::Host);
                     }
                 }
-                _ => {
-                    let to = self.form_back.unwrap_or(Step::Start);
-                    self.kind = Kind::New;
-                    self.enter(if to == Step::Engine { Entry::ChooseEngine } else { Entry::Start }, window, cx);
-                }
-            },
+            }
             Step::Pick => {
                 self.drop_held();
                 self.step = Step::Form;
                 self.attempt = Attempt::Idle;
                 self.pending_focus = Some(Focus::Host);
             }
-            Step::Start => {}
         }
         cx.notify();
     }
@@ -1220,6 +1407,7 @@ impl ConnectionDialog {
         let rows = core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
         self.attempt = Attempt::Running { rows, test_only };
         self.page = Page::Connection;
+        self.finding = false;
         self.field_error = None;
         self.pending_focus = Some(Focus::Cancel);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Stage, StageState)>();
@@ -1282,12 +1470,13 @@ impl ConnectionDialog {
                 // Planned rows the connect never reported weren't part of it.
                 rows.retain(|r| r.state.is_some());
                 if test_only {
+                    let server = conn.info.version.clone();
                     close(conn, cx);
-                    self.attempt = Attempt::Tested { rows, summary };
+                    self.attempt = Attempt::Tested { rows, server, took: jnana_db::fmt::duration(elapsed) };
                 } else {
                     self.held = Some(conn);
                     self.connected = Some(summary);
-                    self.attempt = Attempt::Tested { rows, summary: String::new() };
+                    self.attempt = Attempt::Tested { rows, server: String::new(), took: String::new() };
                     self.saved_after_connect(profile, cx);
                 }
             }
@@ -1344,7 +1533,7 @@ impl ConnectionDialog {
                 let host = Self::value(&self.inputs.host, cx);
                 let host = logic::split_host_port(&host).map(|(h, _)| h).unwrap_or(host);
                 self.inputs.host.update(cx, |s, cx| s.set_value(host, window, cx));
-                self.port = Some(port);
+                self.inputs.port.update(cx, |s, cx| s.set_value(port.to_string(), window, cx));
             }
             Fix::EnableTls => {
                 if !self.profile.tls_mode.requires_tls() {
@@ -1364,8 +1553,20 @@ impl ConnectionDialog {
     }
 
     pub(crate) fn copy_details(&mut self, cx: &mut Context<Self>) {
-        if let Attempt::Failed { error, profile, .. } = &self.attempt {
-            cx.write_to_clipboard(ClipboardItem::new_string(logic::error_details(error, profile)));
+        if let Attempt::Failed { error, profile, rows, .. } = &self.attempt {
+            // Core's report, then every stage as it went.
+            let mut text = logic::error_details(error, profile);
+            text.push_str("\n\nStages:");
+            for row in rows {
+                let state = match &row.state {
+                    Some(RowState::Done(d)) => format!("done {d}"),
+                    Some(RowState::Failed(d)) => format!("failed: {d}"),
+                    Some(RowState::Skipped) | None => "not run".to_string(),
+                    Some(RowState::Running) => "under way".to_string(),
+                };
+                text.push_str(&format!("\n{}: {}", row.stage.label(profile.engine), state.trim_end()));
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.copied_at = Some(std::time::Instant::now());
             cx.notify();
         }
@@ -1749,6 +1950,27 @@ impl ConnectionDialog {
         self.duplicate_of(source, Some(from), window, cx);
     }
 
+    /// What the form shows of itself: a TNS alias's host and port, and the
+    /// Address line while it isn't being typed in and holds no unread string.
+    fn sync_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let put = |state: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            if state.read(cx).value().as_ref() != value {
+                state.update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+        };
+        let (host, port) = (self.profile.host.clone(), self.profile.port.to_string());
+        put(&self.inputs.alias_host, host, window, cx);
+        put(&self.inputs.alias_port, port, window, cx);
+        let typing = self.inputs.address.focus_handle(cx).is_focused(window);
+        // A field that can't be read keeps the line as it was.
+        if !matches!(self.kind, Kind::Edit { .. }) && !typing && self.address_error.is_none() && self.collect(cx).is_ok() {
+            let line = self.address_preview(cx);
+            if self.inputs.address.read(cx).value().as_ref() != line {
+                self.write_address(line, window, cx);
+            }
+        }
+    }
+
     /// Applies the focus a step change asked for (needs the window).
     pub(crate) fn apply_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.pending_finish) {
@@ -1761,11 +1983,10 @@ impl ConnectionDialog {
             self.name_placeholder_shown = placeholder.clone();
             self.inputs.name.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         }
+        self.sync_shown(window, cx);
         let Some(focus) = self.pending_focus.take() else { return };
         let handle = match focus {
-            Focus::Paste => self.start.read(cx).focus_handle(cx),
-            Focus::FirstEngine => self.first_engine.clone(),
-            Focus::Name => self.inputs.name.focus_handle(cx),
+            Focus::Port => self.inputs.port.focus_handle(cx),
             Focus::Host => {
                 let tns = matches!(self.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_))
                     && self.profile.engine == Engine::Oracle;

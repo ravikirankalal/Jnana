@@ -86,11 +86,14 @@ impl ListDelegate for RecentHostsDelegate {
 pub struct TnsItem {
     name: SharedString,
     address: SharedString,
+    /// The service name (or SID) the alias names.
+    service: SharedString,
 }
 
 impl From<&TnsAlias> for TnsItem {
     fn from(a: &TnsAlias) -> Self {
-        Self { name: a.name.clone().into(), address: a.summary().into() }
+        let service = a.service.clone().or_else(|| a.sid.clone()).unwrap_or_default();
+        Self { name: a.name.clone().into(), address: a.summary().into(), service: service.into() }
     }
 }
 
@@ -99,6 +102,20 @@ impl SelectItem for TnsItem {
 
     fn title(&self) -> SharedString {
         self.name.clone()
+    }
+
+    /// The closed field: the alias, then its service on the same line, cut
+    /// where there is no more room.
+    fn display_title(&self) -> Option<gpui_kit::AnyElement> {
+        Some(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(div().flex_none().child(self.name.clone()))
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(self.service.clone()))
+                .into_any_element(),
+        )
     }
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {

@@ -5,7 +5,7 @@
 //!
 //! Not here: a labelled field with its suffix, hints, message, or error and
 //! fix (`jnana_ui::FormField`), a page-list row (`jnana_ui::system::ListRow`),
-//! or what a step lays out (`render.rs`, `start.rs`).
+//! or what a page lays out (`render.rs`, `connection_page.rs`).
 
 use gpui_kit::component::{
     Theme, h_flex,
@@ -23,24 +23,19 @@ pub fn cv(px: f32) -> Rems {
     rems(px / 15.0)
 }
 
-/// The dialog's width (880 px on the phase 11 boards).
-pub const DIALOG_WIDTH: f32 = 880.0;
+/// The dialog's width (board `connection-form`): inside the smallest window.
+pub const DIALOG_WIDTH: f32 = 848.0;
 
-/// The body's height between the header and the footer (424 px), the same
+/// The body's height between the header and the footer (28 rem), the same
 /// on every step so the frame doesn't jump.
-pub const BODY_HEIGHT: f32 = 424.0;
+pub const BODY_HEIGHT: f32 = 420.0;
 
-/// The page list's width at the left of the form (220 px).
-pub const NAV_WIDTH: f32 = 220.0;
+/// The page list's width at the left of the form (12 rem).
+pub const NAV_WIDTH: f32 = 180.0;
 
 /// Success at the canvas strength (12 % dark, 10 % light), behind "Connected".
 pub fn success_tint(theme: &Theme) -> Hsla {
     theme.success.opacity(if theme.is_dark() { 0.12 } else { 0.10 })
-}
-
-/// Warning behind the Production line (16 % dark, 12 % light).
-pub fn warning_tint(theme: &Theme) -> Hsla {
-    theme.warning.opacity(if theme.is_dark() { 0.16 } else { 0.12 })
 }
 
 /// Text quieter than muted (placeholders, a waiting step's ring).

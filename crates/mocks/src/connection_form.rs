@@ -84,9 +84,10 @@ pub const CONNECTION_FORM: Board = Board {
     entry_points: &[
         EntryPoint { place: "⌘N: the palette at Connections, then ⌘N again or its \"+ New connection…\"", opens: "New connection, on this page", new: false },
         EntryPoint { place: "macOS menu File, \"New Connection…\"; the switcher's \"New connection…\"; ⌘K; a tab's \"New connection\"", opens: "the same, by way of the palette", new: false },
-        EntryPoint { place: "start view: New connection, an engine tile, a pasted string", opens: "this page, the engine chosen or the string read (no Start step first)", new: false },
+        EntryPoint { place: "start view: New connection, an engine tile, a pasted string", opens: "this page, the engine chosen or the string read", new: false },
         EntryPoint { place: "Connections panel +, a group's \"New connection in …\"", opens: "this page, Group filled for a group", new: false },
-        EntryPoint { place: "footer of New: \"Find on this computer…\"", opens: "the local scan, whose pick fills this page (today on the Start step)", new: true },
+        EntryPoint { place: "footer of New: \"Find on this computer…\"", opens: "the local scan, whose pick fills this page", new: true },
+        EntryPoint { place: "New's More menu, \"Import from DBeaver…\"", opens: "the import dialog, in place of this one", new: true },
         EntryPoint { place: "Edit connection… (panel row menu, start view's Edit…, palette ⌘↵, switcher's \"Edit {name}…\", found connections)", opens: "Edit connection, on this page", new: false },
         EntryPoint { place: "Connections panel's failure card, \"Edit connection…\" after a refused password", opens: "this page, the password focused", new: false },
         EntryPoint { place: "\"Enter password…\" (start view, palette, panel, status bar)", opens: "the small password prompt, not this dialog (unchanged)", new: false },

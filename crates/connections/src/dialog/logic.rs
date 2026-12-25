@@ -8,21 +8,95 @@ use jnana_db::{
 
 use crate::core_api::{ConnectError, ConnectErrorKind, Fix, Stage};
 
-/// "PostgreSQL", "MySQL or MariaDB", "Oracle": the engine as the dialog names it.
-pub fn engine_title(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "PostgreSQL",
-        Engine::MySql => "MySQL or MariaDB",
-        Engine::Oracle => "Oracle",
+/// How the masked password reads in the Address line.
+pub const MASK: &str = "••••";
+
+/// `text` with any password in it masked, so the Address line never shows one
+/// in clear, whether or not the string can be read: a URL's `user:secret@`,
+/// `password=`, `pwd=` and their kin, `mysql -psecret`, `user/secret@db`.
+pub fn redact(text: &str) -> String {
+    let mut out = text.to_string();
+    if let Some(at) = out.find("://") {
+        let start = at + 3;
+        let end = out[start..].find('?').map_or(out.len(), |i| start + i);
+        match out[start..end].rfind('@') {
+            Some(sign) => {
+                if let Some(colon) = out[start..start + sign].find(':') {
+                    out.replace_range(start + colon + 1..start + sign, MASK);
+                }
+            }
+            // No "@" yet: "user:secret" still being typed. Digits are a port.
+            None => {
+                let host = out[start..end].find('/').map_or(end, |i| start + i);
+                if !out[start..host].starts_with('[')
+                    && let Some(colon) = out[start..host].find(':')
+                    && !out[start + colon + 1..host].chars().all(|c| c.is_ascii_digit())
+                {
+                    out.replace_range(start + colon + 1..host, MASK);
+                }
+            }
+        }
+    } else if let Some(sign) = out.find('@')
+        && let Some(slash) = out[..sign].rfind('/')
+    {
+        out.replace_range(slash + 1..sign, MASK);
     }
+    for key in ["password=", "pwd=", "passwd=", " -p"] {
+        let mut from = 0;
+        while let Some(found) = out[from..].to_ascii_lowercase().find(key) {
+            let start = from + found + key.len();
+            // `-p` alone asks for the password; "-p secret" is a database.
+            let end = out[start..].find(|c: char| c == '&' || c == ';' || c.is_whitespace()).map_or(out.len(), |i| start + i);
+            // psql's `-p 5432` and `-P` are ports: digits stay.
+            if end > start && !(key == " -p" && out[start..end].chars().all(|c| c.is_ascii_digit())) {
+                out.replace_range(start..end, MASK);
+                from = start + MASK.len();
+            } else {
+                from = start;
+            }
+        }
+    }
+    out
 }
 
-/// The example shown in an empty connection-string preview.
-pub fn preview_placeholder(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "postgres://user@host:5432/database",
-        Engine::MySql => "mysql://user@host:3306/database",
-        Engine::Oracle => "oracle://user@host:1521/service",
+/// The part of `new` that differs from `old`, as (before, changed, after),
+/// cut between characters: what Edit lights in the Address line.
+pub fn changed_span(old: &str, new: &str) -> (String, String, String) {
+    let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count().min(a.len().min(b.len()) - head);
+    let part = |from: usize, to: usize| b[from..to].iter().collect::<String>();
+    (part(0, head), part(head, b.len() - tail), part(b.len() - tail, b.len()))
+}
+
+/// Reads the Port field (empty is the engine's default).
+pub fn parse_port(text: &str) -> Result<Option<u16>, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    t.parse::<u16>().ok().filter(|p| *p > 0).map(Some).ok_or_else(|| format!("“{t}” isn’t a port. Use a number from 1 to 65535."))
+}
+
+/// Whether `page` holds more than its defaults, so the page list draws it in
+/// ink and not muted.
+pub fn page_holds(page: Page, p: &ConnectionProfile) -> bool {
+    match page {
+        Page::Connection => true,
+        Page::Safety => section_summary(SectionKey::Safety, p, 0) != "Defaults",
+        Page::Ssh => p.ssh.is_some(),
+        Page::Tls => p.tls_mode != TlsMode::default_for(p.engine),
+        Page::Session => {
+            let s = &p.engine_settings;
+            p.opens_in().is_some()
+                || !p.session_sql.trim().is_empty()
+                || match p.engine {
+                    Engine::Postgres => !s.postgres.search_path.trim().is_empty() || !s.postgres.application_name.trim().is_empty(),
+                    Engine::MySql => [&s.mysql.charset, &s.mysql.collation, &s.mysql.time_zone, &s.mysql.sql_mode].iter().any(|v| !v.trim().is_empty()),
+                    Engine::Oracle => s.oracle.wallet.is_some() || s.oracle.nls.iter().any(|(_, v)| !v.trim().is_empty()),
+                }
+        }
+        Page::Connections => jnana_db::clamp_sessions(p.max_sessions) != jnana_db::DEFAULT_MAX_SESSIONS,
     }
 }
 
@@ -60,18 +134,15 @@ pub fn suggested_name(p: &ConnectionProfile) -> String {
     if p.database.trim().is_empty() { host.to_string() } else { format!("{} on {host}", p.database.trim()) }
 }
 
-/// The environment the Save step starts on. The dialog offers None,
-/// Development, Staging and Production; a loopback host reads as Development.
+/// The environment a New connection starts on, from its host (a loopback
+/// host reads as Local).
 pub fn guess_environment(host: &str) -> Option<Environment> {
-    match Environment::guess(host) {
-        Some(Environment::Local) => Some(Environment::Development),
-        other => other,
-    }
+    Environment::guess(host)
 }
 
 /// The environments the dialog offers, in order.
-pub const ENVIRONMENTS: [Option<Environment>; 4] =
-    [None, Some(Environment::Development), Some(Environment::Staging), Some(Environment::Production)];
+pub const ENVIRONMENTS: [Option<Environment>; 5] =
+    [None, Some(Environment::Local), Some(Environment::Development), Some(Environment::Staging), Some(Environment::Production)];
 
 pub fn environment_label(env: Option<Environment>) -> &'static str {
     env.map_or("None", |e| e.label())
@@ -157,6 +228,10 @@ pub enum SectionKey {
     PgSettings,
     SessionSql,
     PasswordSource,
+    /// The schema tabs start in (PostgreSQL, Oracle).
+    OpensIn,
+    /// Oracle's `host:port/service`, as it connects.
+    EzConnect,
     MyCharset,
     MyTimeZone,
     MySqlMode,
@@ -176,6 +251,8 @@ impl SectionKey {
             PgSettings => "PostgreSQL settings",
             SessionSql => "Session setup SQL",
             PasswordSource => "Password source",
+            OpensIn => "Opens in",
+            EzConnect => "EZConnect",
             MyCharset => "Character set and collation",
             MyTimeZone => "Time zone",
             MySqlMode => "sql_mode: how strict MySQL is",
@@ -245,9 +322,9 @@ impl Page {
             (Page::Safety, _) => &[Safety],
             (Page::Ssh, _) => &[Ssh],
             (Page::Tls, _) => &[Tls],
-            (Page::Session, Engine::Postgres) => &[PgSettings, SessionSql],
+            (Page::Session, Engine::Postgres) => &[OpensIn, PgSettings, SessionSql],
             (Page::Session, Engine::MySql) => &[MyCharset, MyTimeZone, MySqlMode, SessionSql],
-            (Page::Session, Engine::Oracle) => &[OraWallet, OraTns, OraNls, SessionSql],
+            (Page::Session, Engine::Oracle) => &[OpensIn, EzConnect, OraWallet, OraTns, OraNls, SessionSql],
             (Page::Connections, _) => &[Connections],
         }
     }
@@ -261,7 +338,7 @@ impl Page {
             Safety => Page::Safety,
             Connections => Page::Connections,
             PasswordSource => Page::Connection,
-            PgSettings | SessionSql | MyCharset | MyTimeZone | MySqlMode | OraWallet | OraTns | OraNls => Page::Session,
+            PgSettings | SessionSql | OpensIn | EzConnect | MyCharset | MyTimeZone | MySqlMode | OraWallet | OraTns | OraNls => Page::Session,
         }
     }
 }
@@ -288,12 +365,15 @@ pub fn page_summary(page: Page, p: &ConnectionProfile, agents: &str) -> String {
             TlsMode::Off => "Off",
             TlsMode::Prefer => "Preferred",
             TlsMode::Require => "Required",
-            TlsMode::VerifyCa => "Required · verify CA",
-            TlsMode::VerifyFull => "Required · verify full",
+            TlsMode::VerifyCa => "Required, verify CA",
+            TlsMode::VerifyFull => "Required, verify full",
         }
         .into(),
         Page::Session => {
             let mut parts: Vec<String> = Vec::new();
+            if let Some(schema) = p.opens_in() {
+                parts.push(format!("Opens in {schema}"));
+            }
             match p.engine {
                 Engine::Postgres => {
                     let pg = section_summary(SectionKey::PgSettings, p, 0);
@@ -324,7 +404,7 @@ pub fn page_summary(page: Page, p: &ConnectionProfile, agents: &str) -> String {
             if sql != "None" {
                 parts.push(format!("setup SQL: {}", sql.to_lowercase()));
             }
-            if parts.is_empty() { "Default".into() } else { parts.join(" · ") }
+            if parts.is_empty() { "Default".into() } else { parts.join(", ") }
         }
         Page::Connections => format!("Up to {} for queries", jnana_db::clamp_sessions(p.max_sessions)),
     }
@@ -490,7 +570,7 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             if let Some(t) = p.statement_timeout {
                 parts.push(format!("{} timeout", timeout_label(t)));
             }
-            if parts.is_empty() { "Defaults".into() } else { parts.join(" · ") }
+            if parts.is_empty() { "Defaults".into() } else { parts.join(", ") }
         }
         Connections => format!("Up to {} for queries · 1 for the schema", jnana_db::clamp_sessions(p.max_sessions)),
         PgSettings => {
@@ -498,8 +578,6 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             let mut parts = Vec::new();
             if !pg.search_path.trim().is_empty() {
                 parts.push(format!("search_path {}", pg.search_path.trim()));
-            } else if p.opens_in().is_some() {
-                parts.push("search_path from Opens in".into());
             }
             if !pg.application_name.trim().is_empty() {
                 parts.push(pg.application_name.trim().to_string());
@@ -518,6 +596,8 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             jnana_db::PasswordSource::Keychain => "Keychain".into(),
             jnana_db::PasswordSource::AskEachTime => "Ask each time".into(),
         },
+        OpensIn => p.opens_in().unwrap_or("Server default").to_string(),
+        EzConnect => p.ezconnect(),
         MyCharset => {
             let my = &p.engine_settings.mysql;
             format!("{} · {}", or(&my.charset, "utf8mb4"), or(&my.collation, "utf8mb4_0900_ai_ci"))
@@ -626,7 +706,7 @@ impl Change {
             "Query connections" => Page::Connections,
             "TLS" | "CA certificate" | "Client cert" | "Client key" => Page::Tls,
             l if l.starts_with("SSH") || l == "Jump hosts" => Page::Ssh,
-            "Session SQL" | "search_path" | "App name" | "Charset" | "Collation" | "Time zone" | "sql_mode" | "Wallet" | "NLS" => {
+            "Opens in" | "Session SQL" | "search_path" | "App name" | "Charset" | "Collation" | "Time zone" | "sql_mode" | "Wallet" | "NLS" => {
                 Page::Session
             }
             _ => Page::Connection,
@@ -780,7 +860,7 @@ mod tests {
         p.database.clear();
         assert_eq!(suggested_name(&p), "db.prod.internal");
         assert_eq!(guess_environment("db.prod.internal"), Some(Environment::Production));
-        assert_eq!(guess_environment("localhost"), Some(Environment::Development));
+        assert_eq!(guess_environment("localhost"), Some(Environment::Local));
         assert_eq!(guess_environment("db.internal"), None);
     }
 
@@ -806,10 +886,10 @@ mod tests {
         assert_eq!(page_summary(Page::Session, &p, ""), "Default");
         p.tls_mode = TlsMode::VerifyFull;
         p.ssh = Some(jnana_db::SshTunnel::new("bastion.nfs.internal", "deploy"));
-        assert_eq!(page_summary(Page::Tls, &p, ""), "Required · verify full");
+        assert_eq!(page_summary(Page::Tls, &p, ""), "Required, verify full");
         assert_eq!(page_summary(Page::Ssh, &p, ""), "Via bastion.nfs.internal");
         assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::MySql), ""), "utf8mb4");
-        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::Oracle), ""), "No wallet · NLS default");
+        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::Oracle), ""), "No wallet, NLS default");
         assert_eq!(Page::Session.title(Engine::Oracle), "Oracle session");
     }
 
@@ -913,7 +993,7 @@ mod tests {
         assert_eq!(suggested_name(&q), "shop on db.prod.internal");
         assert_eq!(environment_label(None), "None");
         assert_eq!(color_label(None), "No colour");
-        assert_eq!(guess_environment("127.0.0.1"), Some(Environment::Development));
+        assert_eq!(guess_environment("127.0.0.1"), Some(Environment::Local));
     }
 
     /// The descriptors read the engine's capabilities; the copy is unchanged (C10).

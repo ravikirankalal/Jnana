@@ -403,7 +403,12 @@ and does it matter?* Running a statement on the wrong database is the costliest
 mistake a SQL client allows, so the bar spends its colour only there.
 
 - **Environment is a property of the connection** (None, Production, Staging,
-  Development, Local), chosen in the connection dialog.
+  Development, Local), chosen on the connection dialog's first page, where
+  New guesses it from the host (a loopback host is Local) until one is chosen.
+  That page (board `connection-form`) holds everything needed to connect and to
+  recognise a connection, without scrolling, ordered by importance: the Address
+  line, engine, host, port, database, user, password, then environment,
+  read-only, name, group, colour; results and errors in one band on the footer.
 - **Production** carries the word "Production" in the danger colour on its tab, and while
   it is in front a 2 px danger rule runs across the whole window under the title
   bar — the one bold element. **Staging** carries a warning tag. Development and

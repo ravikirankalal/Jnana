@@ -123,7 +123,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child", "was", "menu", "quiet"]),
     ("ErrorNote::new", &["body", "fix", "quiet_action", "clamped"]),
     // Board "connection-form".
-    ("AddressLine::new", &["part", "changed", "placeholder", "on_copy"]),
+    ("AddressLine::new", &["part", "changed", "placeholder", "on_copy", "field"]),
     ("ProgressBar::new", &["value"]),
     ("MarkConstruction::new", &[]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
