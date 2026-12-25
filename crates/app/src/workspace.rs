@@ -1575,7 +1575,14 @@ impl Workspace {
             None => {
                 self.cursor = (1, 1);
                 if !behind {
-                    self.focus_handle.focus(window, cx);
+                    // With no connection the first page's field has the
+                    // keys, never the bare window: what is typed next (and
+                    // its Enter) must reach it.
+                    if self.start_view_showing() {
+                        self.start_view.focus_handle(cx).focus(window, cx);
+                    } else {
+                        self.focus_handle.focus(window, cx);
+                    }
                 }
             }
         }
@@ -2209,7 +2216,11 @@ impl Render for Workspace {
         // behind gets it back only once it closes.
         let behind = overlay_open(window, cx);
         let outside = window.focused(cx).is_some() && !self.focus_handle.contains_focused(window, cx) && !behind;
-        let lost = !behind && (window.focused(cx).is_none() || (outside && self.focus_outside));
+        // The bare window with the first page in sight is focus lost too: what
+        // is typed would reach no field (a tab closed by a launch-time pass,
+        // a dialog that handed the keys back to the window).
+        let parked = self.start_view_showing() && self.focus_handle.is_focused(window);
+        let lost = !behind && (window.focused(cx).is_none() || parked || (outside && self.focus_outside));
         self.focus_outside = outside && !lost;
         if self.focus_outside {
             cx.defer_in(window, |_, _, cx| cx.notify());

@@ -16,7 +16,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 
@@ -202,6 +202,22 @@ fn found_text(place: &PlaceStatus, running: bool) -> String {
     }
 }
 
+/// A place as a screen reader says it: its name, its state, what came of it
+/// and where it reads.
+fn spoken(place: &PlaceStatus, running: bool, paths: &str) -> String {
+    let state = match outcome(place, running).came {
+        Came::Found => "done",
+        Came::Nothing => "nothing there",
+        Came::Unread => "failed",
+        Came::Off => "left out",
+        Came::Reading => "under way",
+        Came::Waiting => "waiting",
+        Came::NotRead => "not tried",
+    };
+    let reads = if paths.is_empty() { "no files".to_string() } else { paths.to_string() };
+    format!("{}, {state}, {}, reads {reads}", place.label, found_text(place, running))
+}
+
 /// What a scan does, as the dialog says it.
 const WHAT_HAPPENS: &str = "These places are only read. Jnana signs in once to databases on this computer to see whether it can, and changes nothing. Switch off what you’d rather Jnana didn’t read.";
 
@@ -284,10 +300,11 @@ impl Render for WhereJnanaLooks {
                 group = Some(place.group);
                 table.push(SectionHeader::new(format!("where-group-{}", place.group.label()), place.group.label()).band().into_any_element());
             }
-            let full: SharedString = place.paths.iter().take(2).map(|p| tilde(p)).collect::<Vec<_>>().join(", ").into();
-            // Long paths lose their middle, never the file name; the full
-            // path shows on hover (QA #7).
-            let where_ = place.paths.iter().take(2).map(|p| middle_ellipsis(&tilde(p), 44)).collect::<Vec<_>>().join(", ");
+            // Every path it reads is listed. Long ones lose their middle,
+            // never the file name; the full paths show on hover (QA #7).
+            let paths: Vec<String> = place.paths.iter().map(|p| tilde(p)).collect();
+            let full: SharedString = paths.join(", ").into();
+            let said = spoken(place, progress.running, &full);
             let found: AnyElement = if place.id == "dbeaver" && unread {
                 h_flex()
                     .gap_2()
@@ -314,6 +331,8 @@ impl Render for WhereJnanaLooks {
             table.push(
                 h_flex()
                     .id(SharedString::from(format!("where-{}", place.id))).test_support()
+                    .role(Role::ListItem)
+                    .aria_label(said)
                     .px_3()
                     .py_1p5()
                     .gap_3()
@@ -326,7 +345,6 @@ impl Render for WhereJnanaLooks {
                             .id(SharedString::from(format!("where-path-{}", place.id)))
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
@@ -334,7 +352,7 @@ impl Render for WhereJnanaLooks {
                                 let tip = full.clone();
                                 d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                             })
-                            .child(where_),
+                            .children(paths.iter().map(|p| div().truncate().child(middle_ellipsis(p, 44)))),
                     )
                     .child(div().w(rems(14.)).flex_none().min_w_0().child(found))
                     .into_any_element(),
@@ -440,7 +458,57 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
 mod tests {
     use jnana_db::found::PlaceGroup;
 
-    use super::{Came, PlaceState, PlaceStatus, header_title, middle_ellipsis, outcome};
+    use super::{Came, PlaceState, PlaceStatus, header_title, middle_ellipsis, open_where_jnana_looks, outcome};
+
+    /// Every row of Where Jnana looks is in the tree with its state, what
+    /// came of it and all the paths it reads.
+    #[gpui_kit::test]
+    fn where_jnana_looks_reads_out_each_place(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            jnana_ui::init(cx);
+            crate::model::init_for_test(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (window, _) = cx.update(|cx| {
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1200.), px(900.))))), ..Default::default() };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Blank)).expect("open the test window")
+        });
+        cx.update(|cx| {
+            crate::Discovery::global(cx).update(cx, |d, cx| {
+                d.begin_simulated(cx);
+                d.apply(jnana_db::found::ScanEvent::PlaceDone { place: "dbeaver", found: 2, note: None }, cx);
+                d.stop(cx);
+            })
+        });
+        cx.update_window(window, |_, window, cx| open_where_jnana_looks(window, cx)).unwrap();
+        cx.run_until_parked();
+        let places = cx.update(|cx| crate::Discovery::global(cx).read(cx).progress().places.clone());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            for place in &places {
+                let row = window.find(gpui_kit::SharedString::from(format!("where-{}", place.id)));
+                let said = row.label().unwrap_or_default();
+                let state = if place.id == "dbeaver" { "done, 2" } else { "not tried, not read" };
+                assert!(said.starts_with(&format!("{}, {state}, reads ", place.label)), "{said}");
+                for path in &place.paths {
+                    assert!(said.contains(&super::tilde(path)), "every path it reads: {said}");
+                }
+            }
+        })
+        .unwrap();
+    }
+
+    struct Blank;
+
+    impl gpui_kit::Render for Blank {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            gpui_kit::Styled::size_full(gpui_kit::div())
+        }
+    }
 
     #[test]
     fn what_came_of_a_place_in_words() {

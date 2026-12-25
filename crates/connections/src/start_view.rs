@@ -47,7 +47,8 @@ use jnana_ui::system::{Caption, MarkColumn};
 use uuid::Uuid;
 
 use self::order::{Order, Standing};
-use self::rows::{Row, State};
+use self::rows::{Row, State, Tab};
+use crate::model::{ConnStatus, ConnectionRegistry};
 use crate::dialog::{Entry, Mode, logic, open_connection_dialog, open_with};
 use crate::discovery::Discovery;
 use crate::profiles::ProfileStore;
@@ -125,6 +126,7 @@ impl StartView {
             cx.subscribe_in(&find, window, |this, input, event: &InputEvent, window, cx| this.on_input(input, event, window, cx)),
             cx.subscribe_in(&paste, window, |this, input, event: &InputEvent, window, cx| this.on_input(input, event, window, cx)),
             cx.observe(&ProfileStore::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&ConnectionRegistry::global(cx), |_, _, cx| cx.notify()),
         ];
         if let Some(discovery) = Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
@@ -195,7 +197,7 @@ impl StartView {
                 if !text.is_empty() {
                     self.order.touch();
                 }
-                let looks_like_one = text.contains("://") || text.trim_start().starts_with("jdbc:") || text.contains(" -h ");
+                let looks_like_one = looks_like_one(&text);
                 let before = self.lengths.insert(input.entity_id(), text.chars().count()).unwrap_or(0);
                 // The find field also searches "host:port": it is masked only
                 // for what reads as a string.
@@ -226,7 +228,9 @@ impl StartView {
                 if let Ok(parsed) = crate::core_api::connection_string(&text) {
                     self.clear(input, window, cx);
                     open_with(Mode::New, Entry::Pasted(parsed), true, window, cx);
-                } else if input == &self.paste {
+                } else if input == &self.paste || looks_like_one(&text) {
+                    // An address that can't be read says why: ↵ on one never
+                    // connects the lit row instead.
                     if !text.trim().is_empty() {
                         self.paste_error = crate::core_api::connection_string(&text).err().map(|why| logic::safe_reason(&text, why));
                         cx.notify();
@@ -252,15 +256,31 @@ impl StartView {
                 let reach = discovery.map(|d| d.reach(p.id)).unwrap_or(Reach::Answering);
                 let mariadb = matches!(&sign_in, SignIn::Ok { server, .. } if server.contains("MariaDB"))
                     || matches!(&sign_in, SignIn::Refused { server: Some(server), .. } if server.contains("MariaDB"));
-                // A row asks for the password when opening it would: one that
-                // keeps none says so before any sign-in has been tried.
-                let mut state = State::of(self.open.contains(&p.id), &reach, &sign_in);
-                if matches!(state, State::Fine | State::Checking) && crate::password_prompt::needs_password(p.id, cx) {
-                    state = State::NoPassword;
-                }
+                // A row with a tab says what the window's connection is, not
+                // what the scan once found.
+                let open = self.open.contains(&p.id);
+                let tab = open.then(|| {
+                    let registry = ConnectionRegistry::global(cx).read(cx);
+                    if registry.is_lost(p.id) {
+                        return Tab::Lost;
+                    }
+                    match registry.status(p.id) {
+                        ConnStatus::Connected => Tab::Connected,
+                        ConnStatus::Connecting => Tab::Connecting,
+                        ConnStatus::Idle => Tab::Idle,
+                        ConnStatus::Failed(error) => {
+                            let checked = discovery.and_then(|d| d.checked_at()).map(|(at, _)| at);
+                            let answers_now = reach == Reach::Answering && checked.zip(registry.failed_at(p.id)).is_some_and(|(checked, failed)| checked > failed);
+                            Tab::Failed { error, answers_now }
+                        }
+                    }
+                });
+                let asks = crate::password_prompt::needs_password(p.id, cx);
+                let state = State::of(tab.as_ref(), &reach, &sign_in, asks);
                 Row {
                     profile: p.clone(),
                     state,
+                    open,
                     new: p.last_used.is_none() && discovery.is_some_and(|d| d.is_new(p.id)),
                     mariadb,
                 }
@@ -328,8 +348,13 @@ impl StartView {
     fn act(&mut self, id: Uuid, state: &State, window: &mut Window, cx: &mut Context<Self>) {
         self.select(id, cx);
         match state {
-            State::Open | State::Fine | State::Checking => self.connect(id, window, cx),
+            State::Open | State::Connecting => cx.emit(Intent::OpenConnection(id)),
+            State::Fine | State::Checking | State::NotConnected => self.connect(id, window, cx),
             State::SigningIn => {}
+            State::Lost => {
+                ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+                cx.emit(Intent::OpenConnection(id));
+            }
             // It asks every saved server, not this one alone.
             State::Away(_) => {
                 if let Some(d) = Discovery::try_global(cx) {
@@ -337,7 +362,7 @@ impl StartView {
                 }
             }
             State::NoPassword => crate::password_prompt::enter_password(id, window, cx),
-            State::Refused | State::NeedsYou(_) => open_connection_dialog(Mode::Edit(id, None), window, cx),
+            State::Refused | State::NeedsYou(_) | State::Failed(_) => open_connection_dialog(Mode::Edit(id, None), window, cx),
         }
     }
 
@@ -390,6 +415,11 @@ impl Focusable for StartView {
         let field = if Self::nothing(cx) { &self.paste } else { &self.find };
         field.read(cx).focus_handle(cx)
     }
+}
+
+/// Whether `text` is written as a connection string, readable or not.
+fn looks_like_one(text: &str) -> bool {
+    text.contains("://") || text.trim_start().starts_with("jdbc:") || text.contains(" -h ")
 }
 
 /// The saved connection a pasted string describes (same database and user,
@@ -494,10 +524,12 @@ impl StartView {
                 }
             }))
             .children(rows);
+        let danger = cx.theme().danger;
         v_flex()
             .w_full()
             .gap(rems(0.75))
             .child(bar)
+            .children(self.paste_error.clone().map(|e| Label::new(e).id("start-paste-error").text_xs().text_color(danger)))
             .child(list)
             .children(empty.then(|| div().pl(rems(0.5)).child(Caption::new("start-no-match", "No connection matches."))))
             .into_any_element()
@@ -637,6 +669,10 @@ mod tests {
     use super::*;
 
     fn open(cx: &mut TestAppContext) -> AnyWindowHandle {
+        open_with_view(cx).0
+    }
+
+    fn open_with_view(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<StartView>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             jnana_ui::init(cx);
@@ -644,12 +680,12 @@ mod tests {
             crate::model::init_for_test(cx);
             cx.set_reduce_motion(true);
         });
-        let (handle, _) = cx.update(|cx| {
+        let (handle, view) = cx.update(|cx| {
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1200.), px(800.))))), ..Default::default() };
             gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| StartView::new(window, cx))).expect("open the test window")
         });
         cx.run_until_parked();
-        handle.into()
+        (handle.into(), view)
     }
 
     fn act(cx: &mut TestAppContext, window: AnyWindowHandle, f: impl FnOnce(&mut Window, &mut App)) {
@@ -696,6 +732,79 @@ mod tests {
         cx.run_until_parked();
         let button = SharedString::from(format!("start-row-{id}-go"));
         act(cx, window, |window, _| assert_eq!(window.find(button.clone()).label(), Some("Shop: Enter password…")));
+    }
+
+    /// Saves a connection and returns its id.
+    fn saved(cx: &mut TestAppContext, name: &str) -> Uuid {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.name = name.into();
+        p.host = "db.local".into();
+        let id = p.id;
+        cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+        cx.run_until_parked();
+        id
+    }
+
+    /// With its tab open a row says what the window's connection is: only a
+    /// connected one is "open now", and Go to tab moves into the menu.
+    #[gpui_kit::test]
+    fn an_open_tab_that_failed_says_why_and_offers_what_helps(cx: &mut TestAppContext) {
+        let (window, view) = open_with_view(cx);
+        let id = saved(cx, "Shop");
+        cx.update(|cx| view.update(cx, |v, cx| v.set_open(vec![id], cx)));
+        let part = |name: &str| SharedString::from(format!("start-row-{id}{name}"));
+        let shows = |cx: &mut TestAppContext, summary: &str, button: &str| {
+            cx.run_until_parked();
+            act(cx, window, |window, _| {
+                assert_eq!(window.find(part("-summary")).value(), Some(summary));
+                assert_eq!(window.find(part("-go")).label(), Some(format!("Shop: {button}").as_str()));
+            });
+        };
+        let fail = |cx: &mut TestAppContext, error: &str| {
+            cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.fail_for_test(id, error, std::time::SystemTime::now(), cx)));
+        };
+        fail(cx, "password authentication failed for user \"app\"");
+        shows(cx, "Couldn’t connect: db.local refused the password", "Edit…");
+        act(cx, window, |window, cx| window.click(part("-more"), cx));
+        act(cx, window, |window, _| assert!(window.try_find("start-menu-tab").is_some(), "Go to tab is in the menu"));
+        act(cx, window, |window, cx| window.press("escape", cx));
+
+        fail(cx, "Connection refused");
+        shows(cx, "Couldn’t connect: no answer from db.local:5432", "Check again");
+
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        shows(cx, "db.local, open now", "Go to tab");
+    }
+
+    /// Enter on a typed address means that address, never the lit row,
+    /// whether or not it can be read.
+    #[gpui_kit::test]
+    fn enter_on_an_address_never_connects_the_lit_row(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (window, view) = open_with_view(cx);
+        saved(cx, "Shop");
+        let connects = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = connects.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, _: &Intent, _| seen.set(seen.get() + 1)).detach();
+        });
+        let type_in = |cx: &mut TestAppContext, text: &str| {
+            act(cx, window, |window, cx| window.click("start-find", cx));
+            for ch in text.chars() {
+                cx.simulate_input(window, &ch.to_string());
+                cx.run_until_parked();
+            }
+            act(cx, window, |window, cx| window.press("enter", cx));
+        };
+        // As when its first keys went missing.
+        type_in(cx, "stgres://app@127.0.0.1:1/shop");
+        assert!(!dialog_is_open(cx, window));
+        act(cx, window, |window, _| assert!(window.try_find("start-paste-error").is_some(), "it says why"));
+        act(cx, window, |window, cx| window.press("escape", cx));
+
+        type_in(cx, "postgres://app@127.0.0.1:1/shop");
+        assert!(dialog_is_open(cx, window), "the form, with what was typed");
+        assert_eq!(connects.get(), 0, "the lit row was never connected");
     }
 
     #[test]

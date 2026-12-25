@@ -102,6 +102,9 @@ pub struct ProfileStore {
     groups: Vec<String>,
     /// Groups folded in the start view, the palette and the Connections page.
     folded: Vec<String>,
+    /// `groups.txt` as last written: a save that changes no group (each one
+    /// a scan makes) writes no file on the main thread.
+    groups_written: Option<String>,
     /// The saved list as the file has it, while its secrets still load from
     /// the keychain off the main thread (`None` once loaded). A keychain read
     /// can wait on a macOS prompt; the window and the agent socket never do.
@@ -245,6 +248,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         deleted: Vec::new(),
         groups,
         folded,
+        groups_written: None,
         loading,
         load_error: None,
         saves: Default::default(),
@@ -582,8 +586,12 @@ impl ProfileStore {
         for g in &self.folded {
             text.push_str(&format!("folded {g}\n"));
         }
-        if let Err(e) = std::fs::create_dir_all(store.dir()).and_then(|_| std::fs::write(store.dir().join(GROUPS_FILE), text)) {
-            self.store_error = Some(format!("Couldn’t save groups: {e}").into());
+        if self.groups_written.as_ref() == Some(&text) {
+            return;
+        }
+        match std::fs::create_dir_all(store.dir()).and_then(|_| std::fs::write(store.dir().join(GROUPS_FILE), &text)) {
+            Ok(()) => self.groups_written = Some(text),
+            Err(e) => self.store_error = Some(format!("Couldn’t save groups: {e}").into()),
         }
     }
 

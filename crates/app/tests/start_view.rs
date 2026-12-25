@@ -9,9 +9,10 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::*;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use gpui_kit::{ClipboardItem, ElementId, Focusable as _, TestAppContext};
-use jnana_connections::{Discovery, ProfileStore};
+use jnana_connections::{ConnectionRegistry, Discovery, ProfileStore};
 use jnana_db::found::reach::Reach;
 use jnana_db::found::{Candidate, ScanEvent, SignIn, SourceRef};
 use jnana_db::{ConnectionProfile, Engine};
@@ -64,6 +65,12 @@ fn forget(cx: &mut TestAppContext, ids: &[Uuid]) {
     for id in ids {
         cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(*id, cx)));
     }
+    cx.run_until_parked();
+}
+
+/// The fixture's server doesn't answer: this makes its connection a live one.
+fn connected(cx: &mut TestAppContext, of: Uuid) {
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(of, cx)));
     cx.run_until_parked();
 }
 
@@ -251,6 +258,19 @@ fn finding_pasting_and_enter_work_from_the_field(cx: &mut TestAppContext) {
     forget(cx, &[other]);
 }
 
+/// Closing the last tab leaves the keys in the page's find field, not on the
+/// bare window: what is typed next, and its Enter, reach it without a click.
+#[gpui_kit::test]
+fn an_address_typed_without_a_click_opens_the_form(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.disconnect(cx, profile().id);
+    ui.look(cx, |_, _| {});
+    ui.type_text(cx, "postgres://app@127.0.0.1:1/typed");
+    ui.press(cx, "enter");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()).is_none(), "the lit row is not connected");
+    ui.look(cx, |w, cx| assert!(w.has_active_dialog(cx), "the form"));
+}
+
 #[gpui_kit::test]
 fn a_running_scan_shows_in_the_status_bar(cx: &mut TestAppContext) {
     // Phase 21 removed the connection strip and its + (and the + 's dot
@@ -282,6 +302,7 @@ fn the_palettes_new_connection_covers_open_tabs_and_esc_goes_back(cx: &mut TestA
     ui.press(cx, "secondary-t");
     let tab = ui.front(cx);
     let tabs = ui.tabs(cx).len();
+    connected(cx, profile().id);
     pick_new_connection(&ui, cx);
     assert!(covered(&ui, cx));
     ui.look(cx, |w, _| {
@@ -322,6 +343,7 @@ fn from_no_connection_the_palette_shows_the_page_and_its_connect_leaves_it(cx: &
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(saved));
 
     // From a tab: Go to tab leaves it too.
+    connected(cx, saved);
     pick_new_connection(&ui, cx);
     ui.click(cx, part(saved, "go"));
     assert!(!covered(&ui, cx));
