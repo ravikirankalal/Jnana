@@ -14,6 +14,7 @@ use gpui_kit::{AppContext as _, AsyncApp};
 use serde_json::{Value, json};
 
 use super::answer::{file_transaction, run_file_answer};
+use super::left::{closed_before_the_run, say_left, tab_closed};
 use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
 use super::segments::{plan_segments, run_segments};
@@ -120,7 +121,13 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
                             .iter()
                             .map(|(n, s)| {
                                 let mut v = statement_json(*n, s, engine);
-                                v["why"] = json!(if asks(s) { "on the card the user answered" } else { "the card comes before anything in the file runs" });
+                                v["why"] = json!(match () {
+                                    // Withdrawn (its tab closed, a stop): the
+                                    // user answered nothing.
+                                    _ if reply["status"] == "cancelled" => "the approval card was cancelled, so nothing ran",
+                                    _ if asks(s) => "on the card the user answered",
+                                    _ => "the card comes before anything in the file runs",
+                                });
                                 v
                             })
                             .collect();
@@ -156,6 +163,21 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         && (n == 0 || n > count)
     {
         return Err(bad_args("statement", format!("the file has {count} statements; \"statement\" is 1-based")));
+    }
+    // Closed while the card waited: nothing is written into it or sent.
+    if cx.update(|cx| tab_closed(&file, t, cx)) {
+        let chosen = cx.update(|cx| {
+            let text = file.read(cx).sql(cx);
+            let engine = file.read(cx).connection(cx).and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.engine));
+            let Some(engine) = engine else { return Vec::new() };
+            jnana_db::sql::split_statements(&text, engine)
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| statement.is_none_or(|n| n == i + 1))
+                .map(|(i, s)| statement_json(i + 1, s, engine))
+                .collect()
+        });
+        return Ok(closed_before_the_run(chosen));
     }
     // Phase 12: one name per statement that runs (one already named in the
     // file needs none), written above it before the run.
@@ -239,7 +261,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, &halted, t.window, cx).await?;
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
-    let failed = all.ran.iter().filter(|r| r.body == "error").count() as u32;
+    // (Not the statement a closed tab cancelled.)
+    let failed = if all.left.is_some() { 0 } else { all.ran.iter().filter(|r| r.body == "error").count() as u32 };
     cx.update(|cx| {
         let Some(connection) = file.read(cx).connection(cx) else { return };
         AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.failed_statements = Some(failed), cx));
@@ -321,6 +344,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if let Some((first, last)) = all.connecting {
         connecting_answer(&mut out, &statements, &all, first, last);
     }
+    // The user closed the tab (or disconnected) while it ran: said last
+    // about the statements, over "done" or "still running".
+    if let Some(left) = all.left {
+        say_left(&mut out, left, &all, open_before.is_some());
+    }
     out["naming"] = names_json(&answers, &jnana_named);
     // The agent's COMMIT was held, as the open transaction holds the user's
     // writes too (never sent behind the user's back): it and the statements
@@ -393,7 +421,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     } else if always_allowed.is_none() && !covered.is_empty() {
         out["approved_on_card"] = json!(false);
     }
-    let outcome = if all.connecting.is_some() {
+    let outcome = if all.left.is_some() && out["status"] == json!("cancelled") {
+        "stopped".to_string()
+    } else if all.left.is_some() && out["status"] == json!("unknown") {
+        "outcome unknown".to_string()
+    } else if all.connecting.is_some() {
         WAITING_OUTCOME.to_string()
     } else if timed_out {
         "still running".to_string()

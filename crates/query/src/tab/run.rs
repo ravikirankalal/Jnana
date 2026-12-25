@@ -71,6 +71,7 @@ impl QueryTab {
             self.confirm_answer = None;
             self.held_commit = None;
             self.sqlplus_stop = None;
+            self.left = None;
             self.commit_allowed_for = None;
         }
         // Who runs it: an agent gives a reason for each of its runs
@@ -449,6 +450,13 @@ impl QueryTab {
                     self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
                 }
                 self.complete_run(relaunch.total, window, cx);
+            }
+            // A tab the user closed asks nothing: nothing was sent.
+            Gated::NeedsConfirmation(_) if self.left.is_some() => {
+                if self.running.take().is_some() {
+                    cx.emit(QueryTabEvent::RunningChanged);
+                    cx.notify();
+                }
             }
             Gated::NeedsConfirmation(confirmation) => {
                 let Some(running) = self.running.take() else {

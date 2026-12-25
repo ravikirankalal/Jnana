@@ -2452,6 +2452,24 @@ mod query_results {
         assert_eq!(said.as_deref(), Some("Copied 1 row as SQL INSERT · 1 row left out, 1 value not shown"));
     }
 
+    /// Closing a tab mid-run cancels in the user's name; an agent's run is
+    /// still heard out, so the agent can be told how it ended.
+    #[gpui_kit::test]
+    fn closing_a_tab_mid_run_names_the_user_and_hears_an_agents_run_out(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        for (agent, listens) in [(Some("LedgerBot"), true), (None, false)] {
+            let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+            tab.update(&mut vcx, |t, cx| {
+                t.run_by = agent.map(str::to_string);
+                t.simulate_running(handle, false, cx);
+                t.leave_run(cx);
+            });
+            assert_eq!(probe.cancelled_by(), Some(jnana_db::CancelledBy::User));
+            assert_eq!(probe.cancels(), 1);
+            assert_eq!(tab.read_with(&vcx, |t, _| (t.is_running(), t.left())), (listens, Some(crate::Left::TabClosed)));
+        }
+    }
+
     /// A filter kept through the next run says so beside the count.
     #[gpui_kit::test]
     fn a_filtered_result_says_how_many_of_its_rows_show(cx: &mut TestAppContext) {

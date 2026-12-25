@@ -111,6 +111,7 @@ mod waiting;
 mod editor_sync;
 mod explain;
 mod lease;
+pub use lease::Left;
 mod output_ui;
 use output_ui::{empty_state, loading_state, split_duration};
 #[cfg(test)]
@@ -557,6 +558,9 @@ pub struct QueryTab {
     held_commit: Option<HeldCommit>,
     /// The SQL*Plus command the current run stops at ([`sqlplus`]).
     sqlplus_stop: Option<SqlPlusStop>,
+    /// What the user did that cut the last run short with the tab
+    /// ([`lease`]).
+    left: Option<Left>,
     /// The agent whose own COMMIT in the current run is sent on a
     /// connection that confirms commits: the Committed line names it.
     commit_allowed_for: Option<String>,
@@ -925,6 +929,7 @@ impl QueryTab {
             run_by: None,
             held_commit: None,
             sqlplus_stop: None,
+            left: None,
             commit_allowed_for: None,
             commit_waiter: None,
             txn_writers: Vec::new(),

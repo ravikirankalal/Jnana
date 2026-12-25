@@ -79,10 +79,13 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
     // (query-owner: `cancel_by` drops it before anything else), so "began"
     // counts only a start seen after the last look that found it waiting.
     let (mut waited, mut began) = (false, false);
+    // It was seen at the server.
+    let mut was_busy = false;
     let timed_out = loop {
         sleep(cx, Duration::from_millis(100)).await;
         waiting = cx.update(|cx| file.read(cx).is_waiting_for_connection());
         let busy = cx.update(|cx| file.read(cx).is_running());
+        was_busy |= busy;
         if waiting {
             waited = true;
             seen.set(false);
@@ -158,6 +161,8 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
     // The run stopped at a SQL*Plus command; when it came first nothing was
     // sent, and the tab's receipts are an earlier run's.
     let sqlplus = cx.update(|cx| file.read(cx).sqlplus_stop().cloned());
+    // The user closed the tab (or disconnected) while this part went on.
+    let left = cx.update(|cx| file.read(cx).left());
     Ok(cx.update(|cx| {
         let f = file.read(cx);
         let messages: Vec<Value> = f
@@ -219,7 +224,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
         // the user stopped it (Esc). Nothing of it was sent, and nothing
         // after it may be (it would run behind the user's stop).
         let stopped_waiting = waited && !waiting && !began && !timed_out && error_text.is_none();
-        let none = declined || (timed_out && waiting) || stopped_waiting;
+        // Closed while this part still waited for its connection: nothing of
+        // it was sent, and the tab shows an earlier run's receipts.
+        let left_waiting = left.is_some() && waited && !was_busy;
+        let none = declined || (timed_out && waiting) || stopped_waiting || left_waiting;
         let unsent_command = sqlplus.as_ref().is_some_and(|s| s.first);
         FileRun {
             timed_out,
@@ -230,10 +238,11 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             shown_ix,
             result: if none || unsent_command { None } else { result },
             error_text: if none { None } else { error_text },
-            messages: if (timed_out && waiting) || stopped_waiting { Vec::new() } else { messages },
+            messages: if (timed_out && waiting) || stopped_waiting || left_waiting { Vec::new() } else { messages },
             asked,
             held,
             sqlplus,
+            left,
             dialog: None,
             unsent: None,
             part_end: None,
@@ -329,7 +338,7 @@ pub(super) async fn run_segments(
             // nothing after it is sent behind it (stopped below, like any
             // wait that ended).
             all.connecting = Some((start, end));
-        } else if one.timed_out {
+        } else if one.timed_out && one.left.is_none() {
             // This part goes on after wait_ms: what follows the slow
             // statement in it still runs (QA run 24).
             all.part_end = Some(end);
@@ -339,8 +348,11 @@ pub(super) async fn run_segments(
         }
         // Stopped while it waited for its connection: none of this part was
         // sent, so the list starts at its first, like a failure's.
-        let failed = (one.error_text.is_some() && !one.timed_out && one.held.is_none()) || one.stopped_waiting;
-        let stop = one.timed_out
+        // A tab the user closed sends nothing more, and what it hadn't is
+        // listed from this part's first.
+        let failed = (one.error_text.is_some() && !one.timed_out && one.held.is_none()) || one.stopped_waiting || one.left.is_some();
+        let stop = one.left.is_some()
+            || one.timed_out
             || one.stopped_waiting
             || one.error_text.is_some()
             || one.held.is_some()

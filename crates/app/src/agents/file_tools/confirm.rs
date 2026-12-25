@@ -17,6 +17,8 @@ use jnana_query::QueryTab;
 use serde_json::{Value, json};
 
 use super::file_run::Asked;
+use super::left::TAB_CLOSED_WHY;
+use crate::agents::tools::sleep;
 use super::{begin_step, file_connection_gone, finish, name_of};
 use crate::agent_steps::AgentState;
 use crate::agents::errors::{AgentError, Code, err};
@@ -47,6 +49,23 @@ pub(super) async fn approve_file_writes(
     a["_file_writes"] = json!(true);
     // The card answers the writes alone: Jnana's own questions never apply
     // to an agent's statement, so the file tab asks none.
+    // The card is in the terminal: closing the file's tab meanwhile takes it
+    // back, so the user is never asked to run what no longer can.
+    let _watch = {
+        let (file, terminal, t) = (file.clone(), terminal.clone(), t.startup.clone());
+        cx.spawn(async move |cx| {
+            loop {
+                sleep(cx, Duration::from_millis(100)).await;
+                let withdrawn = cx.update(|cx| {
+                    let closed = t.read(cx).workspace().is_some_and(|w| !w.read(cx).shared_files(cx).contains(&file));
+                    closed && crate::agents::cancel_approvals(&terminal, TAB_CLOSED_WHY, cx).is_some()
+                });
+                if withdrawn {
+                    break;
+                }
+            }
+        })
+    };
     Ok(match crate::agents::approval::approve(client, &a, &terminal, &sql, reason, t, cx).await? {
         crate::agents::approval::Approval::Stopped(reply) => FileApproval::Stopped(reply),
         crate::agents::approval::Approval::Approved { kind, always_since, .. } => FileApproval::Approved { kind, always_since },

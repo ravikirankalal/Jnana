@@ -9,6 +9,15 @@
 
 use super::*;
 
+/// What the user did that ended a tab's run along with the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// Closed the tab.
+    TabClosed,
+    /// Disconnected (or removed) its connection, which closes its tabs.
+    Disconnected,
+}
+
 impl QueryTab {
     /// The query connection the tab holds on its connection (running on it,
     /// or pinned to it by a transaction or session state), if any.
@@ -155,8 +164,26 @@ impl QueryTab {
     }
 
     /// Drops the tab's run (cancelled, then it drains) and its wait for a
-    /// connection: a run never continues on a connection the tab left.
+    /// connection: a run never continues on a connection the tab left. The
+    /// user closed the tab.
     pub fn leave_run(&mut self, cx: &mut Context<Self>) {
+        self.leave_run_for(Left::TabClosed, cx);
+    }
+
+    /// What the user did that cut a run of this tab short, if something did
+    /// ([`Self::leave_run`]).
+    pub fn left(&self) -> Option<Left> {
+        self.left
+    }
+
+    /// [`Self::leave_run`], saying what the user did. The statement running
+    /// is cancelled in the user's name. An agent's run is still listened to,
+    /// so the agent can be told how the statement ended.
+    pub fn leave_run_for(&mut self, why: Left, cx: &mut Context<Self>) {
+        let cut = self.running.is_some() || self.waiting.is_some() || self.pending.is_some() || self.confirming.is_some() || self.append_outputs;
+        if cut && self.left.is_none() {
+            self.left = Some(why);
+        }
         self.pending = None;
         self.explain_run = None;
         self.end_wait(cx);
@@ -170,7 +197,16 @@ impl QueryTab {
         }
         self.append_outputs = false;
         self.stmt_offset = 0;
-        if self.running.take().is_some() {
+        if let Some(run) = self.running.as_mut()
+            && let Some(handle) = run.handle.take()
+        {
+            // The drop cancels; Activity names who asked.
+            handle.closed_by(CancelledBy::User);
+            drop(handle);
+            run.cancelling = true;
+        }
+        let listen = self.run_by.is_some() && !self.is_table_tab();
+        if !listen && self.running.take().is_some() {
             // A table query dropped here sends no more: edits go on.
             self.results_ui.update(cx, |c, cx| c.read_done(cx));
             cx.emit(QueryTabEvent::RunningChanged);

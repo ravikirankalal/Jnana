@@ -590,6 +590,7 @@ fn save_answer(step: u32, saved: bool, error: Option<String>, path: Option<Strin
 }
 
 mod file_run;
+mod left;
 mod unsent;
 use unsent::WAITING_OUTCOME;
 mod confirm;
@@ -1469,6 +1470,21 @@ mod tests {
             // Statement 1 is the user's own stop (the tab writes no row for
             // it); 2 to 5 each have a row.
             assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![1, 2, 3, 4, 5], vec![2, 3, 4, 5]));
+        }
+
+        /// The user closes the tab while the file still waits for its
+        /// connection: nothing was sent, and the agent is told who closed it.
+        #[gpui_kit::test]
+        fn a_tab_closed_while_connecting_sends_nothing_and_says_so(cx: &mut TestAppContext) {
+            let (tab, mut vcx, _, run) = connecting_file_run(cx, Duration::from_secs(20));
+            tab.update(&mut vcx, |t, cx| t.leave_run(cx));
+            let all = finished(&mut vcx, &run);
+            assert_eq!(all.left, Some(jnana_query::Left::TabClosed));
+            assert!(all.ran.is_empty(), "nothing ran");
+            assert_eq!(all.unsent, Some(1));
+            let told = agent_side(&tab, &mut vcx, &all);
+            assert_eq!(told.len(), statements().len());
+            assert!(told.iter().all(|v| v["why"].as_str().is_some_and(|w| w.contains("closed the file's tab"))), "{told:?}");
         }
 
         /// A file tab on a connection that is connecting (a connect in

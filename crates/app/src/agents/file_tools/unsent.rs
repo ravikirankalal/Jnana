@@ -21,7 +21,8 @@ pub(super) fn unsent_json(statements: &[String], all: &FileRun, cause: jnana_que
     use jnana_query::Unsent;
     let Some(from) = all.unsent else { return Vec::new() };
     let timed_out = all.timed_out;
-    let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");
+    // In a closed tab a statement still running was sent, and is no less so.
+    let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && (r.body != "pending" || all.left.is_some()));
     statements
         .iter()
         .enumerate()
@@ -30,6 +31,7 @@ pub(super) fn unsent_json(statements: &[String], all: &FileRun, cause: jnana_que
         .enumerate()
         .map(|(i, (ix, s))| {
             let why = match cause {
+                _ if all.left.is_some() => super::left::not_sent_why(all.left),
                 _ if all.sqlplus.as_ref().is_some_and(|s| s.statement == Some(ix)) => SQLPLUS_WHY,
                 _ if all.connecting.is_some() => CONNECTING_AFTER_WHY,
                 _ if timed_out => "not sent: the run was still going when wait_ms ended (call run_file again with statement: N)",
@@ -104,7 +106,9 @@ pub(super) fn list_unsent_in_tab(file: &Entity<QueryTab>, statements: &[String],
 pub(super) fn unsent_cause(all: &FileRun, notes: &[jnana_query::NotSentNote]) -> jnana_query::Unsent {
     use jnana_query::Unsent;
     let note = |key: &str| notes.iter().any(|n| n.key == key && !n.not_run);
-    if all.ran.is_empty() && all.error_text.is_some() && note("connect") {
+    if all.left.is_some() {
+        Unsent::Stopped
+    } else if all.ran.is_empty() && all.error_text.is_some() && note("connect") {
         Unsent::Connect
     } else if all.sqlplus.is_some() || all.ran.iter().any(|r| r.body == "error") {
         Unsent::Failed
