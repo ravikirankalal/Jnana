@@ -1,6 +1,8 @@
 -- pgadmin4.db as pgAdmin 9.20 (desktop mode) made it: `setup.py setup-db`,
 -- then `setup.py load-servers` with three made-up servers. The CREATE TABLE
 -- statements are pgAdmin's; the rows hold every column that was not NULL.
+-- Its `user` table is left out, so keys aren't checked (as in SQLite's dumps).
+PRAGMA foreign_keys=OFF;
 CREATE TABLE "server" (
 	id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
 	user_id INTEGER NOT NULL,
