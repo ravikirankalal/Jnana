@@ -450,6 +450,10 @@ fn the_agent_page_fits_a_narrow_panel(cx: &mut TestAppContext) {
     // opens).
     cx.update(|cx| PaneLayout::update(cx, |l| l.set_sidebar_width(px(370.))));
     let wide = open_second_window(cx);
+    // Its connection is opened fresh there, so on Database: the Agent page
+    // is asked for.
+    let ws = wide.workspace.clone();
+    wide.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowAgentActivity, window, cx)));
     let wide_width = measure(&wide, cx);
     assert!((365. ..=375.).contains(&wide_width), "the wider page is QA's ~370: {wide_width}");
     cx.update(|cx| PaneLayout::update(cx, |l| *l = PaneLayout::default()));

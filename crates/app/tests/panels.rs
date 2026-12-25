@@ -9,10 +9,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::common::*;
-use gpui_kit::{Task, TestAppContext};
+use gpui_kit::{Entity, Task, TestAppContext};
 use jnana::workspace::{ShellCommand, SidebarView};
 use jnana_connections::{ConnectionRegistry, ProfileStore};
-use jnana_db::{ConnectionProfile, Engine};
+use jnana_db::{ConnectionProfile, Engine, Gated, Outcome, StatementKind, StatementResult};
+use jnana_query::QueryTab;
+use jnana_terminal::TerminalTab;
 use serde_json::{Value, json};
 
 const AGENT: &str = "Claude Code";
@@ -80,6 +82,56 @@ fn wait_for(ui: &Ui, cx: &mut TestAppContext, task: Task<Result<Value, Value>>) 
 fn answer(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Value {
     let task = call(ui, cx, tool, args);
     wait_for(ui, cx, task)
+}
+
+/// public.orders in a table tab with its rows loaded, as a server would
+/// answer its first query (no database here, so a table tool would wait for
+/// rows that never come).
+fn open_loaded_table(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
+    const COLUMNS: &[(&str, &str)] = &[("id", "int4")];
+    const DATA: &[&[Option<&str>]] = &[&[Some("1")]];
+    let workspace = ui.workspace.clone();
+    let id = profile().id;
+    ui.act(cx, move |window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: id, schema: "public".into(), name: "orders".into() }, window, cx);
+        });
+        // Before the tab's first query is sent.
+        let tab = workspace.read(cx).front_query().expect("the table tab");
+        tab.update(cx, |t, _| t.simulate(Rc::new(|script: &str, _, _| Some(Gated::Ran(rows(0, script, COLUMNS, DATA, false))))));
+    });
+    let tab = ui.front(cx);
+    let loaded = tab.clone();
+    ui.act(cx, |window, cx| {
+        loaded.update(cx, |t, cx| t.replay_table_run(Engine::Postgres, rows(0, "SELECT * FROM public.orders", COLUMNS, DATA, false), window, cx));
+    });
+    tab
+}
+
+/// Gives the terminal a call opens a stand-in session once it is there: the
+/// link reads open, and each statement answers at once.
+fn stand_in_terminal(ui: &Ui, cx: &mut TestAppContext) -> Entity<TerminalTab> {
+    let first = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().first().cloned());
+    pump(ui, cx, |cx| first(cx).is_some());
+    let tab = first(cx).expect("the terminal");
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|sql: &str| {
+                Some(Gated::Ran(StatementResult {
+                    sql: sql.to_string(),
+                    outcome: Outcome::Affected(0),
+                    elapsed: Duration::from_millis(1),
+                    error_kind: None,
+                    note: None,
+                    kind: StatementKind::Read,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }));
+            t.force_link_state_for_test(Some(jnana_terminal::LinkState::Open));
+        })
+    });
+    tab
 }
 
 fn open_file(ui: &Ui, cx: &mut TestAppContext, path: &str) -> Value {
@@ -284,7 +336,7 @@ fn connections_chosen_by_hand_stays_while_on_the_tab(cx: &mut TestAppContext) {
 fn an_agents_step_shows_the_agent_page_and_the_user_takes_the_panels_back(cx: &mut TestAppContext) {
     let ui = boot(cx);
     agent(&ui, cx);
-    let table = ui.open_table(cx, "public", "orders");
+    let table = open_loaded_table(&ui, cx);
     ui.press(cx, "secondary-t");
     pause(cx);
     // A table tab: the Agent page, Table details as it was.
@@ -333,7 +385,9 @@ fn nothing_an_agent_does_moves_the_view_or_a_panel_while_the_user_types(cx: &mut
 fn run_with_no_terminal_opens_one_on_the_only_connection_and_says_so(cx: &mut TestAppContext) {
     let ui = boot(cx);
     agent(&ui, cx);
-    let out = answer(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Count", "preview_ms": 0 }));
+    let run = call(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Count", "preview_ms": 0 }));
+    stand_in_terminal(&ui, cx);
+    let out = wait_for(&ui, cx, run);
     assert!(out["opened_terminal"].is_object(), "{out}");
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().len()), 1, "{out}");
     assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
@@ -368,15 +422,7 @@ fn a_write_with_no_terminal_waits_on_its_card_in_the_one_opened(cx: &mut TestApp
     let ui = boot(cx);
     agent(&ui, cx);
     let run = call(&ui, cx, "run", json!({ "sql": "delete from t where id = 1;", "reason": "Tidy", "preview_ms": 0 }));
-    let terminal = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().first().cloned());
-    pump(&ui, cx, |cx| terminal(cx).is_some());
-    let tab = terminal(cx).expect("the terminal");
-    ui.act(cx, |_, cx| {
-        tab.update(cx, |t, _| {
-            t.simulate(Rc::new(|_| None));
-            t.force_link_state_for_test(Some(jnana_terminal::LinkState::Open));
-        })
-    });
+    let tab = stand_in_terminal(&ui, cx);
     pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.awaits_approval()));
     ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.answer_approval(false, cx)));
     let out = wait_for(&ui, cx, run);
@@ -400,11 +446,14 @@ fn a_closed_file_and_table_are_opened_again(cx: &mut TestAppContext) {
     let table = ui.open_table(cx, "public", "orders");
     let id = table.entity_id().as_u64();
     pause(cx);
-    answer(&ui, cx, "table_read", json!({ "file": id }));
+    // Listed, so the agent knows it.
+    answer(&ui, cx, "list_tabs", json!({}));
     ui.press(cx, "secondary-w");
     pause(cx);
-    let out = answer(&ui, cx, "table_read", json!({ "file": id }));
-    assert!(out["reopened"].is_object(), "{out}");
+    // A mark opens it again and stops there: the closed tab's rows aren't
+    // in this one. (A read would wait for rows no database will send.)
+    let out = answer(&ui, cx, "table_mark", json!({ "file": id, "rows": [], "reason": "Point" }));
+    assert!(out["reopened"].is_object() && out["code"] == "tab_changed", "{out}");
     assert!(ui.front(cx).read_with(cx, |t, _| t.is_table_tab()), "{out}");
 }
 
