@@ -166,6 +166,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
     // A dialog's words, for a screen reader.
     ("DialogWords::new", &[]),
+    ("Answers::new", &[]),
+    ("YesOrNo::new", &["dangerous", "no", "on_yes", "on_no"]),
     // Board "crash-reports".
     ("IconTiles::new", &["caption", "tile", "never"]),
     ("ExactText::new", &[]),

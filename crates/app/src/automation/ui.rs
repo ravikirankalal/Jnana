@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::Target;
 #[cfg(target_os = "macos")]
 use super::macos;
-use super::tools::{Res, in_window, sleep, str_arg};
+use super::tools::{Res, in_window, keystroke, sleep, str_arg};
 
 /// How long the first read waits for GPUI to build the tree.
 const TREE_WAIT: Duration = Duration::from_millis(1500);
@@ -388,7 +388,7 @@ pub(super) fn type_text(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     // off is done before the next arrives.
     let mut typed = 0;
     for c in text.chars() {
-        typed += usize::from(in_window(t, cx, |window, cx| window.dispatch_keystroke(char_keystroke(c), cx))?);
+        typed += usize::from(in_window(t, cx, |window, cx| keystroke(window, char_keystroke(c), cx))?);
     }
     Ok(json!({ "typed": typed, "chars": text.chars().count() }))
 }

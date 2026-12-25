@@ -20,11 +20,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::{App, Context, SharedString, Window};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::{ConfirmToken, Confirmation, Reason, Refusal, RefuseReason, RunRequest};
-use jnana_ui::system::DialogWords;
+use jnana_ui::system::{DialogWords, Question as _, YesOrNo};
 
 use super::{ConfirmAnswer, QueryTab, QueryTabEvent};
 use crate::messages;
@@ -169,17 +168,18 @@ impl QueryTab {
                 window.open_alert_dialog(cx, move |dialog, _, _| {
                     let fire = fire.clone();
                     let cancel = cancel.clone();
+                    let no = cancel.clone();
                     dialog
-                        .confirm()
                         .title(DialogWords::new("confirm-title", title.clone()))
                         .description(DialogWords::new("confirm-text", desc.clone()))
-                        .ok_text(ok)
-                        .ok_variant(ButtonVariant::Danger)
-                        .cancel_text(CONFIRM_CANCEL)
-                        .on_ok(move |_, window, cx| {
-                            fire(window, cx);
-                            true
-                        })
+                        .question(
+                            YesOrNo::new(ok)
+                                .dangerous()
+                                .no(CONFIRM_CANCEL)
+                                .on_yes(move |_, window, cx| fire(window, cx))
+                                .on_no(move |_, window, cx| no(window, cx)),
+                        )
+                        // Esc.
                         .on_cancel(move |_, window, cx| {
                             cancel(window, cx);
                             true

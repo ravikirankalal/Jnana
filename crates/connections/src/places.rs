@@ -406,7 +406,7 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
                     ),
             )
             .child(view.clone())
-            .footer(
+            .footer(jnana_ui::system::Answers::new(
                 h_flex()
                     .w_full()
                     .gap_2()
@@ -432,7 +432,7 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
                             .label("Done")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
-            )
+            ))
     });
 }
 

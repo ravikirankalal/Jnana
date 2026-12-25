@@ -326,6 +326,117 @@ fn implicit_commit_ddl_asks_before_it_runs(cx: &mut TestAppContext) {
     assert!(ran.get());
 }
 
+/// Tabs until `id` has the focus.
+fn tab_to(ui: &Ui, cx: &mut TestAppContext, id: &'static str) {
+    for _ in 0..8 {
+        if ui.look(cx, |window, _| window.find(id).focused()) == Some(true) {
+            return;
+        }
+        ui.press(cx, "tab");
+    }
+    panic!("Tab never reaches {id}");
+}
+
+/// The open-transaction question, answered with `key` on each button.
+fn the_guard_takes(cx: &mut TestAppContext, key: &str) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    let pending = |cx: &mut TestAppContext| cx.update(|cx| Transactions::global(cx).read(cx).pending(SessionKey::first(id)).is_some());
+
+    ui.press(cx, "secondary-w");
+    tab_to(&ui, cx, "tx-guard-cancel");
+    ui.press(cx, key);
+    ui.look(cx, |window, _| assert!(!shown(window, "tx-guard-commit")));
+    assert!(ui.tabs(cx).contains(&tab) && pending(cx), "{key} on Cancel changes nothing");
+
+    ui.press(cx, "secondary-w");
+    tab_to(&ui, cx, "tx-guard-commit");
+    ui.press(cx, key);
+    // The simulated session has no server: the COMMIT is asked for, fails,
+    // and the tab stays. Before, the question closed and nothing was asked.
+    assert!(!pending(cx), "{key} on Commit answers");
+    assert!(ui.tabs(cx).contains(&tab));
+}
+
+#[gpui_kit::test]
+fn enter_on_the_guards_buttons_presses_them(cx: &mut TestAppContext) {
+    the_guard_takes(cx, "enter");
+}
+
+#[gpui_kit::test]
+fn space_on_the_guards_buttons_presses_them(cx: &mut TestAppContext) {
+    the_guard_takes(cx, "space");
+}
+
+#[gpui_kit::test]
+fn enter_and_space_on_the_guards_roll_back_roll_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    ui.press(cx, "secondary-w");
+    tab_to(&ui, cx, "tx-guard-rollback");
+    ui.press(cx, "enter");
+    assert!(!ui.tabs(cx).contains(&tab), "rolled back, so the tab closes");
+}
+
+#[gpui_kit::test]
+fn the_implicit_commit_question_takes_enter_and_space_on_its_buttons(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+    let ask = |cx: &mut TestAppContext| {
+        let flag = ran.clone();
+        ui.act(cx, move |window, cx| {
+            let verb = jnana_db::gate::implicit_commit_verb("ALTER TABLE disputes ADD reviewed_by VARCHAR2(30)");
+            jnana_query::txn::confirm_implicit_commit(&verb, Engine::Oracle, "nfs-ora (Production)", window, cx, move |_, _| flag.set(flag.get() + 1));
+        });
+    };
+    let open = |cx: &mut TestAppContext| ui.look(cx, |window, _| shown(window, "implicit-commit-run"));
+    for (n, key) in ["enter", "space"].into_iter().enumerate() {
+        ask(cx);
+        ui.press(cx, key);
+        assert_eq!((ran.get(), open(cx)), (n, false), "{key} on the focused Cancel");
+        ask(cx);
+        tab_to(&ui, cx, "implicit-commit-run");
+        ui.press(cx, key);
+        assert_eq!((ran.get(), open(cx)), (n + 1, false), "{key} on Run");
+    }
+}
+
+/// The close question, answered with `key` on each button.
+fn the_close_question_takes(cx: &mut TestAppContext, key: &str) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![0]);
+    let ask = |cx: &mut TestAppContext| ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    let open = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&id));
+
+    ask(cx);
+    // Enter with the focus on no button says nothing.
+    ui.press(cx, "enter");
+    ui.look(cx, |window, _| assert!(shown(window, "close-go"), "still asking"));
+    assert!(open(cx));
+    tab_to(&ui, cx, "close-cancel");
+    ui.press(cx, key);
+    ui.look(cx, |window, _| assert!(!shown(window, "close-go")));
+    assert!(open(cx), "{key} on Cancel");
+
+    ask(cx);
+    tab_to(&ui, cx, "close-go");
+    ui.press(cx, key);
+    assert!(!open(cx), "{key} on Close connection");
+}
+
+#[gpui_kit::test]
+fn enter_on_the_close_questions_buttons_presses_them(cx: &mut TestAppContext) {
+    the_close_question_takes(cx, "enter");
+}
+
+#[gpui_kit::test]
+fn space_on_the_close_questions_buttons_presses_them(cx: &mut TestAppContext) {
+    the_close_question_takes(cx, "space");
+}
+
 #[gpui_kit::test]
 fn a_reconnected_session_says_once_that_the_statement_did_not_run(cx: &mut TestAppContext) {
     let ui = boot(cx);

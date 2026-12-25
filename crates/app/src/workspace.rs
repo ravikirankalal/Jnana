@@ -1899,7 +1899,7 @@ impl Workspace {
                                 .child("Leave it empty to name the tab after its SQL again."),
                         ),
                 )
-                .footer(
+                .footer(jnana_ui::system::Answers::new(
                     DialogFooter::new()
                         .child(Button::new("rename-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(
@@ -1908,7 +1908,7 @@ impl Workspace {
                                 .label("Rename")
                                 .on_click(move |_, window, cx| apply(window, cx)),
                         ),
-                )
+                ))
         });
     }
 

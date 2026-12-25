@@ -18,7 +18,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, div, rems,
 };
 
-use crate::system::{OnClick, words};
+use crate::system::{Answers, OnClick, words};
 use crate::AppIcon;
 
 /// One folder in the list.
@@ -140,7 +140,7 @@ pub fn open_folder_picker(
     window.open_dialog(cx, move |dialog, window, cx| {
         let (picker, can_move) = body(window, cx);
         let on_ok = on_ok.clone();
-        dialog.w(width).title(title.clone()).child(picker).footer(
+        dialog.w(width).title(title.clone()).child(picker).footer(Answers::new(
             DialogFooter::new()
                 .child(Button::new("folder-picker-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                 .child(Button::new("folder-picker-ok").primary().label(ok.clone()).disabled(!can_move).on_click(move |_, window, cx| {
@@ -148,7 +148,7 @@ pub fn open_folder_picker(
                         window.close_dialog(cx);
                     }
                 })),
-        )
+        ))
     });
 }
 
