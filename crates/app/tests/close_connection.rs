@@ -20,6 +20,12 @@ fn command(ui: &Ui, cx: &mut TestAppContext, command: ShellCommand) {
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(command, window, cx)));
 }
 
+/// ⌘⇧O: the Connections panel.
+fn connections_panel(ui: &Ui, cx: &mut TestAppContext) {
+    ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    cx.run_until_parked();
+}
+
 fn open(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
     cx.run_until_parked();
@@ -89,7 +95,7 @@ fn typed_is_back(ui: &Ui, cx: &mut TestAppContext, text: &str) {
 fn the_only_connection_closes_at_once_and_reopen_brings_it_back(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    command(&ui, cx, ShellCommand::ShowConnectionsView);
+    connections_panel(&ui, cx);
     ui.click(cx, panel_close(id));
     assert!(!is_open(&ui, cx, id), "closed");
     assert!(!there(&ui, cx, "close-go"), "nothing at stake: no question");
@@ -106,7 +112,7 @@ fn the_x_of_a_connection_behind_closes_it_without_selecting_it(cx: &mut TestAppC
     let ui = boot(cx);
     let id = profile().id;
     open_two(&ui, cx);
-    command(&ui, cx, ShellCommand::ShowConnectionsView);
+    connections_panel(&ui, cx);
     ui.click(cx, panel_close(id));
     assert!(!is_open(&ui, cx, id), "the one behind closed");
     assert!(is_open(&ui, cx, TWO));
@@ -234,7 +240,7 @@ fn nothing_typed_is_lost_with_reopening_off(cx: &mut TestAppContext) {
     assert!(ui.tabs(cx).iter().any(|t| t.read_with(cx, |q, _| q.table_target().is_some())), "the table tab too");
     // Opened any other way: what was typed, and no more.
     ask(&ui, cx, id);
-    command(&ui, cx, ShellCommand::ShowConnectionsView);
+    connections_panel(&ui, cx);
     open(&ui, cx, id);
     typed_is_back(&ui, cx, &text);
     assert!(ui.tabs(cx).iter().all(|t| t.read_with(cx, |q, _| q.table_target().is_none())));
