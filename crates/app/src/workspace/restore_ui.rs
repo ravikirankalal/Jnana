@@ -47,6 +47,11 @@ enum Made {
     Other(u64),
 }
 
+/// Nothing but the scratch tab was kept: every other tab had been closed.
+fn only_scratch(saved: &SavedConnection, cx: &App) -> bool {
+    saved.tabs.iter().all(|t| matches!(t, SavedTab::File(path) if crate::scratch::connection_of(path, cx).is_some()))
+}
+
 /// Lets go of a remembered connection's tabs: its terminals' saved blocks
 /// and its drafts.
 fn forget_entry(entry: &Remembered, cx: &App) {
@@ -81,6 +86,7 @@ impl Workspace {
         let mut last_session = None;
         if let Some(file) = restore::load_file(cx) {
             last_session = Some(file.session.clone());
+            self.panel_states = file.panels.iter().copied().collect();
             self.remembered = file.remembered_at_launch();
             // Drafts nothing remembers (a quit cut short, a crash) go: the
             // list first, then exactly those paths (connections' drafts
@@ -134,10 +140,16 @@ impl Workspace {
             }
             // What was remembered of it (its tabs, its front tab) comes back.
             let Some(ix) = ix else {
+                self.panels_start_fresh(saved.id, cx);
                 self.ensure_scratch_tab(saved.id, true, window, cx);
                 continue;
             };
             let mut entry = self.remembered.remove(ix);
+            if !all || only_scratch(&entry.saved, cx) {
+                self.panels_start_fresh(saved.id, cx);
+            } else {
+                self.panels_come_back(saved.id, cx);
+            }
             if !all {
                 let mut kept = entry.saved.clone();
                 kept.tabs.retain(|t| matches!(t, SavedTab::Draft(_)));
@@ -347,12 +359,21 @@ impl Workspace {
         if !self.conns.open(id) {
             return false;
         }
-        let Some(ix) = self.remembered.iter().position(|r| r.saved.id == id) else { return true };
+        let Some(ix) = self.remembered.iter().position(|r| r.saved.id == id) else {
+            self.panels_start_fresh(id, cx);
+            return true;
+        };
         let entry = self.remembered.remove(ix);
         if !reopens_tabs(cx) {
             // Off: it opens empty, as before 14l; what it had is let go.
             forget_entry(&entry, cx);
+            self.panels_start_fresh(id, cx);
             return true;
+        }
+        if only_scratch(&entry.saved, cx) {
+            self.panels_start_fresh(id, cx);
+        } else {
+            self.panels_come_back(id, cx);
         }
         self.restore_connection(&entry.saved, entry.front, entry.ended, false, window, cx);
         if !is_production(id, cx) {
@@ -365,7 +386,15 @@ impl Workspace {
     /// Remembers `id`'s tabs as they are now, before its tab closes (14l);
     /// with `remember` false, forgets what was remembered of it instead.
     pub(super) fn remember_tabs(&mut self, id: Uuid, remember: bool, cx: &App) {
+        // Its panels as they stand, before anything of it goes.
+        let panels = self.panels_to_keep(id, cx);
         self.forget_remembered(id, cx);
+        if remember && let Some(panels) = panels {
+            self.panel_states.insert(id, panels);
+        }
+        if self.panels_of == Some(id) {
+            self.panels_of = None;
+        }
         // Drafts written when Jnana began to quit (and stayed): closing
         // writes its own, so these go.
         let tabs: Vec<gpui_kit::EntityId> = self.conns.get(id).map(|c| c.all().map(|q| q.entity_id()).collect()).unwrap_or_default();
@@ -457,6 +486,7 @@ impl Workspace {
     pub(super) fn forget_remembered(&mut self, id: Uuid, cx: &App) {
         let (gone, kept): (Vec<Remembered>, Vec<Remembered>) = std::mem::take(&mut self.remembered).into_iter().partition(|r| r.saved.id == id);
         self.remembered = kept;
+        self.panel_states.remove(&id);
         for entry in &gone {
             forget_entry(entry, cx);
         }
@@ -528,10 +558,17 @@ impl Workspace {
             }
             connections.push(saved);
         }
+        let panels = connections
+            .iter()
+            .map(|c| c.id)
+            .chain(self.remembered.iter().map(|r| r.saved.id).filter(|id| self.conns.get(*id).is_none()))
+            .filter_map(|id| Some((id, self.panels_to_keep(id, cx)?)))
+            .collect();
         let file = restore::SessionFile {
             session: SavedSession { connections, front: self.conns.active_id() },
             fronts,
             remembered: self.remembered.clone(),
+            panels,
         };
         restore::save_file(&file, cx);
     }

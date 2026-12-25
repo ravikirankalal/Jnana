@@ -18,7 +18,11 @@
 //! draft <connection id> <path>
 //! table <connection id> <schema>\t<name>
 //! terminal <connection id> <terminal id>[\t<open writes|->\t<agent name, escaped|->\t<agent session|->]
+//! panels <connection id> <database|scripts|agent> <sidebar 0|1> <details 0|1>
 //! ```
+//!
+//! A `panels` line says how the side panels stood for that connection, open
+//! or remembered; a file without one loads as before.
 //!
 //! A `history <connection id> …` line, written for a Result history tab
 //! before phase 23 removed it, is read and dropped.
@@ -37,7 +41,40 @@ use jnana_terminal::LastAgent;
 use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
+use crate::workspace::SidebarView;
+
 pub const SESSION_FILE: &str = "session.txt";
+
+/// The side panels of a connection as they stood: the sidebar's view,
+/// whether it showed, and whether Table details did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedPanels {
+    pub view: SidebarView,
+    pub sidebar: bool,
+    pub details: bool,
+}
+
+/// The `panels` line's word for each view.
+const VIEWS: [(&str, SidebarView); 3] = [
+    ("database", SidebarView::Database),
+    ("scripts", SidebarView::Scripts),
+    ("agent", SidebarView::Agent),
+];
+
+impl SavedPanels {
+    fn to_words(self) -> String {
+        let view = VIEWS.iter().find(|(_, v)| *v == self.view).map_or("database", |(word, _)| *word);
+        format!("{view} {} {}", u8::from(self.sidebar), u8::from(self.details))
+    }
+
+    fn from_words(words: &str) -> Option<Self> {
+        let mut words = words.split_whitespace();
+        let word = words.next()?;
+        let view = VIEWS.iter().find(|(w, _)| *w == word)?.1;
+        let (sidebar, details) = (words.next()? == "1", words.next()? == "1");
+        Some(Self { view, sidebar, details })
+    }
+}
 
 /// One restorable tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +132,8 @@ pub struct SessionFile {
     /// The tab in front of each open connection (index into its tabs).
     pub fronts: Vec<(Uuid, usize)>,
     pub remembered: Vec<Remembered>,
+    /// The panels of each connection, open or remembered.
+    pub panels: Vec<(Uuid, SavedPanels)>,
 }
 
 /// A field of a terminal line: `-` for none.
@@ -278,6 +317,9 @@ impl SessionFile {
             }
             tab_lines(&mut out, &r.saved);
         }
+        for (id, panels) in &self.panels {
+            out.push_str(&format!("panels {id} {}\n", panels.to_words()));
+        }
         out
     }
 
@@ -313,6 +355,13 @@ impl SessionFile {
                         file.fronts.push((id, ix));
                     } else if let Some(r) = file.remembered.iter_mut().find(|r| r.saved.id == id) {
                         r.front = Some(ix);
+                    }
+                }
+                "panels" => {
+                    let Some((id, words)) = rest.split_once(' ') else { continue };
+                    let (Ok(id), Some(panels)) = (id.parse::<Uuid>(), SavedPanels::from_words(words)) else { continue };
+                    if !file.panels.iter().any(|(o, _)| *o == id) {
+                        file.panels.push((id, panels));
                     }
                 }
                 // A Result history tab (phase 7, removed in phase 23 with
@@ -381,6 +430,14 @@ impl SessionFile {
             }
         }
         self.fronts = fronts;
+        let mut panels: Vec<(Uuid, SavedPanels)> = Vec::new();
+        for (id, saved) in std::mem::take(&mut self.panels) {
+            let id = resolve(id);
+            if !panels.iter().any(|(o, _)| *o == id) {
+                panels.push((id, saved));
+            }
+        }
+        self.panels = panels;
         let mut remembered: Vec<Remembered> = Vec::new();
         for mut r in std::mem::take(&mut self.remembered) {
             r.saved.id = resolve(r.saved.id);
@@ -750,6 +807,7 @@ mod tests {
                 front: Some(1),
                 ended: Ended::Closed,
             }],
+            panels: vec![(open, SavedPanels { view: SidebarView::Scripts, sidebar: false, details: true }), (closed, SavedPanels { view: SidebarView::Agent, sidebar: true, details: false })],
         };
         assert_eq!(SessionFile::parse(&file.to_text()), file);
 
@@ -768,7 +826,7 @@ mod tests {
         let text = format!("front {id}\nconnection {id}\nterminal {id} {terminal}\ntable {id} public\torders\n");
         let file = SessionFile::parse(&text);
         assert_eq!(file.session.connections[0].tabs, vec![SavedTab::terminal(terminal), SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None }]);
-        assert!(file.remembered.is_empty() && file.fronts.is_empty());
+        assert!(file.remembered.is_empty() && file.fronts.is_empty() && file.panels.is_empty());
         assert_eq!(SavedSession::parse(&text).front, Some(id));
     }
 }

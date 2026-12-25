@@ -49,6 +49,7 @@ fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut Tes
          file {unknown} {script}\n\
          connection {prod}\n\
          table {prod} public\torders\n\
+         panels {prod} scripts 0 1\n\
          a line from a newer version\n",
         prod = prod.id,
         shop = shop.id,
@@ -71,13 +72,13 @@ fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut Tes
     }
     assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)), "Production in front asks before connecting");
     ui.look(cx, |w, _| assert!(!shown(w, "start-view"), "the restored connections, not the start view"));
-    // Connections were open when Jnana was left: restoring them moves no
-    // panel.
-    assert_eq!(ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible())), (SidebarView::Database, true));
+    // The panels of the connection in front come back as they were left.
+    let panels = |ws: &jnana::Workspace, cx: &gpui_kit::App| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible(), ws.is_inspector_visible());
+    assert_eq!(ui.workspace.read_with(cx, panels), (SidebarView::Scripts, false, true));
 
-    // Left with the sidebar hidden: it stays hidden.
+    // A change is kept for the next start.
     let ws = ui.workspace.clone();
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ToggleSidebar, window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowDatabaseView, window, cx)));
     let again = boot_bare(next, false);
-    assert!(!again.workspace.read_with(next, |ws, _| ws.is_sidebar_visible()));
+    assert_eq!(again.workspace.read_with(next, panels), (SidebarView::Database, true, true));
 }

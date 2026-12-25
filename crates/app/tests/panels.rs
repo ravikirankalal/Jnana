@@ -96,6 +96,157 @@ fn a_first_start_opens_on_connections(cx: &mut TestAppContext) {
     assert_eq!(panels(&ui, cx), (SidebarView::Connections, true, false));
 }
 
+/// A second saved connection, `name`.
+fn add_profile(cx: &mut TestAppContext, name: &str) -> uuid::Uuid {
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = name.into();
+    p.host = "127.0.0.1".into();
+    p.port = 1;
+    let id = p.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    id
+}
+
+fn remove_profile(cx: &mut TestAppContext, id: uuid::Uuid) {
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
+}
+
+fn open(ui: &Ui, cx: &mut TestAppContext, id: uuid::Uuid) {
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+}
+
+fn close(ui: &Ui, cx: &mut TestAppContext, id: uuid::Uuid) {
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_disconnect(cx);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_fresh_connection_opens_on_its_scratch_tab_beside_database(cx: &mut TestAppContext) {
+    let ui = boot_bare(cx, true);
+    command(&ui, cx, ShellCommand::ToggleSidebar);
+    open(&ui, cx, profile().id);
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false));
+    let scratch = ui.front(cx);
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(&scratch)));
+    // Acting in it turns to Scripts.
+    ui.type_text(cx, "select 1");
+    assert_eq!(panels(&ui, cx).0, SidebarView::Scripts);
+}
+
+#[gpui_kit::test]
+fn a_connection_comes_back_as_it_was_closed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.open_table(cx, "public", "orders");
+    command(&ui, cx, ShellCommand::ShowScriptsView);
+    command(&ui, cx, ShellCommand::ToggleDetails);
+    assert_eq!(panels(&ui, cx), (SidebarView::Scripts, true, false));
+    close(&ui, cx, id);
+    open(&ui, cx, id);
+    assert!(ui.front(cx).read_with(cx, |t, _| t.is_table_tab()), "its front tab");
+    assert_eq!(panels(&ui, cx), (SidebarView::Scripts, true, false));
+    // It is the user's own choice there: a click in the tab changes nothing.
+    ui.click(cx, "path-table");
+    assert_eq!(panels(&ui, cx), (SidebarView::Scripts, true, false));
+}
+
+#[gpui_kit::test]
+fn a_fresh_scratch_tab_waits_for_the_user_through_a_switch(cx: &mut TestAppContext) {
+    let ui = boot_bare(cx, true);
+    let second = add_profile(cx, "panels-switch");
+    open(&ui, cx, profile().id);
+    open(&ui, cx, second);
+    open(&ui, cx, profile().id);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Database);
+    ui.type_text(cx, "select 1");
+    assert_eq!(panels(&ui, cx).0, SidebarView::Scripts);
+    remove_profile(cx, second);
+}
+
+#[gpui_kit::test]
+fn the_connections_panel_is_no_connections_view(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let first = profile().id;
+    ui.open_table(cx, "public", "orders");
+    command(&ui, cx, ShellCommand::ShowScriptsView);
+    let second = add_profile(cx, "panels-picked");
+    let show_connections = |ui: &Ui, cx: &mut TestAppContext| ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    // Picked from the Connections panel: a fresh one shows Database.
+    show_connections(&ui, cx);
+    open(&ui, cx, second);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Database);
+    // Back the same way: the first one's own view, not Connections.
+    show_connections(&ui, cx);
+    open(&ui, cx, first);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Scripts);
+    remove_profile(cx, second);
+}
+
+#[gpui_kit::test]
+fn nothing_kept_but_the_scratch_tab_or_reopening_off_opens_as_fresh(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    command(&ui, cx, ShellCommand::ShowScriptsView);
+    command(&ui, cx, ShellCommand::ToggleSidebar);
+    close(&ui, cx, id);
+    open(&ui, cx, id);
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false), "only the scratch tab was kept");
+
+    ui.open_table(cx, "public", "orders");
+    command(&ui, cx, ShellCommand::ShowScriptsView);
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.reopen_tabs = false));
+    close(&ui, cx, id);
+    open(&ui, cx, id);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Database, "reopening is off");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.reopen_tabs = true));
+}
+
+#[gpui_kit::test]
+fn each_open_connection_keeps_its_own_panels(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let first = profile().id;
+    ui.open_table(cx, "public", "orders");
+    let second = add_profile(cx, "panels-other");
+    open(&ui, cx, second);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Database, "a fresh one");
+    command(&ui, cx, ShellCommand::ShowScriptsView);
+    command(&ui, cx, ShellCommand::ToggleDetails);
+    let left = panels(&ui, cx);
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.switch_connection(first, window, cx)));
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.switch_connection(second, window, cx)));
+    assert_eq!(panels(&ui, cx), left);
+    remove_profile(cx, second);
+}
+
+#[gpui_kit::test]
+fn the_agent_page_is_not_brought_back_without_an_agent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.open_table(cx, "public", "orders");
+    command(&ui, cx, ShellCommand::ShowAgentActivity);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
+    close(&ui, cx, id);
+    open(&ui, cx, id);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Database);
+}
+
+#[gpui_kit::test]
+fn an_agent_opening_a_connection_shows_its_tab_and_the_agent_page(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let second = add_profile(cx, "panels-agents");
+    answer(&ui, cx, "open_file", json!({ "path": "panels-there.sql", "text": "select 1;", "connection": "panels-agents", "reason": "Look" }));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(second));
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
+    remove_profile(cx, second);
+}
+
 #[gpui_kit::test]
 fn the_panels_follow_the_users_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -196,12 +347,7 @@ fn run_with_no_terminal_opens_one_on_the_only_connection_and_says_so(cx: &mut Te
 fn run_with_no_terminal_and_two_connections_asks_which(cx: &mut TestAppContext) {
     let ui = boot(cx);
     agent(&ui, cx);
-    let mut second = ConnectionProfile::new(Engine::Postgres);
-    second.name = "panels-second".into();
-    second.host = "127.0.0.1".into();
-    second.port = 1;
-    let id = second.id;
-    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(second, cx)));
+    let id = add_profile(cx, "panels-second");
     // A file on each: the session works on both.
     open_file(&ui, cx, "panels-one.sql");
     answer(&ui, cx, "open_file", json!({ "path": "panels-two.sql", "text": "select 1;", "connection": "panels-second", "reason": "Count" }));
@@ -212,7 +358,7 @@ fn run_with_no_terminal_and_two_connections_asks_which(cx: &mut TestAppContext) 
     // Named, it opens there.
     let out = answer(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Count", "connection": "panels-second", "preview_ms": 0 }));
     assert_eq!(out["opened_terminal"]["connection"], "panels-second", "{out}");
-    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
+    remove_profile(cx, id);
 }
 
 /// A write with no terminal open: the terminal opens and its card waits

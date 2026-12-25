@@ -456,7 +456,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Empty states are command lists with shortcuts; no connection lists saved connections.
 - Sidebar: Favorites, Recent, schemas; row "⋯" menu; Group and sort (by schema/type, by name/size).
 - Pane layout is remembered in `layout.json` beside the preferences.
-- The panels follow the work (HLD D36): a table tab opens the Database view and Table details, a query tab the Scripts view, an agent's step the Agent page; a panel the user picks or hides stands until the tab or the worker changes, and an automatic opening is not remembered. With no connection open when Jnana was left, it starts on Connections.
+- The panels follow the work (HLD D36): a table tab opens the Database view and Table details, a query tab the Scripts view, an agent's step the Agent page; a panel the user picks or hides stands until the tab or the worker changes, and an automatic opening is not remembered. With no connection open when Jnana was left, it starts on Connections. Each connection keeps its own panels: a fresh one shows its scratch tab beside Database, any other comes back as it was left.
 
 ## Table tab parts (phase 22, board DS22)
 

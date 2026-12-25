@@ -310,6 +310,12 @@ pub struct Workspace {
     panels: panels_follow::Following<EntityId>,
     /// While set, tabs brought forward move no panel.
     panels_held: bool,
+    /// Each connection's panels as it was left, open or remembered, and the
+    /// connection whose panels show now.
+    panel_states: HashMap<Uuid, crate::restore::SavedPanels>,
+    panels_of: Option<Uuid>,
+    /// Connections opened fresh that the user has not acted in yet.
+    fresh_panels: HashSet<Uuid>,
     /// QA Run 11b D1: each finished block of a terminal that closed, as the
     /// Agent panel read it, so its step keeps its outcome (Failed, its
     /// time) after the terminal is gone.
@@ -682,7 +688,10 @@ impl Workspace {
         subscriptions.push(cx.subscribe_in(&connections_page, window, |this, _, event: &jnana_explorer::ConnectionsPageEvent, window, cx| {
             use jnana_explorer::ConnectionsPageEvent as E;
             match event {
-                E::Open(id) => this.open_connection(*id, window, cx),
+                E::Open(id) => {
+                    this.open_connection(*id, window, cx);
+                    this.leave_connections_panel(*id, cx);
+                }
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
                 E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
                 E::Disconnect(id) => this.request_disconnect(*id, window, cx),
@@ -735,6 +744,9 @@ impl Workspace {
             agent_forced: false,
             panels: Default::default(),
             panels_held: false,
+            panel_states: HashMap::new(),
+            panels_of: None,
+            fresh_panels: HashSet::new(),
             agent_block_memo: HashMap::new(),
             save_status: None,
             save_status_clear: None,
@@ -933,7 +945,11 @@ impl Workspace {
     }
 
     pub fn shown_sidebar_view(&self, cx: &App) -> SidebarView {
-        let front = self.conns.active_id();
+        self.shown_view_for(self.conns.active_id(), cx)
+    }
+
+    /// The view the sidebar shows with connection `front` in front.
+    fn shown_view_for(&self, front: Option<Uuid>, cx: &App) -> SidebarView {
         let worked = front.filter(|c| agent_ui::agent_worked_here(*c, cx));
         match worked {
             Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
@@ -959,6 +975,10 @@ impl Workspace {
     /// Brings the connection's tab forward, opening it (on its scratch tab)
     /// and connecting when it is not open yet.
     pub fn open_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.arriving(window, cx, |this, window, cx| this.open_connection_now(id, window, cx));
+    }
+
+    fn open_connection_now(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if ConnectionRegistry::global(cx).read(cx).profile(id).is_none() {
             return;
         }
@@ -987,13 +1007,15 @@ impl Workspace {
     }
 
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self.conns.activate(id) {
-            self.bring_forward(id, cx);
-            self.persist_session(cx);
-            self.sync_open_tables(cx);
-            self.focus_front(window, cx);
-            cx.notify();
-        }
+        self.arriving(window, cx, |this, window, cx| {
+            if this.conns.activate(id) {
+                this.bring_forward(id, cx);
+                this.sync_open_tables(cx);
+                this.focus_front(window, cx);
+                this.persist_session(cx);
+                cx.notify();
+            }
+        });
     }
 
     /// Disconnect…: the Disconnect dialog, "Forget these tabs" unticked.
@@ -1040,11 +1062,18 @@ impl Workspace {
 
     /// Points the global active connection at the tab in front (or at none).
     fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.conns.active_id() {
-            Some(id) => self.point_at(id, cx),
-            None => ConnectionRegistry::global(cx).update(cx, |c, cx| c.clear_active(cx)),
+        // The connection in front closed: the next one is arrived at.
+        let arrived = self.panels_of != self.conns.active_id();
+        self.holding_panels(|this| {
+            match this.conns.active_id() {
+                Some(id) => this.point_at(id, cx),
+                None => ConnectionRegistry::global(cx).update(cx, |c, cx| c.clear_active(cx)),
+            }
+            this.focus_front(window, cx);
+        });
+        if arrived {
+            self.settle_arrival(cx);
         }
-        self.focus_front(window, cx);
     }
 
     // ----------------------------------------------------------------------
@@ -1202,6 +1231,11 @@ impl Workspace {
 
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        if view == SidebarView::Connections
+            && let Some(front) = self.conns.active_id()
+        {
+            self.keep_view(front, cx);
+        }
         self.sidebar_view = view;
         if view != SidebarView::Agent {
             self.agent_forced = false;
@@ -1217,6 +1251,7 @@ impl Workspace {
             self.set_sidebar_visible(true, cx);
         }
         self.panels_chosen(cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -1237,6 +1272,7 @@ impl Workspace {
         self.show_sidebar = visible;
         PaneLayout::update(cx, |layout| layout.set_sidebar_visible(visible));
         self.panels_chosen(cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -1270,6 +1306,11 @@ impl Workspace {
                 && this.active_tab() == Some(&tab)
             {
                 this.cursor = (*line, *col);
+                // The user typing or moving in this editor is acting in
+                // the tab.
+                if crate::typing::user_typing(window, cx) && tab.read(cx).editor().focus_handle(cx).is_focused(window) {
+                    this.user_acted(cx);
+                }
             }
             if matches!(event, QueryTabEvent::FileChanged | QueryTabEvent::SaveStateChanged) {
                 this.sync_scripts(cx);
@@ -1431,6 +1472,7 @@ impl Workspace {
         // switched tab) is brought forward but not focused, so nothing can
         // be typed or run behind it. Closing it hands focus back.
         let behind = overlay_open(window, cx);
+        self.sync_connection_panels(cx);
         // A terminal in front takes the keyboard at its prompt; focusing it
         // reopens its connection when that was closed (decision 8).
         if let Some(terminal) = self.front_terminal() {
@@ -1651,6 +1693,7 @@ impl Workspace {
         self.show_inspector = visible;
         PaneLayout::update(cx, |layout| layout.set_inspector_visible(visible));
         self.panels_chosen(cx);
+        self.persist_session(cx);
         cx.notify();
     }
 

@@ -92,8 +92,8 @@ pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
     // user who opened the fixture's connection would be.
     let (ws, id) = (ui.workspace.clone(), profile().id);
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
-    // Opening it showed the scratch tab's Scripts; the suites start on the
-    // Database view, as a user who chose it would.
+    // The suites start as a user who chose the Database view would: clicks
+    // in the scratch tab then move no panel.
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowDatabaseView, window, cx)));
     ui

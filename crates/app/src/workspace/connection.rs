@@ -142,6 +142,9 @@ impl Workspace {
     /// whose last connect failed (defect 5: it keeps Failed and its Retry);
     /// a connection that waits for its click drops that attempt at once.
     pub(super) fn point_at(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        // Its panels come with it (and go back when an agent's opening is
+        // undone behind the user's).
+        self.sync_connection_panels(cx);
         let waits = self.waits_for_click(id, cx);
         // Run 12d: an open the user stopped (Esc) stays stopped; only their
         // Retry (or an agent's run) connects it.
