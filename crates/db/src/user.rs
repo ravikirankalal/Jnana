@@ -553,15 +553,20 @@ impl UserSession {
                     }
                     // The statement failed (the server said so) and nothing
                     // was written in that transaction: it ends now instead of
-                    // waiting for Commit (it could only roll back).
+                    // waiting for Commit (it could only roll back). So does
+                    // that of a CALL or compound statement that only read:
+                    // one that may have written holds uncounted writes.
+                    let failed = matches!(outcome, StreamOutcome::Error(_));
+                    let only_read = engine == Engine::MySql && kind.is_none() && safety::runs_a_program(stmt, engine);
                     if let Some(id) = guard_txn
                         && sent
-                        && matches!(outcome, StreamOutcome::Error(_))
+                        && (failed || only_read)
                         && self.actor.usable()
                         && self.snapshot().txn.is_some_and(|t| {
                             guard_rollback_due(t.id == id, t.opened_by, t.writes.len(), t.writes.uncounted())
                         })
                         && Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                        && failed
                     {
                         note = Some(GUARD_ROLLED_BACK.to_string());
                     }
@@ -909,6 +914,13 @@ impl UserSession {
         // the one it opened.
         let open_after = self.snapshot().txn.map(|t| t.id);
         said.txn = crate::statement_txn(in_txn, open_after);
+        // Not the one Jnana opened for a program that then changed nothing:
+        // it ends at once (`exec`), and the read isn't "rolled back".
+        if changed == Some(program::Changed::Nothing)
+            && self.snapshot().txn.is_some_and(|t| guard_rollback_due(true, t.opened_by, t.writes.len(), t.writes.uncounted()))
+        {
+            said.txn = None;
+        }
         // What the statement did to a transaction that its own words and the
         // server's answer don't say (MySQL, MariaDB, Oracle).
         if !lost && !server_rolled_back && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {

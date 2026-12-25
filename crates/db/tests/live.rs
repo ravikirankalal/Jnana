@@ -4501,6 +4501,13 @@ fn live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit() {
             assert!(got[1..].iter().all(|r| matches!(r.outcome, Outcome::Affected(0))), "{sql}: {got:?}");
             assert!(conn.snapshot().txn.is_none(), "{sql}: nothing to commit");
         }
+        // Rows a program puts in a temporary table stay for the next query.
+        script(&conn, "BEGIN NOT ATOMIC CREATE TEMPORARY TABLE jnana_kept (id int); INSERT INTO jnana_kept VALUES (7); END", 100).await;
+        let kept = script(&conn, "SELECT id FROM jnana_kept", 100).await;
+        assert_eq!(rows(&kept[0]).row_count(), 1, "{kept:?}");
+        if let Some(t) = conn.snapshot().txn {
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
         for sql in ["CALL jnana_writes()", "BEGIN NOT ATOMIC INSERT INTO jnana_prog VALUES (4); END"] {
             script(&conn, sql, 100).await;
             let t = conn.snapshot().txn.expect("the write waits for Commit");
