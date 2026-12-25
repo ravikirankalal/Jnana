@@ -44,8 +44,10 @@ pub(crate) struct RunState {
     running: Option<RunId>,
     /// The statement a cancel was requested for (one request per statement).
     cancelled: Option<RunId>,
-    /// Who asked for that cancel (`None`: the handle was dropped).
+    /// Who asked for that cancel (`None`: no one named).
     cancelled_by: Option<CancelledBy>,
+    /// Who closed what the run belongs to, named by the drop's cancel.
+    closed_by: Option<CancelledBy>,
     /// When to stop waiting for `RunId`'s answer and let the session go
     /// (its link is then treated as lost): set when a cancel is requested,
     /// cleared once the server took the request, brought forward to now
@@ -132,9 +134,14 @@ impl RunState {
             return None;
         }
         self.dropped = true;
-        // A dropped handle (a tab or connection closed) names no one: who
-        // closed it is not known here.
-        self.cancel(available, None)
+        // A dropped handle names whoever closed it, when that was said.
+        self.cancel(available, self.closed_by.clone())
+    }
+
+    /// `by` closed what the run belongs to; nothing is asked of the server
+    /// until the handle is dropped.
+    pub(crate) fn close_by(&mut self, by: CancelledBy) {
+        self.closed_by = Some(by);
     }
 
     /// Stop waiting for `run` at `at` at the latest (an earlier time
@@ -325,6 +332,9 @@ impl RunShared {
             p.dropped.store(true, std::sync::atomic::Ordering::SeqCst);
             if self.session.upgrade().is_none() {
                 p.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(by) = self.state.lock().closed_by.clone() {
+                    *p.cancelled_by.lock() = Some(by);
+                }
             }
         }
         if let (Some(run), Some(session)) = (to_cancel, self.session.upgrade()) {
@@ -368,6 +378,13 @@ impl RunHandle {
     /// row says who stopped it ([`crate::ActivityEntry::cancelled_by`]).
     pub async fn cancel_by(&self, by: CancelledBy) -> Result<(), CancelError> {
         self.canceller().cancel_by(by).await
+    }
+
+    /// Says who closed what the run belongs to (a tab), just before the
+    /// handle is dropped: the drop's cancel then names them in the Activity
+    /// row. Nothing is sent by this itself.
+    pub fn closed_by(&self, by: CancelledBy) {
+        self.shared.state.lock().close_by(by);
     }
 
     /// A cancel that can be sent from another task (the handle stays with
@@ -665,6 +682,21 @@ mod tests {
         let bot = CancelledBy::Agent("LedgerBot".into());
         assert_eq!(s.cancel(true, Some(bot.clone())), Some(run(6)), "tried again");
         assert_eq!(s.stopped_by(run(6)), Some(bot), "the one whose request went");
+    }
+
+    #[test]
+    fn a_drop_names_who_closed_it() {
+        let (handle, probe) = RunHandle::for_test(SessionId::FIRST);
+        handle.closed_by(CancelledBy::User);
+        assert_eq!((probe.cancels(), probe.cancelled_by()), (0, None), "saying so sends nothing");
+        drop(handle);
+        assert_eq!((probe.cancels(), probe.cancelled_by()), (1, Some(CancelledBy::User)));
+        let mut s = RunState::default();
+        s.start();
+        assert!(s.statement_started(run(1), false));
+        s.close_by(CancelledBy::User);
+        assert_eq!(s.drop_handle(true), Some(run(1)));
+        assert_eq!(s.stopped_by(run(1)), Some(CancelledBy::User));
     }
 
     #[test]
