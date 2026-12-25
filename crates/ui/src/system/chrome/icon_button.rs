@@ -37,6 +37,10 @@
 //! - `pressed` also tells assistive technology that the button is a toggle
 //!   (Word wrap on or off), unless the button opens a menu or reports
 //!   `expanded`, where pressed only means "open".
+//!
+//! [`IconButton::reached_by`] (board "close-connection") draws the inline or
+//! labelled role as it looks under the pointer or with the keyboard on it,
+//! for a board, which has neither. A screen never calls it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -48,7 +52,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, v_flex};
 use gpui_kit::{
     Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::system::{CountBadge, OnClick, ProgressBar, RevealLabel, Tone, words};
@@ -66,6 +70,15 @@ enum Role {
     Rail,
     /// The narrow ▾ beside a bar button (Copy's "Copy as…").
     MenuPart,
+}
+
+/// What has reached a button that a board draws in a fixed state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The pointer is on it.
+    Pointer,
+    /// The keyboard is on it.
+    Keyboard,
 }
 
 /// What a bar button's menu holds, built when it opens.
@@ -125,6 +138,8 @@ pub struct IconButton {
     fixed: bool,
     /// Drawn in place of the icon (the rail only).
     mark: Option<BrandMark>,
+    /// A board's fixed hover or focus state.
+    reached: Option<Reach>,
 }
 
 impl IconButton {
@@ -161,7 +176,16 @@ impl IconButton {
             toggle: false,
             fixed: false,
             mark: None,
+            reached: None,
         }
+    }
+
+    /// Drawn as it looks under the pointer or with the keyboard on it, for a
+    /// board's fixed state. For the inline and labelled roles; the size does
+    /// not change.
+    pub fn reached_by(mut self, reach: Reach) -> Self {
+        self.reached = Some(reach);
+        self
     }
 
     /// A command that shows its words beside the icon (Copy all, Add row,
@@ -641,6 +665,21 @@ impl RenderOnce for IconButton {
             }
             None => button.into_any_element(),
         };
+        let element = match self.reached {
+            None => element,
+            Some(reach) => {
+                let theme = cx.theme();
+                let (radius, hover, ring) = (theme.radius, theme.secondary_hover, theme.ring);
+                let drawn = div().relative().flex().flex_none().rounded(radius);
+                match reach {
+                    Reach::Pointer => drawn.bg(hover).child(element).into_any_element(),
+                    Reach::Keyboard => drawn
+                        .child(element)
+                        .child(div().id(SharedString::from(format!("{id}-focus"))).test_support().absolute().inset_0().rounded(radius).border_1().border_color(ring))
+                        .into_any_element(),
+                }
+            }
+        };
         match rich {
             Some((title, lines)) => div()
                 .id(SharedString::from(format!("{id}-tip")))
@@ -955,6 +994,36 @@ mod tests {
             assert_eq!(window.find("settings").label(), Some("Terminal settings for zsh"));
             assert_eq!(window.find("raw").label(), Some("Raw results"));
         });
+    }
+
+    /// Board "close-connection": the states a board draws keep the button's
+    /// size, name and click; only the keyboard's has a ring.
+    #[gpui_kit::test]
+    fn a_drawn_state_keeps_the_size_the_name_and_the_click(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let (a, b, c) = (seen.clone(), seen.clone(), seen.clone());
+            gpui_kit::component::h_flex()
+                .child(IconButton::new("rest", AppIcon::Close, "Close Shop").tone(Tone::Muted).on_click(move |_, _, _| a.set(a.get() + 1)))
+                .child(IconButton::new("over", AppIcon::Close, "Close Shop").reached_by(Reach::Pointer).on_click(move |_, _, _| b.set(b.get() + 10)))
+                .child(IconButton::new("keys", AppIcon::Close, "Close Shop").reached_by(Reach::Keyboard).on_click(move |_, _, _| c.set(c.get() + 100)))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let size = window.find("rest").bounds().size;
+            for id in ["rest", "over", "keys"] {
+                assert_eq!(window.find(id).label(), Some("Close Shop"));
+                assert_eq!(window.find(id).bounds().size, size, "{id}");
+            }
+            assert_eq!(window.find("keys-focus").bounds().size, size, "the ring is around the button");
+        });
+        harness::act(cx, window, |window, cx| {
+            window.click("rest", cx);
+            window.click("over", cx);
+            window.click("keys", cx);
+        });
+        assert_eq!(clicks.get(), 111);
     }
 
     /// A pressed toggle tells assistive technology whether it is on; a button

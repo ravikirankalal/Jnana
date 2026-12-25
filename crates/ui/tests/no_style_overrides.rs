@@ -28,7 +28,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "IconButton::new",
         &[
             "tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip", "shortcut", "reveal_on_hover", "dropdown_menu", "dropdown_menu_with_anchor",
-            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "badge",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "badge", "reached_by",
         ],
     ),
     ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip"]),
