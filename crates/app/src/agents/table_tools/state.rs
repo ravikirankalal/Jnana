@@ -48,6 +48,7 @@ fn snapshot(tab: &Entity<QueryTab>, cx: &App) -> Snapshot {
         // the same slot is a reconnect.
         server: tab.read(cx).session_key_or_primary(cx).and_then(|key| Some((format!("{key:?}"), jnana_query::txn::session_pid(key, cx)?))),
         grid: controls.agent_grid().map(|id| id.as_u64()),
+        stop: tab.read(cx).stop_id(),
     }
 }
 
@@ -57,7 +58,7 @@ fn observe(tab: &Entity<QueryTab>, by_gone: &Who, cx: &mut App) {
     let mut now = snapshot(tab, cx);
     let (versions, last) = cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default();
     // With no grid for a moment, the next one is still another.
-    now.grid = now.grid.or(last.grid);
+    now.grid = now.grid.or(last.grid.filter(|_| now.stop == last.stop));
     for (by, change) in tab_state::changed(last, &now, by_gone) {
         versions.record(by, change);
     }
@@ -133,12 +134,12 @@ pub(super) fn absorb(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App) {
     let (name, session) = me_and_session(client, cx);
     let mut now = snapshot(tab, cx);
     let (versions, last) = cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default();
-    now.grid = now.grid.or(last.grid);
+    now.grid = now.grid.or(last.grid.filter(|_| now.stop == last.stop));
     let me = Who::Agent { session, name };
     for (who, change) in tab_state::changed(last, &now, &me) {
         // A run of the query may be the user's: it is never taken as known
         // for row numbers.
-        let who = if change == TabChange::Rerun { who } else { me.clone() };
+        let who = if matches!(change, TabChange::Rerun | TabChange::Table) { who } else { me.clone() };
         versions.record(who, change);
     }
     *last = now;

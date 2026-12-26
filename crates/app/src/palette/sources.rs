@@ -829,7 +829,7 @@ pub fn gather(
             .iter()
             .filter(|c| c.id == *id)
             .flat_map(|c| c.tabs.iter())
-            .filter_map(|t| t.read(cx).table_target().map(|t| (t.schema().to_string(), t.name().to_string())))
+            .filter_map(|t| t.read(cx).home_target().map(|t| (t.schema().to_string(), t.name().to_string())))
             .collect();
         let (objects, favorites) = jnana_explorer::favorites_first(*id, snapshot.objects.clone(), cx);
         let conn_name: SharedString = names.get(id).cloned().unwrap_or_default().into();

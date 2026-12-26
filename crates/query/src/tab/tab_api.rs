@@ -119,6 +119,7 @@ impl QueryTab {
         let before = self.connection(cx);
         let after = connection.or_else(|| ConnectionRegistry::global(cx).read(cx).active());
         if before != after {
+            self.forget_other_stops();
             // What the tab holds on the old connection goes back to its pool
             // (closed when a transaction or session state is on it).
             self.end_wait(cx);

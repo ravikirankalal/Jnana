@@ -291,3 +291,52 @@ fn a_quit_writes_the_session_once_and_then_nothing(cx: &mut TestAppContext) {
     cx.quit();
     assert!(ui.workspace.read_with(cx, |ws, _| ws.is_leaving()), "the quit observer ran");
 }
+
+/// Follows a key from the front table tab to customers (phase 33).
+fn follow_to_customers(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>) {
+    let target = jnana_query::TableTarget::new("public", "customers");
+    let filter = jnana_db::sql::Filter::new("id", "int4", jnana_db::sql::FilterOp::Eq, "1");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.follow_to(target, vec![filter], "id = 1", window, cx)));
+}
+
+fn on_show(tab: &Entity<QueryTab>, cx: &mut TestAppContext) -> (Option<String>, String) {
+    tab.read_with(cx, |t, _| (t.table_target().map(|t| t.name().to_string()), t.title().to_string()))
+}
+
+#[gpui_kit::test]
+fn choosing_the_home_table_returns_to_the_start_of_its_trail(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let orders = ui.open_table(cx, "public", "orders");
+    follow_to_customers(&ui, cx, &orders);
+    assert_eq!(on_show(&orders, cx), (Some("customers".into()), "orders › customers".into()));
+    assert_eq!(ui.revealed(cx), Some(("public".into(), "customers".into())), "the sidebar points at the table shown");
+
+    let chosen = ui.open_table(cx, "public", "orders");
+    assert_eq!(chosen, orders, "still the orders tab");
+    assert_eq!(on_show(&orders, cx), (Some("orders".into()), "orders".into()));
+    assert_eq!(orders.read_with(cx, |t, _| t.stops().len()), 2, "the way forward is kept");
+
+    // The table followed to gets a tab of its own.
+    assert_ne!(ui.open_table(cx, "public", "customers"), orders);
+}
+
+#[gpui_kit::test]
+fn a_followed_tab_comes_back_on_its_home_table(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let orders = ui.open_table(cx, "public", "orders");
+    follow_to_customers(&ui, cx, &orders);
+    close(&ui, cx, id);
+    reopen(&ui, cx, id);
+    assert!(kinds(&ui, cx).contains(&"table orders".to_string()));
+    let back = ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |q, _| q.table_target().is_some())).expect("the table tab is back");
+    assert_eq!(on_show(&back, cx), (Some("orders".into()), "orders".into()));
+    assert_eq!(back.read_with(cx, |t, cx| t.table_state(cx)).map(|s| s.filters.len()), Some(0), "not the followed table's filter");
+
+    // The same for a closed tab reopened.
+    let tab = ui.open_table(cx, "public", "orders");
+    follow_to_customers(&ui, cx, &tab);
+    ui.press(cx, "secondary-w");
+    ui.press(cx, "secondary-shift-t");
+    assert_eq!(on_show(&ui.front(cx), cx), (Some("orders".into()), "orders".into()));
+}

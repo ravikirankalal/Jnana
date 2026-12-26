@@ -409,7 +409,7 @@ impl Workspace {
             .map(|(ix, tab)| {
                 let title = titles[ix].clone();
                 let label = labels.get(&tab.entity_id()).cloned().unwrap_or_else(|| title.clone());
-                let table = tab.read(cx).table_target().cloned();
+                let table = tab.read(cx).home_target().cloned();
                 let file = tab.read(cx).file_path().map(jnana_scripts::display_path);
                 let scratch = conn.is_scratch(tab);
                 let tip: SharedString = match (&table, file) {

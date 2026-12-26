@@ -47,7 +47,8 @@ impl Workspace {
     pub(super) fn note_closed(&mut self, tab: &Entity<QueryTab>, cx: &mut Context<Self>) {
         let t = tab.read(cx);
         let Some(connection) = t.connection(cx) else { return };
-        let closed = if let Some(target) = t.table_target() {
+        // A table tab comes back on its home table, whatever its trail showed.
+        let closed = if let Some(target) = t.home_target() {
             Closed::Table { schema: target.schema().to_string(), name: target.name().to_string() }
         } else if let Some(path) = t.file_path() {
             Closed::File(path.to_path_buf())

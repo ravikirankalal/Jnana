@@ -266,7 +266,12 @@ impl Workspace {
     ) -> Option<(Entity<jnana_query::QueryTab>, bool)> {
         jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
         let target = jnana_query::TableTarget::new(schema.to_string(), name.to_string());
-        let existing = self.conns.get(connection).and_then(|c| c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned());
+        // A tab off on its trail with open changes is left alone (an agent
+        // asks the user nothing): the table gets another tab.
+        let existing = self.find_table_tab(connection, &target, cx).filter(|q| {
+            let q = q.read(cx);
+            q.stop_at() == 0 || q.may_leave_stop(cx)
+        });
         let (tab, opened) = self.holding_view(window, cx, |this, window, cx| {
             if let Some(tab) = existing {
                 this.open_table_tab(connection, schema.to_string().into(), name.to_string().into(), window, cx);

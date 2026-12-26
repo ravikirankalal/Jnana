@@ -79,6 +79,7 @@ impl QueryTab {
         // The grid's table query bar and Edit toggle follow the same table,
         // whichever way the tab opened (Database, a script, Scripts view).
         self.results_ui.update(cx, |controls, cx| controls.set_table(engine, target.schema(), target.name(), cx));
+        self.trail = super::trail::TableTrail::start(target.clone());
         self.table = Some(TableTab { target, sql: sql.into() });
         self.update_title(cx);
     }

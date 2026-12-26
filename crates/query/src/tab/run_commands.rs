@@ -164,6 +164,12 @@ impl QueryTab {
         // tokio: this is the moment the tab decided to cancel, and the only
         // point a headless test can see.
         self.cancel_requests += 1;
+        // A read still loading on a table left behind ends at once, and its
+        // stop says so.
+        if self.running.is_some() && !self.running_here() {
+            self.drop_table_run(by, cx);
+            return;
+        }
         self.pending = None;
         if self.waiting.is_some() {
             self.confirm_stop = None;

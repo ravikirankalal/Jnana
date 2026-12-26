@@ -1155,9 +1155,21 @@ impl Workspace {
         self.user_acted(cx);
     }
 
-    /// Brings the table tab of `schema.name` on `connection` to the front,
-    /// opening one (which runs its table query) when there is none; a table
-    /// has at most one table tab per connection.
+    /// The table tab of `target` on `connection` (its home table, whatever
+    /// its trail shows): one already on it, else one that can go back
+    /// without asking.
+    pub(crate) fn find_table_tab(&self, connection: Uuid, target: &TableTarget, cx: &App) -> Option<Entity<QueryTab>> {
+        let of: Vec<&Entity<QueryTab>> = self.conns.get(connection)?.all().filter(|q| q.read(cx).home_target() == Some(target)).collect();
+        of.iter()
+            .find(|q| q.read(cx).stop_at() == 0)
+            .or_else(|| of.iter().find(|q| q.read(cx).may_leave_stop(cx)))
+            .or(of.first())
+            .map(|q| (*q).clone())
+    }
+
+    /// Brings the table tab of `schema.name` on `connection` to the front, at
+    /// the start of its trail, opening one (which runs its table query) when
+    /// there is none. A table is the home of one tab per connection.
     pub fn open_table_tab(
         &mut self,
         connection: Uuid,
@@ -1170,15 +1182,15 @@ impl Workspace {
             return;
         }
         let target = TableTarget::new(schema, name);
-        let existing = self.conns.get(connection).and_then(|c| {
-            c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned()
-        });
+        let existing = self.find_table_tab(connection, &target, cx);
         self.leave_start_page(cx);
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
+            // Chosen again after following a key: back to the start.
+            tab.update(cx, |tab, cx| tab.go_to_stop(0, window, cx));
             cx.notify();
             return;
         }
@@ -1256,7 +1268,7 @@ impl Workspace {
         let front = self.active_tab().cloned();
         let file = front.as_ref().and_then(|tab| scripts::tab_file(tab, cx));
         let note = match (&front, &file) {
-            (Some(tab), None) => tab.read(cx).table_target().map(|t| t.name().clone()),
+            (Some(tab), None) => tab.read(cx).home_target().map(|t| t.name().clone()),
             _ => None,
         };
         let open: Vec<std::path::PathBuf> = self
@@ -1402,6 +1414,11 @@ impl Workspace {
                 if t.is_running() && !t.is_agent_run() && !t.is_table_tab() {
                     this.dismiss_closed_note(cx);
                 }
+            }
+            // Its trail shows another table: the inspector and the sidebar
+            // point at that one.
+            if matches!(event, QueryTabEvent::StopChanged) && this.active_tab() == Some(&tab) {
+                this.sync_table_context(cx);
             }
             // The waiting panel's links: the connection's popover, a tab.
             match event {

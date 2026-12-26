@@ -83,10 +83,13 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
 /// transaction ended (the user may have ended it already). `None`: the tab is
 /// no table tab.
 pub(in crate::agents) async fn wait_end(client: ClientId, tab: &Entity<QueryTab>, wait: Duration, cx: &mut AsyncApp) -> Option<Value> {
-    let open = |cx: &mut AsyncApp| cx.update(|cx| tab.read(cx).results_controls().read(cx).uncommitted_changes().0 > 0);
     if !cx.update(|cx| tab.read(cx).is_table_tab()) {
         return None;
     }
+    // Those of the table on show now: the user may follow a key once they
+    // are ended, and how they ended is still told.
+    let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
+    let open = |cx: &mut AsyncApp| cx.update(|cx| controls.read(cx).uncommitted_changes().0 > 0);
     let was_open = open(cx);
     let under = cx.update(|cx| under_way(client, tab, cx));
     let begun = Instant::now();
@@ -95,7 +98,7 @@ pub(in crate::agents) async fn wait_end(client: ClientId, tab: &Entity<QueryTab>
     }
     let waiting = open(cx);
     let me = cx.update(|cx| me_and_session(client, cx).1);
-    let end = if waiting { None } else { cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_last_end().cloned()) };
+    let end = if waiting { None } else { cx.update(|cx| controls.read(cx).agent_last_end().cloned()) };
     // How it ended: never "ended" where nothing is known to have landed.
     let status = match &end {
         _ if waiting => "pending",

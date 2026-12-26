@@ -26,6 +26,7 @@
 //!   ghost, history_ui, statements_dialog, log, log_ui, output_tabs, not_sent,
 //!   waiting, sqlplus,
 //!   table_tab: one feature each, as their own headers say
+//! - trail: the tables a table tab went through by foreign key
 //!
 //! Not here: the results grid (`crate::grid`), the table query bar
 //! (`crate::table_query`), the database (`jnana_db`).
@@ -132,6 +133,10 @@ mod sqlplus;
 pub use sqlplus::SqlPlusStop;
 mod tab_api;
 mod table_api;
+mod trail;
+pub use trail::TableStop;
+#[cfg(test)]
+mod trail_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -213,6 +218,9 @@ pub enum QueryTabEvent {
     /// The strip's Stop while an agent's call waits or runs in this table
     /// tab: the app stops it, whatever it is waiting for.
     StopAgentCall,
+    /// A table tab shows another table of its trail
+    /// ([`QueryTab::table_target`]).
+    StopChanged,
     /// An agent's delete card opened in this tab ([`QueryTab::ask_delete`]):
     /// Needs you counts it.
     DeleteAsked,
@@ -337,8 +345,8 @@ pub struct OutputReceipt {
     pub output: Vec<String>,
 }
 
-/// The table a table tab is tied to for its whole life (schema and name, as
-/// the server spells them), whatever SQL is typed below its table query.
+/// A table of a table tab (schema and name, as the server spells them): the
+/// one it is tied to for its whole life, or one its trail went on to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TableTarget {
     schema: SharedString,
@@ -434,6 +442,9 @@ struct Running {
     /// The engine of the session it runs on.
     engine: Engine,
     handle: Option<RunHandle>,
+    /// The table tab's stop it was started on: its events go there
+    /// (0 in a query tab).
+    stop: u64,
     /// The connection can't cancel: Cancel is off, Esc does nothing.
     cancel_off: bool,
     cancelling: bool,
@@ -483,7 +494,16 @@ enum PanelSize {
 
 pub struct QueryTab {
     /// A table tab's table and its table query; `None` in a regular tab.
+    /// The one on show: this and the fields its stop owns are swapped by
+    /// [`trail`].
     table: Option<TableTab>,
+    /// The tables gone through by foreign key.
+    trail: trail::TableTrail,
+    /// Redraws the tab with the controls of a followed table.
+    controls_sub: Option<Subscription>,
+    /// The table on show was gone back to: the line says when its rows are
+    /// from.
+    came_back: bool,
     /// The editor's statements, numbered from 1 (kept in step with the text).
     statements: Statements,
     /// The statement ⌘↵ runs: the one at the cursor.
@@ -880,6 +900,9 @@ impl QueryTab {
         let log_view = cx.new(|cx| log_view::LogView::new(&this_tab, cx));
         let mut this = Self {
             table: None,
+            trail: Default::default(),
+            controls_sub: None,
+            came_back: false,
             statements: Statements::default(),
             cursor_statement: None,
             gutter_band,

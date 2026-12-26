@@ -23,7 +23,7 @@ impl QueryTab {
     /// (`None` while it runs or waits, and once it loaded). Table tabs only.
     pub fn load_problem(&self) -> Option<LoadProblem> {
         let table = self.table.as_ref()?;
-        if self.running.is_some() || self.waiting.is_some() || self.pending.is_some() || self.awaiting_reconnect.is_some() {
+        if self.running_here() || self.waiting.is_some() || self.pending.is_some() || self.awaiting_reconnect.is_some() {
             return None;
         }
         // A stop that kept rows leaves the grid up: they are not the problem.
@@ -44,7 +44,7 @@ impl QueryTab {
     /// lost (then loads: a read, so it is safe), else runs the table query
     /// again as the bar says now.
     pub fn retry_table_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_none() || self.running.is_some() || self.awaiting_reconnect.is_some() {
+        if self.table.is_none() || self.running_here() || self.awaiting_reconnect.is_some() {
             return;
         }
         let lost = self.connection(cx).is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_lost(id));
@@ -144,9 +144,16 @@ impl QueryTab {
                 let grid = self.render_table_body(cx);
                 // An agent waiting on this tab's transaction is said on the strip.
                 let waiter = self.commit_waiter.as_ref().map(|(agent, _)| agent.clone());
+                // Rows gone back to say when they were read.
+                let from = self
+                    .results_ui
+                    .read(cx)
+                    .loaded_at(cx)
+                    .filter(|_| self.came_back)
+                    .map(|at| SharedString::from(format!("from {}", at.format("%H:%M"))));
                 let (above, below) = self.results_ui.update(cx, |c, cx| {
                     c.set_commit_waiter(waiter);
-                    (c.render_above(cx), c.render_below(None, None, cx))
+                    (c.render_above(cx), c.render_below(from, None, cx))
                 });
                 v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(grid)).child(below).into_any_element()
             }
@@ -160,6 +167,7 @@ impl QueryTab {
         let load_failed = self.load_problem().is_some();
         let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(load_failed, cx));
         let tabs = self.result_tabs(None, cx);
+        let trail = self.render_trail(cx);
         v_flex()
             .key_context(jnana_ui::actions::QUERY_CONTEXT)
             .size_full()
@@ -205,6 +213,7 @@ impl QueryTab {
                     .children(self.render_agent_strip(cx))
                     .children(self.render_lost_strip(cx))
                     .children(self.render_commit_strip(cx))
+                    .children(trail)
                     .children(query_block)
                     .child(tabs)
                     .child(

@@ -437,6 +437,16 @@ impl ResultsControls {
         self.table_sql()
     }
 
+    /// Another table of the trail takes the tab: what floats over this one
+    /// closes, and a page on its way stops (`Some`: what to say of it).
+    pub(crate) fn put_away(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.filters_open = false;
+        self.views_open = false;
+        self.views_menu = None;
+        self.column_menu = None;
+        self.stop_page(&jnana_db::CancelledBy::User, cx)
+    }
+
     /// Edit mode is on.
     pub fn is_edit_mode(&self) -> bool {
         self.editing
