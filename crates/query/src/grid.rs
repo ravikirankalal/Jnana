@@ -34,6 +34,7 @@
 //! - saved: what an edit that ran does to the rows, and what is kept of them
 //! - tab_edit: Tab, Enter and the arrows from the cell being typed into
 //! - header: a table tab's marked header and the column menu
+//! - keys: where foreign keys lead from the cells and headers, and the follow raised
 //! - delegate: the `TableDelegate` impl, drawing columns, headers, cells, rows
 //! - still: a grid as one element while nothing is at it or while it scrolls
 //!
@@ -88,6 +89,9 @@ mod edits;
 mod field;
 use field::Field;
 mod header;
+mod keys;
+pub use keys::{Follow, FollowEvent, FollowHandler, FollowKey};
+pub(crate) use keys::{Offer, pointing_at};
 mod new_rows;
 mod open;
 mod places;
@@ -164,6 +168,10 @@ pub enum EmptyNote {
     Filtered { filters: usize, table: String },
     /// The table has no rows.
     EmptyTable(String),
+    /// A key was followed to a row of `table` that isn't there
+    /// (`condition`: "id = 118"), from a row of `back`. `uncommitted`: from
+    /// a tab with changes open, which this one can't see.
+    NoRow { table: String, condition: String, back: String, uncommitted: bool },
 }
 
 /// What the empty state says: its title, one line, and whether it offers
@@ -270,6 +278,8 @@ pub struct ResultsGrid {
     on_request: Option<RequestHandler>,
     /// A table tab's headers; `None` in a query tab.
     marks: Option<HeaderMarks>,
+    /// A table tab's foreign keys and who follows them.
+    keys: keys::GridKeys,
     /// The data columns in the order the user moved them to (a table
     /// tab's Move left / right and header drags); `None`: the server's.
     moved: Option<Vec<usize>>,
@@ -336,6 +346,7 @@ impl ResultsGrid {
             empty_state: true,
             on_request: None,
             marks: None,
+            keys: Default::default(),
             moved: None,
             hovered_header: None,
             header_menu: None,
@@ -497,6 +508,14 @@ impl ResultsGrid {
             },
             Some(EmptyNote::EmptyTable(table)) => {
                 EmptyText { title: format!("{table} is empty"), line: "The table has no rows yet.".into(), clear_filters: false }
+            }
+            Some(EmptyNote::NoRow { table, condition, back, uncommitted }) => {
+                // No cause is claimed: the row may be gone, or not ours to see.
+                let mut line = format!("The {back} row points to it. It may be deleted, or hidden from you.");
+                if *uncommitted {
+                    line.push_str(" Rows not committed can’t be seen from another tab.");
+                }
+                EmptyText { title: format!("No {table} row with {condition}"), line, clear_filters: false }
             }
             None => EmptyText {
                 title: "No rows".into(),

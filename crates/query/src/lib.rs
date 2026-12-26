@@ -36,7 +36,7 @@ pub mod views;
 
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat, not_shown_note};
-pub use grid::{EmptyNote, EmptyText, GridRequest, RequestHandler, ResultsGrid};
+pub use grid::{EmptyNote, EmptyText, Follow, FollowEvent, FollowHandler, FollowKey, GridRequest, RequestHandler, ResultsGrid};
 pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;

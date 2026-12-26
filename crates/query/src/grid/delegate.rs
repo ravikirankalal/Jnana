@@ -60,6 +60,13 @@ impl TableDelegate for ResultsGrid {
             Some(handler) if text.clear_filters => state.action("empty-clear-filters", "Clear filters", move |_, window, cx| handler(GridRequest::ClearFilters, window, cx)),
             _ => state,
         };
+        // A followed row that isn't there: the way back.
+        let state = match (&self.empty_note, self.way_back()) {
+            (Some(EmptyNote::NoRow { back, .. }), Some(follow)) => {
+                state.action("empty-back", format!("Back to {back}"), move |_, window, cx| follow(FollowEvent::Back, window, cx))
+            }
+            _ => state,
+        };
         v_flex().size_full().items_center().justify_center().child(state).into_any_element()
     }
 
@@ -404,6 +411,11 @@ impl TableDelegate for ResultsGrid {
         if self.editor.as_ref().is_some_and(|e| e.cell == (r, c)) {
             return self.render_open_cell(c, window, cx);
         }
+        // The pointed and the selected cell alone may have a foreign key's
+        // arrow; for every other cell this is one comparison. What fills the
+        // cell then starts after it.
+        let way = self.way_at(row_ix, col_ix);
+        let left = if way.is_some() { rems(1.6).to_pixels(window.rem_size()) } else { pad.left };
         // What the cell shows: a typed value over the row's.
         let mark = self.mark(r, c);
         let value = match mark.and_then(|m| m.typed.as_ref()) {
@@ -445,13 +457,17 @@ impl TableDelegate for ResultsGrid {
             let tick = if self.right_aligned(kind) { tick.numeric() } else { tick };
             // A value an agent committed keeps its bar (board `saved-rows`).
             let by_agent = self.agent_of_cell(r, c).is_some().then(|| agent_bar(cx));
-            return div()
+            let cell = div()
                 .absolute()
                 .inset_0()
                 .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)))
                 .child(tick)
                 .children(by_agent)
                 .into_any_element();
+            return match way {
+                Some(way) => self.render_way(cell, row_ix, col_ix, way, cx),
+                None => cell,
+            };
         }
         // Changes and find matches fill the whole cell: the content then lies
         // over its padding instead of sitting inside it.
@@ -461,7 +477,7 @@ impl TableDelegate for ResultsGrid {
             .overflow_hidden()
             .items_center()
             .map(|this| match tint.is_some() || look.is_some() {
-                true => this.absolute().inset_0().pl(pad.left).pr(pad.right),
+                true => this.absolute().inset_0().pl(left).pr(pad.right),
                 false => this.w_full().h_full(),
             })
             .when_some(tint, |this, tint| this.bg(tint))
@@ -470,9 +486,13 @@ impl TableDelegate for ResultsGrid {
             .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)))
             .when_some(look.and_then(|l| l.ink(cx)), |this, ink| this.text_color(ink))
             .when(look.is_some_and(EditLook::struck), |this| this.line_through());
-        match text {
+        let cell = match text {
             None => cell.italic().text_color(muted).child(self.no_value(r, c)).into_any_element(),
             Some(text) => cell.child(div().truncate().child(text)).into_any_element(),
+        };
+        match way {
+            Some(way) => self.render_way(cell, row_ix, col_ix, way, cx),
+            None => cell,
         }
     }
 

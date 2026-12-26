@@ -797,6 +797,10 @@ pub struct FakeMeta {
     connect_error: Arc<Mutex<Option<String>>>,
     /// The next read finds the session lost ([`FakeMeta::lose_connection`]).
     lose_next: Arc<std::sync::atomic::AtomicBool>,
+    /// What [`FakeMeta::foreign_keys`] answers ([`FakeMeta::set_foreign_keys`]).
+    keys: Mutex<Vec<crate::catalog::ForeignKey>>,
+    /// Foreign key reads fail with this message.
+    keys_error: Arc<Mutex<Option<String>>>,
 }
 
 /// What a read on a lost [`FakeMeta`] session answers: the message a real
@@ -836,7 +840,20 @@ impl FakeMeta {
             objects_error: Arc::default(),
             connect_error,
             lose_next: Arc::default(),
+            keys: Mutex::default(),
+            keys_error: Arc::default(),
         }
+    }
+
+    /// The foreign keys from now on; a read answers those of its schema.
+    pub fn set_foreign_keys(&self, keys: Vec<crate::catalog::ForeignKey>) {
+        *self.keys.lock() = keys;
+    }
+
+    /// Foreign key reads fail with `error` from now on (`None`: they answer
+    /// again).
+    pub fn fail_foreign_keys(&self, error: Option<&str>) {
+        *self.keys_error.lock() = error.map(str::to_string);
     }
 
     /// Object lists fail with `error` from now on (`None`: they answer
@@ -898,6 +915,7 @@ impl FakeMeta {
         let started = self.started.clone();
         let rx = self.release.subscribe();
         let objects = matches!(key, MetaKey::Objects);
+        let keys_error = matches!(key, MetaKey::ForeignKeys(_)).then(|| self.keys_error.clone());
         let (objects_error, lose_next, shared) = (self.objects_error.clone(), self.lose_next.clone(), self.scheduler.shared.clone());
         let work: JobFn = Arc::new(move |_| {
             let (started, label, out, mut rx) = (started.clone(), label.clone(), out.clone(), rx.clone());
@@ -910,7 +928,7 @@ impl FakeMeta {
             } else if objects {
                 objects_error.lock().clone()
             } else {
-                None
+                keys_error.as_ref().and_then(|e| e.lock().clone())
             };
             Box::pin(async move {
                 started.lock().push(label);
@@ -973,10 +991,12 @@ impl FakeMeta {
         })
     }
 
-    /// Like `Connection::foreign_keys`: none.
+    /// Like `Connection::foreign_keys`: those of
+    /// [`FakeMeta::set_foreign_keys`] (none until set).
     pub fn foreign_keys(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<crate::catalog::ForeignKey>>> {
         let key = MetaKey::ForeignKeys(schema.map(str::to_string));
-        self.gated(key, format!("foreign keys of {}", schema.unwrap_or("*")), r, MetaOutput::ForeignKeys(Arc::default()), |o| match o {
+        let held = self.keys.lock().iter().filter(|k| schema.is_none_or(|s| k.from.0 == s)).cloned().collect();
+        self.gated(key, format!("foreign keys of {}", schema.unwrap_or("*")), r, MetaOutput::ForeignKeys(Arc::new(held)), |o| match o {
             MetaOutput::ForeignKeys(k) => Some(k),
             _ => None,
         })

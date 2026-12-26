@@ -65,7 +65,7 @@ use gpui_kit::{
 use jnana_ui::AppPrefs;
 use jnana_ui::system::WhenSeen;
 
-use crate::grid::{ResultsGrid, StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
+use crate::grid::{ResultsGrid, StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, pointing_at, still_headers};
 
 mod edges;
 use edges::Edges;
@@ -406,11 +406,15 @@ impl Render for GridView {
                 .into_any_element()
         };
         let view = cx.entity();
+        // A table tab's keys: which cell the pointer is on, told by one
+        // listener for the whole grid.
+        let pointing_keys = (live && matches!(self.host, Host::Tab) && self.table.read(cx).delegate().follows_cells())
+            .then(|| pointing_at(&self.table, header));
         // Edit mode: what is changed past the grid's edges, over it. After the
         // grid, so it reads the scroll the grid has just laid out.
         let edges = (matches!(self.host, Host::Tab) && self.table.read(cx).delegate().is_editing())
             .then(|| div().absolute().inset_0().child(Edges::new(&self.table, header)));
-        div().relative().size_full().child(gestures(&self.pointing)).child(grid).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
+        div().relative().size_full().child(gestures(&self.pointing)).child(grid).children(pointing_keys).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             let width = Some(bounds.size.width);

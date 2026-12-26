@@ -256,6 +256,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
     });
     cx.set_global(GlobalRegistry(entity.clone()));
     crate::catalog::install(cx, &entity);
+    crate::keys::install(cx, &entity);
     // Pick up where the user left off: open the first saved connection.
     entity.update(cx, |this, cx| {
         if let Some(id) = this.active.filter(|_| restore) {

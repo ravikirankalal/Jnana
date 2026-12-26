@@ -41,6 +41,7 @@
 //! - saved: the rows the server read back put into the grid, and what is said
 //! - agent: an agent's filters, notes and reads in a table tab
 //! - column_menu, views_ui: the column menu and the recent Views list
+//! - keys: the table's foreign keys on its grid and in the line under it
 //!
 //! Not here: the grid itself (`crate::grid`), the edit's statements and
 //! transaction (`jnana_db`), the tab that holds the controls (`crate::tab`).
@@ -91,6 +92,7 @@ mod edit_stand_in;
 mod edit_view;
 mod filter_panel;
 mod journal;
+mod keys;
 mod paging;
 mod query_bar;
 mod render;
@@ -254,6 +256,10 @@ pub struct ResultsControls {
     aggregates: std::collections::HashMap<String, column_menu::RunningAggregate>,
     /// A table tab's column menu, open under a header's ⌄.
     column_menu: Option<column_menu::OpenColumnMenu>,
+    /// Who hears a follow from the grid (`keys`).
+    follow: Option<crate::grid::FollowHandler>,
+    /// What an empty result of this query means (`keys::set_landing`).
+    landing: Option<(TableQuery, EmptyNote)>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -272,6 +278,7 @@ impl ResultsControls {
                     this.query_changed(window, cx);
                 }
             }),
+            cx.observe(&jnana_connections::ForeignKeys::global(cx), |this, _, cx| this.keys_arrived(cx)),
         ];
         Self {
             tab,
@@ -303,6 +310,8 @@ impl ResultsControls {
             pending_view: None,
             aggregates: Default::default(),
             column_menu: None,
+            follow: None,
+            landing: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -483,6 +492,7 @@ impl ResultsControls {
         let find = self.find.read(cx).is_open().then(|| self.find.read(cx).query(cx));
         // Why the table query's result is empty: its filters, or the table.
         let empty_note = match (&self.table, from_table) {
+            (Some(_), true) if self.landing.as_ref().is_some_and(|(q, _)| *q == applied) => self.landing.as_ref().map(|(_, note)| note.clone()),
             (Some(t), true) if applied.filters.is_empty() => Some(EmptyNote::EmptyTable(t.target.name.clone())),
             (Some(t), true) => Some(EmptyNote::Filtered { filters: applied.filters.len(), table: t.target.name.clone() }),
             _ => None,
@@ -517,6 +527,7 @@ impl ResultsControls {
                 shown.has_more = more_on_server(table.read(cx).delegate(), shown.from_table, limit);
             }
             this.sync_find_label(cx);
+            this.keep_selected_way(&table, cx);
             // A cell left with a new value: its statement is next.
             this.take_typed(cx);
             // Pinned or hidden columns: the view on show follows (Q22-5).
@@ -543,6 +554,8 @@ impl ResultsControls {
         });
         self.paging = None;
         self.unread = None;
+        self.apply_keys(cx);
+        self.keep_selected_way(table, cx);
         // Your own results end edit mode (`allow_user_run` asked first).
         if !from_table {
             self.editing = false;
