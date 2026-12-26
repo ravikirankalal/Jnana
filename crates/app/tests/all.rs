@@ -27,6 +27,7 @@ mod cli;
 mod close_connection;
 mod connections;
 mod dialog_focus;
+mod follow_keys;
 mod frequently_opened;
 mod grid;
 mod import;

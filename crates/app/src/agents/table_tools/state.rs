@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Entity, EntityId, Global};
-use jnana_query::{PendingChange, PendingState, QueryTab};
+use jnana_query::{PendingChange, PendingState, QueryTab, TableTarget};
 use serde_json::{Value, json};
 
 use super::super::errors::{AgentError, Code, err};
@@ -71,6 +71,15 @@ pub(super) fn me_and_session(client: ClientId, cx: &App) -> (String, String) {
     (hub.agent_label(client).unwrap_or_else(|| "Agent".into()), hub.session_token(client).unwrap_or_default())
 }
 
+/// "public.orders", as `open_table` names it (the name alone without a
+/// schema).
+fn table_name(target: &TableTarget) -> String {
+    match target.schema().is_empty() {
+        true => target.name().to_string(),
+        false => format!("{}.{}", target.schema(), target.name()),
+    }
+}
+
 /// `tab_state` of `tab` as told to `client`, which has now seen it.
 pub(in crate::agents) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App) -> Value {
     let session = me_and_session(client, cx).1;
@@ -108,6 +117,10 @@ pub(in crate::agents) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx
     });
     let state = TabState {
         version: 0,
+        // The table on show, never just the tab's own.
+        table: f.table_target().map(table_name),
+        trail: f.stops().iter().map(|s| table_name(s.target())).collect(),
+        trail_at: f.stop_at(),
         held_by,
         production,
         edit_mode: controls.agent_editing(),

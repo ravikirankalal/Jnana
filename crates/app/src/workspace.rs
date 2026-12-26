@@ -1200,6 +1200,36 @@ impl Workspace {
         self.add_tab(connection, tab, window, cx);
     }
 
+    /// A followed key in a tab of its own, filtered: always a new one, so a
+    /// tab already open on the table is never filtered again. `note`: what it
+    /// means when no row comes. A landing is no recent view, and is not
+    /// counted for Frequently opened.
+    pub fn open_followed(
+        &mut self,
+        connection: Uuid,
+        target: TableTarget,
+        filters: Vec<jnana_db::sql::Filter>,
+        note: Option<jnana_query::EmptyNote>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ConnectionRegistry::global(cx).read(cx).profile(connection).is_none() {
+            return;
+        }
+        self.leave_start_page(cx);
+        self.open_conn_tab(connection, window, cx);
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        let tab = cx.new(|cx| QueryTab::new_table(connection, target, window, cx));
+        // Before its first run, which is still queued: it runs filtered, and
+        // is a landing from the start.
+        let state = jnana_query::TableState { filters, ..Default::default() };
+        tab.update(cx, |tab, cx| {
+            tab.set_table_state(state, window, cx);
+            tab.results_controls().update(cx, |controls, cx| controls.set_landing(note, cx));
+        });
+        self.add_tab(connection, tab, window, cx);
+    }
+
     /// Brings the table tab the inspector's details come from to the front.
     fn go_to_last_table_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.active_id().and_then(|id| self.last_table_tab_of(id)) else { return };
@@ -1424,6 +1454,13 @@ impl Workspace {
             match event {
                 QueryTabEvent::ShowConnections(id) => this.show_pool_popover(*id, window, cx),
                 QueryTabEvent::ShowTab(tab) => this.show_tab(*tab, window, cx),
+                // Phase 33: a followed key in a new tab. `said` names the
+                // trail's rows, and a new tab has no trail.
+                QueryTabEvent::OpenFollowed { target, filters, note, .. } => {
+                    if let Some(connection) = tab.read(cx).connection(cx) {
+                        this.open_followed(connection, target.clone(), filters.clone(), note.clone(), window, cx);
+                    }
+                }
                 QueryTabEvent::ShowAgentStep(step) => {
                     if let Some(connection) = tab.read(cx).connection(cx) {
                         this.show_agent_step(connection, *step, window, cx);
@@ -1810,9 +1847,35 @@ impl Workspace {
         self.set_inspector_visible(show, cx);
     }
 
-    /// Back (or forward) to the query tab visited before (or after), bringing
-    /// its connection forward when it is another one.
+    /// The table tab in front, when its trail has a table before (or after)
+    /// the one on show: Back (or Forward) goes there first. With it, that
+    /// table's name.
+    fn trail_step(&self, forward: bool, cx: &App) -> Option<(Entity<QueryTab>, SharedString)> {
+        if self.start_page_open() || self.front_terminal().is_some() {
+            return None;
+        }
+        let tab = self.active_tab()?;
+        let t = tab.read(cx);
+        let to = if forward { t.stop_at() + 1 } else { t.stop_at().checked_sub(1)? };
+        let name = t.stops().get(to)?.target().name().clone();
+        Some((tab.clone(), name))
+    }
+
+    /// Whether Back (or Forward) has anywhere to go.
+    fn can_navigate(&self, forward: bool, cx: &App) -> bool {
+        self.trail_step(forward, cx).is_some() || if forward { self.nav.can_go_forward() } else { self.nav.can_go_back() }
+    }
+
+    /// Back (or forward): along the front table tab's trail while it has
+    /// somewhere to go, then to the query tab visited before (or after),
+    /// bringing its connection forward when it is another one.
     fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((tab, _)) = self.trail_step(forward, cx) {
+            tab.update(cx, |tab, cx| if forward { tab.step_forward(window, cx) } else { tab.step_back(window, cx) });
+            self.user_acted(cx);
+            cx.notify();
+            return;
+        }
         loop {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };

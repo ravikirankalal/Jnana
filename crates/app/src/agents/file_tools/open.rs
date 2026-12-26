@@ -91,6 +91,14 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     let note = cx.update(|cx| crate::agents::table_tools::run_note(client, args, cx));
+    // A tab of the table that followed a foreign key, and what it shows.
+    let followed = cx.update(|cx| {
+        let target = jnana_query::TableTarget::new(schema.clone(), name.clone());
+        let tab = ws.read(cx).find_table_tab(connection, &target, cx)?;
+        let q = tab.read(cx);
+        let shows = q.table_target().filter(|_| q.stop_at() > 0)?;
+        Some((tab.entity_id(), format!("{}.{}", shows.schema(), shows.name())))
+    });
     let (file, opened_now) = cx
         .update_window(t.window, |_, window, cx| {
             let opened = ws.update(cx, |w, cx| w.open_agent_table(connection, &schema, &name, &agent, window, cx));
@@ -138,6 +146,15 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
             out["rows"] = Value::Null;
             out["message"] = json!("The table's tab is open; its rows haven't shown yet. table_read reads them.");
         }
+    }
+    // Never silently moved, or silently doubled.
+    if let Some((was, shows)) = followed {
+        let moved = match was == file.entity_id() {
+            true => format!("This tab had followed a foreign key to {shows}; it shows {table} again."),
+            false => format!("The tab already open on {table} shows {shows}, reached by a foreign key, with work there that stays as it is: this is another tab."),
+        };
+        let message = out["message"].as_str().map_or_else(|| moved.clone(), |said| format!("{said} {moved}"));
+        out["message"] = json!(message);
     }
     out["tab_state"] = cx.update(|cx| crate::agents::table_tools::state_json(client, &file, cx));
     Ok(out)

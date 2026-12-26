@@ -349,6 +349,12 @@ pub struct Waiting {
 #[derive(Debug, Default, Clone)]
 pub struct TabState {
     pub version: u64,
+    /// The table on show ("public.orders"), which rows and keys are of.
+    pub table: Option<String>,
+    /// The tables a tab went through by foreign key, its own first, and which
+    /// of them is on show; told once there is more than one.
+    pub trail: Vec<String>,
+    pub trail_at: usize,
     pub held_by: Option<Who>,
     pub production: bool,
     pub edit_mode: bool,
@@ -373,6 +379,13 @@ impl TabState {
     pub fn json(&self, me: &str) -> Value {
         let mut out = Map::new();
         out.insert("state_version".into(), json!(self.version.to_string()));
+        if let Some(table) = &self.table {
+            out.insert("table".into(), json!(table));
+        }
+        if self.trail.len() > 1 {
+            out.insert("trail".into(), json!(self.trail));
+            out.insert("trail_at".into(), json!(self.trail_at));
+        }
         if let Some(held) = &self.held_by {
             out.insert("held_by".into(), json!(held.told(me)));
         }
