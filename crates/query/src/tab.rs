@@ -135,6 +135,7 @@ mod tab_api;
 mod table_api;
 mod trail;
 pub use trail::TableStop;
+pub(crate) use trail::condition;
 #[cfg(test)]
 mod trail_tests;
 #[cfg(test)]
@@ -221,6 +222,15 @@ pub enum QueryTabEvent {
     /// A table tab shows another table of its trail
     /// ([`QueryTab::table_target`]).
     StopChanged,
+    /// A key was followed into a new tab: the app opens `target`'s own,
+    /// filtered by `filters`, and hands `note` to its controls
+    /// (`ResultsControls::set_landing`, after the filters).
+    OpenFollowed {
+        target: TableTarget,
+        filters: Vec<jnana_db::sql::Filter>,
+        said: SharedString,
+        note: Option<crate::grid::EmptyNote>,
+    },
     /// An agent's delete card opened in this tab ([`QueryTab::ask_delete`]):
     /// Needs you counts it.
     DeleteAsked,

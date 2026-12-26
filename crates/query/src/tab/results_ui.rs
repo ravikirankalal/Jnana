@@ -158,6 +158,8 @@ impl QueryTab {
                 t.set_selected_cell(row, col, cx);
             });
         }
+        // Where the cell's row leads (a table tab's own rows).
+        let follow_at = (!opened).then(|| table.read(cx).selected_cell()).flatten();
         let rows = selected_rows(table.read(cx), true).len().max(1);
         let rows_label = if rows == 1 { "row".to_string() } else { format!("{} rows", fmt::count(rows as u64)) };
         let remembered = self.copy_format;
@@ -165,6 +167,10 @@ impl QueryTab {
         let controls = self.results_ui.downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let copy_rows = this.clone();
+            let menu = match follow_at {
+                Some(at) => crate::table_query::ResultsControls::follow_cell_menu(controls.clone(), menu, at, cx),
+                None => menu,
+            };
             let mut menu = crate::table_query::ResultsControls::cell_menu(
                 controls.clone(),
                 menu.action_context(focus.clone()),

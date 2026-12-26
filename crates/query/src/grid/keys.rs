@@ -70,6 +70,10 @@ pub(crate) enum Offer {
 pub(super) struct GridKeys {
     links: Option<Links>,
     handler: Option<FollowHandler>,
+    /// There is a table before this one to go back to.
+    back: bool,
+    /// Where the grid was last drawn, and its header's height.
+    drawn: std::cell::Cell<Option<(Bounds<Pixels>, Pixels)>>,
     /// The cell under the pointer that has a way, as (view row, table column).
     pointed: Option<(usize, usize)>,
     /// The selected cell, the same way.
@@ -301,9 +305,15 @@ impl ResultsGrid {
         }
     }
 
-    /// The empty state's way back, while something can act on it.
+    /// Whether there is a table before this one to go back to.
+    pub(crate) fn set_way_back(&mut self, back: bool) {
+        self.keys.back = back;
+    }
+
+    /// The empty state's way back, while there is one and something can act
+    /// on it.
     pub(super) fn way_back(&self) -> Option<FollowHandler> {
-        self.keys.handler.clone()
+        self.keys.handler.clone().filter(|_| self.keys.back)
     }
 }
 
@@ -332,7 +342,23 @@ fn cell_at(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixel
     Some((row as usize, col))
 }
 
+/// The bottom left corner of the cell at (view row, table column), where a
+/// menu of it opens; `None` before the grid was drawn with keys.
+pub(crate) fn cell_corner(table: &TableState<ResultsGrid>, row: usize, col: usize, cx: &App) -> Option<Point<Pixels>> {
+    let grid = table.delegate();
+    let (bounds, header) = grid.keys.drawn.get()?;
+    let widths = super::still::widths(table, cx);
+    let mut x = widths.iter().take(col).fold(px(0.), |x, w| x + *w);
+    if x >= super::still::fixed_width(table, cx) {
+        x += table.horizontal_scroll_handle.offset().x;
+    }
+    let scrolled = table.vertical_scroll_handle.0.borrow().base_handle.offset().y;
+    let y = header + grid.row_size().table_row_height() * (row + 1) as f32 + scrolled;
+    Some(gpui_kit::point(bounds.left() + x, bounds.top() + y))
+}
+
 fn point_at(table: &Entity<TableState<ResultsGrid>>, header: Pixels, bounds: Bounds<Pixels>, over: bool, window: &mut Window, cx: &mut App) {
+    table.read(cx).delegate().keys.drawn.set(Some((bounds, header)));
     let at = {
         let state = table.read(cx);
         let at = over

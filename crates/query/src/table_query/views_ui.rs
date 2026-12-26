@@ -96,6 +96,12 @@ impl ResultsControls {
     }
 
     fn record_view(&mut self, key: &str, cx: &mut Context<Self>) {
+        // A landing would fill the list's ten places: it is a view once its
+        // filters are changed.
+        if self.landed.as_ref().is_some_and(|filters| *filters == self.applied.filters) {
+            return;
+        }
+        self.landed = None;
         let Some(current) = self.current_view(cx) else { return };
         let list = views::listed(key, cx);
         if list.get(self.view_at).is_some_and(|v| v.same(&current)) {

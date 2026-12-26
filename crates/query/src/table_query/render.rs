@@ -67,6 +67,7 @@ impl ResultsControls {
             .children(self.render_edits(cx))
             .children(self.render_bar(cx))
             .children(self.render_column_menu())
+            .children(self.render_follow_menu())
             .into_any_element()
     }
 

@@ -91,7 +91,7 @@ use field::Field;
 mod header;
 mod keys;
 pub use keys::{Follow, FollowEvent, FollowHandler, FollowKey};
-pub(crate) use keys::{Offer, pointing_at};
+pub(crate) use keys::{Offer, cell_corner, pointing_at};
 mod new_rows;
 mod open;
 mod places;

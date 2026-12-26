@@ -5,7 +5,8 @@
 //! row, which the shell draws with [`QueryTab::render_path_actions`].
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, rems,
@@ -185,6 +186,11 @@ impl QueryTab {
                     this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
                 }
             }))
+            // Heard here, not on the grid: the palette and the View menu
+            // send these from the tab's focus. ⌥↵ and ⌥⇧↵ are bound in the
+            // grid alone.
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::FollowForeignKey, window, cx| this.follow_from_selection(false, window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::FollowForeignKeyInNewTab, window, cx| this.follow_from_selection(true, window, cx)))
             .on_action(cx.listener(Self::on_copy_results))
             .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
             .child(
@@ -238,6 +244,18 @@ impl QueryTab {
                 deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
             }))
             .into_any_element()
+    }
+
+    /// Follows the key of the selected cell of the table's own rows.
+    fn follow_from_selection(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Activity and the rows kept from it have nothing to follow.
+        if self.activity_front || self.opened_front().is_some() {
+            window.push_notification(Notification::info("Nothing to follow here."), cx);
+            return;
+        }
+        if !self.results_ui.update(cx, |c, cx| c.follow_selected(new_tab, window, cx)) {
+            cx.propagate();
+        }
     }
 
     /// The grid, or what the load ran into (TT12, TT13), or that it is

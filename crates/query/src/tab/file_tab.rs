@@ -78,7 +78,11 @@ impl QueryTab {
         let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), jnana_db::sql::DEFAULT_TABLE_LIMIT);
         // The grid's table query bar and Edit toggle follow the same table,
         // whichever way the tab opened (Database, a script, Scripts view).
-        self.results_ui.update(cx, |controls, cx| controls.set_table(engine, target.schema(), target.name(), cx));
+        let focus = self.focus_handle.clone();
+        self.results_ui.update(cx, |controls, cx| {
+            controls.set_table(engine, target.schema(), target.name(), cx);
+            controls.set_tab_focus(focus);
+        });
         self.trail = super::trail::TableTrail::start(target.clone());
         self.table = Some(TableTab { target, sql: sql.into() });
         self.update_title(cx);

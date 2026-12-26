@@ -42,6 +42,7 @@
 //! - agent: an agent's filters, notes and reads in a table tab
 //! - column_menu, views_ui: the column menu and the recent Views list
 //! - keys: the table's foreign keys on its grid and in the line under it
+//! - follow: following a key: the menu, where it goes and what the landing shows
 //!
 //! Not here: the grid itself (`crate::grid`), the edit's statements and
 //! transaction (`jnana_db`), the tab that holds the controls (`crate::tab`).
@@ -91,6 +92,7 @@ mod edit_watch;
 mod edit_stand_in;
 mod edit_view;
 mod filter_panel;
+mod follow;
 mod journal;
 mod keys;
 mod paging;
@@ -260,6 +262,17 @@ pub struct ResultsControls {
     follow: Option<crate::grid::FollowHandler>,
     /// What an empty result of this query means (`keys::set_landing`).
     landing: Option<(TableQuery, EmptyNote)>,
+    /// The filters a follow landed with: no recent view until they change.
+    landed: Option<Vec<Filter>>,
+    /// A landing's rows aren't in yet: its key cell is selected then, and
+    /// the keyboard goes into the grid if the tab itself has it.
+    arriving: bool,
+    /// Followed to from another table of the trail.
+    behind: bool,
+    /// The table tab's own focus, to tell that the keyboard is there.
+    tab_focus: Option<gpui_kit::FocusHandle>,
+    /// The follow menu, open at a cell.
+    follow_menu: Option<follow::OpenFollowMenu>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -312,6 +325,11 @@ impl ResultsControls {
             column_menu: None,
             follow: None,
             landing: None,
+            landed: None,
+            arriving: false,
+            behind: false,
+            tab_focus: None,
+            follow_menu: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -386,6 +404,7 @@ impl ResultsControls {
         self.ran = false;
         self.sql_shown = None;
         self.meta = TableMeta::Unknown;
+        self.hear_follows(cx);
         cx.notify();
     }
 
@@ -444,6 +463,8 @@ impl ResultsControls {
         self.views_open = false;
         self.views_menu = None;
         self.column_menu = None;
+        // Its counts stop with it.
+        self.follow_menu = None;
         self.stop_page(&jnana_db::CancelledBy::User, cx)
     }
 
@@ -482,6 +503,9 @@ impl ResultsControls {
         if let Some(shown) = self.shown.as_mut().filter(|s| s.table == table.downgrade()) {
             if !shown.paged {
                 shown.has_more = more_on_server(table.read(cx).delegate(), shown.from_table, limit);
+            }
+            if from_table {
+                self.land(table, window, cx);
             }
             return;
         }
@@ -578,6 +602,7 @@ impl ResultsControls {
             // A table tab's view: recorded, with a shown view's columns.
             if self.table.is_some() {
                 self.on_view_loaded(table, cx);
+                self.land(table, window, cx);
             }
         }
         self.sync_find_label(cx);

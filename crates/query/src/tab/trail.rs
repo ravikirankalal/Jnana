@@ -75,7 +75,7 @@ struct Parts {
 }
 
 /// A condition as the trail says it: `id = 118`, `status = 'held'`.
-fn condition(filter: &Filter) -> String {
+pub(crate) fn condition(filter: &Filter) -> String {
     let kind = filter.kind();
     let op = match filter.op {
         FilterOp::Eq => "=",
@@ -352,6 +352,8 @@ impl QueryTab {
         let bar = BarState { filters: filters.clone(), ..BarState::default() };
         let sql = results_ui.update(cx, |c, cx| {
             c.set_table(engine, target.schema(), target.name(), cx);
+            c.set_behind();
+            c.set_tab_focus(self.focus_handle.clone());
             c.apply_table_state(&bar, cx)
         });
         let Some(sql) = sql else { return };

@@ -886,6 +886,9 @@ impl QueryTab {
         // A table query that failed or was cancelled was not run: Run says so.
         if failed && self.run_kind == Some(RunKind::Table) {
             self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+            if let Some((engine, error)) = self.outputs.iter().find_map(|o| Some((o.engine, o.error.clone()?))) {
+                self.results_ui.update(cx, |c, cx| c.follow_failed(engine, &error, cx));
+            }
         }
         // The rows are in: a grid's open changes go to theirs.
         if self.run_kind == Some(RunKind::Table) {

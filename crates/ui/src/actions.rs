@@ -35,6 +35,10 @@ actions!(
         NextChange,
         PreviousChange,
         TogglePinColumn,
+        /// A table tab's grid: follow the selected cell's foreign key, or
+        /// open the menu of where its row leads (⌥↵, ⌥⇧↵ in a new tab).
+        FollowForeignKey,
+        FollowForeignKeyInNewTab,
         ShowHistory,
         ExplainStatement,
         ExplainAnalyze,
@@ -209,6 +213,8 @@ pub const RESULTS_CONTEXT: &str = "QueryResults";
 /// so its bindings win there (⌘↵ re-runs the table query, ⌘F finds in
 /// results from anywhere in the tab).
 pub const TABLE_CONTEXT: &str = "TableTab";
+/// A table tab's result grid, beside [`RESULTS_CONTEXT`] on the same element.
+pub const TABLE_GRID_CONTEXT: &str = "TableResults";
 /// [`PreviousView`] / [`NextView`]: ⌥⌘[ / ⌥⌘] on macOS, Alt+[ / Alt+]
 /// elsewhere (⌃⌘[ / ⌃⌘] are the connections, ⌘[ / ⌘] Back and Forward).
 pub const VIEW_KEYS: &str = if cfg!(target_os = "macos") { "alt-cmd" } else { "alt" };
@@ -336,6 +342,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-r", Box::new(ToggleRawResults), Some(QUERY_CONTEXT), cx),
         // Pins (or unpins) the selected cell's column.
         key_binding("secondary-shift-p", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT), cx),
+        // Foreign keys, in a table tab's grid alone.
+        key_binding("alt-enter", Box::new(FollowForeignKey), Some(TABLE_GRID_CONTEXT), cx),
+        key_binding("alt-shift-enter", Box::new(FollowForeignKeyInNewTab), Some(TABLE_GRID_CONTEXT), cx),
         // Panes. ⌘J stays Activity; the output panel hides and shows with ⇧⌘J.
         key_binding("secondary-i", Box::new(ToggleDetails), None, cx),
         key_binding("secondary-shift-j", Box::new(ToggleOutput), None, cx),
@@ -443,8 +452,8 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Move tab left", Box::new(MoveTabLeft), None),
         ("Move tab right", Box::new(MoveTabRight), None),
         ("Reopen closed tab", Box::new(ReopenClosedTab), None),
-        ("Back to previous tab", Box::new(NavigateBack), None),
-        ("Forward to next tab", Box::new(NavigateForward), None),
+        ("Back", Box::new(NavigateBack), None),
+        ("Forward", Box::new(NavigateForward), None),
         ("Format SQL", Box::new(FormatSql), Some(QUERY_CONTEXT)),
         ("Show suggestions", Box::new(ShowSuggestions), Some(QUERY_CONTEXT)),
         ("Toggle sidebar", Box::new(ToggleSidebar), None),
@@ -471,6 +480,8 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Copy results (selected rows, else all)", Box::new(CopyResults), Some(QUERY_CONTEXT)),
         ("Show raw results", Box::new(ToggleRawResults), Some(QUERY_CONTEXT)),
         ("Pin or unpin column", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT)),
+        ("Follow foreign key (table tabs)", Box::new(FollowForeignKey), Some(TABLE_GRID_CONTEXT)),
+        ("Follow foreign key in a new tab (table tabs)", Box::new(FollowForeignKeyInNewTab), Some(TABLE_GRID_CONTEXT)),
         ("Quit", Box::new(Quit), None),
     ];
     // The Mac menu bar's own keys: bound on macOS only.

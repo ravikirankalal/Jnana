@@ -20,11 +20,26 @@ impl ResultsControls {
         cx.notify();
     }
 
-    /// What an empty result of the query as it stands now means: a followed
-    /// row that isn't there. A change to the query ends it.
+    /// The query as it stands now is where a follow lands: its first row's
+    /// key cell is selected when the rows are in, and it is no recent view
+    /// until its filters change. `note`: what its empty result means (a
+    /// followed row that isn't there); a change to the query ends that.
     pub fn set_landing(&mut self, note: Option<EmptyNote>, cx: &mut Context<Self>) {
         self.landing = note.map(|note| (self.query.clone(), note));
+        self.landed = Some(self.query.filters.clone());
+        self.arriving = true;
         cx.notify();
+    }
+
+    /// The focus of the table tab itself.
+    pub(crate) fn set_tab_focus(&mut self, focus: gpui_kit::FocusHandle) {
+        self.tab_focus = Some(focus);
+    }
+
+    /// This table was followed to from the one before it in the trail: the
+    /// row that isn't there offers the way back.
+    pub(crate) fn set_behind(&mut self) {
+        self.behind = true;
     }
 
     /// The connection and schema of the table whose rows are on show.
@@ -66,9 +81,11 @@ impl ResultsControls {
             _ => None,
         };
         let handler = self.follow.clone();
+        let behind = self.behind;
         grid.update(cx, |t, cx| {
             let grid = t.delegate_mut();
             grid.set_follow_handler(handler);
+            grid.set_way_back(behind);
             match found {
                 Some((out, into)) => grid.set_foreign_keys(&schema, &out, &into),
                 None => grid.clear_foreign_keys(),
