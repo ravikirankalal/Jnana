@@ -60,14 +60,12 @@ impl ProfileStore {
     /// The saved connections with the same target as `id` (15a
     /// `same_target`), not kept both with it; oldest first.
     pub fn twins_of(&self, id: Uuid) -> Vec<Uuid> {
-        let Some(me) = self.profile(id) else { return Vec::new() };
-        self.profiles.iter().filter(|p| p.id != id && jnana_db::found::same_target(me, p) && !self.links.is_kept_both(id, p.id)).map(|p| p.id).collect()
+        self.profiles.sharing_target(id).iter().copied().filter(|other| *other != id && !self.links.is_kept_both(id, *other)).collect()
     }
 
     /// The kept-both partners of `id` that are still the same target.
     pub fn kept_both_with(&self, id: Uuid) -> Vec<Uuid> {
-        let Some(me) = self.profile(id) else { return Vec::new() };
-        self.profiles.iter().filter(|p| p.id != id && jnana_db::found::same_target(me, p) && self.links.is_kept_both(id, p.id)).map(|p| p.id).collect()
+        self.profiles.sharing_target(id).iter().copied().filter(|other| *other != id && self.links.is_kept_both(id, *other)).collect()
     }
 
     /// Whether `a` and `b` differ in safety (Production on one side,
@@ -83,7 +81,7 @@ impl ProfileStore {
     pub fn open_state(&self, cx: &App) -> OpenState {
         let mut open = OpenState::default();
         let registry = crate::ConnectionRegistry::try_global(cx).map(|r| r.read(cx));
-        for p in &self.profiles {
+        for p in self.profiles.iter() {
             if let Some(r) = &registry {
                 if matches!(r.status(p.id), crate::ConnStatus::Connected | crate::ConnStatus::Connecting) {
                     open.connected.push(p.id);
@@ -264,12 +262,10 @@ impl ProfileStore {
     /// (oldest first in each pair).
     pub fn twin_pairs(&self) -> Vec<(Uuid, Uuid)> {
         let mut out = Vec::new();
-        for (i, a) in self.profiles.iter().enumerate() {
-            for b in &self.profiles[i + 1..] {
-                if jnana_db::found::same_target(a, b) && !self.links.is_kept_both(a.id, b.id) {
-                    out.push((a.id, b.id));
-                }
-            }
+        for a in self.profiles.iter() {
+            let same = self.profiles.sharing_target(a.id);
+            let later = same.iter().skip_while(|id| **id != a.id).skip(1);
+            out.extend(later.filter(|b| !self.links.is_kept_both(a.id, **b)).map(|b| (a.id, *b)));
         }
         out
     }
@@ -347,7 +343,8 @@ impl ProfileStore {
     /// The saved profile `p` matches (same target), other than `except`:
     /// the dialog's "Already saved as {name}" (15d).
     pub fn saved_match(&self, p: &ConnectionProfile, except: Option<Uuid>) -> Option<&ConnectionProfile> {
-        self.profiles.iter().find(|s| Some(s.id) != except && s.id != p.id && jnana_db::found::same_target(s, p))
+        let same = self.profiles.with_target(&jnana_db::found::key(p));
+        same.iter().find(|id| Some(**id) != except && **id != p.id).and_then(|id| self.profile(*id))
     }
 
     fn save_links(&mut self) {

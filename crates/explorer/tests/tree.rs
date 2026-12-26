@@ -40,6 +40,10 @@ fn config_dir() {
             // on another thread and save what it finds into the config.
             std::env::set_var("JNANA_NO_DISCOVERY", "1");
             std::env::set_var("JNANA_NO_SESSION", "1");
+            // Every test saves the same target into this one folder: the
+            // launch merge would merge a test's own connection into another's
+            // and leave its tree empty.
+            std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
         }
     });
 }

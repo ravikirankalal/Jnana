@@ -279,7 +279,7 @@ impl QueryTab {
                         .child(Input::new(&input).disabled(other_comment))
                         .child(div().text_xs().text_color(theme.muted_foreground).child(hint.clone())),
                 )
-                .footer(
+                .footer(jnana_ui::system::Answers::new(
                     DialogFooter::new()
                         .child(
                             jnana_ui::IconButton::new("rename-query-menu", AppIcon::More, "More actions")
@@ -298,7 +298,7 @@ impl QueryTab {
                             on_button(window, cx);
                             window.close_dialog(cx);
                         })),
-                )
+                ))
         });
     }
 

@@ -29,6 +29,9 @@ fn config_dir() {
             std::env::set_var("JNANA_NO_KEYCHAIN", "1");
             std::env::set_var("JNANA_NO_DISCOVERY", "1");
             std::env::set_var("JNANA_NO_SESSION", "1");
+            // Tests share this folder: the launch merge would merge a test's
+            // own connection into another's copy of the same target.
+            std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
         }
     });
 }

@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
-use jnana_ui::system::DialogWords;
+use jnana_ui::system::{Answers, DialogWords, Question as _};
 use uuid::Uuid;
 
 use super::{SaveStatus, SidebarView, Workspace};
@@ -322,7 +322,7 @@ impl Workspace {
                             )
                         }),
                 )
-                .footer(
+                .footer(Answers::new(
                     DialogFooter::new()
                         .child(Button::new(cancel_id).label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(Button::new(ok_id).primary().label(ok).on_click(move |_, window, cx| {
@@ -330,7 +330,7 @@ impl Workspace {
                                 window.close_dialog(cx);
                             }
                         })),
-                )
+                ))
         });
     }
 
@@ -537,7 +537,7 @@ impl Workspace {
                         div().text_sm().text_color(cx.theme().muted_foreground).child(DialogWords::new("unsaved-text", "Save it to keep this query.")),
                     ),
                 )
-                .footer(
+                .question(
                     DialogFooter::new()
                         .w_full()
                         .child(Button::new("unsaved-dont-save").outline().label("Don’t save").on_click(answer(true, false)))

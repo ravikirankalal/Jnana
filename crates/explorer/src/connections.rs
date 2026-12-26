@@ -441,11 +441,25 @@ pub struct ConnectionsPage {
     /// The row whose menu was opened last: its tooltip stays off.
     menu_row: Option<Uuid>,
     scroll: ScrollHandle,
+    /// The shell changed what the panel shows while it was drawing the
+    /// window, so a kept drawing of the panel is out of date.
+    stale: bool,
     _subscriptions: Vec<Subscription>,
     _rename_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<ConnectionsPageEvent> for ConnectionsPage {}
+
+std::thread_local! {
+    static PANEL_DRAWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times a Connections panel has been built on this thread: tests
+/// pin by count that typing elsewhere builds none.
+#[doc(hidden)]
+pub fn panel_draws() -> u64 {
+    PANEL_DRAWS.with(std::cell::Cell::get)
+}
 
 impl Focusable for ConnectionsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -491,6 +505,7 @@ impl ConnectionsPage {
             renaming: None,
             menu_row: None,
             scroll: ScrollHandle::new(),
+            stale: false,
             _subscriptions: subscriptions,
             _rename_subscription: None,
         }
@@ -501,6 +516,7 @@ impl ConnectionsPage {
     pub fn set_open(&mut self, open: Vec<OpenConnection>, cx: &mut Context<Self>) {
         if open != self.open {
             self.open = open;
+            self.stale = true;
             cx.notify();
         }
     }
@@ -509,8 +525,15 @@ impl ConnectionsPage {
     pub fn beside_start_page(&mut self, beside: bool, cx: &mut Context<Self>) {
         if self.beside_start != beside {
             self.beside_start = beside;
+            self.stale = true;
             cx.notify();
         }
+    }
+
+    /// Whether the shell changed the panel since it last asked. A notify made
+    /// during a draw reaches no kept drawing, so the shell draws it anew.
+    pub fn take_stale(&mut self) -> bool {
+        std::mem::take(&mut self.stale)
     }
 
     /// A click on the rail: read everything again.
@@ -1142,6 +1165,7 @@ enum Place {
 
 impl Render for ConnectionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        PANEL_DRAWS.with(|n| n.set(n.get() + 1));
         let lines = self.lines(cx);
         let header = self.render_header(cx);
         let footer = self.render_footer(cx);

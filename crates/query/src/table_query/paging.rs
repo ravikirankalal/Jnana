@@ -7,7 +7,7 @@
 
 use super::*;
 use jnana_db::{RunHandle, StreamEvent, StreamOutcome};
-use jnana_ui::system::DialogWords;
+use jnana_ui::system::{DialogWords, Question as _, YesOrNo};
 use tokio::sync::mpsc::Receiver;
 
 /// Above this many rows, "Load all" asks first.
@@ -204,13 +204,9 @@ impl ResultsControls {
                             let run = run.clone();
                             let me = me.clone();
                             dialog
-                                .confirm()
                                 .title(DialogWords::new("load-all-title", title.clone()))
                                 .description(DialogWords::new("load-all-text", "Fetching this many rows takes a while and holds them all in memory."))
-                                .ok_text("Load all")
-                                .ok_variant(ButtonVariant::Primary)
-                                .cancel_text("Cancel")
-                                .on_ok(move |_, window, cx| {
+                                .question(YesOrNo::new("Load all").on_yes(move |_, _, cx| {
                                     if let Some(run) = run.borrow_mut().take() {
                                         _ = me.update(cx, |this, cx| {
                                             // A run may have started behind the question.
@@ -219,10 +215,8 @@ impl ResultsControls {
                                                 cx.notify();
                                             }
                                         });
-                                        let _ = window;
                                     }
-                                    true
-                                })
+                                }))
                         });
                     }
                     // The page's task takes this one's place.

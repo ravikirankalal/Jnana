@@ -1906,7 +1906,7 @@ impl Workspace {
                                 .child("Leave it empty to name the tab after its SQL again."),
                         ),
                 )
-                .footer(
+                .footer(jnana_ui::system::Answers::new(
                     DialogFooter::new()
                         .child(Button::new("rename-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(
@@ -1915,7 +1915,7 @@ impl Workspace {
                                 .label("Rename")
                                 .on_click(move |_, window, cx| apply(window, cx)),
                         ),
-                )
+                ))
         });
     }
 
@@ -2274,7 +2274,7 @@ impl Render for Workspace {
         let status_bar = self.render_status_bar(window, cx);
         let rail = self.render_rail(cx);
         let header = self.render_connection_header(window, cx);
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = self.render_sidebar(window, cx);
 
         let root = v_flex()
             .id("workspace")

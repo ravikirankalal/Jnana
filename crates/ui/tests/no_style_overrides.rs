@@ -99,7 +99,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconButton::brand_in_rail", &["pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("CountBadge::new", &["in_row"]),
     ("RevealLabel::new", &["out", "strong", "hue"]),
-    ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
+    ("ColumnHeader::new", &["points_to", "pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
     ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
     ("docked_split", &["panel"]),
     ("ViewRow::new", &["time", "current", "selected", "on_click"]),
@@ -166,6 +166,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
     // A dialog's words, for a screen reader.
     ("DialogWords::new", &[]),
+    ("Answers::new", &[]),
+    ("YesOrNo::new", &["dangerous", "no", "on_yes", "on_no"]),
     // Board "crash-reports".
     ("IconTiles::new", &["caption", "tile", "never"]),
     ("ExactText::new", &[]),
@@ -220,6 +222,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("DiffRow::new", &["by", "also", "failed", "undo_label"]),
     // Board "cell-editing".
     ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer"]),
+    // Board "foreign-keys".
+    ("Trail::new", &["stop"]),
+    ("TrailStop::new", &["rows"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

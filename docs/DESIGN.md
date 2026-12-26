@@ -165,6 +165,7 @@ there, together.
 | Compute a value (Aggregation's Σ) | `sigma` | a table tab's column menu (Count, Sum, Average) |
 | Sort mark: not sorted · ascending · descending | `arrow-up-down` · `arrow-up` · `arrow-down` | a table tab's column headers (marks grid) |
 | A column's filter mark | `funnel` | a table tab's column headers; the query bar's own Filter stays `list-filter` |
+| Follow a foreign key | `arrow-right` | a table tab's key cells, on the pointer's cell and the selected one (board `foreign-keys`) |
 | Open as query | the Query kind icon (`file-code`, query hue) | a table tab's path row, tab menu and palette |
 | Needs a password | `lock` | the palette's "Enter password…" |
 | Disclosure open · closed | `chevron-down` · `chevron-right` | the Disclosure component, menu parts, the terminal's menu button |
@@ -349,7 +350,9 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 4. **Fast is a feature** — rows stream in, the UI thread never waits on the
    network, only visible rows render, a cut-off fetch tells the server to stop.
 5. **Keyboard first, pointer friendly** — every command is an Action with a
-   binding, shown in menus/tooltips.
+   binding, shown in menus/tooltips. In a dialog, Enter and Space press the
+   focused button, Esc cancels, and Enter anywhere else never answers a
+   question with yes (`jnana_ui::system::Answers`, `Question`, `YesOrNo`).
 6. **Native, not web** — default cursor on buttons, real menus, resizable
    panes, no hover-only actions.
 

@@ -134,7 +134,7 @@ impl Workspace {
     /// The sidebar panel. The Database view's header (its name, the
     /// connection, Refresh) sits over the schema tree; the Scripts view draws
     /// its own (with Add folder).
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let view = self.drawn_sidebar_view(cx);
         if view == SidebarView::Agent
@@ -152,12 +152,24 @@ impl Workspace {
                 .iter()
                 .map(|t| jnana_explorer::OpenConnection { id: t.id, tabs: 1 + t.all().count(), current: Some(t.id) == active })
                 .collect();
-            self.connections_page.update(cx, |page, cx| page.set_open(open, cx));
+            let stale = self.connections_page.update(cx, |page, cx| {
+                page.set_open(open, cx);
+                page.take_stale()
+            });
+            // The panel's last drawing is kept until the panel itself changes,
+            // so a key typed elsewhere builds no row of it. A kept drawing
+            // adds nothing to the accessibility tree (gpui 0.3.14), so while
+            // that is read the panel is drawn every time.
+            let panel = if stale || window.is_a11y_active() {
+                self.connections_page.clone().into_any_element()
+            } else {
+                self.connections_page.clone().cached(gpui_kit::StyleRefinement::default().size_full()).into_any_element()
+            };
             return v_flex()
                 .size_full()
                 .bg(theme.sidebar)
                 .text_color(theme.sidebar_foreground)
-                .child(self.connections_page.clone())
+                .child(panel)
                 .into_any_element();
         }
         if view == SidebarView::Scripts {

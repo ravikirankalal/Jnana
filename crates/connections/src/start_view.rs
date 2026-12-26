@@ -252,7 +252,7 @@ impl StartView {
                 if let Ok(parsed) = crate::core_api::connection_string(&text) {
                     self.clear(input, window, cx);
                     open_with(Mode::New, Entry::Pasted(parsed), true, window, cx);
-                } else if input == &self.paste || looks_like_one(&text) {
+                } else if input == &self.paste || looks_like_one(&text) || (text.contains('@') && self.visible(cx).is_empty()) {
                     // An address that can't be read says why: ↵ on one never
                     // connects the lit row instead.
                     if !text.trim().is_empty() {
@@ -884,9 +884,45 @@ mod tests {
         act(cx, window, |window, _| assert!(window.try_find("start-paste-error").is_some(), "it says why"));
         act(cx, window, |window, cx| window.press("escape", cx));
 
+        // With "@" and no name like it, it is an address too, and says why.
+        for text in ["postgres:kavi:x@host/db", "kavi:x@db/x"] {
+            type_in(cx, text);
+            assert!(!dialog_is_open(cx, window), "{text}");
+            act(cx, window, |window, _| assert!(window.try_find("start-paste-error").is_some(), "{text} says why"));
+            act(cx, window, |window, cx| window.press("escape", cx));
+        }
+
         type_in(cx, "postgres://app@127.0.0.1:1/shop");
         assert!(dialog_is_open(cx, window), "the form, with what was typed");
         assert_eq!(connects.get(), 0, "the lit row was never connected");
+    }
+
+    /// The user's report: a key took a tenth of a second among found
+    /// connections. Typing compares no targets, however many rows there are.
+    #[gpui_kit::test]
+    fn ten_keys_among_200_rows_compare_no_targets(cx: &mut TestAppContext) {
+        let window = open(cx);
+        cx.update(|cx| {
+            ProfileStore::global(cx).update(cx, |s, cx| {
+                s.hold_saves();
+                for n in 0..200 {
+                    let mut p = ConnectionProfile::new(Engine::Postgres);
+                    p.host = "db.example.com".into();
+                    p.database = format!("d{n}");
+                    s.save(p, cx);
+                }
+                s.release_saves(cx);
+            })
+        });
+        cx.run_until_parked();
+        act(cx, window, |window, cx| window.click("start-find", cx));
+        let before = jnana_db::found::keys_built();
+        for ch in "exampledb1".chars() {
+            cx.simulate_input(window, &ch.to_string());
+            cx.run_until_parked();
+        }
+        act(cx, window, |window, _| assert_eq!(window.find("start-find").value(), Some("exampledb1")));
+        assert_eq!(jnana_db::found::keys_built(), before);
     }
 
     #[test]
