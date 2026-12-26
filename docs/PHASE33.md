@@ -1,6 +1,6 @@
 # Phase 33: following foreign keys in a table tab
 
-Designed, not built: waits for the user's approval of the board `foreign-keys` (`crates/mocks/src/foreign_keys.rs`).
+Being built. The user approved the board `foreign-keys` (`crates/mocks/src/foreign_keys.rs`) and the recommended choices at the end of this plan on 26 Dec 2026.
 The user, 25 Dec 2026: "I want to add foreign key navigation to the table tab results."
 
 ## The idea
