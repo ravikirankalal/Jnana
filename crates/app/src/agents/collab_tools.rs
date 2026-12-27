@@ -555,7 +555,7 @@ fn rename_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     if taken {
         return Err(bad_args("name", format!("another terminal is called {name}: nothing was changed")));
     }
-    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Renamed {old} to {name}"), &reason, AgentState::Idle, cx);
+    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Renamed the terminal “{old}” to “{name}”"), &reason, AgentState::Idle, cx);
     let by = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "Agent".into());
     cx.update(|cx| tab.update(cx, |tab, cx| tab.set_given_name(&name, Some(by), cx)));
     cx.update(|cx| {

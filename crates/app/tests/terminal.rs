@@ -1113,7 +1113,7 @@ fn an_agent_names_its_own_terminal_and_never_the_users_name(cx: &mut TestAppCont
     assert_eq!(own.read_with(cx, |t, _| t.title().to_string()), "Stuck orders");
     assert_eq!(front_terminal(&ui, cx), Some(users.clone()), "the front stays the user's");
     let steps = cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).to_vec());
-    assert!(steps.iter().any(|e| e.title.ends_with("to Stuck orders") && e.reason == "Say what it watches"), "a step in Activity");
+    assert!(steps.iter().any(|e| e.title.ends_with("to “Stuck orders”") && e.reason == "Say what it watches"), "a step in Activity");
 
     let out = rename(&ui, cx, &users, "Mine now");
     assert_eq!(out["code"], "bad_args", "{out}");
