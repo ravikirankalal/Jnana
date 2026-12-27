@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::h_flex;
-use gpui_kit::{AnyElement, Context, ParentElement as _,ScrollHandle, SharedString, Styled as _, Window, div, point, px};
+use gpui_kit::{AnyElement, Context, ParentElement as _, Pixels, ScrollHandle, SharedString, Styled as _, Window, div, point, px};
 use jnana_ui::system::{ResultItem, ResultStrip, hidden_tabs};
 
 use super::{OutputBody, OutputKind, PanelSize, QueryTab, StatementOutput};
@@ -28,8 +28,11 @@ pub(super) struct TabRow {
     scroll: ScrollHandle,
     /// How many tabs out of view the row was last drawn with.
     hidden: Rc<Cell<(usize, usize)>>,
-    /// The tab last brought into view, of how many.
-    revealed: Option<(usize, usize)>,
+    /// The tab last brought into view, of how many, and where the row's end
+    /// was then: a pane made narrower moves it.
+    revealed: Option<(usize, usize, Pixels)>,
+    /// Where what follows the tabs was last drawn.
+    end: Rc<Cell<Pixels>>,
     /// Still bringing it into view: a count that appears beside the row
     /// narrows it and would cut the tab, so it is scrolled to again until a
     /// frame keeps the counts it was drawn with.
@@ -253,9 +256,11 @@ impl QueryTab {
             self.result_outputs().into_iter().filter_map(|(ix, set, output)| self.result_item(ix.unwrap_or(0), set, output, cx)).collect();
         let opened = self.opened_items();
         let count = results.len() + usize::from(self.plan.is_some()) + opened.len();
-        // A tab newly chosen, or a new set of them: bring it into view.
-        if self.tab_row.revealed != Some((selected, count)) {
-            self.tab_row.revealed = Some((selected, count));
+        // A tab newly chosen, a new set of them, or less room: bring it into
+        // view.
+        let end = self.tab_row.end.get();
+        if self.tab_row.revealed != Some((selected, count, end)) {
+            self.tab_row.revealed = Some((selected, count, end));
             self.tab_row.revealing.set(true);
         }
         if self.tab_row.revealing.get() && (1..=count).contains(&selected) {
@@ -267,7 +272,11 @@ impl QueryTab {
         // the ones drawn, draw the row again.
         let (drawn, scroll, view) = (self.tab_row.hidden.clone(), self.tab_row.scroll.clone(), cx.entity_id());
         let revealing = self.tab_row.revealing.clone();
-        let watch = div().absolute().size_0().on_prepaint(move |_, window, _| {
+        let end_at = self.tab_row.end.clone();
+        let watch = div().absolute().size_0().on_prepaint(move |bounds, window, _| {
+            if end_at.replace(bounds.origin.x) != bounds.origin.x {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
             if hidden_tabs(&scroll, count) != drawn.get() {
                 window.on_next_frame(move |_, cx| cx.notify(view));
             } else {

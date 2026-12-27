@@ -83,7 +83,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     (
         "IconButton::in_bar_end",
-        &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change", "hue", "tone", "primary"],
+        &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change", "hue", "tone", "primary", "dot", "dot_says"],
     ),
     (
         "IconButton::in_title_bar",
@@ -209,7 +209,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of", "closable"]),
     ("ResultItem::view", &["rows"]),
     // Board "table-query-bar".
-    ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "elsewhere"]),
+    ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "last_run", "elsewhere"]),
     // Board "saved-rows".
     ("SavedMark::bar", &[]),
     ("SavedMark::cell", &["numeric"]),

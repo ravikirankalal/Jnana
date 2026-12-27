@@ -69,6 +69,7 @@ pub struct QueryBar {
     limit: Option<Limit>,
     on_clear: Option<OnClick>,
     run: Option<(bool, OnClick)>,
+    last_run: Option<SharedString>,
     elsewhere: Option<(SharedString, OnClick)>,
 }
 
@@ -88,6 +89,7 @@ impl QueryBar {
             limit: None,
             on_clear: None,
             run: None,
+            last_run: None,
             elsewhere: None,
         }
     }
@@ -135,6 +137,13 @@ impl QueryBar {
     /// Run. `pending`: the query shown has not been run.
     pub fn run(mut self, pending: bool, on_run: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.run = Some((pending, Rc::new(on_run)));
+        self
+    }
+
+    /// The query shown is the one last run, and `said` is how that ended
+    /// ("the last run failed"): the dot says it in place of "not yet run".
+    pub fn last_run(mut self, said: impl Into<SharedString>) -> Self {
+        self.last_run = Some(said.into());
         self
     }
 
@@ -282,8 +291,14 @@ impl RenderOnce for QueryBar {
                 .tooltip("Clear filters and sort")
                 .on_click(move |e, window, cx| on_clear(e, window, cx))
         });
+        let last_run = self.last_run;
         let run = self.run.map(|(pending, on_run)| {
-            IconButton::in_bar_end(part("run"), AppIcon::Run, "Run")
+            let button = IconButton::in_bar_end(part("run"), AppIcon::Run, "Run");
+            let button = match last_run {
+                Some(said) => button.dot_says(said),
+                None => button,
+            };
+            button
                 .primary()
                 // The dot adds ", not yet run" to the button's words.
                 .dot(pending)

@@ -80,8 +80,9 @@ impl ResultsControls {
 
     /// A table tab's query block, above its output tabs: `None` in a query
     /// tab. `load_failed`: what the query says was not loaded (Run keeps its
-    /// dot).
-    pub fn render_query_block(&mut self, load_failed: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// dot); `last_run`: how the last run ended, when it did not come back
+    /// whole, which the dot then says for the query it ran.
+    pub fn render_query_block(&mut self, load_failed: bool, last_run: Option<&'static str>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sql = self.shown_sql()?;
         let pending = load_failed || self.is_query_pending();
         let current = self.query.limit;
@@ -104,6 +105,10 @@ impl ResultsControls {
                 },
             )
             .run(pending, cx.listener(|this, _, window, cx| this.run_table(window, cx)));
+        // A changed query is "not yet run", whatever the last one came to.
+        if let Some(said) = last_run.filter(|_| self.query == self.applied) {
+            bar = bar.last_run(said);
+        }
         // Views at the start of the controls (TT7).
         if let Some(views) = self.render_views(cx) {
             bar = bar.views(views);

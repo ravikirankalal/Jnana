@@ -79,6 +79,21 @@ impl QueryTab {
         Some(self.result_commands(&grid, edit, cx))
     }
 
+    /// How the last run ended when it did not come back whole, in the words
+    /// Run's dot says; `None` also where nothing was ever sent.
+    fn last_run_words(&self) -> Option<&'static str> {
+        if let Some(problem) = self.load_problem() {
+            return match problem.kind {
+                LoadProblemKind::CouldntConnect => None,
+                LoadProblemKind::Refused => Some("the last run was refused"),
+                LoadProblemKind::Cancelled => Some("the last run was cancelled"),
+                LoadProblemKind::Failed | LoadProblemKind::Lost | LoadProblemKind::CouldntCancel => Some("the last run failed"),
+            };
+        }
+        // Stopped part way: the rows that came stay.
+        (!self.running_here() && self.outputs.iter().any(|o| o.error.is_some())).then_some("the last run stopped before the end")
+    }
+
     /// How long the rows shown took; `None` while a run goes.
     fn rows_took(&self) -> Option<SharedString> {
         if self.running.is_some() || self.load_problem().is_some() {
@@ -152,7 +167,8 @@ impl QueryTab {
         };
         let running = self.running.is_some();
         let load_failed = self.load_problem().is_some();
-        let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(load_failed, cx));
+        let last_run = self.last_run_words();
+        let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(load_failed, last_run, cx));
         let commands = self.front_commands(cx);
         let tabs = self.result_tabs(commands, cx);
         let trail = self.render_trail(cx);
@@ -300,6 +316,11 @@ impl QueryTab {
             .text_sm()
             .child(
                 h_flex()
+                    .id("table-load-title")
+                    .test_support()
+                    .role(gpui_kit::Role::Label)
+                    // A screen reader takes a label's words from its value.
+                    .aria_value(format!("{}. {}", problem.title, problem.line))
                     .gap_2()
                     .items_center()
                     .child(Icon::new(icon).small().flex_none().text_color(color))
@@ -309,6 +330,10 @@ impl QueryTab {
             .children(problem.error.clone().map(|error| {
                 div()
                     .id("table-load-error")
+                    .test_support()
+                    .role(gpui_kit::Role::Label)
+                    // The server's words, read out as they are drawn.
+                    .aria_value(error.clone())
                     .max_w(rems(48.))
                     .px_3()
                     .py_2()

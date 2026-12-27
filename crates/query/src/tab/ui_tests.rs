@@ -225,6 +225,9 @@ fn a_failed_table_load_shows_in_place_of_the_grid_with_retry(cx: &mut TestAppCon
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("table-result-commands").is_none() && window.try_find("raw-results").is_none());
+        // It ran and failed: Run says so, and the server's words are read out.
+        assert_eq!(window.find("table-query-bar-run").label(), Some("Run, the last run failed"));
+        assert_eq!(window.find("table-load-error").value(), Some("ERROR: permission denied for table orders"));
     });
     // Retry runs the table query again.
     let before = tab.read_with(cx, |t, _| t.run_requests().len());
@@ -2999,6 +3002,27 @@ mod query_results {
             assert!(window.try_find("output-kind-after").is_some(), "now the last are");
             assert!(window.try_find("output-kind-before").is_none());
         });
+    }
+
+    /// A pane made narrower keeps the tab in front in what room is left.
+    #[gpui_kit::test]
+    fn a_narrower_pane_keeps_the_chosen_result_in_view(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let many: Vec<_> = (0..40).flat_map(|n| rows(n, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false)).collect();
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 40, many, window, cx));
+        settle(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(20, window, cx));
+        settle(&tab, &mut vcx);
+        for width in [900., 620.] {
+            vcx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.)));
+            settle(&tab, &mut vcx);
+            vcx.update(|window, _| {
+                let chosen = window.find("output-kind-tab-19").bounds();
+                let before = window.find("output-kind-before").bounds();
+                let after = window.find("output-kind-after").bounds();
+                assert!(chosen.left() >= before.right() && chosen.left() < after.left(), "at {width}: {chosen:?} between {before:?} and {after:?}");
+            });
+        }
     }
 
     /// What lands in Activity while a result is in front is counted as new on

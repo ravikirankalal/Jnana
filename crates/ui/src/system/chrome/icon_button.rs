@@ -122,6 +122,7 @@ pub struct IconButton {
     focus: Option<gpui_kit::FocusHandle>,
     primary: bool,
     dot: bool,
+    dot_says: Option<SharedString>,
     shortcut: Option<(Box<dyn Action>, Option<&'static str>)>,
     disabled: Option<SharedString>,
     count: Option<usize>,
@@ -168,6 +169,7 @@ impl IconButton {
             focus: None,
             primary: false,
             dot: false,
+            dot_says: None,
             shortcut: None,
             disabled: None,
             count: None,
@@ -308,6 +310,13 @@ impl IconButton {
     /// grid shows. Its accessible name says so.
     pub fn dot(mut self, dot: bool) -> Self {
         self.dot = dot;
+        self
+    }
+
+    /// What the dot says where "not yet run" would not be true ("the last
+    /// run failed").
+    pub fn dot_says(mut self, said: impl Into<SharedString>) -> Self {
+        self.dot_says = Some(said.into());
         self
     }
 
@@ -491,7 +500,7 @@ impl IconButton {
         };
         let name: SharedString = {
             let base = self.named.as_ref().map_or_else(|| tip.replace(" · ", ", "), |n| n.to_string());
-            if self.dot { format!("{base}, not yet run").into() } else { base.into() }
+            if self.dot { format!("{base}, {}", self.dot_says.as_deref().unwrap_or("not yet run")).into() } else { base.into() }
         };
         let part = self.role == Role::MenuPart;
         // Sizes in rems of Jnana's 15 px: 24 px tall, 24 px square at rest.
