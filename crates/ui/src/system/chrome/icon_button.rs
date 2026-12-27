@@ -521,17 +521,19 @@ impl IconButton {
                 button.min_w(rems(24. / 15.)).loading(true)
             } else if self.fixed {
                 // The icon and nothing else, in the same square whatever
-                // happens to it: a tone (just copied) or a hue is its ink.
-                let icon = Icon::new(self.icon).with_size(rems(14. / 15.).to_pixels(window.rem_size()));
+                // happens to it: a tone (just copied) or a hue is its ink. In
+                // the title bar it has the size of the tabs' icons.
+                let glyph = if self.title_bar { crate::bar_glyph_size(self.icon) } else { rems(14. / 15.).to_pixels(window.rem_size()) };
+                let icon = Icon::new(self.icon).with_size(glyph);
                 let icon = match (self.tone, self.hue) {
                     (Tone::Normal, Some(hue)) => icon.text_color(hue.color(cx)),
                     (Tone::Normal, None) => icon,
                     (tone, _) => icon.text_color(tone.fg(cx)),
                 };
+                let icon = div().id(SharedString::from(format!("{id}-glyph"))).test_support().flex_none().child(icon);
                 button.w(rems(24. / 15.)).min_w(rems(24. / 15.)).child(icon)
             } else {
-                let glyph = self.title_bar.then(|| crate::bar_glyph_size(self.icon));
-                let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue).glyph(glyph);
+                let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
                 button.min_w(rems(24. / 15.)).child(reveal)
             }
         };
@@ -813,6 +815,34 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(400));
         let after = harness::look(cx, window, |window, _| window.find("prefs").bounds());
         assert_eq!(rest.size.width, after.size.width, "no label slides out");
+    }
+
+    /// As drawn, not as asked for: the title bar's pictures reach as far as
+    /// the tabs' icons beside them, in the same 24 px square.
+    #[gpui_kit::test]
+    fn the_title_bars_icons_are_drawn_at_the_tabs_size(cx: &mut TestAppContext) {
+        let icons = [
+            ("sidebar", AppIcon::Sidebar),
+            ("details", AppIcon::Inspector),
+            ("list", AppIcon::TabList),
+            ("prefs", AppIcon::Preferences),
+            ("back", AppIcon::Back),
+            ("forward", AppIcon::Forward),
+        ];
+        let window = harness::mount(cx, move |_, _| {
+            gpui_kit::div().children(icons.map(|(id, icon)| IconButton::in_title_bar(id, icon, id))).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for (id, icon) in icons {
+                let glyph = window.find(SharedString::from(format!("{id}-glyph"))).bounds().size.width;
+                assert!((f32::from(glyph) - f32::from(crate::bar_glyph_size(icon))).abs() < 0.1, "{id} is drawn at {glyph}");
+                if !icon.is_sign() {
+                    let extent = f32::from(glyph) * icon.ink() / 24.;
+                    assert!((extent - f32::from(crate::TAB_ICON_EXTENT)).abs() < 0.5, "{id} reaches {extent}");
+                }
+                assert_eq!(window.find(id).bounds().size.width, rems(24. / 15.).to_pixels(window.rem_size()), "{id}'s square");
+            }
+        });
     }
 
     #[gpui_kit::test]

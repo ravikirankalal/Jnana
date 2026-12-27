@@ -98,9 +98,15 @@ pub fn tab_icon_size(icon: AppIcon) -> Pixels {
 }
 
 /// The glyph size of a command in the title bar: a picture as a kind icon, a
-/// small sign at [`BAR_ICON`].
+/// small sign at [`BAR_ICON`]. Back and Forward are bare chevrons that fill
+/// little more than half their square, so they are drawn larger (the user,
+/// 27 Dec 2026: they looked smaller than the rest).
 pub fn bar_glyph_size(icon: AppIcon) -> Pixels {
-    if icon.is_sign() { BAR_ICON } else { tab_icon_size(icon) }
+    match icon {
+        AppIcon::Back | AppIcon::Forward => px(19.),
+        _ if icon.is_sign() => BAR_ICON,
+        _ => tab_icon_size(icon),
+    }
 }
 
 /// `icon` centred in the 16 px box every tab keeps for it, so that titles
