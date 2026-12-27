@@ -26,6 +26,8 @@ pub use popup_trigger::PopupTrigger;
 mod prefs;
 mod query_row;
 mod renamed;
+mod reveal;
+pub use reveal::reveal_label;
 pub mod sql_hl;
 mod suggest;
 pub mod system;

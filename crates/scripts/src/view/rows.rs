@@ -6,20 +6,12 @@
 //! Not here: the view around the tree (`render`), what the commands do
 //! (`commands`, `moving`), building the items (`tree`).
 
+use jnana_ui::reveal_label;
+
 use super::*;
 
 /// The width of the row menus, as on the board (13.125rem = 210px at 16px).
 const MENU_WIDTH: f32 = 13.125;
-
-fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(target_os = "windows") {
-        "Show in Explorer"
-    } else {
-        "Open containing folder"
-    }
-}
 
 /// What a folder row is called to a screen reader: "Folder exports, 3 items,
 /// folded" (the count once its listing has been read).

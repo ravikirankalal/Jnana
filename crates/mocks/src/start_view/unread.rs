@@ -38,7 +38,7 @@ pub const UNREAD_CONNECTIONS: Board = Board {
         EntryPoint { place: "the note's Reveal in Finder", opens: "the folder, the file selected", new: true },
         EntryPoint { place: "the note's Hide, where every connection is kept", opens: "nothing: the note and the status bar's words go until the next start", new: true },
     ],
-    size: (1470., 5000.),
+    size: (1470., 4640.),
     root: "unread-connections",
     render,
 };

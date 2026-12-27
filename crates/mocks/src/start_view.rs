@@ -585,9 +585,11 @@ fn panel_row(p: &str, line: Line, conns: &[Conn], cx: &App) -> AnyElement {
 /// The Connections panel under the connection header.
 fn panel(p: &str, conns: &[Conn], lines: &[Line], meta: &'static str, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let header = ListRow::new(key(p, "current"), "No connection")
-        .leading(MarkColumn::new(Icon::new(AppIcon::Connections).small().text_color(theme.muted_foreground)))
-        .trailing(MarkColumn::new(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground)));
+    // As the app's switcher draws it: the mark at its two-line size, then the
+    // name with its ▾.
+    let mark = div().flex_none().pl(rems(0.5)).pr(rems(0.2)).child(Icon::new(AppIcon::Connections).size(jnana_ui::TWO_LINE_MARK).text_color(theme.muted_foreground));
+    let name = ListRow::new(key(p, "current"), "No connection").trailing(MarkColumn::new(Icon::new(AppIcon::Expanded).xsmall().text_color(theme.muted_foreground)));
+    let header = h_flex().w_full().items_center().gap_1p5().child(mark).child(div().flex_1().min_w_0().child(name));
     let bar = h_flex()
         .flex_none()
         .w_full()

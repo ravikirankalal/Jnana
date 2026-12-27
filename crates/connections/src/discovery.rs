@@ -1,6 +1,7 @@
 //! `Discovery` (phase 11b): finds the databases this computer already knows
 //! about, imports each into [`ProfileStore`] as it arrives and, when it is on
-//! this computer, tries to sign in to it, read only.
+//! this computer, tries to sign in to it, read only. Where the saved
+//! connections couldn't be read, it doesn't scan by itself.
 //!
 //! The scanner is [`jnana_db::found`]; this entity owns one run of it, the
 //! progress per place, the sign-in results of this run and the keys the
@@ -22,6 +23,7 @@ use futures::{FutureExt as _, Stream, StreamExt as _};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use jnana_db::ConnectionProfile;
 use jnana_db::found::{self, Candidate, PlaceGroup, ScanEvent, ScanOptions};
+use jnana_db::store::ConnectionsTrouble;
 use uuid::Uuid;
 
 use crate::profiles::{ProfileEvent, ProfileStore};
@@ -238,9 +240,12 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
         this
     });
     cx.set_global(GlobalDiscovery(entity.clone()));
+    // Saved connections that couldn't be read at all: this is no first launch,
+    // and a scan by itself would save what it finds where they were.
+    let unread = matches!(profiles.read(cx).trouble(), Some(ConnectionsTrouble::Damaged { .. } | ConnectionsTrouble::Unreadable(_)));
     entity.update(cx, |this, cx| {
         let live = this.dir.is_some() && std::env::var_os("JNANA_NO_DISCOVERY").is_none();
-        if live && !this.scanned_once {
+        if live && !this.scanned_once && !unread {
             this.scan_again(cx);
         } else if live {
             // Every launch knocks once on each saved server.

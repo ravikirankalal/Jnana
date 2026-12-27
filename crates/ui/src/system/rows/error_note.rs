@@ -16,7 +16,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, phi, prelude::FluentBuilder as _, rems};
 
-use crate::system::{OnClick, Tone, words};
+use crate::system::{OnClick, Tone, said_aloud, words};
 
 /// One error, its words and its actions.
 #[derive(IntoElement)]
@@ -28,13 +28,22 @@ pub struct ErrorNote {
     quiet: Vec<(SharedString, OnClick)>,
     clamped: bool,
     tone: Tone,
+    announced: bool,
 }
 
 impl ErrorNote {
     /// `key` prefixes the ids: "{key}-error", "{key}-error-body",
     /// "{key}-fix", "{key}-action-{n}".
     pub fn new(key: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { key: key.into(), title: title.into(), body: SharedString::default(), fix: None, quiet: Vec::new(), clamped: false, tone: Tone::Danger }
+        Self { key: key.into(), title: title.into(), body: SharedString::default(), fix: None, quiet: Vec::new(), clamped: false, tone: Tone::Danger, announced: false }
+    }
+
+    /// A screen reader says the title and body by itself when the note appears
+    /// and when its words change, wherever the focus is: for a note nothing
+    /// else leads to.
+    pub fn announced(mut self) -> Self {
+        self.announced = true;
+        self
     }
 
     /// How bad it is: danger unless said; warning where nothing is lost.
@@ -81,13 +90,23 @@ impl RenderOnce for ErrorNote {
             let button = Button::new(part("fix")).outline().xsmall().label(text).on_click(move |e, w, cx| on_click(e, w, cx));
             button.when(clamped, |b| b.h(rems(1.6)))
         });
+        // With no fix before it, the first quiet button is pulled back by its
+        // own padding so that its words stand on the title's edge.
+        let pull = fix.is_none() && !clamped;
         let quiet = self.quiet.into_iter().enumerate().map(|(n, (text, on_click))| {
             let button = Button::new(part(&format!("action-{n}"))).ghost().xsmall().label(text).text_color(link).on_click(move |e, w, cx| on_click(e, w, cx));
-            button.when(clamped, |b| b.h(rems(1.6)))
+            button.when(clamped, |b| b.h(rems(1.6))).when(pull && n == 0, |b| b.ml(rems(-0.25)))
         });
         let body = self.body;
+        let said = self.announced.then(|| {
+            let words = if body.is_empty() { self.title.to_string() } else { format!("{}. {body}", self.title) };
+            said_aloud(part("said"), words)
+        });
         let title = words(self.title).id(part("error")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM).text_color(self.tone.fg(cx));
         let text = v_flex()
+            // `said_aloud` stands in a positioned parent.
+            .relative()
+            .children(said)
             .min_w_0()
             .gap(rems(2. / 15.))
             .child(title.when(clamped, |t| t.truncate()))
@@ -161,6 +180,40 @@ mod tests {
             window.click("kept-action-1", cx);
         });
         assert!(hidden.get());
+    }
+
+    /// With no fix, the first quiet button starts its own padding left of the
+    /// title, so its words stand on the title's edge; after a fix it stays.
+    #[gpui_kit::test]
+    fn a_first_quiet_button_stands_on_the_texts_edge(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .child(ErrorNote::new("kept", "Billing couldn’t be read").quiet_action("Hide", |_, _, _| {}))
+                .child(ErrorNote::new("full", "Not saved").fix("Try again", |_, _, _| {}).quiet_action("Hide", |_, _, _| {}))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let pad = rems(0.25).to_pixels(window.rem_size());
+            let edge = window.find("kept-error").bounds().left();
+            assert_eq!(window.find("kept-action-0").bounds().left(), edge - pad);
+            assert_eq!(window.find("full-fix").bounds().left(), edge, "the fix is on the edge as before");
+            assert!(window.find("full-action-0").bounds().left() > window.find("full-fix").bounds().right());
+        });
+    }
+
+    /// An announced note is said by itself; another one isn't.
+    #[gpui_kit::test]
+    fn an_announced_note_says_its_words(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .child(ErrorNote::new("told", "Not saved").body("The disk is full.").announced())
+                .child(ErrorNote::new("quiet", "Timed out."))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("told-said").value().unwrap_or_default(), "Not saved. The disk is full.");
+            assert!(window.try_find("quiet-said").is_none());
+        });
     }
 
     /// Words first, then the actions; a click on either reaches the owner;

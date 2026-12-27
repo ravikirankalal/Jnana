@@ -15,6 +15,7 @@ use gpui_kit::{ClipboardItem, ElementId, Focusable as _, TestAppContext};
 use jnana_connections::{ConnectionRegistry, Discovery, ProfileStore};
 use jnana_db::found::reach::Reach;
 use jnana_db::found::{Candidate, ScanEvent, SignIn, SourceRef};
+use jnana_db::store::{ConnectionsTrouble, FileWhy};
 use jnana_db::{ConnectionProfile, Engine};
 use uuid::Uuid;
 
@@ -356,6 +357,36 @@ fn the_palettes_new_connection_covers_open_tabs_and_esc_goes_back(cx: &mut TestA
         assert!(!shown(w, "start-view"));
         assert!(tab.focus_handle(cx).contains_focused(w, cx), "the keyboard is where it was");
     });
+}
+
+fn tell(cx: &mut TestAppContext, trouble: Option<ConnectionsTrouble>) {
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.set_trouble_for_test(trouble, cx)));
+    cx.run_until_parked();
+}
+
+fn bar_words(ui: &Ui, cx: &mut TestAppContext) -> Option<String> {
+    ui.look(cx, |w, _| w.try_find("status-connections").and_then(|b| b.label().map(str::to_string)))
+}
+
+#[gpui_kit::test]
+fn with_tabs_open_the_status_bar_says_it_and_a_press_shows_the_page(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    assert_eq!(bar_words(&ui, cx), None);
+    tell(cx, Some(ConnectionsTrouble::NotSaved(FileWhy::DiskFull)));
+    assert_eq!(bar_words(&ui, cx).as_deref(), Some("Connections couldn’t be saved"));
+    tell(cx, Some(ConnectionsTrouble::SomeUnread { names: vec![Some("Billing".into())] }));
+    assert_eq!(bar_words(&ui, cx).as_deref(), Some("1 connection couldn’t be read"));
+
+    ui.click(cx, "status-connections");
+    assert!(covered(&ui, cx), "the first page over the tabs");
+    ui.look(cx, |w, _| assert!(shown(w, "start-unread-error")));
+    assert_eq!(bar_words(&ui, cx), None, "the note says it there");
+
+    ui.press(cx, "escape");
+    assert!(bar_words(&ui, cx).is_some());
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.hide_trouble(cx)));
+    cx.run_until_parked();
+    assert_eq!(bar_words(&ui, cx), None);
 }
 
 #[gpui_kit::test]

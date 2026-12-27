@@ -878,7 +878,10 @@ impl ConnectionsPage {
                 Self::render_section("connections-page-section-open", "Open", Some(tabs_text(*tabs)), format!("Open connections, {}", tabs_text(*tabs)))
             }
             Line::AllHeader { connections, groups } => {
-                let meta = all_meta(*connections, *groups);
+                // What the list leaves out, or won't keep, is said where it
+                // is counted.
+                let trouble = jnana_connections::trouble_count(ProfileStore::global(cx).read(cx).trouble(), *connections);
+                let meta = trouble.unwrap_or_else(|| all_meta(*connections, *groups));
                 Self::render_section("connections-page-section-all", "All connections", Some(meta.clone()), format!("All connections, {meta}"))
             }
             Line::LooseHeader => Self::render_section("connections-page-section-loose", "No group", None, "In no group".to_string()),
