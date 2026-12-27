@@ -1,6 +1,6 @@
 # Phase 34: a table's schema on an isometric grid (an experiment)
 
-Being built. The user saw the third version of board `schema-map` (`crates/mocks/src/schema_map.rs`) live on 27 Dec 2026 and said "Build it." The board is the design; see "How it is built".
+Built. The user saw the third version of board `schema-map` (`crates/mocks/src/schema_map.rs`) live on 27 Dec 2026 and said "Build it."; then shaped it in the running app the same day (the endless grid, tying columns always tinted, one set of colours, five columns, stripes, no empty layer) and said "merge it". Open: whether every related table stands on the grid instead of five a side.
 
 Fixed by the user, 27 Dec 2026:
 - Isometric, on a planar grid; relations in the four directions. Professional: only the isometric idea is borrowed from video games, none of their looks.
