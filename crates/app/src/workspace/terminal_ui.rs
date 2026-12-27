@@ -9,24 +9,27 @@
 //! A terminal's name is its number, given when it opens ("Terminal", then
 //! "Terminal 2", ...: one past the highest open on its connection) and kept
 //! for its whole life: closing or reordering others never renames it, so
-//! what an agent was told ("Terminal 3") stays true. The width of its label
-//! in the strip is the row's one policy (tab_widths.rs), as for every tab.
+//! what an agent was told ("Terminal 3") stays true. A name its user or its
+//! agent gave shows instead (`TerminalTab::title`). The width of its label in
+//! the strip is the row's one policy (tab_widths.rs), as for every tab.
 //!
 //! Not here: the tab row's widths and scrolling (tab_widths.rs, tab_chrome.rs).
 
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex};
 use std::collections::HashMap;
 
 use gpui_kit::{
     AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_terminal::{TerminalEvent, TerminalTab};
 use jnana_ui::AppIcon;
+use jnana_ui::actions::{CloseTab, RenameTab};
 use uuid::Uuid;
 
 use super::{Workspace, tab_close};
@@ -43,6 +46,9 @@ pub(crate) fn terminal_title(number: usize) -> SharedString {
 /// said Qa19Bot).
 fn bar_title(tab: &Entity<TerminalTab>, number: usize, cx: &gpui_kit::App) -> SharedString {
     let t = tab.read(cx);
+    if let Some(given) = t.given_name() {
+        return given.text.clone();
+    }
     match t.agent() {
         Some(a) => {
             let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
@@ -52,6 +58,23 @@ fn bar_title(tab: &Entity<TerminalTab>, number: usize, cx: &gpui_kit::App) -> Sh
         }
         None => terminal_title(number),
     }
+}
+
+/// The menu of the terminal tab in front (its chevron): Rename…, Close tab.
+fn terminal_tab_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, tab: &WeakEntity<TerminalTab>) -> PopupMenu {
+    let (rename, close) = (workspace.clone(), workspace.clone());
+    let (renamed, closed) = (tab.clone(), tab.clone());
+    menu.item(PopupMenuItem::new("Rename…").action(Box::new(RenameTab)).on_click(move |_, window, cx| {
+        if let Some(tab) = renamed.upgrade() {
+            _ = rename.update(cx, |ws, cx| ws.rename_terminal(tab, window, cx));
+        }
+    }))
+    .separator()
+    .item(PopupMenuItem::new("Close tab").action(Box::new(CloseTab)).on_click(move |_, window, cx| {
+        if let Some(tab) = closed.upgrade() {
+            _ = close.update(cx, |ws, cx| ws.request_close_terminal(&tab, window, cx));
+        }
+    }))
 }
 
 impl Workspace {
@@ -89,8 +112,8 @@ impl Workspace {
     }
 
     /// A terminal's title in its strip.
-    pub(super) fn terminal_title_of(&self, tab: &Entity<TerminalTab>) -> SharedString {
-        terminal_title(self.terminal_number(tab))
+    pub(super) fn terminal_title_of(&self, tab: &Entity<TerminalTab>, cx: &gpui_kit::App) -> SharedString {
+        tab.read(cx).given_name().map_or_else(|| terminal_title(self.terminal_number(tab)), |n| n.text.clone())
     }
 
     /// `tab` as its own tab names it: an agent's with the agent's name.
@@ -361,7 +384,7 @@ impl Workspace {
     pub(crate) fn close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.terminals.iter().position(|(_, t)| t == tab) else { return };
         // Build 12, lost tabs: every close says which tab went.
-        log::info!("tab closed: terminal \u{201C}{}\u{201D} (close_terminal)", self.terminal_title_of(tab));
+        log::info!("tab closed: terminal \u{201C}{}\u{201D} (close_terminal)", self.terminal_title_of(tab, cx));
         // An agent's write waiting for the user never runs once its
         // terminal is gone (the agent's close says which; none left here).
         crate::agents::cancel_approvals(tab, "its terminal was closed", cx);
@@ -680,19 +703,33 @@ impl Workspace {
                         }),
                     )
                     .suffix(jnana_ui::tab_suffix(
-                        h_flex().items_center().child(tab_close(
-                            group,
-                            is_front,
-                            theme.title_bar,
-                            Button::new(("close-terminal", tab.entity_id().as_u64()))
-                                .accessibility_label("Close terminal")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    // Not a click on the tab itself (see the query tab's).
-                                    cx.stop_propagation();
-                                    log::info!("tab close asked: the terminal tab's \u{00D7} button");
-                                    this.request_close_terminal(&close, window, cx)
-                                })),
-                        )),
+                        h_flex()
+                            .items_center()
+                            // The tab in front has its menu, as a query tab's.
+                            .when(is_front, |row| {
+                                let workspace = cx.entity().downgrade();
+                                let menu_of = tab.downgrade();
+                                row.child(
+                                    jnana_ui::bar_chevron_button(("tab-menu", tab.entity_id().as_u64()), IconName::ChevronDown)
+                                        .accessibility_label("Tab menu")
+                                        .tooltip("Tab menu")
+                                        .dropdown_menu(move |menu, _, _| terminal_tab_menu(menu, &workspace, &menu_of))
+                                        .on_open_change(jnana_ui::menu_open_tracker("the tab menu")),
+                                )
+                            })
+                            .child(tab_close(
+                                group,
+                                is_front,
+                                theme.title_bar,
+                                Button::new(("close-terminal", tab.entity_id().as_u64()))
+                                    .accessibility_label("Close terminal")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        // Not a click on the tab itself (see the query tab's).
+                                        cx.stop_propagation();
+                                        log::info!("tab close asked: the terminal tab's \u{00D7} button");
+                                        this.request_close_terminal(&close, window, cx)
+                                    })),
+                            )),
                         is_front.then_some(line),
                     ))
             })

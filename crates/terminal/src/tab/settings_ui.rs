@@ -219,7 +219,7 @@ impl TerminalTab {
     /// "2 changed", with its tooltip (boards 6.1, 6.8).
     pub(super) fn render_settings_button(&self, cx: &Context<Self>) -> AnyElement {
         let (short, _) = settings::changed_words(self.changed_settings());
-        let tip_title: SharedString = format!("Terminal settings for {}", self.title).into();
+        let tip_title: SharedString = format!("Terminal settings for {}", self.title()).into();
         // QA pass 2: narrow, the icon alone (its tooltip names it).
         let button = if self.narrow() {
             IconButton::new("terminal-settings", AppIcon::Settings, "Settings")
@@ -318,7 +318,7 @@ impl TerminalTab {
                                 .min_w_0()
                                 .gap(rems(0.1333))
                                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Terminal settings"))
-                                .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} on {connection} · {client}", self.title))),
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} on {connection} · {client}", self.title()))),
                         )
                         .child(
                             IconButton::new("terminal-settings-close", AppIcon::Close, "Close terminal settings")
@@ -515,7 +515,7 @@ impl TerminalTab {
             .border_1()
             .border_color(theme.border)
             .shadow_lg()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Reset {} to the defaults?", self.title)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Reset {} to the defaults?", self.title())))
             .child(div().text_xs().text_color(theme.muted_foreground).child(text))
             .when(!commands.is_empty(), |d| {
                 d.child(

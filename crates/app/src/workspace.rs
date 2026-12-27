@@ -279,11 +279,10 @@ const QUERY_TAB_SCRATCH_REMS: f32 = 3.87;
 const QUERY_TAB_CHROME_REMS: f32 = 3.1;
 /// An agent's terminal tab also carries the bare bot after its icon.
 const QUERY_TAB_AGENT_REMS: f32 = 1.35;
-/// A query tab in front also has its menu chevron and its close button in
-/// the flow: 40.5px as measured (20 Dec), not the 44px of 20px and 24px.
+/// A query or terminal tab in front also has its menu chevron and its close
+/// button in the flow: 40.5px as measured (20 Dec), not the 44px of 20px and
+/// 24px.
 const QUERY_TAB_MENU_REMS: f32 = 2.7;
-/// A terminal tab in front has its close button in the flow (24px).
-const QUERY_TAB_CLOSE_REMS: f32 = 1.6;
 /// Tabs behind the front one shrink no further than 120px (board PR);
 /// below it the row scrolls.
 const QUERY_TAB_MIN_REMS: f32 = 8.;
@@ -1741,7 +1740,9 @@ impl Workspace {
             ShellCommand::NavigateBack => self.navigate(false, window, cx),
             ShellCommand::NavigateForward => self.navigate(true, window, cx),
             ShellCommand::RenameTab => {
-                if let Some(tab) = self.active_tab().cloned() {
+                if let Some(terminal) = self.front_terminal() {
+                    self.rename_terminal(terminal, window, cx);
+                } else if let Some(tab) = self.active_tab().cloned() {
                     self.rename_tab(tab, window, cx);
                 }
             }
@@ -1940,6 +1941,27 @@ impl Workspace {
         !self.is_scratch_tab(tab) && !tab.read(cx).is_table_tab()
     }
 
+    /// Whether the tab in front can be renamed: any terminal, else the query
+    /// tab by [`Self::can_rename`].
+    pub(crate) fn front_can_rename(&self, cx: &App) -> bool {
+        self.front_terminal().is_some() || self.active_tab().is_some_and(|tab| self.can_rename(tab, cx))
+    }
+
+    /// Asks for a terminal tab's new name; an empty one goes back to the name
+    /// Jnana gives it.
+    pub fn rename_terminal(&mut self, tab: Entity<jnana_terminal::TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.terminal_bar_title(&tab, cx);
+        let shown = current.clone();
+        let tab = tab.downgrade();
+        let apply = move |name: SharedString, cx: &mut App| {
+            // Left as it was, it stays whoever's name it was.
+            if name != shown {
+                _ = tab.update(cx, |tab, cx| tab.set_given_name(&name, None, cx));
+            }
+        };
+        self.ask_tab_name(current, "Leave it empty to go back to the name Jnana gives it.", apply, window, cx);
+    }
+
     /// Asks for the query tab's new name (F2). A script is named after its
     /// file, so its file is renamed (the Scripts tree follows); a tab without
     /// a file gets the name as its title, and an empty name goes back to the
@@ -1953,14 +1975,31 @@ impl Workspace {
             return;
         }
         let current = tab.read(cx).title();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(current.clone()));
+        let tab = tab.downgrade();
+        let apply = move |name: SharedString, cx: &mut App| {
+            _ = tab.update(cx, |tab, cx| tab.set_custom_title(Some(name), cx));
+        };
+        self.ask_tab_name(current, "Leave it empty to name the tab after its SQL again.", apply, window, cx);
+    }
+
+    /// The Rename tab dialog, over `current`; `hint` says what an empty name
+    /// does.
+    fn ask_tab_name(
+        &mut self,
+        current: SharedString,
+        hint: &'static str,
+        apply: impl Fn(SharedString, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
         input.update(cx, |input, cx| input.select_all(window, cx));
         let apply = {
-            let tab = tab.downgrade();
             let input = input.clone();
+            let apply = Rc::new(apply);
             move |window: &mut Window, cx: &mut App| {
                 let name: SharedString = input.read(cx).value().to_string().into();
-                _ = tab.update(cx, |tab, cx| tab.set_custom_title(Some(name), cx));
+                apply(name, cx);
                 window.close_dialog(cx);
             }
         };
@@ -1988,7 +2027,7 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Leave it empty to name the tab after its SQL again."),
+                                .child(hint),
                         ),
                 )
                 .footer(jnana_ui::system::Answers::new(

@@ -199,6 +199,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         "stop" => object(&[], &[("stopped", boolean.clone()), ("block", any.clone()), ("status", any.clone()), ("rows_changed", maybe_int.clone()), ("elapsed_ms", maybe_int.clone()), ("server_ms", maybe_int), message, ("next", string.clone()), ("cancelled_requests", strings), ("withdrawn_from_prompt", boolean)]),
         "wait_transaction" => object(&[], &[status, message, ("request", string.clone()), ("tab_state", any.clone()), ("last_end", any.clone()), ("transaction", any.clone())]),
         "close_terminal" => object(&[], &[step, status, message]),
+        "rename_terminal" => object(&[step, status, ("from", string.clone()), ("to", string.clone())], &[("terminal", string.clone()), ("id", int.clone()), ("handle", text.clone())]),
         _ => return None,
     })
 }

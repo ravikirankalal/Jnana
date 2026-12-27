@@ -50,6 +50,7 @@ pub(super) const ACTS: &[&str] = &[
     "explain",
     "open_terminal",
     "close_terminal",
+    "rename_terminal",
     "ask_to_run",
     "annotate",
     "bring_to_front",

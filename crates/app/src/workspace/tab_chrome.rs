@@ -718,9 +718,9 @@ impl Workspace {
                 BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: rem * QUERY_TAB_MENU_REMS },
                 BarTab::Terminal(t) => {
                     // An agent's terminal also carries the bot after its icon;
-                    // a terminal has no tab menu chevron, only its close.
+                    // in front it has its menu's chevron, as a query tab.
                     let bot = if t.read(cx).agent().is_some() { rem * QUERY_TAB_AGENT_REMS } else { px(0.) };
-                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * QUERY_TAB_CHROME_REMS + bot, front_extra: rem * QUERY_TAB_CLOSE_REMS }
+                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * QUERY_TAB_CHROME_REMS + bot, front_extra: rem * QUERY_TAB_MENU_REMS }
                 }
             })
             .collect();

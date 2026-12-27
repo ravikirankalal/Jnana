@@ -45,7 +45,7 @@ impl Workspace {
         let Some(conn) = self.conns.get(id) else { return Vec::new() };
         let mut tabs: Vec<TabInfo> = conn.all().map(|q| TabInfo { id: q.entity_id(), title: q.read(cx).title() }).collect();
         // Terminal tabs, for the popover's Terminals rows.
-        tabs.extend(self.terminals_of(id).iter().map(|t| TabInfo { id: t.entity_id(), title: self.terminal_title_of(t) }));
+        tabs.extend(self.terminals_of(id).iter().map(|t| TabInfo { id: t.entity_id(), title: self.terminal_title_of(t, cx) }));
         tabs
     }
 

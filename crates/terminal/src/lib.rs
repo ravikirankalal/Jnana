@@ -39,7 +39,8 @@ pub use tab::statement_styles;
 #[cfg(any(test, feature = "test-support"))]
 pub use tab::ReplaceShown;
 pub use tab::{AgentReconnect, CancelOpen, CONNECT_TIMEOUT, LinkState, Offline, StatusTone};
-pub use store::set_dir;
+pub use store::{TabName, set_dir};
+pub use tab::MAX_TAB_NAME;
 pub use agent_text::AgentOutput;
 /// Phase 17d: an agent's code run in the terminal.
 pub use tab::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};

@@ -40,6 +40,17 @@ pub struct Saved {
     /// quit (phase 30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// The name the tab was given; `None`: the shell numbers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<TabName>,
+}
+
+/// A terminal's given name, and the agent that gave it (`None`: the user).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabName {
+    pub text: gpui_kit::SharedString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// The prompt text worth keeping: none when blank, or when it may carry a
@@ -100,7 +111,7 @@ pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, 
 pub fn snapshot(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, console: Option<ConsoleState>, display: Display, cx: &App) -> (PathBuf, Saved) {
     let finished: Vec<&Block> = blocks.iter().filter(|b| !b.is_running()).collect();
     let skip = finished.len().saturating_sub(KEEP_BLOCKS);
-    let saved = Saved { blocks: finished.into_iter().skip(skip).cloned().collect(), recall: recall.clone(), cwd: cwd.cloned(), console, display: Some(display), input: None };
+    let saved = Saved { blocks: finished.into_iter().skip(skip).cloned().collect(), recall: recall.clone(), cwd: cwd.cloned(), console, display: Some(display), input: None, name: None };
     (path(id, cx), saved)
 }
 

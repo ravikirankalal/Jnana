@@ -25,7 +25,7 @@ const POLL: Duration = Duration::from_millis(40);
 
 /// The phase 9 tools, after phase 8's in `tools/list` (the schema test checks the order).
 /// `ask_user` is gone (17-0): agents ask their questions in their own client.
-pub const TOOLS: [&str; 8] = ["batch", "list_tabs", "ask_to_run", "annotate", "history_search", "bring_to_front", "resume", "close_terminal"];
+pub const TOOLS: [&str; 9] = ["batch", "list_tabs", "ask_to_run", "annotate", "history_search", "bring_to_front", "resume", "close_terminal", "rename_terminal"];
 
 /// Steps one `batch` may hold.
 const MAX_BATCH: usize = 50;
@@ -40,6 +40,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "bring_to_front" => bring_to_front(args, t, cx),
         "resume" => resume(client, args, t, cx),
         "close_terminal" => close_terminal(client, args, t, cx),
+        "rename_terminal" => rename_terminal(client, args, t, cx),
         _ => return None,
     })
 }
@@ -506,6 +507,67 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     Ok(close_answer(&title, writes.is_some(), cancelled))
 }
 
+/// The name `rename_terminal` was given: one line, trimmed, not empty, no
+/// longer than a tab takes, and not what reads as a handle or an id.
+fn new_terminal_name(args: &Value) -> Result<String, AgentError> {
+    let name = args.get("name").and_then(Value::as_str).map(str::trim).ok_or_else(|| bad_args("name", "\"name\" is required: the terminal's new name"))?;
+    let why = if name.is_empty() {
+        "an empty name isn't one".to_string()
+    } else if name.chars().any(char::is_control) {
+        "a name is one line, with no control characters".to_string()
+    } else if name.chars().count() > jnana_terminal::MAX_TAB_NAME {
+        format!("a name is at most {} characters", jnana_terminal::MAX_TAB_NAME)
+    } else if name.strip_prefix('t').unwrap_or(name).chars().all(|c| c.is_ascii_digit()) {
+        format!("{name} reads as a terminal's handle or id")
+    } else {
+        return Ok(name.to_string());
+    };
+    Err(bad_args("name", why))
+}
+
+/// `rename_terminal { terminal, name, reason }`: names one of the agent's
+/// own terminals, in plain sight (a step in Activity, the tab at once) and
+/// without taking the front. A name the user gave stays theirs.
+fn rename_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    if args.get("terminal").is_none_or(Value::is_null) {
+        return Err(bad_args("terminal", "\"terminal\" is required: the id or title of one of your terminals (see list_tabs)"));
+    }
+    let name = new_terminal_name(args)?;
+    let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: why it is renamed"))?.to_string();
+    let tab = match cx.update(|cx| own_terminal(client, args, cx)) {
+        Ok(tab) => tab,
+        Err(e) => {
+            // One that is there but isn't its own: said so.
+            return Err(match super::tools::readable_terminal(client, args, t, cx) {
+                Ok(_) => bad_args("terminal", "that terminal is the user's: only a terminal you opened can be renamed, so nothing was changed"),
+                Err(_) => e,
+            });
+        }
+    };
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
+    let old = cx.update(|cx| tab.read(cx).title().to_string());
+    if let Some(given) = cx.update(|cx| tab.read(cx).given_name().filter(|n| n.agent.is_none()).map(|n| n.text.clone())) {
+        return Err(bad_args("terminal", format!("the user named this terminal “{given}”: the name is theirs, so nothing was changed")));
+    }
+    // Never a name another terminal shows: neither the user nor a call by
+    // title could tell them apart.
+    let taken = cx.update(|cx| ws.read(cx).terminal_tabs().iter().any(|other| *other != tab && other.read(cx).title().eq_ignore_ascii_case(&name)));
+    if taken {
+        return Err(bad_args("name", format!("another terminal is called {name}: nothing was changed")));
+    }
+    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Renamed {old} to {name}"), &reason, AgentState::Idle, cx);
+    let by = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "Agent".into());
+    cx.update(|cx| tab.update(cx, |tab, cx| tab.set_given_name(&name, Some(by), cx)));
+    cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some("renamed".into()), cx));
+    });
+    let to = cx.update(|cx| tab.read(cx).title().to_string());
+    let id = tab.entity_id().as_u64();
+    let handle = cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::Terminal, id)));
+    Ok(json!({ "step": step, "status": "renamed", "from": old, "to": to, "terminal": to, "id": id, "handle": handle }))
+}
+
 /// `close_terminal`'s answer; `cancelled`: the approvals waiting there,
 /// now cancelled (their requests listed).
 fn close_answer(title: &str, rolled_back: bool, cancelled: Option<Vec<String>>) -> Value {
@@ -926,6 +988,19 @@ pub fn tool_list() -> Vec<Value> {
                     "force": { "type": "boolean", "description": "Stop the run and roll the open transaction back, then close. Not on Production." },
                 },
                 "required": ["terminal"],
+            },
+        }),
+        json!({
+            "name": "rename_terminal",
+            "description": "Names one of your terminals, so the user can tell what it is for: the tab shows the name at once, without coming to the front, and Activity gets a step. Its handle and id stay; list_tabs says the new title. Refused (nothing changes): a terminal you didn't open, one the user named (the name is theirs), a name another terminal has, an empty or many-line name, one over 60 characters. Returns step, status renamed, from, to, terminal, id and handle.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal": { "type": "string", "description": "One of your terminals: its handle (t1), id or title (list_tabs gives them)." },
+                    "name": { "type": "string", "description": "Its new name: one line, at most 60 characters." },
+                    "reason": { "type": "string", "description": "Why, shown to the user in Activity." },
+                },
+                "required": ["terminal", "name", "reason"],
             },
         }),
     ]

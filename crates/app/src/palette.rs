@@ -161,10 +161,7 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     let mut commands =
         commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx), agent_activity, table_tab);
     // Not offered for a tab that can't be renamed (scratch, table).
-    if workspace.upgrade().is_some_and(|ws| {
-        let ws = ws.read(cx);
-        ws.front_query().is_some_and(|tab| !ws.can_rename(&tab, cx))
-    }) {
+    if workspace.upgrade().is_some_and(|ws| !ws.read(cx).front_can_rename(cx)) {
         commands.retain(|c| c.id != "rename-tab");
     }
     // Only while the status bar offers it.
