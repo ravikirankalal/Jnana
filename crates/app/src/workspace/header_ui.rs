@@ -3,10 +3,11 @@
 //! of the left panel, above every panel's view, and the switcher under its
 //! ▾.
 //!
-//! - Line 1: the engine mark (in the 1 rem mark column), the connection's
-//!   name, its environment word (Production in red, Staging in ochre) and ▾
-//!   (in the right-edge column), which opens the switcher.
-//! - Line 2 (board "connections-rows"): starts on the text line; the state
+//! - Beside both lines, centred: the engine mark, twice the size of a row's.
+//! - Line 1: the connection's name, its environment word (Production in red,
+//!   Staging in ochre) and ▾ (in the right-edge column), which opens the
+//!   switcher.
+//! - Line 2 (board "connections-rows"): starts under the name; the state
 //!   dot stands in the right-edge column under the ▾. While connected it
 //!   gives the URL (user, host, port, database) and no word: the green dot
 //!   says it. Otherwise: what the user should know about the current connection, one
@@ -53,6 +54,8 @@ use uuid::Uuid;
 
 use super::{ShellCommand, Workspace, connection};
 
+/// The header's engine mark: twice the 14 px of a row's.
+const HEADER_MARK: gpui_kit::Rems = rems(28. / 15.);
 /// How many saved connections the switcher lists under Recent.
 const RECENT: usize = 5;
 /// How often the open switcher looks for changed marks and tab counts.
@@ -520,14 +523,11 @@ impl Workspace {
         // Line 1: the switcher's trigger.
         let title = match &profile {
             Some(p) => {
-                let mark = p.mark();
                 let env = p.environment.filter(|e| e.is_marked());
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_1p5()
-                    // The mark in the 1 rem column every row's mark stands in.
-                    .child(jnana_ui::system::ObjectMark::engine(mark))
                     .child(div().id("connection-header-name").test_support().aria_label(SharedString::from(p.display_name())).min_w_0().truncate().text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(p.display_name()))
                     .children(env.map(|e| {
                         let color = if e == Environment::Production { theme.danger } else { theme.warning };
@@ -538,9 +538,23 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .gap_1p5()
-                .child(MarkColumn::new(Icon::new(AppIcon::Connections).small().text_color(theme.muted_foreground)))
                 .child(div().id("connection-header-name").test_support().aria_label("No connection").text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("No connection")),
         };
+        // Beside both lines: the engine mark, twice a row's, in its colour. A
+        // press on it opens the switcher, as one on the name does.
+        let (icon, engine) = match &profile {
+            Some(p) => (jnana_ui::engine_icon(p.mark(), cx), jnana_ui::engine_mark_label(p.mark())),
+            None => (Icon::new(AppIcon::Connections).text_color(theme.muted_foreground), "No connection"),
+        };
+        let mark = div()
+            .id("connection-header-mark")
+            .test_support()
+            .aria_label(engine)
+            .flex_none()
+            .pl(rems(0.5))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx)))
+            .child(icon.size(HEADER_MARK));
         let trigger = Button::new("connection-switcher")
             .track_focus(&self.switcher_trigger)
             .ghost()
@@ -598,9 +612,8 @@ impl Workspace {
                     .into_any_element()
             }
         };
-        // Line 2 on the rows' three lines (board "connections-rows"): an
-        // empty first mark column, the words on the text line, and the state
-        // dot in the right-edge column, under the ▾. The connected state is
+        // Line 2: the words under the name, and the state dot in the
+        // right-edge column, under the ▾. The connected state is
         // the green dot alone; it has no word.
         let dot = match (current, &profile) {
             (Some(id), Some(p)) => {
@@ -616,32 +629,32 @@ impl Workspace {
             (Some(id), Some(p)) => format!("{}, {}, {}", p.display_name(), connection_url(p), self.switcher_state_line(id, p, false, cx).word.label()).into(),
             _ => "Connection header".into(),
         };
-        v_flex()
+        let lines = v_flex().flex_1().min_w_0().gap(rems(0.125)).child(switcher).child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_1p5()
+                .px(rems(0.5))
+                .child(div().flex_1().min_w_0().child(line2))
+                .children(dot),
+        );
+        h_flex()
             .id("connection-header")
             .test_support()
             .role(gpui_kit::Role::Group)
             .aria_label(group_label)
             .flex_none()
             .w_full()
+            .items_center()
             .px(rems(0.5))
             .pt(rems(0.375))
             .pb(rems(0.5))
-            .gap(rems(0.125))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(switcher)
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_1p5()
-                    .px(rems(0.5))
-                    .child(MarkColumn::new(div()))
-                    .child(div().flex_1().min_w_0().child(line2))
-                    .children(dot),
-            )
+            .child(mark)
+            .child(lines)
             .into_any_element()
     }
 
