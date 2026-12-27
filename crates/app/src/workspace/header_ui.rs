@@ -551,6 +551,8 @@ impl Workspace {
             .aria_label(engine)
             .flex_none()
             .pl(rems(0.5))
+            // Room for the focus ring of the button beside it.
+            .pr(rems(0.2))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx)))
             .child(icon.size(jnana_ui::TWO_LINE_MARK));

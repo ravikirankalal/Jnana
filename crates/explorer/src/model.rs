@@ -495,19 +495,20 @@ mod tests {
     }
 
     #[test]
-    fn grouping_many_objects_is_fast() {
-        let objects: Vec<_> = (0..20_000).map(|i| obj(&format!("s{}", i % 40), &format!("t{i}"))).collect();
-        // The best of a few: other tests run beside this one.
-        let best = (0..4)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                let groups = group_by_schema(&objects, Some("s3"));
-                let _ = filter_groups(&groups, &objects, &Query::new("t19"));
-                assert_eq!(groups.len(), 40);
-                started.elapsed()
-            })
-            .min()
-            .expect("it ran");
-        assert!(best.as_millis() < 500, "took {best:?}");
+    fn grouping_many_objects_grows_with_their_number() {
+        let objects = |n: usize| -> Vec<_> { (0..n).map(|i| obj(&format!("s{}", i % 40), &format!("t{i}"))).collect() };
+        let took = |objects: &[_]| {
+            let started = std::time::Instant::now();
+            let groups = group_by_schema(objects, Some("s3"));
+            let _ = filter_groups(&groups, objects, &Query::new("t19"));
+            assert_eq!(groups.len(), 40);
+            started.elapsed().as_secs_f64()
+        };
+        // Growth, not a stopwatch: a busy machine slows both alike. Ten times
+        // the objects take about ten times as long, and a hundred times if
+        // each one were compared with every other. The best of a few turns.
+        let (few, many) = (objects(2_000), objects(20_000));
+        let (small, large) = (0..6).fold((f64::MAX, f64::MAX), |(s, l), _| (s.min(took(&few)), l.min(took(&many))));
+        assert!(large < small * 40., "{small} s for 2,000, {large} s for 20,000");
     }
 }

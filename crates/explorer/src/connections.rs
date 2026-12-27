@@ -1062,7 +1062,8 @@ impl ConnectionsPage {
             profile.environment.filter(|e| e.is_marked()).map(|e| format!(", {}", e.label())).unwrap_or_default(),
             if live { "connected" } else { "closed" }
         );
-        // The name first, the environment in its own colour after it, the
+        // The name first, the environment in its own colour after it (whole:
+        // a long name gives way, a warning doesn't), the
         // engine mark in the first mark column (its brand colour in every
         // state: open, selected or closed).
         let line = ListRow::new(format!("{element_id}-line"), name.clone())
@@ -1071,7 +1072,7 @@ impl ConnectionsPage {
             .leading(ObjectMark::engine(mark));
         let line = match (renaming, env) {
             (Some(input), _) => line.editing(Input::new(&input).xsmall()),
-            (None, Some(e)) => line.after_title(div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())),
+            (None, Some(e)) => line.after_title(div().flex_none().text_xs().text_color(env_color(e, theme)).child(e.label())),
             (None, None) => line,
         };
         let line = match right {
