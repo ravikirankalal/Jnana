@@ -503,6 +503,16 @@ fn tab_rests_on_not_null_and_space_turns_it(cx: &mut TestAppContext) {
     assert!(!p.there("edit-schema-open"), "nothing to type at Not null");
     p.press("space");
     assert_eq!(p.said(&cell(2, 3)), "Not null: yes, was no");
+    // On the closed box Tab is bound by the window to "next control": the
+    // page has to take it, both ways.
+    p.press("tab");
+    assert!(p.there("edit-schema-open"), "on into the default");
+    p.press("escape");
+    p.click(&cell(2, 3));
+    p.press("shift-tab");
+    assert!(p.there("edit-schema-open"), "back into the type");
+    p.press("enter");
+    assert!(p.said(&cell(2, 2)).starts_with("Type: text"));
 }
 
 #[gpui_kit::test]

@@ -17,11 +17,12 @@ use gpui_kit::{
 use jnana_connections::ConnectionRegistry;
 use jnana_db::alter::DraftLine;
 use jnana_ui::AppIcon;
+use jnana_ui::actions::DRAFT_BOX_CONTEXT;
 use jnana_ui::system::{
     Caption, EmptyState, ErrorNote, IconButton, LoadingRow, PanelFilterField, SegmentedChoice, Tag, Tone,
 };
 
-use super::grid::{self, Sheet};
+use super::grid::{self, Sheet, Takes};
 use super::panel;
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 
@@ -116,6 +117,12 @@ impl EditSchemaTab {
             notes.push(Caption::new(SharedString::from(format!("edit-schema-differs-{n}")), words.clone()).into_any_element());
         }
         notes
+    }
+
+    /// Whether the selected cell is one that is turned (Key, Not null).
+    fn on_box(&self) -> bool {
+        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return false };
+        grid::takes(draft, offer, self.cursor.at) == Takes::Toggle
     }
 
     /// A new table opens with its name open to be typed, unless the keyboard
@@ -228,11 +235,25 @@ impl Render for EditSchemaTab {
             None => (self.notes(cx), self.body(window, cx)),
         };
         let typing = self.cursor.field.is_some();
+        // A box is turned, not typed into: there Tab is the page's, not the
+        // window's "next control".
+        let on_box = !typing && self.focus.is_focused(window) && self.on_box();
         let (view, known) = (cx.weak_entity(), self.width);
         v_flex()
             .id("edit-schema-tab")
             .test_support()
-            .key_context("EditSchemaTab")
+            .key_context(if on_box { DRAFT_BOX_CONTEXT } else { "EditSchemaTab" })
+            // The same two actions a field has for Tab.
+            .when(on_box || typing, |page| {
+                page.capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                    cx.stop_propagation();
+                    this.aside(false, window, cx);
+                }))
+                .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                    cx.stop_propagation();
+                    this.aside(true, window, cx);
+                }))
+            })
             .track_focus(&self.focus_handle(cx))
             .size_full()
             .bg(cx.theme().background)
@@ -254,14 +275,6 @@ impl Render for EditSchemaTab {
                 .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                     cx.stop_propagation();
                     this.arrow(false, window, cx);
-                }))
-                .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                    cx.stop_propagation();
-                    this.aside(false, window, cx);
-                }))
-                .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
-                    cx.stop_propagation();
-                    this.aside(true, window, cx);
                 }))
                 .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                     cx.stop_propagation();
