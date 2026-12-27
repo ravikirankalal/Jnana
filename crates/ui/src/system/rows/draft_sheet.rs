@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn alt_shift_and_an_arrow_move_a_line() {
-        let way = |keys: &str| DraftSheet::moves(&KeyDownEvent { keystroke: Keystroke::parse(keys).expect("a key"), is_held: false, prefer_character_input: false });
+        let way = |keys: &'static str| DraftSheet::moves(&KeyDownEvent { keystroke: Keystroke::parse(keys).expect("a key"), is_held: false, prefer_character_input: false });
         assert_eq!((way("alt-shift-up"), way("alt-shift-down")), (Some(-1), Some(1)));
         assert_eq!((way("alt-up"), way("shift-down"), way("alt-shift-left"), way("ctrl-alt-shift-up")), (None, None, None, None));
     }
