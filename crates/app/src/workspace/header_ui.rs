@@ -549,6 +549,7 @@ impl Workspace {
         let mark = div()
             .id("connection-header-mark")
             .test_support()
+            .role(gpui_kit::Role::Image)
             .aria_label(engine)
             .flex_none()
             .pl(rems(0.5))
