@@ -11,6 +11,20 @@ use super::super::table::{ForeignRef, Identity, KeyKind, OnDelete, SchemaColumn,
 use super::{ColumnDefault, ColumnLine, Draft, DraftKey, DraftKeyColumn, DraftLine, KeyLine, LineId, NewKey};
 use crate::Engine;
 
+/// A typed name as the server would take it. Oracle reads an unquoted name in
+/// upper case; one in double quotes stays as typed. The name the line has, or
+/// has on the server, is left as it is.
+fn typed_name(engine: Engine, typed: &str, current: &str, server: Option<&str>) -> String {
+    if engine != Engine::Oracle || typed == current || server == Some(typed) {
+        return typed.to_string();
+    }
+    if let Some(quoted) = typed.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        return quoted.to_string();
+    }
+    let plain = typed.starts_with(char::is_alphabetic) && typed.chars().all(|c| c.is_alphanumeric() || "_$#".contains(c));
+    if plain { typed.to_uppercase() } else { typed.to_string() }
+}
+
 impl Draft {
     /// A new table in `context`'s schema (from
     /// `Connection::new_table_schema`): one column `id`, the engine's
@@ -32,7 +46,7 @@ impl Draft {
     }
 
     pub fn set_name(&mut self, name: &str) {
-        self.name = name.to_string();
+        self.name = typed_name(self.base.engine, name, &self.name, Some(&self.base.name));
         self.settled(DraftLine::Table);
     }
 
@@ -51,7 +65,9 @@ impl Draft {
     }
 
     pub fn set_column_name(&mut self, id: LineId, name: &str) {
-        self.edit_column(id, |c| c.name = name.to_string());
+        let engine = self.base.engine;
+        let server = self.column(id).and_then(|c| c.from.clone());
+        self.edit_column(id, |c| c.name = typed_name(engine, name, &c.name, server.as_deref()));
     }
 
     pub fn set_column_type(&mut self, id: LineId, type_sql: &str) {
@@ -164,7 +180,9 @@ impl Draft {
     }
 
     pub fn set_key_name(&mut self, id: LineId, name: &str) {
-        self.edit_key(id, |k| k.name = name.to_string());
+        let engine = self.base.engine;
+        let server = self.key(id).and_then(|k| k.from.clone());
+        self.edit_key(id, |k| k.name = typed_name(engine, name, &k.name, server.as_deref()));
     }
 
     /// The key's columns in order, each with "descending" (indexes only).

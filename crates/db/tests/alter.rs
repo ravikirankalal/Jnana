@@ -438,6 +438,49 @@ fn checks_are_reads_on_the_table_as_it_is() {
 }
 
 #[test]
+fn a_typed_oracle_name_is_read_as_oracle_reads_it() {
+    let mut base = orders(Engine::Oracle);
+    base.columns[3].name = "note".into();
+    let mut d = Draft::of(base);
+    let (status, note) = (id_of(&d, "status"), id_of(&d, "note"));
+    let name = |d: &Draft, id| d.column(id).unwrap().value.name.clone();
+    d.set_column_name(status, "orderState");
+    assert_eq!(name(&d, status), "ORDERSTATE");
+    d.set_column_name(status, "\"orderState\"");
+    assert_eq!(name(&d, status), "orderState");
+    // Entered again as it is shown, it stays.
+    d.set_column_name(status, "orderState");
+    assert_eq!(name(&d, status), "orderState");
+    // An existing name is never changed.
+    d.set_column_name(note, "note");
+    assert_eq!(d.line_state(DraftLine::Column(note)), LineState::Unchanged);
+    d.set_name("archive");
+    assert_eq!(d.name(), "ARCHIVE");
+
+    // Elsewhere a name is as typed.
+    let mut d = Draft::of(orders(Engine::Postgres));
+    let status = id_of(&d, "status");
+    d.set_column_name(status, "orderState");
+    assert_eq!(d.column(status).unwrap().value.name, "orderState");
+}
+
+#[test]
+fn a_narrower_oracle_number_asks_whether_there_are_values() {
+    let asks = |to: &str| {
+        let mut base = orders(Engine::Oracle);
+        base.columns[1].type_sql = "NUMBER(10,2)".into();
+        let mut d = Draft::of(base);
+        let customer = id_of(&d, "customer_id");
+        d.set_column_type(customer, to);
+        d.checks().into_iter().find(|c| c.what == CheckWhat::HasValues { column: "CUSTOMER_ID".into() })
+    };
+    let check = asks("NUMBER(8,2)").expect("less precision");
+    assert_eq!(check.sql, "SELECT COUNT(*) FROM JNANA.ORDERS WHERE CUSTOMER_ID IS NOT NULL");
+    assert!(asks("NUMBER(10,1)").is_some(), "less scale");
+    assert!(asks("NUMBER(12,2)").is_none() && asks("NUMBER").is_none(), "wider");
+}
+
+#[test]
 fn each_engine_offers_only_what_it_has() {
     let pg = Offer::of(Engine::Postgres, "17.2");
     let my = Offer::of(Engine::MySql, "8.4.0");

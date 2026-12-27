@@ -54,6 +54,8 @@ A name for a new key or index is made as the engine would (`orders_courier_id_fk
 
 **A new line** exists once it has a name: left without one it goes, and leaves nothing to undo. Adding and naming it are one change.
 
+On Oracle a plain name typed in lower or mixed case becomes upper case, as Oracle reads an unquoted name; one typed in double quotes stays as typed, and an existing name is never changed by this.
+
 ## What runs
 
 **A draft, applied at once.** PHASE32's rule for rows ("runs at once, Commit ends it") can't be kept here: MySQL, MariaDB and Oracle commit at every DDL statement, and on PostgreSQL a table altered and left open blocks everyone until the user comes back.

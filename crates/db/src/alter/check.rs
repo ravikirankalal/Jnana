@@ -33,6 +33,9 @@ pub enum CheckWhat {
     Nulls { column: String },
     /// Values longer than the new length.
     TooLong { column: String, limit: u32 },
+    /// Oracle: rows with a value in a number column that is to get less
+    /// precision or scale. Any such row refuses the change (ORA-01440).
+    HasValues { column: String },
     /// Values that occur more than once, for a new unique or primary key.
     Duplicates { columns: Vec<String> },
     /// Rows that don't meet a new check.
@@ -75,6 +78,35 @@ fn shorter(was: &SchemaColumn, now: &SchemaColumn) -> Option<u32> {
     let limit = length(&now.type_sql)?;
     let longer_before = length(&was.type_sql).map_or(textual(&was.type_sql), |old| old > limit);
     longer_before.then_some(limit)
+}
+
+/// Precision and scale of an Oracle number type; a scale of `None` is any.
+fn digits(type_sql: &str) -> Option<(i32, Option<i32>)> {
+    let t: String = type_sql.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+    let (base, rest) = t.split_once('(').map_or((t.as_str(), None), |(b, r)| (b, r.strip_suffix(')')));
+    match base {
+        "INTEGER" | "INT" | "SMALLINT" => Some((38, Some(0))),
+        "NUMBER" | "NUMERIC" | "DECIMAL" => {
+            let Some(rest) = rest else { return Some((38, None)) };
+            let (precision, scale) = rest.split_once(',').unwrap_or((rest, "0"));
+            let precision = if precision == "*" { 38 } else { precision.parse().ok()? };
+            Some((precision, Some(scale.parse().ok()?)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the new number type holds less than the old one.
+fn narrower(was: &str, now: &str) -> bool {
+    let (Some(was), Some(now)) = (digits(was), digits(now)) else { return false };
+    match (was, now) {
+        (_, (38, None)) => false,
+        // Any scale before, one scale after.
+        ((_, None), _) => true,
+        // verify: fewer digits before the point alone is refused too.
+        ((p, Some(s)), (q, Some(t))) => q < p || t < s || q - t < p - s,
+        ((p, Some(_)), (q, None)) => q < p,
+    }
 }
 
 impl Draft {
@@ -122,6 +154,10 @@ impl Draft {
                 };
                 let filter = format!("{function}({column}) > {limit}");
                 add(&mut out, line, CheckWhat::TooLong { column: was.name.clone(), limit }, count(&filter), Some(filter));
+            }
+            if engine == Engine::Oracle && narrower(&was.type_sql, &c.now.type_sql) {
+                let filter = format!("{} IS NOT NULL", d.ident(&was.name));
+                add(&mut out, line, CheckWhat::HasValues { column: was.name.clone() }, count(&filter), Some(filter));
             }
             if c.renamed() {
                 let what = CheckWhat::ViewsUsing { column: Some(was.name.clone()) };
