@@ -86,6 +86,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         cx.update(|cx| {
             let token = Hub::global(cx).read(cx).session_token(client).unwrap_or_default();
             crate::agents::forget_terminal(&tab, cx);
+            tab.update(cx, |t, cx| t.end_agent_name(cx));
             crate::agents::retag(&tab, &name, &token, cx);
             Hub::global(cx).update(cx, |h, cx| {
                 h.add_terminal(client, &tab, cx);

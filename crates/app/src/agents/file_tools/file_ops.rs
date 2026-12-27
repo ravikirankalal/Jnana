@@ -157,6 +157,9 @@ pub(super) fn move_or_rename(client: ClientId, args: &Value, t: &Target, change:
         }
         _ => {
             let file = readable_file(client, args, t, cx)?;
+            if cx.update(|cx| file.read(cx).is_table_tab()) {
+                return Err(bad_args("file", "a table tab is named after its table and has no file to move or rename"));
+            }
             let (path, connection) = cx.update(|cx| (file.read(cx).file_path().map(Path::to_path_buf), file.read(cx).connection(cx)));
             let path = path.ok_or_else(|| err(Code::NoFile, "this tab has no file yet: save_file it with a path first"))?;
             (path, connection.ok_or_else(file_connection_gone)?, Some(file))

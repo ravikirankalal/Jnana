@@ -117,7 +117,7 @@ pub(crate) fn push_identity(token: &str, cx: &mut App) {
             // QA: the strip's title names the agent as the user knows it
             // ("RaviBot · Terminal 2"), not its program.
             if let Some(name) = identity.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()) {
-                let title = super::resume::agent_title(&name, &t.title());
+                let title = super::resume::agent_title(&name, &t.jnana_title());
                 t.set_title(title.into(), cx);
             }
             t.set_agent_identity(identity, cx)

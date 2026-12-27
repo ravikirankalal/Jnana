@@ -131,11 +131,23 @@ pub(in crate::agents) fn own_terminal(client: ClientId, args: &Value, cx: &App) 
         Some(v) => {
             let key = terminal_key(v)?;
             let by_handle = Hub::global(cx).read(cx).resolve_handle(client, crate::agents::handles::Kind::Terminal, &key);
-            mine.into_iter()
-                .find(|t| by_handle == Some(t.entity_id().as_u64()) || t.entity_id().as_u64().to_string() == key || t.read(cx).title().as_ref() == key)
-                .ok_or_else(|| no_terminal(format!("no terminal {key} of yours (the user may have closed it)")))
+            one_named(mine, &key, by_handle, cx)?.ok_or_else(|| no_terminal(format!("no terminal {key} of yours (the user may have closed it)")))
         }
     }
+}
+
+/// The one terminal of `tabs` that `key` names: by handle or id, else by
+/// title. A name is the user's or an agent's to choose, so a title two of
+/// them have names neither.
+fn one_named(tabs: Vec<Entity<TerminalTab>>, key: &str, by_handle: Option<u64>, cx: &App) -> Result<Option<Entity<TerminalTab>>, AgentError> {
+    if let Some(tab) = tabs.iter().find(|t| by_handle == Some(t.entity_id().as_u64()) || t.entity_id().as_u64().to_string() == key) {
+        return Ok(Some(tab.clone()));
+    }
+    let named: Vec<_> = tabs.into_iter().filter(|t| t.read(cx).title().as_ref() == key).collect();
+    if named.len() > 1 {
+        return Err(bad_args("terminal", format!("{} terminals are called {key}: nothing was done", named.len())).hint("name it by its handle (t1) or id (list_tabs)"));
+    }
+    Ok(named.into_iter().next())
 }
 
 /// `no_terminal`, with where to look (acceptance: it had no hint).
@@ -155,21 +167,21 @@ pub(super) fn terminal_key(v: &Value) -> Result<String, AgentError> {
 /// A terminal the agent may use: one of its own, or (by id or title) one
 /// of the user's terminals (board AN: no agent mode).
 pub(in crate::agents) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<TerminalTab>, AgentError> {
-    let own = cx.update(|cx| own_terminal(client, args, cx));
-    if own.is_ok() || args.get("terminal").is_none_or(Value::is_null) {
-        return own;
-    }
-    let key = match &args["terminal"] {
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.trim().to_string(),
-        _ => return own,
+    let key = match args.get("terminal") {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        _ => return cx.update(|cx| own_terminal(client, args, cx)),
     };
     let ws = workspace(t, cx)?;
     cx.update(|cx| {
-        let shared = ws.read(cx).shared_terminals(cx);
+        // Its own and the user's together: a title in both names neither.
+        let mut tabs = Hub::global(cx).read(cx).terminals(client);
+        let users = ws.read(cx).shared_terminals(cx);
+        let more: Vec<_> = users.into_iter().filter(|tab| !tabs.contains(tab)).collect();
+        tabs.extend(more);
         let by_handle = Hub::global(cx).read(cx).resolve_handle(client, crate::agents::handles::Kind::Terminal, &key);
-        shared.into_iter().find(|tab| by_handle == Some(tab.entity_id().as_u64()) || tab.entity_id().as_u64().to_string() == key || tab.read(cx).title().as_ref() == key)
-    })
+        one_named(tabs, &key, by_handle, cx)
+    })?
     .ok_or_else(|| no_terminal(format!("no terminal {key}: see list_tabs for yours and the user's (the user may have closed it)")))
 }
 
@@ -179,9 +191,6 @@ pub(in crate::agents) fn readable_terminal(client: ClientId, args: &Value, t: &T
 /// value is the agent's name as a guest in the user's terminal (its blocks
 /// carry it), `None` in its own.
 pub(in crate::agents) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), AgentError> {
-    if let Ok(own) = cx.update(|cx| own_terminal(client, args, cx)) {
-        return Ok((own, None));
-    }
     let tab = readable_terminal(client, args, t, cx)?;
     let mine = cx.update(|cx| Hub::global(cx).read(cx).terminals(client).contains(&tab));
     if mine {

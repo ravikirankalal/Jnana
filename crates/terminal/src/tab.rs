@@ -27,6 +27,7 @@
 //!   catalog and file commands) on the tab's session;
 //! - `approval`, `allow`, `last_agent`, `identity`, `collab`, `code_run`:
 //!   what an agent's run asks, is allowed and leaves behind;
+//! - `title`: the tab's name, given or numbered;
 //! - `offline`, `naming`, `show_as`, `words`: connection loss, block names,
 //!   result presentation, prompt words;
 //! - `suggest_ui`, `suggest_view`, `settings_ui`, `view`: drawing and the
@@ -47,6 +48,8 @@ mod identity;
 mod input;
 mod last_agent;
 mod naming;
+mod title;
+pub use title::MAX_TAB_NAME;
 mod connect;
 mod launch;
 mod outcome;
@@ -495,8 +498,10 @@ pub struct TerminalTab {
     /// The width last given to the console (psql `\x auto`).
     columns: usize,
     /// Its title in the strip ("Terminal", "Terminal 2"), set by the shell;
-    /// History names its runs by it.
+    /// History names its runs by it, or by the given name (`title`).
     title: SharedString,
+    /// The name its user or its agent gave it (`title`).
+    given: Option<store::TabName>,
     /// The settings sheet beside the transcript, while open (#76).
     sheet: Option<settings_ui::SettingsSheet>,
     /// Commands the sheet still has to run, one block each (Reset).
@@ -750,6 +755,7 @@ impl TerminalTab {
             last_run: None,
             columns: 0,
             title: "Terminal".into(),
+            given: saved.name,
             sheet: None,
             settings_queue: VecDeque::new(),
             rest: VecDeque::new(),
@@ -832,19 +838,6 @@ impl TerminalTab {
 
     pub fn engine(&self) -> Engine {
         self.engine
-    }
-
-    pub fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    /// The shell numbers a connection's terminals ("Terminal 2").
-    pub fn set_title(&mut self, title: SharedString, cx: &mut Context<Self>) {
-        if self.title != title {
-            self.title = title;
-            cx.emit(TerminalEvent::TitleChanged);
-            cx.notify();
-        }
     }
 
     /// Where relative paths resolve when no file is running.
@@ -1173,7 +1166,17 @@ impl TerminalTab {
     #[cfg(any(test, feature = "test-support"))]
     pub fn age_running_for_test(&mut self, by: Duration) {
         if let Some(r) = self.running.as_mut() {
-            r.started = r.started.checked_sub(by).unwrap_or(r.started);
+            let started = r.started.min(Instant::now());
+            r.started = started.checked_sub(by).unwrap_or(started);
+        }
+    }
+
+    /// Headless tests: the running statement's clock stays at zero until
+    /// [`Self::age_running_for_test`], however slow the machine is.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_running_clock_for_test(&mut self) {
+        if let Some(r) = self.running.as_mut() {
+            r.started = Instant::now() + Duration::from_secs(3_600);
         }
     }
 

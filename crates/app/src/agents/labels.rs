@@ -120,7 +120,7 @@ pub fn rename_agent(token: &str, name: &str, cx: &mut App) -> Result<(), String>
     if let Some(shown) = hub.read(cx).sessions.get(token).map(|s| s.label().to_string()) {
         for tab in session_terminals_anywhere(token, cx) {
             tab.update(cx, |t, cx| {
-                let title = resume::agent_title(&shown, &t.title());
+                let title = resume::agent_title(&shown, &t.jnana_title());
                 t.set_title(title.into(), cx);
             });
         }

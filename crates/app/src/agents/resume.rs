@@ -94,7 +94,7 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
         }
         // An agent's terminal carries its name in the strip and in every
         // answer ("RaviBot · Terminal"), from the moment it is taken.
-        let title = agent_title(&shown, &t.title());
+        let title = agent_title(&shown, &t.jnana_title());
         t.set_title(title.into(), cx);
         t.set_agent_connected(true, cx);
         t.set_last_agent(Some(LastAgent { name: who, session: Some(session), display: registered }), cx);

@@ -197,6 +197,8 @@ pub fn entry_kind(f: &Facts) -> EntryKind {
         _ if starts("created ") => return EntryKind::CreateFile,
         _ if starts("edited ") || starts("inserted at ") => return EntryKind::EditFile,
         _ if starts("saved ") => return EntryKind::SaveFile,
+        // Before a file's "Renamed a.sql to b.sql".
+        _ if starts("renamed the terminal ") => return EntryKind::Terminal,
         _ if starts("moved ") || starts("renamed ") => return EntryKind::MoveFile,
         _ if starts("deleted ") || starts("wants to delete") || starts("wanted to delete") => return EntryKind::DeleteFile,
         _ if starts("released ") => return EntryKind::ReleaseFile,
@@ -683,6 +685,8 @@ mod tests {
         assert_eq!(kind("Ran statement 2 of retest.sql", "", None), EntryKind::RunFile);
         assert_eq!(kind("Opened late_refunds.sql", "", None), EntryKind::OpenFile);
         assert_eq!(kind("Opened Terminal 2", "", None), EntryKind::Terminal);
+        assert_eq!(kind("Renamed the terminal “Terminal 2” to “Stuck orders”", "", None), EntryKind::Terminal);
+        assert_eq!(kind("Renamed a.sql to b.sql", "", None), EntryKind::MoveFile);
         assert_eq!(kind("Rolled back the open transaction", "", None), EntryKind::RollBack);
         assert_eq!(kind("", "COMMIT", None), EntryKind::Commit);
         assert_eq!(kind("", "SELECT 1", None), EntryKind::Run);

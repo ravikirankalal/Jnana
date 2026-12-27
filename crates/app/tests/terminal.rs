@@ -98,7 +98,12 @@ fn block_state(id: u64) -> gpui_kit::ElementId {
 fn the_spinner_runs_only_while_the_statement_does(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let tab = open_simulated(&ui, cx);
-    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| {
+            t.submit("select pg_sleep(600);", window, cx);
+            t.hold_running_clock_for_test();
+        })
+    });
     let id = tab.read_with(cx, |t, _| t.blocks()[0].id);
     ui.look(cx, |w, _| {
         assert!(w.find_all("state-mark-running").len() >= 3, "margin, prompt and tab (and the bar) turn");
@@ -1020,4 +1025,179 @@ fn an_agents_terminal_on_another_connection_opens_behind(cx: &mut TestAppContext
         assert_eq!(shown, Some(tab), "open_first {open_first}: switching there shows the agent's terminal");
         ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(shop, window, cx)));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Naming a terminal tab: the user's ways, and the agent's tool.
+// ---------------------------------------------------------------------------
+
+/// F2, the menu bar and the palette offer Rename; the given name shows,
+/// survives a later terminal and the connection closing, and clearing it
+/// brings Jnana's back.
+#[gpui_kit::test]
+fn a_terminal_is_renamed_like_a_query_tab_and_keeps_the_name(cx: &mut TestAppContext) {
+    use jnana_ui::actions::RenameTab;
+    let ui = boot(cx);
+    let id = profile().id;
+    let tab = open_simulated(&ui, cx);
+    assert!(ui.look(cx, |window, cx| window.is_action_available(&RenameTab, cx)), "menu bar");
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, "Rename tab");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Rename tab\u{2026}"), "palette"));
+    ui.press(cx, "escape");
+
+    // F2 from the prompt, which has the keyboard.
+    ui.press(cx, "f2");
+    ui.type_text(cx, "  Nightly check ");
+    ui.press(cx, "enter");
+    assert_eq!(titles(&ui, cx), vec!["Nightly check"]);
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Nightly check"), "on its tab"));
+    ui.press(cx, "ctrl-`");
+    assert_eq!(titles(&ui, cx), vec!["Nightly check", "Terminal 2"], "Jnana goes on naming the others only");
+
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_close(cx);
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    assert_eq!(titles(&ui, cx), vec!["Nightly check", "Terminal 2"], "kept with the terminal");
+
+    // The tab's own menu; an empty name goes back to Jnana's.
+    let restored = terminals(&ui, cx)[0].clone();
+    ui.click_label(cx, "Nightly check");
+    assert_eq!(front_terminal(&ui, cx), Some(restored.clone()));
+    ui.click(cx, gpui_kit::ElementId::from(("tab-menu", restored.entity_id().as_u64())));
+    ui.click_label(cx, "Rename\u{2026}");
+    ui.press(cx, "backspace");
+    ui.press(cx, "enter");
+    assert_eq!(titles(&ui, cx), vec!["Terminal", "Terminal 2"]);
+    drop(tab);
+}
+
+const NAMER: &str = "Claude Code";
+
+fn tool(ui: &Ui, cx: &mut TestAppContext, name: &str, args: serde_json::Value) -> serde_json::Value {
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, name, args, cx));
+    let done: Rc<std::cell::RefCell<Option<serde_json::Value>>> = Rc::default();
+    let out = done.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let answer = task.await.unwrap_or_else(|refused| refused);
+            *out.borrow_mut() = Some(answer);
+        })
+        .detach()
+    });
+    for _ in 0..600 {
+        cx.run_until_parked();
+        if let Some(answer) = done.borrow_mut().take() {
+            return answer;
+        }
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("{name} didn't answer");
+}
+
+/// `NAMER`'s session, its client connected, with a terminal of its own.
+fn namer_with_terminal(ui: &Ui, cx: &mut TestAppContext) -> Entity<TerminalTab> {
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    let tab = open_simulated(ui, cx);
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(NAMER, id, cx);
+        jnana::agents::connect_for_test(NAMER, cx);
+        jnana::agents::give_terminal_for_test(&tab, cx);
+    });
+    cx.run_until_parked();
+    tab
+}
+
+fn name_it(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>) {
+    let args = serde_json::json!({ "terminal": tab.entity_id().as_u64(), "name": "Stuck orders", "reason": "Say what it watches" });
+    let out = tool(ui, cx, "rename_terminal", args);
+    assert_eq!(out["status"], "renamed", "{out}");
+}
+
+/// The agent says goodbye, and a new session of the same program asks for a
+/// terminal: it is handed the one left there.
+fn handed_on(ui: &Ui, cx: &mut TestAppContext) -> serde_json::Value {
+    let id = profile().id;
+    cx.update(jnana::agents::goodbye_for_test);
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(NAMER, id, cx);
+        jnana::agents::connect_for_test(NAMER, cx);
+    });
+    let out = tool(ui, cx, "open_terminal", serde_json::json!({ "connection": PROFILE_NAME, "reason": "Look", "wait_ms": 100 }));
+    assert_eq!(out["adopted"], true, "{out}");
+    out
+}
+
+#[gpui_kit::test]
+fn an_agents_name_ends_when_its_terminal_passes_to_another_agent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = namer_with_terminal(&ui, cx);
+    name_it(&ui, cx, &tab);
+    let out = handed_on(&ui, cx);
+    assert!(tab.read_with(cx, |t, _| t.given_name().is_none()), "{out}");
+    assert_ne!(out["terminal"], "Stuck orders", "{out}");
+}
+
+#[gpui_kit::test]
+fn a_name_the_user_gave_stays_when_its_terminal_passes_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = namer_with_terminal(&ui, cx);
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.set_given_name("My check", None, cx)));
+    let out = handed_on(&ui, cx);
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), "My check", "{out}");
+}
+
+#[gpui_kit::test]
+fn an_agent_resuming_its_session_keeps_the_name_it_gave(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = namer_with_terminal(&ui, cx);
+    name_it(&ui, cx, &tab);
+    let session = tool(&ui, cx, "list_tabs", serde_json::json!({}))["session"].clone();
+    cx.update(jnana::agents::leave_for_test);
+    let out = tool(&ui, cx, "resume", serde_json::json!({ "session": session }));
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), "Stuck orders", "{out}");
+}
+
+#[gpui_kit::test]
+fn an_agent_names_its_own_terminal_and_never_the_users_name(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let ui = boot(cx);
+    let id = profile().id;
+    let own = open_simulated(&ui, cx);
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(NAMER, id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+        jnana::agents::give_terminal_for_test(&own, cx);
+    });
+    let users = open_simulated(&ui, cx);
+    let rename = |ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, name: &str| {
+        tool(ui, cx, "rename_terminal", json!({ "terminal": tab.entity_id().as_u64(), "name": name, "reason": "Say what it watches" }))
+    };
+
+    let out = rename(&ui, cx, &own, "Stuck orders");
+    assert_eq!((out["status"].as_str(), out["to"].as_str()), (Some("renamed"), Some("Stuck orders")), "{out}");
+    assert_eq!(own.read_with(cx, |t, _| t.title().to_string()), "Stuck orders");
+    assert_eq!(front_terminal(&ui, cx), Some(users.clone()), "the front stays the user's");
+    let steps = cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).to_vec());
+    assert!(steps.iter().any(|e| e.title.ends_with("to “Stuck orders”") && e.reason == "Say what it watches"), "a step in Activity");
+
+    let out = rename(&ui, cx, &users, "Mine now");
+    assert_eq!(out["code"], "bad_args", "{out}");
+    let taken = users.read_with(cx, |t, _| t.title().to_string());
+    assert_eq!(rename(&ui, cx, &own, &taken)["code"], "bad_args", "another terminal's name");
+    assert_eq!(rename(&ui, cx, &own, "  ")["code"], "bad_args", "no empty name");
+
+    // Two of one name: a call by it reaches neither.
+    ui.act(cx, |_, cx| users.update(cx, |t, cx| t.set_given_name("Stuck orders", None, cx)));
+    let out = tool(&ui, cx, "read_terminal", json!({ "terminal": "Stuck orders" }));
+    assert_eq!(out["code"], "bad_args", "{out}");
+
+    ui.act(cx, |_, cx| own.update(cx, |t, cx| t.set_given_name("Ravi's", None, cx)));
+    let out = rename(&ui, cx, &own, "Stuck orders again");
+    assert_eq!(out["code"], "bad_args", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("the user named")), "{out}");
+    assert_eq!(own.read_with(cx, |t, _| t.title().to_string()), "Ravi's");
 }

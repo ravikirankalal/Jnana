@@ -182,7 +182,7 @@ impl EntryKind {
             Self::Connect => "Connected",
             Self::Reconnect => "Reconnected",
             Self::Disconnect => "Released a connection",
-            Self::Terminal => "Opened a terminal",
+            Self::Terminal => "Opened or named a terminal",
             Self::Commit => "Committed",
             Self::RollBack => "Rolled back",
             Self::WaitForCommit => "Waited for your decision",

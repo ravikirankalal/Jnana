@@ -253,6 +253,7 @@ Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `history_search` an
 | `check` | Says what each statement would need, without running anything |
 | `search_columns`, `relations` | Find columns by name and type; follow foreign keys |
 | `close_terminal` | Closes one of the agent's terminals |
+| `rename_terminal` | Names one of the agent's terminals |
 
 `describe` takes `objects` (up to 20) as well as `object`, and the catalog tools are described under Catalog tools.
 
@@ -517,6 +518,8 @@ Reaching a limit ends the run as `stopped`, `by: "limit"`.
 - **Keychain denied.** If the user denies keychain access, connects fail with "Couldn't read saved passwords from the macOS keychain: <error>". The user can ask again from **Preferences › About › Passwords › Try again**.
 - The cap is **Preferences › Agents › Terminals per agent per connection**: 1 to 5, 2 by default. Past it, `too_many_terminals`.
 - `close_terminal { terminal, force? }` closes one. It refuses with `transaction_open` while the terminal runs or has a transaction open. `force` stops it, rolls back and closes; it is never allowed on Production.
+- `rename_terminal { terminal, name, reason }` names one of the agent's own terminals, so the user can tell what it is for. The tab shows the name at once, everywhere a title shows, without coming to the front; Activity gets a step with the old name, the new one, the agent and the reason. The name is kept with the terminal across restarts and when the agent resumes its session, and Jnana's numbering never overwrites it; when another session adopts the terminal (`adopted: true`), an agent's name ends and Jnana's comes back, while one the user gave stays. Its handle and id stay, and `list_tabs` says the new title. Refused with `bad_args`, nothing changed: a terminal the agent didn't open, one the user named (the name is theirs; the user can rename or clear an agent's), a name another terminal shows, an empty or many-line name, one over 60 characters, or one that reads as a handle or id. Answer `{step, status: "renamed", from, to, terminal, id, handle}`.
+- A `terminal` given by title must match one terminal only, among the agent's own and the user's: two of the same title are refused (`bad_args`), so name them by handle or id.
 - `list_tabs` adds `handle`, `session` and `idle_for`: seconds since the last run or block ended, null only while it runs or when unknown.
 
 ### Reconnecting (phase 15)
@@ -621,7 +624,7 @@ async () => {
 
 **Another tab fits better** when the queries should be kept (query tab), or one table's rows are to be looked at and edited (table tab).
 
-**Functions.** `open_terminal`, `run`, `read_terminal`, `stop`, `close_terminal`, `ask_to_run`, `annotate`, `show_as`, `export`, `wait_transaction`.
+**Functions.** `open_terminal`, `run`, `read_terminal`, `stop`, `close_terminal`, `rename_terminal` (say what it is for; a name the user gave stays), `ask_to_run`, `annotate`, `show_as`, `export`, `wait_transaction`.
 
 ```js
 async () => {

@@ -278,6 +278,7 @@ impl TerminalTab {
         let ticket = self.writer.ticket();
         let (path, mut saved) = store::snapshot(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
         saved.input = store::kept_input(&self.editor.read(cx).value());
+        saved.name = self.given.clone();
         let writer = self.writer.clone();
         if wait {
             writer.write(ticket, &path, &saved);
@@ -296,6 +297,7 @@ impl TerminalTab {
         let ticket = self.writer.ticket();
         let (path, mut saved) = store::snapshot(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
         saved.input = store::kept_input(&self.editor.read(cx).value());
+        saved.name = self.given.clone();
         self.writer.try_write(ticket, &path, &saved)
     }
 

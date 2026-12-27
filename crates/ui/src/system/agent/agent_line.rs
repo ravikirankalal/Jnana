@@ -224,7 +224,16 @@ impl RenderOnce for AgentLine {
             (LineWho::Agent(_), None) => None,
             // Small (0.875 rem): the size of every other mark on the line.
             (LineWho::You, None) => Some(YouMark::new(format!("{id}-who")).small().into_any_element()),
-            (LineWho::Jnana, None) => Some(Icon::new(AppIcon::Agent).small().text_color(theme.muted_foreground).into_any_element()),
+            (LineWho::Jnana, None) => Some(
+                div()
+                    .id(format!("{id}-who"))
+                    .test_support()
+                    .role(Role::Image)
+                    .aria_label("Jnana")
+                    .flex_none()
+                    .child(Icon::new(AppIcon::Agent).small().text_color(theme.muted_foreground))
+                    .into_any_element(),
+            ),
         };
         let ink = if self.quiet { theme.muted_foreground } else { theme.foreground };
         let line1 = h_flex()
@@ -272,7 +281,7 @@ impl RenderOnce for AgentLine {
             // so the last column always holds an icon of the same size and
             // the right edge never ends on the letters "ms".
             .children(self.state.is_none().then(|| StateMark::new(MarkKind::Filler).tight()));
-        let line1 = h_flex().id(format!("{id}-line")).test_support().aria_label(match self.step {
+        let line1 = h_flex().id(format!("{id}-line")).test_support().role(Role::Group).aria_label(match self.step {
             Some(n) => format!("Step {n}, at {}", self.time),
             None => format!("at {}", self.time),
         }).w_full().min_w_0().child(line1);
@@ -316,6 +325,7 @@ impl RenderOnce for AgentLine {
                     h_flex()
                         .id(format!("{id}-counts"))
                         .test_support()
+                        .role(Role::Label)
                         .aria_label(label)
                         .flex_none()
                         .font_features(tabular_figures())
@@ -337,6 +347,7 @@ impl RenderOnce for AgentLine {
                     h_flex()
                         .id(format!("{id}-diff"))
                         .test_support()
+                        .role(Role::Label)
                         .aria_label(format!("{added} added, {removed} removed"))
                         .flex_none()
                         .gap_1()
@@ -348,7 +359,8 @@ impl RenderOnce for AgentLine {
             }
             if let Some(also) = &self.also {
                 // What happened keeps its words; the reason is cut first.
-                l = l.child(div().min_w_0().truncate().when(has_reason, |d| d.flex_none().max_w(rems(10.))).text_color(theme.muted_foreground).child(format!("· {also}")));
+                let words = div().id(format!("{id}-also")).test_support().role(Role::Label).aria_label(also.clone());
+                l = l.child(words.min_w_0().truncate().when(has_reason, |d| d.flex_none().max_w(rems(10.))).text_color(theme.muted_foreground).child(format!("· {also}")));
             }
             l = l.children(on_line.take());
             l.children(trailing.map(|t| div().when(has_reason, |d| d.flex_none()).when(!has_reason, |d| d.flex_1()).flex().justify_end().child(t)))
@@ -398,6 +410,10 @@ impl RenderOnce for AgentLine {
         div()
             .id(id.clone())
             .test_support()
+            // Words in an element with no role are in no accessibility
+            // tree: the row is a group named by what happened (said there
+            // alone), and every part under it that says something has a role.
+            .role(Role::Group)
             .aria_label(self.what.clone())
             .aria_selected(self.selected)
             .relative()
@@ -506,6 +522,29 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert!(window.find("r-stop").bounds().top() >= window.find("r-what").bounds().bottom(), "on the second line");
             assert!(window.find("r-stop").bounds().right() <= window.find("r").bounds().right());
+        });
+    }
+
+    /// What assistive tech is given of a row: the labels of its elements that
+    /// have a role (one without is in no accessibility tree). What happened,
+    /// who did it, how it ended and why, each once.
+    #[gpui_kit::test]
+    fn every_part_of_a_row_is_in_the_accessibility_tree_once(cx: &mut TestAppContext) {
+        const WHAT: &str = "Renamed the terminal “Terminal” to “Stuck orders”";
+        let window = harness::mount(cx, |_, _| {
+            AgentLine::new("r", EntryKind::Run, WHAT, LineWho::Jnana, "15:00:00")
+                .state(MarkKind::Refused, "Refused")
+                .also("read only")
+                .reason("Say what it watches")
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let mut nodes = vec![window.find("r")];
+            nodes.extend(window.within("r").elements());
+            let said: Vec<String> = nodes.iter().filter(|e| e.role().is_some()).filter_map(|e| e.label().map(str::to_string)).collect();
+            for part in [WHAT, "Jnana", "Refused", "read only", "Reason: Say what it watches", "at 15:00:00"] {
+                assert_eq!(said.iter().filter(|l| *l == part).count(), 1, "{part}: {said:?}");
+            }
         });
     }
 

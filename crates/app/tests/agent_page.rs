@@ -25,6 +25,46 @@ fn labels(w: &Window) -> Vec<String> {
     w.elements().iter().filter_map(|e| e.label().or(e.value()).map(str::to_string)).collect()
 }
 
+/// What assistive tech is given of the row `id`: the labels of the row and of
+/// what is under it, of those with a role (one without is in no accessibility
+/// tree).
+fn spoken(w: &mut Window, id: &str) -> Vec<String> {
+    let id = gpui_kit::ElementId::Name(id.to_string().into());
+    let mut nodes = vec![w.find(id.clone())];
+    nodes.extend(w.within(id).elements());
+    nodes.iter().filter(|e| e.role().is_some()).filter_map(|e| e.label().map(str::to_string)).collect()
+}
+
+#[gpui_kit::test]
+fn a_step_of_the_panel_says_what_happened_and_why_once_each(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let tab = agent_with_terminal(&ui, cx);
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            let renamed = Entry {
+                step: Some(1),
+                by: RunBy::Agent,
+                actor: Some(AGENT.into()),
+                title: "Renamed the terminal “Terminal” to “Stuck orders”".into(),
+                reason: "Say what it watches".into(),
+                tab: Some(tab.downgrade()),
+                outcome: Some("renamed".into()),
+                ..Entry::default()
+            };
+            s.push(id, renamed, cx);
+        })
+    });
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowAgentActivity, window, cx)));
+    let ix = entry_where(cx, |e| e.step == Some(1));
+    ui.look(cx, |w, _| {
+        let said = spoken(w, &format!("agent-entry-{ix}"));
+        for part in ["Renamed the terminal “Terminal” to “Stuck orders”", "Reason: Say what it watches"] {
+            assert_eq!(said.iter().filter(|l| *l == part).count(), 1, "{part}: {said:?}");
+        }
+    });
+}
+
 /// The index of the test connection's first entry that `pick` takes.
 fn entry_where(cx: &mut TestAppContext, pick: impl Fn(&Entry) -> bool) -> usize {
     let id = profile().id;
@@ -737,7 +777,12 @@ fn a_running_row_offers_stop_after_two_seconds(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     let terminal = agent_with_terminal(&ui, cx);
-    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    ui.act(cx, |window, cx| {
+        terminal.update(cx, |t, cx| {
+            t.submit("select pg_sleep(600);", window, cx);
+            t.hold_running_clock_for_test();
+        })
+    });
     let block = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("its block");
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(terminal.downgrade()), block: Some(block), outcome: None, ..step(1, "wait a while") }, cx)));
     cx.run_until_parked();
