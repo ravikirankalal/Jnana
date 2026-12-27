@@ -1,10 +1,10 @@
 # Phase 35: editing a table's schema
 
-Contract. **First design approved and built; the third waits for the user** (next section; the user's words on the second are in it). The user saw the first board `edit-schema` (`crates/mocks/src/edit_schema.rs`) live on 27 Dec 2026: "these mocks are perfect, you did a great job. approved." The board now shows the third design. Its first state can be used in the Mocks window.
+Contract. **Third design approved by the user on 27 Dec 2026** ("this looks much cleaner, approved.") and built (next section; the user's words on the second are in it). The first design was approved and built before it: the user saw the first board `edit-schema` (`crates/mocks/src/edit_schema.rs`) live on 27 Dec 2026: "these mocks are perfect, you did a great job. approved." The board now shows the third design. Its first state can be used in the Mocks window.
 
 The user, 27 Dec 2026: "The next phase will focus on the Edit Schema tab. Give me the best design you can think of with the modern, with UX in mind. Following all the standards while keeping it simple to use at the same time. And we are dedicating the whole page just for editing schemas, so things should be as easy as possible. While seamlessly blending with the rest of the app features."
 
-## Third design: waits for the user
+## Third design: approved on 27 Dec 2026
 
 The user, 27 Dec 2026, on the built page: "Review the edit schema design and improve upon it", "right panes should always be closed when in table schema edit tab", "the table details panel can be replaced with what runs, panel". On the second design:
 
@@ -16,7 +16,7 @@ The user, 27 Dec 2026, on the built page: "Review the edit schema design and imp
 >
 > "The tabs for foreign key checks in the constraint should be below the columns because I want by default to show the columns. I want the upper part of the page to be dedicated to columns as much as possible. Rest around 25% of the below page can be dedicated to the foreign keys in constraints and the rest."
 
-The board `edit-schema` shows the answer. **Nothing in this section is to be built before the user approves the board.** Where it differs from the sections below it takes their place; all else in them stands.
+The board `edit-schema` shows the answer, and the user approved it: "this looks much cleaner, approved." Where it differs from the sections below it takes their place; all else in them stands.
 
 **The page.** From top to bottom: the path row (where it is; from the first change "4 changes", "1 will be refused", Discard, Review SQL; one count everywhere, the changes that will run); the table's name, the biggest thing on the page, and its comment, both edited in place; the columns; the tabs.
 - **Two parts.** Columns have three quarters of the height, always in view; the lower part has a quarter and stays at the foot, also under a table of five columns: it would move with every column added otherwise, and the user asked for the room to be the columns'. The edge between them is dragged, or moved with ↑ ↓, and remembered; a double click goes back to a quarter. Each part scrolls by itself. In a low window the lower one gives way first, down to its tabs.

@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use gpui_kit::{Context, SharedString, Task};
-use jnana_connections::ForeignKeys;
-use jnana_db::MetaError;
+use jnana_connections::{ForeignKeys, Known};
+use jnana_db::{ForeignKey, MetaError};
 use jnana_db::alter::{Draft, KeyTarget, Offer, RebaseNote, TableSchema};
 
 use super::tab::{EditSchemaEvent, EditSchemaTab};
@@ -29,6 +29,8 @@ pub(super) struct Reading {
     /// What the engine has; known with the first answer.
     pub offer: Option<Offer>,
     pub targets: Arc<Vec<KeyTarget>>,
+    /// Other tables' foreign keys that point here.
+    pub incoming: Vec<ForeignKey>,
 }
 
 impl EditSchemaTab {
@@ -72,6 +74,15 @@ impl EditSchemaTab {
         // Which tables point here, to say who refuses a drop.
         ForeignKeys::global(cx).update(cx, |keys, cx| keys.want_all(connection, cx));
         cx.notify();
+    }
+
+    /// What points here, as far as the keys have been read.
+    pub(super) fn take_incoming(&mut self, cx: &mut Context<Self>) {
+        let keys = ForeignKeys::global(cx).read(cx);
+        if let Known::Known(into) = keys.into(self.connection, &self.schema, &self.name) {
+            self.reading.incoming = into.iter().map(|key| (**key).clone()).collect();
+            cx.notify();
+        }
     }
 
     /// Puts the draft on the table as it is now.

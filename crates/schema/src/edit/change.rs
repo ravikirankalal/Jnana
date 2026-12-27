@@ -8,7 +8,7 @@ use gpui_kit::Context;
 use jnana_db::Engine;
 use jnana_db::alter::{Draft, DraftLine, ForeignRef, KeyKind, LineId, NewKey};
 
-use super::grid::{self, At, Sheet};
+use super::grid::{self, At, Sheet, Tab};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 
 /// What the draft was before each change, and after each one taken back; the
@@ -188,18 +188,32 @@ impl EditSchemaTab {
         Some(id)
     }
 
-    /// A new key of the kind at `which` among the sheet's offers, its columns
-    /// (a check's condition) open to be typed.
-    pub(super) fn add_key(&mut self, which: usize) -> bool {
+    /// "Index on {column}" from a column's menu.
+    pub(super) fn index_on(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(column) = self.draft.as_ref().and_then(|draft| draft.columns().get(row)).map(|column| column.id) else { return };
+        self.keep(cx);
+        self.front = Tab::Index;
+        self.change(cx, |draft| {
+            let id = draft.add_key(NewKey::Index);
+            draft.set_key_columns(id, &[(column, false)]);
+        });
+    }
+
+    /// A new key of the tab's kind, its columns (a check's condition) open to
+    /// be typed.
+    pub(super) fn add_key(&mut self, tab: Tab) -> bool {
         if !self.editable() {
             return false;
         }
-        let what = match which {
-            0 => NewKey::Foreign(ForeignRef { schema: String::new(), table: String::new(), columns: Vec::new(), on_delete: Default::default(), on_update: Default::default() }),
-            1 => NewKey::Index,
-            2 => NewKey::Unique,
-            _ => NewKey::Check,
+        let what = match tab {
+            Tab::Foreign => {
+                NewKey::Foreign(ForeignRef { schema: String::new(), table: String::new(), columns: Vec::new(), on_delete: Default::default(), on_update: Default::default() })
+            }
+            Tab::Index => NewKey::Index,
+            Tab::Unique => NewKey::Unique,
+            Tab::Check => NewKey::Check,
         };
+        self.front = tab;
         let (Some(draft), Some(offer)) = (&mut self.draft, &self.reading.offer) else { return false };
         let before = draft.clone();
         let id = draft.add_key(what);

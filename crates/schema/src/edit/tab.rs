@@ -10,17 +10,17 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{AnyView, AppContext as _,Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Window};
-use jnana_connections::{ConnectionRegistry, RegistryEvent};
+use gpui_kit::{AnyView, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Window};
+use jnana_connections::{ConnectionRegistry, ForeignKeys, RegistryEvent};
 use jnana_db::alter::{AlterPlan, Draft, DraftLine, LineState, Problem};
-use jnana_ui::system::PanelFilter;
+use jnana_ui::system::{DraftShare, DraftWidths, PanelFilter};
 use uuid::Uuid;
 
 use super::apply::Applying;
 use super::change::History;
 use super::checks::Checks;
-use super::grid::{self, At, Sheet};
-use super::panel::{self, RunsPanel};
+use super::grid::{self, At, Sheet, Tab};
+use super::panel::RunsPanel;
 use super::runs;
 use super::read::Reading;
 use super::server::{Live, Server};
@@ -86,12 +86,17 @@ pub struct EditSchemaTab {
     pub(super) found: usize,
     /// The column to select once the table is read.
     pub(super) wanted_column: Option<SharedString>,
-    /// The tab's width as last drawn.
-    pub(super) width: Option<Pixels>,
-    /// In a narrow tab: what runs is shown, not the table.
-    pub(super) show_runs: bool,
+    /// The tab of keys in front.
+    pub(super) front: Tab,
+    /// The columns' widths as the user made them: of the columns, then of
+    /// each tab.
+    pub(super) widths: [DraftWidths; 5],
+    /// The size of the part under the columns, one for every such tab.
+    pub(super) share: DraftShare,
+    /// The window shows "What runs" for this tab now.
+    pub(super) panel_shown: bool,
     runs_panel: Entity<RunsPanel>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<EditSchemaEvent> for EditSchemaTab {}
@@ -127,7 +132,9 @@ impl EditSchemaTab {
         let find = cx.new(|cx| PanelFilter::new(search.clone(), window, cx));
         find.update(cx, |find, _| find.return_focus_to(focus.clone()));
         let registry = ConnectionRegistry::global(cx);
+        let keys = ForeignKeys::global(cx);
         let subscriptions = [
+            cx.observe(&keys, |this, _, cx| this.take_incoming(cx)),
             // Shown again: the rows may have changed meanwhile.
             cx.on_focus_in(&focus, window, |this, _, cx| this.check_again(cx)),
             cx.subscribe(&registry, |this, _, event, cx| {
@@ -173,8 +180,10 @@ impl EditSchemaTab {
             search,
             found: 0,
             wanted_column: None,
-            width: None,
-            show_runs: false,
+            front: Tab::Foreign,
+            widths: Default::default(),
+            share: DraftShare::default(),
+            panel_shown: false,
             runs_panel: {
                 let me = cx.entity();
                 cx.new(|cx| RunsPanel::new(&me, cx))
@@ -321,9 +330,58 @@ impl EditSchemaTab {
     }
 
     /// What the tab brings for the window's panel at the right edge, and the
-    /// panel's title; `None` while the statements stand in the page.
+    /// panel's title. The panel's head is the window's.
     pub fn panel(&self) -> Option<(SharedString, AnyView)> {
-        panel::IN_PANEL.then(|| (runs::TITLE.into(), self.runs_panel.clone().into()))
+        Some((runs::TITLE.into(), self.runs_panel.clone().into()))
+    }
+
+    /// How many statements the panel holds.
+    pub fn statements(&self) -> usize {
+        self.shown_plan().map_or(0, |plan| plan.steps.len())
+    }
+
+    /// Whether there is anything to copy.
+    pub fn can_copy_sql(&self) -> bool {
+        self.shown_plan().is_some_and(|plan| !plan.is_empty())
+    }
+
+    /// Puts the statements, as they are sent, on the clipboard.
+    pub fn copy_sql(&mut self, cx: &mut Context<Self>) {
+        if !self.keep(cx) {
+            return;
+        }
+        if let Some(plan) = self.shown_plan().filter(|plan| !plan.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(plan.script()));
+        }
+    }
+
+    /// The window says whether "What runs" is in sight for this tab: ⌘↵ shows
+    /// it first and sends only then.
+    pub fn set_panel_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.panel_shown == shown {
+            return;
+        }
+        self.panel_shown = shown;
+        if !shown {
+            self.applying.guard_open = false;
+        }
+        cx.notify();
+    }
+
+    /// The window's one size of the part under the columns, for every such
+    /// tab.
+    pub fn set_split_share(&mut self, share: DraftShare, cx: &mut Context<Self>) {
+        self.share = share;
+        cx.notify();
+    }
+
+    /// The statements in sight: a run's, its report's, else the draft's.
+    pub(super) fn shown_plan(&self) -> Option<&AlterPlan> {
+        match (&self.applying.run, &self.applying.last) {
+            (Some(run), _) => Some(&run.plan),
+            (None, Some((plan, _))) => Some(plan),
+            (None, None) => self.plan.as_ref().and_then(|plan| plan.as_ref().ok()),
+        }
     }
 
     /// The window's Refresh: the table is read again and the draft put on it.

@@ -44,6 +44,9 @@ pub(super) struct Found {
     /// It will be refused, lose something or break: said in amber. Else it is
     /// only worth knowing.
     pub serious: bool,
+    /// The statement will be refused.
+    pub refuses: bool,
+    pub what: CheckWhat,
 }
 
 impl EditSchemaTab {
@@ -102,7 +105,14 @@ impl EditSchemaTab {
                     // Refused, or filled with values nobody typed: both count.
                     _ => true,
                 };
-                Some(Found { line: check.line, words, filter: check.filter.clone(), serious })
+                let refuses = match (&**answer, &check.what) {
+                    (CheckAnswer::TooSlow | CheckAnswer::Failed(_), _) => false,
+                    (_, CheckWhat::ViewsUsing { .. }) => dropped && draft.base().engine == Engine::Postgres,
+                    (_, CheckWhat::NewNotNull { refused, .. }) => *refused,
+                    (_, CheckWhat::TooLong { .. }) => refused,
+                    _ => true,
+                };
+                Some(Found { line: check.line, words, filter: check.filter.clone(), serious, refuses, what: check.what.clone() })
             })
             .collect();
         found.dedup_by(|a, b| a.line == b.line && a.words == b.words);

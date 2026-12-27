@@ -13,9 +13,14 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, AppContext as _, ElementId, Entity, EntityId, SharedString, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::component::h_flex;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    App, AppContext as _, Context, ElementId, Entity, EntityId, IntoElement, ParentElement as _, Render, Role, SharedString, Styled as _, Subscription,
+    TestAppContext, VisualTestContext, Window, div, px, size,
+};
 use jnana_connections::{ConnectionRegistry, ProfileStore};
+use jnana_ui::system::DraftShare;
 use jnana_db::alter::{
     AlterPlan, ApplyEvent, ApplyOutcome,ApplyReport, CheckAnswer, Dependent, DependentKind, Draft, DraftCheck,Identity,KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
     StepState, TableSchema,
@@ -25,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::server::{Answer, Read, Running, Server};
-use super::tab::EditSchemaTab;
+use super::tab::{EditSchemaEvent, EditSchemaTab};
 
 const SECONDARY: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
 
@@ -120,8 +125,28 @@ fn orders(rights: Rights) -> TableSchema {
 struct Page {
     tab: Entity<EditSchemaTab>,
     shop: Rc<Shop>,
+    /// How often the tab asked for its panel.
+    shows: Rc<Cell<usize>>,
     vcx: VisualTestContext,
 }
+
+/// The tab beside its "What runs", as the window has them.
+struct Beside {
+    tab: Entity<EditSchemaTab>,
+    _subscription: Subscription,
+}
+
+impl Render for Beside {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.tab.read(cx).panel().map(|(_, view)| view);
+        h_flex()
+            .size_full()
+            .child(div().flex_1().min_w_0().h_full().child(self.tab.clone()))
+            .child(div().w(px(PANEL)).h_full().children(panel))
+    }
+}
+
+const PANEL: f32 = 420.;
 
 fn setup(cx: &mut TestAppContext) {
     static CONFIG: OnceLock<PathBuf> = OnceLock::new();
@@ -159,16 +184,28 @@ fn page_of(cx: &mut TestAppContext, name: &'static str, table: TableSchema, envi
     let shop = Rc::new(Shop::default());
     *shop.table.borrow_mut() = Some(table);
     let server = shop.clone();
-    let (handle, tab) = cx
+    let shows = Rc::new(Cell::new(0));
+    let heard = shows.clone();
+    let (handle, holder) = cx
         .update(|cx| {
             gpui_kit::open_window(Default::default(), cx, move |window, cx| {
-                cx.new(|cx| EditSchemaTab::with_server(id, "public".into(), name.into(), server, window, cx))
+                let tab = cx.new(|cx| EditSchemaTab::with_server(id, "public".into(), name.into(), server, window, cx));
+                tab.update(cx, |tab, cx| tab.set_panel_shown(true, cx));
+                cx.new(|cx| {
+                    let _subscription = cx.subscribe(&tab, move |_, _, event, _| {
+                        if *event == EditSchemaEvent::ShowRuns {
+                            heard.set(heard.get() + 1);
+                        }
+                    });
+                    Beside { tab, _subscription }
+                })
             })
         })
         .expect("open the test window");
+    let tab = cx.update(|cx| holder.read(cx).tab.clone());
     let vcx = VisualTestContext::from_window(handle, cx);
-    vcx.simulate_resize(size(px(1400.), px(900.)));
-    let mut page = Page { tab, shop, vcx };
+    vcx.simulate_resize(size(px(1400. + PANEL), px(900.)));
+    let mut page = Page { tab, shop, shows, vcx };
     page.frames();
     page
 }
@@ -230,6 +267,27 @@ impl Page {
     fn question(&mut self) -> Option<SharedString> {
         self.tab.read_with(&self.vcx, |tab, _| tab.close_question())
     }
+
+    /// A new line under the tab: 0 foreign keys, 1 indexes, 2 unique.
+    fn add(&mut self, tab: usize) {
+        self.click(&format!("edit-schema-kinds-tab-{tab}"));
+        self.click("edit-schema-kinds-add");
+    }
+
+    /// What the tabs say of themselves.
+    fn tabs(&mut self) -> Vec<String> {
+        self.vcx.update(|window, _| window.find_all_by_role(Role::Tab).iter().filter_map(|tab| tab.label().map(str::to_string)).collect())
+    }
+
+    fn height(&mut self, id: &str) -> f32 {
+        let id = ElementId::Name(id.to_string().into());
+        self.vcx.update(|window, _| f32::from(window.find(id).bounds().size.height))
+    }
+
+    /// The words of the list's headings, in order.
+    fn headings(&mut self) -> Vec<String> {
+        (0..300).map(|n| format!("edit-schema-list-heading-{n}")).filter_map(|id| self.there(&id).then(|| self.said(&id))).collect()
+    }
 }
 
 fn cell(row: usize, at: usize) -> String {
@@ -241,7 +299,8 @@ fn typing_drop_and_undo_change_the_draft_and_the_statements_follow(cx: &mut Test
     let mut p = page(cx, orders(Rights::Allowed), None);
     assert_eq!(p.question(), None);
     p.rename(2, "customer_note");
-    assert_eq!(p.said(&cell(2, 1)), "Column: customer_note, was note");
+    assert_eq!(p.said(&cell(2, 1)), "Name: customer_note, was note");
+    assert_eq!(p.said("edit-schema-draft-says"), "1 change");
     assert!(p.said("edit-schema-plan-step-0").contains("Rename note to customer_note"));
     assert_eq!(p.question().as_deref(), Some("Discard 1 change to orders?"));
     p.click(&cell(1, 1));
@@ -258,7 +317,7 @@ fn on_oracle_a_plain_typed_name_shows_as_the_draft_holds_it(cx: &mut TestAppCont
     let table = TableSchema { engine: Engine::Oracle, version: "23.4".into(), ..orders(Rights::Allowed) };
     let mut p = page(cx, table, None);
     p.rename(2, "customer_note");
-    assert_eq!(p.said(&cell(2, 1)), "Column: CUSTOMER_NOTE, was note");
+    assert_eq!(p.said(&cell(2, 1)), "Name: CUSTOMER_NOTE, was note");
 }
 
 #[gpui_kit::test]
@@ -283,7 +342,7 @@ fn one_enter_takes_the_lit_type_and_keeps_it(cx: &mut TestAppContext) {
     p.input("date");
     p.press("enter");
     p.press("escape");
-    assert_eq!(p.said(&cell(3, 1)), "Column: packed_on");
+    assert_eq!(p.said(&cell(3, 1)), "Name: packed_on");
     assert_eq!(p.said(&cell(3, 2)), "Type: date");
     assert!(!p.there("edit-schema-columns-row-4"), "the line Enter went on to had no name");
 }
@@ -296,17 +355,21 @@ fn tab_and_a_click_keep_the_entry_too_and_escape_keeps_what_was_typed(cx: &mut T
     p.press("tab");
     p.press("escape");
     p.press("escape");
-    assert_eq!(p.said(&cell(1, 2)), "Type: boolean, was numeric(10,2)");
+    // After the value, a type that can't be converted to says why.
+    let said = p.said(&cell(1, 2));
+    assert!(said.starts_with("Type: boolean, was numeric(10,2)"), "{said:?}");
     p.double_click(&cell(2, 2));
     p.input("uu");
     p.click("edit-schema-list-0");
-    assert_eq!(p.said(&cell(2, 2)), "Type: uuid, was text");
+    let said = p.said(&cell(2, 2));
+    assert!(said.starts_with("Type: uuid, was text"), "{said:?}");
     p.double_click(&cell(2, 2));
     p.input("int");
     // The list closes and the text stays; the next Enter keeps it as typed.
     p.press("escape");
     p.press("enter");
-    assert_eq!(p.said(&cell(2, 2)), "Type: int, was text");
+    let said = p.said(&cell(2, 2));
+    assert!(said.starts_with("Type: int, was text"), "{said:?}");
 }
 
 #[gpui_kit::test]
@@ -445,7 +508,7 @@ fn an_index_mariadb_will_cut_is_said_beforehand(cx: &mut TestAppContext) {
     table.limits.index_key_bytes = Some(3072);
     table.limits.char_bytes = Some(4);
     let mut p = page(cx, table, None);
-    p.click("edit-schema-keys-add-1");
+    p.add(1);
     p.input("note");
     p.press("enter");
     let warnings: Vec<String> = (0..3)
@@ -461,35 +524,36 @@ fn warnings(p: &mut Page) -> Vec<String> {
     (0..4).map(|n| format!("edit-schema-plan-warns-0-{n}")).filter_map(|id| p.there(&id).then(|| p.said(&id))).collect()
 }
 
-fn key_cell(row: usize, at: usize) -> String {
-    format!("edit-schema-keys-cell-{row}-{at}")
+/// A cell of a tab's sheet ("foreign", "indexes").
+fn key_cell(sheet: &str, row: usize, at: usize) -> String {
+    format!("edit-schema-{sheet}-cell-{row}-{at}")
 }
 
 #[gpui_kit::test]
 fn a_comma_takes_the_lit_column_and_the_next_follows(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::Allowed), None);
-    p.click("edit-schema-keys-add-1");
+    p.add(1);
     p.input("tot,");
     p.input("no");
     p.press("enter");
-    let said = p.said(&key_cell(1, 1));
+    let said = p.said(&key_cell("indexes", 0, 0));
     assert!(said.starts_with("Columns: total, note"), "{said:?}");
 }
 
 #[gpui_kit::test]
 fn a_foreign_key_goes_on_to_what_it_points_to_and_takes_a_rule_as_sql(cx: &mut TestAppContext) {
     let mut p = with_couriers(cx);
-    p.click("edit-schema-keys-add-0");
+    p.add(0);
     p.input("total");
     p.press("enter");
     assert!(p.there("edit-schema-open"), "Points to is open");
     assert_eq!(p.said("edit-schema-bar-says"), "Choose what it points to.");
     p.input("cour");
     p.press("enter");
-    p.double_click(&key_cell(1, 3));
+    p.double_click(&key_cell("foreign", 0, 2));
     p.input("cascade");
     p.press("enter");
-    let said = p.said(&key_cell(1, 3));
+    let said = p.said(&key_cell("foreign", 0, 2));
     assert!(said.starts_with("On delete: delete too (CASCADE)"), "{said:?}");
 }
 
@@ -541,12 +605,109 @@ fn a_type_written_as_a_column_fills_its_cells(cx: &mut TestAppContext) {
     assert!(p.said(&cell(2, 4)).starts_with("Default: 'x y'"));
 }
 
+/// A column with values: the types stand by what becomes of them. One just
+/// added has none, so its list is plain.
 #[gpui_kit::test]
-fn a_list_says_what_it_does_not_show(cx: &mut TestAppContext) {
+fn types_are_grouped_by_fit_for_a_column_with_values_only(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(1, 2));
+    let groups = p.headings();
+    assert_eq!(groups.first().map(String::as_str), Some("Every value fits"), "{groups:?}");
+    assert!(groups.iter().any(|group| group == "Can't be converted as it is"), "{groups:?}");
+    p.press("escape");
+    p.press("escape");
+    p.double_click(&cell(2, 1));
+    p.press("enter");
+    p.input("gift");
+    p.press("tab");
+    p.press("escape");
+    p.press("escape");
+    p.double_click(&cell(3, 2));
+    let groups = p.headings();
+    assert_eq!(groups.first().map(String::as_str), Some("In this table"), "{groups:?}");
+    assert!(!groups.iter().any(|group| group == "Every value fits"), "{groups:?}");
+}
+
+#[gpui_kit::test]
+fn a_type_that_wont_do_is_marked_and_counted_in_the_path_row(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::Allowed), None);
     p.double_click(&cell(2, 2));
-    let note = p.said("edit-schema-list-note");
-    assert!(note.contains("more, type to find."), "{note:?}");
+    p.input("integer");
+    p.press("enter");
+    p.press("escape");
+    let said = p.said(&cell(2, 2));
+    assert!(said.contains("USING"), "{said:?}");
+    p.click(&cell(0, 1));
+    p.click("edit-schema-draft-refusal");
+    p.press("enter");
+    assert!(p.there("edit-schema-open"), "the press went to the type, which opens");
+}
+
+#[gpui_kit::test]
+fn a_bin_drops_a_line_and_the_way_back_stands_in_its_place(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.click("edit-schema-columns-drop-2");
+    assert!(p.said("edit-schema-columns-row-2").starts_with("To be dropped. "));
+    assert!(!p.there("edit-schema-columns-drop-2"));
+    p.click("edit-schema-columns-undo-2");
+    assert!(!p.said("edit-schema-columns-row-2").starts_with("To be dropped. "));
+    assert!(p.there("edit-schema-columns-drop-2"));
+    assert_eq!(p.question(), None);
+}
+
+#[gpui_kit::test]
+fn a_tab_behind_says_what_changed_and_what_will_be_refused(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    *p.shop.found.borrow_mut() = Some(CheckAnswer::Count(2));
+    p.add(2);
+    p.input("note");
+    p.press("enter");
+    p.press("escape");
+    p.click("edit-schema-kinds-tab-0");
+    let tabs = p.tabs();
+    assert!(tabs.iter().any(|tab| tab == "Unique, 1, changed, will be refused"), "{tabs:?}");
+}
+
+#[gpui_kit::test]
+fn a_statement_brings_its_tab_forward(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.add(1);
+    p.input("total");
+    p.press("enter");
+    p.press("escape");
+    p.click("edit-schema-kinds-tab-0");
+    assert!(!p.there("edit-schema-indexes-cell-0-0"));
+    p.click("edit-schema-plan-does-0-0");
+    assert!(p.there("edit-schema-indexes-cell-0-0"));
+}
+
+#[gpui_kit::test]
+fn secondary_enter_shows_the_statements_first_and_sends_them_only_in_sight(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.rename(2, "customer_note");
+    p.tab.update(&mut p.vcx, |tab, cx| tab.set_panel_shown(false, cx));
+    p.frames();
+    assert!(p.there("edit-schema-draft-review"));
+    p.press(&format!("{SECONDARY}-enter"));
+    assert_eq!((p.shows.get(), p.shop.applied.borrow().len()), (1, 0));
+    p.tab.update(&mut p.vcx, |tab, cx| tab.set_panel_shown(true, cx));
+    p.frames();
+    assert!(!p.there("edit-schema-draft-review"));
+    assert_eq!(p.tab.read_with(&p.vcx, |tab, _| (tab.statements(), tab.can_copy_sql())), (1, true));
+    p.press(&format!("{SECONDARY}-enter"));
+    assert_eq!(p.shop.applied.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_keys_have_a_quarter_until_the_window_gives_another_share(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    let share = |p: &mut Page| p.height("edit-schema-split-lower") / p.height("edit-schema-split");
+    let quarter = share(&mut p);
+    assert!((quarter - 0.25).abs() < 0.02, "{quarter}");
+    p.tab.update(&mut p.vcx, |tab, cx| tab.set_split_share(DraftShare::kept(Some(0.5)), cx));
+    p.frames();
+    let half = share(&mut p);
+    assert!((half - 0.5).abs() < 0.02, "{half}");
 }
 
 #[gpui_kit::test]
@@ -629,7 +790,7 @@ fn the_draft_is_kept_and_put_back(cx: &mut TestAppContext) {
     assert_eq!(p.tab.read_with(&p.vcx, |tab, _| tab.draft_to_save()), None);
     p.tab.update(&mut p.vcx, |tab, cx| tab.set_kept_draft(&saved, cx));
     p.frames();
-    assert_eq!(p.said(&cell(2, 1)), "Column: customer_note, was note");
+    assert_eq!(p.said(&cell(2, 1)), "Name: customer_note, was note");
 }
 
 #[gpui_kit::test]
@@ -688,7 +849,7 @@ fn after_a_failure_what_ran_is_no_longer_waiting_however_the_server_wrote_it(cx:
     p.input("int");
     p.press("enter");
     p.press("escape");
-    p.click("edit-schema-keys-add-1");
+    p.add(1);
     p.input("total");
     p.press("enter");
     assert_eq!(p.question().as_deref(), Some("Discard 2 changes to orders?"));
@@ -714,6 +875,7 @@ fn who_may_not_change_the_table_can_still_draft(cx: &mut TestAppContext) {
     assert!(p.said("edit-schema-bar-says").starts_with("Only app_owner can change orders."));
     p.rename(2, "customer_note");
     assert_eq!(p.said("edit-schema-bar-says"), "Only app_owner can change orders. You can draft and copy the SQL.");
+    assert_eq!(p.said("edit-schema-draft-says"), "Only app_owner can change orders. You can draft and copy the SQL.");
     p.click("edit-schema-bar-apply");
     assert!(p.shop.applied.borrow().is_empty());
 }

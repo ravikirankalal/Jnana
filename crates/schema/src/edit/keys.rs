@@ -7,7 +7,7 @@
 use gpui_kit::{Context, KeyDownEvent, Window};
 use jnana_ui::system::DraftSheet;
 
-use super::grid::{self, At, Sheet};
+use super::grid::{self, At, Sheet, Tab};
 use super::tab::EditSchemaTab;
 
 impl EditSchemaTab {
@@ -32,6 +32,8 @@ impl EditSchemaTab {
                 "backspace" | "delete" => self.drop_line(cx),
                 "z" if stroke.modifiers.shift => self.redo(cx),
                 "z" => self.undo(cx),
+                // Held down it is one press: it never shows and sends.
+                "enter" if event.is_held => {}
                 "enter" => self.press_apply(cx),
                 _ => {
                     self.cursor.says = says;
@@ -53,7 +55,8 @@ impl EditSchemaTab {
                 "down" => self.move_line(true, cx),
                 "left" => self.cursor.at.cell = at.cell.saturating_sub(1),
                 "right" => self.cursor.at.cell = (at.cell + 1).min(grid::width(at.sheet) - 1),
-                "enter" | "space" if toggle => self.turn(cx),
+                "space" if toggle => self.turn(cx),
+                "enter" if toggle => self.move_line(true, cx),
                 "enter" | "f2" => {
                     self.cursor.says = says;
                     self.open(None, window, cx);
@@ -74,7 +77,7 @@ impl EditSchemaTab {
     /// Up and down, from one sheet into the next.
     fn move_line(&mut self, down: bool, cx: &mut Context<Self>) {
         let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return };
-        let at = self.cursor.at;
+        let (at, front) = (self.cursor.at, Sheet::Keys(self.front));
         let count = |sheet| grid::count(draft, offer, sheet);
         let columns = count(Sheet::Columns);
         let next = match (at.sheet, down) {
@@ -84,12 +87,12 @@ impl EditSchemaTab {
                 let cell = if at.cell == grid::TABLE_NAME { grid::NAME } else { grid::COMMENT };
                 Some(grid::at(Sheet::Columns, 0, cell))
             }
-            (Sheet::Columns, true) if count(Sheet::Keys) > 0 => Some(grid::at(Sheet::Keys, 0, at.cell.min(grid::width(Sheet::Keys) - 1))),
+            (Sheet::Columns, true) if count(front) > 0 => Some(grid::at(front, 0, at.cell.min(grid::width(front) - 1))),
             (Sheet::Columns, false) => {
                 let cell = if at.cell == grid::COMMENT { grid::TABLE_COMMENT } else { grid::TABLE_NAME };
                 Some(grid::at(Sheet::Table, 0, cell))
             }
-            (Sheet::Keys, false) if columns > 0 => Some(grid::at(Sheet::Columns, columns - 1, at.cell)),
+            (Sheet::Keys(_), false) if columns > 0 => Some(grid::at(Sheet::Columns, columns - 1, grid::NAME)),
             _ => None,
         };
         if let Some(next) = next {
@@ -120,14 +123,24 @@ impl EditSchemaTab {
             self.show_list(cx);
             return;
         }
+        let again = self.cursor.at == to && self.focus.is_focused(window);
         self.keep(cx);
         self.cursor.at = to;
+        if let Sheet::Keys(tab) = to.sheet {
+            self.front = tab;
+        }
         // A line may have gone with what was kept.
         self.settle();
         self.cursor.says = None;
+        self.applying.guard_open = false;
         self.focus.focus(window, cx);
-        if self.cursor.at.sheet == Sheet::Columns && matches!(to.cell, grid::KEY | grid::NOT_NULL) {
-            self.turn(cx);
+        // `times` is none for a press that only opens the line's menu. The
+        // primary key isn't lost to a click that only meant the line.
+        let boxed = self.cursor.at.sheet == Sheet::Columns && matches!(to.cell, grid::KEY | grid::NOT_NULL);
+        if boxed {
+            if times > 0 && (to.cell == grid::NOT_NULL || again) {
+                self.turn(cx);
+            }
         } else if times > 1 {
             // The second click: the field and what it offers.
             self.open(None, window, cx);
@@ -136,19 +149,27 @@ impl EditSchemaTab {
         cx.notify();
     }
 
-    /// To the cell a change was made in.
-    pub(super) fn go(&mut self, to: At, window: &mut Window, cx: &mut Context<Self>) {
+    /// Another tab comes forward: its first line, where it has one.
+    pub(super) fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.keep(cx);
-        self.cursor.at = to;
+        self.front = tab;
+        let has_lines = matches!((&self.draft, &self.reading.offer), (Some(draft), Some(offer)) if grid::count(draft, offer, Sheet::Keys(tab)) > 0);
+        if matches!(self.cursor.at.sheet, Sheet::Keys(_)) || has_lines {
+            self.cursor.at = grid::at(Sheet::Keys(tab), 0, grid::OVER);
+        }
         self.settle();
-        self.show_runs = false;
         self.focus.focus(window, cx);
         cx.notify();
     }
 
+    /// To the cell a change was made in.
+    pub(super) fn go(&mut self, to: At, window: &mut Window, cx: &mut Context<Self>) {
+        // Its tab comes forward, and its line into view with the selection.
+        self.press(to, 0, window, cx);
+    }
+
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep(cx);
-        self.show_runs = false;
         self.find.update(cx, |find, cx| find.show(window, cx));
         cx.notify();
     }

@@ -1,31 +1,85 @@
-//! The left side drawn: the table, its columns and its keys as sheets of the
-//! draft, the open cell with what it offers, and the line under them.
+//! The page's cells drawn: the table's name and comment, the columns, the tabs
+//! of keys and the sheet in front, each with its open cell, what it offers and
+//! its line's menu; and the line under them.
 //!
-//! Not here: what a cell holds (`grid`), the parts' look
-//! (`jnana_ui::system`), the words about changes (`words`).
+//! Not here: what a cell holds (`grid`), laying these out (`view`), the parts'
+//! look (`jnana_ui::system`), the words about changes (`words`).
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::v_flex;
-use gpui_kit::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div, relative};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::{AnyElement, App, ClipboardItem, Context, IntoElement, SharedString, WeakEntity, Window};
 use jnana_db::alter::{Draft, DraftLine, LineState, Offer};
-use jnana_ui::system::{BottomLine, DraftCell, DraftRow, DraftSheet, DraftWidth, OpenCell, PickList};
+use jnana_ui::system::{
+    DraftCell, DraftRow, DraftSheet, DraftTitle, DraftWidth, OpenCell, PickList, SheetTab, SheetTabs,
+};
+use jnana_ui::{Accent, AppIcon};
 
-use super::grid::{self, At, Sheet};
+use super::grid::{self, At, Part, Sheet, Tab};
 use super::offers;
+use super::refusals::Refusal;
 use super::tab::EditSchemaTab;
 use super::words;
 
 const TOUCHED: &str = "Click a change to go to it";
-fn rest() -> String {
-    let key = words::secondary();
-    format!("↵ edit · type to replace · {key}⌫ drop · {key}Z undo")
-}
 const TYPING: &str = "Tab right · ↵ below · Esc undo";
 const CHOOSING: &str = "↑ ↓ choose · ↵ take it · Esc close the list";
 
-/// What a cell is marked with beyond its value: by line and heading.
+fn rest() -> String {
+    format!("Double-click or ↵ to change any cell · the bin at a line's end drops it, or {}⌫", words::secondary())
+}
+
+/// What a cell is marked with beyond its value: why it can't be kept or
+/// planned.
 type Marks = Vec<(At, String)>;
+
+/// A tab's words: its label, what its button adds, and what it says empty.
+fn tab_words(tab: Tab) -> (&'static str, &'static str, &'static str) {
+    match tab {
+        Tab::Foreign => ("Foreign keys", "New foreign key", "No foreign keys: no column has to match a row of another table."),
+        Tab::Index => ("Indexes", "New index", "No indexes: one makes finding rows by its columns faster."),
+        Tab::Unique => ("Unique", "New unique rule", "No unique rules: one refuses a second row with the same values."),
+        Tab::Check => ("Checks", "New check", "No checks: one refuses rows its condition isn't true for."),
+    }
+}
+
+fn headings(tab: Tab) -> Vec<(&'static str, DraftWidth)> {
+    grid::parts(tab)
+        .iter()
+        .map(|part| match part {
+            Part::Over if tab == Tab::Check => ("Condition", DraftWidth::Phrase),
+            Part::Over => ("Columns", DraftWidth::Phrase),
+            Part::Target => ("Points to", DraftWidth::Phrase),
+            Part::Rule => ("On delete", DraftWidth::Word),
+            Part::Method => ("Method", DraftWidth::Word),
+            Part::Name => ("Name", DraftWidth::Rest),
+        })
+        .collect()
+}
+
+/// One of the sheets' ids: each has its own place and widths.
+fn sheet_id(sheet: Sheet) -> &'static str {
+    match sheet {
+        Sheet::Table => "edit-schema-title",
+        Sheet::Columns => "edit-schema-columns",
+        Sheet::Keys(Tab::Foreign) => "edit-schema-foreign",
+        Sheet::Keys(Tab::Index) => "edit-schema-indexes",
+        Sheet::Keys(Tab::Unique) => "edit-schema-unique",
+        Sheet::Keys(Tab::Check) => "edit-schema-checks",
+    }
+}
+
+/// An entry of a line's menu; the page has the keyboard again after it.
+fn item(this: &WeakEntity<EditSchemaTab>, label: String, run: impl Fn(&mut EditSchemaTab, &mut Window, &mut Context<EditSchemaTab>) + 'static) -> PopupMenuItem {
+    let this = this.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        _ = this.update(cx, |tab, cx| {
+            tab.focus.focus(window, cx);
+            run(tab, window, cx);
+            cx.notify();
+        })
+    })
+}
 
 impl EditSchemaTab {
     /// The cells that can't be kept or planned, and why.
@@ -44,34 +98,38 @@ impl EditSchemaTab {
             let cell = problem_cell(sheet, &problem.what);
             marks.push((grid::at(sheet, row, cell), words::problem(draft, problem)));
         }
-        // A new key from a column of another type.
-        for (row, column) in draft.columns().iter().enumerate().filter(|(_, column)| !column.dropped) {
-            let Some(key) = grid::foreign_of(draft, column.id).filter(|key| key.from.is_none()) else { continue };
-            let jnana_db::alter::KeyKind::Foreign(to) = &key.value.kind else { continue };
-            let target = self.reading.targets.iter().find(|t| t.schema == to.schema && t.table == to.table && t.columns == to.columns);
-            let Some(kind) = target.and_then(|target| target.types.first()) else { continue };
-            if !kind.eq_ignore_ascii_case(&column.value.type_sql) {
-                let label = grid::target_label(draft, &to.schema, &to.table, &to.columns);
-                let why = format!("{label} is {kind}, {} is {}.", column.value.name, column.value.type_sql);
-                marks.push((grid::at(Sheet::Columns, row, grid::TARGET), why));
-            }
-        }
         marks
     }
 
-    fn table_rows(&self, draft: &Draft, wrong: &Marks) -> Vec<DraftRow> {
-        let cell = |ix: usize, shown: DraftCell| match wrong.iter().find(|(at, _)| *at == grid::at(Sheet::Table, 0, ix)) {
-            Some((_, why)) => shown.wrong(why.clone()),
-            None => shown,
+    /// A cell with what it was, why it can't be so, or that it will be
+    /// refused.
+    fn marked(&self, at: At, cell: DraftCell, was: Option<String>, wrong: &Marks, refusals: &[Refusal]) -> DraftCell {
+        let cell = match was {
+            Some(was) => cell.was(was),
+            None => cell,
         };
+        if let Some((_, why)) = wrong.iter().find(|(marked, _)| *marked == at) {
+            return cell.wrong(why.clone());
+        }
+        match refusals.iter().find(|refusal| refusal.at == at) {
+            Some(refusal) => cell.will_be_refused(refusal.why.clone()),
+            None => cell,
+        }
+    }
+
+    /// The table's name and comment, above everything.
+    pub(super) fn title_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(draft) = &self.draft else { return gpui_kit::div().into_any_element() };
+        let base = draft.base();
         let mut name = match draft.name() {
             "" => DraftCell::quiet("Name the table"),
             name => DraftCell::text(name.to_string()),
         };
-        let mut comment = DraftCell::text(draft.comment().unwrap_or_default().to_string());
-        let changed = self.state(DraftLine::Table) == LineState::Changed;
-        if changed {
-            let base = draft.base();
+        let mut comment = match draft.comment() {
+            Some(comment) => DraftCell::text(comment.to_string()),
+            None => DraftCell::quiet("Add a comment"),
+        };
+        if !draft.is_new_table() {
             if draft.name() != base.name {
                 name = name.was(base.name.clone());
             }
@@ -79,11 +137,34 @@ impl EditSchemaTab {
                 comment = comment.was(base.comment.clone().unwrap_or_default());
             }
         }
-        let row = DraftRow::new(vec![cell(grid::TABLE_NAME, name), cell(grid::TABLE_COMMENT, comment)]);
-        vec![if changed { row.changed() } else { row }]
+        if let Some((at, why)) = &self.cursor.says
+            && at.sheet == Sheet::Table
+        {
+            if at.cell == grid::TABLE_NAME {
+                name = name.wrong(why.clone());
+            } else {
+                comment = comment.wrong(why.clone());
+            }
+        }
+        let on_cell = cx.weak_entity();
+        let title = DraftTitle::new(sheet_id(Sheet::Table), name, comment).on_cell(move |cell, times, window, cx| {
+            _ = on_cell.update(cx, |this, cx| this.press(grid::at(Sheet::Table, 0, cell), times, window, cx))
+        });
+        let at = self.cursor.at;
+        if at.sheet != Sheet::Table {
+            return title.into_any_element();
+        }
+        let title = title.selected(at.cell);
+        match &self.cursor.field {
+            Some(field) => {
+                let input = Input::new(&field.input).appearance(false).bordered(false).small().px_0().w_full();
+                title.open(at.cell, OpenCell::new("edit-schema-open", input)).into_any_element()
+            }
+            None => title.into_any_element(),
+        }
     }
 
-    fn column_rows(&self, draft: &Draft, offer: &Offer, wrong: &Marks, refused: &[DraftLine]) -> Vec<DraftRow> {
+    fn column_rows(&self, draft: &Draft, offer: &Offer, wrong: &Marks, refusals: &[Refusal], refused: &[DraftLine]) -> Vec<DraftRow> {
         draft
             .columns()
             .iter()
@@ -91,27 +172,22 @@ impl EditSchemaTab {
             .map(|(row, column)| {
                 let id = column.id;
                 let text = |cell| grid::column_text(draft, offer, id, cell);
-                let shown = |cell: usize, value: DraftCell| {
-                    let value = match grid::column_was_text(draft, offer, id, cell) {
-                        Some(was) if was != text(cell) => value.was(was),
-                        _ => value,
-                    };
-                    match wrong.iter().find(|(at, _)| *at == grid::at(Sheet::Columns, row, cell)) {
-                        Some((_, why)) => value.wrong(why.clone()),
-                        None => value,
-                    }
-                };
                 let default = text(grid::DEFAULT);
                 let default = if column.value.identity.is_some() { DraftCell::quiet(default) } else { DraftCell::code(default) };
-                let line = DraftRow::new(vec![
-                    shown(grid::KEY, DraftCell::key(grid::is_primary(draft, id))),
-                    shown(grid::NAME, DraftCell::text(text(grid::NAME))),
-                    shown(grid::KIND, DraftCell::text(text(grid::KIND))),
-                    shown(grid::NOT_NULL, DraftCell::tick(!column.value.nullable)),
-                    shown(grid::DEFAULT, default),
-                    shown(grid::TARGET, DraftCell::target(text(grid::TARGET))),
-                    shown(grid::COMMENT, DraftCell::text(text(grid::COMMENT))),
-                ]);
+                let values = [
+                    DraftCell::keys(grid::is_primary(draft, id), grid::leads_to(draft, id)),
+                    DraftCell::name(text(grid::NAME)),
+                    DraftCell::data_type(text(grid::KIND)),
+                    DraftCell::tick(!column.value.nullable),
+                    default.if_empty("No default"),
+                    DraftCell::target(text(grid::TARGET)).if_empty("Points to no table"),
+                    DraftCell::text(text(grid::COMMENT)).if_empty("No comment"),
+                ];
+                let cells = values.into_iter().enumerate().map(|(cell, value)| {
+                    let was = grid::column_was_text(draft, offer, id, cell).filter(|was| *was != text(cell));
+                    self.marked(grid::at(Sheet::Columns, row, cell), value, was, wrong, refusals)
+                });
+                let line = DraftRow::new(cells.collect());
                 let line = match self.state(DraftLine::Column(id)) {
                     LineState::Added => line.added(),
                     LineState::Dropped => line.dropped(),
@@ -124,33 +200,24 @@ impl EditSchemaTab {
             .collect()
     }
 
-    fn key_rows(&self, draft: &Draft, offer: &Offer, wrong: &Marks, refused: &[DraftLine]) -> Vec<DraftRow> {
-        grid::keys(draft, offer)
+    fn key_rows(&self, draft: &Draft, offer: &Offer, tab: Tab, wrong: &Marks, refusals: &[Refusal], refused: &[DraftLine]) -> Vec<DraftRow> {
+        grid::keys(draft, offer, tab)
             .into_iter()
             .enumerate()
             .map(|(row, key)| {
-                let shown = |cell: usize, value: DraftCell| {
-                    let value = match grid::key_was_text(draft, key.id, cell) {
-                        Some(was) if !key.dropped && was != grid::key_text(draft, key, cell) => value.was(was),
-                        _ => value,
+                let cells = grid::parts(tab).iter().enumerate().map(|(cell, part)| {
+                    let text = grid::key_text(draft, key, *part);
+                    let value = match part {
+                        Part::Over if tab == Tab::Check => DraftCell::code(text.clone()),
+                        Part::Over => DraftCell::name(text.clone()),
+                        Part::Target => DraftCell::target(text.clone()).if_empty("Choose what it points to"),
+                        Part::Method => DraftCell::text(text.clone()).if_empty("The server's own method"),
+                        Part::Rule | Part::Name => DraftCell::text(text.clone()),
                     };
-                    match wrong.iter().find(|(at, _)| *at == grid::at(Sheet::Keys, row, cell)) {
-                        Some((_, why)) => value.wrong(why.clone()),
-                        None => value,
-                    }
-                };
-                let text = |cell| grid::key_text(draft, key, cell);
-                let over = match key.value.kind {
-                    jnana_db::alter::KeyKind::Check(_) => DraftCell::code(text(grid::OVER)),
-                    _ => DraftCell::text(text(grid::OVER)),
-                };
-                let line = DraftRow::new(vec![
-                    DraftCell::text(text(grid::KEY_KIND)),
-                    shown(grid::OVER, over),
-                    shown(grid::KEY_TARGET, DraftCell::target(text(grid::KEY_TARGET))),
-                    shown(grid::ON_DELETE, DraftCell::text(text(grid::ON_DELETE))),
-                    shown(grid::KEY_NAME, DraftCell::text(text(grid::KEY_NAME))),
-                ]);
+                    let was = grid::key_was_text(draft, key.id, *part).filter(|was| !key.dropped && *was != text);
+                    self.marked(grid::at(Sheet::Keys(tab), row, cell), value, was, wrong, refusals)
+                });
+                let line = DraftRow::new(cells.collect());
                 let line = match self.state(DraftLine::Key(key.id)) {
                     LineState::Added => line.added(),
                     LineState::Dropped => line.dropped(),
@@ -162,40 +229,47 @@ impl EditSchemaTab {
             .collect()
     }
 
-    /// Selection, the open cell and the handlers of one sheet.
-    fn wired(&self, sheet: Sheet, mut sheet_of: DraftSheet, cx: &mut Context<Self>) -> DraftSheet {
-        let at = self.cursor.at;
-        let (on_cell, on_undo) = (cx.weak_entity(), cx.weak_entity());
-        sheet_of = sheet_of
+    /// Selection, the open cell with what it offers, and the handlers of a
+    /// sheet.
+    fn wired(&self, sheet: Sheet, lines: DraftSheet, cx: &mut Context<Self>) -> DraftSheet {
+        let (on_cell, on_undo, on_drop) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let mut lines = lines
             .on_cell(move |row, cell, times, window, cx| _ = on_cell.update(cx, |this, cx| this.press(grid::at(sheet, row, cell), times, window, cx)))
-            .on_undo(move |row, _, cx| {
+            .on_undo(move |row, window, cx| {
                 _ = on_undo.update(cx, |this, cx| {
-                    this.keep(cx);
+                    this.go(grid::at(sheet, row, 1), window, cx);
                     this.take_back(grid::at(sheet, row, 0), cx);
                 })
+            })
+            .on_drop_line(move |row, window, cx| {
+                _ = on_drop.update(cx, |this, cx| {
+                    this.go(grid::at(sheet, row, 1), window, cx);
+                    this.drop_line(cx);
+                })
             });
+        let at = self.cursor.at;
         if at.sheet != sheet {
-            return sheet_of;
+            return lines;
         }
-        sheet_of = sheet_of.selected(at.row, at.cell);
-        let Some(field) = &self.cursor.field else { return sheet_of };
+        lines = lines.selected(at.row, at.cell);
+        let Some(field) = &self.cursor.field else { return lines };
         let (input, lit) = (field.input.clone(), field.lit);
-        sheet_of = sheet_of.open(at.row, at.cell, move |_, _: &mut App| {
-            let field = Input::new(&input).appearance(false).bordered(false).xsmall().px_0().w_full();
+        lines = lines.open(at.row, at.cell, move |_, _: &mut App| {
+            let field = Input::new(&input).appearance(false).bordered(false).small().px_0().w_full();
             OpenCell::new("edit-schema-open", field).into_any_element()
         });
         let offered = self.offers(cx);
         if offered.is_empty() {
-            return sheet_of;
+            return lines;
         }
         let this = cx.weak_entity();
-        let note = match (self.hidden_offers(cx), offers::note(at)) {
-            (0, note) => note.map(String::from),
-            (more, note) => Some(format!("{more} more, type to find.{}", note.map(|note| format!(" {note}")).unwrap_or_default())),
-        };
-        sheet_of.beneath(move |_, _: &mut App| {
+        let note = offers::note(at);
+        lines.beneath(move |_, _: &mut App| {
             let this = this.clone();
             let mut list = PickList::new("edit-schema-list").lit(lit);
+            if let Some(note) = note {
+                list = list.note(note);
+            }
             let mut group = "";
             for choice in &offered {
                 if choice.group != group {
@@ -203,132 +277,199 @@ impl EditSchemaTab {
                     list = list.heading(group.to_string());
                 }
                 list = list.item(choice.label.clone(), choice.detail.clone());
-            }
-            if let Some(note) = &note {
-                list = list.note(note.clone());
+                if let Some(family) = choice.family {
+                    list = list.data_type(family);
+                }
+                if choice.unfit {
+                    list = list.unfit();
+                }
             }
             list.on_pick(move |ix, window, cx| _ = this.update(cx, |this, cx| this.pick(ix, window, cx))).into_any_element()
         })
     }
 
-    /// The line under the sheets: why, what is in the way, or what the keys do.
-    fn hint(&self, draft: &Draft, offer: &Offer, wrong: &Marks, cx: &App) -> String {
+    /// The columns: the main sheet.
+    pub(super) fn columns_sheet(&self, refusals: &[Refusal], refused: &[DraftLine], cx: &mut Context<Self>) -> DraftSheet {
+        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else {
+            return DraftSheet::new(sheet_id(Sheet::Columns), Vec::new(), Vec::new());
+        };
+        let wrong = self.wrong(draft, offer);
+        let headings = vec![
+            ("Key", DraftWidth::Mark),
+            ("Name", DraftWidth::Word),
+            ("Type", DraftWidth::Word),
+            ("Not null", DraftWidth::Short),
+            ("Default", DraftWidth::Word),
+            ("Points to", DraftWidth::Word),
+            ("Comment", DraftWidth::Rest),
+        ];
+        let rows = self.column_rows(draft, offer, &wrong, refusals, refused);
+        let add = cx.weak_entity();
+        let mut sheet = DraftSheet::new(sheet_id(Sheet::Columns), headings, rows).numbered().roomy().keeps(&self.widths[0]).add("New column").on_add(
+            move |_, window, cx| {
+                _ = add.update(cx, |this, cx| {
+                    if this.keep(cx) && this.add_column().is_some() {
+                        this.open(None, window, cx);
+                    }
+                })
+            },
+        );
+        let can_move = if draft.is_new_table() { offer.reorder_new } else { offer.reorder };
+        if can_move && self.editable() {
+            let moved = cx.weak_entity();
+            sheet = sheet.on_move(move |from, to, _, cx| _ = moved.update(cx, |this, cx| this.move_line_of(from, to, cx)));
+        }
+        let lines: Vec<(String, bool, bool)> = draft
+            .columns()
+            .iter()
+            .map(|column| {
+                let changed = self.state(DraftLine::Column(column.id)) != LineState::Unchanged || grid::column_differs(draft, offer, column.id);
+                (column.value.name.clone(), changed, column.dropped)
+            })
+            .collect();
+        let this = cx.weak_entity();
+        let sheet = sheet.menu(move |row, menu, _, _| {
+            let Some((name, changed, dropped)) = lines.get(row).cloned() else { return menu };
+            let copied = name.clone();
+            let line = grid::at(Sheet::Columns, row, grid::NAME);
+            let mut menu = menu;
+            if !dropped {
+                menu = menu
+                    .item(item(&this, format!("Index on {name}"), move |tab, _, cx| tab.index_on(row, cx)))
+                    .item(item(&this, format!("Drop {name}"), move |tab, window, cx| {
+                        tab.go(line, window, cx);
+                        tab.drop_line(cx);
+                    }));
+            }
+            if changed {
+                menu = menu.item(item(&this, "Undo changes".into(), move |tab, _, cx| tab.take_back(line, cx)));
+            }
+            menu.separator().item(item(&this, "Copy name".into(), move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+        });
+        self.wired(Sheet::Columns, sheet, cx)
+    }
+
+    /// The sheet of the tab in front.
+    pub(super) fn keys_sheet(&self, refusals: &[Refusal], refused: &[DraftLine], cx: &mut Context<Self>) -> DraftSheet {
+        let tab = self.front;
+        let sheet = Sheet::Keys(tab);
+        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else {
+            return DraftSheet::new(sheet_id(sheet), Vec::new(), Vec::new());
+        };
+        let wrong = self.wrong(draft, offer);
+        let widths = 1 + grid::tabs(offer).iter().position(|t| *t == tab).unwrap_or_default();
+        let rows = self.key_rows(draft, offer, tab, &wrong, refusals, refused);
+        let lines: Vec<(bool, bool)> = grid::keys(draft, offer, tab)
+            .iter()
+            .map(|key| (key.dropped, self.state(DraftLine::Key(key.id)) != LineState::Unchanged))
+            .collect();
+        let this = cx.weak_entity();
+        let drawn = DraftSheet::new(sheet_id(sheet), headings(tab), rows).roomy().nothing(tab_words(tab).2).keeps(&self.widths[widths]).menu(
+            move |row, menu, _, _| {
+                let (gone, changed) = lines.get(row).copied().unwrap_or((false, false));
+                let line = grid::at(sheet, row, grid::OVER);
+                let mut menu = menu;
+                if !gone {
+                    menu = menu.item(item(&this, "Drop it".into(), move |tab, window, cx| {
+                        tab.go(line, window, cx);
+                        tab.drop_line(cx);
+                    }));
+                }
+                if changed {
+                    menu = menu.item(item(&this, "Undo changes".into(), move |tab, _, cx| tab.take_back(line, cx)));
+                }
+                menu
+            },
+        );
+        self.wired(sheet, drawn, cx)
+    }
+
+    /// The tabs, each with what waits in it.
+    pub(super) fn key_tabs(&self, refusals: &[Refusal], cx: &mut Context<Self>) -> SheetTabs {
+        let shown = match &self.reading.offer {
+            Some(offer) => grid::tabs(offer),
+            None => vec![Tab::Foreign],
+        };
+        let selected = shown.iter().position(|tab| *tab == self.front).unwrap_or_default();
+        let (select, order) = (cx.weak_entity(), shown.clone());
+        let mut tabs = SheetTabs::new("edit-schema-kinds", selected, move |n, window, cx| {
+            if let Some(tab) = order.get(n).copied() {
+                _ = select.update(cx, |this, cx| this.show_tab(tab, window, cx));
+            }
+        });
+        for tab in shown {
+            let lines = match (&self.draft, &self.reading.offer) {
+                (Some(draft), Some(offer)) => grid::keys(draft, offer, tab),
+                _ => Vec::new(),
+            };
+            let icon = match tab {
+                Tab::Foreign => AppIcon::ForeignKey,
+                Tab::Index => AppIcon::Index,
+                Tab::Unique => AppIcon::Unique,
+                Tab::Check => AppIcon::Checks,
+            };
+            let changed = lines.iter().any(|key| self.state(DraftLine::Key(key.id)) != LineState::Unchanged);
+            let refused = refusals.iter().any(|refusal| refusal.at.sheet == Sheet::Keys(tab));
+            let drawn = SheetTab::new(icon, tab_words(tab).0, lines.len()).changed(changed).refused(refused);
+            tabs = tabs.tab(if tab == Tab::Foreign { drawn.hue(Accent::ForeignKey) } else { drawn });
+        }
+        let front = self.front;
+        tabs.add(
+            tab_words(front).1,
+            cx.listener(move |this, _, window, cx| {
+                if this.keep(cx) && this.add_key(front) {
+                    this.open(None, window, cx);
+                    // An index or a rule is nothing but its columns: the list
+                    // of them is there to choose from.
+                    this.show_list(cx);
+                }
+            }),
+        )
+    }
+
+    /// The line under the page: why, what is in the way, or what the keys do.
+    pub(super) fn hint(&self, refusals: &[Refusal], cx: &App) -> SharedString {
+        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return SharedString::default() };
         let at = self.cursor.at;
-        if let Some((_, why)) = wrong.iter().find(|(marked, _)| *marked == at) {
-            return why.clone();
-        }
-        if let Some(warning) = grid::line(draft, offer, at).and_then(|line| self.worst_of(line, cx)) {
-            return warning;
-        }
-        if let (Some(query), Some(rows)) = (self.query(cx), self.matches(cx))
-            && rows.is_empty()
-        {
-            return format!("No column of {} has “{query}” in its name.", self.title());
+        if let Some((_, why)) = self.wrong(draft, offer).iter().find(|(marked, _)| *marked == at) {
+            return why.clone().into();
         }
         if self.cursor.field.is_some() {
             return if self.offers(cx).is_empty() { TYPING.into() } else { CHOOSING.into() };
         }
+        // What the open panel says is not said twice.
+        if !self.panel_shown {
+            if let Some(refusal) = refusals.iter().find(|refusal| refusal.at == at) {
+                return refusal.why.clone().into();
+            }
+            if let Some(warning) = grid::line(draft, offer, at).and_then(|line| self.worst_of(line, cx)) {
+                return warning.into();
+            }
+        }
+        if let (Some(query), Some(rows)) = (self.query(cx), self.matches(cx))
+            && rows.is_empty()
+        {
+            return format!("No column of {} has “{query}” in its name.", self.title()).into();
+        }
         if draft.is_new_table() && draft.name().is_empty() {
             return "Name the table · ↵ its first column".into();
+        }
+        if at.sheet == Sheet::Columns && matches!(at.cell, grid::KEY) {
+            return "Space, or a click on the selected cell, puts it into the primary key or takes it out".into();
+        }
+        if at.sheet == Sheet::Columns && at.cell == grid::NOT_NULL {
+            return "Space or a click turns it · ↵ goes on".into();
         }
         let was = match grid::line(draft, offer, at) {
             Some(DraftLine::Column(id)) => grid::column_was_text(draft, offer, id, at.cell).filter(|was| *was != grid::column_text(draft, offer, id, at.cell)),
             _ => None,
         };
         match was {
-            Some(was) if was.is_empty() => format!("was empty · ↵ edit · {}Z undo", words::secondary()),
-            Some(was) => format!("was {was} · ↵ edit · {}Z undo", words::secondary()),
+            Some(was) if was.is_empty() => format!("was empty · ↵ edit · {}Z undo", words::secondary()).into(),
+            Some(was) => format!("was {was} · ↵ edit · {}Z undo", words::secondary()).into(),
             None if self.changes() > 0 && at.sheet == Sheet::Table => TOUCHED.into(),
-            None => rest(),
+            None => rest().into(),
         }
-    }
-
-    /// The three sheets and the line under them.
-    pub(super) fn sheets(&self, refused: &[DraftLine], cx: &mut Context<Self>) -> AnyElement {
-        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return div().into_any_element() };
-        let wrong = self.wrong(draft, offer);
-        let table = DraftSheet::new(
-            "edit-schema-table",
-            vec![("Table", DraftWidth::Phrase), ("Comment", DraftWidth::Rest)],
-            self.table_rows(draft, &wrong),
-        );
-        let columns = DraftSheet::new(
-            "edit-schema-columns",
-            vec![
-                ("Key", DraftWidth::Mark),
-                ("Column", DraftWidth::Word),
-                ("Type", DraftWidth::Word),
-                ("Not null", DraftWidth::Short),
-                ("Default", DraftWidth::Word),
-                ("Points to", DraftWidth::Word),
-                ("Comment", DraftWidth::Rest),
-            ],
-            self.column_rows(draft, offer, &wrong, refused),
-        )
-        .numbered()
-        .add("New column");
-        let mut keys = DraftSheet::new(
-            "edit-schema-keys",
-            vec![
-                ("Key or index", DraftWidth::Word),
-                ("Columns", DraftWidth::Phrase),
-                ("Points to", DraftWidth::Word),
-                ("On delete", DraftWidth::Word),
-                ("Name", DraftWidth::Rest),
-            ],
-            self.key_rows(draft, offer, &wrong, refused),
-        )
-        .add("Foreign key")
-        .add("Index")
-        .add("Unique");
-        if offer.checks {
-            keys = keys.add("Check");
-        }
-        let (add_column, add_key) = (cx.weak_entity(), cx.weak_entity());
-        let can_move = if draft.is_new_table() { offer.reorder_new } else { offer.reorder };
-        let columns = match can_move && self.editable() {
-            true => {
-                let moved = cx.weak_entity();
-                columns.on_move(move |from, to, _, cx| _ = moved.update(cx, |this, cx| this.move_line_of(from, to, cx)))
-            }
-            false => columns,
-        };
-        let columns = columns.on_add(move |_, window, cx| {
-            _ = add_column.update(cx, |this, cx| {
-                if this.keep(cx) && this.add_column().is_some() {
-                    this.open(None, window, cx);
-                }
-            })
-        });
-        let keys = keys.on_add(move |which, window, cx| {
-            _ = add_key.update(cx, |this, cx| {
-                if this.keep(cx) && this.add_key(which) {
-                    this.open(None, window, cx);
-                }
-            })
-        });
-        let count = words::counted(draft.columns().len(), "column", "columns");
-        let count = match self.changes() {
-            0 => count,
-            n => format!("{count}, {}", words::counted(n, "change", "changes")),
-        };
-        let hint: SharedString = self.hint(draft, offer, &wrong, cx).into();
-        v_flex()
-            .id("edit-schema-left")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_3()
-                    .child(div().flex_none().w_full().child(self.wired(Sheet::Table, table, cx)))
-                    .child(self.wired(Sheet::Columns, columns, cx))
-                    .child(v_flex().w_full().min_h_0().max_h(relative(0.4)).flex_shrink_0().child(self.wired(Sheet::Keys, keys, cx))),
-            )
-            .child(BottomLine::new().count(Some(count.into())).hint(Some(hint)))
-            .into_any_element()
     }
 }
 
@@ -340,8 +481,8 @@ fn problem_cell(sheet: Sheet, what: &jnana_db::alter::ProblemWhat) -> usize {
         (Sheet::Columns, What::TypeMissing) => grid::KIND,
         (Sheet::Columns, What::IdentityNotAdded) => grid::DEFAULT,
         (Sheet::Columns, _) => grid::NAME,
-        (Sheet::Keys, What::NameTaken | What::NameMissing) => grid::KEY_NAME,
-        (Sheet::Keys, What::ColumnCount) => grid::KEY_TARGET,
-        (Sheet::Keys, _) => grid::OVER,
+        (Sheet::Keys(tab), What::NameTaken | What::NameMissing) => grid::cell_of(tab, Part::Name),
+        (Sheet::Keys(tab), What::ColumnCount) => grid::cell_of(tab, Part::Target),
+        (Sheet::Keys(_), _) => grid::OVER,
     }
 }

@@ -1,18 +1,18 @@
-//! The right side drawn: the bar with Copy SQL, Discard and Apply, and the
-//! statements, which are the plan before, the progress while they run and the
-//! report afterwards.
+//! "What runs": the statements, which are the plan before, the progress while
+//! they run and the report afterwards, and under them the button that sends
+//! them.
 //!
-//! Not here: running them (`apply`), the words about changes (`words`), the
-//! parts' look (`jnana_ui::system`).
+//! Not here: running them (`apply`), the view that holds this (`panel`), the
+//! words about changes (`words`), the parts' look (`jnana_ui::system`).
 
-use gpui_kit::{AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::{AnyElement, App, Context, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::component::v_flex;
 use jnana_connections::{ForeignKeys, Known};
-use jnana_db::alter::{AlterPlan, AlterStep, ApplyOutcome, ApplyReport, Change, DraftLine, Effect, KeyKind, LineState, StepState};
-use jnana_ui::system::{ApplyBar, ChangePlan, MarkKind, PlanStep, SectionHeader, Tone};
+use jnana_db::alter::{AlterPlan, AlterStep, ApplyReport, Change, DraftLine, Effect, KeyKind, LineState, StepState};
+use jnana_ui::system::{ApplyBar, ChangePlan, MarkKind, PlanStep, Tone};
 
 use super::apply::Phase;
-use super::grid::{self, At, Sheet};
+use super::grid::{self, At, Part, Sheet};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
 
@@ -23,7 +23,6 @@ pub(super) const TITLE: &str = "What runs";
 struct Shown<'a> {
     plan: &'a AlterPlan,
     states: Option<&'a [StepState]>,
-    report: Option<&'a ApplyReport>,
     running: bool,
 }
 
@@ -50,7 +49,13 @@ fn made_at(tab: &EditSchemaTab, step: &AlterStep, change: &Change) -> At {
         Change::Default { column: c, .. } | Change::Identity { column: c, .. } => at(column(c), grid::DEFAULT),
         Change::ColumnComment { column: c, .. } => at(column(c), grid::COMMENT),
         Change::AddKey { name, .. } | Change::DropKey { name, .. } => at(key(name), grid::OVER),
-        Change::RenameKey { to, .. } => at(key(to), grid::KEY_NAME),
+        Change::RenameKey { to, .. } => key(to).map(|(sheet, row)| {
+            let cell = match sheet {
+                Sheet::Keys(tab) => grid::cell_of(tab, Part::Name),
+                _ => grid::NAME,
+            };
+            grid::at(sheet, row, cell)
+        }),
         Change::TableComment { .. } => Some(grid::at(Sheet::Table, 0, grid::TABLE_COMMENT)),
         Change::CreateTable { .. } | Change::RenameTable { .. } => Some(grid::at(Sheet::Table, 0, grid::TABLE_NAME)),
     };
@@ -214,33 +219,37 @@ impl EditSchemaTab {
         drawn
     }
 
-    /// The statements and, over them, how many and the bar. `warning`: said at
-    /// the bar, where the statements are out of sight.
-    pub(super) fn runs(&self, narrow: bool, cx: &mut Context<Self>) -> (SharedString, AnyElement, AnyElement) {
+    /// The statements and, under them, the button that sends them.
+    pub(super) fn runs_column(&self, cx: &mut Context<Self>) -> AnyElement {
         let draft = self.draft.as_ref();
         let new_table = draft.is_some_and(|draft| draft.is_new_table());
         let current = self.plan.as_ref().and_then(|plan| plan.as_ref().ok());
         let shown = match (&self.applying.run, &self.applying.last) {
-            (Some(run), _) => Some(Shown { plan: &run.plan, states: Some(&run.states), report: None, running: true }),
-            (None, Some((plan, report))) => Some(Shown { plan, states: Some(&report.steps), report: Some(report), running: false }),
-            (None, None) => current.map(|plan| Shown { plan, states: None, report: None, running: false }),
+            (Some(run), _) => Some(Shown { plan: &run.plan, states: Some(&run.states), running: true }),
+            (None, Some((plan, ApplyReport { steps, .. }))) => Some(Shown { plan, states: Some(steps), running: false }),
+            (None, None) => current.map(|plan| Shown { plan, states: None, running: false }),
         };
-        let steps: Vec<PlanStep> =
-            shown.as_ref().map(|shown| shown.plan.steps.iter().enumerate().map(|(n, step)| self.plan_step(shown, n, step, cx)).collect()).unwrap_or_default();
         let places: Vec<Vec<At>> = shown
             .as_ref()
             .map(|shown| shown.plan.steps.iter().map(|step| step.changes.iter().map(|change| made_at(self, step, change)).collect()).collect())
             .unwrap_or_default();
-
-        let count: SharedString = match &shown {
-            Some(shown) if shown.states.is_some() => {
-                let done = shown.states.unwrap_or_default().iter().filter(|state| matches!(state, StepState::Done { .. })).count();
-                format!("{done} of {} done", shown.plan.steps.len()).into()
-            }
-            Some(shown) if !shown.plan.is_empty() => words::counted(shown.plan.steps.len(), "statement", "statements").into(),
-            _ if new_table => "nothing yet".into(),
-            _ => "no changes".into(),
-        };
+        let selected = self.cursor.at;
+        let steps: Vec<PlanStep> = shown
+            .as_ref()
+            .map(|shown| {
+                let steps = shown.plan.steps.iter().enumerate();
+                steps
+                    .map(|(n, step)| {
+                        let drawn = self.plan_step(shown, n, step, cx);
+                        // The change made at the selected cell is lit.
+                        match places.get(n).and_then(|places| places.iter().position(|at| *at == selected)) {
+                            Some(change) => drawn.lit(change, clause(&step.sql, change, step.changes.len())),
+                            None => drawn,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let changes = self.runnable().map_or(0, words::users_changes);
         let action = if new_table {
@@ -253,12 +262,14 @@ impl EditSchemaTab {
             "Apply".to_string()
         };
 
-        let mut bar = ApplyBar::new("edit-schema-bar", action);
+        let mut bar = ApplyBar::new("edit-schema-bar", action).foot();
         let loses = shown.as_ref().is_some_and(|shown| shown.plan.deletes_values());
         if loses {
             bar = bar.loses_data();
         }
-        let said = self.bar_words(narrow, changes, cx);
+        let said = self.bar_words(changes, cx);
+        // With nothing to send and nothing to say there is no foot.
+        let foot = self.is_applying() || changes > 0 || self.changes() > 0 || said.is_some();
         if let Some((tone, words)) = said {
             bar = bar.says(tone, words);
         }
@@ -274,7 +285,7 @@ impl EditSchemaTab {
                 bar = bar.guard(question);
             }
         }
-        let (on_guard, on_apply, on_discard, on_copy, on_stop) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let (on_guard, on_apply, on_stop) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         bar = bar
             .on_guard(move |open, _, cx| {
                 _ = on_guard.update(cx, |this, cx| {
@@ -292,8 +303,6 @@ impl EditSchemaTab {
                     }
                 })
             })
-            .on_discard(move |_, _, cx| _ = on_discard.update(cx, |this, cx| this.discard(cx)))
-            .on_copy(move |_, _, cx| _ = on_copy.update(cx, |this, cx| this.copy_sql(cx)))
             .on_stop(move |_, _, cx| _ = on_stop.update(cx, |this, cx| this.stop(cx)));
 
         let nothing = match (new_table, self.plan.as_ref()) {
@@ -307,6 +316,9 @@ impl EditSchemaTab {
         {
             let around = |statements: &[String]| statements.iter().map(|sql| format!("{sql};")).collect::<Vec<_>>().join("\n");
             plan = plan.within(around(&shown.plan.before), around(&shown.plan.after));
+            if let Some(words) = folded(shown.plan) {
+                plan = plan.folded(words);
+            }
         }
         let go = cx.weak_entity();
         let plan = plan.on_go(move |step, change, window, cx| {
@@ -314,14 +326,16 @@ impl EditSchemaTab {
                 _ = go.update(cx, |this, cx| this.go(at, window, cx));
             }
         });
-        let applied = shown.as_ref().and_then(|shown| shown.report).is_some_and(|report| report.outcome == ApplyOutcome::Applied);
-        let count = if applied { "done".into() } else { count };
-        (count, bar.into_any_element(), plan.into_any_element())
+        v_flex()
+            .size_full()
+            .child(div().flex_1().min_h_0().child(plan))
+            .children(foot.then_some(bar))
+            .into_any_element()
     }
 
     /// The line under the bar's buttons: how far a run is, what it ended in,
     /// why it can't run, or what a failure would leave behind.
-    fn bar_words(&self, narrow: bool, changes: usize, cx: &App) -> Option<(Tone, String)> {
+    fn bar_words(&self, changes: usize, cx: &App) -> Option<(Tone, String)> {
         if let Some(run) = &self.applying.run {
             let waiting = run.states.iter().any(|state| *state == StepState::WaitingForLock);
             let words = match run.phase {
@@ -366,46 +380,36 @@ impl EditSchemaTab {
         if !self.server.connected(self.connection, cx) {
             return Some((Tone::Muted, "Not connected: Apply connects first.".into()));
         }
-        // Where the statements are out of sight, the worst of what they cost.
-        if narrow {
-            let worst = plan.steps.iter().flat_map(|step| &step.effects).find(|effect| matches!(effect, Effect::DeletesValues { .. }));
-            if let Some(effect) = worst.or_else(|| plan.steps.iter().flat_map(|step| &step.effects).next()) {
-                return Some(words::effect(effect, plan));
-            }
-        }
         words::before_running(plan.engine, &draft.base().version, plan.all_or_nothing, plan.steps.len()).map(|words| (Tone::Muted, words))
     }
+}
 
-    fn copy_sql(&mut self, cx: &mut Context<Self>) {
-        if !self.keep(cx) {
-            return;
+/// What goes around the statements, named on one line: "BEGIN, 10 s lock
+/// limit, COMMIT". `None` when nothing does.
+fn folded(plan: &AlterPlan) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    for sql in plan.before.iter().chain(&plan.after) {
+        let word = if sql.to_lowercase().contains("lock") && sql.to_lowercase().contains("timeout") {
+            "10 s lock limit".to_string()
+        } else {
+            sql.split_whitespace().next().unwrap_or_default().to_uppercase()
+        };
+        if !words.contains(&word) {
+            words.push(word);
         }
-        if let Some(plan) = self.runnable() {
-            cx.write_to_clipboard(ClipboardItem::new_string(plan.script()));
+    }
+    (!words.is_empty()).then(|| words.join(", "))
+}
+
+/// The bytes of `sql` (with its semicolon) that say change `n` of `of`: its
+/// line where the statement has one a change, else all of it.
+fn clause(sql: &str, n: usize, of: usize) -> std::ops::Range<usize> {
+    let lines: Vec<&str> = sql.split('\n').collect();
+    if of > 1 && lines.len() == of + 1 {
+        let start: usize = lines.iter().take(n + 1).map(|line| line.len() + 1).sum();
+        if let Some(line) = lines.get(n + 1) {
+            return start..start + line.len();
         }
     }
-
-    /// The heading, the bar and the statements, whatever holds them.
-    pub(super) fn runs_column(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (count, bar, plan) = self.runs(false, cx);
-        v_flex()
-            .size_full()
-            .child(SectionHeader::new("edit-schema-runs", TITLE).meta(count))
-            .child(bar)
-            .child(div().flex_1().min_h_0().child(plan))
-            .into_any_element()
-    }
-
-    /// What stands on the right of the page.
-    pub(super) fn right(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("edit-schema-right")
-            .flex_none()
-            .w(gpui_kit::rems(26.))
-            .h_full()
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .child(self.runs_column(cx))
-            .into_any_element()
-    }
+    0..sql.len()
 }

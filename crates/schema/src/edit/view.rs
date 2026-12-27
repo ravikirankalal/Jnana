@@ -1,36 +1,33 @@
-//! The page around the two sides: the path row, what is said over the sheets
-//! (reading, failed, someone else's changes), the narrow window, and the keys
-//! an open field would take for itself.
+//! The page laid out: the path row with the draft's status, what is said over
+//! the sheets (reading, failed, someone else's changes), the name, the columns
+//! over the tabs' sheet, and the keys an open field would take for itself.
 //!
-//! Not here: the sheets (`sheets`), the statements (`runs`), what the keys do
-//! (`keys`, `typing`).
+//! Not here: the sheets (`sheets`), the statements (`runs`, `panel`), what the
+//! keys do (`keys`, `typing`).
 
-use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, rems,
+    AnyElement, App, Context, FontWeight, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
+    div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::ConnectionRegistry;
-use jnana_db::alter::DraftLine;
+use jnana_db::alter::{DraftLine, StepState};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::DRAFT_BOX_CONTEXT;
 use jnana_ui::system::{
-    Caption, EmptyState, ErrorNote, IconButton, LoadingRow, PanelFilterField, SegmentedChoice, Tag, Tone,
+    BottomLine, Caption, DraftSplit, DraftStatus, EmptyState, ErrorNote, IconButton, LoadingRow, PanelFilterField, Tag, Tone,
 };
 
 use super::grid::{self, Sheet, Takes};
-use super::panel;
+use super::refusals::Refusal;
 use super::tab::{EditSchemaEvent, EditSchemaTab};
-
-/// Below this the table and what runs take turns.
-const NARROW: f32 = 62.5;
+use super::words;
 
 impl EditSchemaTab {
-    /// "shop / public /", as a table tab's path says it.
+    /// "shop / public", as a table tab's path says it.
     fn path(&self, cx: &App) -> SharedString {
         let mut parts: Vec<String> = Vec::new();
         if let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(self.connection) {
@@ -44,10 +41,60 @@ impl EditSchemaTab {
         if !self.schema.is_empty() {
             parts.push(self.schema.to_string());
         }
-        format!("{} /", parts.join(" / ")).into()
+        parts.join(" / ").into()
     }
 
-    fn path_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// What waits or runs, said in the path row; `None` while nothing does.
+    fn status(&self, refusals: &[Refusal], cx: &mut Context<Self>) -> Option<DraftStatus> {
+        const ID: &str = "edit-schema-draft";
+        if let Some(run) = &self.applying.run {
+            // The open panel says it and has its own Stop.
+            if self.panel_shown {
+                return None;
+            }
+            let at = run.states.iter().position(|state| matches!(state, StepState::Running)).map_or(1, |at| at + 1);
+            let says = format!("Running {at} of {}", run.states.len());
+            return Some(DraftStatus::new(ID, says).on_stop(cx.listener(|this, _, _, cx| this.stop(cx))));
+        }
+        let changes = self.changes();
+        // Told on opening, before the work.
+        let no_right = self.no_right(cx);
+        if changes == 0 && no_right.is_none() {
+            return None;
+        }
+        let says = match &no_right {
+            Some(why) => format!("{why} You can draft and copy the SQL."),
+            None => words::counted(changes, "change", "changes"),
+        };
+        let mut status = DraftStatus::new(ID, says);
+        if let Some(first) = refusals.first() {
+            let (at, count) = (first.at, refusals.len());
+            status = status.refusal(format!("{count} will be refused"), cx.listener(move |this, _, window, cx| this.go(at, window, cx)));
+        }
+        if changes > 0 {
+            status = status.on_discard(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.discard(cx);
+            }));
+            if !self.panel_shown {
+                status = status.review("Review SQL", cx.listener(|this, _, _, cx| this.review(cx)));
+            }
+        }
+        Some(status)
+    }
+
+    /// The statements come into sight; nothing runs.
+    pub(super) fn review(&mut self, cx: &mut Context<Self>) {
+        if !self.keep(cx) || (self.changes() == 0 && self.runnable().is_none()) {
+            return;
+        }
+        self.check_again(cx);
+        cx.emit(EditSchemaEvent::ShowRuns);
+        cx.notify();
+    }
+
+    fn path_row(&self, refusals: &[Refusal], cx: &mut Context<Self>) -> AnyElement {
+        let status = self.status(refusals, cx);
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
         let finding = self.find.read(cx).is_open(cx);
@@ -56,31 +103,36 @@ impl EditSchemaTab {
             .flex_none()
             .w_full()
             .h(jnana_ui::BAR_HEIGHT)
-            .px_3()
-            .gap_1()
+            .px_5()
+            .gap_2()
             .items_center()
             .border_b_1()
             .border_color(border)
             .text_xs()
-            .child(Label::new(self.path(cx)).id("edit-schema-path").text_color(muted))
-            .child(Label::new(self.title()).id("edit-schema-path-table"))
+            .child(div().flex_none().child(Label::new(self.path(cx)).id("edit-schema-path").text_color(muted)))
             .children(self.is_production(cx).then(|| Tag::new("Production").tone(Tone::Danger)))
             .child(div().flex_1())
+            .children(status)
             .children(finding.then(|| div().w(rems(16.)).child(PanelFilterField::new("edit-schema-find-field", &self.find))))
             .child(
-                IconButton::in_bar("edit-schema-find", AppIcon::Search, "Find a column")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .child(
+                        IconButton::in_bar("edit-schema-find", AppIcon::Search, "Find a column")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+                    )
+                    .when(exists, |row| {
+                        row.child(
+                            IconButton::in_bar("edit-schema-map", AppIcon::SchemaMap, "Show schema")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditSchemaEvent::ShowSchema))),
+                        )
+                        .child(
+                            IconButton::in_bar("edit-schema-rows", AppIcon::Table, "Show rows")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditSchemaEvent::ShowRows { filter: None }))),
+                        )
+                    }),
             )
-            .when(exists, |row| {
-                row.child(
-                    IconButton::in_bar("edit-schema-map", AppIcon::SchemaMap, "Show schema")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditSchemaEvent::ShowSchema))),
-                )
-                .child(
-                    IconButton::in_bar("edit-schema-rows", AppIcon::Table, "Show rows")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditSchemaEvent::ShowRows { filter: None }))),
-                )
-            })
             .into_any_element()
     }
 
@@ -174,46 +226,43 @@ impl EditSchemaTab {
     }
 
     /// The lines of a statement the server refused.
-    fn refused_lines(&self) -> Vec<DraftLine> {
+    pub(super) fn refused_lines(&self) -> Vec<DraftLine> {
         let Some((plan, report)) = &self.applying.last else { return Vec::new() };
-        let failed = plan.steps.iter().zip(&report.steps).filter(|(_, state)| matches!(state, jnana_db::alter::StepState::Failed { .. }));
+        let failed = plan.steps.iter().zip(&report.steps).filter(|(_, state)| matches!(state, StepState::Failed { .. }));
         failed.flat_map(|(step, _)| step.lines.clone()).collect()
     }
 
-    fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let narrow = self.width.is_some_and(|width| width < rems(NARROW).to_pixels(window.rem_size()));
+    /// The name, the columns over the tabs' sheet, and the line under them.
+    fn body(&self, refusals: &[Refusal], cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
         let refused = self.refused_lines();
-        if panel::IN_PANEL {
-            return div().flex().flex_1().min_h_0().w_full().child(self.sheets(&refused, cx)).into_any_element();
-        }
-        if !narrow {
-            let sheets = self.sheets(&refused, cx);
-            return h_flex().flex_1().min_h_0().w_full().items_stretch().child(sheets).child(self.right(cx)).into_any_element();
-        }
-        let (_, bar, plan) = self.runs(true, cx);
-        let statements = self.plan.as_ref().and_then(|plan| plan.as_ref().ok()).map_or(0, |plan| plan.steps.len());
-        let this = cx.weak_entity();
-        let views = SegmentedChoice::new("edit-schema-views", usize::from(self.show_runs), move |view, _, cx| {
-            _ = this.update(cx, |this, cx| {
-                this.keep(cx);
-                this.show_runs = view == 1;
-                cx.notify();
-            })
-        })
-        .option("Table")
-        .option(format!("What runs ({statements})"));
-        let shown = match self.show_runs {
-            true => div().flex_1().min_h_0().w_full().child(plan).into_any_element(),
-            false => div().flex().flex_1().min_h_0().w_full().child(self.sheets(&refused, cx)).into_any_element(),
-        };
-        v_flex()
+        let title = self.title_line(cx);
+        let count = self.draft.as_ref().map_or(0, |draft| draft.columns().len());
+        let columns = self.columns_sheet(refusals, &refused, cx);
+        let tabs = self.key_tabs(refusals, cx);
+        let keys = self.keys_sheet(refusals, &refused, cx);
+        let muted = cx.theme().muted_foreground;
+        let heading = h_flex()
+            .flex_none()
+            .h(rems(1.9))
+            .gap_2()
+            .items_center()
+            .child(Label::new("Columns").id("edit-schema-columns-title").text_base().font_weight(FontWeight::SEMIBOLD))
+            .child(Label::new(count.to_string()).id("edit-schema-columns-count").text_sm().text_color(muted));
+        let upper = v_flex().size_full().min_h_0().gap_1p5().pb_1().child(heading).child(columns);
+        let lower = v_flex().size_full().min_h_0().gap_1p5().child(tabs).child(keys);
+        let page = v_flex()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(h_flex().flex_none().w_full().px_3().pt_2().child(views))
-            .child(bar)
-            .child(shown)
-            .into_any_element()
+            .px_5()
+            .pt_3()
+            .pb_3()
+            .gap_2()
+            // The name's own padding, so it starts where the table does.
+            .child(div().flex_none().w_full().ml(rems(-0.5)).child(title))
+            .child(div().flex_1().min_h_0().w_full().child(DraftSplit::new("edit-schema-split", upper, lower, &self.share)));
+        let bottom = BottomLine::new().hint(Some(self.hint(refusals, cx)));
+        (page.into_any_element(), bottom.into_any_element())
     }
 }
 
@@ -229,16 +278,20 @@ impl Render for EditSchemaTab {
             self.name_offered = true;
             cx.defer_in(window, |this, window, cx| this.offer_the_name(window, cx));
         }
-        let path = self.path_row(cx);
-        let (notes, body) = match self.instead(cx) {
-            Some(state) => (Vec::new(), state),
-            None => (self.notes(cx), self.body(window, cx)),
+        let instead = self.instead(cx);
+        let refusals = if instead.is_none() { self.refusals(cx) } else { Vec::new() };
+        let path = self.path_row(&refusals, cx);
+        let (notes, body, bottom) = match instead {
+            Some(state) => (Vec::new(), state, None),
+            None => {
+                let (page, bottom) = self.body(&refusals, cx);
+                (self.notes(cx), page, Some(bottom))
+            }
         };
         let typing = self.cursor.field.is_some();
         // A box is turned, not typed into: there Tab is the page's, not the
         // window's "next control".
         let on_box = !typing && self.focus.is_focused(window) && self.on_box();
-        let (view, known) = (cx.weak_entity(), self.width);
         v_flex()
             .id("edit-schema-tab")
             .test_support()
@@ -282,20 +335,8 @@ impl Render for EditSchemaTab {
                 }))
             })
             .child(path)
-            .children((!notes.is_empty()).then(|| v_flex().flex_none().w_full().px_3().py_1().gap_1().children(notes)))
+            .children((!notes.is_empty()).then(|| v_flex().flex_none().w_full().px_5().py_1().gap_1().children(notes)))
             .child(body)
-            // Draws again only when the width changed.
-            .on_prepaint(move |bounds, window, cx| {
-                let width = bounds.size.width;
-                if known != Some(width) {
-                    let view = view.clone();
-                    window.defer(cx, move |_, cx| {
-                        _ = view.update(cx, |this, cx| {
-                            this.width = Some(width);
-                            cx.notify();
-                        });
-                    });
-                }
-            })
+            .children(bottom)
     }
 }

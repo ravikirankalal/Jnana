@@ -1,5 +1,6 @@
-//! The three sheets as lines and cells: which line of the draft stands where,
-//! what each cell holds and held, and what it takes from the user.
+//! The page's sheets as lines and cells: the title, the columns, and a sheet
+//! for each tab of keys; which line of the draft stands where, what each cell
+//! holds and held, and what it takes from the user.
 //!
 //! Not here: drawing them (`sheets`), putting typed text into the draft
 //! (`commit`), moving between cells (`keys`).
@@ -9,11 +10,41 @@ use jnana_db::alter::{Draft, DraftLine, ForeignRef, KeyKind, KeyLine, LineId, Li
 
 use super::words;
 
+/// A tab under the columns. The primary key has none: it is said at its
+/// columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Tab {
+    Foreign,
+    Index,
+    Unique,
+    Check,
+}
+
+/// The tabs, in their order; checks only where the server enforces them.
+pub(super) fn tabs(offer: &Offer) -> Vec<Tab> {
+    let mut tabs = vec![Tab::Foreign, Tab::Index, Tab::Unique];
+    if offer.checks {
+        tabs.push(Tab::Check);
+    }
+    tabs
+}
+
+pub(super) fn tab_of(kind: &KeyKind) -> Option<Tab> {
+    match kind {
+        KeyKind::Primary => None,
+        KeyKind::Unique => Some(Tab::Unique),
+        KeyKind::Foreign(_) => Some(Tab::Foreign),
+        KeyKind::Check(_) => Some(Tab::Check),
+        KeyKind::Index { .. } => Some(Tab::Index),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Sheet {
+    /// The table's name and comment.
     Table,
     Columns,
-    Keys,
+    Keys(Tab),
 }
 
 /// A cell: its sheet, its line there and its heading.
@@ -39,31 +70,63 @@ pub(super) const DEFAULT: usize = 4;
 pub(super) const TARGET: usize = 5;
 pub(super) const COMMENT: usize = 6;
 
-pub(super) const KEY_KIND: usize = 0;
-pub(super) const OVER: usize = 1;
-pub(super) const KEY_TARGET: usize = 2;
-pub(super) const ON_DELETE: usize = 3;
-pub(super) const KEY_NAME: usize = 4;
+/// A key line's first cell: its columns, or a check's condition.
+pub(super) const OVER: usize = 0;
+
+/// What a cell of a key line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Over,
+    Target,
+    Rule,
+    Method,
+    Name,
+}
+
+/// The cells of a tab's lines.
+pub(super) fn parts(tab: Tab) -> &'static [Part] {
+    match tab {
+        Tab::Foreign => &[Part::Over, Part::Target, Part::Rule, Part::Name],
+        Tab::Index => &[Part::Over, Part::Method, Part::Name],
+        Tab::Unique | Tab::Check => &[Part::Over, Part::Name],
+    }
+}
+
+/// Which part the cell is, on a key's sheet.
+pub(super) fn part(at: At) -> Option<Part> {
+    match at.sheet {
+        Sheet::Keys(tab) => parts(tab).get(at.cell).copied(),
+        _ => None,
+    }
+}
+
+/// Where `part` stands on the tab's lines.
+pub(super) fn cell_of(tab: Tab, part: Part) -> usize {
+    parts(tab).iter().position(|p| *p == part).unwrap_or(OVER)
+}
 
 /// How many cells a line of `sheet` has.
 pub(super) fn width(sheet: Sheet) -> usize {
     match sheet {
         Sheet::Table => 2,
         Sheet::Columns => 7,
-        Sheet::Keys => 5,
+        Sheet::Keys(tab) => parts(tab).len(),
     }
 }
 
-/// The lines of the keys sheet: checks only where the server enforces them.
-pub(super) fn keys<'a>(draft: &'a Draft, offer: &Offer) -> Vec<&'a KeyLine> {
-    draft.keys().iter().filter(|key| offer.checks || !matches!(key.value.kind, KeyKind::Check(_))).collect()
+/// The lines of a tab.
+pub(super) fn keys<'a>(draft: &'a Draft, offer: &Offer, tab: Tab) -> Vec<&'a KeyLine> {
+    if tab == Tab::Check && !offer.checks {
+        return Vec::new();
+    }
+    draft.keys().iter().filter(|key| tab_of(&key.value.kind) == Some(tab)).collect()
 }
 
 pub(super) fn count(draft: &Draft, offer: &Offer, sheet: Sheet) -> usize {
     match sheet {
         Sheet::Table => 1,
         Sheet::Columns => draft.columns().len(),
-        Sheet::Keys => keys(draft, offer).len(),
+        Sheet::Keys(tab) => keys(draft, offer, tab).len(),
     }
 }
 
@@ -71,16 +134,23 @@ pub(super) fn line(draft: &Draft, offer: &Offer, at: At) -> Option<DraftLine> {
     match at.sheet {
         Sheet::Table => Some(DraftLine::Table),
         Sheet::Columns => draft.columns().get(at.row).map(|column| DraftLine::Column(column.id)),
-        Sheet::Keys => keys(draft, offer).get(at.row).map(|key| DraftLine::Key(key.id)),
+        Sheet::Keys(tab) => keys(draft, offer, tab).get(at.row).map(|key| DraftLine::Key(key.id)),
     }
 }
 
-/// Where `line` stands.
+/// Where `line` stands; the primary key at its first column.
 pub(super) fn place(draft: &Draft, offer: &Offer, line: DraftLine) -> Option<(Sheet, usize)> {
+    let column = |id: LineId| draft.columns().iter().position(|column| column.id == id).map(|row| (Sheet::Columns, row));
     match line {
         DraftLine::Table => Some((Sheet::Table, 0)),
-        DraftLine::Column(id) => draft.columns().iter().position(|column| column.id == id).map(|row| (Sheet::Columns, row)),
-        DraftLine::Key(id) => keys(draft, offer).iter().position(|key| key.id == id).map(|row| (Sheet::Keys, row)),
+        DraftLine::Column(id) => column(id),
+        DraftLine::Key(id) => {
+            let key = draft.key(id)?;
+            match tab_of(&key.value.kind) {
+                Some(tab) => keys(draft, offer, tab).iter().position(|key| key.id == id).map(|row| (Sheet::Keys(tab), row)),
+                None => column(key.value.columns.first()?.column),
+            }
+        }
     }
 }
 
@@ -102,6 +172,16 @@ pub(super) fn foreign_of(draft: &Draft, id: LineId) -> Option<&KeyLine> {
     draft.keys().iter().find(|key| {
         !key.dropped && matches!(key.value.kind, KeyKind::Foreign(_)) && key.value.columns.len() == 1 && key.value.columns[0].column == id
     })
+}
+
+/// What a foreign key over the column points to, for its key mark: "" for
+/// none.
+pub(super) fn leads_to(draft: &Draft, id: LineId) -> String {
+    let key = draft.keys().iter().find(|key| !key.dropped && key.value.columns.iter().any(|c| c.column == id) && matches!(key.value.kind, KeyKind::Foreign(_)));
+    match key.map(|key| &key.value.kind) {
+        Some(KeyKind::Foreign(to)) => foreign_label(draft, to),
+        _ => String::new(),
+    }
 }
 
 fn was_foreign<'a>(draft: &'a Draft, was: &SchemaColumn) -> Option<&'a ForeignRef> {
@@ -188,52 +268,45 @@ pub(super) fn column_differs(draft: &Draft, offer: &Offer, id: LineId) -> bool {
     (KEY..=COMMENT).any(|cell| column_was_text(draft, offer, id, cell).is_some_and(|was| was != column_text(draft, offer, id, cell)))
 }
 
-fn kind_word(kind: &KeyKind) -> &'static str {
-    match kind {
-        KeyKind::Primary => "Primary key",
-        KeyKind::Unique => "Unique",
-        KeyKind::Foreign(_) => "Foreign key",
-        KeyKind::Check(_) => "Check",
-        KeyKind::Index { unique: false, .. } => "Index",
-        KeyKind::Index { unique: true, .. } => "Unique index",
-    }
-}
-
 fn over_text(columns: impl Iterator<Item = (String, bool)>) -> String {
     columns.map(|(name, descending)| if descending { format!("{name} desc") } else { name }).collect::<Vec<_>>().join(", ")
 }
 
-/// The text of a cell of the key line.
-pub(super) fn key_text(draft: &Draft, key: &KeyLine, cell: usize) -> String {
-    match (cell, &key.value.kind) {
-        (KEY_KIND, kind) => kind_word(kind).into(),
-        (OVER, KeyKind::Check(condition)) => condition.clone(),
-        (OVER, _) => over_text(key.value.columns.iter().map(|c| (column_name(draft, c.column), c.descending))),
-        (KEY_TARGET, KeyKind::Foreign(to)) => foreign_label(draft, to),
-        (ON_DELETE, KeyKind::Foreign(to)) => words::rule(to.on_delete).into(),
-        (KEY_NAME, _) if key.value.name.is_empty() => draft.key_name(key.id),
-        (KEY_NAME, _) => key.value.name.clone(),
+/// The text of a part of the key line.
+pub(super) fn key_text(draft: &Draft, key: &KeyLine, part: Part) -> String {
+    match (part, &key.value.kind) {
+        (Part::Over, KeyKind::Check(condition)) => condition.clone(),
+        (Part::Over, _) => over_text(key.value.columns.iter().map(|c| (column_name(draft, c.column), c.descending))),
+        (Part::Target, KeyKind::Foreign(to)) => foreign_label(draft, to),
+        (Part::Rule, KeyKind::Foreign(to)) => words::rule(to.on_delete).into(),
+        (Part::Method, KeyKind::Index { method, .. }) => method.clone().unwrap_or_default(),
+        // The name it is getting is made of its columns.
+        (Part::Name, _) if key.value.name.is_empty() && (key.value.columns.is_empty() && !matches!(&key.value.kind, KeyKind::Check(c) if !c.is_empty())) => {
+            String::new()
+        }
+        (Part::Name, _) if key.value.name.is_empty() => draft.key_name(key.id),
+        (Part::Name, _) => key.value.name.clone(),
         _ => String::new(),
     }
 }
 
-fn schema_key_text(draft: &Draft, key: &SchemaKey, cell: usize) -> String {
-    match (cell, &key.kind) {
-        (KEY_KIND, kind) => kind_word(kind).into(),
-        (OVER, KeyKind::Check(condition)) => condition.clone(),
-        (OVER, _) => over_text(key.columns.iter().map(|c| (c.name.clone(), c.descending))),
-        (KEY_TARGET, KeyKind::Foreign(to)) => foreign_label(draft, to),
-        (ON_DELETE, KeyKind::Foreign(to)) => words::rule(to.on_delete).into(),
-        (KEY_NAME, _) => key.name.clone(),
+fn schema_key_text(draft: &Draft, key: &SchemaKey, part: Part) -> String {
+    match (part, &key.kind) {
+        (Part::Over, KeyKind::Check(condition)) => condition.clone(),
+        (Part::Over, _) => over_text(key.columns.iter().map(|c| (c.name.clone(), c.descending))),
+        (Part::Target, KeyKind::Foreign(to)) => foreign_label(draft, to),
+        (Part::Rule, KeyKind::Foreign(to)) => words::rule(to.on_delete).into(),
+        (Part::Method, KeyKind::Index { method, .. }) => method.clone().unwrap_or_default(),
+        (Part::Name, _) => key.name.clone(),
         _ => String::new(),
     }
 }
 
-pub(super) fn key_was_text(draft: &Draft, id: LineId, cell: usize) -> Option<String> {
+pub(super) fn key_was_text(draft: &Draft, id: LineId, part: Part) -> Option<String> {
     if draft.is_new_table() {
         return None;
     }
-    draft.key_was(id).map(|was| schema_key_text(draft, was, cell))
+    draft.key_was(id).map(|was| schema_key_text(draft, was, part))
 }
 
 /// What a cell takes.
@@ -280,19 +353,19 @@ pub(super) fn takes(draft: &Draft, offer: &Offer, at: At) -> Takes {
         }
         Some(DraftLine::Key(id)) => {
             let Some(key) = draft.key(id) else { return Takes::Nothing(None) };
-            let name = key_text(draft, key, KEY_NAME);
+            let name = key_text(draft, key, Part::Name);
             if key.dropped {
                 return dropped(&name);
             }
             if let Some(definition) = &key.value.drop_only {
                 return Takes::Nothing(Some(format!("{name} has something Jnana doesn't write ({definition}): it can be dropped, not changed.")));
             }
-            let foreign = matches!(key.value.kind, KeyKind::Foreign(_));
-            match at.cell {
-                OVER => Takes::Typed { listed: !matches!(key.value.kind, KeyKind::Check(_)) },
-                KEY_TARGET | ON_DELETE if foreign => Takes::Typed { listed: true },
-                KEY_NAME => Takes::Typed { listed: false },
-                _ => Takes::Nothing(None),
+            match part(at) {
+                Some(Part::Over) => Takes::Typed { listed: !matches!(key.value.kind, KeyKind::Check(_)) },
+                Some(Part::Target | Part::Rule) => Takes::Typed { listed: true },
+                Some(Part::Name) => Takes::Typed { listed: false },
+                Some(Part::Method) => Takes::Nothing(Some("The method is the one the index was made with.".into())),
+                None => Takes::Nothing(None),
             }
         }
         None => Takes::Nothing(None),
@@ -325,9 +398,11 @@ pub(super) fn changed_places(draft: &Draft, offer: &Offer, state_of: impl Fn(Dra
             places.push(at(Sheet::Columns, row, NAME));
         }
     }
-    for (row, key) in keys(draft, offer).iter().enumerate() {
-        if state_of(DraftLine::Key(key.id)) != LineState::Unchanged && key.dropped_with.is_none() {
-            places.push(at(Sheet::Keys, row, OVER));
+    for tab in tabs(offer) {
+        for (row, key) in keys(draft, offer, tab).iter().enumerate() {
+            if state_of(DraftLine::Key(key.id)) != LineState::Unchanged && key.dropped_with.is_none() {
+                places.push(at(Sheet::Keys(tab), row, OVER));
+            }
         }
     }
     places

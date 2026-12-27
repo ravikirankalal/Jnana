@@ -12,6 +12,7 @@ use jnana_db::Environment;
 use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, Change, Effect, NotStarted, StepState};
 use jnana_ui::system::{CommitGuard, Tone};
 
+use super::grid::{self, Sheet};
 use super::server::Running;
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
@@ -181,15 +182,21 @@ impl EditSchemaTab {
         })
     }
 
-    /// ⌘↵: asks first where the button would.
+    /// ⌘↵: shows the statements while they are out of sight; in sight, sends
+    /// them, asking first where the button would.
     pub(super) fn press_apply(&mut self, cx: &mut Context<Self>) {
-        if !self.keep(cx) || self.is_applying() || self.blocked(cx).is_some() || self.runnable().is_none() {
+        if !self.keep(cx) {
+            return;
+        }
+        if !self.panel_shown {
+            return self.review(cx);
+        }
+        if self.is_applying() || self.blocked(cx).is_some() || self.runnable().is_none() {
             return;
         }
         if self.question(cx).is_some() && !self.applying.guard_open {
             self.applying.guard_open = true;
             self.check_again(cx);
-            cx.emit(EditSchemaEvent::ShowRuns);
             return cx.notify();
         }
         self.apply(cx);
@@ -389,6 +396,16 @@ impl EditSchemaTab {
             cx.emit(EditSchemaEvent::ShowRuns);
         }
         self.applying.last = Some((plan, report));
+        // A refused statement brings its line forward, on its tab.
+        if let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer)
+            && let Some((sheet, row)) = self.refused_lines().into_iter().find_map(|line| grid::place(draft, offer, line))
+        {
+            if let Sheet::Keys(tab) = sheet {
+                self.front = tab;
+            }
+            let cell = if sheet == Sheet::Columns { grid::NAME } else { grid::OVER };
+            self.cursor.at = grid::at(sheet, row, cell);
+        }
         if read_again {
             self.reading.done = false;
             self.read(cx);

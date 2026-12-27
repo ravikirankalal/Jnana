@@ -4,7 +4,7 @@
 
 use jnana_db::alter::{ColumnDefault, Draft, DraftLine, ForeignRef, KeyKind, KeyTarget, LineId, Offer, OnDelete};
 
-use super::grid::{self, At};
+use super::grid::{self, At, Part};
 
 fn no_target(value: &str) -> String {
     format!("No key can point to “{value}”: it isn’t a table’s primary key or a unique column.")
@@ -168,17 +168,17 @@ pub(super) fn write(draft: &mut Draft, offer: &Offer, targets: &[KeyTarget], at:
         },
         Some(DraftLine::Key(id)) => {
             let Some(kind) = draft.key(id).map(|key| key.value.kind.clone()) else { return Ok(()) };
-            match (at.cell, kind) {
-                (grid::OVER, KeyKind::Check(_)) => draft.set_check(id, value),
-                (grid::OVER, _) => {
+            match (grid::part(at), kind) {
+                (Some(Part::Over), KeyKind::Check(_)) => draft.set_check(id, value),
+                (Some(Part::Over), _) => {
                     let columns = key_columns(draft, value)?;
                     draft.set_key_columns(id, &columns);
                 }
-                (grid::KEY_TARGET, KeyKind::Foreign(was)) => {
+                (Some(Part::Target), KeyKind::Foreign(was)) => {
                     let to = target(draft, targets, value, Some(&was)).ok_or_else(|| no_target(value))?;
                     draft.set_target(id, to);
                 }
-                (grid::ON_DELETE, KeyKind::Foreign(was)) => {
+                (Some(Part::Rule), KeyKind::Foreign(was)) => {
                     let rules = grid::rules(offer);
                     let restrict = [OnDelete::Restrict].into_iter().filter(|_| super::words::names_rule(value, OnDelete::Restrict));
                     let Some(rule) = rules.iter().map(|(rule, _)| *rule).find(|rule| super::words::names_rule(value, *rule)).or_else(|| {
@@ -194,7 +194,7 @@ pub(super) fn write(draft: &mut Draft, offer: &Offer, targets: &[KeyTarget], at:
                         draft.set_on_delete(id, rule);
                     }
                 }
-                (grid::KEY_NAME, _) => draft.set_key_name(id, value),
+                (Some(Part::Name), _) => draft.set_key_name(id, value),
                 _ => {}
             }
         }

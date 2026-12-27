@@ -6,10 +6,10 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window};
-use jnana_db::alter::{DraftLine, KeyKind, LineId};
+use jnana_db::alter::{DraftLine, FitContext, KeyKind, LineId};
 
 use super::commit;
-use super::grid::{self, At, Sheet, Takes};
+use super::grid::{self, At, Part, Sheet, Tab, Takes};
 use super::offers::{self, Choice};
 use super::tab::EditSchemaTab;
 
@@ -50,11 +50,11 @@ impl Cursor {
 }
 
 /// The cells of a line that are typed into, in the order Tab takes them.
-fn tab_cells(sheet: Sheet) -> &'static [usize] {
+fn tab_cells(sheet: Sheet) -> Vec<usize> {
     match sheet {
-        Sheet::Table => &[grid::TABLE_NAME, grid::TABLE_COMMENT],
-        Sheet::Columns => &[grid::NAME, grid::KIND, grid::NOT_NULL, grid::DEFAULT, grid::TARGET, grid::COMMENT],
-        Sheet::Keys => &[grid::OVER, grid::KEY_TARGET, grid::ON_DELETE, grid::KEY_NAME],
+        Sheet::Table => vec![grid::TABLE_NAME, grid::TABLE_COMMENT],
+        Sheet::Columns => vec![grid::NAME, grid::KIND, grid::NOT_NULL, grid::DEFAULT, grid::TARGET, grid::COMMENT],
+        Sheet::Keys(tab) => grid::parts(tab).iter().enumerate().filter(|(_, part)| **part != Part::Method).map(|(cell, _)| cell).collect(),
     }
 }
 
@@ -66,7 +66,9 @@ impl EditSchemaTab {
             Some(DraftLine::Table) if at.cell == grid::TABLE_NAME => draft.name().to_string(),
             Some(DraftLine::Table) => draft.comment().unwrap_or_default().to_string(),
             Some(DraftLine::Column(id)) => grid::column_text(draft, offer, id, at.cell),
-            Some(DraftLine::Key(id)) => draft.key(id).map(|key| grid::key_text(draft, key, at.cell)).unwrap_or_default(),
+            Some(DraftLine::Key(id)) => {
+                draft.key(id).zip(grid::part(at)).map(|(key, part)| grid::key_text(draft, key, part)).unwrap_or_default()
+            }
             None => String::new(),
         }
     }
@@ -122,7 +124,7 @@ impl EditSchemaTab {
         let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return false };
         let at = self.cursor.at;
         let checks = matches!(grid::line(draft, offer, at), Some(DraftLine::Key(id)) if draft.key(id).is_some_and(|key| matches!(key.value.kind, KeyKind::Check(_))));
-        at.sheet == Sheet::Keys && at.cell == grid::OVER && !checks
+        matches!(at.sheet, Sheet::Keys(_)) && at.cell == grid::OVER && !checks
     }
 
     /// Opens the list under the open cell, where the cell has one. Whether it
@@ -156,7 +158,7 @@ impl EditSchemaTab {
         }
         let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return };
         let so_far = format!("{before} {}", part.to_lowercase());
-        let found = offers::choices(draft, offer, &self.reading.targets, self.cursor.at, so_far.trim_start());
+        let found = offers::choices(draft, offer, &self.asked(cx), self.cursor.at, so_far.trim_start());
         let lit = found.iter().find(|choice| choice.label.eq_ignore_ascii_case(part)).or(found.first());
         let Some(name) = lit.map(|choice| choice.label.clone()) else { return };
         let before = before.trim_end();
@@ -188,20 +190,9 @@ impl EditSchemaTab {
         cx.notify();
     }
 
-    /// The entries shown under the open cell.
+    /// What the open cell can be filled with, as far as it is typed; the list
+    /// shows all of it and scrolls.
     pub(super) fn offers(&self, cx: &App) -> Vec<Choice> {
-        let mut found = self.all_offers(cx);
-        found.truncate(offers::OFFERED);
-        found
-    }
-
-    /// How many entries there are beyond those shown.
-    pub(super) fn hidden_offers(&self, cx: &App) -> usize {
-        self.all_offers(cx).len().saturating_sub(offers::OFFERED)
-    }
-
-    /// What the open cell can be filled with, as far as it is typed.
-    fn all_offers(&self, cx: &App) -> Vec<Choice> {
         let (Some(draft), Some(offer), Some(field)) = (&self.draft, &self.reading.offer, self.cursor.field.as_ref().filter(|field| field.listed)) else {
             return Vec::new();
         };
@@ -216,7 +207,29 @@ impl EditSchemaTab {
             (false, true) if !value.is_empty() => format!("{value},"),
             (false, _) => String::new(),
         };
-        offers::choices(draft, offer, &self.reading.targets, self.cursor.at, &typed)
+        offers::choices(draft, offer, &self.asked(cx), self.cursor.at, &typed)
+    }
+
+    /// What a list is asked with, for the selected cell.
+    pub(super) fn asked(&self, cx: &App) -> offers::Asked<'_> {
+        let chosen = match (&self.draft, &self.reading.offer) {
+            (Some(draft), Some(offer)) => {
+                matches!(grid::line(draft, offer, self.cursor.at), Some(DraftLine::Column(id)) if self.cursor.typed_types.contains(&id))
+            }
+            _ => false,
+        };
+        offers::Asked {
+            targets: &self.reading.targets,
+            context: self.fit_context(cx),
+            refuses_longer: self.reading.offer.is_some_and(|offer| offer.shorter_text_refused),
+            chosen,
+        }
+    }
+
+    /// What is known around the table when a type is judged. No read says the
+    /// table is empty, so it is not claimed.
+    pub(super) fn fit_context(&self, _: &App) -> FitContext<'_> {
+        FitContext { targets: &self.reading.targets, incoming: &self.reading.incoming, empty: false }
     }
 
     /// Fills the field with an entry; the list goes. `true`: that is all of
@@ -403,8 +416,8 @@ impl EditSchemaTab {
         }
         let sheet = self.cursor.at.sheet;
         // A foreign key goes on to what it points to.
-        if down && sheet == Sheet::Keys && self.cursor.at.cell == grid::OVER && self.points_nowhere() {
-            self.cursor.at.cell = grid::KEY_TARGET;
+        if down && sheet == Sheet::Keys(Tab::Foreign) && self.cursor.at.cell == grid::OVER && self.points_nowhere() {
+            self.cursor.at.cell = grid::cell_of(Tab::Foreign, Part::Target);
             return self.open(None, window, cx);
         }
         // A new table's name goes on to its first new column.
