@@ -517,7 +517,7 @@ impl QueryTab {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
                 let name = statement.and_then(|n| self.statements.get(n)).and_then(|s| s.name()).map(str::to_string);
-                self.outputs.push(StatementOutput { sql, statement, name, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, notices: Vec::new(), agent: self.run_by.clone() });
+                self.outputs.push(StatementOutput { sql, statement, name, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, stopped: false, notices: Vec::new(), agent: self.run_by.clone() });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let stmt = stmt + self.stmt_offset;
@@ -570,7 +570,10 @@ impl QueryTab {
                 self.messages.push(message);
                 // A stop keeps the rows a read had brought; a write's rows
                 // are of a change that didn't happen.
-                let stopping = self.running.as_ref().is_some_and(|r| r.cancelling) && summary.kind == jnana_db::StatementKind::Read;
+                // Someone asked for the cancel: an error now is its answer,
+                // not a failure.
+                let asked_to_stop = self.running.as_ref().is_some_and(|r| r.cancelling);
+                let stopping = asked_to_stop && summary.kind == jnana_db::StatementKind::Read;
                 // What the server said while it ran (RAISE NOTICE, warnings,
                 // Oracle's DBMS_OUTPUT), after its entry.
                 self.messages.extend(messages::for_notices(&summary.notices));
@@ -638,6 +641,7 @@ impl QueryTab {
                             _ => output.body = OutputBody::Error,
                         }
                         // With rows kept too: it did not succeed.
+                        output.stopped = asked_to_stop;
                         output.error = Some(e.to_string());
                     }
                 }
@@ -837,14 +841,17 @@ impl QueryTab {
         self.move_when_idle(cx);
         // A SQL*Plus command and what follows it are of the script too.
         let beyond = self.sqlplus_stop.as_ref().filter(|_| self.confirm_stop.is_none()).map_or(0, |s| s.statements_from_here());
-        if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total + beyond) {
+        // Failed, or cancelled by someone: the sentences differ.
+        let stopped = self.run_was_stopped();
+        let why = if stopped { not_sent::Unsent::Stopped } else { not_sent::Unsent::Failed };
+        if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total + beyond, stopped) {
             self.messages.push(note);
             // The statements behind the one that stopped the run never
             // reached the server: one "Not run" row each, so the user sees
             // which they were and not only how many (phase 23,
             // q23-agent-in-file).
             if let Some(last) = self.outputs.last().and_then(|o| o.statement) {
-                self.push_not_run_after(last, total - self.outputs.len(), not_sent::Unsent::Failed, cx);
+                self.push_not_run_after(last, total - self.outputs.len(), why, cx);
             }
         }
         // The last word on a SQL*Plus command, once no part of the run is left.
@@ -852,7 +859,7 @@ impl QueryTab {
         let before_it = if self.held_commit.is_some() {
             Some(not_sent::Unsent::Stopped)
         } else if failed {
-            Some(not_sent::Unsent::Failed)
+            Some(why)
         } else if ran < part {
             Some(if refused { not_sent::Unsent::Refused } else { not_sent::Unsent::Stopped })
         } else {

@@ -3021,6 +3021,28 @@ mod query_results {
         });
     }
 
+    /// A file run whose statement the user cancelled says the rest was
+    /// stopped; the same error nobody asked for (a server's own statement
+    /// timeout answers 57014 too) says it failed.
+    #[gpui_kit::test]
+    fn a_cancelled_run_says_stopped_and_a_timeout_says_failed(cx: &mut TestAppContext) {
+        for (asked, why) in [(true, crate::Unsent::Stopped), (false, crate::Unsent::Failed)] {
+            let (tab, mut vcx) = file_tab_with(cx, "SELECT pg_sleep(9);\nSELECT 2;\n");
+            let (run, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+            tab.update_in(&mut vcx, |t, window, cx| {
+                t.simulate_running(run, false, cx);
+                if asked {
+                    t.cancel(cx);
+                }
+                t.play_events(Engine::Postgres, failed(0, "SELECT pg_sleep(9);", "ERROR: 57014 canceling statement"), window, cx);
+                t.finish(2, window, cx);
+            });
+            settle(&tab, &mut vcx);
+            let said: Vec<String> = tab.read_with(&vcx, |t, _| t.not_sent_notes().into_iter().filter(|n| n.not_run).map(|n| n.sentence).collect());
+            assert_eq!(said, [why.sentence()], "asked to stop: {asked}");
+        }
+    }
+
     /// Forty results: the chosen one is brought into view and the ones out of
     /// view are counted at the end they lie at.
     #[gpui_kit::test]

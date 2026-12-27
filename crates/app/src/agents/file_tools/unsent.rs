@@ -97,7 +97,8 @@ pub(super) fn list_unsent_in_tab(file: &Entity<QueryTab>, statements: &[String],
 /// unsent, the same on both sides: [`unsent_json`] tells the agent, the
 /// tab's rows tell the user. Each specific cause needs its own evidence:
 /// Jnana couldn't connect (nothing ran, and the tab's connect row says
-/// so), a statement failed (an error among those that ran), Jnana refused
+/// so), a statement failed (an error among those that ran, unless the last
+/// one ended by a cancel someone asked for), Jnana refused
 /// one (the tab's refusal row), or a confirmation stopped it (declined or
 /// unanswered). Anything else (a stop by the user, a path not foreseen) is
 /// only "stopped", which claims nothing more. QA run 24 found the panel
@@ -110,6 +111,9 @@ pub(super) fn unsent_cause(all: &FileRun, notes: &[jnana_query::NotSentNote]) ->
         Unsent::Stopped
     } else if all.ran.is_empty() && all.error_text.is_some() && note("connect") {
         Unsent::Connect
+    } else if all.stopped {
+        // Its error is the answer to the cancel, not a failure.
+        Unsent::Stopped
     } else if all.sqlplus.is_some() || all.ran.iter().any(|r| r.body == "error") {
         Unsent::Failed
     } else if all.error_text.is_some() && note("refused") {

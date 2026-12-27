@@ -408,6 +408,9 @@ struct StatementOutput {
     /// The server's error text, for a failed statement (with PostgreSQL's
     /// "POSITION: n" line; see [`jnana_db::error`]).
     error: Option<String>,
+    /// The error is the answer to a cancel someone asked for (the user, an
+    /// agent, Jnana), not a failure: a server's own timeout is not one.
+    stopped: bool,
     /// What the server said while it ran: notices, warnings, DBMS_OUTPUT.
     notices: Vec<jnana_db::Notice>,
     /// The agent that ran it (`None`: the user), as its result tab marks it.

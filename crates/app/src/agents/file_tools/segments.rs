@@ -260,6 +260,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             held,
             sqlplus,
             left,
+            stopped: !(none || unsent_command) && f.run_was_stopped(),
             dialog: None,
             unsent: None,
             part_end: None,
