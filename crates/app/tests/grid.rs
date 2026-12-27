@@ -123,9 +123,9 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     // The lane was idle for t1, so one read of it runs; t2–t4 were passed:
     // each was replaced in its shared slot before it ran. The front tab's
     // two reads wait: its edit check and Table details, which a table tab
-    // opens.
+    // opens. The schema's foreign keys wait once, for all five tabs.
     assert_eq!(fake.started(), vec!["objects".to_string(), "public.t1".to_string()]);
-    assert_eq!(fake.queued(), 2, "the front tab's reads only");
+    assert_eq!(fake.queued(), 3, "the front tab's reads and the schema's keys only");
     for tab in &tabs[1..4] {
         assert_eq!(check(cx, tab), "superseded");
     }
@@ -135,7 +135,7 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     fake.release();
     for _ in 0..400 {
         cx.run_until_parked();
-        if check(cx, &tabs[4]) == "started" && fake.started().len() == 4 {
+        if check(cx, &tabs[4]) == "started" && fake.started().len() == 5 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -143,8 +143,8 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     assert_eq!(check(cx, &tabs[4]), "started");
     assert_eq!(
         fake.started(),
-        vec!["objects".to_string(), "public.t1".to_string(), "public.t5".to_string(), "public.t5".to_string()],
-        "nothing read for the tabs passed"
+        ["objects", "public.t1", "public.t5", "public.t5", "foreign keys of public"],
+        "nothing read for the tabs passed; the keys once, after everything in hand"
     );
 }
 
