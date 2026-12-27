@@ -345,7 +345,9 @@ impl Workspace {
         } else if running_file {
             cancel("cancel-run", AppIcon::StopFile, "Cancel the file run", cx)
         } else {
+            // As blue as Run: a pair, not a button and a bare icon.
             IconButton::in_bar("run-file", AppIcon::RunScript, "Run file")
+                .primary()
                 .tooltip("Run file · all its statements")
                 .shortcut(Box::new(RunScript), Some(QUERY_CONTEXT))
                 .when_some(off, |b, why| b.disabled_because(why))
