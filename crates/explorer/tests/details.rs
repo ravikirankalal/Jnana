@@ -307,7 +307,8 @@ fn a_foreign_key_shows_where_it_leads_and_goes_there(cx: &mut TestAppContext) {
         on_delete: Some("CASCADE".into()),
     }];
     pane.loaded(cx, details);
-    pane.click(cx, "inspector-col-customer_id");
+    // On the name: the line's middle is the way to the other table.
+    pane.click(cx, "inspector-col-customer_id-name");
     assert!(pane.there(cx, "inspector-in-hand"));
     assert_eq!(pane.said(cx, "inspector-table-comment"), "Comment: One line per order");
     pane.click(cx, "inspector-col-customer_id-leads");
