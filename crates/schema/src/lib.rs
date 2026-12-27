@@ -7,12 +7,14 @@
 //! - arrange: the related tables, their keys and their places
 //! - view: the path row, what is said, and the map
 //! - list: the same relations as rows
+//! - edit: the Edit schema tab (docs/PHASE35.md), [`EditSchemaTab`]
 //!
 //! Not here: the tab in the window (`jnana`), how the map is drawn
 //! (`jnana_ui::system::SchemaMap`), reading and keeping keys
 //! (`jnana_connections::keys`).
 
 mod arrange;
+mod edit;
 mod list;
 mod read;
 mod tab;
@@ -20,4 +22,5 @@ mod tab;
 mod tests;
 mod view;
 
+pub use edit::{EditSchemaEvent, EditSchemaTab};
 pub use tab::{SchemaTab, SchemaTabEvent};
