@@ -1150,6 +1150,7 @@ mod tests {
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         };
         let tables: &[(&str, &[&str])] = &[
             ("customers", &["id", "email", "country"]),

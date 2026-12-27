@@ -11,58 +11,35 @@ use super::*;
 use jnana_ui::system::QueryBar;
 
 impl ResultsControls {
-    /// The Edit toggle in the output bar, with its separator when `divider`
-    /// (query tabs); `None` outside table results.
-    pub fn render_edit_toggle(&mut self, divider: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The Edit toggle among the result's commands; `None` outside table
+    /// results.
+    pub fn render_edit_toggle(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.check_in_front(cx);
-        let availability = self.edit_availability(cx);
-        if availability == EditAvailability::Hidden {
+        if self.edit_availability(cx) == EditAvailability::Hidden {
             return None;
         }
-        let theme = cx.theme();
-        // Words of the tooltip, and the table query's key among them.
-        let (enabled, before, after): (bool, String, Option<String>) = match &availability {
-            _ if self.editing => (true, "Leave edit mode".into(), None),
-            EditAvailability::FromQuery(name) => (
-                false,
-                "These results come from your query. Run the table query".into(),
-                Some(format!("to edit {name}.")),
-            ),
-            EditAvailability::Disabled(reason) => (false, reason.to_string(), None),
-            _ => (true, "Edit rows".into(), None),
-        };
-        // DS22 part 1: an icon button at rest; unavailable, it says why. On a
-        // table tab's result tabs it keeps its size (phase 36); a query
-        // tab's line under the result is as it was.
-        let button = if divider {
-            jnana_ui::IconButton::in_bar("edit-mode", AppIcon::Write, "Edit")
-        } else {
-            jnana_ui::IconButton::in_bar_end("edit-mode", AppIcon::Write, "Edit")
-        };
-        let button = button
+        // DS22 part 1: an icon button; unavailable, it says why.
+        let button = jnana_ui::IconButton::in_bar("edit-mode", AppIcon::Write, "Edit")
             .pressed(self.editing)
             .expanded(self.editing)
             .tooltip(if self.editing { "Leave edit mode" } else { "Edit rows" })
             .shortcut(Box::new(jnana_ui::actions::ToggleEditMode), Some(QUERY_CONTEXT))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_edit(window, cx)));
-        let button = if enabled {
-            button
-        } else {
-            let why = match after {
-                Some(after) => format!("{before} {after}"),
-                None => before,
-            };
-            button.disabled_because(why)
+        let button = match self.edit_blocked(cx) {
+            Some(why) => button.disabled_because(why),
+            None => button,
         };
-        Some(
-            h_flex()
-                .items_center()
-                .child(button)
-                // A hairline between Edit and the result's commands (1 px by
-                // design); a table tab's path row has its own divider.
-                .when(divider, |row| row.child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border)))
-                .into_any_element(),
-        )
+        Some(button.into_any_element())
+    }
+
+    /// Why Edit is off for the results shown, when it is.
+    pub fn edit_blocked(&self, cx: &App) -> Option<String> {
+        match self.edit_availability(cx) {
+            _ if self.editing => None,
+            EditAvailability::FromQuery(name) => Some(format!("These results come from your query. Run the table query to edit {name}.")),
+            EditAvailability::Disabled(reason) => Some(reason.to_string()),
+            _ => None,
+        }
     }
 
     /// The edit strip with its lines and, in a query tab, the pills bar,

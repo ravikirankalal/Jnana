@@ -16,13 +16,13 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::link::Link;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{Answers, IconTiles, OnClick, ProgressBar, Tone, words};
+use crate::system::{Answers, IconTiles, OnClick, ProgressBar, Tone, busy, words};
 use crate::{AppIcon, BrandMark};
 
 /// Where the card sits.
@@ -219,13 +219,12 @@ impl RenderOnce for ActionCard {
         });
         let (off, working) = (!self.ready, self.working);
         let primary = self.primary.map(|(label, on)| {
-            Button::new(part("primary"))
-                .primary()
-                .small()
-                .label(label)
-                .disabled(off || working)
-                .loading(working)
-                .when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+            let button = Button::new(part("primary")).primary().small().accessibility_label(label.clone()).disabled(off || working);
+            if working {
+                busy(button, Some(label), Size::Small, true)
+            } else {
+                button.label(label).when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+            }
         });
         let link = self.link.map(|(label, url)| {
             Link::new(part("link")).href(url.to_string()).text_xs().child(words(label).id(part("link-words")))

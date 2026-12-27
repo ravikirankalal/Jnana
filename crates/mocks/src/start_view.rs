@@ -245,7 +245,8 @@ fn menu(p: &str, cx: &App) -> AnyElement {
 fn row(p: &str, c: &Conn, lit: bool, open_menu: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let id = key(p, c.id);
-    let mut line = ListRow::new(id.clone(), c.name).selected(lit).leading(MarkColumn::new(engine_icon(c.mark, cx).small())).summary(c.state.tone(), c.line);
+    let mark = div().flex_none().child(engine_icon(c.mark, cx).size(jnana_ui::TWO_LINE_MARK));
+    let mut line = ListRow::new(id.clone(), c.name).selected(lit).leading(mark).summary(c.state.tone(), c.line);
     if let Some(env) = c.env {
         line = line.after_title(env_word(env, cx));
     }
@@ -264,7 +265,7 @@ fn row(p: &str, c: &Conn, lit: bool, open_menu: bool, cx: &App) -> AnyElement {
         }
         None => line.trailing(div().px_2().child(Caption::new(key(&id, "trying"), "Signing in…"))),
     };
-    let more = lit.then(|| IconButton::in_bar_end(key(&id, "more"), AppIcon::More, "More").pressed(open_menu).expanded(open_menu));
+    let more = lit.then(|| IconButton::in_bar(key(&id, "more"), AppIcon::More, "More").pressed(open_menu).expanded(open_menu));
     line = line.trailing(div().flex_none().w(rems(TARGET)).children(more));
     div().relative().w_full().child(line).children(open_menu.then(|| menu(p, cx))).into_any_element()
 }
@@ -393,7 +394,7 @@ fn scan_buttons(p: &str, running: bool) -> AnyElement {
 
 fn fold(p: &str, open: bool) -> IconButton {
     let (icon, label) = if open { (AppIcon::Expanded, "Hide places") } else { (AppIcon::Collapsed, "Show places") };
-    IconButton::in_bar_end(key(p, "fold"), icon, label).expanded(open)
+    IconButton::in_bar(key(p, "fold"), icon, label).expanded(open)
 }
 
 /// The log beside the list. Its first line has one height, running or over, so
@@ -594,10 +595,10 @@ fn panel(p: &str, conns: &[Conn], lines: &[Line], meta: &'static str, cx: &App) 
         .border_b_1()
         .border_color(theme.border)
         .child(div().flex_1().min_w_0().child(Label::new("Connections").id(key(p, "panel-name")).truncate().text_size(rems(14. / 15.)).font_weight(FontWeight::SEMIBOLD)))
-        .child(IconButton::in_bar_end(key(p, "panel-filter"), AppIcon::Filter, "Filter"))
-        .child(IconButton::in_bar_end(key(p, "panel-new"), AppIcon::Add, "New connection"))
-        .child(IconButton::in_bar_end(key(p, "panel-group"), AppIcon::NewGroup, "New group"))
-        .child(IconButton::in_bar_end(key(p, "panel-look"), AppIcon::Refresh, "Look for databases"));
+        .child(IconButton::in_bar(key(p, "panel-filter"), AppIcon::Filter, "Filter"))
+        .child(IconButton::in_bar(key(p, "panel-new"), AppIcon::Add, "New connection"))
+        .child(IconButton::in_bar(key(p, "panel-group"), AppIcon::NewGroup, "New group"))
+        .child(IconButton::in_bar(key(p, "panel-look"), AppIcon::Refresh, "Look for databases"));
     let list = v_flex()
         .flex_1()
         .min_h_0()
@@ -661,7 +662,7 @@ fn window(p: &'static str, width: f32, height: f32, panel: AnyElement, page: Any
         .bg(theme.title_bar)
         .border_b_1()
         .border_color(theme.title_bar_border)
-        .child(IconButton::in_bar_end(key(p, "pick"), AppIcon::Add, "Pick a connection"));
+        .child(IconButton::in_bar(key(p, "pick"), AppIcon::Add, "Pick a connection"));
     v_flex()
         .id(p)
         .flex_none()

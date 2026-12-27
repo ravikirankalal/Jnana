@@ -226,7 +226,7 @@ impl PaletteView {
             .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
             .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
             .on_click(self.on_row_click(ix, cx))
-            .child(Icon::new(item.icon).text_color(theme.foreground))
+            .child(row_mark("palette-mark", item.icon, item.tab, selected, rems(1.), Icon::new(item.icon).text_color(theme.foreground), cx))
             .child(
                 div()
                     .flex_none()
@@ -320,7 +320,15 @@ impl PaletteView {
                 div()
                     .flex_none()
                     .when(two_lines, |d| d.mt(rems(0.1333)))
-                    .child(Icon::new(item.icon).small().text_color(if selected { theme.foreground } else { theme.muted_foreground })),
+                    .child(row_mark(
+                        "palette-mark",
+                        item.icon,
+                        item.tab,
+                        selected,
+                        rems(0.875),
+                        Icon::new(item.icon).small().text_color(if selected { theme.foreground } else { theme.muted_foreground }),
+                        cx,
+                    )),
             )
             .child(
                 v_flex()

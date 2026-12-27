@@ -12,14 +12,13 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{IconButton, tabular_figures, words};
+use crate::system::{IconButton, Spinner, Tone, tabular_figures, words};
 use crate::AppIcon;
 
 /// Where a computed value stands.
@@ -135,7 +134,7 @@ impl RenderOnce for ValueRow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Spinner::new().color(theme.muted_foreground).with_size(dp(14.).to_pixels(window.rem_size())))
+                .child(Spinner::new().tone(Tone::Muted).with_size(dp(14.).to_pixels(window.rem_size())))
                 .into_any_element(),
             state => {
                 let icon = if matches!(state, ValueState::Idle | ValueState::Off(_)) { AppIcon::Compute } else { AppIcon::Refresh };

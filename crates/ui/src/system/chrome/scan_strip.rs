@@ -20,13 +20,12 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{LoadingRow, OnClick, ProgressBar, words};
+use crate::system::{LoadingRow, OnClick, ProgressBar, Spinner, Tone, words};
 
 /// The bar's width beside the words (the compact form).
 const COMPACT_BAR: f32 = 5.0;
@@ -120,7 +119,7 @@ impl RenderOnce for ScanStrip {
                 .items_center()
                 .text_xs()
                 .text_color(muted)
-                .child(Spinner::new().xsmall().color(muted))
+                .child(Spinner::new().xsmall().tone(Tone::Muted))
                 .child(words(self.label).id(part("words")))
                 .children(self.count.map(|c| words(c).id(part("count"))))
                 .child(div().w(rems(COMPACT_BAR)).flex_none().child(bar))

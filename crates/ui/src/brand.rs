@@ -230,9 +230,9 @@ fn travelling(lines: MarkLines, turn: f32, ink: Hsla, lit: Hsla) -> impl IntoEle
     .size_full()
 }
 
-/// How often the running mark in the rail redraws (the window with it: the
-/// animation notifies the view the mark sits in).
-const RUNNING_FPS: f32 = 30.;
+/// How often a turning mark redraws (the window with it: the animation
+/// notifies the view the mark sits in).
+const RUNNING_FPS: f32 = crate::system::ANIMATION_FPS;
 
 impl BrandMark {
     pub fn new(id: impl Into<ElementId>, height: Pixels) -> Self {
@@ -306,7 +306,7 @@ impl RenderOnce for BrandMark {
             return frame.child(turning).into_any_element();
         }
         if self.loading {
-            let turning = div().size_full().with_animation(id, Animation::new(LOADING_TURN).repeat(), move |el, t| {
+            let turning = div().size_full().with_animation(id, Animation::new(LOADING_TURN).repeat().with_max_fps(RUNNING_FPS), move |el, t| {
                 el.child(Self::canvas(h, REST + 4.0 * t, ink, lit))
             });
             return frame.child(turning).into_any_element();

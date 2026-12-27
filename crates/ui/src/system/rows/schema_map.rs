@@ -771,7 +771,7 @@ fn zoom_buttons(id: &SharedString, held: &Entity<MapPlace>, shown: &Shown, cx: &
     let level = format!("{}%", (zoom * 100.).round());
     let step = |nearer: bool, icon: AppIcon, what: &str, words: &'static str, key: &str| {
         let held = held.clone();
-        let button = IconButton::in_bar_end(part(what), icon, words)
+        let button = IconButton::in_bar(part(what), icon, words)
             .tooltip(format!("{words} ({})", keys(key)))
             .on_click(move |_, _, cx| held.update(cx, |held, cx| held.step(nearer, cx)));
         if can_step(zoom, nearer) { button } else { button.disabled_because("no further") }
@@ -800,7 +800,7 @@ fn zoom_buttons(id: &SharedString, held: &Entity<MapPlace>, shown: &Shown, cx: &
         )
         .child(step(true, AppIcon::Add, "zoom-in", "Zoom in", "+"))
         .child(
-            IconButton::in_bar_end(part("fit"), AppIcon::Maximize, "Show everything")
+            IconButton::in_bar(part("fit"), AppIcon::Maximize, "Show everything")
                 .tooltip(format!("Show everything ({})", keys("0")))
                 .on_click(move |_, _, cx| to_all.update(cx, |held, cx| held.go_back(false, cx))),
         )

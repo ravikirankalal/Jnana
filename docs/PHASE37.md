@@ -51,7 +51,14 @@ The marks' column stays 15 px wide: the 14 px drawing fits in it. So the names i
 - The same object elsewhere in these panels: the ghost of a dragged script (`moving.rs`), a table script's tooltip (`rows.rs`), Table details' title (`inspector.rs`; full strength, since it is what is shown).
 - `docs/DESIGN.md`, `docs/HLD.html`.
 
+## The palette and Recently closed
+
+**Built, with the user's yes of 27 Dec 2026** to "Should the same colours also go into the palette (⌘K) and Recently closed?" The same rule holds there: a coloured icon opens as a tab, and that tab has the same icon, hue and size.
+
+- **Palette:** tables, views and materialized views, `.sql` files, scratch files (ink, as their tab) and open query and table tabs, with the front strength on the selected row and on the preview's title. Commands, connections, recent statements and other rows stay quiet. Names don't move and rows keep their height. (Terminals and schema tabs are not rows of the palette.)
+- **Recently closed:** the icon and hue of what comes back; a closed table tab on a view as a view where the catalog as last read knows it, else a table's. Its rows are drawn as the open tabs' above them, so the icons have one size and the names one line, and the last one draws its own ⌘⇧T.
+
 ## The same objects elsewhere, not part of this
 
 - Already in the hues: the tabs, the tab list, a dragged tab.
-- Quiet today: the palette (⌘K: tables, files, queries, tabs), Recently closed in the tab list, the New tab menu, the statements dialog.
+- Quiet: the New tab menu (commands, and the menu draws its icons smaller than a tab's) and the statements dialog (its badge runs a statement in the same tab; it opens none).

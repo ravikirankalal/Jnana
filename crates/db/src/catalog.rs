@@ -105,6 +105,7 @@ pub(crate) fn pg_column(r: &Row) -> CatalogColumn {
         default: r.get(6).cloned().flatten(),
         bind_type: r.get(7).cloned().flatten(),
         generated: r.get(8).cloned().flatten().as_deref() == Some("true"),
+        comment: None,
     };
     (cell(r, 0), cell(r, 1), col)
 }
@@ -181,6 +182,7 @@ pub(crate) fn my_column(r: &Row) -> CatalogColumn {
         default,
         bind_type: None,
         generated,
+        comment: None,
     };
     (cell(r, 0), cell(r, 1), col)
 }
@@ -267,6 +269,7 @@ pub(crate) fn ora_column(r: &Row) -> CatalogColumn {
         default,
         bind_type: None,
         generated: is(15, "YES"),
+        comment: None,
     };
     (cell(r, 0), cell(r, 1), col)
 }

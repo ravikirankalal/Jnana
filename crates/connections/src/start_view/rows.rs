@@ -16,8 +16,8 @@ use jnana_db::found::SignIn;
 use jnana_db::found::reach::Reach;
 use jnana_db::{ConnectionProfile, Engine, EngineMark, Environment, OracleConnectBy};
 use jnana_ui::intent::Intent;
-use jnana_ui::system::{Caption, IconButton, ListRow, MarkColumn, MenuRow, Tag, Tone};
-use jnana_ui::{AppIcon, engine_icon, engine_mark_label, environment_color};
+use jnana_ui::system::{Caption, IconButton, ListRow, MenuRow, Tag, Tone};
+use jnana_ui::{AppIcon, TWO_LINE_MARK, engine_icon, engine_mark_label, environment_color};
 use uuid::Uuid;
 
 use super::order::Standing;
@@ -320,11 +320,13 @@ pub(super) fn row(row: &Row, lit: bool, tag: bool, menu_open: bool, cx: &mut Con
         .test_support()
         .role(Role::Image)
         .aria_label(engine_mark_label(mark))
-        .child(engine_icon(mark, cx).small());
+        .flex_none()
+        .child(engine_icon(mark, cx).size(TWO_LINE_MARK));
     let muted = cx.theme().muted_foreground;
     let mut line = ListRow::new(row_id.clone(), name.clone())
         .selected(lit)
-        .leading(MarkColumn::new(mark))
+        // Beside both lines, as in the connection header.
+        .leading(mark)
         .summary(tone, text)
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             if e.click_count() > 1 {
@@ -370,7 +372,7 @@ pub(super) fn row(row: &Row, lit: bool, tag: bool, menu_open: bool, cx: &mut Con
     };
     let more = lit.then(|| {
         let (view, opened) = (view.clone(), view.clone());
-        IconButton::in_bar_end(key(&row_id, "more"), AppIcon::More, format!("More for {name}"))
+        IconButton::in_bar(key(&row_id, "more"), AppIcon::More, format!("More for {name}"))
             .pressed(menu_open)
             .expanded(menu_open)
             .on_menu_open_change(move |open, _, cx| {

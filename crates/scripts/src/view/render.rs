@@ -26,13 +26,17 @@ impl ScriptsView {
                         .tooltip("Add folder…")
                         .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
                 )
-                .action(
+                // While it reads, the library's button: a spinner in the
+                // same square, taking no press.
+                .action(if self.refreshing {
+                    IconButton::in_bar("scripts-refresh", AppIcon::Refresh, "Refresh").loading(true).into_any_element()
+                } else {
                     jnana_ui::bar_icon_button("scripts-refresh", AppIcon::Refresh)
-                        .loading(self.refreshing)
                         .accessibility_label("Refresh")
                         .tooltip_with_action("Refresh", &jnana_ui::actions::RefreshSidebar, None)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                );
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                        .into_any_element()
+                });
         }
         bar
     }

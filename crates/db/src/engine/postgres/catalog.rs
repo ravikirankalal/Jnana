@@ -119,6 +119,7 @@ ORDER BY a.attnum"
                 default: r[4].clone(),
                 bind_type: r[5].clone(),
                 generated: r[6].as_deref() == Some("true"),
+                comment: None,
             })
             .collect())
     }
@@ -148,7 +149,8 @@ ORDER BY a.attnum"
                 &format!(
                     "SELECT c.oid::text, c.relkind::text, c.reltuples::bigint::text, pg_total_relation_size(c.oid)::text,
        CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END,
-       CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END
+       CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END,
+       obj_description(c.oid, 'pg_class')
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = {s} AND c.relname = {t}"
@@ -177,7 +179,8 @@ WHERE n.nspname = {s} AND c.relname = {t}"
        CASE WHEN tn.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
             WHEN et.oid IS NOT NULL AND en.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
             WHEN et.oid IS NOT NULL THEN quote_ident(en.nspname) || '.' || quote_ident(et.typname) || '[]'
-            ELSE quote_ident(tn.nspname) || '.' || quote_ident(t.typname) END
+            ELSE quote_ident(tn.nspname) || '.' || quote_ident(t.typname) END,
+       col_description(a.attrelid, a.attnum)
 FROM pg_attribute a
 JOIN pg_type t ON t.oid = a.atttypid
 JOIN pg_namespace tn ON tn.oid = t.typnamespace
@@ -216,6 +219,7 @@ ORDER BY a.attnum"
                 }),
                 bind_type: r[7].clone(),
                 generated: d.generated.is_some(),
+                comment: inspect::comment(r[8].clone()),
             })
             .collect();
 
@@ -325,6 +329,7 @@ ORDER BY i.indisprimary DESC, ic.relname"
             schema: schema.to_string(),
             name: name.to_string(),
             kind,
+            comment: inspect::comment(rel[6].clone()),
             columns,
             indexes,
             constraints,

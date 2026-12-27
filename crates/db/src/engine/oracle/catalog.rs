@@ -196,7 +196,19 @@ ORDER BY 1, 2";
     /// The columns of one table or view (the scheduler shares reads of the
     /// same table between callers).
     pub(crate) async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
-        self.read_columns(schema, table, tracer).await
+        self.read_columns(schema, table, false, tracer).await
+    }
+
+    /// The comment of a table or view; a materialized view's is kept apart
+    /// (in `ALL_TAB_COMMENTS` its container table carries the server's own
+    /// "snapshot table for …").
+    pub(crate) async fn table_comment(&self, schema: &str, name: &str, kind: ObjectKind, tracer: &Tracer) -> Result<Option<String>> {
+        let sql = match kind {
+            ObjectKind::MaterializedView => "SELECT comments FROM all_mview_comments WHERE owner = :1 AND mview_name = :2",
+            _ => "SELECT comments FROM all_tab_comments WHERE owner = :1 AND table_name = :2",
+        };
+        let rows = self.meta_query_with(sql, &[schema, name], tracer).await?;
+        Ok(inspect::comment(rows.into_iter().next().and_then(|r| r.into_iter().next().flatten())))
     }
 
     /// Every column of `schema`, or of every schema Oracle does not
@@ -224,7 +236,20 @@ ORDER BY 1, 2";
     /// primary and foreign key columns come from a materialized WITH (one
     /// read: ~1.2 s cold, ~0.25 s warm on podimpl), so the Columns tab marks
     /// them without reading the constraints.
-    async fn read_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
+    ///
+    /// `detailed` is the Table details' read: it brings each column's comment
+    /// and how an identity is generated.
+    async fn read_columns(&self, schema: &str, table: &str, detailed: bool, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
+        let (comment_column, comment_join) = if detailed {
+            (
+                "m.comments",
+                "\nLEFT JOIN all_col_comments m ON m.owner = c.owner AND m.table_name = c.table_name AND m.column_name = c.column_name",
+            )
+        } else {
+            ("NULL", "")
+        };
+        // 12c's, as the identity column is.
+        let on_null_column = if self.has_identity { "c.default_on_null" } else { "NULL" };
         let has_vc = self.has_default_vc;
         let default_column = if has_vc { "c.data_default_vc" } else { "NULL" };
         // An identity column's default is its internal sequence
@@ -244,8 +269,10 @@ SELECT c.column_name,
        c.default_length,
        (SELECT 'Y' FROM keys WHERE keys.column_name = c.column_name AND keys.constraint_type = 'R' AND ROWNUM = 1),
        {identity_column},
-       c.virtual_column
-FROM all_tab_cols c
+       c.virtual_column,
+       {on_null_column},
+       {comment_column}
+FROM all_tab_cols c{comment_join}
 WHERE c.owner = :3 AND c.table_name = :4 AND c.user_generated = 'YES'
 ORDER BY c.column_id"
         );
@@ -255,11 +282,14 @@ ORDER BY c.column_id"
         let mut defaults: HashMap<String, String> = HashMap::new();
         let identity = |r: &[Option<String>]| r[12].as_deref() == Some("YES");
         let any_default = rows.iter().any(|r| r[10].as_deref().is_some_and(|n| n != "0") && !identity(r));
-        if !has_vc && any_default {
+        // 23ai's copy is a VARCHAR2(4000): a longer default is read whole.
+        let cut = rows.iter().any(|r| r[10].as_deref().and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| n > 4000) && !identity(r));
+        if (!has_vc && any_default) || cut {
+            // `all_tab_cols`: an invisible column is not in `all_tab_columns`.
             let rows = self
                 .meta_query_with(
                     &format!(
-                        "SELECT c.column_name, c.data_default FROM all_tab_columns c
+                        "SELECT c.column_name, c.data_default FROM all_tab_cols c
 WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
                     ),
                     &[schema, table],
@@ -272,14 +302,36 @@ WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
                 }
             }
         }
+        // How an identity is generated, asked only when there is one.
+        let mut generations: HashMap<String, String> = HashMap::new();
+        if detailed && rows.iter().any(|r| identity(r)) {
+            let rows = self
+                .meta_query_with(
+                    "SELECT column_name, generation_type FROM all_tab_identity_cols WHERE owner = :1 AND table_name = :2",
+                    &[schema, table],
+                    tracer,
+                )
+                .await
+                .unwrap_or_default();
+            for r in rows {
+                if let [Some(name), Some(how)] = &r[..] {
+                    generations.insert(name.clone(), how.clone());
+                }
+            }
+        }
         Ok(rows
             .into_iter()
             .map(|r| {
                 let name = r[0].clone().unwrap_or_default();
                 let default = if identity(&r) {
-                    Some("GENERATED AS IDENTITY".to_string())
+                    Some(match generations.get(&name).map(String::as_str) {
+                        Some("ALWAYS") => "GENERATED ALWAYS AS IDENTITY".to_string(),
+                        Some(_) if r[14].as_deref() == Some("YES") => "GENERATED BY DEFAULT ON NULL AS IDENTITY".to_string(),
+                        Some(_) => "GENERATED BY DEFAULT AS IDENTITY".to_string(),
+                        None => "GENERATED AS IDENTITY".to_string(),
+                    })
                 } else {
-                    r[9].clone().or_else(|| defaults.remove(&name))
+                    defaults.remove(&name).or_else(|| r[9].clone())
                 };
                 let n = |i: usize| r[i].as_deref().and_then(|v| v.parse::<i64>().ok());
                 ColumnInfo {
@@ -298,6 +350,7 @@ WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
                     bind_type: None,
                     // Virtual columns are what Oracle computes itself.
                     generated: r[13].as_deref() == Some("YES"),
+                    comment: inspect::comment(r[15].clone()),
                     name,
                 }
             })
@@ -308,9 +361,17 @@ WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
     // took ~7 s each for indexes and constraints on podimpl, and every extra
     // query waits its turn on the one metadata session.
 
-    /// The columns (with their key marks) and the optimizer's row count.
-    pub(crate) async fn columns_part(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<(Vec<ColumnInfo>, Option<i64>)> {
-        let columns = self.list_columns(schema, name, tracer).await?;
+    /// The columns (with their key marks and comments), the table's or view's
+    /// comment and the optimizer's row count.
+    pub(crate) async fn columns_part(
+        &self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        tracer: &Tracer,
+    ) -> Result<(Vec<ColumnInfo>, Option<String>, Option<i64>)> {
+        let columns = self.read_columns(schema, name, true, tracer).await?;
+        let comment = self.table_comment(schema, name, kind, tracer).await?;
         let row_estimate = self
             .meta_query_with("SELECT num_rows FROM all_tables WHERE owner = :1 AND table_name = :2", &[schema, name], tracer)
             .await?
@@ -318,7 +379,7 @@ WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
             .next()
             .and_then(|r| r.into_iter().next().flatten())
             .and_then(|v| v.parse().ok());
-        Ok((columns, row_estimate))
+        Ok((columns, comment, row_estimate))
     }
 
     /// The constraints with their columns, and for foreign keys the columns

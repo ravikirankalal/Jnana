@@ -817,7 +817,7 @@ fn a_schema_3_file_gets_the_name_columns() {
     assert_eq!(h.run(id).unwrap().unwrap().name.as_deref(), Some("Orders"));
     let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
     let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, "5");
+    assert_eq!(v, "6");
 }
 
 #[test]
@@ -869,7 +869,7 @@ fn a_schema_4_file_gets_the_agent_name_and_code_columns() {
 
     let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
     let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, "5");
+    assert_eq!(v, "6");
 }
 
 #[test]
@@ -936,10 +936,14 @@ fn often_used_columns_per_table() {
     assert_eq!(cols[0], ("status".to_string(), 4));
     assert_eq!(cols[1], ("placed_at".to_string(), 2));
     assert!(cols.contains(&("total".to_string(), 1)) && cols.contains(&("id".to_string(), 1)));
-    assert!(!cols.iter().any(|(n, _)| n == "secret" || n == "customer_id"), "this connection only; ON doesn't count");
+    assert!(!cols.iter().any(|(n, _)| n == "secret"), "this connection only");
+    assert!(cols.contains(&("customer_id".to_string(), 1)), "a join's condition counts");
     // Qualified and in any case; the limit holds.
     assert_eq!(h.often_used_columns(c, "Shop.ORDERS", days, 1).unwrap(), vec![("status".to_string(), 4)]);
-    assert_eq!(h.often_used_columns(c, "customers", days, 10).unwrap(), vec![("country".to_string(), 1)]);
+    assert_eq!(
+        h.often_used_columns(c, "customers", days, 10).unwrap(),
+        vec![("country".to_string(), 1), ("id".to_string(), 1)]
+    );
     assert!(h.often_used_columns(c, "nothing", days, 10).unwrap().is_empty());
     // A new run counts on the next call.
     h.record_run(read(c, "select total from orders", 6, answer(1, "d")));
@@ -955,6 +959,65 @@ fn failed(conn: uuid::Uuid, sql: &str, at: i64) -> NewRun {
         error: Some("ERROR 42P01: relation does not exist".into()),
         ..read(conn, sql, at, 0)
     }
+}
+
+#[test]
+fn frequent_columns_are_runs_of_one_table_in_the_window() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let columns: Vec<String> = ["id", "status", "total", "note", "Kind", "kind"].iter().map(|c| c.to_string()).collect();
+    // Named twice in one statement: once per run.
+    h.record_run(read(c, "select status from orders where status = 'a' and total > 1", 1, answer(1, "a")));
+    h.record_run(read(c, "select status from orders where status = 'a' and total > 1", 2, answer(1, "a")));
+    // Another schema's table of the same name, and one quoted with another case.
+    h.record_run(read(c, "select note from archive.orders", 3, answer(1, "b")));
+    h.record_run(read(c, "select note from \"Orders\"", 4, answer(1, "c")));
+    // Failed runs count, as for Frequently opened; imports are no runs.
+    h.record_run(failed(c, "select shop.orders.id from shop.orders where gone_column = 1", 5));
+    h.record_run(read(c, "select \"Kind\" from shop.orders", 6, answer(1, "d")));
+    h.record_run(write(c, "insert into shop.orders (note, total) values ('x', 1)", 7));
+    h.record_run(read(c, "select * from orders", 8, answer(1, "e")));
+    h.record_run(read(other, "select note from orders", 9, answer(1, "f")));
+    h.import_statements("DBeaver", vec![imported(c, "select note from orders where id = 1", 1)]).unwrap();
+    h.flush();
+    let of = |unqualified| ColumnsOf { schema: "shop", table: "orders", columns: &columns, unqualified };
+    let named = |uses: Vec<(String, u32)>| uses.into_iter().map(|(c, n)| format!("{c} {n}")).collect::<Vec<_>>();
+    let days = 36_500;
+    assert_eq!(
+        named(h.frequent_columns(c, &of(true), days, 10).unwrap()),
+        ["total 3", "status 2", "id 1", "Kind 1", "note 1"]
+    );
+    // Only statements naming the schema when the bare name may mean another.
+    assert_eq!(named(h.frequent_columns(c, &of(false), days, 2).unwrap()), ["id 1", "Kind 1"]);
+    assert!(h.frequent_columns(c, &of(true), 0, 10).unwrap().is_empty(), "outside the window");
+}
+
+#[test]
+fn filters_sorts_and_edits_in_a_table_tab_count_with_the_runs() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let columns: Vec<String> = ["id", "status", "total"].iter().map(|c| c.to_string()).collect();
+    let names = |list: &[&str]| list.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    // A filter, a sort, a commit (each column once), and a run.
+    h.record_column_use(c, "shop", "orders", &names(&["status"]));
+    h.record_column_use(c, "shop", "orders", &names(&["total"]));
+    h.record_column_use(c, "shop", "orders", &names(&["status", "status", "gone_column"]));
+    h.record_run(read(c, "select status from shop.orders", 1, answer(1, "a")));
+    // Another schema's table, another connection, nothing named.
+    h.record_column_use(c, "archive", "orders", &names(&["id"]));
+    h.record_column_use(other, "shop", "orders", &names(&["id"]));
+    h.record_column_use(c, "shop", "orders", &[]);
+    h.flush();
+    let of = ColumnsOf { schema: "shop", table: "orders", columns: &columns, unqualified: true };
+    let uses = |h: &History| h.frequent_columns(c, &of, 36_500, 5).unwrap();
+    assert_eq!(uses(&h), [("status".to_string(), 3), ("total".to_string(), 1)]);
+
+    // Clear history clears them: one connection's, then all.
+    h.clear_connection(c).unwrap();
+    assert!(uses(&h).is_empty());
+    assert_eq!(h.frequent_columns(other, &of, 36_500, 5).unwrap(), [("id".to_string(), 1)]);
+    h.clear_all().unwrap();
+    assert!(h.frequent_columns(other, &of, 36_500, 5).unwrap().is_empty());
 }
 
 #[test]

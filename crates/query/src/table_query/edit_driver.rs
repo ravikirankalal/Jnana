@@ -618,6 +618,14 @@ impl ResultsControls {
         let changed: BTreeSet<usize> = done.cells.iter().map(|(row, _)| *row).filter(|row| !deleted.contains(row)).collect();
         let said = (changed.len() + done.added.len(), deleted.len());
         self.edits.committed_said = (said != (0, 0)).then_some(said);
+        // Each column whose cells were changed, once. A new row has all of
+        // them, which would say nothing.
+        if let Some(grid) = &self.edits.grid {
+            let grid = grid.read(cx).delegate();
+            let written: BTreeSet<usize> = done.cells.iter().filter(|(row, _)| !deleted.contains(row)).map(|(_, column)| *column).collect();
+            let names: Vec<String> = written.into_iter().filter_map(|column| grid.column_name(column).map(str::to_string)).collect();
+            self.use_columns(&names, cx);
+        }
         if let Some(grid) = &self.edits.grid {
             grid.update(cx, |t, cx| {
                 t.delegate_mut().commit_cells(&done.cells, &done.deleted, &done.added);

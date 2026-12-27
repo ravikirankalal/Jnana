@@ -17,7 +17,7 @@ A table tab exists to look at a table's data. Its SQL editor duplicated the quer
 | 3 | **Messages goes from table tabs** (query tabs keep it). Row count stays in the paging line; errors, "Couldn't connect", a lost session, a refused run and a cancel show in place of the grid with Retry and Copy error; server notices go to this tab's Activity. | TT12, TT13 |
 | 4 | **Activity** is an icon toggle with a count badge at the right end of the paging line; it docks this tab's Activity over the lower grid (resizable, Esc when focused, ×). ⌘J stays the global Activity. | TT11 |
 | 5 | **Path row** shows the table's own location: "Shop / shop / lab / cart_lines" (built already in d31e8be). | TT3 |
-| 6 | **Bar buttons are icon-only.** Label slides out on hover or focus (150 ms ease-out, 120 ms hover delay, reduced motion shows it without sliding); name and shortcut only in the tooltip. Applies to Views, Add filter, Clear all, Run, Retry, Copy error, Edit, Raw, Copy, Export, Open as query. Text stays only where it is a value: chips, Limit 100, Pills | SQL, timing, row counts, paging links. | TT14 |
+| 6 | **Bar buttons are icon-only.** (The sliding label was replaced in phase 36: a button never changes size.) Name and shortcut only in the tooltip. Applies to Views, Add filter, Clear all, Run, Retry, Copy error, Edit, Raw, Copy, Export, Open as query. Text stays only where it is a value: chips, Limit 100, Pills | SQL, timing, row counts, paging links. | TT14 |
 | 7 | **One height per bar**: every control 24 px, centred on one line; icon buttons 24 px squares 4 px apart. **Run** is the filled primary 24 px square (▶); its "not yet run" dot sits on the corner. Icons 14 px (12 px in chips), stroke 1.25 px, ink cropped so every glyph reads the same size. No review marks inside app frames. | TT14 |
 | 8 | **Column headers**: marks on the left, name and type right-aligned, every data type. Marks in a **2×2 grid**: pin and sort on the name line, filter and ⌄ (column menu) on the type line, fixed cells, 16×16 targets. At rest only active marks show, in the accent, and the column name turns accent too; on hover the inactive ones appear muted. Clicks: pin toggles, sort cycles asc → desc → off, filter opens that column's filter. Types always shown in table tabs, whatever the "Show column types" preference. | TT3, TT3b |
 | 9 | **Cells right-aligned** in every column and type, one mono font; a long value is cut to fit and ends in one "…" on the same right edge. | TT3 |
@@ -28,7 +28,7 @@ A table tab exists to look at a table's data. Its SQL editor duplicated the quer
 
 ## DS22: new shared parts (crates/ui, approved)
 Built first, then used by the table tab. Each part's anatomy, states, keys and kit base are on board DS22.
-1. **Hover-label icon button** (`RevealLabel` child with `with_animation`; primary and ghost; disabled; tooltip with shortcut; corner dot).
+1. **Bar icon button** (`IconButton::in_bar`; primary and ghost; disabled; tooltip with shortcut; corner dot). Its sliding label (`RevealLabel`) was removed in phase 36.
 2. **Header marks grid** (2×2 slots, rest / hover / active).
 3. **Corner toggle with `CountBadge`** (accent fill, dark figures for contrast; 1, 9, 99+, none).
 4. **Views menu row** (one line / expanded SQL, current ✓, selected, Previous/Next footer).

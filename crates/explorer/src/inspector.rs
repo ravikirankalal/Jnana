@@ -1,75 +1,99 @@
-//! The inspector pane: details of one table or view (Columns, Indexes,
-//! Constraints, DDL), at the right edge of the query tab area (⌘I).
+//! Table details (⌘I, docs/PHASE38.md): the panel about one table or view:
+//! which one it shows, what has been read of it, and the panel's frame.
 //!
-//! The shell mounts it under the query tab bar and calls [`Inspector::show`]
-//! for the table of the table tab in front (or, with a regular tab in front,
-//! of the last table tab used, naming it with [`Inspector::set_from_tab`]);
-//! it emits [`Intent`]s for what only the shell can do (open a query
-//! tab, hide the pane, go to a tab, insert into the editor). Details load on the
-//! connection's metadata side ([`jnana_db::Connection::table_details_part`]),
-//! so they arrive while a statement runs, and only the part the open tab
-//! shows is read: a table opens with its columns alone. What is read is kept
-//! ([`Entry`]) and shown again without asking the server, until it is older
-//! than [`PART_KEPT_FOR`] when its tab is opened, Refresh is clicked, or the
-//! connection's schema is reloaded (DDL ran, or the explorer's Refresh).
+//! The shell tells it what the tabs stand on ([`Inspector::sync`]); a chosen
+//! table stays until the shell drops the choice. It emits [`Intent`]s for
+//! what only the shell can do. Details load on the connection's metadata side
+//! ([`jnana_db::Connection::table_details_part`]), so they arrive while a
+//! statement runs, and only what the place on show needs is read. What is
+//! read is kept ([`Entry`]) and shown again without asking the server, until
+//! it is older than [`PART_KEPT_FOR`], Refresh is clicked, or the
+//! connection's schema is reloaded.
+//!
+//! Children:
+//! - `head`: the head, the line that says why this table, and the foot
+//! - `chooser`: the list of tables under the head
+//! - `columns`: the columns, Frequently used, and the chosen one at the foot
+//! - `keys`: where keys lead, what points here, indexes and checks
+//! - `ddl`: the definition
+//!
+//! Not here: keeping a choice per connection, ⌘I and ⌘⇧I (`jnana`), the
+//! parts' look (`jnana_ui::system`).
 
-use std::ops::Range;
-use std::sync::Arc;
+mod chooser;
+mod columns;
+mod ddl;
+mod head;
+mod keys;
+
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
-
-use gpui_kit::base::TestSupportExt as _;
+use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex,
-    button::{Button, ButtonVariants as _},
-    menu::{ContextMenuExt as _, PopupMenuItem},
-    input::{Editor, EditorState},
+    ActiveTheme as _, Sizable as _, v_flex,
+    input::{EditorState, InputEvent, InputState},
     tab::{Tab, TabBar},
 };
-use std::collections::HashMap;
-
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, relative, rems,
-    uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _,
+    rems,
 };
-use jnana_ui::intent::{Intent, TabTarget};
-use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
-use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
+use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ForeignKeys, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
+use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, IconButton, LoadingRow, MetaLine, ObjectMark};
+use jnana_ui::intent::Intent;
+use jnana_ui::system::{EmptyState, ErrorNote, LoadingRow};
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
 pub type InspectedObject = (Uuid, SharedString, SharedString);
 
+/// A table or view by name, within one connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableName {
+    pub schema: SharedString,
+    pub name: SharedString,
+}
 
-/// How long "Copied N names" stays before the button comes back.
+/// What the tabs of the connection in front stand on, as the shell tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailsContext {
+    pub connection: Uuid,
+    /// The table the user chose here; it is shown whatever tab is in front.
+    pub chosen: Option<TableName>,
+    /// The table of the tab in front, else of the last table tab used, else
+    /// the tree's selection.
+    pub followed: Option<TableName>,
+    /// The tab `followed` comes from, when it isn't the one in front.
+    pub from_tab: Option<SharedString>,
+    /// The table of the tab in front.
+    pub front_table: Option<TableName>,
+    /// The tables open in tabs.
+    pub open: Vec<TableName>,
+}
+
+/// How long "Copied" stays before the button comes back.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// How long a part read from the server is shown without reading it again:
-/// opening its tab later than that reads it again. Refresh in the header,
-/// DDL run in Jnana and the explorer's Refresh (a new schema snapshot) read
-/// it again sooner.
+/// How long a part read from the server is shown without reading it again.
 const PART_KEPT_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// How many tables' details are kept; the least recently shown go first.
 const TABLES_KEPT: usize = 32;
 
-/// What the inspector has read of one object. Each part (the data of one
-/// tab) is read when its tab is first opened, then kept: going back to the
-/// table or the tab shows it without asking the server, until it is older
-/// than [`PART_KEPT_FOR`] or Refresh is clicked.
+/// What the inspector has read of one object. Each part is read when a place
+/// that shows it is first opened, then kept.
 struct Entry {
     details: Arc<TableDetails>,
     /// The part has been read (perhaps a while ago): it is shown.
     have: [bool; 4],
-    /// When the part was last read; `None` reads it again when its tab is
-    /// opened (after Refresh, or a DDL that could not be read).
+    /// When the part was last read; `None` reads it again when it is next
+    /// shown (after Refresh, or a DDL that could not be read).
     read_at: [Option<Instant>; 4],
     /// Reads under way. They go on when another table is shown (the server
-    /// runs the queries anyway), and what they bring is kept.
+    /// runs the queries anyway), and what they bring is kept for theirs.
     loading: [Option<Task<()>>; 4],
     failed: [Option<SharedString>; 4],
     /// Last shown, to drop the least recently shown past [`TABLES_KEPT`].
@@ -92,15 +116,14 @@ impl Entry {
         self.read_at[part.index()].is_some_and(|at| now.saturating_duration_since(at) < PART_KEPT_FOR)
     }
 
-    /// Whether opening `part`'s tab now must read it: never read, too old or
+    /// Whether showing `part` now must read it: never read, too old or
     /// refreshed, and no read under way.
     fn needs_read(&self, part: DetailsPart, now: Instant) -> bool {
         !self.fresh(part, now) && self.loading[part.index()].is_none()
     }
 
     /// Puts what was read into the details. A DDL that could not be read is
-    /// shown (the server's message) but not counted as read, so opening the
-    /// tab again retries it.
+    /// shown (the server's message) but not counted as read.
     fn store(&mut self, read: &PartialDetails, now: Instant) {
         let details = Arc::make_mut(&mut self.details);
         for &part in &read.parts {
@@ -112,8 +135,8 @@ impl Entry {
         }
     }
 
-    /// Refresh: every part is read again when its tab is opened; what was
-    /// read stays shown meanwhile.
+    /// Refresh: every part is read again when it is next shown; what was read
+    /// stays shown meanwhile.
     fn refresh(&mut self) {
         self.read_at = [None; 4];
         self.failed = Default::default();
@@ -148,32 +171,38 @@ pub(crate) fn follow(window: WindowId, object: InspectedObject, cx: &mut App) {
     inspector.update(cx, |inspector, cx| inspector.follow(object, cx));
 }
 
+/// The places of the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InspectorTab {
+enum Place {
     Columns,
-    Indexes,
-    Constraints,
+    Keys,
     Ddl,
 }
 
-impl InspectorTab {
-    const ALL: [InspectorTab; 4] = [Self::Columns, Self::Indexes, Self::Constraints, Self::Ddl];
-
-    /// The part of the details this tab shows.
-    fn part(self) -> DetailsPart {
+impl Place {
+    /// What showing it reads. Where the columns' keys lead comes with the
+    /// constraints.
+    fn parts(self) -> &'static [DetailsPart] {
         match self {
-            Self::Columns => DetailsPart::Columns,
-            Self::Indexes => DetailsPart::Indexes,
-            Self::Constraints => DetailsPart::Constraints,
-            Self::Ddl => DetailsPart::Ddl,
+            Self::Columns => &[DetailsPart::Columns, DetailsPart::Constraints],
+            Self::Keys => &[DetailsPart::Indexes, DetailsPart::Constraints],
+            Self::Ddl => &[DetailsPart::Ddl],
+        }
+    }
+
+    /// Those without which the place has nothing to show.
+    fn needs(self) -> &'static [DetailsPart] {
+        match self {
+            Self::Columns => &[DetailsPart::Columns],
+            Self::Keys => &[DetailsPart::Indexes, DetailsPart::Constraints],
+            Self::Ddl => &[DetailsPart::Ddl],
         }
     }
 
     fn noun(self) -> &'static str {
         match self {
             Self::Columns => "columns",
-            Self::Indexes => "indexes",
-            Self::Constraints => "constraints",
+            Self::Keys => "keys",
             Self::Ddl => "DDL",
         }
     }
@@ -181,41 +210,42 @@ impl InspectorTab {
 
 pub struct Inspector {
     connections: Entity<ConnectionRegistry>,
+    /// The connection in front, also while it has no table to show.
+    connection: Option<Uuid>,
     object: Option<InspectedObject>,
+    /// `object` was chosen here and stays.
+    chosen: bool,
     /// From the cached schema until the details arrive.
     kind: ObjectKind,
-    tab: InspectorTab,
+    place: Place,
     /// What has been read, per object (the shown one included).
     entries: HashMap<InspectedObject, Entry>,
     /// Why the shown object's details cannot be read ("Not connected").
     blocked: Option<SharedString>,
     ddl: Entity<EditorState>,
-    /// The DDL text in the editor, to set it only when it changes (setting
-    /// it needs the window, so it happens in render).
+    /// The DDL text in the editor, to set it only when it changes.
     ddl_in_editor: Option<String>,
-    /// The object or tab changed: read what the tab shows (if not kept) when
-    /// next rendered, so a hidden pane sends nothing to the server.
+    /// What is shown changed: read what it needs when next rendered, so a
+    /// hidden pane sends nothing to the server.
     stale: bool,
-    /// The table tab the details come from, named while a regular query tab
-    /// is in front ("From tab orders, the last table tab you used").
+    /// Another table took the panel: its filter and chosen column go.
+    moved: bool,
     from_tab: Option<SharedString>,
-    /// The tab in front has an editor to insert a column name into (a
-    /// regular query tab). Phase 22: a table tab has none, so double-click
-    /// does nothing there and Insert at cursor is not offered.
+    front_table: Option<TableName>,
+    open_tables: Vec<TableName>,
+    /// The tab in front has an editor to insert a column name into.
     can_insert: bool,
-    /// "Copied 7 names", shown in place of Copy all names for a moment.
-    copied_names: Option<(usize, Task<()>)>,
-    /// Per connection, the schema snapshot the inspector last saw (`None`:
-    /// details were read before the tables were listed). A new snapshot
-    /// replacing one means DDL or Refresh; the first one only lists what
-    /// was already there.
+    columns: columns::Columns,
+    chooser: chooser::Chooser,
+    /// Where the keyboard was before it came into the panel.
+    return_to: Option<FocusHandle>,
+    /// Per connection, the schema snapshot the inspector last saw.
     schemas_seen: HashMap<Uuid, Option<Arc<SchemaSnapshot>>>,
-    /// The inspector's latest-wins slot on the metadata lane: a part asked
-    /// for replaces the inspector's queued one, so clicking through tables
-    /// leaves at most one read running and one queued.
-    slot: MetaSlot,
+    /// Latest-wins slots on the metadata lane, one for each part.
+    slots: [MetaSlot; 4],
     #[cfg(any(test, feature = "test-support"))]
     renders: usize,
+    _history: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -225,6 +255,9 @@ impl Inspector {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = ConnectionRegistry::global(cx);
         let ddl = cx.new(|cx| EditorState::new(window, cx).language("sql").line_number(false).soft_wrap(true));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find a column"));
+        let choose = cx.new(|cx| InputState::new(window, cx).placeholder("Find a table or view"));
+        let keys = ForeignKeys::global(cx);
         let subscriptions = vec![
             cx.subscribe(&connections, Self::on_connections_event),
             cx.subscribe(&SchemaCatalog::global(cx), |this, _, event: &CatalogEvent, cx| {
@@ -232,33 +265,68 @@ impl Inspector {
                 this.on_schema_changed(connection, cx);
             }),
             cx.subscribe(&ProfileStore::global(cx), |this, profiles, _: &ProfileEvent, cx| {
-                // The DDL tab says how the engine's DDL was made.
                 cx.notify();
                 let Some((id, _, _)) = this.object.clone() else { return };
                 if profiles.read(cx).profile(id).is_none() {
                     this.object = None;
                     this.forget_connection(id, cx);
-                    cx.notify();
+                }
+            }),
+            cx.observe(&keys, |_, _, cx| cx.notify()),
+            // A column pinned here or in another window.
+            crate::favorites::on_change(cx, |this: &mut Self, cx| {
+                this.relist(cx);
+                this.load_often(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&find, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.relist(cx);
+                }
+            }),
+            cx.subscribe(&choose, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.typed_in_chooser(cx);
                 }
             }),
         ];
+        // A use recorded, or a run that names the table: counted again when
+        // the pane is next drawn, so a hidden one reads nothing.
+        let history = jnana_connections::StatementLog::try_global(cx).and_then(|log| log.read(cx).history()).map(|history| {
+            let mut changes = history.changes();
+            cx.spawn(async move |this, cx| {
+                while changes.changed().await.is_ok() {
+                    if this.update(cx, |this, cx| this.uses_changed(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
         Self {
             connections,
+            connection: None,
             object: None,
+            chosen: false,
             kind: ObjectKind::Table,
-            tab: InspectorTab::Columns,
+            place: Place::Columns,
             entries: HashMap::new(),
             blocked: None,
             ddl,
             ddl_in_editor: None,
             stale: false,
+            moved: false,
             from_tab: None,
+            front_table: None,
+            open_tables: Vec::new(),
             can_insert: true,
-            copied_names: None,
+            columns: columns::Columns::new(find),
+            chooser: chooser::Chooser::new(choose),
+            return_to: None,
             schemas_seen: HashMap::new(),
-            slot: MetaSlot::new(),
+            slots: [MetaSlot::new(), MetaSlot::new(), MetaSlot::new(), MetaSlot::new()],
             #[cfg(any(test, feature = "test-support"))]
             renders: 0,
+            _history: history,
             _subscriptions: subscriptions,
         }
         .registered(window, cx)
@@ -273,71 +341,85 @@ impl Inspector {
         self
     }
 
-    /// Follows the tree's selection: shows `object` from the next render on
-    /// (the shell renders the pane only while it is open). Called by the
-    /// explorer; does not open the pane.
+    /// Follows the tree's selection, unless a table was chosen here.
     pub(crate) fn follow(&mut self, object: InspectedObject, cx: &mut Context<Self>) {
-        if self.object.as_ref() == Some(&object) {
+        if self.chosen || self.object.as_ref() == Some(&object) {
             return;
         }
-        // Another table than the tab's: it is no longer "from tab …".
+        self.connection = Some(object.0);
         self.from_tab = None;
-        self.object = Some(object);
-        self.stale = true;
+        self.take(Some(object), cx);
+    }
+
+    /// What the tabs stand on: the chosen table is shown, else the followed
+    /// one. `None`: no connection is in front.
+    pub fn sync(&mut self, context: Option<DetailsContext>, cx: &mut Context<Self>) {
+        let Some(context) = context else {
+            (self.connection, self.from_tab, self.front_table, self.chosen) = (None, None, None, false);
+            self.open_tables.clear();
+            self.blocked = None;
+            self.take(None, cx);
+            return cx.notify();
+        };
+        let id = context.connection;
+        let chosen = context.chosen.is_some();
+        let from_tab = context.from_tab.filter(|_| !chosen);
+        let object = context.chosen.or(context.followed).map(|table| (id, table.schema, table.name));
+        let same = self.connection == Some(id)
+            && self.object == object
+            && self.chosen == chosen
+            && self.from_tab == from_tab
+            && self.front_table == context.front_table
+            && self.open_tables == context.open;
+        if same {
+            return;
+        }
+        (self.connection, self.chosen, self.from_tab) = (Some(id), chosen, from_tab);
+        self.front_table = context.front_table;
+        self.open_tables = context.open;
+        self.take(object, cx);
+        self.relist_choices(cx);
         cx.notify();
     }
 
-    /// Shows `schema.name` of `connection`, reading what the open tab shows
-    /// unless it is kept. Showing the object already shown keeps what is read.
+    /// Another table (or none) takes the panel.
+    fn take(&mut self, object: Option<InspectedObject>, cx: &mut Context<Self>) {
+        if self.object == object {
+            return;
+        }
+        self.object = object;
+        self.stale = true;
+        self.moved = true;
+        self.place = Place::Columns;
+        self.columns.forget();
+        self.relist(cx);
+        cx.notify();
+    }
+
+    /// Shows `schema.name` of `connection`, reading what the place on show
+    /// needs unless it is kept.
     pub fn show(&mut self, connection: Uuid, schema: SharedString, name: SharedString, cx: &mut Context<Self>) {
+        self.connection = Some(connection);
         let object = (connection, schema, name);
         if self.object.as_ref() != Some(&object) {
             self.from_tab = None;
         }
-        self.object = Some(object);
+        self.take(Some(object), cx);
         self.ensure(cx);
-    }
-
-    /// Shows the table of the query tab in front: `from_tab` names the table
-    /// tab it comes from when a regular tab is in front. Reads when next
-    /// rendered, so a hidden pane sends nothing to the server.
-    pub fn present(&mut self, object: InspectedObject, from_tab: Option<SharedString>, cx: &mut Context<Self>) {
-        self.from_tab = from_tab;
-        if self.object.as_ref() != Some(&object) {
-            self.object = Some(object);
-            self.stale = true;
-        }
-        cx.notify();
     }
 
     pub fn object(&self) -> Option<&InspectedObject> {
         self.object.as_ref()
     }
 
-    /// Names the table tab the details come from while another (regular)
-    /// tab is in front; `None` when the shown table is the front tab's own.
-    /// Shows nothing (the connection in front has no table to show).
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        if self.object.is_some() || self.from_tab.is_some() {
-            self.object = None;
-            self.from_tab = None;
-            self.blocked = None;
-            cx.notify();
-        }
+    /// Whether what is shown was chosen here and stays.
+    pub fn kept(&self) -> bool {
+        self.chosen
     }
 
-    pub fn set_from_tab(&mut self, tab: Option<SharedString>, cx: &mut Context<Self>) {
-        if self.from_tab != tab {
-            self.from_tab = tab;
-            cx.notify();
-        }
-    }
-
-    /// Whether the tab in front has an editor to insert into. The shell sets
-    /// it whenever the front tab changes: `false` for a table tab (phase 22:
-    /// no editor), `true` for a regular query tab. While `false`,
-    /// double-clicking a column does nothing and the row's Insert button and
-    /// its menu's Insert at cursor are not shown; Copy name stays.
+    /// Whether the tab in front has an editor to insert into: `false` for a
+    /// table tab, where double-clicking a column opens Edit schema and Insert
+    /// at cursor is not offered.
     pub fn set_can_insert(&mut self, can_insert: bool, cx: &mut Context<Self>) {
         if self.can_insert != can_insert {
             self.can_insert = can_insert;
@@ -350,65 +432,17 @@ impl Inspector {
         self.can_insert
     }
 
-    /// The table tab named in the "From tab …" bar, if shown.
+    /// The table tab named in the "From tab …" line, if shown.
     pub fn from_tab(&self) -> Option<&SharedString> {
         self.from_tab.as_ref()
     }
 
-    /// What the inspector shows, for the automation driver: the tab open
-    /// ("columns", "indexes", "constraints" or "DDL"), the details read so
-    /// far with the parts read, and why they can't be read.
+    /// What the inspector shows, for the automation driver: the place open
+    /// ("columns", "keys" or "DDL"), the details read so far with the parts
+    /// read, and why they can't be read.
     pub fn shown(&self) -> (&'static str, Option<(Arc<TableDetails>, Vec<DetailsPart>)>, Option<&SharedString>) {
         let details = self.details().map(|d| (d.clone(), DetailsPart::ALL.into_iter().filter(|p| self.has(*p)).collect()));
-        (self.tab.noun(), details, self.blocked.as_ref())
-    }
-
-    /// The column names of the shown table, in table order.
-    fn column_names(&self) -> Vec<String> {
-        self.details().map(|d| d.columns.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
-    }
-
-    /// Copy all names: the column names, comma-separated, then says so for a moment.
-    fn copy_all_names(&mut self, cx: &mut Context<Self>) {
-        let names = self.column_names();
-        if names.is_empty() {
-            return;
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(names.join(", ")));
-        let clear = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED_FOR).await;
-            _ = this.update(cx, |this, cx| {
-                this.copied_names = None;
-                cx.notify();
-            });
-        });
-        self.copied_names = Some((names.len(), clear));
-        cx.notify();
-    }
-
-    /// Insert at cursor: the column name, quoted when the engine needs it.
-    /// Nothing while the tab in front has no editor (a table tab).
-    fn insert_name(&mut self, name: &str, cx: &mut Context<Self>) {
-        if !self.can_insert {
-            return;
-        }
-        let engine = self.object.as_ref().and_then(|o| self.connections.read(cx).profile(o.0).map(|p| p.engine));
-        let text = match engine {
-            Some(engine) => jnana_db::sql::quote_ident(name, engine),
-            None => name.to_string(),
-        };
-        cx.emit(Intent::InsertText(text));
-    }
-
-    /// The shown table's Edit schema tab; `column`: the line to select. None
-    /// for a view.
-    fn edit_schema(&mut self, column: Option<SharedString>, cx: &mut Context<Self>) {
-        if self.kind != ObjectKind::Table {
-            return;
-        }
-        if let Some((connection, schema, name)) = self.object.clone() {
-            cx.emit(Intent::EditSchema { connection, schema, name, column });
-        }
+        (self.place.noun(), details, self.blocked.as_ref())
     }
 
     fn on_connections_event(&mut self, _: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
@@ -420,9 +454,9 @@ impl Inspector {
                         self.stale = true;
                         cx.notify();
                     }
-                    ConnStatus::Connected | ConnStatus::Connecting => {}
-                    // The table stays (it is the query tab's), its details
-                    // come back with the connection.
+                    ConnStatus::Connected | ConnStatus::Connecting => cx.notify(),
+                    // The table stays, its details come back with the
+                    // connection.
                     _ => {
                         self.blocked = Some("Not connected".into());
                         self.stale = false;
@@ -434,13 +468,11 @@ impl Inspector {
         }
     }
 
-    /// The catalog of connection `id` changed (stored, invalidated or dropped). A
-    /// snapshot replacing another means DDL ran or the explorer's Refresh
-    /// was clicked: the details kept for `id` go, and the open tab's part
-    /// is read again. The first snapshot (the tables listed after
-    /// connecting) changes nothing the details were read from, so they stay
-    /// unless the object turns out to be of another kind than assumed (a
-    /// view taken for a table).
+    /// The catalog of connection `id` changed. A snapshot replacing another
+    /// means DDL ran or the explorer's Refresh was clicked: the details kept
+    /// for `id` go, and what is shown is read again. The first snapshot
+    /// changes nothing the details were read from, unless the object turns
+    /// out to be of another kind than assumed.
     fn on_schema_changed(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(snapshot) = SchemaCatalog::global(cx).read(cx).snapshot(id) else {
             // Disconnected: start afresh when it is back.
@@ -455,6 +487,9 @@ impl Inspector {
         if replaced {
             self.forget_connection(id, cx);
         }
+        if self.connection == Some(id) {
+            self.relist_choices(cx);
+        }
         let Some(object) = self.object.clone().filter(|o| o.0 == id) else { return };
         let kind_differs = snapshot.find(&object.1, &object.2).is_some_and(|o| o.kind != self.kind);
         if kind_differs {
@@ -463,13 +498,19 @@ impl Inspector {
         }
         if replaced || kind_differs {
             self.stale = true;
-            cx.notify();
         }
+        cx.notify();
     }
 
-    /// Reads the part the open tab shows, unless it is kept and fresh or
-    /// already being read. Called when the object or the tab changes (and
-    /// on Refresh), never on every render.
+    /// The chosen table is no longer in the tables listed.
+    fn gone(&self, cx: &App) -> bool {
+        let Some((id, schema, name)) = self.object.as_ref().filter(|_| self.chosen) else { return false };
+        SchemaCatalog::global(cx).read(cx).snapshot(*id).is_some_and(|tables| tables.find(schema, name).is_none())
+    }
+
+    /// Reads what the place on show needs, unless it is kept and fresh or
+    /// already being read. Called when the table or the place changes (and on
+    /// Refresh), never on every render.
     fn ensure(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
         let Some(object) = self.object.clone() else { return };
@@ -486,63 +527,83 @@ impl Inspector {
         // Only the first time: the snapshot events keep it current after.
         self.schemas_seen.entry(id).or_insert(snapshot);
         let now = Instant::now();
-        let slot = self.slot;
+        let slots = self.slots;
         let entry = self
             .entries
             .entry(object.clone())
             .or_insert_with(|| Entry::new(TableDetails::empty(&schema, &name, kind), now));
         entry.used = now;
         self.kind = entry.details.kind;
-        let part = self.tab.part();
-        if entry.needs_read(part, now) {
-            let kind = entry.details.kind;
-            let ticket = conn.table_details_part(&schema, &name, kind, part, MetaRequest::now(Some(slot)));
+        // A plain view has neither keys nor indexes.
+        if self.kind == ObjectKind::View && self.place == Place::Keys {
+            self.place = Place::Columns;
+        }
+        // One read at a time, so that clicking through tables leaves one
+        // waiting, not one per part. On PostgreSQL and MySQL it brings every
+        // part; on Oracle the next is asked for when it is back.
+        let parts = self.place.parts();
+        let reading = parts.iter().any(|part| entry.loading[part.index()].is_some());
+        let keyless = |part: DetailsPart| self.kind == ObjectKind::View && part == DetailsPart::Constraints;
+        if !reading && let Some(&part) = parts.iter().find(|part| !keyless(**part) && entry.needs_read(**part, now)) {
+            let ticket = conn.table_details_part(&schema, &name, entry.details.kind, part, MetaRequest::now(Some(slots[part.index()])));
             let key = object.clone();
+            entry.failed[part.index()] = None;
             entry.loading[part.index()] = Some(cx.spawn(async move |this, cx| {
                 let result = ticket.await;
                 _ = this.update(cx, |this, cx| this.part_read(&key, part, result, cx));
             }));
         }
         evict(&mut self.entries, &object);
+        self.relist(cx);
+        if self.place == Place::Keys {
+            ForeignKeys::global(cx).update(cx, |keys, cx| keys.want_all(id, cx));
+        }
         cx.notify();
     }
 
-    /// A read of `part` of `object` ended: keeps what it brought, whichever
-    /// object is shown now, then reads what is shown now if it waited. An
-    /// object forgotten meanwhile (DDL, Refresh of the schema, disconnect)
-    /// drops the late answer.
-    fn part_read(
-        &mut self,
-        object: &InspectedObject,
-        part: DetailsPart,
-        result: Result<Arc<PartialDetails>, MetaError>,
-        cx: &mut Context<Self>,
-    ) {
+    /// A read of `part` of `object` ended: what it brought is kept for that
+    /// object, whichever is shown now. An object forgotten meanwhile drops
+    /// the late answer.
+    fn part_read(&mut self, object: &InspectedObject, part: DetailsPart, result: Result<Arc<PartialDetails>, MetaError>, cx: &mut Context<Self>) {
         if let Some(entry) = self.entries.get_mut(object) {
             entry.loading[part.index()] = None;
             match result {
-                Ok(read) => entry.store(&read, Instant::now()),
+                Ok(read) => {
+                    let now = Instant::now();
+                    entry.store(&read, now);
+                    // The place's next part, once this one is drawn.
+                    let rest = self.place.parts().iter().any(|p| *p != part && entry.needs_read(*p, now));
+                    self.stale |= rest && self.object.as_ref() == Some(object);
+                }
                 // Replaced by a later read in the slot: left unread, asked
                 // again on the next render.
                 Err(MetaError::Superseded) => self.stale = true,
                 Err(e) => entry.failed[part.index()] = Some(e.to_string().into()),
             }
         }
+        if self.object.as_ref() == Some(object) {
+            self.relist(cx);
+            if part == DetailsPart::Columns {
+                self.load_often(cx);
+            }
+        }
         cx.notify();
     }
 
-    /// Refresh (header): reads the open tab's part again now, and every
-    /// other part when its tab is next opened.
+    /// Refresh (head), and Try again: reads what is on show again now, the
+    /// rest when it is next shown.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.object.as_ref().and_then(|o| self.entries.get_mut(o)) {
             entry.refresh();
         }
         self.ensure(cx);
+        self.load_often(cx);
     }
 
     /// Drops what was read (or is being read) on connection `id`.
     fn forget_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.entries.retain(|(conn, _, _), _| *conn != id);
+        self.relist(cx);
         cx.notify();
     }
 
@@ -559,506 +620,93 @@ impl Inspector {
         self.entry().is_some_and(|e| e.have[part.index()])
     }
 
-    fn ddl_text(&self) -> Option<String> {
-        self.has(DetailsPart::Ddl).then(|| self.details().and_then(|d| d.ddl.clone().ok())).flatten()
+    fn reading(&self) -> bool {
+        self.entry().is_some_and(|e| self.place.parts().iter().any(|part| e.loading[part.index()].is_some()))
     }
 
-    fn copy_ddl(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.ddl_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+    /// The keyboard goes back where it was before the panel had it.
+    fn give_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.return_to.take() {
+            Some(focus) => focus.focus(window, cx),
+            None => window.blur(cx),
         }
     }
 
-    fn open_ddl(&mut self, cx: &mut Context<Self>) {
-        if let (Some(text), Some((connection, _, _))) = (self.ddl_text(), self.object.clone()) {
-            cx.emit(Intent::OpenSql { connection, sql: text, run: false });
-        }
-    }
-
-    // ---------------------------------------------------------------------
-    // Rendering
-    // ---------------------------------------------------------------------
-
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, meta): (SharedString, Vec<SharedString>) = match &self.object {
-            Some((_, schema, name)) => (name.clone(), vec![schema.clone(), self.kind.label().into()]),
-            None => ("Details".into(), Vec::new()),
-        };
-        Band::header("inspector-header")
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .when(self.object.is_some(), |this| {
-                        // Full strength: it is what is shown.
-                        this.child(ObjectMark::table(self.kind).front(true))
-                    })
-                    .child(div().flex_none().max_w(relative(0.7)).truncate().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name))
-                    .child(MetaLine::new("inspector-header-meta").items(meta).truncate()),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    // Tables only: a view is a query.
-                    .when(self.object.is_some() && self.kind == ObjectKind::Table, |this| {
-                        this.child(
-                            IconButton::new("inspector-edit-schema", AppIcon::Write, "Edit schema")
-                                .on_click(cx.listener(|this, _, _, cx| this.edit_schema(None, cx))),
-                        )
-                    })
-                    .when(self.object.is_some(), |this| {
-                        let reading = self.entry().is_some_and(|e| e.loading[self.tab.part().index()].is_some());
-                        this.child(
-                            IconButton::new("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
-                                .loading(reading)
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                        )
-                    })
-                    .child(
-                        IconButton::new("inspector-close", AppIcon::Close, "Close details")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::HideDetails))),
-                    ),
-            )
-    }
-
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_places(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        // Counts only for parts already read: an unread tab has no number yet.
-        let details = self.details().cloned();
-        let (indexes, constraints) = (self.has(DetailsPart::Indexes), self.has(DetailsPart::Constraints));
-        let count = |n: Option<usize>| {
-            n.map(|n| div().ml(rems(0.375)).text_xs().text_color(muted).child(n.to_string()))
-        };
-        let selected = InspectorTab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0);
-        let entity = cx.entity().downgrade();
-        // Small tabs, as drawn, so all four fit the pane's default width;
-        // a narrower pane scrolls the last ones.
+        let count = |n: Option<usize>| n.map(|n| div().ml(rems(0.375)).text_xs().text_color(muted).child(n.to_string()));
+        let places: Vec<Place> = [Some(Place::Columns), (self.kind != ObjectKind::View).then_some(Place::Keys), Some(Place::Ddl)].into_iter().flatten().collect();
+        let selected = places.iter().position(|place| *place == self.place).unwrap_or(0);
+        let tabs: Vec<Tab> = places
+            .iter()
+            .map(|place| match place {
+                Place::Columns => Tab::new().small().label("Columns"),
+                Place::Keys => Tab::new().small().label("Keys & indexes").children(count(self.key_count(cx))),
+                Place::Ddl => Tab::new().small().label("DDL"),
+            })
+            .collect();
         TabBar::new("inspector-tabs")
             .w_full()
             .small()
             .selected_index(selected)
-            .child(Tab::new().small().label("Columns"))
-            .child(
-                Tab::new()
-                    .small()
-                    .label("Indexes")
-                    .children(count(details.as_ref().filter(|_| indexes).map(|d| d.indexes.len()))),
-            )
-            .child(
-                Tab::new()
-                    .small()
-                    .label("Constraints")
-                    .children(count(details.as_ref().filter(|_| constraints).map(|d| d.listed_constraints().count()))),
-            )
-            .child(Tab::new().small().label("DDL"))
-            .on_click(move |ix, _, cx| {
-                if let Some(tab) = InspectorTab::ALL.get(*ix).copied() {
-                    _ = entity.update(cx, |this, cx| {
-                        if this.tab != tab {
-                            this.tab = tab;
-                            // Read its part when next rendered, unless kept.
-                            this.stale = true;
-                        }
-                        cx.notify();
-                    });
+            .children(tabs)
+            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                if let Some(place) = places.get(*ix).filter(|place| **place != this.place) {
+                    this.place = *place;
+                    // Read what it needs when next rendered, unless kept.
+                    this.stale = true;
                 }
-            })
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
-    /// A short muted message in the body, in place of the open tab's
-    /// content: nothing selected, not connected, reading, or failed. The DDL
-    /// tab shows its own reading state.
-    fn render_message(&self, cx: &App) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let failed = |title: String, e: SharedString| {
-            v_flex()
-                .p_3()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_sm()
-                        .child(Icon::new(AppIcon::Error).small().text_color(theme.danger))
-                        .child(title),
-                )
-                .child(div().text_xs().text_color(theme.danger).child(e))
-                .into_any_element()
+    /// What stands in the content's place while there is none.
+    fn message(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some((id, _, name)) = self.object.clone() else {
+            let empty = EmptyState::new("inspector-nothing", AppIcon::Table, "No table yet").description("Open a table, or choose one here.");
+            let choose = cx.listener(|this, _, window, cx| this.open_chooser(window, cx));
+            return Some(match self.connection {
+                Some(_) => empty.action("inspector-nothing-choose", "Choose a table", choose).into_any_element(),
+                None => empty.into_any_element(),
+            });
         };
-        if self.object.is_none() {
+        if self.gone(cx) {
+            let follow = cx.listener(move |_, _, _, cx| cx.emit(Intent::FollowTabs { connection: id }));
             return Some(
-                div().p_3().text_sm().text_color(muted).child("Select a table to see its details.").into_any_element(),
+                EmptyState::new("inspector-gone", AppIcon::Table, format!("{name} is no longer there"))
+                    .description("It was dropped or renamed.")
+                    .action("inspector-gone-follow", "Follow tabs", follow)
+                    .into_any_element(),
             );
         }
-        if let Some(e) = &self.blocked {
-            return Some(failed("Couldn’t load details".into(), e.clone()));
+        if self.blocked.is_some() {
+            if matches!(self.connections.read(cx).status(id), ConnStatus::Connecting) {
+                return Some(LoadingRow::new("Connecting…").id("inspector-loading").into_any_element());
+            }
+            let connect = cx.listener(move |_, _, _, cx| cx.emit(Intent::OpenConnection(id)));
+            return Some(
+                EmptyState::new("inspector-offline", AppIcon::Connections, "Not connected")
+                    .description("The details are read from the server.")
+                    .action("inspector-connect", "Connect", connect)
+                    .into_any_element(),
+            );
         }
-        let part = self.tab.part();
-        if let Some(e) = self.entry().and_then(|entry| entry.failed[part.index()].clone()) {
-            return Some(failed(format!("Couldn’t load {}", self.tab.noun()), e));
+        let noun = self.place.noun();
+        let failed = self.entry().and_then(|entry| self.place.needs().iter().find_map(|part| entry.failed[part.index()].clone()));
+        if let Some(why) = failed {
+            let copied = why.to_string();
+            let note = ErrorNote::new("inspector-failed", format!("Couldn’t read the {noun} of {name}"))
+                .body(why)
+                .fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx)))
+                .quiet_action("Copy error", move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copied.clone())));
+            return Some(div().p_3().child(note).into_any_element());
         }
-        if self.has(part) || part == DetailsPart::Ddl {
+        // The definition says itself that it is on its way.
+        if self.place == Place::Ddl || self.place.needs().iter().all(|part| self.has(*part)) {
             return None;
         }
-        Some(LoadingRow::new(format!("Loading {}…", self.tab.noun())).id("inspector-loading").into_any_element())
-    }
-
-    /// "From tab orders, the last table tab you used" and Go to tab, under
-    /// the inspector's tabs while a regular query tab is in front.
-    fn render_from_tab(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.from_tab.clone()?;
-        let theme = cx.theme();
-        Some(
-            Band::sub_header("inspector-from-tab")
-                .filled()
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .flex_1()
-                        .child(div().flex_none().child("From tab\u{a0}"))
-                        .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().text_color(theme.foreground).child(tab))
-                        .child(div().min_w_0().truncate().child(", the last table tab you used")),
-                )
-                .child(
-                    Button::new("inspector-go-to-tab")
-                        .ghost()
-                        .xsmall()
-                        .accessibility_label("Go to tab")
-                        .child(div().text_color(theme.primary).child("Go to tab"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::GoToTab(TabTarget::LastTableTab)))),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The bar over the column list: the count, and Copy all names (which
-    /// says what it copied for a moment).
-    fn render_columns_bar(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let n = d.columns.len();
-        let count = format!("{} column{}", fmt::count(n as u64), if n == 1 { "" } else { "s" });
-        let action: AnyElement = match &self.copied_names {
-            Some((copied, _)) => h_flex()
-                .id("inspector-copied-names")
-                .test_support()
-                .h(rems(1.5))
-                .px_2()
-                .gap_1p5()
-                .text_xs()
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(theme.success)
-                .child(Icon::new(AppIcon::Copied).xsmall())
-                .child(format!("Copied {} name{}", fmt::count(*copied as u64), if *copied == 1 { "" } else { "s" }))
-                .into_any_element(),
-            None => IconButton::labelled("inspector-copy-names", AppIcon::Copy, "Copy all names")
-                .tooltip("Copy all column names, comma-separated")
-                .when(n == 0, |b| b.disabled_because("no columns"))
-                .on_click(cx.listener(|this, _, _, cx| this.copy_all_names(cx)))
-                .into_any_element(),
-        };
-        h_flex()
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .pl(rems(0.75))
-            .pr(rems(0.375))
-            .justify_between()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().text_xs().text_color(theme.muted_foreground).child(count))
-            .child(action)
-            .into_any_element()
-    }
-
-    /// The columns, only the rows in sight built (every row is one height).
-    fn render_columns(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
-        uniform_list("inspector-columns", d.columns.len(), cx.processor(|this, range, _, cx| this.column_rows(range, cx)))
-            .size_full()
-            .py(rems(0.375))
-            .into_any_element()
-    }
-
-    fn column_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(d) = self.details().cloned() else { return Vec::new() };
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let mono = theme.mono_font_family.clone();
-        let entity = cx.entity().downgrade();
-        let can_insert = self.can_insert;
-        d.columns[range.start.min(d.columns.len())..range.end.min(d.columns.len())]
-            .iter()
-            .map(|c| {
-                let group: SharedString = format!("inspector-col-{}", c.name).into();
-                let name = c.name.clone();
-                let (copy_name, insert_name, click_name) = (name.clone(), name.clone(), name.clone());
-                let (insert_entity, click_entity, menu_entity) = (entity.clone(), entity.clone(), entity.clone());
-                let key = if c.primary_key {
-                    "PK"
-                } else if d.is_foreign_key(&c.name) {
-                    "FK"
-                } else {
-                    ""
-                };
-                h_flex()
-                    .id(ElementId::Name(group.clone()))
-                    .test_support()
-                    .group(group.clone())
-                    .relative()
-                    .w_full()
-                    .h(rems(1.75))
-                    .px(rems(0.75))
-                    .gap_2()
-                    .text_sm()
-                    .hover(|style| style.bg(theme.list_hover))
-                    // Double-clicking a column puts its name in the editor;
-                    // where there is none (a table tab, phase 22), it opens
-                    // Edit schema on that column (phase 35).
-                    .on_click(move |event, _, cx| {
-                        if event.click_count() == 2 {
-                            _ = click_entity.update(cx, |this, cx| {
-                                if can_insert {
-                                    this.insert_name(&click_name, cx)
-                                } else {
-                                    this.edit_schema(Some(click_name.clone().into()), cx)
-                                }
-                            });
-                        }
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(rems(1.))
-                            .text_size(rems(0.625))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(theme.warning)
-                            .child(key),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
-                    // A long type gives way before the name does. Both give
-                    // way to the row's actions while it is hovered.
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(0.45))
-                            .truncate()
-                            .font_family(mono.clone())
-                            .text_xs()
-                            .text_color(muted)
-                            .group_hover(group.clone(), |style| style.invisible())
-                            .child(c.data_type.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(rems(3.25))
-                            .text_right()
-                            .text_xs()
-                            .text_color(muted)
-                            .group_hover(group.clone(), |style| style.invisible())
-                            .child(if c.nullable { "null" } else { "not null" }),
-                    )
-                    .child(
-                        h_flex()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(rems(0.375))
-                            .gap_0p5()
-                            .invisible()
-                            .group_hover(group.clone(), |style| style.visible())
-                            .child(
-                                IconButton::new(format!("inspector-copy-name-{}", c.name), AppIcon::Copy, format!("Copy name {}", c.name))
-                                    .tooltip("Copy name")
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
-                                    }),
-                            )
-                            .when(can_insert, |row| {
-                                row.child(
-                                    IconButton::new(format!("inspector-insert-{}", c.name), AppIcon::Insert, format!("Insert {} at the cursor", c.name))
-                                        .tooltip("Insert at cursor\nor double-click the name")
-                                        .on_click(move |_, _, cx| {
-                                            _ = insert_entity.update(cx, |this, cx| this.insert_name(&insert_name, cx));
-                                        }),
-                                )
-                            }),
-                    )
-                    .when_some(c.default.clone(), |this, default| {
-                        let tip: SharedString = format!("{} · default {default}", c.name).into();
-                        this.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    })
-                    .context_menu(move |menu, _, _| {
-                        let insert = menu_entity.clone();
-                        let (copy_name, insert_name) = (name.clone(), name.clone());
-                        let menu = menu.item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
-                        }));
-                        if !can_insert {
-                            return menu;
-                        }
-                        menu.item(PopupMenuItem::new("Insert at cursor").on_click(move |_, _, cx| {
-                            _ = insert.update(cx, |this, cx| this.insert_name(&insert_name, cx));
-                        }))
-                    })
-                    .into_any_element()
-            })
-            .collect()
-    }
-
-    fn block(id: String, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
-        v_flex()
-            .id(ElementId::Name(id.into()))
-            .gap(rems(0.375))
-            .px(rems(0.75))
-            .py(rems(0.625))
-            .border_b_1()
-            .border_color(cx.theme().border)
-    }
-
-    fn render_indexes(&self, d: &TableDetails, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let mono = theme.mono_font_family.clone();
-        if d.indexes.is_empty() {
-            return div().p_3().text_sm().text_color(muted).child("No indexes").into_any_element();
-        }
-        v_flex()
-            .children(d.indexes.iter().map(|ix| {
-                Self::block(format!("inspector-index-{}", ix.name), cx)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_xs().child(ix.name.clone()))
-                            .children(ix.size_bytes.map(|b| div().flex_none().text_xs().text_color(muted).child(fmt::bytes(b)))),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(jnana_ui::system::Tag::new(ix.kind_label()).tone(jnana_ui::Tone::Normal))
-                            .children(ix.method.clone().map(|m| div().flex_none().child(m)))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(mono.clone())
-                                    .child(format!("({})", ix.columns)),
-                            ),
-                    )
-            }))
-            .into_any_element()
-    }
-
-    fn render_constraints(&self, d: &TableDetails, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let mono = theme.mono_font_family.clone();
-        if d.listed_constraints().next().is_none() {
-            return div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child("No constraints")
-                .into_any_element();
-        }
-        v_flex()
-            .children(d.listed_constraints().map(|c| {
-                Self::block(format!("inspector-constraint-{}", c.name), cx)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(jnana_ui::system::Tag::new(c.kind.label()).tone(jnana_ui::Tone::Normal))
-                            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_xs().child(c.name.clone())),
-                    )
-                    .child(
-                        div()
-                            .font_family(mono.clone())
-                            .text_xs()
-                            .line_height(rems(1.))
-                            .text_color(muted)
-                            .children(c.definition.lines().map(|l| div().child(l.to_string()))),
-                    )
-            }))
-            .into_any_element()
-    }
-
-    fn render_ddl(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
-        let reading = !self.has(DetailsPart::Ddl);
-        let composed = self
-            .object
-            .as_ref()
-            .and_then(|o| self.connections.read(cx).profile(o.0))
-            .is_some_and(|p| p.engine.capabilities().ddl_source == jnana_db::DdlSource::Composed);
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let bar = h_flex()
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .pl(rems(0.75))
-            .pr(rems(0.375))
-            .gap_1()
-            .text_xs()
-            .text_color(muted)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_1().min_w_0().truncate().child(match d.ddl {
-                _ if reading => "Reading the server’s definition…",
-                // PostgreSQL has no DDL function: Jnana composes it.
-                Ok(_) if composed => "Built from the catalog",
-                Ok(_) => "The server’s own definition",
-                Err(_) => "Definition unavailable",
-            }))
-            .child(
-                Button::new("inspector-copy-ddl")
-                    .ghost()
-                    .xsmall()
-                    .label("Copy")
-                    .disabled(d.ddl.is_err() || reading)
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_ddl(cx))),
-            )
-            .child(
-                Button::new("inspector-open-ddl")
-                    .ghost()
-                    .xsmall()
-                    .label("Open in tab")
-                    .disabled(d.ddl.is_err() || reading)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_ddl(cx))),
-            );
-        let body = match &d.ddl {
-            _ if reading => LoadingRow::new("Loading DDL…").id("inspector-ddl-loading").into_any_element(),
-            Ok(_) => div()
-                .flex_1()
-                .min_h_0()
-                .bg(theme.background)
-                .child(Editor::new(&self.ddl).readonly(true).bordered(false).h(relative(1.)))
-                .into_any_element(),
-            Err(e) => div().p_3().text_xs().text_color(theme.danger).child(e.clone()).into_any_element(),
-        };
-        v_flex().flex_1().min_h_0().child(bar).child(body).into_any_element()
-    }
-
-    fn render_footer(&self, d: &TableDetails, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        let mut first = Vec::new();
-        if let Some(n) = d.row_estimate {
-            first.push(format!("{} rows", fmt::estimate(n)));
-        }
-        if let Some(b) = d.size_bytes {
-            first.push(fmt::bytes(b));
-        }
-        let refs = d.references();
-        v_flex()
-            .flex_none()
-            .gap_1()
-            .px(rems(0.75))
-            .py(rems(0.625))
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .border_t_1()
-            .border_color(theme.border)
-            .when(!first.is_empty(), |this| this.child(MetaLine::new("inspector-footer-facts").items(first)))
-            .when(!refs.is_empty(), |this| this.child(div().truncate().child(format!("References {}", refs.join(", ")))))
+        Some(LoadingRow::new(format!("Reading the {noun}…")).id("inspector-loading").into_any_element())
     }
 }
 
@@ -1068,14 +716,17 @@ impl Inspector {
 impl Inspector {
     pub fn show_loaded(&mut self, connection: Uuid, details: TableDetails, cx: &mut Context<Self>) {
         let object: InspectedObject = (connection, details.schema.clone().into(), details.name.clone().into());
+        self.connection = Some(connection);
+        self.take(Some(object.clone()), cx);
         self.kind = details.kind;
         self.stale = false;
         self.blocked = None;
         let now = Instant::now();
         let mut entry = Entry::new(details.clone(), now);
         entry.store(&PartialDetails { details, parts: DetailsPart::ALL.to_vec() }, now);
-        self.entries.insert(object.clone(), entry);
-        self.object = Some(object);
+        self.entries.insert(object, entry);
+        self.relist(cx);
+        self.load_often(cx);
         cx.notify();
     }
 
@@ -1098,65 +749,59 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
+        if self.moved {
+            self.moved = false;
+            self.columns.find.update(cx, |find, cx| find.set_value("", window, cx));
+        }
         if self.stale {
             self.ensure(cx);
         }
-        let part = self.tab.part();
-        if part == DetailsPart::Ddl {
-            let text = self.ddl_text().unwrap_or_default();
-            if self.ddl_in_editor.as_deref() != Some(text.as_str()) {
-                self.ddl.update(cx, |editor, cx| editor.set_value(text.clone(), window, cx));
-                self.ddl_in_editor = Some(text);
-            }
+        self.recount(cx);
+        self.name_filter(window, cx);
+        if self.place == Place::Ddl {
+            self.fill_ddl(window, cx);
         }
+        let message = self.message(cx);
+        let content = match (self.details().cloned(), self.place) {
+            _ if message.is_some() => None,
+            (Some(d), Place::Columns) => Some(self.render_columns(&d, cx)),
+            (Some(d), Place::Keys) => Some(self.render_keys(&d, cx)),
+            (Some(d), Place::Ddl) => Some(self.render_ddl(&d, cx)),
+            (None, _) => None,
+        };
+        let head = self.render_head(cx);
+        let why = self.render_why(cx);
+        let tabs = (self.object.is_some() && !self.gone(cx)).then(|| self.render_places(cx));
+        let foot = content.is_some().then(|| self.render_foot(cx)).flatten();
+        let list = self.chooser.open.then(|| self.render_chooser(cx));
         let theme = cx.theme();
         let (bg, fg) = (theme.sidebar, theme.sidebar_foreground);
-        let header = self.render_header(cx).into_any_element();
-        let message = self.render_message(cx);
-        let details = self.details().cloned();
-        let tabs = self.object.is_some().then(|| self.render_tabs(cx).into_any_element());
-        let from_tab = self.object.is_some().then(|| self.render_from_tab(cx)).flatten();
-        // The open tab's content once its part is read (the DDL tab shows its
-        // own reading state); the footer has what the parts read so far tell.
-        let content_shown = message.is_none() && details.is_some();
-        let columns_bar = match (&details, self.tab) {
-            (Some(d), InspectorTab::Columns) if content_shown => Some(self.render_columns_bar(d, cx)),
-            _ => None,
-        };
-        let (content, footer) = match &details {
-            Some(d) if self.blocked.is_none() => {
-                let content = content_shown.then(|| match self.tab {
-                    InspectorTab::Columns => self.render_columns(d, cx),
-                    InspectorTab::Indexes => self.render_indexes(d, cx),
-                    InspectorTab::Constraints => self.render_constraints(d, cx),
-                    InspectorTab::Ddl => self.render_ddl(d, cx),
-                });
-                let footer = (d.row_estimate.is_some() || d.size_bytes.is_some() || !d.references().is_empty())
-                    .then(|| self.render_footer(d, cx).into_any_element());
-                (content, footer)
-            }
-            _ => (None, None),
-        };
-        // The DDL editor and the column list scroll themselves.
-        let scrolls_itself = matches!(self.tab, InspectorTab::Ddl | InspectorTab::Columns) && content.is_some();
-        v_flex()
+        let panel = v_flex()
+            .id("inspector")
+            .relative()
             .size_full()
             .min_w_0()
             .bg(bg)
             .text_color(fg)
-            .child(header)
+            // Before the panel takes the keyboard, where it was.
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.remember_focus(window, cx)))
+            .child(head)
+            .children(why)
             .children(tabs)
-            .children(from_tab)
-            .children(columns_bar)
-            .children(message)
-            .children(content.map(|content| {
-                if scrolls_itself {
-                    v_flex().flex_1().min_h_0().child(content).into_any_element()
-                } else {
-                    div().id("inspector-body").flex_1().min_h_0().overflow_y_scroll().child(content).into_any_element()
-                }
-            }))
-            .children(footer)
+            .child(v_flex().flex_1().min_h_0().w_full().children(message).children(content))
+            .children(foot);
+        panel.when_some(list, |panel, list| self.with_chooser(panel, list, cx))
+    }
+}
+
+impl Inspector {
+    fn remember_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = [&self.columns.find, &self.chooser.field]
+            .into_iter()
+            .any(|field| gpui_kit::Focusable::focus_handle(field.read(cx), cx).is_focused(window));
+        if !typing && let Some(focus) = window.focused(cx) {
+            self.return_to = Some(focus);
+        }
     }
 }
 

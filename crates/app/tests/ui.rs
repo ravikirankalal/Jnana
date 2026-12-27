@@ -107,6 +107,12 @@ fn dock_menu_moves_the_output_panel(cx: &mut TestAppContext) {
         let grid = w.find("results-grid").bounds();
         assert!(grid.left() > bottom.left() + gpui_kit::px(300.), "beside the editor: {grid:?} vs {bottom:?}");
         assert!(grid.top() < bottom.top(), "level with the editor");
+        // Board "table-result-bar": at its usual width the panel at the right
+        // has every command, Export among them (it had none before).
+        for id in ["raw-results", "copy-results", "copy-as", "export"] {
+            let command = w.find(id).bounds();
+            assert!(command.bottom() <= grid.top() && command.right() <= w.find("panel-options").bounds().left(), "{id} on the result's tabs: {command:?}");
+        }
     });
 
     ui.click(cx, "panel-options");
@@ -710,16 +716,17 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
     assert!(ui.run_requests(cx, &query).is_empty());
 }
 
-/// Phase 22 (TT3): Open as query, at the path row's end, opens the table
-/// query in a new query tab on the same connection, not run; the table tab
-/// stays as it was.
+/// Phase 22 (TT3): Open as query (the menus and the palette; no button in the
+/// path row) opens the table query in a new query tab on the same connection,
+/// not run; the table tab stays as it was.
 #[gpui_kit::test]
 fn open_as_query_opens_the_table_query_in_a_query_tab_not_run(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let table = ui.open_table(cx, "public", "orders");
     let sql = table_query(cx, &table);
-    ui.look(cx, |w, _| assert_eq!(w.find("open-as-query").label(), Some("Open as query, the table query in a new query tab, not run")));
-    ui.click(cx, "open-as-query");
+    ui.look(cx, |w, _| assert!(shown(w, "show-schema") && !shown(w, "open-as-query")));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::OpenAsQuery, window, cx)));
     let query = ui.front(cx);
     assert_ne!(query, table);
     query.read_with(cx, |t, cx| {
@@ -790,13 +797,10 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "inspector-copy-names")));
     ui.click(cx, "inspector-copy-names");
     assert_eq!(ui.clipboard(cx).as_deref(), Some("id, customer_id, status, Placed At"));
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "inspector-copied-names"));
-        assert!(!shown(w, "inspector-copy-names"));
-    });
+    ui.look(cx, |w, _| assert_eq!(w.find("inspector-copy-names").label(), Some("Copied all names")));
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
-    ui.look(cx, |w, _| assert!(shown(w, "inspector-copy-names")));
+    ui.look(cx, |w, _| assert_eq!(w.find("inspector-copy-names").label(), Some("Copy all column names")));
 
     // A row's actions show while it is hovered.
     let row = ElementId::Name("inspector-col-status".into());
@@ -1015,15 +1019,17 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     assert_eq!(view(cx), (SidebarView::Scripts, true));
 }
 
-/// About Jnana is the rail's first item, its mark whole, and with the panel
-/// hidden the connection's engine mark sits between it and Connections.
+/// About Jnana stands at the rail's foot, its mark whole; the views start at
+/// the top, with the panel hidden under the connection's engine mark.
 #[gpui_kit::test]
-fn about_jnana_heads_the_rail_with_the_connection_under_it(cx: &mut TestAppContext) {
+fn about_jnana_is_at_the_foot_of_the_rail(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.look(cx, |w, _| {
         let (rail, about, connections) = (w.find("sidebar-rail").bounds(), w.find("brand-mark").bounds(), w.find("rail-connections").bounds());
         assert_eq!(w.find("brand-mark").label(), Some("About Jnana"));
-        assert!(about.top() >= rail.top() && about.bottom() <= connections.top(), "the mark is first: {about:?} {connections:?}");
+        let gap = gpui_kit::px(12.);
+        assert!(about.bottom() <= rail.bottom() && about.bottom() > rail.bottom() - gap, "the mark is at the foot: {about:?} {rail:?}");
+        assert!(connections.top() >= rail.top() && connections.top() < rail.top() + gap, "the views start at the top: {connections:?}");
         assert_eq!(w.find("brand-mark-glyph").bounds().size.height, gpui_kit::px(28.));
         for edge in ["brand-mark-glyph-left-edge", "brand-mark-glyph-right-edge"] {
             assert!(w.find(edge).visible(), "the mark's sides are cut off");
@@ -1037,7 +1043,7 @@ fn about_jnana_heads_the_rail_with_the_connection_under_it(cx: &mut TestAppConte
     ui.press(cx, "secondary-b");
     ui.look(cx, |w, _| {
         let (about, engine, connections) = (w.find("brand-mark").bounds(), w.find("rail-connection").bounds(), w.find("rail-connections").bounds());
-        assert!(about.bottom() <= engine.top() && engine.bottom() <= connections.top(), "Jnana, then the connection: {about:?} {engine:?} {connections:?}");
+        assert!(engine.bottom() <= connections.top() && connections.bottom() <= about.top(), "the connection, the views, Jnana: {engine:?} {connections:?} {about:?}");
     });
 }
 

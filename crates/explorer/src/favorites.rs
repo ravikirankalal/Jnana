@@ -109,6 +109,24 @@ fn edit<R>(cx: &mut App, change: impl FnOnce(&mut FavoriteTables) -> R) -> R {
     result
 }
 
+/// The pinned columns of a table, in the order they were pinned (Table
+/// details; kept in the same file as the favorite tables).
+pub(crate) fn pinned_columns(connection: Uuid, schema: &str, table: &str, cx: &mut App) -> Vec<String> {
+    ensure_loaded(cx);
+    list(cx).map(|l| l.pinned_columns(connection, schema, table).map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// Pins the column, or unpins it; every window follows.
+pub(crate) fn toggle_column_pin(connection: Uuid, schema: &str, table: &str, column: &str, cx: &mut App) {
+    edit(cx, |list| list.toggle_column(connection, schema, table, column));
+}
+
+/// Calls `then` whenever the favorites or the pinned columns change.
+pub(crate) fn on_change<T: 'static>(cx: &mut Context<T>, then: impl FnMut(&mut T, &mut Context<T>) + 'static) -> Subscription {
+    ensure_loaded(cx);
+    cx.observe_global::<Favorites>(then)
+}
+
 /// Loads the favorites and rebuilds the explorer's tree whenever they change.
 /// When the front table tab's table is the selection, it is bound again, so
 /// unstarring it moves the selection from its Favorites row to its schema row.

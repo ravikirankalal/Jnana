@@ -135,17 +135,20 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     fake.release();
     for _ in 0..400 {
         cx.run_until_parked();
-        if check(cx, &tabs[4]) == "started" && fake.started().len() == 5 {
+        if check(cx, &tabs[4]) == "started" && fake.started().len() >= 5 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(check(cx, &tabs[4]), "started");
+    let started = fake.started();
     assert_eq!(
-        fake.started(),
+        started[..5],
         ["objects", "public.t1", "public.t5", "public.t5", "foreign keys of public"],
         "nothing read for the tabs passed; the keys once, after everything in hand"
     );
+    // The fake answers part by part: Table details' next one may follow.
+    assert!(started[5..].iter().all(|read| read == "public.t5"), "{started:?}");
 }
 
 #[gpui_kit::test]

@@ -21,6 +21,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Keycap::text", &["plain"]),
     ("SectionHeader::new", &["meta", "foldable", "band", "large"]),
     ("LoadingRow::new", &["id", "detail", "elapsed"]),
+    ("Spinner::new", &["icon", "tone", "accent", "primary", "xsmall", "small", "with_size"]),
     ("LinkButton::new", &["detail", "on_click"]),
     ("CommitBar::new", &["prompt", "narrow", "busy", "waiting", "left", "keeps", "on_roll_back", "on_commit"]),
     ("RollbackClock::new", &["if_left_open", "margin", "keeps"]),
@@ -79,11 +80,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "named", "loading", "on_menu_open_change"],
-    ),
-    (
-        "IconButton::in_bar_end",
-        &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change", "hue", "tone", "primary", "dot", "dot_says"],
+        &["primary", "primary_on", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "tone", "named", "loading", "on_menu_open_change"],
     ),
     (
         "IconButton::in_title_bar",
@@ -102,7 +99,6 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("IconButton::brand_in_rail", &["pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("CountBadge::new", &["in_row"]),
-    ("RevealLabel::new", &["out", "strong", "hue"]),
     ("ColumnHeader::new", &["points_to", "pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
     ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
     ("docked_split", &["panel"]),
@@ -264,6 +260,12 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ChangePlan::new", &["within", "folded", "nothing", "on_go"]),
     ("PlanStep::new", &["does", "warns", "state", "said", "waits", "unknown", "refused", "fix", "lit"]),
     ("PickList::new", &["heading", "item", "data_type", "unfit", "lit", "note", "on_pick"]),
+    // Phase 38: Table details' columns, its head and the list that opens.
+    ("ColumnRow::new", &["key", "leads_to", "action", "pinned", "selected", "on_click"]),
+    ("ColumnsHeading::new", &["meta", "foldable"]),
+    ("LeadsTo::new", &[]),
+    ("ObjectHead::new", &["meta", "choosing", "shortcut", "command"]),
+    ("FindList::new", &["empty", "said", "scroll"]),
     ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "foot", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];
 

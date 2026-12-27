@@ -1,6 +1,6 @@
 //! What is under the query tab row: the path bar (connection / database /
-//! schema, the editor tools, Open as query) and the document body with the
-//! inspector at its right edge.
+//! schema, the editor tools, Show schema), the document body with the
+//! inspector at its right edge, and what Open as query does.
 //!
 //! Not here: the title bar and the tab row (tab_chrome.rs), the tab's own
 //! editor and output (jnana-query), the inspector's content (jnana-explorer).
@@ -129,14 +129,8 @@ impl Workspace {
                 .gap_1()
                 .items_center()
                 .child(
-                    IconButton::in_bar_end("show-schema", AppIcon::SchemaMap, "Show schema")
+                    IconButton::in_bar("show-schema", AppIcon::SchemaMap, "Show schema")
                         .on_click(self.listener_for(ShellCommand::ShowSchema, cx)),
-                )
-                .child(
-                    IconButton::in_bar_end("open-as-query", AppIcon::Query, "Open as query")
-                        .hue(jnana_ui::Accent::TabQuery)
-                        .tooltip("Open as query · the table query in a new query tab, not run")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_as_query(window, cx))),
                 )
         } else {
             self.render_editor_tools(wrap, finding, &theme, cx)
@@ -171,7 +165,8 @@ impl Workspace {
         )
     }
 
-    /// Open as query (phase 22): the table tab in front's table query in a
+    /// Open as query (phase 22; the tab's and the bar end's menus, the
+    /// palette): the table tab in front's table query in a
     /// new query tab on its connection, not run. A no-op unless a table tab
     /// is in front.
     pub fn open_as_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -30,6 +30,7 @@ fn column(schema: &str, table: &str, name: &str, primary: bool) -> CatalogColumn
         default: None,
         bind_type: None,
         generated: false,
+        comment: None,
     };
     (schema.into(), table.into(), column)
 }

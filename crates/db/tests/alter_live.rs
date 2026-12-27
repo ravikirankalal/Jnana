@@ -1,6 +1,7 @@
 //! Schema changes on the local servers (`dev/start-dbs.sh`): every change
 //! read back, a failure in the middle, a lock held by another session, and a
-//! MySQL change that neither loses a definition nor alters a value. Run with
+//! MySQL change that neither loses a definition nor alters a value; and what
+//! the Table details read says of a table, its comments among it. Run with
 //! `JNANA_LIVE_TESTS=1`.
 //!
 //! Not here: the statements themselves, without a server (`alter.rs`).
@@ -9,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jnana_db::{
-    ActivityLog, ApplyOutcome, ApplyReport, Borrower, ColumnDefault, Connection, ConnectionProfile, Draft, DraftLine, Engine, Gated,
-    KeyKind, Lease, MetaRequest, NewKey, Outcome, RunRequest, StepState, TableSchema,
+    ActivityLog, ApplyOutcome, ApplyReport, Borrower, ColumnDefault, Connection, ConnectionProfile, DetailsPart, Draft, DraftLine,
+    Engine, Gated, KeyKind, Lease, MetaRequest, NewKey, ObjectKind, Outcome, RunRequest, StepState, TableDetails, TableSchema,
 };
 
 const STEP: Duration = Duration::from_secs(60);
@@ -828,4 +829,94 @@ async fn modify_loses_nothing(engine: Engine) {
         );
     }
     assert_eq!(after.column("code").unwrap().comment.as_deref(), Some("It's a code"));
+}
+
+/// The columns part of a table's details, read afresh.
+async fn details(conn: &Connection, engine: Engine, name: &str, kind: ObjectKind) -> TableDetails {
+    let request = MetaRequest { fresh: true, ..MetaRequest::now(None) };
+    let ticket = conn.table_details_part(schema(engine), &n(engine, name), kind, DetailsPart::Columns, request);
+    step("details", ticket).await.expect("the details").details.clone()
+}
+
+#[test]
+fn live_table_details_bring_comments_defaults_and_expressions() {
+    each(engines(), comments);
+}
+
+async fn comments(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    let oracle = engine == Engine::Oracle;
+    if oracle {
+        sql(&session, "DROP MATERIALIZED VIEW jnana_comment_m").await;
+        sql(&session, "DROP VIEW jnana_comment_v").await;
+    } else {
+        sql(&session, "DROP VIEW IF EXISTS jnana_comment_v").await;
+    }
+    table(&session, engine, "jnana_comment_t").await;
+    let more: &[&str] = match engine {
+        Engine::Postgres => &[
+            "ALTER TABLE jnana_comment_t ADD total integer GENERATED ALWAYS AS (qty * 2) STORED",
+            "ALTER TABLE jnana_comment_t ADD d varchar(10) DEFAULT 'none'",
+            "ALTER TABLE jnana_comment_t ADD seq integer GENERATED ALWAYS AS IDENTITY",
+            "COMMENT ON TABLE jnana_comment_t IS 'It''s a table'",
+            "COMMENT ON COLUMN jnana_comment_t.name IS 'What it is called'",
+        ],
+        Engine::MySql => &[
+            "ALTER TABLE jnana_comment_t ADD total int AS (qty * 2) VIRTUAL",
+            "ALTER TABLE jnana_comment_t ADD d varchar(10) DEFAULT 'none'",
+            "ALTER TABLE jnana_comment_t COMMENT = 'It''s a table'",
+            "ALTER TABLE jnana_comment_t MODIFY name varchar(20) COMMENT 'What it is called'",
+        ],
+        Engine::Oracle => &[
+            "ALTER TABLE jnana_comment_t ADD total NUMBER GENERATED ALWAYS AS (qty * 2) VIRTUAL",
+            "ALTER TABLE jnana_comment_t ADD d VARCHAR2(10) DEFAULT 'none'",
+            "ALTER TABLE jnana_comment_t ADD seq NUMBER GENERATED ALWAYS AS IDENTITY",
+            "COMMENT ON TABLE jnana_comment_t IS 'It''s a table'",
+            "COMMENT ON COLUMN jnana_comment_t.name IS 'What it is called'",
+        ],
+    };
+    for statement in more {
+        let outcome = sql(&session, statement).await;
+        assert!(!matches!(outcome, Outcome::Error(_)), "{statement}: {outcome:?}");
+    }
+
+    let d = details(&conn, engine, "jnana_comment_t", ObjectKind::Table).await;
+    assert_eq!(d.comment.as_deref(), Some("It's a table"), "{engine:?}");
+    let column = |name: &str| d.columns.iter().find(|c| c.name == n(engine, name)).expect("the column");
+    assert_eq!(column("name").comment.as_deref(), Some("What it is called"), "{engine:?}");
+    assert_eq!(column("qty").comment, None, "{engine:?}: none is none, not empty");
+    assert!(column("d").default.as_deref().is_some_and(|v| v.contains("none")), "{engine:?}: {:?}", column("d"));
+    let total = column("total");
+    assert!(total.generated, "{engine:?}: {total:?}");
+    assert!(total.default.as_deref().is_some_and(|v| v.to_ascii_lowercase().contains("qty")), "{engine:?}: {total:?}");
+    if engine != Engine::MySql {
+        assert_eq!(column("seq").default.as_deref(), Some("GENERATED ALWAYS AS IDENTITY"), "{engine:?}");
+    }
+
+    let view = sql(&session, "CREATE VIEW jnana_comment_v AS SELECT id, name FROM jnana_comment_t").await;
+    assert!(!matches!(view, Outcome::Error(_)), "{view:?}");
+    let bare = details(&conn, engine, "jnana_comment_v", ObjectKind::View).await;
+    assert_eq!(bare.comment, None, "{engine:?}: a view with none");
+    // MySQL and MariaDB keep no comment for a view.
+    if engine != Engine::MySql {
+        let on = if oracle { "TABLE" } else { "VIEW" };
+        sql(&session, &format!("COMMENT ON {on} jnana_comment_v IS 'A view'")).await;
+        let seen = details(&conn, engine, "jnana_comment_v", ObjectKind::View).await;
+        assert_eq!(seen.comment.as_deref(), Some("A view"), "{engine:?}");
+    }
+    // A materialized view's comment is kept elsewhere. Making one takes a
+    // privilege the user may lack.
+    if oracle {
+        let made = sql(&session, "CREATE MATERIALIZED VIEW jnana_comment_m AS SELECT id, name FROM jnana_comment_t").await;
+        if matches!(made, Outcome::Error(_)) {
+            eprintln!("skipped, materialized view: {made:?}");
+        } else {
+            sql(&session, "COMMENT ON MATERIALIZED VIEW jnana_comment_m IS 'Kept'").await;
+            let kept = details(&conn, engine, "jnana_comment_m", ObjectKind::MaterializedView).await;
+            assert_eq!(kept.comment.as_deref(), Some("Kept"));
+            sql(&session, "DROP MATERIALIZED VIEW jnana_comment_m").await;
+        }
+    }
+    sql(&session, "DROP VIEW jnana_comment_v").await;
+    sql(&session, if oracle { "DROP TABLE jnana_comment_t PURGE" } else { "DROP TABLE jnana_comment_t" }).await;
 }

@@ -756,9 +756,10 @@ pub fn gather(
         let conn_name: SharedString = names.get(id).cloned().unwrap_or_default().into();
         for tab in &conn.tabs {
             let tab_id = tab.entity_id();
-            let (title, table) = {
+            let (title, (icon, kind)) = {
                 let t = tab.read(cx);
-                (t.title(), t.is_table_tab())
+                let scratch = t.file_path().is_some_and(|path| path == crate::scratch::path(*id, cx));
+                (t.title(), crate::workspace::query_tab_mark(*id, t, scratch, cx))
             };
             // Tabs live for the session: keyed by the tab itself.
             let key = format!("tab:{id}:{}", tab_id.as_u64());
@@ -775,7 +776,8 @@ pub fn gather(
                 meta: meta.into(),
                 connection: Some(*id),
                 conn_name: conn_name.clone(),
-                icon: if table { AppIcon::Table } else { AppIcon::Query },
+                icon,
+                tab: Some(kind),
                 current: is_current,
                 previous: is_previous,
                 used: used(&key),
@@ -842,6 +844,7 @@ pub fn gather(
                 connection: Some(*id),
                 conn_name: conn_name.clone(),
                 icon: AppIcon::for_object(obj.kind),
+                tab: Some(jnana_ui::TabKind::for_object(obj.kind)),
                 open: open_tables.contains(&(obj.schema.clone(), obj.name.clone())),
                 favorite: ix < favorites,
                 used: used(&key),
@@ -892,6 +895,7 @@ fn scratch_items(open: &OpenTabs, names: &HashMap<Uuid, String>, memory: &Memory
                 connection: f.connection,
                 conn_name: conn_name.into(),
                 icon: AppIcon::Scratch,
+                tab: Some(jnana_ui::TabKind::Scratch),
                 used: memory.get(&key).map(|u| u.last),
                 rank: rank as u32,
                 target: Target::File { path: f.path, connection },
@@ -935,6 +939,7 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         env: None,
         mono: false,
         icon: AppIcon::Query,
+        tab: None,
         open: false,
         current: false,
         previous: false,
@@ -1125,6 +1130,7 @@ pub fn file_items(files: &[FileEntry], names: &HashMap<Uuid, String>, memory: &M
                 connection: Some(f.connection),
                 conn_name: names.get(&f.connection).cloned().unwrap_or_default().into(),
                 icon: AppIcon::Scripts,
+                tab: Some(jnana_ui::TabKind::File),
                 used: memory.get(&key).map(|u| u.last),
                 rank: rank as u32,
                 target: Target::File { path: f.path.clone(), connection: f.connection },

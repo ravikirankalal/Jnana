@@ -14,6 +14,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
@@ -21,7 +22,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px, rems,
 };
 use jnana_connections::ConnectionRegistry;
-use jnana_query::QueryTab;
+use jnana_query::{QueryTab, TableTarget};
 use jnana_ui::actions::{CloseTab, ReopenClosedTab};
 use jnana_ui::{AppIcon, IconButton, MarkKind, StateMark, TabKind};
 use uuid::Uuid;
@@ -295,23 +296,38 @@ fn tab_list_menu(
         menu = menu.separator().label("Recently closed");
         for (ix, c) in closed {
             let ws = ws.clone();
-            let icon = match &c {
-                Closed::Table { .. } => AppIcon::Table,
-                Closed::Schema { .. } => AppIcon::SchemaMap,
-                Closed::EditSchema { .. } => AppIcon::Write,
-                Closed::File(_) => AppIcon::Scripts,
-                Closed::Text(_) => AppIcon::Query,
+            // The mark of the tab that comes back. A view is known from the
+            // catalog as last read; unknown, it wears a table's.
+            let (icon, kind) = match &c {
+                Closed::Table { schema, name } => table_mark(connection, &TableTarget::new(schema.clone(), name.clone()), cx),
+                Closed::Schema { .. } => (AppIcon::SchemaMap, TabKind::Schema),
+                Closed::EditSchema { .. } => (AppIcon::Write, TabKind::Schema),
+                Closed::File(_) => (AppIcon::Scripts, TabKind::File),
+                Closed::Text(_) => (AppIcon::Query, TabKind::Query),
             };
-            let title = c.title();
+            let title = SharedString::from(c.title());
+            // What ⌘⇧T reopens: its key shows on the last closed only.
+            let last = Some(ix) == newest;
             let entry = (connection, c);
             // Found again on the click: ⌘⇧T may have reopened another
             // since the list was built, moving the places after it.
-            let item = PopupMenuItem::new(title).icon(Icon::new(icon)).on_click(move |_, window, cx| {
+            // Drawn as an open tab's row, so the icon keeps the tab's size
+            // and the names one line; such a row draws its own key.
+            let item = PopupMenuItem::element(move |window, cx| {
+                let key = last.then(|| Kbd::binding_for_action(&ReopenClosedTab, None, window)).flatten();
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(rems(0.5))
+                    .child(jnana_ui::tab_icon_box(jnana_ui::tab_kind_icon(icon, kind, true, cx)))
+                    .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                    .children(key.map(|key| key.appearance(false).text_color(cx.theme().muted_foreground)))
+            })
+            .on_click(move |_, window, cx| {
                 let entry = entry.clone();
                 _ = ws.update(cx, |ws, cx| ws.reopen_closed(&entry, window, cx));
             });
-            // The last closed is what ⌘⇧T reopens: its key shows on it only.
-            menu = menu.item(if Some(ix) == newest { item.action(Box::new(ReopenClosedTab)) } else { item });
+            menu = menu.item(item);
         }
     }
     menu

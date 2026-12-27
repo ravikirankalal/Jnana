@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -28,7 +27,7 @@ use gpui_kit::{
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
 use jnana_db::{BlockedBy, Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId, UserSession};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, CommitBar, TxnEnding};
+use jnana_ui::system::{Band, CommitBar, Spinner, TxnEnding};
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::messages;
@@ -1154,7 +1153,7 @@ impl QueryTab {
                                 .min_w_0()
                                 .gap_2()
                                 .child(match &panel.replay {
-                                    Replay::Running => Spinner::new().small().color(theme.primary).into_any_element(),
+                                    Replay::Running => Spinner::new().small().primary().into_any_element(),
                                     _ => Icon::new(AppIcon::Reconnect).small().text_color(theme.primary).into_any_element(),
                                 })
                                 .child(

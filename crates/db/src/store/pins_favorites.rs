@@ -77,6 +77,25 @@ impl ColumnPins {
 #[serde(default)]
 pub struct FavoriteTables {
     favorites: Vec<FavoriteTable>,
+    /// The columns pinned in Table details, in the order they were pinned.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    columns: Vec<PinnedColumn>,
+}
+
+/// One pinned column of one connection profile's table. Kept though the
+/// column (or its table) is gone, as a favorite is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedColumn {
+    connection: uuid::Uuid,
+    schema: String,
+    table: String,
+    column: String,
+}
+
+impl PinnedColumn {
+    fn is_of(&self, connection: uuid::Uuid, schema: &str, table: &str) -> bool {
+        self.connection == connection && self.schema == schema && self.table == table
+    }
 }
 
 /// One favorite: a table, view or materialized view of one connection profile.
@@ -159,6 +178,23 @@ impl FavoriteTables {
         }
     }
 
+    /// The pinned columns of a table, in the order they were pinned.
+    pub fn pinned_columns<'a>(&'a self, connection: uuid::Uuid, schema: &'a str, table: &'a str) -> impl Iterator<Item = &'a str> {
+        self.columns.iter().filter(move |c| c.is_of(connection, schema, table)).map(|c| c.column.as_str())
+    }
+
+    /// Pins the column after the others, or unpins it. Returns whether it is
+    /// pinned now.
+    pub fn toggle_column(&mut self, connection: uuid::Uuid, schema: &str, table: &str, column: &str) -> bool {
+        let before = self.columns.len();
+        self.columns.retain(|c| !(c.is_of(connection, schema, table) && c.column == column));
+        if self.columns.len() != before {
+            return false;
+        }
+        self.columns.push(PinnedColumn { connection, schema: schema.into(), table: table.into(), column: column.into() });
+        true
+    }
+
     pub fn len(&self) -> usize {
         self.favorites.len()
     }
@@ -177,15 +213,34 @@ pub struct MovedFavorites {
     moved: Vec<(String, String)>,
     /// `from`'s favorites `to` already had, with their places in the list.
     dropped: Vec<(usize, FavoriteTable)>,
+    /// The pins now under `to` that were `from`'s, and those `to` had.
+    moved_columns: Vec<PinnedColumn>,
+    dropped_columns: Vec<PinnedColumn>,
 }
 
 impl FavoriteTables {
     /// A connection merge (phase 15a): `from`'s favorites become `to`'s, in
     /// place; one both had stays once (`to`'s).
     pub fn move_connection(&mut self, from: uuid::Uuid, to: uuid::Uuid) -> MovedFavorites {
-        let mut moved = MovedFavorites { from, to, moved: Vec::new(), dropped: Vec::new() };
+        let mut moved = MovedFavorites { from, to, moved: Vec::new(), dropped: Vec::new(), moved_columns: Vec::new(), dropped_columns: Vec::new() };
         if from == to {
             return moved;
+        }
+        for mut pin in std::mem::take(&mut self.columns) {
+            if pin.connection == from {
+                pin.connection = to;
+                if self.columns.contains(&pin) {
+                    moved.dropped_columns.push(PinnedColumn { connection: from, ..pin });
+                    continue;
+                }
+                moved.moved_columns.push(pin.clone());
+            } else if moved.moved_columns.contains(&pin) {
+                // `to` had it too, later in the list: it keeps the one place.
+                moved.moved_columns.retain(|c| *c != pin);
+                moved.dropped_columns.push(PinnedColumn { connection: from, ..pin });
+                continue;
+            }
+            self.columns.push(pin);
         }
         let theirs: std::collections::HashSet<(String, String)> =
             self.of(to).map(|f| (f.schema.clone(), f.name.clone())).collect();
@@ -207,6 +262,16 @@ impl FavoriteTables {
     /// Splits a [`FavoriteTables::move_connection`] back: the moved ones are
     /// `from`'s again and the dropped ones return to their places.
     pub fn undo_move(&mut self, moved: &MovedFavorites) {
+        for pin in self.columns.iter_mut() {
+            if moved.moved_columns.contains(pin) {
+                pin.connection = moved.from;
+            }
+        }
+        for pin in &moved.dropped_columns {
+            if !self.columns.contains(pin) {
+                self.columns.push(pin.clone());
+            }
+        }
         for f in self.favorites.iter_mut() {
             if f.connection == moved.to && moved.moved.iter().any(|(s, n)| *s == f.schema && *n == f.name) {
                 f.connection = moved.from;

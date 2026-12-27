@@ -49,6 +49,7 @@ fn acts_on_the_tab(command: ShellCommand) -> bool {
             | C::MoveTabLeft
             | C::MoveTabRight
             | C::ToggleDetails
+            | C::ChooseDetailsTable
             | C::ToggleOutput
             | C::MaximizeOutput
             | C::DockOutput

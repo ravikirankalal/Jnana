@@ -91,6 +91,25 @@ fn the_switcher_lists_the_names_and_a_pick_brings_one_forward(cx: &mut TestAppCo
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(last_id), "the pick is in front");
 }
 
+/// The connection header's engine mark stands beside both lines, centred on
+/// them, and opens the switcher as the name does.
+#[gpui_kit::test]
+fn the_headers_mark_stands_beside_both_lines(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    ui.look(cx, |window, _| {
+        let of = |id: &'static str| window.find(id).bounds();
+        let (header, mark, name, state) = (of("connection-header"), of("connection-header-mark"), of("connection-header-name"), of("connection-header-state"));
+        assert_eq!(mark.size.height, gpui_kit::px(28.));
+        assert!(mark.right() <= name.left() && mark.right() <= state.left(), "{mark:?} {name:?} {state:?}");
+        let lines = (name.top() + state.bottom()) / 2.;
+        assert!((mark.center().y - lines).abs() < gpui_kit::px(3.),"centred on the two: {mark:?} {name:?} {state:?}");
+        assert!(mark.top() >= header.top() && mark.bottom() <= header.bottom());
+    });
+    ui.click(cx, "connection-header-mark");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.switcher_open()));
+}
+
 #[gpui_kit::test]
 fn the_header_names_its_url_and_state_for_assistive_technology(cx: &mut TestAppContext) {
     let ui = boot(cx);

@@ -283,9 +283,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Explain, then Run file at the path bar's right end; while the file
-    /// runs, Run file becomes Cancel (Esc). A single statement runs from the
-    /// editor's gutter (⌘↵, ⌘1–⌘9).
+    /// Explain, then Run (the statement at the cursor, ⌘↵) and Run file
+    /// (⌘⇧↵) at the path bar's right end, both icons; while one of them runs,
+    /// Cancel (Esc) stands in its place. The editor's gutter runs a statement
+    /// too (⌘1–⌘9).
     pub(super) fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         // Rows still loading hold the tab as a statement's run does.
         let running = self.active_tab().is_some_and(|t| t.read(cx).is_running() || t.read(cx).is_paging(cx));
@@ -312,39 +313,53 @@ impl Workspace {
             let (title, lines) = cancel_off.clone().unwrap_or_default();
             // The name carries what the tooltip says, in plain words.
             let name = SharedString::from(format!("Cancel, unavailable. {title}. {}", lines.join(" ")));
-            IconButton::labelled(id, AppIcon::Stop, "Cancel")
+            IconButton::new(id, AppIcon::Stop, "Cancel")
                 .disabled_because("unavailable")
                 .tooltip_lines(title, lines.into_iter().map(SharedString::from))
                 .named(name)
                 .into_any_element()
         };
-        let big = if running_file && cancel_off.is_some() {
-            off_button("cancel-run-off")
-        } else if running_file {
-            // Secondary while it runs: the blue belongs to starting a run.
-            IconButton::labelled("cancel-run", AppIcon::StopFile, "Cancel")
-                .tooltip("Cancel the file run")
+        // Plain while something runs: the blue belongs to starting a run.
+        let cancel = |id: &'static str, tip: &'static str, cx: &mut Context<Self>| {
+            IconButton::in_bar(id, AppIcon::StopFile, "Cancel")
+                .tooltip(tip)
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
                 .into_any_element()
+        };
+        let run = if running && !running_file && cancel_off.is_some() {
+            off_button("cancel-statement-off")
+        } else if running && !running_file {
+            cancel("cancel-statement", "Cancel the statement", cx)
         } else {
-            // The keys are in the tooltip, not on the blue.
-            IconButton::labelled("run-file", AppIcon::Run, "Run file")
+            IconButton::in_bar("run-statement", AppIcon::Run, "Run")
                 .primary()
-                .tooltip("Run all statements in this file")
+                .tooltip("Run · the statement at the cursor")
+                .shortcut(Box::new(RunStatement), Some(QUERY_CONTEXT))
+                .when_some(off, |b, why| b.disabled_because(why))
+                .on_click(self.listener_for(ShellCommand::RunStatement, cx))
+                .into_any_element()
+        };
+        let run_file = if running_file && cancel_off.is_some() {
+            off_button("cancel-run-off")
+        } else if running_file {
+            cancel("cancel-run", "Cancel the file run", cx)
+        } else {
+            // As filled as Run, in a file's colour: a pair that tells apart.
+            IconButton::in_bar("run-file", AppIcon::RunScript, "Run file")
+                .primary_on(jnana_ui::Accent::TabQuery)
+                .tooltip("Run file · all its statements")
                 .shortcut(Box::new(RunScript), Some(QUERY_CONTEXT))
                 .when_some(off, |b, why| b.disabled_because(why))
                 .on_click(self.listener_for(ShellCommand::RunScript, cx))
                 .into_any_element()
         };
-        // A statement runs where Cancel can't stop it: the off Cancel before Explain.
-        let statement_off = (running && !running_file && cancel_off.is_some()).then(|| off_button("cancel-statement-off"));
         h_flex()
             .flex_none()
             .gap_1()
-            .children(statement_off)
             .child(self.render_explain_button(off, cx))
-            .child(big)
+            .child(run)
+            .child(run_file)
             .into_any_element()
     }
 
@@ -654,9 +669,8 @@ impl Workspace {
             .child(div().flex_none().ml(rems(-4. / 15.)).child(self.new_tab_menu_button(cx)));
         // Always the bar's suffix, never inside the scrolling list: the strip
         // is as wide as its tabs, so with room the buttons still follow the
-        // last tab, and with none they stay in sight. Inside the list the
-        // scroll clipped them, so the "+"'s label (which slides out on
-        // hover) was cut off at the strip's edge and never showed.
+        // last tab, and with none they stay in sight (inside the list the
+        // scroll clipped them).
         let commands = h_flex().flex_none().child(new_buttons);
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             // Large tabs: 36px in the 38px bar (decision 9).
@@ -842,6 +856,20 @@ fn query_tab_menu(
 pub(super) fn table_mark(connection: Uuid, target: &TableTarget, cx: &App) -> (AppIcon, jnana_ui::TabKind) {
     let object = SchemaCatalog::global(cx).read(cx).snapshot(connection).and_then(|s| s.find(target.schema(), target.name()).map(|o| o.kind));
     object.map_or((AppIcon::Table, jnana_ui::TabKind::Table), |kind| (AppIcon::for_object(kind), jnana_ui::TabKind::for_object(kind)))
+}
+
+/// What a query or table tab wears in the bar: the scratch file's mark, its
+/// table's or view's, its file's, else a query's.
+pub(crate) fn query_tab_mark(connection: Uuid, tab: &jnana_query::QueryTab, scratch: bool, cx: &App) -> (AppIcon, jnana_ui::TabKind) {
+    if scratch {
+        (AppIcon::Scratch, jnana_ui::TabKind::Scratch)
+    } else if let Some(target) = tab.home_target() {
+        table_mark(connection, target, cx)
+    } else if tab.file_path().is_some() {
+        (AppIcon::Scripts, jnana_ui::TabKind::File)
+    } else {
+        (AppIcon::Query, jnana_ui::TabKind::Query)
+    }
 }
 
 /// A tab's close button: always on the tab in front, in its flow right after

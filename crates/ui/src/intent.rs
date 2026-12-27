@@ -33,6 +33,15 @@ pub enum Intent {
     ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
     /// Close the inspector.
     HideDetails,
+    /// A table was chosen in Table details itself: it stays shown whatever
+    /// tab comes to the front.
+    ChooseDetails { connection: Uuid, schema: SharedString, name: SharedString },
+    /// Table details follows the tabs of `connection` again.
+    FollowTabs { connection: Uuid },
+    /// Frequently used in Table details was folded or opened: remembered.
+    FoldFrequentlyUsed(bool),
+    /// Likewise its "All columns".
+    FoldAllColumns(bool),
     /// Bring a query tab forward.
     GoToTab(TabTarget),
     /// Insert text at the cursor of the query tab in front.

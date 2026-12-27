@@ -130,6 +130,7 @@ fn catalog(engine: Engine) -> Catalog {
                 default: None,
                 bind_type: None,
                 generated: false,
+                comment: None,
             })
             .collect();
         columns.insert((schema.to_lowercase(), table.to_lowercase()), Rc::new(cols));

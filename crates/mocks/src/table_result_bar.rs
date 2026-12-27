@@ -3,11 +3,11 @@
 //! and no arrow on a query that has nothing more to show.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new, and less of it: Open as query keeps its magenta, Copy
-//!   is green for the moment after it copied, Edit is filled while it is on.
+//! - Colour: none new, and less of it: Copy is green for the moment after it
+//!   copied, Edit is filled while it is on.
 //! - Type: unchanged. Names of commands leave the bars for their tooltips.
 //! - Layout, top to bottom: where you are (the path) and what is about the
-//!   table (Show schema, Open as query); what is asked (query, filters, Run);
+//!   table (Show schema); what is asked (query, filters, Run);
 //!   the results' tabs and, at their right end, what acts on the one in
 //!   front; its rows; and under them what is true of them (count, time, find).
 //! - One idea: a command stands on the edge of the thing it changes. Reading
@@ -22,6 +22,9 @@
 //! Right to left the commands never change place: Edit is the leftmost, so
 //! where there is no Edit (rows kept from Activity) nothing else moves.
 //!
+//! The query tab's states stand first ([`query_tab`]): there the panel's own
+//! buttons follow the commands.
+//!
 //! Not here: the bars, the strip while editing and the line under the rows
 //! (`jnana_ui::system`), the grid (the query crate's `ResultsGrid`), the edited
 //! rows (the board `edit-flow`), the path row (the app's; drawn here as words
@@ -33,17 +36,19 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
 use jnana_ui::actions::{CopyResults, QUERY_CONTEXT, ToggleEditMode, ToggleRawResults};
 use jnana_ui::system::{BottomLine, Chip, ErrorNote, IconButton, LogBlock, MarkKind, Paging, QueryBar, ResultItem, ResultStrip, SectionHeader, Tone};
-use jnana_ui::{Accent, AppIcon};
+use jnana_ui::AppIcon;
 
 use crate::edit_flow::{self, State};
 use crate::result_activity::grid;
 use crate::{Board, EntryPoint};
 
+mod query_tab;
+
 pub const TABLE_RESULT_BAR: Board = Board {
     id: "table-result-bar",
     phase: "36",
-    title: "A table tab: the result's commands on the result's tab bar",
-    note: "Edit, Raw, Copy and Export stand at the right end of the result's tabs; the top bar keeps Show schema and Open as query. No button grows under the pointer: its name and key are in its tooltip. The query's arrow is there only while there is more to show.",
+    title: "Query and table tabs: the result's commands on the result's tab bar",
+    note: "First the query tab: the same four commands, then a line, then the panel's own buttons; under them the table tab, as approved. Edit, Raw, Copy and Export stand at the right end of the result's tabs; the top bar keeps Show schema. No button grows under the pointer: its name and key are in its tooltip. The query's arrow is there only while there is more to show.",
     entry_points: &[
         EntryPoint { place: "Edit at the right end of the result's tabs; the palette and the View menu (no key of its own)", opens: "edit mode, its strip directly under the button; again: leaves it. Moved from the path row", new: false },
         EntryPoint { place: "Raw at the right end of the result's tabs; ⌘⇧R; palette \"Show raw results\"", opens: "the raw text in the grid's place; again: the grid. Moved from the path row", new: false },
@@ -51,11 +56,13 @@ pub const TABLE_RESULT_BAR: Board = Board {
         EntryPoint { place: "the ▾ beside Copy", opens: "the Copy as menu: which rows, the format, column names, NULLs. Moved from the path row", new: false },
         EntryPoint { place: "Export… at the right end of the result's tabs", opens: "the formats. Moved from the path row", new: false },
         EntryPoint { place: "⌘F anywhere in the tab", opens: "find, on the line under the rows, as in a query tab. It opened in the path row before", new: false },
+        EntryPoint { place: "a query tab: Edit, Raw, Copy, ▾ and Export… at the right end of the result's tabs; same keys", opens: "as in a table tab. Moved from the line under the result", new: false },
+        EntryPoint { place: "a query tab's ⋯ (Panel options), where the bar is narrow", opens: "the commands there is no room for, then where the panel docks", new: true },
         EntryPoint { place: "Show schema in the path row", opens: "the table's schema tab", new: false },
-        EntryPoint { place: "Open as query in the path row; the tab's menu; the palette", opens: "the query in a new query tab, not run", new: false },
+        EntryPoint { place: "Open as query in the tab's menu and the palette; no button", opens: "the query in a new query tab, not run", new: false },
         EntryPoint { place: "the arrow at the query line's end, only while the query is cut or has several lines", opens: "the whole query on its lines; again: one line", new: false },
     ],
-    size: (1380., 4100.),
+    size: (1380., 6000.),
     root: "table-result-bar",
     render,
 };
@@ -105,13 +112,7 @@ fn path(id: &'static str, table: &'static str, cx: &App) -> AnyElement {
         .border_color(theme.border)
         .child(Label::new(format!("shop / public / {table}")).id(part(id, "path")).text_sm().text_color(theme.muted_foreground))
         .child(div().flex_1())
-        .child(IconButton::in_bar_end(part(id, "schema"), AppIcon::SchemaMap, "Show schema").on_click(|_, _, _| {}))
-        .child(
-            IconButton::in_bar_end(part(id, "as-query"), AppIcon::Query, "Open as query")
-                .hue(Accent::TabQuery)
-                .tooltip("Open as query · the table query in a new query tab, not run")
-                .on_click(|_, _, _| {}),
-        )
+        .child(IconButton::in_bar(part(id, "schema"), AppIcon::SchemaMap, "Show schema").on_click(|_, _, _| {}))
         .into_any_element()
 }
 
@@ -130,7 +131,13 @@ enum Edit {
 
 /// What acts on the result in front, at the right end of its tabs.
 fn commands(id: &'static str, edit: Edit, copied: Option<&'static str>) -> AnyElement {
-    let button = || IconButton::in_bar_end(part(id, "edit"), AppIcon::Write, "Edit").shortcut(Box::new(ToggleEditMode), Some(QUERY_CONTEXT)).on_click(|_, _, _| {});
+    command_row(id, edit, copied, true)
+}
+
+/// The commands, or without `all` the two that stay longest where the bar is
+/// narrow: Edit and Copy.
+fn command_row(id: &'static str, edit: Edit, copied: Option<&'static str>, all: bool) -> AnyElement {
+    let button = || IconButton::in_bar(part(id, "edit"), AppIcon::Write, "Edit").shortcut(Box::new(ToggleEditMode), Some(QUERY_CONTEXT)).on_click(|_, _, _| {});
     let edit = match edit {
         Edit::Off => Some(button().tooltip("Edit rows").pressed(false)),
         Edit::On => Some(button().tooltip("Leave edit mode").pressed(true)),
@@ -138,26 +145,27 @@ fn commands(id: &'static str, edit: Edit, copied: Option<&'static str>) -> AnyEl
         Edit::None => None,
     };
     let copy = match copied {
-        Some(what) => IconButton::in_bar_end(part(id, "copy"), AppIcon::Copied, what).tone(Tone::Success).on_click(|_, _, _| {}),
-        None => IconButton::in_bar_end(part(id, "copy"), AppIcon::Copy, "Copy").shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT)).on_click(|_, _, _| {}),
+        Some(what) => IconButton::in_bar(part(id, "copy"), AppIcon::Copied, what).tone(Tone::Success).on_click(|_, _, _| {}),
+        None => IconButton::in_bar(part(id, "copy"), AppIcon::Copy, "Copy").shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT)).on_click(|_, _, _| {}),
     };
     h_flex()
         .gap_1()
         .items_center()
         .children(edit)
-        .child(
-            IconButton::in_bar_end(part(id, "raw"), AppIcon::RawText, "Raw")
+        .children(all.then(|| {
+            IconButton::in_bar(part(id, "raw"), AppIcon::RawText, "Raw")
                 .tooltip("Show raw results")
                 .pressed(false)
                 .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
-                .on_click(|_, _, _| {}),
-        )
+                .on_click(|_, _, _| {})
+        }))
         .child(copy)
         .child(IconButton::menu_part(part(id, "copy-as"), "Copy as…", |menu, _, _| {
             menu.label("Copy as").item(PopupMenuItem::new("TSV")).item(PopupMenuItem::new("CSV").checked(true)).item(PopupMenuItem::new("JSON"))
         }))
-        .child(IconButton::in_bar_end(part(id, "export"), AppIcon::Export, "Export…").dropdown_menu(|menu, _, _| {
-            menu.item(PopupMenuItem::new("CSV file")).item(PopupMenuItem::new("JSON file"))
+        .children(all.then(|| {
+            IconButton::in_bar(part(id, "export"), AppIcon::Export, "Export…")
+                .dropdown_menu(|menu, _, _| menu.item(PopupMenuItem::new("CSV file")).item(PopupMenuItem::new("JSON file")))
         }))
         .into_any_element()
 }
@@ -175,7 +183,7 @@ fn query(id: &'static str, sql: &'static str, open: bool, window: &mut Window, c
                 cx.notify();
             });
         })
-        .views(IconButton::in_bar_end(part(id, "views"), AppIcon::History, "Views"))
+        .views(IconButton::in_bar(part(id, "views"), AppIcon::History, "Views"))
         .add(IconButton::labelled(part(id, "add"), AppIcon::Add, "Filter"))
         .limit(Some("500".into()), choices, |_, _, _| {})
         .run(false, |_, _, _| {})
@@ -355,11 +363,15 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let shut = long("tr-shut", "tr-shut-grid", false, window, cx);
     let open = long("tr-open", "tr-open-grid", true, window, cx);
     let small = narrow(window, cx);
+    let query_tabs = query_tab::states(window, cx);
     v_flex()
         .id(TABLE_RESULT_BAR.root)
         .w_full()
         .gap(rems(0.6))
         .pb(rems(1.))
+        .child(SectionHeader::new("tr-query", "Query tab").large())
+        .children(query_tabs)
+        .child(SectionHeader::new("tr-table", "Table tab").large())
         .child(section("tr-s1", "At rest", "the query on one line", rest))
         .child(section("tr-s2", "Several results", "rows opened from Activity in front", tabs))
         .child(section("tr-s3", "Editing", "six changes, not committed", edit))

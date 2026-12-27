@@ -96,6 +96,7 @@ pub fn menus_naming(theme: ThemeMode, full_screen: bool, panel: Option<SharedStr
             I::action("Raw Results", ToggleRawResults),
             I::action("Follow Foreign Key", FollowForeignKey),
             I::action(details, ToggleDetails),
+            I::action("Choose a Table for the Details\u{2026}", ChooseDetailsTable),
             I::action("Toggle Word Wrap", ToggleWordWrap),
             I::separator(),
             I::action("Clear Terminal", jnana_terminal::ClearBlocks),

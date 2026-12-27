@@ -37,6 +37,9 @@ pub(super) struct TabRow {
     /// narrows it and would cut the tab, so it is scrolled to again until a
     /// frame keeps the counts it was drawn with.
     revealing: Rc<Cell<bool>>,
+    /// The row's own width, as last drawn: what of the result's commands fits
+    /// on it ([`super::output_ui`]).
+    pub(super) width: Rc<Cell<Option<Pixels>>>,
     /// How many of Activity's blocks have been looked at.
     seen: usize,
     /// A run of the user's own just ended: they watched it.

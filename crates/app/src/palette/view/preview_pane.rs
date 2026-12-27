@@ -180,7 +180,8 @@ impl PaletteView {
                     .gap_2()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(Icon::new(p.icon).small().text_color(theme.muted_foreground))
+                    // The title of what is shown, in the front strength.
+                    .child(row_mark("palette-preview-mark", p.icon, p.tab, true, rems(0.875), Icon::new(p.icon).small().text_color(theme.muted_foreground), cx))
                     .child(div().min_w_0().truncate().child(p.title.clone())),
             )
             .child(

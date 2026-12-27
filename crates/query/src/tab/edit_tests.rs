@@ -53,16 +53,16 @@ fn editing_on(cx: &mut TestAppContext, environment: Option<Environment>) -> (Ent
     (tab, controls, db, vcx)
 }
 
-fn editing(cx: &mut TestAppContext) -> (Entity<QueryTab>, Entity<ResultsControls>, StandInEdits, VisualTestContext) {
+pub(super) fn editing(cx: &mut TestAppContext) -> (Entity<QueryTab>, Entity<ResultsControls>, StandInEdits, VisualTestContext) {
     editing_on(cx, None)
 }
 
-fn set(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext, row: usize, col: usize, value: &str) {
+pub(super) fn set(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext, row: usize, col: usize, value: &str) {
     controls.update(vcx, |c, cx| c.set_cell_for_test(row, col, value, cx));
     vcx.run_until_parked();
 }
 
-fn click(vcx: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(vcx: &mut VisualTestContext, id: &'static str) {
     vcx.update(|window, cx| {
         window.render_frame(cx);
         window.click(id, cx);

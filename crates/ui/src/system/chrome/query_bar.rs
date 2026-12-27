@@ -224,7 +224,7 @@ impl RenderOnce for QueryBar {
             .child(SelectableText::new(part("sql-text"), if open { self.sql.clone() } else { line }).highlights(highlights));
         let expand = self.expand.filter(|_| more).map(|(_, on_toggle)| {
             let (icon, label) = if open { (AppIcon::Up, "Show one line") } else { (AppIcon::Expanded, "Show the whole query") };
-            IconButton::in_bar_end(part("expand"), icon, label).expanded(open).on_click(move |_, window, cx| on_toggle(!open, window, cx))
+            IconButton::in_bar(part("expand"), icon, label).expanded(open).on_click(move |_, window, cx| on_toggle(!open, window, cx))
         });
         let query = h_flex()
             .id(part("query"))
@@ -250,7 +250,7 @@ impl RenderOnce for QueryBar {
                     .children(expand),
             )
             .child(
-                IconButton::in_bar_end(part("copy"), AppIcon::Copy, "Copy query")
+                IconButton::in_bar(part("copy"), AppIcon::Copy, "Copy query")
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))),
             );
 
@@ -293,7 +293,7 @@ impl RenderOnce for QueryBar {
         });
         let last_run = self.last_run;
         let run = self.run.map(|(pending, on_run)| {
-            let button = IconButton::in_bar_end(part("run"), AppIcon::Run, "Run");
+            let button = IconButton::in_bar(part("run"), AppIcon::Run, "Run");
             let button = match last_run {
                 Some(said) => button.dot_says(said),
                 None => button,

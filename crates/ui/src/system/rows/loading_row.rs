@@ -12,11 +12,10 @@
 //! statement's own mark (`StateMark`), and the card, panel or strip a
 //! screen puts a loading row inside (its frame, its Stop button).
 
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window};
 
-use crate::system::{tabular_figures, words};
+use crate::system::{Spinner, Tone, tabular_figures, words};
 
 #[derive(IntoElement)]
 pub struct LoadingRow {
@@ -62,7 +61,7 @@ impl RenderOnce for LoadingRow {
         let headline = self.detail.is_some();
         let id = self.id;
         let part = |suffix: &str| SharedString::from(format!("{id}-{suffix}"));
-        let spinner = Spinner::new().color(muted);
+        let spinner = Spinner::new().tone(Tone::Muted);
         let spinner = if headline { spinner.small() } else { spinner.xsmall() };
         let main = if headline {
             words(self.words).id(part("words")).text_sm().font_weight(FontWeight::MEDIUM)

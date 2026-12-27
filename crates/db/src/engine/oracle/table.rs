@@ -13,7 +13,7 @@ use crate::alter::{
     ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Limits, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema,
 };
 use crate::sql::quote_literal;
-use crate::{Engine, Tracer};
+use crate::{Engine, ObjectKind, Tracer};
 
 type Row = Vec<Option<String>>;
 
@@ -136,9 +136,7 @@ pub(crate) async fn read(
             .unwrap_or_default();
         table.size_bytes = size.first().and_then(|r| number(r, 0));
     }
-    let comment =
-        m.meta_query(&format!("SELECT comments FROM all_tab_comments WHERE owner = {s} AND table_name = {t}"), tracer).await?;
-    table.comment = comment.first().and_then(|r| opt(r, 0));
+    table.comment = m.table_comment(schema, name, ObjectKind::Table, tracer).await?;
 
     let identity = if major >= 12 { "c.identity_column" } else { "NULL" };
     let on_null = if major >= 12 { "c.default_on_null" } else { "NULL" };

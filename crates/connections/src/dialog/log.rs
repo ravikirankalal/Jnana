@@ -164,7 +164,7 @@ impl ConnectionDialog {
                         .on_click(cx.listener(|this, _, _, cx| this.copy_details_and_flash(cx))),
                 )
                 .child(
-                    IconButton::in_bar_end("hide-steps", AppIcon::Expanded, "Hide steps")
+                    IconButton::in_bar("hide-steps", AppIcon::Expanded, "Hide steps")
                         .on_click(cx.listener(|this, _, _, cx| this.set_log_hidden(true, cx))),
                 )
         };

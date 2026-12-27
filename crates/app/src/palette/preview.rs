@@ -41,6 +41,8 @@ pub struct ColumnLine {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preview {
     pub icon: AppIcon,
+    /// The row's [`Item::tab`].
+    pub tab: Option<jnana_ui::TabKind>,
     pub title: SharedString,
     /// The connection the item belongs to, with its environment.
     pub conn: Option<(SharedString, Option<Environment>)>,
@@ -234,6 +236,7 @@ fn runs_fact(runs: u64, names: usize, name: Option<&super::qnames::QName>) -> St
 pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
     let mut out = Preview {
         icon: item.icon,
+        tab: item.tab,
         title: item.label.clone(),
         conn: cx.profile.map(|p| (SharedString::from(p.display_name()), p.environment)),
         place: SharedString::default(),
@@ -352,7 +355,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             }
         }
         (Kind::QueryTab, _) => {
-            out.place = if item.icon == AppIcon::Table { "table tab".into() } else { "query tab".into() };
+            let table = matches!(item.tab, Some(jnana_ui::TabKind::Table | jnana_ui::TabKind::View));
+            out.place = if table { "table tab".into() } else { "query tab".into() };
             if let Some(text) = cx.text {
                 out.sql = sql_lines(text);
             }
@@ -429,6 +433,7 @@ mod tests {
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         };
         let info = TableInfo {
             columns: Some(vec![col("id", true), col("customer_id", false), col("status", false)]),

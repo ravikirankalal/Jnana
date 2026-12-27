@@ -15,7 +15,8 @@
 //! `SchemaMap` (an experiment, phase 34) draws one table's columns and its
 //! related tables on an isometric grid. `DraftSheet` is a definition edited
 //! like a grid or, on a page of its own, like a table, `DraftTitle` the name
-//! over it, and `ChangePlan` the statements such a draft runs as.
+//! over it, and `ChangePlan` the statements such a draft runs as. `ColumnRow`
+//! is a column in Table details' list, `ColumnsHeading` the line over a group.
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -23,6 +24,7 @@
 mod address_line;
 mod caption;
 mod change_plan;
+mod column_row;
 mod copy_line;
 mod diff_table;
 mod divider;
@@ -54,6 +56,7 @@ mod view_row;
 pub use address_line::AddressLine;
 pub use caption::Caption;
 pub use change_plan::{ChangePlan, PlanStep};
+pub use column_row::{ColumnKey, ColumnRow, ColumnsHeading, LeadsTo};
 pub use copy_line::CopyLine;
 pub use diff_table::{DiffCell, DiffKind, DiffRow, DiffTable};
 pub use divider::divider;

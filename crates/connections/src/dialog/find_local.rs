@@ -9,7 +9,6 @@
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, h_flex,
     button::{Button, ButtonVariants as _},
-    progress::Progress,
     v_flex,
 };
 use gpui_kit::{
@@ -17,7 +16,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _,
 };
 use jnana_db::Engine;
-use jnana_ui::system::{Caption, IconButton, LoadingRow};
+use jnana_ui::system::{Caption, IconButton, LoadingRow, ProgressBar};
 use jnana_ui::AppIcon;
 
 use super::style::{cv, panel};
@@ -100,7 +99,7 @@ impl FindPanel {
                                 LoadingRow::new("Checking localhost and Docker…").id("local-scan").detail("Ports 5432, 3306 and 1521, and running containers"),
                             ),
                         )
-                        .child(div().w(cv(96.)).flex_none().child(Progress::new("local-progress").loading(true).accessibility_label("Scanning"))),
+                        .child(div().w(cv(96.)).flex_none().child(ProgressBar::new("local-progress", "Scanning"))),
                 )
                 .child(h_flex().child(back("scanning-back", cx).track_focus(&first)))
                 .into_any_element(),

@@ -30,7 +30,6 @@ use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -39,7 +38,7 @@ use gpui_kit::{
 use jnana_db::fmt::duration;
 
 use crate::AppIcon;
-use crate::system::{MarkColumn, MarkKind, OnClick, StateMark, StatusDot, Tone, tabular_figures, words};
+use crate::system::{MarkColumn, MarkKind, OnClick, Spinner, StateMark, StatusDot, Tone, tabular_figures, words};
 
 /// Every line's height.
 const LINE: f32 = 1.25;
@@ -288,7 +287,7 @@ fn mark(state: State, cx: &App) -> AnyElement {
         State::Passed => icon(AppIcon::Success, Tone::Success, cx),
         State::Nothing => StateMark::new(MarkKind::Ran).tight().into_any_element(),
         State::LeftOut | State::NotTried => StateMark::new(MarkKind::NotRun).tight().into_any_element(),
-        State::Running => Spinner::new().xsmall().color(cx.theme().primary).into_any_element(),
+        State::Running => Spinner::new().xsmall().primary().into_any_element(),
         State::Waiting => StatusDot::new(Tone::Muted).ring().into_any_element(),
         State::Failed => icon(AppIcon::Error, Tone::Danger, cx),
     }

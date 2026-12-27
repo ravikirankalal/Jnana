@@ -711,7 +711,7 @@ fn tabs(open: bool, on_panel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'sta
         .child(tab("es-tab-schema", AppIcon::SchemaMap, "orders, schema", false, cx))
         .child(tab("es-tab-edit", AppIcon::Write, "orders, edit schema", true, cx))
         .child(div().flex_1())
-        .child(div().px_2().child(IconButton::in_bar_end("es-tab-panel", AppIcon::Inspector, "What runs").pressed(open).on_click(on_panel)))
+        .child(div().px_2().child(IconButton::in_bar("es-tab-panel", AppIcon::Inspector, "What runs").pressed(open).on_click(on_panel)))
         .into_any_element()
 }
 

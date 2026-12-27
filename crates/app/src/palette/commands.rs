@@ -5,7 +5,7 @@
 use gpui_kit::component::input::Search;
 use gpui_kit::{Action, SharedString};
 use jnana_ui::actions::{
-    CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FollowForeignKey, FormatSql, MaximizeOutput,
+    ChooseDetailsTable, CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FollowForeignKey, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenAsQuery, OpenPreferences,
     OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
     RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowHistory,
@@ -369,6 +369,7 @@ pub fn pane_commands(dock: OutputDock, agent_activity: bool) -> Vec<PaletteComma
         pane("maximize-output", "Maximize output panel", AppIcon::Maximize, Route::Shell(C::MaximizeOutput), Box::new(MaximizeOutput)),
         pane("dock-output", dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Box::new(DockOutput)),
         pane("toggle-details", "Toggle table details", AppIcon::Inspector, Route::Shell(C::ToggleDetails), Box::new(ToggleDetails)),
+        pane("choose-details", "Choose a table for the details", AppIcon::Inspector, Route::Shell(C::ChooseDetailsTable), Box::new(ChooseDetailsTable)),
         pane("toggle-sidebar", "Toggle sidebar", AppIcon::Sidebar, Route::Shell(C::ToggleSidebar), Box::new(ToggleSidebar)),
         // The workspace root handles it (⌘⇧O, phase 11f).
         pane("connections-view", "Show Connections page", AppIcon::Connections, Route::Dispatch, Box::new(ShowConnectionsView)),

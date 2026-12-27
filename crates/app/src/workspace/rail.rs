@@ -71,7 +71,7 @@ impl Workspace {
         let shown = self.drawn_sidebar_view(cx);
         let visible = self.sidebar_drawn();
         // With the panel hidden (⌘B), the rail keeps the connection's engine
-        // mark under Jnana's, its state dot overlapping (decision 15); a
+        // mark over the views, its state dot overlapping (decision 15); a
         // click opens the header as a popover.
         let connection_mark = if visible { None } else { self.render_rail_connection(cx) };
         // Phase 21 (decision 12): icons (`RAIL_ICON`) in 36px buttons, on the
@@ -83,7 +83,7 @@ impl Workspace {
                 .shortcut(action, None)
                 .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
         };
-        // About Jnana first in the rail (board "rail-mark", Soft): the brand
+        // About Jnana at the rail's foot (board "rail-mark", Soft): the brand
         // glyph at 28px, three equal faces, its ink and blue eased. A query
         // sends the blue part round (board "running-mark"), in whole turns;
         // still with reduced motion. The name says "running" only while one is.
@@ -105,11 +105,10 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap_1()
-            .pt(rems(0.375))
+            .py(rems(0.375))
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
-            .child(about)
             .children(connection_mark)
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
@@ -128,6 +127,8 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
                 )
             })
+            .child(div().flex_1())
+            .child(about)
             .into_any_element()
     }
 
