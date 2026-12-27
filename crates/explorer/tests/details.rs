@@ -339,7 +339,7 @@ fn a_pinned_column_stands_first_on_any_table_and_is_kept(cx: &mut TestAppContext
         window.pointer_down(at, MouseButton::Left, cx);
         window.pointer_up(at, MouseButton::Left, cx);
     });
-    let top = |id: &str| {
+    let mut top = |id: &str| {
         let id = ElementId::Name(id.to_string().into());
         let mut top = px(0.);
         pane.act(cx, |window, _| top = window.find(id).bounds().top());
