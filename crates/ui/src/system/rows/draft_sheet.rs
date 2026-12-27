@@ -348,6 +348,8 @@ struct View {
     /// Sideways, on a page of its own, and the cell it last went to.
     across: ScrollHandle,
     went: Option<(usize, usize)>,
+    /// The line whose buttons the pointer is on.
+    over: Option<usize>,
 }
 
 /// A line on its way to another place, and its ghost under the pointer.
@@ -584,9 +586,10 @@ impl DraftSheet {
             return;
         }
         let before = self.lines.margin_width() + widths.iter().take(at).sum::<f32>();
-        // The first is shown with its margin.
-        let left = rems(if at == 0 { 0. } else { before }).to_pixels(rem);
         let right = rems(before + widths.get(at).copied().unwrap_or_default()).to_pixels(rem);
+        // The name, and what stands before it, is where a line begins.
+        let begins = at <= self.lines.rows.get(row).map_or(0, Lines::name_at) && right <= room;
+        let left = if begins { px(0.) } else { rems(before).to_pixels(rem) };
         let now = scroll.offset();
         // A cell wider than the room shows its start.
         if left < -now.x || right - left > room {
@@ -696,10 +699,15 @@ impl Lines {
         h_flex().absolute().top_0().bottom_0().right(self.beyond).w(rems(self.end())).border_l_1().border_color(rule)
     }
 
+    /// Which cell of a line is its name.
+    fn name_at(row: &DraftRow) -> usize {
+        row.cells.iter().position(|cell| matches!(cell.value, Value::Name(_))).unwrap_or(0)
+    }
+
     /// On a page of its own: the bin is at the end of every line, and in its
     /// place a dropped line has the way back; before it a changed line has its
     /// undo.
-    fn roomy_buttons(&self, ix: usize, row: &DraftRow, cx: &App) -> AnyElement {
+    fn roomy_buttons(&self, ix: usize, row: &DraftRow, view: &Entity<View>, cx: &App) -> AnyElement {
         let name = self.name(row);
         let button = |part: &str, icon: AppIcon, label: String, handler: OnRow| {
             IconButton::row_end(SharedString::from(format!("{}-{part}-{ix}", self.id)), icon, label).on_click(move |_, window, cx| handler(ix, window, cx))
@@ -713,19 +721,37 @@ impl Lines {
             }
         };
         let (ground, hover, rule) = (cx.theme().background, cx.theme().table_hover, cx.theme().border);
-        let buttons = self.at_the_edge(rule).bg(ground).group_hover(self.group(ix), move |edge| edge.bg(hover));
+        // Cells scrolled under it hear nothing of the pointer but the wheel, so
+        // it says itself that the pointer is on its line, and selects it for
+        // the line's menu.
+        let (over, name) = (view.clone(), Self::name_at(row));
+        let on_menu = self.on_cell.clone().filter(|_| self.menu.is_some());
+        let buttons = self
+            .at_the_edge(rule)
+            .id(SharedString::from(format!("{}-end-{ix}", self.id)))
+            .test_support()
+            .block_mouse_except_scroll()
+            .on_hover(move |on, _, cx| {
+                over.update(cx, |view, cx| {
+                    view.over = if *on { Some(ix) } else { view.over.filter(|over| *over != ix) };
+                    cx.notify();
+                })
+            })
+            .when_some(on_menu, |edge, on_menu| edge.on_mouse_down(MouseButton::Right, move |_, window, cx| on_menu(ix, name, 0, window, cx)))
+            .bg(if view.read(cx).over == Some(ix) { hover } else { ground })
+            .group_hover(self.group(ix), move |edge| edge.bg(hover));
         let buttons = buttons.px_1().gap_1().items_center().justify_end().children(first).children(last);
         div().relative().flex_none().h_full().w(rems(self.end())).child(buttons).into_any_element()
     }
 
     /// Undo for a line with a change, Drop for one that can still go. An added
     /// line has only its undo, which is the same.
-    fn buttons(&self, ix: usize, row: &DraftRow, cx: &App) -> Option<AnyElement> {
+    fn buttons(&self, ix: usize, row: &DraftRow, view: &Entity<View>, cx: &App) -> Option<AnyElement> {
         if self.end() == 0. {
             return None;
         }
         if self.roomy {
-            return Some(self.roomy_buttons(ix, row, cx));
+            return Some(self.roomy_buttons(ix, row, view, cx));
         }
         let undo = self.on_undo.clone().filter(|_| row.kind.is_some()).map(|on_undo| {
             IconButton::new(SharedString::from(format!("{}-undo-{ix}", self.id)), AppIcon::Reset, "Undo this change")
@@ -921,14 +947,14 @@ impl Lines {
             // The whole of it, up to its bin.
             .when(self.roomy, |line| {
                 let hover = cx.theme().table_hover;
-                line.hover(move |line| line.bg(hover))
+                line.when(view.read(cx).over == Some(ix), |line| line.bg(hover)).hover(move |line| line.bg(hover))
             })
             .children(look.and_then(|look| look.wash(cx)))
             .when_some(look.and_then(|look| look.ink(cx)).filter(|_| !row.refused), |line, ink| line.text_color(ink))
             .group(self.group(ix))
             .child(self.margin(ix, row, cx))
             .children(cells)
-            .children(self.buttons(ix, row, cx))
+            .children(self.buttons(ix, row, view, cx))
             .children(self.drop_place(ix, view, cx));
         match menu {
             Some(items) => line.context_menu(move |menu, window, cx| items(ix, menu, window, cx)).into_any_element(),
@@ -1025,6 +1051,7 @@ impl RenderOnce for DraftSheet {
             gap: None,
             across: ScrollHandle::new(),
             went: None,
+            over: None,
         });
         sheet.follow(&view, window, cx);
         let mut lines = sheet.lines;
@@ -1126,7 +1153,7 @@ mod tests {
     use std::cell::RefCell;
 
     use gpui_kit::component::input::{Input, InputState};
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{ClickOptions, TestWindowExt as _};
     use gpui_kit::{Focusable as _, Keystroke, ScrollDelta, TestAppContext, point, px};
 
     use super::*;
@@ -1282,6 +1309,49 @@ mod tests {
             }
             assert_eq!(told.borrow_mut().split_off(0), [("drop", 0), ("undo", 2)], "and no cell under them");
         }
+        // Back by the wheel over the bins: it isn't kept from the table.
+        harness::act(cx, window, |window, cx| window.scroll("cols-end-0", ScrollDelta::Pixels(point(px(3_000.), px(0.))), cx));
+        harness::look(cx, window, |_, _| {});
+        harness::look(cx, window, |window, _| assert!(window.find("cols-cell-0-0").bounds().left() >= px(0.)));
+        for press in [ClickOptions::new().with_count(2), ClickOptions::new().with_offset(point(px(1.), px(1.)))] {
+            harness::act(cx, window, move |window, cx| window.click_with_options("cols-end-0", press, cx));
+        }
+        assert!(told.borrow().iter().all(|(what, _)| *what != "cell"), "{told:?}");
+    }
+
+    /// The line's menu opens over its buttons too, and the cell a line begins
+    /// with, or one past the edge, comes clear of them.
+    #[gpui_kit::test]
+    fn the_buttons_hide_neither_the_menu_nor_the_selection(cx: &mut TestAppContext) {
+        let (at, told) = (Rc::new(RefCell::new(4)), Rc::new(RefCell::new(Vec::new())));
+        let (shown, seen) = (at.clone(), told.clone());
+        let window = harness::mount_sized(cx, 500., 400., move |_, _| {
+            let (cells, menus) = (seen.clone(), seen.clone());
+            on_a_page("cols", "timestamp(6) with time zone")
+                .selected(0, *shown.borrow())
+                .on_drop_line(|_, _, _| {})
+                .on_undo(|_, _, _| {})
+                .on_cell(move |ix, at, times, _, _| cells.borrow_mut().push(format!("cell {ix} {at} {times}")))
+                .menu(move |ix, menu, _, _| {
+                    menus.borrow_mut().push(format!("menu {ix}"));
+                    menu
+                })
+                .into_any_element()
+        });
+        for _ in 0..2 {
+            harness::look(cx, window, |_, _| {});
+        }
+        harness::look(cx, window, |window, _| {
+            let (last, end) = (window.find("cols-cell-0-4").bounds(), window.find("cols-end-0").bounds());
+            assert!(last.right() <= end.left() + px(1.), "{last:?} beside {end:?}");
+        });
+        harness::act(cx, window, |window, cx| window.right_click("cols-end-1", cx));
+        for said in ["cell 1 1 0", "menu 1"] {
+            assert!(told.borrow().iter().any(|told| told == said), "{said} in {told:?}");
+        }
+        *at.borrow_mut() = 1;
+        harness::look(cx, window, |_, _| {});
+        harness::look(cx, window, |window, _| assert!(window.find("cols-cell-0-0").bounds().left() >= px(0.), "at its beginning"));
     }
 
     /// The keys a column is part of are said, not only coloured, and each

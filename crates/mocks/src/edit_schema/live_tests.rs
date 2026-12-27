@@ -207,7 +207,9 @@ fn names_are_quoted_where_they_must_be(cx: &mut TestAppContext) {
 /// and then the next line's first, and going over cells changes nothing.
 #[gpui_kit::test]
 fn enter_and_tab_move_as_in_the_grid(cx: &mut TestAppContext) {
-    let mut page = page(cx);
+    // With What runs open Comment is partly under the bins, and a press at its
+    // middle would be one on them.
+    let mut page = untouched(cx);
     page.open(CUSTOMER, KIND);
     page.press("enter");
     assert!(page.is_open(CUSTOMER + 1, KIND));
@@ -221,7 +223,7 @@ fn enter_and_tab_move_as_in_the_grid(cx: &mut TestAppContext) {
     page.open(LAST, COMMENT);
     page.press("tab");
     assert!(!page.is_open(LAST, COMMENT), "past the end it closes");
-    assert!(page.sql().is_empty());
+    assert!(!page.is_there("es-live-page-draft"), "nothing is changed");
     page.open(LAST, NAME);
     page.press("enter");
     assert!(page.is_open(LAST + 1, NAME), "after the last a new one");
