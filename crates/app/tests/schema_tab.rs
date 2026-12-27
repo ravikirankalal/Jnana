@@ -103,6 +103,280 @@ fn closing_the_connection_keeps_it_and_opening_brings_it_back(cx: &mut TestAppCo
     assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"));
 }
 
+/// The bar after the scratch tab, by what each tab is.
+fn bar(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    let queries = ui.tabs(cx);
+    ui.workspace.read_with(cx, |ws, cx| {
+        ws.bar_order_ids()
+            .into_iter()
+            .map(|id| {
+                ws.schema_tabs()
+                    .iter()
+                    .find(|t| t.entity_id() == id)
+                    .map(|t| t.read(cx).full_title().to_string())
+                    .or_else(|| queries.iter().find(|q| q.entity_id() == id).map(|q| q.read(cx).title().to_string()))
+                    .unwrap_or_else(|| "another".into())
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn show_rows_and_show_schema_go_back_and_forth_between_the_same_two_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    open_schema(&ui, cx, "orders");
+    let schema = schema_id(&ui, cx);
+
+    // No table tab yet: "Show rows" opens it.
+    ui.click(cx, "schema-show-rows");
+    let rows = ui.front(cx);
+    assert_eq!(ui.title(cx, &rows), "orders");
+    let count = ui.tabs(cx).len();
+
+    ui.click(cx, "show-schema");
+    assert_eq!(schema_id(&ui, cx), schema);
+    // Now it is open: brought forward, no second one.
+    ui.click(cx, "schema-show-rows");
+    assert_eq!(ui.front(cx), rows);
+    assert_eq!(ui.tabs(cx).len(), count);
+    assert_eq!(schemas(&ui, cx), ["orders"]);
+}
+
+/// A column of `public.<table>`.
+fn column(table: &str, name: &str, primary: bool) -> jnana_db::CatalogColumn {
+    let column = jnana_db::ColumnInfo {
+        name: name.into(),
+        data_type: "bigint".into(),
+        nullable: false,
+        primary_key: primary,
+        foreign_key: false,
+        default: None,
+        bind_type: None,
+        generated: false,
+    };
+    ("public".into(), table.into(), column)
+}
+
+/// The test connection over a metadata session without a server.
+fn fake_metadata(ui: &Ui, cx: &mut TestAppContext) -> std::sync::Arc<jnana_db::FakeMeta> {
+    ui.settle_connection(cx);
+    let id = profile().id;
+    cx.update(|cx| {
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.simulate_session(id, cx);
+            c.simulate_metadata(id)
+        })
+    })
+}
+
+/// Answers the fake's reads until one of `ids` is drawn, and says which.
+fn answered(ui: &Ui, cx: &mut TestAppContext, fake: &jnana_db::FakeMeta, ids: [&'static str; 2]) -> &'static str {
+    for _ in 0..600 {
+        fake.release();
+        cx.run_until_parked();
+        if let Some(id) = ui.look(cx, |w, _| ids.into_iter().find(|id| w.try_find(*id).is_some())) {
+            return id;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("neither of {ids:?} was drawn");
+}
+
+#[gpui_kit::test]
+fn a_related_table_opens_its_own_schema_tab_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = fake_metadata(&ui, cx);
+    fake.set_columns(vec![column("orders", "id", true), column("orders", "customer_id", false), column("customers", "id", true)]);
+    fake.set_foreign_keys(vec![jnana_db::ForeignKey {
+        name: "orders_customer".into(),
+        from: ("public".into(), "orders".into()),
+        from_cols: vec!["customer_id".into()],
+        to: ("public".into(), "customers".into()),
+        to_cols: vec!["id".into()],
+        on_delete: None,
+    }]);
+    // On the map, or in the list where the tab is too narrow for it.
+    let customers = ["schema-map-out-0", "schema-out-0"];
+
+    open_schema(&ui, cx, "orders");
+    let related = answered(&ui, cx, &fake, customers);
+    ui.act(cx, |window, cx| window.double_click(related, cx));
+    assert_eq!(front_schema(&ui, cx).as_deref(), Some("customers, schema"));
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.front_schema().map(|t| t.read(cx).connection())), Some(profile().id));
+    let first = schema_id(&ui, cx);
+
+    open_schema(&ui, cx, "orders");
+    let related = answered(&ui, cx, &fake, customers);
+    ui.act(cx, |window, cx| window.double_click(related, cx));
+    assert_eq!(schema_id(&ui, cx), first, "the same one again");
+    assert_eq!(schemas(&ui, cx), ["orders", "customers"]);
+}
+
+#[gpui_kit::test]
+fn the_table_tabs_menu_shows_the_schema(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let orders = ui.open_table(cx, "public", "orders");
+    ui.click(cx, gpui_kit::ElementId::from(("tab-menu", orders.entity_id().as_u64())));
+    // The path row's button has the same name: the menu's item is the other.
+    ui.act(cx, |window, cx| {
+        window.render_frame(cx);
+        let button = window.find("show-schema").bounds();
+        let item = window
+            .find_all_by_label("Show schema")
+            .into_iter()
+            .filter(|e| e.visible())
+            .map(|e| e.bounds().center())
+            .find(|at| !button.contains(at))
+            .expect("the menu's Show schema");
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
+    assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"));
+}
+
+#[gpui_kit::test]
+fn a_tables_row_in_the_palette_opens_its_schema(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = fake_metadata(&ui, cx);
+    let id = profile().id;
+    fake.set_objects(vec![jnana_db::DbObject {
+        schema: "public".into(),
+        name: "orders".into(),
+        kind: jnana_db::ObjectKind::Table,
+        row_estimate: None,
+        size_bytes: None,
+    }]);
+    fake.ungate_objects();
+    let catalog = cx.update(|cx| jnana_connections::SchemaCatalog::global(cx));
+    cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx)));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if cx.update(|cx| catalog.read(cx).get(id).is_some_and(|e| e.state == jnana_connections::CatalogState::Ready)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, "#orders");
+    ui.press(cx, "secondary-k");
+    ui.click_label(cx, "Open schema");
+    assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"));
+}
+
+/// A query tab, then the schema tabs of two tables; the query tab in front.
+fn a_query_tab_and_two_schema_tabs(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(profile().id, "SELECT 1;".into(), window, cx)));
+    let query = ui.front(cx);
+    open_schema(ui, cx, "orders");
+    open_schema(ui, cx, "customers");
+    let title = ui.title(cx, &query);
+    let first = vec![title, "orders, schema".to_string(), "customers, schema".to_string()];
+    assert_eq!(bar(ui, cx), first);
+    // The first query tab in front again.
+    run(ui, cx, ShellCommand::PrevQueryTab);
+    run(ui, cx, ShellCommand::PrevQueryTab);
+    assert_eq!(ui.front(cx), query);
+    first
+}
+
+#[gpui_kit::test]
+fn close_other_tabs_takes_the_schema_tabs_and_reopen_brings_them_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let before = a_query_tab_and_two_schema_tabs(&ui, cx);
+    run(&ui, cx, ShellCommand::CloseOtherTabs);
+    assert!(schemas(&ui, cx).is_empty());
+    assert_eq!(bar(&ui, cx), before[..1]);
+    ui.press(cx, "secondary-shift-t");
+    ui.press(cx, "secondary-shift-t");
+    assert_eq!(bar(&ui, cx), before, "each back in its place");
+}
+
+#[gpui_kit::test]
+fn close_tabs_to_the_right_takes_the_schema_tabs_and_reopen_brings_them_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let before = a_query_tab_and_two_schema_tabs(&ui, cx);
+    ui.click(cx, "tab-more");
+    ui.click_label(cx, "Close tabs to the right");
+    assert!(schemas(&ui, cx).is_empty());
+    assert_eq!(bar(&ui, cx), before[..1]);
+    ui.press(cx, "secondary-shift-t");
+    ui.press(cx, "secondary-shift-t");
+    assert_eq!(bar(&ui, cx), before);
+}
+
+#[gpui_kit::test]
+fn a_dragged_schema_tab_keeps_its_place_after_a_restart(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.open_table(cx, "public", "orders");
+    open_schema(&ui, cx, "orders");
+    open_schema(&ui, cx, "customers");
+    let customers = schema_id(&ui, cx);
+    let moved = ui.workspace.update(cx, |ws, cx| {
+        // What the strip's drop handler does (see tab_order.rs).
+        ws.hover_tab_drag(customers, 2, Some(0), false);
+        ws.finish_tab_drag(id, customers, cx)
+    });
+    cx.run_until_parked();
+    assert!(moved);
+    let order = bar(&ui, cx);
+    assert_eq!(order, ["customers, schema", "orders", "orders, schema"]);
+
+    // As session.txt keeps it, and reads it at the next start.
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    let read = SessionFile::parse(&session.to_text()).session;
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_close(cx);
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.restore_session(read, window, cx)));
+    assert_eq!(bar(&ui, cx), order);
+}
+
+#[gpui_kit::test]
+fn a_merge_keeps_one_schema_tab_a_table_and_undo_gives_each_its_own(cx: &mut TestAppContext) {
+    use jnana_connections::ProfileStore;
+    use jnana_connections::merge::{MergeChoice, MergePlan, PasswordPick};
+
+    let ui = boot(cx);
+    let kept = profile().id;
+    let mut twin = profile().clone();
+    twin.id = uuid::Uuid::new_v4();
+    twin.name = "Shop twin".into();
+    let dropped = twin.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(twin, cx)));
+    open_schema(&ui, cx, "orders");
+    for name in ["orders", "customers"] {
+        let intent = Intent::OpenSchema { connection: dropped, schema: "public".into(), name: name.into() };
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx)));
+    }
+    let where_they_are = |ui: &Ui, cx: &mut TestAppContext| {
+        let mut all: Vec<(uuid::Uuid, String)> = ui
+            .workspace
+            .read_with(cx, |ws, cx| ws.schema_tabs().iter().map(|t| (t.read(cx).connection(), t.read(cx).title().to_string())).collect());
+        all.sort();
+        all
+    };
+    let sorted = |mut all: Vec<(uuid::Uuid, String)>| {
+        all.sort();
+        all
+    };
+
+    ui.act(cx, |_, cx| {
+        let plan = MergePlan::Ask { keep: kept, drop: dropped, differences: Vec::new(), password: PasswordPick::Kept };
+        ProfileStore::global(cx).update(cx, |s, cx| s.merge(&plan, MergeChoice::Stricter { password: PasswordPick::Kept }, false, cx));
+    });
+    assert_eq!(where_they_are(&ui, cx), sorted(vec![(kept, "orders".into()), (kept, "customers".into())]));
+
+    ui.act(cx, |_, cx| assert!(ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(kept, cx))));
+    let apart = vec![(kept, "orders".to_string()), (dropped, "orders".to_string()), (dropped, "customers".to_string())];
+    assert_eq!(where_they_are(&ui, cx), sorted(apart));
+
+    // Leave the shared list as it was.
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(dropped, cx)));
+}
+
 /// session.txt: the schema tab's line, a damaged one costing only itself. A
 /// Jnana without the kind skips the line, as any line it doesn't know.
 #[test]
@@ -167,6 +441,12 @@ fn an_agent_sees_it_and_is_told_to_use_the_table_tab(cx: &mut TestAppContext) {
         let said = out.to_string();
         assert!(said.contains("bad_args") && said.contains("schema tab of public.orders"), "{name}: {said}");
         assert!(said.contains("open_table") && said.contains("relations"), "{name}: {said}");
+    }
+    // A bare name with no table tab open: explain and export want the file
+    // before they run, and are told the same.
+    for name in ["explain", "export"] {
+        let said = tool(&ui, cx, name, json!({ "file": "orders", "statement": 1, "reason": "Look" })).to_string();
+        assert!(said.contains("bad_args") && said.contains("schema tab of public.orders"), "{name}: {said}");
     }
     assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"), "nothing moved");
 }
