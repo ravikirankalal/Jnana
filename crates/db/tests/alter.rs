@@ -737,6 +737,39 @@ fn a_read_only_oracle_table_keeps_its_columns() {
 }
 
 #[test]
+fn a_new_column_that_rows_cannot_take_is_checked() {
+    for engine in ENGINES {
+        let mut d = Draft::of(orders(engine));
+        let required = d.add_column();
+        d.set_column_name(required, "required");
+        d.set_column_type(required, types(engine).0);
+        d.set_nullable(required, false);
+        let same = d.add_column();
+        d.set_column_name(same, "same");
+        d.set_column_type(same, types(engine).0);
+        d.set_default(same, jnana_db::ColumnDefault::Expression("7".into()));
+        let unique = d.add_key(NewKey::Unique);
+        d.set_key_columns(unique, &[(same, false)]);
+        let checks = d.checks();
+        let refused = engine != Engine::MySql;
+        let not_null = CheckWhat::NewNotNull { column: n(engine, "required"), refused };
+        let not_null = checks.iter().find(|c| c.what == not_null).unwrap_or_else(|| panic!("{engine:?}: {checks:?}"));
+        assert_eq!(not_null.line, DraftLine::Column(required));
+        let repeats = CheckWhat::NewRepeats { columns: vec![n(engine, "same")] };
+        let repeats = checks.iter().find(|c| c.what == repeats).unwrap_or_else(|| panic!("{engine:?}: {checks:?}"));
+        assert_eq!(repeats.line, DraftLine::Key(unique));
+        // The column with a default has no empty rows to fill.
+        assert_eq!(checks.iter().filter(|c| matches!(c.what, CheckWhat::NewNotNull { .. })).count(), 1);
+    }
+    let mut d = Draft::of(orders(Engine::Postgres));
+    let numbered = d.add_column();
+    d.set_column_name(numbered, "numbered");
+    d.set_column_type(numbered, "bigint");
+    d.set_default(numbered, jnana_db::ColumnDefault::Identity(Identity::ByDefault));
+    assert!(d.checks().is_empty(), "the server numbers the rows");
+}
+
+#[test]
 fn each_engine_offers_only_what_it_has() {
     let pg = Offer::of(Engine::Postgres, "17.2");
     let my = Offer::of(Engine::MySql, "8.4.0");

@@ -48,6 +48,14 @@ pub enum CheckWhat {
     Orphans { columns: Vec<String>, table: String },
     /// Views that use a column (or the table) to be renamed or dropped.
     ViewsUsing { column: Option<String> },
+    /// A new column that is not null and has no default, and the table has a
+    /// row (the count is 1, else 0). `refused`: PostgreSQL and Oracle refuse
+    /// it; MySQL and MariaDB fill the rows with `0`, `''` or a zero date.
+    NewNotNull { column: String, refused: bool },
+    /// A new unique or primary key over new columns that get one value in
+    /// every row, and the table has two rows or more (the count is 1, else
+    /// 0): it will be refused.
+    NewRepeats { columns: Vec<String> },
 }
 
 /// What a check found (`Connection::draft_check`).
@@ -88,6 +96,32 @@ fn narrower(was: &str, now: &str) -> bool {
     }
 }
 
+/// Whether the server numbers the rows of a new column itself.
+fn fills_itself(c: &SchemaColumn) -> bool {
+    c.identity.is_some() || c.type_sql.to_ascii_lowercase().contains("serial")
+}
+
+/// The default typed, `NULL` being none.
+fn given(c: &SchemaColumn) -> Option<&str> {
+    c.default.as_deref().filter(|d| !d.eq_ignore_ascii_case("null"))
+}
+
+/// Whether every row of a new column gets the same value: a default that
+/// isn't worked out row by row, or on MySQL the value of a column left empty
+/// that may not be null.
+fn one_value(engine: Engine, c: &SchemaColumn) -> bool {
+    if fills_itself(c) {
+        return false;
+    }
+    match given(c) {
+        Some(default) => {
+            let default = default.to_ascii_lowercase();
+            !["random", "uuid", "nextval", "sys_guid", "clock_timestamp"].iter().any(|f| default.contains(f))
+        }
+        None => engine == Engine::MySql && !c.nullable,
+    }
+}
+
 impl Draft {
     /// The checks the draft's changes call for. A line with a [`Problem`]
     /// (`crate::alter::Problem`) gives none; a new table none at all.
@@ -111,6 +145,20 @@ impl Draft {
             add(out, line, CheckWhat::Nulls { column: column.to_string() }, count(&filter), Some(filter));
         };
 
+        // Whether the table has so many rows: read, not estimated.
+        let has_rows = |at_least: u8| {
+            let first = match engine {
+                Engine::Oracle => format!("SELECT 1 AS x FROM {table} WHERE ROWNUM <= {at_least}"),
+                _ => format!("SELECT 1 AS x FROM {table} LIMIT {at_least}"),
+            };
+            format!("SELECT CASE WHEN COUNT(*) >= {at_least} THEN 1 ELSE 0 END FROM ({first}) r")
+        };
+        for c in d.columns.iter().filter(|c| c.was.is_none()) {
+            if !c.now.nullable && !fills_itself(c.now) && given(c.now).is_none() {
+                let what = CheckWhat::NewNotNull { column: c.now.name.clone(), refused: engine != Engine::MySql };
+                add(&mut out, DraftLine::Column(c.line), what, has_rows(1), None);
+            }
+        }
         if let Some((from, _)) = d.renamed_table() {
             add(&mut out, DraftLine::Table, CheckWhat::ViewsUsing { column: None }, self.views(&d, from, None), None);
         }
@@ -160,6 +208,15 @@ impl Draft {
             let line = DraftLine::Key(k.line);
             // Only on columns the server has: their names there.
             let Some(key) = self.key(k.line) else { continue };
+            let unique = matches!(k.kind, KeyKind::Primary | KeyKind::Unique | KeyKind::Index { unique: true, .. });
+            // New columns that are the same in every row.
+            let repeated = key.value.columns.iter().all(|c| {
+                self.column_was(c.column).is_none()
+                    && self.column(c.column).is_some_and(|l| one_value(engine, &l.value))
+            });
+            if unique && repeated && !key.value.columns.is_empty() {
+                add(&mut out, line, CheckWhat::NewRepeats { columns: k.column_names() }, has_rows(2), None);
+            }
             let Some(columns) = self.server_columns(&key.value) else { continue };
             let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
             let quoted: Vec<String> = names.iter().map(|n| d.ident(n)).collect();

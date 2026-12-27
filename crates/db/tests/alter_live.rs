@@ -585,6 +585,33 @@ async fn refuses_rather_than_changes(engine: Engine) {
 }
 
 #[test]
+fn live_a_new_not_null_column_on_rows() {
+    each(engines(), new_not_null);
+}
+
+/// What the check says is what the server does: refused, or filled by MariaDB
+/// even in the strict mode Apply runs under.
+async fn new_not_null(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    table(&session, engine, "jnana_alter_q").await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_q").await);
+    let added = d.add_column();
+    d.set_column_name(added, &n(engine, "note"));
+    d.set_column_type(added, if engine == Engine::Oracle { "VARCHAR2(10)" } else { "varchar(10)" });
+    d.set_nullable(added, false);
+    let check = d.checks().into_iter().find(|c| matches!(c.what, jnana_db::CheckWhat::NewNotNull { .. })).expect("a check");
+    let answer = step("the check", conn.draft_check(&check, MetaRequest::now(None))).await.expect("an answer");
+    assert_eq!(*answer, jnana_db::CheckAnswer::Count(1), "{engine:?}");
+    let report = apply(&conn, &session, &d).await;
+    if engine == Engine::MySql {
+        assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
+        assert_eq!(value(&session, "SELECT note FROM jnana_alter_q").await, "");
+    } else {
+        assert!(matches!(report.outcome, ApplyOutcome::Failed { .. }), "{engine:?}: {report:?}");
+    }
+}
+
+#[test]
 fn live_mariadb_says_an_index_on_a_prefix() {
     each(mysql(), prefix_index);
 }
