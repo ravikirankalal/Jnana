@@ -417,11 +417,7 @@ fn what_the_server_said_and_made_otherwise_stays_until_the_next_edit(cx: &mut Te
     assert_eq!(p.said("edit-schema-bar-says"), "Applied 1 change.");
     let differs = p.said("edit-schema-differs-0");
     assert!(differs.starts_with("total was made differently: the server has numeric(12,4)"), "{differs:?}");
-    let under: Vec<String> = (0..4)
-        .map(|n| format!("edit-schema-plan-warns-0-{n}"))
-        .filter_map(|id| p.there(&id).then(|| p.said(&id)))
-        .collect();
-    assert!(under.iter().any(|said| said == "the value was rounded"), "under the statement: {under:?}");
+    assert_eq!(p.said("edit-schema-plan-said-0-0"), "The server says: the value was rounded");
     p.click(&cell(2, 3));
     assert!(!p.there("edit-schema-differs-0"), "gone with the next edit");
 }
@@ -437,6 +433,24 @@ fn a_type_postgres_wont_convert_is_said_beforehand(cx: &mut TestAppContext) {
         .filter_map(|id| p.there(&id).then(|| p.said(&id)))
         .collect();
     let words = "PostgreSQL can't turn text into integer by itself; it needs a USING, which can be run in a terminal.";
+    assert!(warnings.iter().any(|said| said == words), "the statement warns {warnings:?}");
+}
+
+#[gpui_kit::test]
+fn an_index_mariadb_will_cut_is_said_beforehand(cx: &mut TestAppContext) {
+    let mut table = TableSchema { engine: Engine::MySql, version: "11.4.2-MariaDB".into(), ..orders(Rights::Allowed) };
+    table.columns[2].type_sql = "varchar(1000)".into();
+    table.limits.index_key_bytes = Some(3072);
+    table.limits.char_bytes = Some(4);
+    let mut p = page(cx, table, None);
+    p.click("edit-schema-keys-add-1");
+    p.input("note");
+    p.press("enter");
+    let warnings: Vec<String> = (0..3)
+        .map(|n| format!("edit-schema-plan-warns-0-{n}"))
+        .filter_map(|id| p.there(&id).then(|| p.said(&id)))
+        .collect();
+    let words = "MariaDB will index only the first 768 characters of note.";
     assert!(warnings.iter().any(|said| said == words), "the statement warns {warnings:?}");
 }
 

@@ -161,7 +161,7 @@ impl EditSchemaTab {
         // What the server said about it, in its words: no failure.
         if shown.states.is_some() {
             for (_, message) in self.applying.heard.iter().filter(|(step, _)| *step == n) {
-                drawn = drawn.warns(Tone::Muted, message.clone());
+                drawn = drawn.said(message.clone());
             }
         }
         if step.unbounded_wait {
