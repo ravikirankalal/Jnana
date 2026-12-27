@@ -73,7 +73,7 @@ pub use sessions::*;
 use setup::*;
 
 pub use history::{
-    History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, MovedHistory, OftenUsed, QueryKey, QuerySummary, RunFilter,
+    ColumnsOf, History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, MovedHistory, OftenUsed, QueryKey, QuerySummary, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
 pub use agents::{

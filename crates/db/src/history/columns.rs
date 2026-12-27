@@ -1,10 +1,14 @@
-//! The columns a query names per table (phase 13: often used columns for
-//! autocomplete), read with the SQL lexer from the select list, WHERE /
-//! HAVING, UPDATE's SET, and GROUP BY / ORDER BY. `o.status` resolves
-//! through the FROM / JOIN / UPDATE alias `o` to its table; a bare column
-//! counts for the table only when the statement names exactly one table
-//! (with two or more it could belong to either, and a wrong guess would
-//! rank a column under the wrong table).
+//! The columns a query names per table (completion's often used columns, and
+//! Table details' Frequently used), read with the SQL lexer from the select
+//! list, WHERE / HAVING, a join's ON, INSERT's column list, UPDATE's SET, and
+//! GROUP BY / ORDER BY. `o.status` resolves through the FROM / JOIN / UPDATE
+//! alias `o` to its table; a bare column counts for the table only when the
+//! statement names exactly one table (with two or more it could belong to
+//! either, and a wrong guess would rank a column under the wrong table).
+//! `SELECT *` names no column.
+//!
+//! Not here: reading History's runs (`super`), which tables a query names
+//! (`tables`).
 
 use std::collections::HashMap;
 
@@ -27,10 +31,44 @@ const NOT_A_NAME: &[&str] = &[
     "INTERSECT", "EXCEPT", "MINUS", "CONNECT", "START", "STRAIGHT_JOIN", "PARTITION", "SAMPLE", "TABLESAMPLE",
 ];
 
+/// A name as written in a statement: without its quotes, and whether it had
+/// them (a quoted name is taken exactly as it is).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub name: String,
+    pub quoted: bool,
+}
+
+impl Written {
+    /// Whether this is the catalog's `name`.
+    pub fn is(&self, name: &str) -> bool {
+        if self.quoted { self.name == name } else { self.name.to_lowercase() == name.to_lowercase() }
+    }
+}
+
+/// A table a statement names.
+#[derive(Debug, Clone)]
+pub(crate) struct Named {
+    pub schema: Option<Written>,
+    pub table: Written,
+}
+
 /// `(table, column)` pairs `sql` names, each once (compared without case);
 /// the table as written without schema or quotes, the column as written
 /// without quotes.
 pub fn columns_used(sql: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (table, column) in columns_in(sql) {
+        let (table, column) = (table.table.name, column);
+        if !out.iter().any(|(t, c)| t.eq_ignore_ascii_case(&table) && c.eq_ignore_ascii_case(&column)) {
+            out.push((table, column));
+        }
+    }
+    out
+}
+
+/// [`columns_used`] with each table's schema and quoting.
+pub(crate) fn columns_in(sql: &str) -> Vec<(Named, String)> {
     let rules = LexRules::hint(sql);
     let toks: Vec<sql::Token> =
         sql::lex(sql, rules).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)).collect();
@@ -49,9 +87,13 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
                 || (matches!(toks[i].kind, TokenKind::Keyword | TokenKind::Type) && !NOT_A_NAME.contains(&upper(i).as_str())))
     };
 
-    // Tables and their aliases (lower-cased) → the table as written.
-    let mut tables: Vec<String> = Vec::new();
-    let mut alias: HashMap<String, String> = HashMap::new();
+    let written = |i: usize| Written { name: unquote(i), quoted: toks[i].kind == TokenKind::QuotedIdent };
+
+    // The tables named, and their names and aliases (lower-cased) → which.
+    let mut tables: Vec<Named> = Vec::new();
+    let mut alias: HashMap<String, usize> = HashMap::new();
+    // Columns found, by table.
+    let mut found: Vec<(usize, String)> = Vec::new();
     // For each open bracket: whether it is a function call's (`EXTRACT(YEAR
     // FROM d)` names no table).
     let mut calls: Vec<bool> = Vec::new();
@@ -85,8 +127,10 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
                 break;
             }
             let mut last = j;
+            let mut schema = None;
             j += 1;
             while j + 1 < toks.len() && text(j) == "." && is_name(j + 1) {
+                schema = Some(last);
                 last = j + 1;
                 j += 2;
             }
@@ -94,20 +138,38 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
             if j < toks.len() && text(j) == "(" && w != "INTO" {
                 break;
             }
-            let table = unquote(last);
-            if table.eq_ignore_ascii_case("dual") {
+            let table = written(last);
+            if table.name.eq_ignore_ascii_case("dual") {
                 break;
             }
-            if !tables.iter().any(|t| t.eq_ignore_ascii_case(&table)) {
-                tables.push(table.clone());
+            let schema = schema.map(written);
+            let same = |t: &Named| {
+                t.table.name.eq_ignore_ascii_case(&table.name)
+                    && t.schema.as_ref().map(|s| s.name.to_lowercase()) == schema.as_ref().map(|s| s.name.to_lowercase())
+            };
+            let at = tables.iter().position(same).unwrap_or_else(|| {
+                tables.push(Named { schema: schema.clone(), table: table.clone() });
+                tables.len() - 1
+            });
+            alias.insert(table.name.to_lowercase(), at);
+            // An INSERT's column list is the table's.
+            if w == "INTO" && j + 1 < toks.len() && text(j) == "(" && !matches!(upper(j + 1).as_str(), "SELECT" | "WITH") {
+                let mut k = j + 1;
+                while is_name(k) {
+                    found.push((at, unquote(k)));
+                    if k + 1 < toks.len() && text(k + 1) == "," {
+                        k += 2;
+                    } else {
+                        break;
+                    }
+                }
             }
-            alias.insert(table.to_lowercase(), table.clone());
             // Its alias: `AS a` or a bare name that is not a clause word.
             if j < toks.len() && upper(j) == "AS" && is_name(j + 1) {
-                alias.insert(unquote(j + 1).to_lowercase(), table.clone());
+                alias.insert(unquote(j + 1).to_lowercase(), at);
                 j += 2;
             } else if is_name(j) && matches!(toks[j].kind, TokenKind::Ident | TokenKind::QuotedIdent) {
-                alias.insert(unquote(j).to_lowercase(), table.clone());
+                alias.insert(unquote(j).to_lowercase(), at);
                 j += 1;
             }
             if list && j < toks.len() && text(j) == "," {
@@ -118,12 +180,11 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
         }
         i = j.max(i + 1);
     }
-    let only = (tables.len() == 1).then(|| tables[0].clone());
+    let only = (tables.len() == 1).then_some(0);
 
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut push = |table: String, column: String| {
-        if !out.iter().any(|(t, c)| t.eq_ignore_ascii_case(&table) && c.eq_ignore_ascii_case(&column)) {
-            out.push((table, column));
+    let mut push = |table: usize, column: String| {
+        if !found.iter().any(|(t, c)| *t == table && c.eq_ignore_ascii_case(&column)) {
+            found.push((table, column));
         }
     };
     let mut region = Region::Other;
@@ -151,6 +212,8 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
                 i += 2;
                 continue;
             }
+            // A join's condition; not `ON DUPLICATE KEY`, `ON DELETE CASCADE`.
+            "ON" if !matches!(next(1).as_str(), "DUPLICATE" | "DELETE" | "UPDATE" | "COMMIT") => Some(Region::Columns),
             "FROM" | "JOIN" | "ON" | "USING" | "LIMIT" | "OFFSET" | "FETCH" | "VALUES" | "RETURNING" | "UNION" | "INTERSECT"
             | "EXCEPT" | "MINUS" | "INTO" | "UPDATE" | "WINDOW" | "FOR" | "CONNECT" | "START" | "PARTITION" => Some(Region::Other),
             _ => None,
@@ -186,8 +249,8 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
         }
         if parts.len() >= 2 {
             let qual = unquote(parts[parts.len() - 2]).to_lowercase();
-            if let Some(table) = alias.get(&qual) {
-                push(table.clone(), unquote(last));
+            if let Some(&table) = alias.get(&qual) {
+                push(table, unquote(last));
             }
         } else if toks[i].kind != TokenKind::Keyword || matches!(w.as_str(), "KEY" | "LEVEL" | "USER") {
             // A bare word right after a value is that value's alias
@@ -196,16 +259,16 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
                 && (matches!(toks[i - 1].kind, TokenKind::Ident | TokenKind::QuotedIdent | TokenKind::Number | TokenKind::String)
                     || prev == ")");
             let table_name = alias.contains_key(&unquote(i).to_lowercase());
-            if let Some(table) = &only
+            if let Some(table) = only
                 && !bare_alias
                 && !table_name
             {
-                push(table.clone(), unquote(i));
+                push(table, unquote(i));
             }
         }
         i = after;
     }
-    out
+    found.into_iter().map(|(at, column)| (tables[at].clone(), column)).collect()
 }
 
 /// Every table's columns from `(query text, uses)`, most used first (then
@@ -259,9 +322,9 @@ mod tests {
     fn aliases_resolve_to_their_tables() {
         assert_eq!(
             cols("select o.id, c.full_name from shop.orders o join customers as c on c.id = o.customer_id where o.status = 'paid' order by c.country"),
-            ["orders.id", "customers.full_name", "orders.status", "customers.country"]
+            ["orders.id", "customers.full_name", "customers.id", "orders.customer_id", "orders.status", "customers.country"]
         );
-        // With two tables a bare column is not guessed; ON conditions don't count.
+        // With two tables a bare column is not guessed.
         assert_eq!(cols("select id from orders, customers where orders.status = 'x'"), ["orders.status"]);
         // The table's own name qualifies too.
         assert_eq!(cols("select Orders.Total from Orders"), ["Orders.Total"]);
@@ -278,8 +341,10 @@ mod tests {
             "orders.status",
             "orders.id"
         ]);
-        // VALUES and the insert's column list don't count; the SELECT's do.
-        assert_eq!(cols("insert into audit (a, b) values (1, 2)"), Vec::<String>::new());
+        // An insert's column list counts, its values don't.
+        assert_eq!(cols("insert into audit (a, b) values (1, 2)"), ["audit.a", "audit.b"]);
+        // `ON DUPLICATE KEY` is no join.
+        assert_eq!(cols("insert into audit (a) values (1) on duplicate key update a = 2"), ["audit.a"]);
     }
 
     #[test]
@@ -317,7 +382,7 @@ mod tests {
             ("select never from orders".to_string(), 0),
         ];
         let r = rank(q.into_iter());
-        assert_eq!(r["orders"], vec![("Status".to_string(), 5), ("total".to_string(), 3)]);
-        assert_eq!(r["customers"], vec![("country".to_string(), 1)]);
+        assert_eq!(r["orders"], vec![("Status".to_string(), 5), ("total".to_string(), 3), ("cid".to_string(), 1)]);
+        assert_eq!(r["customers"], vec![("country".to_string(), 1), ("id".to_string(), 1)]);
     }
 }

@@ -371,6 +371,20 @@ pub struct ImportedStatement {
     pub at: DateTime<Local>,
 }
 
+/// The table whose columns are asked about ([`History::frequent_columns`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ColumnsOf<'a> {
+    /// The catalog's spelling; empty where the engine has none.
+    pub schema: &'a str,
+    pub table: &'a str,
+    /// The table's columns as they are now: only these are listed, spelled so.
+    pub columns: &'a [String],
+    /// Whether the table's name without a schema means this table (it is the
+    /// only one of that name, or in the current schema). Else only statements
+    /// that name the schema count.
+    pub unqualified: bool,
+}
+
 /// A table a connection's queries use ([`History::often_used_tables`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OftenUsed {
@@ -1318,8 +1332,81 @@ impl History {
         Ok(tables::rank(rows.into_iter().map(|(text, runs, imported)| (text, runs.max(0) as u64 + u64::from(imported))), limit))
     }
 
+    /// The columns of one table that this connection's statements named most
+    /// in the last `days` days, for Table details' Frequently used: at most
+    /// `limit`, most first (then by name), each with the number of runs that
+    /// named it.
+    ///
+    /// What counts: every run History records, by the user or an agent,
+    /// failed and stopped ones too (as Frequently opened counts runs), once
+    /// per column however often its statement names it. A column is named in
+    /// the select list, WHERE / HAVING, a join's ON, INSERT's column list,
+    /// SET, or GROUP BY / ORDER BY ([`columns_used`]), with its table's alias
+    /// or, when the statement names one table, without.
+    ///
+    /// What doesn't count: `SELECT *`; a column without its table in a
+    /// statement that names several; what a table tab runs for its filter,
+    /// sort, pages or edits, EXPLAIN and Jnana's own reads (none are in
+    /// History); imported statements (not runs). History keeps a limited
+    /// number of runs, so a busy connection's window may be shorter than
+    /// `days`; the 5,000 queries run last are looked at.
+    ///
+    /// Reads and lexes the queries that hold the table's name: call it off
+    /// the UI thread, and again when History changes ([`History::changes`]).
+    pub fn frequent_columns(&self, connection: uuid::Uuid, of: &ColumnsOf<'_>, days: u32, limit: usize) -> Result<Vec<(String, u32)>> {
+        let since = micros(Local::now() - chrono::Duration::days(i64::from(days)));
+        // Only queries holding the name are lexed. `LIKE` folds ASCII alone.
+        let name = of.table.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let pattern = if of.table.is_ascii() { format!("%{name}%") } else { "%".to_string() };
+        let rows: Vec<(String, i64)> = {
+            let db = self.read.lock();
+            let mut stmt = db.prepare_cached(
+                "SELECT q.text, (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.at >= ?2) \
+                 FROM queries q WHERE q.connection = ?1 AND q.last_run >= ?2 AND q.text LIKE ?3 ESCAPE '\\' \
+                 ORDER BY q.last_run DESC LIMIT 5000",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since, pattern], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut uses: HashMap<&str, u64> = HashMap::new();
+        for (text, runs) in rows {
+            let runs = runs.max(0) as u64;
+            if runs == 0 {
+                continue;
+            }
+            // Each column once for the statement.
+            let mut named: Vec<&str> = Vec::new();
+            for (table, column) in columns::columns_in(&text) {
+                let this = table.table.is(of.table) && table.schema.as_ref().map_or(of.unqualified, |s| s.is(of.schema));
+                if !this {
+                    continue;
+                }
+                // Two columns that differ by case alone: the exact one.
+                let real = of.columns.iter().find(|c| **c == column).or_else(|| {
+                    of.columns.iter().find(|c| c.to_lowercase() == column.to_lowercase())
+                });
+                if let Some(real) = real
+                    && !named.contains(&real.as_str())
+                {
+                    named.push(real);
+                }
+            }
+            for column in named {
+                *uses.entry(column).or_default() += runs;
+            }
+        }
+        let mut out: Vec<(String, u32)> =
+            uses.into_iter().map(|(c, n)| (c.to_string(), n.min(u64::from(u32::MAX)) as u32)).collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        out.truncate(limit);
+        Ok(out)
+    }
+
     /// Columns this connection's queries name on `table` (phase 13), most
-    /// used first: from the select list, WHERE / HAVING, SET and GROUP BY /
+    /// used first, for completion: from the select list, WHERE / HAVING, ON,
+    /// INSERT's list, SET and GROUP BY /
     /// ORDER BY ([`columns_used`]); `o.status` counts for the table `o`
     /// stands for, and a bare column only when its statement names one
     /// table. Each run in the last `days` days counts once per column its
