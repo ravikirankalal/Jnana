@@ -613,7 +613,7 @@ impl Inspector {
     fn give_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.return_to.take() {
             Some(focus) => focus.focus(window, cx),
-            None => window.blur(),
+            None => window.blur(cx),
         }
     }
 
