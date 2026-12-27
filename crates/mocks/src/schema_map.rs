@@ -59,7 +59,7 @@ pub const SCHEMA_MAP: Board = Board {
         EntryPoint { place: "⌘[ and ⌘]", opens: "unchanged: the tabs visited", new: false },
         EntryPoint { place: "F2 and Rename in menus and the palette", opens: "off, as for a table tab", new: false },
     ],
-    size: (1150., 2960.),
+    size: (1150., 3120.),
     root: "schema-map",
     render,
 };
@@ -360,9 +360,9 @@ fn row(parts: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     h_flex().w_full().items_start().gap_3().children(parts).into_any_element()
 }
 
-/// The map in the middle of what holds it.
-fn centred(map: SchemaMap) -> AnyElement {
-    h_flex().w_full().justify_center().child(map).into_any_element()
+/// The map fills what holds it: the board's width, or `wide`.
+fn pane(map: SchemaMap, wide: Option<f32>, tall: f32) -> AnyElement {
+    div().flex_none().map(|d| if let Some(wide) = wide { d.w(rems(wide)) } else { d.w_full() }).h(rems(tall)).child(map).into_any_element()
 }
 
 /// The table went while its tab was open.
@@ -374,7 +374,7 @@ fn dropped() -> AnyElement {
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
-    let orders = v_flex().w_full().border_1().border_color(cx.theme().border).child(head(cx)).child(centred(map("sm-orders", &ORDERS)));
+    let orders = v_flex().w_full().border_1().border_color(cx.theme().border).child(head(cx)).child(pane(map("sm-orders", &ORDERS), None, 36.5));
     let many = div().id("sm-many-list").w_full().h(rems(35.)).overflow_y_scroll().child(list("sm-customers-list", &CUSTOMERS));
     v_flex()
         .id(SCHEMA_MAP.root)
@@ -383,23 +383,23 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .pb_3()
         .gap_4()
         .child(section("sm-s1", "In its tab, beside the table's rows", "", orders.into_any_element()))
-        .child(section("sm-s2", "12 related tables", "suppliers is chosen", centred(map("sm-products", &PRODUCTS).choosing("suppliers"))))
+        .child(section("sm-s2", "12 related tables", "suppliers is chosen", pane(map("sm-products", &PRODUCTS).choosing("suppliers"), None, 49.5)))
         .child(row([
             section(
                 "sm-s3",
                 "200 columns",
                 "employees is chosen, its column stands on the plane",
-                budget_lines("sm-budget").starts_at(94).choosing("employees").into_any_element(),
+                pane(budget_lines("sm-budget").starts_at(94).choosing("employees"), Some(52.5), 36.5),
             ),
             div().flex_1().min_w_0().child(section("sm-s4", "43 related tables, as the list", "", many.into_any_element())).into_any_element(),
         ]))
         .child(row([
-            section("sm-s5", "Points to itself, and two keys of one table", "", map("sm-employees", &EMPLOYEES).points_to_itself("manager_id", "id").into_any_element()),
+            section("sm-s5", "Points to itself, and two keys of one table", "", pane(map("sm-employees", &EMPLOYEES).points_to_itself("manager_id", "id"), Some(52.5), 36.5)),
             v_flex()
                 .flex_none()
                 .gap_4()
-                .child(section("sm-s6", "No relations", "", map("sm-currencies", &CURRENCIES).into_any_element()))
-                .child(section("sm-s8", "Keys still being read", "", map("sm-reading", &CURRENCIES).relations_read(MapRead::Reading).into_any_element()))
+                .child(section("sm-s6", "No relations", "", pane(map("sm-currencies", &CURRENCIES), Some(20.5), 20.5)))
+                .child(section("sm-s8", "Keys still being read", "", pane(map("sm-reading", &CURRENCIES).relations_read(MapRead::Reading), Some(20.5), 20.5)))
                 .into_any_element(),
         ]))
         .child(section("sm-s7", "The table was dropped", "", dropped()))

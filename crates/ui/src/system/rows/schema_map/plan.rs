@@ -333,9 +333,13 @@ impl Plan {
     }
 
     /// The column pointed at in words, in full where the drawing cuts it:
-    /// "orders.total numeric(10,2)".
-    pub fn said(&self, pointed: Pointed) -> Option<String> {
+    /// "orders.total numeric(10,2)"; `far` off, where only names are drawn,
+    /// the table: "customers, customer_id → id".
+    pub fn said(&self, pointed: Pointed, far: bool) -> Option<String> {
         let (_, block) = self.blocks().into_iter().find(|(whose, _)| *whose == pointed.block)?;
+        if far {
+            return Some(format!("{}, {}", block.name, block.note));
+        }
         let layer = block.layers.get(pointed.column?)?;
         Some(format!("{}.{} {}", block.name, layer.left, layer.right).trim_end().to_string())
     }

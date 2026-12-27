@@ -1,16 +1,15 @@
 //! What the schema tab draws: its path row, what has to be said (reading,
-//! failed, gone, not connected), and the map, or the list where the user chose
-//! it or the tab is too narrow for the map.
+//! failed, gone, not connected), and the map, which fills the rest of the tab,
+//! or the list where the user chose it.
 //!
-//! Not here: the list's rows (`list`), how the map looks
+//! Not here: the list's rows (`list`), how the map looks and is moved about in
 //! (`jnana_ui::system::SchemaMap`), what the keys do (`tab`).
 
-use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, rems,
+    AnyElement, App, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, rems,
 };
 use jnana_connections::{ConnectionRegistry, ForeignKeys, Known};
 use jnana_ui::AppIcon;
@@ -83,15 +82,6 @@ impl SchemaTab {
             .on_more(move |side, _, cx| _ = more.update(cx, |this, cx| this.list_at(side, cx)))
     }
 
-    /// Whether the tab is too narrow for `map` (false until it was drawn).
-    fn narrow(&self, map: &SchemaMap, window: &Window) -> bool {
-        self.width.is_some_and(|width| map.width().to_pixels(window.rem_size()) > width)
-    }
-
-    pub(crate) fn shows_list(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        self.as_list || self.narrow(&self.map(cx), window)
-    }
-
     fn connection_name(&self, cx: &App) -> SharedString {
         ConnectionRegistry::global(cx)
             .read(cx)
@@ -117,14 +107,13 @@ impl SchemaTab {
         format!("{} /", parts.join(" / ")).into()
     }
 
-    fn path_row(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        let list = self.as_list || narrow;
+    fn path_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let list = self.as_list;
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
         let finding = self.find.read(cx).is_open(cx);
         let other = if list {
-            let button = IconButton::in_bar("schema-as-map", AppIcon::SchemaMap, "Show as a map");
-            if narrow { button.disabled_because("the tab is too narrow for the map") } else { button }
+            IconButton::in_bar("schema-as-map", AppIcon::SchemaMap, "Show as a map")
         } else {
             IconButton::in_bar("schema-as-list", AppIcon::TabList, "Show as a list")
         };
@@ -251,28 +240,13 @@ impl Render for SchemaTab {
             self.drawn = true;
             cx.defer_in(window, |this, _, cx| this.start(cx));
         }
-        let instead = self.instead(cx);
-        let map = instead.is_none().then(|| self.map(cx));
-        let narrow = map.as_ref().is_some_and(|map| self.narrow(map, window));
-        let path = self.path_row(narrow, cx);
-        let (notes, body) = match (instead, map) {
-            (Some(state), _) => (Vec::new(), state),
-            (None, map) => {
-                let notes = self.notes(cx);
-                let body = if let Some(map) = map.filter(|_| !self.as_list && !narrow) {
-                    div()
-                        .id("schema-map-view")
-                        .size_full()
-                        .overflow_scroll()
-                        .child(h_flex().w_full().justify_center().py_2().child(map))
-                        .into_any_element()
-                } else {
-                    self.render_list(cx)
-                };
-                (notes, body)
-            }
+        let path = self.path_row(cx);
+        let (notes, body) = match self.instead(cx) {
+            Some(state) => (Vec::new(), state),
+            // The map fills the tab, whatever its size.
+            None if !self.as_list => (self.notes(cx), self.map(cx).into_any_element()),
+            None => (self.notes(cx), self.render_list(cx)),
         };
-        let me = cx.entity();
         v_flex()
             .id("schema-tab")
             .test_support()
@@ -284,16 +258,5 @@ impl Render for SchemaTab {
             .child(path)
             .children((!notes.is_empty()).then(|| v_flex().flex_none().w_full().px_3().py_1().gap_1().children(notes)))
             .child(div().flex_1().min_h_0().child(body))
-            .on_prepaint(move |bounds, window, cx| {
-                me.update(cx, |this, _| {
-                    if this.width != Some(bounds.size.width) {
-                        this.width = Some(bounds.size.width);
-                        // A notify while drawing brings no frame: the map or
-                        // the list is chosen again with the next one.
-                        let tab = me.entity_id();
-                        window.on_next_frame(move |_, cx| cx.notify(tab));
-                    }
-                });
-            })
     }
 }

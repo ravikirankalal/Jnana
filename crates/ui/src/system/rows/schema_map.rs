@@ -8,19 +8,23 @@
 //! the right, tables that point to it on the left, so every line runs from left
 //! to right; a line has the colour of the key this table has in it.
 //!
+//! It fills the space it is given: the plane has no end, and the user moves
+//! about in it and zooms (`place` has the rules).
+//!
 //! What it does by itself: the pointer on a column lights its row and says it
-//! in full under the map; a click or Space chooses a related table, whose
+//! in full in the corner; a click or Space chooses a related table, whose
 //! line and key columns then stand out (a double click or Enter opens it, by
 //! the owner's `on_open`); the columns of a tall table move through the plane
 //! by wheel or keys, and choosing a relation brings its key column to it. Both
-//! start from what the builders say and are kept while the map is drawn. The
-//! wheel scrolls the columns only after the pointer has moved onto them, so a
-//! page moving under a still pointer goes on moving.
+//! start from what the builders say and are kept while the map is drawn.
 //!
 //! One canvas draws it; only what can be reached (the columns, each related
-//! table) is an element over it, named for a screen reader.
+//! table) is an element over it, named for a screen reader. They are placed
+//! when the canvas knows its size, so nothing waits for a second frame.
 //!
 //! - `plan`: where everything stands.
+//! - `sight`: what of it is in sight.
+//! - `place`: what the user's hand makes of that, and what is kept.
 //! - `paint`: how it is drawn.
 //! - `lettering`: words that follow a sloping face.
 //!
@@ -29,21 +33,29 @@
 
 mod lettering;
 mod paint;
+mod place;
 mod plan;
+mod sight;
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, HitboxBehavior, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Rems, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, relative, rems,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, CursorStyle, Entity, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, prelude::FluentBuilder as _, px, rems, size,
 };
 
-use crate::system::words;
+use crate::AppIcon;
+use crate::system::{IconButton, words};
 use paint::Marked;
+pub use place::MapPlace;
+use place::{Shown, can_step};
 use plan::{ALL_COLUMNS, LAYER, Plan, Pointed, WINDOW, placed, window_of};
+use sight::{Frame, Pane, WORDS};
 
 /// Which way a relation points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,52 +179,6 @@ pub enum MapRead {
 type OnOpen = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 type OnMore = Rc<dyn Fn(Side, &mut Window, &mut App)>;
 
-/// Where the user is in a map: the columns in sight, the table chosen, the
-/// keyboard's focus. The map keeps one itself for as long as it is drawn; an
-/// owner whose map goes out of sight and comes back holds its own and gives it
-/// to [`SchemaMap::kept_in`].
-pub struct MapPlace {
-    /// Drawn before: `starts_at` and `choosing` count no more.
-    drawn: bool,
-    /// The first column in sight.
-    top: usize,
-    /// The part of a layer the wheel has turned and not yet scrolled.
-    rest: f32,
-    /// By its id, never its place: tables come and go as they are read. The
-    /// side is unknown until a table chosen by the owner is there.
-    chosen: Option<(Option<Side>, SharedString)>,
-    /// The column last brought into sight by `finding`.
-    found: Option<SharedString>,
-    pointed: Option<Pointed>,
-    /// The pointer moved onto the stack and is still there.
-    over: bool,
-    focus: FocusHandle,
-}
-
-impl MapPlace {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { drawn: false, top: 0, rest: 0., chosen: None, found: None, pointed: None, over: false, focus: cx.focus_handle() }
-    }
-
-    /// Scrolls by `by` layers, inside `total` columns.
-    fn scroll(&mut self, by: isize, total: usize, cx: &mut Context<Self>) {
-        let last = total.saturating_sub(WINDOW);
-        let top = self.top.min(last).saturating_add_signed(by).min(last);
-        if top != self.top {
-            self.top = top;
-            cx.notify();
-        }
-    }
-
-    /// The wheel turned by `by` layers (up is positive).
-    fn turn(&mut self, by: f32, total: usize, cx: &mut Context<Self>) {
-        self.rest -= by;
-        let whole = self.rest.trunc();
-        self.rest -= whole;
-        self.scroll(whole as isize, total, cx);
-    }
-}
-
 #[derive(IntoElement)]
 pub struct SchemaMap {
     id: SharedString,
@@ -321,11 +287,6 @@ impl SchemaMap {
         self
     }
 
-    /// The width it takes with the relations it has.
-    pub fn width(&self) -> Rems {
-        rems(2. * Plan::new(self, 0, None).half.0 / 15.)
-    }
-
     /// A related table opened (a double click, or Enter on it): its id.
     pub fn on_open(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
         self.on_open = Some(Rc::new(handler));
@@ -426,6 +387,16 @@ impl SchemaMap {
     }
 }
 
+/// A map laid out for the space it has, ready to be painted.
+struct Laid {
+    plan: Plan,
+    marked: Marked,
+    shown: Shown,
+    hitbox: Hitbox,
+    /// What can be reached, the words in the corner and the buttons.
+    over: AnyElement,
+}
+
 impl RenderOnce for SchemaMap {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
@@ -442,21 +413,109 @@ impl RenderOnce for SchemaMap {
                 held.chosen = chosen;
             });
         }
+        let (total, scrolls) = (self.columns.len(), self.columns.len() > ALL_COLUMNS);
+        let plane_focus = held.read(cx).plane_focus.clone();
+        let (for_click, for_wheel, for_pinch, for_keys, for_paint) = (held.clone(), held.clone(), held.clone(), held.clone(), held.clone());
+        let drawing = canvas(move |bounds, window, cx| self.lay(&held, bounds, window, cx), move |_, laid, window, cx| laid.paint(&for_paint, window, cx))
+            .absolute()
+            .size_full();
+        div().id(id.clone()).test_support().size_full().child(
+            div()
+                .id(part("grid"))
+                .test_support()
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .bg(cx.theme().background)
+                .track_focus(&plane_focus)
+                // A click beside everything lets the choice go.
+                .on_click(move |event, _, cx| {
+                    for_click.update(cx, |held, cx| {
+                        if !held.was_dragged() || event.is_keyboard() {
+                            held.chosen = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_scroll(move |event, window, cx| {
+                    cx.stop_propagation();
+                    let line = window.line_height();
+                    for_wheel.update(cx, |held, cx| held.wheel(event, line, scrolls, total, cx));
+                })
+                .on_pinch(move |event, _, cx| {
+                    cx.stop_propagation();
+                    for_pinch.update(cx, |held, cx| held.zoom((1. + event.delta).max(0.1), event.position, cx));
+                })
+                .on_key_down(move |event, _, cx| {
+                    if for_keys.update(cx, |held, cx| held.key(&event.keystroke, cx)) {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(drawing),
+        )
+    }
+}
+
+impl Laid {
+    fn paint(self, held: &Entity<MapPlace>, window: &mut Window, cx: &mut App) {
+        let Self { plan, marked, shown, hitbox, mut over } = self;
+        paint::paint(&plan, marked, &shown, window, cx);
+        if held.read(cx).is_dragging() {
+            window.set_cursor_style(CursorStyle::ClosedHand, &hitbox);
+        }
+        over.paint(window, cx);
+
+        let (origin, scale) = (shown.origin(window.scale_factor()), shown.scale());
+        // Heard before what lies over the map: a click there asks whether the
+        // press that ends it was a drag.
+        let (for_press, for_release, held, pressed_on) = (held.clone(), held.clone(), held.clone(), hitbox.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && pressed_on.is_hovered(window) {
+                for_press.update(cx, |held, _| held.press(event.position));
+            }
+        });
+        // Anywhere: a drag may end outside.
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() {
+                for_release.update(cx, |held, cx| held.release(cx));
+            }
+        });
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            let point = (f32::from(event.position.x - origin.x) / scale, f32::from(event.position.y - origin.y) / scale);
+            let pointed = if hitbox.is_hovered(window) { plan.at(point) } else { None };
+            let pressed = event.pressed_button == Some(MouseButton::Left);
+            held.update(cx, |held, cx| held.point_at(event.position, pressed, pointed, cx));
+        });
+    }
+}
+
+impl SchemaMap {
+    /// Lays the map out in `bounds`: what is in sight, and an element over
+    /// everything that can be reached.
+    fn lay(self, held: &Entity<MapPlace>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Laid {
+        // Under what is laid over it.
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let id = self.id.clone();
+        let part = |what: &str| SharedString::from(format!("{id}-{what}"));
         let total = self.columns.len();
         let found_at = self.finding.as_ref().and_then(|name| self.columns.iter().position(|c| c.name == *name));
         // Once for each column looked for, and only when it is there: after
         // that the user scrolls. No notify: this draw shows it.
-        if held.read(cx).found != self.finding && (found_at.is_some() || self.finding.is_none()) {
+        let newly_found = held.read(cx).found != self.finding && (found_at.is_some() || self.finding.is_none());
+        if newly_found {
             let (found, top) = (self.finding.clone(), found_at.map(|at| self.standing(at)));
             held.update(cx, |held, _| {
                 held.found = found;
                 held.top = top.unwrap_or(held.top);
             });
         }
-        let (top, chosen, pointed, over, focus) = {
+        let (top, chosen, pointed, focus) = {
             let held = held.read(cx);
             let chosen = held.chosen.as_ref().and_then(|(side, id)| self.place_of(*side, id));
-            (held.top, chosen, held.pointed, held.over, held.focus.clone())
+            (held.top, chosen, held.pointed, held.columns_focus.clone())
         };
         let plan = Plan::new(&self, top, chosen);
         let (in_first, in_shown) = window_of(total, top);
@@ -469,19 +528,53 @@ impl RenderOnce for SchemaMap {
             chosen,
             pointed,
             focused: None,
-            hot: over || focus.is_focused(window),
+            hot: pointed.is_some_and(|p| p.block.is_none()) || focus.is_focused(window),
             thumb: plan.scrolls.then(|| (in_first as f32 / total as f32, (in_first + in_shown) as f32 / total as f32)),
         };
-        // The table is in the middle of the map.
-        let (across, down) = plan.half;
+
+        // A related table's focus stays with the table when it moves to
+        // another place: Enter must never open one that wasn't focused.
+        let prefix = |side: Side| if side == Side::Out { "out" } else { "in" };
+        let focuses: Vec<_> = plan
+            .others
+            .iter()
+            .map(|other| {
+                let key = part(&match other.which {
+                    Some(ix) => format!("{}-focus-of-{}", prefix(other.side), self.side(other.side)[ix].id),
+                    None => format!("{}-focus-more", prefix(other.side)),
+                });
+                let focus = window.use_keyed_state(key.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+                (key, focus)
+            })
+            .collect();
+
+        // What the keyboard came to, and what was found, come into sight.
+        let on_other = focuses.iter().position(|(_, focus)| focus.is_focused(window));
+        let on_columns = focus.is_focused(window).then(|| part("focus-of-columns"));
+        let has_focus = on_other.map(|ix| focuses[ix].0.clone()).or(on_columns);
+        let came = has_focus.is_some() && held.read(cx).had_focus != has_focus && window.last_input_was_keyboard();
+        let row: Option<Frame> = found.filter(|_| newly_found).and_then(|found| found.column).map(|ix| {
+            let ((wide, down), top) = (plan.main.face(), plan.main.top_of(ix));
+            (-wide, -top, wide, down - top + LAYER)
+        });
+        let reveal = row.or_else(|| came.then(|| on_other.map_or(&plan.main, |ix| &plan.others[ix].block).frame()));
         // Design pixels at the 15 px base, so the map grows with the text.
-        let dp = |v: f32| rems(v / 15.);
+        let pane = Pane { wide: bounds.size.width.into(), tall: bounds.size.height.into(), base: f32::from(window.rem_size()) / 15. };
+        let shown = held.update(cx, |held, _| {
+            held.had_focus = has_focus;
+            held.draw(bounds, pane, plan.half, reveal)
+        });
+        let (origin, scale) = (shown.origin(window.scale_factor()) - bounds.origin, shown.scale());
+        // A box of the plan, in the pane.
+        let boxed = move |(l, t, r, b): Frame| {
+            div().absolute().left(origin.x + px(l * scale)).top(origin.y + px(t * scale)).w(px((r - l) * scale)).h(px((b - t) * scale))
+        };
 
         let mut reached: Vec<AnyElement> = Vec::new();
-        for other in &plan.others {
+        for (other, (_, own_focus)) in plan.others.iter().zip(&focuses) {
             let (l, t, r, b) = other.block.frame();
             let (side, which) = (other.side, other.which);
-            let prefix = if side == Side::Out { "out" } else { "in" };
+            let prefix = prefix(side);
             let (name, said) = match which {
                 Some(ix) => (format!("{prefix}-{ix}"), self.said(side, ix)),
                 None => {
@@ -492,13 +585,6 @@ impl RenderOnce for SchemaMap {
             };
             let is_chosen = which.is_some_and(|ix| chosen == Some((side, ix)));
             let table = which.map(|ix| self.side(side)[ix].id.clone());
-            // The focus stays with the table when it moves to another place:
-            // Enter must never open one that wasn't focused.
-            let focus_of = part(&match &table {
-                Some(id) => format!("{prefix}-focus-of-{id}"),
-                None => format!("{prefix}-focus-more"),
-            });
-            let own_focus = window.use_keyed_state(focus_of, cx, |_, cx| cx.focus_handle()).read(cx).clone();
             if own_focus.is_focused(window) {
                 marked.focused = Some((side, which));
             }
@@ -506,23 +592,21 @@ impl RenderOnce for SchemaMap {
             let to_the_plane = which.map(|ix| self.bring_to_the_plane((side, ix), top));
             let (on_open, on_more, key_table) = (self.on_open.clone(), self.on_more.clone(), table.clone());
             reached.push(
-                div()
+                // The side corners belong to no one: near ones would overlap.
+                boxed((l + 20., t, r - 20., b))
                     .id(part(&name))
                     .test_support()
                     .role(Role::Button)
                     .aria_label(said)
                     .aria_selected(is_chosen)
-                    .absolute()
-                    // The side corners belong to no one: near ones would overlap.
-                    .left(dp(l + 20. + across))
-                    .top(dp(t + down))
-                    .w(dp(r - l - 40.))
-                    .h(dp(b - t))
                     // The block's own outline shows the focus.
-                    .track_focus(&own_focus)
+                    .track_focus(own_focus)
                     .tab_stop(true)
                     .on_click(move |event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
+                        if for_click.read(cx).was_dragged() && !event.is_keyboard() {
+                            return;
+                        }
                         match &table {
                             Some(table) => {
                                 for_click.update(cx, |held, cx| {
@@ -555,54 +639,29 @@ impl RenderOnce for SchemaMap {
             );
         }
 
-        let (l, t, r, b) = plan.main.frame();
         let scrolls = plan.scrolls;
         let place = if scrolls { format!(", {} to {} in sight", in_first + 1, in_first + in_shown) } else { String::new() };
-        let (for_wheel, for_move, for_hover, for_keys, for_focus) = (held.clone(), held.clone(), held.clone(), held.clone(), focus.clone());
-        let stack = div()
+        let (for_drag, for_keys, for_focus) = (held.clone(), held.clone(), focus.clone());
+        let stack = boxed(plan.main.frame())
             .id(part("columns"))
             .test_support()
             .role(Role::Group)
             .aria_label(format!("{}, {}{place}{}", self.table, self.columns_counted(), self.relations_unread().map(|w| format!(", {w}")).unwrap_or_default()))
             .aria_description(self.columns_said(top))
-            .absolute()
-            .left(dp(l + across))
-            .top(dp(t + down))
-            .w(dp(r - l))
-            .h(dp(b - t))
             .when(scrolls, |d| {
                 d.track_focus(&focus)
                     .tab_stop(true)
-                    .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
-                        for_move.update(cx, |held, cx| {
-                            if !held.over {
-                                held.over = true;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .on_hover(move |on, _, cx| {
-                        if !*on {
-                            for_hover.update(cx, |held, cx| {
-                                held.over = false;
-                                held.rest = 0.;
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .on_scroll(move |event, window, cx| {
-                        if !for_wheel.read(cx).over {
-                            return;
-                        }
-                        cx.stop_propagation();
-                        let by = event.delta.pixel_delta(window.line_height()).y / rems(LAYER / 15.).to_pixels(window.rem_size());
-                        for_wheel.update(cx, |held, cx| held.turn(by, total, cx));
-                    })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        for_focus.focus(window, cx);
+                        if !for_drag.read(cx).was_dragged() {
+                            for_focus.focus(window, cx);
+                        }
                     })
                     .on_key_down(move |event, _, cx| {
+                        let with = event.keystroke.modifiers;
+                        if with.control || with.alt || with.shift || with.platform {
+                            return;
+                        }
                         let page = WINDOW as isize - 2;
                         let by = match event.keystroke.key.as_str() {
                             "up" => -1,
@@ -618,7 +677,7 @@ impl RenderOnce for SchemaMap {
                     })
             });
 
-        // What is chosen, in words; the line keeps its place while empty.
+        // What is chosen, in words.
         let said = chosen.map(|(side, ix)| {
             let relation = &self.side(side)[ix];
             let keys: Vec<String> = relation
@@ -631,69 +690,95 @@ impl RenderOnce for SchemaMap {
                 .collect();
             words(keys.join("   ")).id(part("said")).truncate()
         });
-        // The column under the pointer in full: the drawing may cut it.
-        let pointed_said = pointed.and_then(|pointed| plan.said(pointed)).map(|said| words(said).id(part("pointed")).truncate());
-        let (clear, for_pointer) = (held.clone(), held.clone());
-        let drawing = canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |bounds, hitbox, window, cx| {
-                let scale = f32::from(window.rem_size()) / 15.;
-                paint::paint(&plan, marked, scale, bounds, window, cx);
-                let middle = bounds.center();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if !phase.bubble() {
-                        return;
-                    }
-                    let point = (f32::from(event.position.x - middle.x) / scale, f32::from(event.position.y - middle.y) / scale);
-                    let now = if hitbox.is_hovered(window) { plan.at(point) } else { None };
-                    if for_pointer.read(cx).pointed != now {
-                        for_pointer.update(cx, |held, cx| {
-                            held.pointed = now;
-                            cx.notify();
-                        });
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_full();
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .id(id.clone())
-            .test_support()
-            .flex_none()
-            .w(dp(2. * across))
-            .child(
-                div()
-                    .id(part("grid"))
-                    .test_support()
-                    .relative()
-                    .w_full()
-                    .h(dp(2. * down))
-                    // A click beside everything lets the choice go.
-                    .on_click(move |_, _, cx| {
-                        clear.update(cx, |held, cx| {
-                            held.chosen = None;
-                            cx.notify();
-                        });
-                    })
-                    .child(drawing)
-                    .child(stack)
-                    .children(reached),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(rems(1.6))
-                    .px_3()
-                    .gap_3()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(div().flex_1().min_w_0().children(said))
-                    // A long type leaves the choice its room.
-                    .child(div().min_w_0().max_w(relative(0.6)).children(pointed_said)),
-            )
+        // The column under the pointer in full: the drawing may cut it. From
+        // far off, the table.
+        if shown.sight.zoom < WORDS {
+            marked.pointed = pointed.map(|pointed| Pointed { column: None, ..pointed });
+        }
+        let pointed_said = marked.pointed.and_then(|pointed| plan.said(pointed, shown.sight.zoom < WORDS));
+        let pointed_said = pointed_said.map(|said| words(said).id(part("pointed")).truncate());
+
+        let theme = cx.theme();
+        let (ground, radius, muted) = (theme.background, theme.radius, theme.muted_foreground);
+        let said_in = |words: AnyElement| div().min_w_0().px_2().rounded(radius).bg(ground).child(words);
+        // Beside the buttons, which keep their place.
+        let corner = h_flex()
+            .absolute()
+            .left_2()
+            .bottom_2()
+            .max_w((bounds.size.width - rems(12.).to_pixels(window.rem_size())).max(px(0.)))
+            .gap_2()
+            .text_xs()
+            .text_color(muted)
+            .children(said.map(|said| said_in(said.into_any_element())))
+            .children(pointed_said.map(|said| said_in(said.into_any_element())));
+        let lost = !plan.blocks().iter().any(|(_, block)| shown.sight.sees(block.frame(), pane));
+        let way_back = held.clone();
+        let over = div()
+            .relative()
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .child(stack)
+            .children(reached)
+            .child(corner)
+            .child(zoom_buttons(&id, held, &shown, cx))
+            .when(lost, |over| {
+                let back = IconButton::labelled(part("back"), AppIcon::Maximize, "Back to the table")
+                    .outline()
+                    .on_click(move |_, _, cx| way_back.update(cx, |held, cx| held.go_back(true, cx)));
+                over.child(h_flex().absolute().top_4().left_0().w_full().justify_center().child(div().occlude().rounded(radius).bg(ground).child(back)))
+            });
+        let mut over = over.into_any_element();
+        let space = size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::Definite(bounds.size.height));
+        over.prepaint_as_root(bounds.origin, space, window, cx);
+        Laid { plan, marked, shown, hitbox, over }
     }
+}
+
+/// Out, the zoom, in, and everything into sight: always in the corner, so
+/// there is a way back from anywhere.
+fn zoom_buttons(id: &SharedString, held: &Entity<MapPlace>, shown: &Shown, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let part = |what: &str| SharedString::from(format!("{id}-{what}"));
+    let keys = |key: &str| if cfg!(target_os = "macos") { format!("⌘{key}") } else { format!("Ctrl+{key}") };
+    let zoom = shown.sight.zoom;
+    let level = format!("{}%", (zoom * 100.).round());
+    let step = |nearer: bool, icon: AppIcon, what: &str, words: &'static str, key: &str| {
+        let held = held.clone();
+        let button = IconButton::in_bar_end(part(what), icon, words)
+            .tooltip(format!("{words} ({})", keys(key)))
+            .on_click(move |_, _, cx| held.update(cx, |held, cx| held.step(nearer, cx)));
+        if can_step(zoom, nearer) { button } else { button.disabled_because("no further") }
+    };
+    let (to_full, to_all) = (held.clone(), held.clone());
+    h_flex()
+        .absolute()
+        .right_2()
+        .bottom_2()
+        // Nothing of the map under it is meant.
+        .occlude()
+        .items_center()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .child(step(false, AppIcon::Delete, "zoom-out", "Zoom out", "−"))
+        .child(
+            Button::new(part("zoom"))
+                .ghost()
+                .xsmall()
+                .accessibility_label(format!("Zoom {level}: back to 100%"))
+                .tooltip("Back to 100%")
+                .child(level)
+                .on_click(move |_, _, cx| to_full.update(cx, |held, cx| held.zoom_to(1., cx))),
+        )
+        .child(step(true, AppIcon::Add, "zoom-in", "Zoom in", "+"))
+        .child(
+            IconButton::in_bar_end(part("fit"), AppIcon::Maximize, "Show everything")
+                .tooltip(format!("Show everything ({})", keys("0")))
+                .on_click(move |_, _, cx| to_all.update(cx, |held, cx| held.go_back(false, cx))),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -887,6 +972,164 @@ mod tests {
                 let said = stack_said(window);
                 let counted = if total == 1 { ", 1 column".to_string() } else { format!(", {total} columns") };
                 assert!(said.contains(&counted), "{total}");
+            });
+        }
+    }
+
+    fn bounds(window: &Window, id: &'static str) -> Bounds<Pixels> {
+        window.find(id).bounds()
+    }
+
+    fn zoom_said(window: &Window) -> String {
+        window.find("map-zoom").label().unwrap_or_default().to_string()
+    }
+
+    /// Whether two boxes are as far apart as said, but for a rounded pixel.
+    fn moved(from: Bounds<Pixels>, to: Bounds<Pixels>, by: (f32, f32)) -> bool {
+        let (x, y) = (f32::from(to.center().x - from.center().x), f32::from(to.center().y - from.center().y));
+        (x - by.0).abs() <= 1.5 && (y - by.1).abs() <= 1.5
+    }
+
+    /// Dragging moves the whole map, from a table too, and then chooses
+    /// nothing; a press that shakes a little is still a click.
+    #[gpui_kit::test]
+    fn dragging_moves_the_map_and_a_shaky_click_is_a_click(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 900., 600., |_, _| orders("map").into_any_element());
+        let (out, stack) = harness::look(cx, window, |window, _| (bounds(window, "map-out-0"), bounds(window, "map-columns")));
+        let from = out.center();
+        harness::act(cx, window, |window, cx| window.drag(from, point(from.x - px(120.), from.y + px(60.)), cx));
+        harness::look(cx, window, |window, _| {
+            assert!(moved(out, bounds(window, "map-out-0"), (-120., 60.)) && moved(stack, bounds(window, "map-columns"), (-120., 60.)));
+            assert!(harness::labels(window).is_empty(), "a drag chooses nothing");
+        });
+        let from = point(from.x - px(120.), from.y + px(60.));
+        harness::act(cx, window, |window, cx| window.drag(from, point(from.x + px(2.), from.y + px(1.)), cx));
+        harness::look(cx, window, |window, _| {
+            assert!(moved(out, bounds(window, "map-out-0"), (-120., 60.)), "it stays where it is");
+            assert_eq!(harness::labels(window), ["orders.customer_id → customers.id"]);
+        });
+    }
+
+    /// The wheel moves the map, except over columns that scroll. A turn that
+    /// scrolled them to their end stops there; the next one, begun at the end,
+    /// moves the map.
+    #[gpui_kit::test]
+    fn the_wheel_moves_the_map_or_the_columns_never_both(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 900., 700., |_, _| tall("map").starts_at(186).into_any_element());
+        let before = harness::look(cx, window, |window, _| bounds(window, "map-columns"));
+        let down = ScrollDelta::Pixels(point(px(0.), px(-70.)));
+        for _ in 0..2 {
+            harness::act(cx, window, |window, cx| window.scroll("map-columns", down, cx));
+            harness::look(cx, window, |window, _| {
+                assert_eq!(stack_said(window), "budget, 200 columns, 189 to 200 in sight");
+                assert_eq!(bounds(window, "map-columns"), before, "one turn is for the columns alone");
+            });
+        }
+        harness::act(cx, window, |window, cx| window.hover("map-out-0", cx));
+        harness::act(cx, window, |window, cx| window.scroll("map-columns", down, cx));
+        harness::look(cx, window, |window, _| assert!(moved(before, bounds(window, "map-columns"), (0., -70.)), "begun at the end"));
+        harness::act(cx, window, |window, cx| window.scroll("map-out-0", ScrollDelta::Pixels(point(px(30.), px(70.))), cx));
+        harness::look(cx, window, |window, _| {
+            assert!(moved(before, bounds(window, "map-columns"), (30., 0.)));
+            assert_eq!(stack_said(window), "budget, 200 columns, 189 to 200 in sight");
+        });
+    }
+
+    /// A pinch zooms toward the pointer, the buttons toward the middle, both
+    /// within limits; far out tables are still there to point at and choose.
+    #[gpui_kit::test]
+    fn zooming_keeps_what_is_under_the_pointer(cx: &mut TestAppContext) {
+        use gpui_kit::{InputEvent as _, PinchEvent};
+        let window = harness::mount_sized(cx, 900., 600., |_, _| orders("map").into_any_element());
+        let out = harness::look(cx, window, |window, _| {
+            assert_eq!(zoom_said(window), "Zoom 100%: back to 100%");
+            bounds(window, "map-out-0")
+        });
+        harness::act(cx, window, |window, cx| {
+            window.hover("map-out-0", cx);
+            window.dispatch_event(PinchEvent { position: out.center(), delta: 0.5, ..Default::default() }.to_platform_input(), cx);
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(zoom_said(window), "Zoom 150%: back to 100%");
+            let near = bounds(window, "map-out-0");
+            assert!(moved(out, near, (0., 0.)) && near.size.height > out.size.height * 1.4);
+        });
+        for _ in 0..12 {
+            harness::act(cx, window, |window, cx| window.click("map-zoom-out", cx));
+        }
+        harness::look(cx, window, |window, _| assert_eq!(zoom_said(window), "Zoom 35%: back to 100%"));
+        harness::act(cx, window, |window, cx| window.click("map-fit", cx));
+        harness::act(cx, window, |window, cx| window.click("map-zoom-out", cx));
+        harness::act(cx, window, |window, cx| window.click("map-zoom-out", cx));
+        harness::act(cx, window, |window, cx| window.click("map-zoom-out", cx));
+        harness::look(cx, window, |window, _| assert_eq!(zoom_said(window), "Zoom 50%: back to 100%"));
+        harness::act(cx, window, |window, cx| window.click("map-in-0", cx));
+        harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["refunds.order_id → orders.id", "refunds, order_id → id"]));
+    }
+
+    /// However far the user went, there is a way back in sight, and nothing
+    /// tells it when it isn't needed.
+    #[gpui_kit::test]
+    fn there_is_a_way_back_from_anywhere(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 900., 600., |_, _| orders("map").into_any_element());
+        let before = harness::look(cx, window, |window, _| {
+            assert!(window.try_find("map-back").is_none());
+            bounds(window, "map-columns")
+        });
+        let away = |window: &mut Window, cx: &mut App| {
+            for _ in 0..4 {
+                window.drag(point(px(20.), px(20.)), point(px(880.), px(560.)), cx);
+            }
+        };
+        harness::act(cx, window, away);
+        harness::act(cx, window, |window, cx| window.click("map-back", cx));
+        harness::look(cx, window, |window, _| {
+            assert!(moved(before, bounds(window, "map-columns"), (0., 0.)));
+            assert!(window.try_find("map-back").is_none());
+        });
+        harness::act(cx, window, away);
+        harness::act(cx, window, |window, cx| window.click("map-fit", cx));
+        harness::look(cx, window, |window, _| assert!(moved(before, bounds(window, "map-columns"), (0., 0.))));
+    }
+
+    /// The keyboard moves and zooms the map, and a table it comes to is
+    /// brought into sight.
+    #[gpui_kit::test]
+    fn the_keyboard_moves_the_map_and_finds_tables_out_of_sight(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 900., 600., |_, _| orders("map").into_any_element());
+        let secondary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        let before = harness::look(cx, window, |window, _| bounds(window, "map-columns"));
+        // On the empty grid: the map has the keyboard.
+        harness::act(cx, window, |window, cx| window.click_at("map-grid", point(px(450.), px(40.)), cx));
+        harness::act(cx, window, |window, cx| window.press("right", cx));
+        harness::look(cx, window, |window, _| assert!(moved(before, bounds(window, "map-columns"), (-64., 0.))));
+        harness::act(cx, window, |window, cx| window.press(&format!("{secondary}-="), cx));
+        harness::look(cx, window, |window, _| assert_eq!(zoom_said(window), "Zoom 125%: back to 100%"));
+        harness::act(cx, window, |window, cx| window.press(&format!("{secondary}-0"), cx));
+        harness::look(cx, window, |window, _| assert!(moved(before, bounds(window, "map-columns"), (0., 0.))));
+        harness::act(cx, window, |window, cx| {
+            for _ in 0..3 {
+                window.drag(point(px(20.), px(20.)), point(px(880.), px(560.)), cx);
+            }
+            window.press("tab", cx);
+        });
+        harness::look(cx, window, |window, _| {
+            let (grid, table) = (bounds(window, "map-grid"), bounds(window, "map-out-0"));
+            assert!(table.left() >= grid.left() && table.right() <= grid.right() && table.top() >= grid.top() && table.bottom() <= grid.bottom());
+        });
+    }
+
+    /// The map fills any pane, the table in the middle and never too small to
+    /// read at first; a small one shows a part of it.
+    #[gpui_kit::test]
+    fn the_first_sight_is_readable_in_any_pane(cx: &mut TestAppContext) {
+        for (wide, tall, zoom) in [(1400., 900., "100%"), (700., 500., "89%"), (260., 220., "75%")] {
+            let window = harness::mount_sized(cx, wide, tall, |_, _| orders("map").into_any_element());
+            harness::look(cx, window, |window, _| {
+                let (grid, stack) = (bounds(window, "map-grid"), bounds(window, "map-columns"));
+                assert_eq!((grid.size.width, grid.size.height), (px(wide), px(tall)));
+                assert!(moved(grid, stack, (0., 0.)));
+                assert_eq!(zoom_said(window), format!("Zoom {zoom}: back to 100%"));
             });
         }
     }

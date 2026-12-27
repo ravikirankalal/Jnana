@@ -34,17 +34,28 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 - **To this table's own key:** olive, with an open arrow head.
 - A line ends at a block's outline, so it never runs over words. A chosen one is full and thicker; its colour stays.
 
-**Pointing.** The row under the pointer turns lapis on both faces, and the line under the map says the column in full ("orders.total numeric(10,2)"), which also helps where a long name is cut.
+**Pointing.** The row under the pointer turns lapis on both faces, and words in the bottom left corner say the column in full ("orders.total numeric(10,2)"), which also helps where a long name is cut.
 
 **Choosing and opening.** A click or Space chooses a related table: its outline turns lapis and its key columns are tinted in both tables. A double click or ↵ opens that table's own schema tab, the open one if there is one. The keyboard's focus is the same outline, thicker. The middle never changes, so there is no animation.
 
 **More than four.** Each side has five places, always filled in the same order. With more, the fifth says "37 more tables" and opens the list at that side. A table's place is given once and kept: the tables it points to in column order, the others by how often they are opened, then by name.
 
 **Tall tables.** Up to 14 columns stand in full. With more, 12 are in sight and the rest scroll through; nothing else moves. The last two before an end with more behind it fade, a chosen key column never does. "94 more above" and "94 more below" name the key columns that are out of sight.
-- The wheel scrolls the columns only once the pointer has been moved onto them; the outline and the scroll mark then turn lapis. Elsewhere it moves the view.
-- ↑ ↓, Page Up and Down, Home and End scroll; ⌘F or typing finds a column. The position is kept while the tab is open.
+- The wheel scrolls the columns only once the pointer has been moved onto them; the outline and the scroll mark then turn lapis. Elsewhere it moves the map.
+- A turn of the wheel stays with what it began on. Columns that reach their end stop there; the next turn, begun at the end, moves the map.
+- With the keyboard on the columns ↑ ↓, Page Up and Down, Home and End scroll them; ⌘F or typing finds a column and brings its row into sight. The position is kept while the tab is open.
 
-**The list** shows the same content as rows: "Points to", "Pointed to by". It is what "37 more tables" opens, and what a tab too narrow for the map shows instead: the map needs about 790 px for two related tables a side and about 1,150 px for more. In the map a screen reader gets whole words: the columns in sight with their types, and each related table with its keys.
+**The endless grid** (the user, 27 Dec 2026, after the live tab: "The whole tab should be an infinite grid. We should be able to move around the canvas of grid. Even should be able to zoom in and out."). The map fills the tab at any size.
+- **Moving:** drag from anywhere, also from a table (under 4 px it is still a click); two fingers or the wheel; the arrow keys and Page Up and Down.
+- **Zooming:** pinch, or ⌘ (Ctrl) with the wheel, toward the pointer; ⌘+ and ⌘−, and buttons in the bottom right corner with the zoom between them (a click on it goes to 100%). From 35% to 250%.
+- **The way back:** ⌘0 or the last of those buttons shows everything. When no table is in sight, "Back to the table" stands at the top. One can go 4,000 px beyond the outermost table.
+- **At first** the table is in the middle, with all of the map where that is readable, never under 75%. Until the user moves it, it follows new tables and a new size; after that a new size keeps the middle where it is. Place and zoom are kept while the tab is open, not after a restart.
+- **Far out,** under 65%, only the tables' names are drawn, at a size that can be read, and the corner says the table under the pointer with its key. Every second grid line fades away before the lines turn into a haze.
+- **The keyboard:** Tab reaches every table wherever it is, and brings it into sight.
+- Nothing glides, so reduced motion changes nothing.
+- **Fast by:** drawing only the tables in sight and only the visible part of grid lines, and reading each letter from the font once. Not measured yet.
+
+**The list** shows the same content as rows: "Points to", "Pointed to by". It is what "37 more tables" opens. In the map a screen reader gets whole words: the columns in sight with their types, and each related table with its keys.
 
 ## Words on the faces
 
@@ -88,7 +99,7 @@ If 1 and 2 don't clearly beat the list, keep the list and drop the map.
 
 ## Left out
 
-The whole schema at once; editing the schema; row counts; all columns of related tables; zoom and turning the view; pictures to export.
+The whole schema at once; editing the schema; row counts; all columns of related tables; turning the view; pictures to export.
 
 ## Settled for the build
 

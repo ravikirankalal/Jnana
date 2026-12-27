@@ -321,32 +321,41 @@ fn past_five_tables_the_rest_are_in_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_narrow_tab_shows_the_list(cx: &mut TestAppContext) {
+fn the_map_fills_a_tab_of_any_size(cx: &mut TestAppContext) {
     let mut t = orders(cx, columns(), shop());
     t.wait_for("schema-map-out-0");
-    t.vcx.simulate_resize(size(px(600.), px(800.)));
-    t.frames();
-    assert!(t.there("schema-list") && !t.there("schema-map-columns"));
-    t.vcx.simulate_resize(size(px(1300.), px(800.)));
-    t.frames();
-    assert!(t.there("schema-map-columns"));
+    for (wide, tall) in [(420., 360.), (1300., 800.)] {
+        t.vcx.simulate_resize(size(px(wide), px(tall)));
+        t.frames();
+        let (grid, table) = t.vcx.update(|window, _| (window.find("schema-map-grid").bounds(), window.find("schema-map-columns").bounds()));
+        assert_eq!((grid.size.width, grid.bottom()), (px(wide), px(tall)), "to the tab's edges");
+        let off = grid.center() - table.center();
+        assert!(off.x.abs() < px(1.5) && off.y.abs() < px(1.5), "the table stays in the middle: {off:?}");
+    }
 }
 
-/// A panel beside the tab opens or closes: the tab asks for the frame that
-/// draws it for its new width, with nothing else to redraw it (on the Mac it
-/// stayed a list, "too narrow for the map").
+/// With the keyboard on the tab the arrows move the map, and where the user
+/// went is still there after the list was shown.
 #[gpui_kit::test]
-fn a_new_width_brings_its_own_frame(cx: &mut TestAppContext) {
+fn the_tabs_keys_move_the_map_and_its_place_is_kept(cx: &mut TestAppContext) {
     let mut t = orders(cx, columns(), shop());
     t.wait_for("schema-map-out-0");
+    let tab = t.tab.clone();
+    t.vcx.update(|window, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(tab.read(cx), cx);
+        focus.focus(window, cx);
+    });
     t.frames();
-    t.vcx.update(|window, cx| window.simulate_next_frame(cx));
-    for (width, map) in [(600., false), (1300., true)] {
-        t.vcx.simulate_resize(size(px(width), px(800.)));
-        t.vcx.update(|window, cx| window.simulate_next_frame(cx));
-        t.vcx.run_until_parked();
-        assert_eq!(t.there("schema-map-columns"), map, "{width} wide");
-    }
+    let left = |t: &mut Orders| t.vcx.update(|window, _| window.find("schema-map-columns").bounds().left());
+    let before = left(&mut t);
+    t.vcx.simulate_keystrokes("right");
+    t.frames();
+    let moved = left(&mut t);
+    assert!(moved < before - px(50.));
+    t.click("schema-as-list");
+    assert!(t.there("schema-list"));
+    t.click("schema-as-map");
+    assert_eq!(left(&mut t), moved);
 }
 
 #[gpui_kit::test]

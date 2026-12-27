@@ -9,8 +9,12 @@
 //! are round in the grid's own projection; layers are parted by seams in the
 //! ground's colour, not by lines. One typeface, Inter.
 //!
-//! Not here: where anything stands (`plan`), how letters follow a slope
-//! (`lettering`), what a click or the wheel does (`schema_map`).
+//! The plan is scaled, never a picture of it, so all is sharp at any zoom; far
+//! out only the tables' names are left, at a size that can be read.
+//!
+//! Not here: where anything stands (`plan`), what of it is in sight (`sight`),
+//! how letters follow a slope (`lettering`), what a click or the wheel does
+//! (`schema_map`, `place`).
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
@@ -20,7 +24,9 @@ use gpui_kit::{
 
 use super::Side;
 use super::lettering;
+use super::place::Shown;
 use super::plan::{Block, CELL, LAYER, LEAN, Layer, Line, Mark, Plan, Pointed, Spot, Whose, flat};
+use super::sight::{Frame, WORDS};
 use crate::Accent;
 
 /// The radius of a block's corners and of a line's bends, in cells.
@@ -120,8 +126,13 @@ enum Half {
 }
 
 struct Pen<'a> {
+    /// The middle table's middle on screen.
     origin: Point<Pixels>,
+    /// A design pixel on screen.
     scale: f32,
+    zoom: f32,
+    /// Near enough for the columns' words.
+    words: bool,
     window: &'a mut Window,
 }
 
@@ -161,9 +172,9 @@ impl Pen<'_> {
             let (short, runs) = wrapper.truncate_line(text.clone(), max, "…", std::slice::from_ref(&run), TruncateFrom::End);
             line = self.window.text_system().shape_line(short, size, &runs, None);
         }
-        let (wide, tall) = (f32::from(line.width()) / self.scale, 18.);
-        let at = self.place(x - wide / 2., y - tall / 2.);
-        _ = line.paint(at, px(tall * self.scale), TextAlign::Left, None, self.window, cx);
+        let (middle, tall) = (self.place(x, y), size * 1.5);
+        let at = point(middle.x - line.width() * 0.5, middle.y - tall * 0.5);
+        _ = line.paint(at, tall, TextAlign::Left, None, self.window, cx);
     }
 
     /// Words along a face from `(x, y)`, the middle of their left end, going
@@ -269,18 +280,22 @@ fn lid(pen: &Pen, block: &Block, up: f32, mut path: PathBuilder) -> PathBuilder 
     path
 }
 
-/// Draws `plan` with its middle in the middle of `bounds`.
-pub(super) fn paint(plan: &Plan, marked: Marked, scale: f32, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+/// Draws what of `plan` is in sight, and the grid all over the pane.
+pub(super) fn paint(plan: &Plan, marked: Marked, sight: &Shown, window: &mut Window, cx: &mut App) {
     let ink = Ink::new(cx.theme());
+    let bounds = sight.bounds;
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let mut pen = Pen { origin: bounds.center(), scale, window };
-        let blocks = plan.blocks();
+        let origin = sight.origin(window.scale_factor());
+        let zoom = sight.sight.zoom;
+        let mut pen = Pen { origin, scale: sight.scale(), zoom, words: zoom >= WORDS, window };
+        // What is out of sight costs nothing.
+        let mut blocks = plan.blocks();
+        blocks.retain(|(_, block)| sight.sight.sees(block.frame(), sight.pane));
         for (_, shown) in &blocks {
             faces(&mut pen, shown, Half::Under, &ink);
         }
         pen.window.paint_quad(fill(bounds, ink.ground.opacity(WASH)));
-        grid(&mut pen, plan, &ink);
-        fade(&mut pen, bounds, &ink);
+        grid(&mut pen, sight.sight.frame(sight.pane), &ink);
         // The line that stands out goes over the others.
         let mut lines: Vec<(&Line, u8)> = plan.lines.iter().map(|l| (l, strength(l, &marked))).collect();
         lines.sort_by_key(|(_, strength)| *strength);
@@ -304,6 +319,9 @@ pub(super) fn paint(plan: &Plan, marked: Marked, scale: f32, bounds: Bounds<Pixe
             {
                 lit_row(&mut pen, shown, ix, &ink, cx);
             }
+        }
+        if !pen.words {
+            return;
         }
         for ((x, y), text) in &plan.notes {
             pen.level(text, 11.5, false, ink.muted, (*x, *y), 240., cx);
@@ -339,34 +357,46 @@ fn strength(line: &Line, marked: &Marked) -> u8 {
     }
 }
 
-fn grid(pen: &mut Pen, plan: &Plan, ink: &Ink) {
-    let (wide, tall) = plan.half;
-    // Every grid line that crosses the map.
-    let far = (wide / CELL + tall / (CELL * LEAN)) / 2.;
-    let mut path = PathBuilder::stroke(px(1.));
-    for n in -far.ceil() as i32..=far.ceil() as i32 {
-        let n = n as f32;
-        for (from, to) in [((n, -far), (n, far)), ((-far, n), (far, n))] {
-            path.move_to(pen.at(from, 0.));
-            path.line_to(pen.at(to, 0.));
+/// The grid lines that cross the pane, and of each only what does. Seen from
+/// further away, every second line grows faint and is gone before the lines
+/// are a haze; those left are lines of the same grid.
+fn grid(pen: &mut Pen, (left, top, right, bottom): Frame, ink: &Ink) {
+    /// On screen, how far apart lines are when every second one starts to go.
+    const WIDE: f32 = 30.;
+    /// And when it is gone.
+    const CLOSE: f32 = 20.;
+    let mut step = 1;
+    while 2. * CELL * pen.zoom * (step as f32) < CLOSE {
+        step *= 2;
+    }
+    let faint = ((2. * CELL * pen.zoom * step as f32 - CLOSE) / (WIDE - CLOSE)).clamp(0., 1.);
+    // The pane in cells: x is a - b, y is a + b.
+    let (x0, x1) = (left / CELL, right / CELL);
+    let (y0, y1) = (top / (CELL * LEAN), bottom / (CELL * LEAN));
+    let (mut kept, mut going) = (PathBuilder::stroke(px(1.)), PathBuilder::stroke(px(1.)));
+    let mut line = |n: i32, from: Spot, to: Spot| {
+        let path = if n.rem_euclid(2 * step) == 0 { &mut kept } else { &mut going };
+        path.move_to(pen.at(from, 0.));
+        path.line_to(pen.at(to, 0.));
+    };
+    let lines = |from: f32, to: f32| (from / step as f32).ceil() as i32..=(to / step as f32).floor() as i32;
+    for n in lines((x0 + y0) / 2., (x1 + y1) / 2.) {
+        let a = (n * step) as f32;
+        let (from, to) = ((a - x1).max(y0 - a), (a - x0).min(y1 - a));
+        if from < to {
+            line(n * step, (a, from), (a, to));
         }
     }
-    pen.fill(path, ink.grid);
-}
-
-/// The grid ends softly at the map's edges.
-fn fade(pen: &mut Pen, bounds: Bounds<Pixels>, ink: &Ink) {
-    let deep = px(40. * pen.scale);
-    let (ground, clear) = (linear_color_stop(ink.ground, 0.), linear_color_stop(ink.ground.opacity(0.), 1.));
-    let (wide, tall) = (bounds.size.width, bounds.size.height);
-    let edges = [
-        (90., bounds.origin, size(deep, tall)),
-        (270., point(bounds.right() - deep, bounds.top()), size(deep, tall)),
-        (180., bounds.origin, size(wide, deep)),
-        (0., point(bounds.left(), bounds.bottom() - deep), size(wide, deep)),
-    ];
-    for (angle, at, size) in edges {
-        pen.window.paint_quad(fill(Bounds::new(at, size), linear_gradient(angle, ground, clear)));
+    for n in lines((y0 - x1) / 2., (y1 - x0) / 2.) {
+        let b = (n * step) as f32;
+        let (from, to) = ((b + x0).max(y0 - b), (b + x1).min(y1 - b));
+        if from < to {
+            line(n * step, (from, b), (to, b));
+        }
+    }
+    pen.fill(kept, ink.grid);
+    if faint > 0. {
+        pen.fill(going, ink.grid.opacity(faint));
     }
 }
 
@@ -389,7 +419,7 @@ fn relation(pen: &mut Pen, line: &Line, strength: u8, ink: &Ink) {
         let share = ROUND.min(long / 2.) / long;
         (corner.0 + a * share, corner.1 + b * share)
     };
-    let mut path = PathBuilder::stroke(px(width));
+    let mut path = PathBuilder::stroke(px(width * pen.zoom.clamp(0.8, 1.6)));
     path.move_to(pen.at(*first, 0.));
     for bend in line.path.windows(3) {
         path.line_to(pen.at(near(bend[1], bend[0]), 0.));
@@ -469,6 +499,15 @@ fn edges(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), i
 /// The words of a block on one side of the plane; under it they are a little
 /// fainter, as the faces are.
 fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
+    if !pen.words {
+        // The name alone, as large on screen as it is in the app's lists.
+        if half == Half::Over {
+            let ((x, y), (wide, _)) = (shown.middle(), shown.face());
+            let size = if shown.is_main() { 13. } else { 11.5 } / pen.zoom;
+            pen.level(&shown.name, size, true, ink.text, (x, y - shown.reach()), 2. * wide - 8., cx);
+        }
+        return;
+    }
     // Not fainter: small words need 4.5 to 1 on both themes' darker face.
     let strong = if half == Half::Over { 1. } else { UNDER };
     for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, _)| holds(shown, half, *ix)) {
@@ -514,7 +553,9 @@ fn lit_row(pen: &mut Pen, shown: &Block, ix: usize, ink: &Ink, cx: &mut App) {
     let top = shown.top_of(ix);
     walls(pen, shown, top - LAYER, top, ink.seam, ink.seam);
     walls(pen, shown, top - LAYER + SEAM, top - SEAM, ink.accent, with(ink.accent, ink.ground, 0.14));
-    layer_words(pen, shown, ix, &shown.layers[ix], 1., Some(ink.on_accent), ink, cx);
+    if pen.words {
+        layer_words(pen, shown, ix, &shown.layers[ix], 1., Some(ink.on_accent), ink, cx);
+    }
 }
 
 /// How far the columns are scrolled, at the right face's outer edge.

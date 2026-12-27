@@ -6,7 +6,7 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, ScrollHandle, SharedString, Subscription, Window,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Subscription, Window,
 };
 use jnana_connections::{ConnectionRegistry, ForeignKeys};
 use jnana_ui::system::{MapPlace, MapSide, PanelFilter};
@@ -36,10 +36,7 @@ pub struct SchemaTab {
     pub(crate) places: Places,
     /// The user chose the list.
     pub(crate) as_list: bool,
-    /// The tab's width at the last draw.
-    pub(crate) width: Option<Pixels>,
-    /// Where the map's columns and choice stand, kept while the tab is out of
-    /// sight.
+    /// Where the user is in the map, kept while the tab is out of sight.
     pub(crate) place: Entity<MapPlace>,
     pub(crate) find: Entity<PanelFilter>,
     pub(crate) search: Entity<InputState>,
@@ -96,7 +93,6 @@ impl SchemaTab {
             relations: Relations::default(),
             places: Places::default(),
             as_list: false,
-            width: None,
             place,
             find,
             search,
@@ -199,6 +195,12 @@ impl SchemaTab {
         if !self.focus.contains_focused(window, cx) || self.search.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
+        // The map moves and zooms from anywhere in the tab.
+        let map_shown = !self.as_list && self.facts.columns.value.as_ref().is_some_and(|columns| !columns.is_empty());
+        if map_shown && self.place.update(cx, |place, cx| place.key(keys, cx)) {
+            cx.stop_propagation();
+            return;
+        }
         if held.control || held.alt || held.platform || held.function {
             return;
         }
@@ -212,7 +214,7 @@ impl SchemaTab {
             self.found = 0;
             return;
         }
-        if !self.shows_list(window, cx) {
+        if !self.as_list {
             return;
         }
         let rows: Vec<SharedString> = self.relations.out.iter().chain(&self.relations.into).map(Related::id).collect();

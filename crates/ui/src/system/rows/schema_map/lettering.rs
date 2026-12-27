@@ -4,9 +4,16 @@
 //! the text system has no part in it: no font lookup, no glyph ids of a
 //! platform, the same letters everywhere.
 //!
+//! Each letter is read from the font once and kept in the font's own units:
+//! any place and any zoom only moves and scales its points, so a map that is
+//! dragged reads no font.
+//!
 //! Not here: where a line goes and how wide it may be, and words this font
 //! has no letters for, which are painted level (`paint`).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use gpui_kit::{FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Window, point, px};
@@ -23,14 +30,79 @@ fn face() -> Option<&'static Face<'static>> {
     FACE.get_or_init(|| Face::parse(crate::theme::INTER_MEDIUM, 0).ok()).as_ref()
 }
 
-/// Whether every letter of `text` can be drawn here.
-pub(super) fn can_draw(text: &str) -> bool {
-    face().is_some_and(|face| text.chars().all(|c| face.glyph_index(c).is_some()))
+/// A point of an outline, in font units, up from the baseline.
+type At = (f32, f32);
+
+enum Stroke {
+    Move(At),
+    Line(At),
+    /// Control, end.
+    Quad(At, At),
+    Cubic(At, At, At),
+    Close,
 }
 
-fn advance(face: &Face, c: char, size: f32) -> f32 {
-    let units = face.glyph_index(c).and_then(|glyph| face.glyph_hor_advance(glyph)).unwrap_or(0);
-    f32::from(units) * size / f32::from(face.units_per_em())
+struct Letter {
+    /// How far the next letter is, in font units.
+    advance: f32,
+    strokes: Vec<Stroke>,
+}
+
+impl OutlineBuilder for Letter {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.strokes.push(Stroke::Move((x, y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.strokes.push(Stroke::Line((x, y)));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.strokes.push(Stroke::Quad((x1, y1), (x, y)));
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.strokes.push(Stroke::Cubic((x1, y1), (x2, y2), (x, y)));
+    }
+
+    fn close(&mut self) {
+        self.strokes.push(Stroke::Close);
+    }
+}
+
+/// `c` in the font, `None` where it has none.
+fn letter(c: char) -> Option<Rc<Letter>> {
+    thread_local! {
+        /// At most the letters Inter has, and those asked for that it hasn't.
+        static LETTERS: RefCell<HashMap<char, Option<Rc<Letter>>>> = RefCell::default();
+    }
+    LETTERS.with_borrow_mut(|letters| {
+        letters
+            .entry(c)
+            .or_insert_with(|| {
+                let face = face()?;
+                let glyph = face.glyph_index(c)?;
+                let mut letter = Letter { advance: face.glyph_hor_advance(glyph).unwrap_or(0).into(), strokes: Vec::new() };
+                // A space has no outline.
+                _ = face.outline_glyph(glyph, &mut letter);
+                Some(Rc::new(letter))
+            })
+            .clone()
+    })
+}
+
+/// A font unit at `size`.
+fn unit(size: f32) -> f32 {
+    face().map_or(0., |face| size / f32::from(face.units_per_em()))
+}
+
+fn advance(c: char) -> f32 {
+    letter(c).map_or(0., |letter| letter.advance)
+}
+
+/// Whether every letter of `text` can be drawn here.
+pub(super) fn can_draw(text: &str) -> bool {
+    text.chars().all(|c| letter(c).is_some())
 }
 
 /// How much smaller than its neighbours a line may be before it is cut
@@ -40,17 +112,16 @@ const SMALLEST: f32 = 0.86;
 /// `text` and the size it fits `room` at: a little smaller where that is
 /// enough, else its beginning and "…".
 pub(super) fn fit(text: &str, size: f32, room: f32) -> (String, f32) {
-    let Some(face) = face() else { return (text.to_string(), size) };
-    let wide = |text: &str| text.chars().map(|c| advance(face, c, size)).sum::<f32>();
-    let whole = wide(text);
+    let unit = unit(size);
+    let whole = text.chars().map(advance).sum::<f32>() * unit;
     if whole * SMALLEST <= room {
         return (text.to_string(), size * (room / whole.max(1.)).min(1.));
     }
-    let mut left = room - wide("…");
+    let mut left = room - advance('…') * unit;
     let kept: String = text
         .chars()
         .take_while(|c| {
-            left -= advance(face, *c, size);
+            left -= advance(*c) * unit;
             left >= 0.
         })
         .collect();
@@ -60,61 +131,26 @@ pub(super) fn fit(text: &str, size: f32, room: f32) -> (String, f32) {
 /// Draws `text`, the middle of its left end at `start`, going down by `lean`
 /// for each pixel to the right. One path for the whole line.
 pub(super) fn draw(text: &str, size: f32, start: Point<Pixels>, lean: f32, color: Hsla, window: &mut Window) {
-    let Some(face) = face() else { return };
     let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
-    let scale = size / f32::from(face.units_per_em());
+    let (unit, down) = (unit(size), size * TO_BASELINE);
     let mut along = 0.;
-    for c in text.chars() {
-        if let Some(glyph) = face.glyph_index(c) {
-            // A space has no outline.
-            _ = face.outline_glyph(glyph, &mut Sheared { path: &mut path, start, along, scale, lean, down: size * TO_BASELINE });
+    for letter in text.chars().filter_map(letter) {
+        let at = |(x, y): At| {
+            let x = (along + x) * unit;
+            point(start.x + px(x), start.y + px(down + x * lean - y * unit))
+        };
+        for stroke in &letter.strokes {
+            match *stroke {
+                Stroke::Move(to) => path.move_to(at(to)),
+                Stroke::Line(to) => path.line_to(at(to)),
+                Stroke::Quad(control, to) => path.curve_to(at(to), at(control)),
+                Stroke::Cubic(first, second, to) => path.cubic_bezier_to(at(to), at(first), at(second)),
+                Stroke::Close => path.close(),
+            }
         }
-        along += advance(face, c, size);
+        along += letter.advance;
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
-    }
-}
-
-/// Puts a letter's outline into the line's path, on the slope.
-struct Sheared<'a> {
-    path: &'a mut PathBuilder,
-    start: Point<Pixels>,
-    along: f32,
-    scale: f32,
-    lean: f32,
-    down: f32,
-}
-
-impl Sheared<'_> {
-    fn at(&self, x: f32, y: f32) -> Point<Pixels> {
-        let x = self.along + x * self.scale;
-        point(self.start.x + px(x), self.start.y + px(self.down + x * self.lean - y * self.scale))
-    }
-}
-
-impl OutlineBuilder for Sheared<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        let to = self.at(x, y);
-        self.path.move_to(to);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        let to = self.at(x, y);
-        self.path.line_to(to);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (control, to) = (self.at(x1, y1), self.at(x, y));
-        self.path.curve_to(to, control);
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (first, second, to) = (self.at(x1, y1), self.at(x2, y2), self.at(x, y));
-        self.path.cubic_bezier_to(to, first, second);
-    }
-
-    fn close(&mut self) {
-        self.path.close();
     }
 }
