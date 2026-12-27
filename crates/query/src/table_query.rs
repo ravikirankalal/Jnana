@@ -78,6 +78,7 @@ use crate::tab::QueryTab;
 
 mod agent;
 mod column_menu;
+mod column_use;
 mod edit_check;
 mod edit_db;
 mod edit_diff;
@@ -212,7 +213,9 @@ pub struct ResultsControls {
     /// The table query last sent: what the grid on show holds (the bar goes
     /// back to it when a change waits for open edits to end).
     applied: TableQuery,
-    /// `applied` was sent and nothing has refused, cancelled or failed it.
+    /// The bar as column use was last counted from (`column_use`).
+    last_counted: TableQuery,
+/// `applied` was sent and nothing has refused, cancelled or failed it.
     ran: bool,
     /// A table tab's query line shows all of its lines.
     query_open: bool,
@@ -299,6 +302,7 @@ impl ResultsControls {
             table: None,
             query: TableQuery::default(),
             applied: TableQuery::default(),
+            last_counted: TableQuery::default(),
             ran: false,
             query_open: false,
             sql_shown: None,
@@ -401,6 +405,7 @@ impl ResultsControls {
         self.table = Some(TableInfo { engine, target: TableRef::new(schema, name) });
         self.query = TableQuery::default();
         self.applied = TableQuery::default();
+        self.seen_query();
         self.ran = false;
         self.sql_shown = None;
         self.meta = TableMeta::Unknown;
@@ -451,6 +456,7 @@ impl ResultsControls {
     pub fn apply_table_state(&mut self, state: &crate::table_state::TableState, cx: &mut Context<Self>) -> Option<String> {
         self.table.as_ref()?;
         self.query = state.to_query();
+        self.seen_query();
         self.filters_open = false;
         cx.notify();
         self.table_sql()

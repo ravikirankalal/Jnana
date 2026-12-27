@@ -107,7 +107,10 @@ impl ResultsControls {
     pub(super) fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.table {
             // Open changes are kept: they follow their rows (`edit_reread`).
-            Some(_) => self.run_table(window, cx),
+            Some(_) => {
+                self.count_query_use(cx);
+                self.run_table(window, cx);
+            }
             None => {
                 let local = Some(self.query.clone());
                 if let Some(grid) = self.grid() {

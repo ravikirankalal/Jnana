@@ -27,6 +27,7 @@ impl ResultsControls {
     pub fn set_landing(&mut self, note: Option<EmptyNote>, cx: &mut Context<Self>) {
         self.landing = note.map(|note| (self.query.clone(), note));
         self.landed = Some(self.query.filters.clone());
+        self.seen_query();
         self.arriving = true;
         cx.notify();
     }

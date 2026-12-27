@@ -141,6 +141,8 @@ mod trail_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
+mod column_use_tests;
+#[cfg(test)]
 mod opened_tests;
 #[cfg(test)]
 mod ui_tests;
