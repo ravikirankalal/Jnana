@@ -302,8 +302,9 @@ fn f2_in_the_grid_edits_the_cell_in_edit_mode_and_renames_the_tab_otherwise(cx: 
     ui.press(cx, "escape");
 
     ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
-    // The ticks are one more column.
-    ui.click(cx, "table-cell-0:3");
+    // Another cell, past the ticks: a second click on the selected one would
+    // pick its row.
+    ui.click(cx, "table-cell-1:3");
     ui.press(cx, "f2");
     ui.look(cx, |w, _| {
         assert!(shown(w, "open-cell"), "F2 types into the cell");
