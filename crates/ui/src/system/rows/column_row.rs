@@ -140,7 +140,9 @@ impl RenderOnce for ColumnRow {
         let data_type = h_flex()
             .flex_none()
             .min_w(rems(COMMAND * self.actions.len() as f32))
-            .max_w(relative(0.42))
+            // Half the line: "timestamp with time zone" is whole at the
+            // panel's usual width.
+            .max_w(relative(0.5))
             .justify_end()
             .gap_1()
             .text_color(ink)

@@ -538,8 +538,9 @@ impl Inspector {
         if self.kind == ObjectKind::View && self.place == Place::Keys {
             self.place = Place::Columns;
         }
-        // One read at a time: on PostgreSQL and MySQL the first brings every
-        // part. What it leaves out (Oracle) is asked for when it is back.
+        // One read at a time, so that clicking through tables leaves one
+        // waiting, not one per part. On PostgreSQL and MySQL it brings every
+        // part; on Oracle the next is asked for when it is back.
         let parts = self.place.parts();
         let reading = parts.iter().any(|part| entry.loading[part.index()].is_some());
         let keyless = |part: DetailsPart| self.kind == ObjectKind::View && part == DetailsPart::Constraints;
