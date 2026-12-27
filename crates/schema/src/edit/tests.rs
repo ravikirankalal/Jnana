@@ -875,6 +875,19 @@ fn production_is_asked_before_anything_runs(cx: &mut TestAppContext) {
     assert!(p.there("edit-schema-bar-guard-cancel"), "no question; the bar says {:?}", p.said("edit-schema-bar-says"));
 }
 
+/// Pressed again and again, the key that asks never answers.
+#[gpui_kit::test]
+fn the_key_does_not_answer_the_question_on_production(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), Some(Environment::Production));
+    p.rename(2, "customer_note");
+    p.press(&format!("{SECONDARY}-enter"));
+    assert!(p.there("edit-schema-bar-guard-confirm"), "asked first");
+    for _ in 0..3 {
+        p.press(&format!("{SECONDARY}-enter"));
+        assert!(p.shop.applied.borrow().is_empty(), "nobody said yes");
+    }
+}
+
 #[gpui_kit::test]
 fn a_refused_statement_says_the_server_words_and_keeps_the_draft(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::Allowed), None);

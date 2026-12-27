@@ -35,7 +35,7 @@ The board `edit-schema` shows the answer, and the user approved it: "this looks 
 
 **What runs is a panel of the app,** in the place of Table details: same head, edge and limits, ⌘I and the same button, which in this tab say "What runs". Table details is never shown here.
 - Its head has the title, the number of statements, Copy SQL and Close. At its foot stand what a failure leaves behind and Apply. **Apply is nowhere else, so nobody sends what isn't in sight.**
-- ⌘↵ or Review SQL opens it; ⌘↵ with it open applies. A key held down counts once. The keyboard stays in the table.
+- ⌘↵ or Review SQL opens it; ⌘↵ with it open applies. Where Apply asks first (Production, a drop), ⌘↵ opens the question and never answers it: that takes its own button. A key held down counts once. The keyboard stays in the table.
 - Closed at first. Then as the user left it, one setting for all Edit schema tabs, kept apart from Table details, with its own width (390 px at first). An opening by Jnana isn't kept as the user's choice.
 - It opens by itself for a run and for a failure, at that statement; for a tab behind another, when the user comes back to it. Closed during a run, the path row says "Running 2 of 4" and has Stop.
 - BEGIN, the lock limit and COMMIT are one line that names them and opens. The selected change is lit in the statements, in words and in SQL; a press on a change goes to its cell.

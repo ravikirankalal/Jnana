@@ -183,7 +183,8 @@ impl EditSchemaTab {
     }
 
     /// ⌘↵: shows the statements while they are out of sight; in sight, sends
-    /// them, asking first where the button would.
+    /// them, asking first where the button would. The question is answered at
+    /// its own buttons, never by this key again.
     pub(super) fn press_apply(&mut self, cx: &mut Context<Self>) {
         if !self.keep(cx) {
             return;
@@ -194,7 +195,10 @@ impl EditSchemaTab {
         if self.is_applying() || self.blocked(cx).is_some() || self.runnable().is_none() {
             return;
         }
-        if self.question(cx).is_some() && !self.applying.guard_open {
+        if self.question(cx).is_some() {
+            if self.applying.guard_open {
+                return;
+            }
             self.applying.guard_open = true;
             self.check_again(cx);
             return cx.notify();
