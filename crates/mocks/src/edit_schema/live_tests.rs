@@ -7,7 +7,15 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, SharedString, TestAppContext, Window};
 
-use super::EDIT_SCHEMA;
+use super::{EDIT_SCHEMA, live_page};
+use crate::Board;
+
+/// The first state without the others. One of them is a question held open for
+/// its picture: a press anywhere else closes it, the next frame opens it again
+/// and it takes the keyboard. Between real presses that passes before the
+/// button is up; a test's click is one update, and the keyboard would go to
+/// the question after it.
+static LIVE: Board = Board { id: "edit-schema-live", size: (1150., 700.), render: live_page, ..EDIT_SCHEMA };
 
 /// Lines of the sheet, from 0, and its cells.
 const CUSTOMER: usize = 1;
@@ -32,7 +40,7 @@ fn cell(row: usize, at: usize) -> SharedString {
 
 fn page(cx: &mut TestAppContext) -> Page<'_> {
     crate::tests::setup(cx);
-    let window = crate::tests::open(&EDIT_SCHEMA, cx);
+    let window = crate::tests::open(&LIVE, cx);
     Page { window, cx }
 }
 

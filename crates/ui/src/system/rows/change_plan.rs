@@ -3,8 +3,9 @@
 //! exactly as it will be sent, then what it costs or loses where that is
 //! true. The same list is the plan before, the progress while it runs and the
 //! report afterwards: each statement takes its state in place, and one the
-//! server refused opens with the server's words. What goes before and after
-//! (BEGIN, COMMIT) is shown too, quietly.
+//! server refused opens with the server's words. The one that runs, waits or
+//! fails comes into view by itself, once; scrolling away is the user's. What
+//! goes before and after (BEGIN, COMMIT) is shown too, quietly.
 //!
 //! Not here: the draft (`DraftSheet`), applying it (`ApplyBar`), statements
 //! that were run and are kept as a log (`LogBlock`), steps with no statement
@@ -12,9 +13,10 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledText, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
@@ -87,7 +89,9 @@ impl PlanStep {
         self
     }
 
-    /// The way to what stands in its way ("Show those rows").
+    /// The way to what stands in its way ("Show those rows"), whether it was
+    /// refused already or is only warned of. Parts: `{id}-refused-{n}-fix`,
+    /// `{id}-fix-{n}`.
     pub fn fix(mut self, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.fix = Some((label.into(), Rc::new(on_click)));
         self
@@ -179,13 +183,24 @@ impl PlanStep {
     }
 }
 
+/// The statement the user must know of first: one that failed, else one whose
+/// end isn't known, that waits, or that runs.
+fn in_question(steps: &[PlanStep]) -> Option<usize> {
+    let first = |state: MarkKind| steps.iter().position(|step| step.state == Some(state));
+    [MarkKind::Failed, MarkKind::Filler, MarkKind::Waiting, MarkKind::Running].into_iter().find_map(first)
+}
+
+/// Where the list is scrolled to, and the statement it last went to.
+struct Follows {
+    scroll: ScrollHandle,
+    step: Option<usize>,
+}
+
 /// The one thing worth saying aloud about how far the statements got; `None`
 /// while they are only a plan.
 fn news(steps: &[PlanStep]) -> Option<String> {
     let count = steps.len();
-    let first = |state: MarkKind| steps.iter().position(|step| step.state == Some(state));
-    // What the user must know first; a statement running is the least of it.
-    if let Some(n) = [MarkKind::Failed, MarkKind::Filler, MarkKind::Waiting, MarkKind::Running].into_iter().find_map(first) {
+    if let Some(n) = in_question(steps) {
         let step = &steps[n];
         let more = step.refused.as_ref().map(|(said, means)| format!("{said}. {means}")).or_else(|| step.meanwhile.as_ref().map(|words| words.to_string()));
         return Some(more.map_or_else(|| step.said(n, count), |more| format!("{}. {more}", step.said(n, count))));
@@ -227,13 +242,18 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
     };
     let meanwhile = step.meanwhile.map(|text| warning(format!("{id}-meanwhile-{n}"), Tone::Warning, text));
     let warns = step.warns.into_iter().enumerate().map(|(m, (tone, text))| warning(format!("{id}-warns-{n}-{m}"), tone, text));
-    let fix = step.fix;
+    // One way out: at the refusal where there is one, else under the warnings.
+    let mut fix = step.fix;
     let refused = step.refused.map(|(title, body)| {
         let note = ErrorNote::new(part("refused"), title).body(body);
-        match fix {
+        match fix.take() {
             Some((label, on_click)) => note.fix(label, move |e, window, cx| on_click(e, window, cx)),
             None => note,
         }
+    });
+    let fix = fix.map(|(label, on_click)| {
+        let button = Button::new(part("fix")).outline().xsmall().label(label).on_click(move |e, window, cx| on_click(e, window, cx));
+        h_flex().w_full().child(button)
     });
     h_flex()
         .id(part("step"))
@@ -256,17 +276,28 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
                 .child(code(part("sql"), step.sql, false, cx))
                 .children(meanwhile)
                 .children(warns)
-                .children(refused),
+                .children(refused)
+                .children(fix),
         )
         .into_any_element()
 }
 
 impl RenderOnce for ChangePlan {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id;
+        let follows = window.use_keyed_state(SharedString::from(format!("{id}-follows")), cx, |_, _| Follows { scroll: ScrollHandle::new(), step: None });
+        let (scroll, step) = (follows.read(cx).scroll.clone(), in_question(&self.steps));
+        if follows.read(cx).step != step {
+            if let Some(step) = step {
+                // Among the children: the words said aloud come first, then
+                // what is sent before.
+                scroll.scroll_to_item(1 + usize::from(self.before.is_some()) + step);
+            }
+            follows.update(cx, |follows, _| follows.step = step);
+        }
         let cx: &App = cx;
         let border = cx.theme().border;
-        let id = self.id;
-        let body = v_flex().id(id.clone()).test_support().size_full().min_h_0().overflow_y_scroll().text_xs();
+        let body = v_flex().id(id.clone()).test_support().size_full().min_h_0().overflow_y_scroll().track_scroll(&scroll).text_xs();
         if self.steps.is_empty() {
             let (title, text) = self.nothing;
             let state = EmptyState::new(SharedString::from(format!("{id}-nothing")), AppIcon::Write, title).description(text);
@@ -288,8 +319,8 @@ impl RenderOnce for ChangePlan {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{ScrollDelta, TestAppContext, point, px};
 
     use super::*;
     use crate::system::harness;
@@ -336,6 +367,53 @@ mod tests {
             assert_eq!(said(2), "Statement 3 of 3, not run: Add i");
             assert!(harness::labels(window).iter().any(|label| label == "Cannot add foreign key constraint"));
         });
+    }
+
+    /// The way to the rows in question is offered at a warning as at a refusal.
+    #[gpui_kit::test]
+    fn a_warning_has_its_way_out_too(cx: &mut TestAppContext) {
+        let went = Rc::new(RefCell::new(0));
+        let seen = went.clone();
+        let window = harness::mount_sized(cx, 400., 600., move |_, _| {
+            let step = || {
+                let seen = seen.clone();
+                PlanStep::new("ALTER TABLE a;").does(DiffKind::Edit, "Require b").fix("Show those rows", move |_, _, _| *seen.borrow_mut() += 1)
+            };
+            let steps = vec![step().warns(Tone::Warning, "212 rows have no b."), step().refused("b has nulls", "212 rows have no b.")];
+            ChangePlan::new("plan", steps).into_any_element()
+        });
+        harness::act(cx, window, |window, cx| window.click("plan-fix-0", cx));
+        harness::act(cx, window, |window, cx| window.click("plan-refused-1-fix", cx));
+        assert_eq!(*went.borrow(), 2);
+        harness::look(cx, window, |window, _| assert!(window.try_find("plan-fix-1").is_none(), "once each"));
+    }
+
+    /// The statement that failed comes into view, and stays the user's to
+    /// scroll away from.
+    #[gpui_kit::test]
+    fn a_failed_statement_comes_into_view(cx: &mut TestAppContext) {
+        let failed = Rc::new(RefCell::new(false));
+        let shown = failed.clone();
+        let window = harness::mount_sized(cx, 400., 200., move |_, _| {
+            let steps = (0..12).map(|n| {
+                let step = PlanStep::new("ALTER TABLE a;").does(DiffKind::Insert, format!("Add c{n}"));
+                if n == 9 && *shown.borrow() { step.refused("No", "Not that one.") } else { step }
+            });
+            ChangePlan::new("plan", steps.collect()).within("BEGIN;", "COMMIT;").into_any_element()
+        });
+        let in_view = |cx: &mut TestAppContext, n: usize| {
+            harness::look(cx, window, |window, _| {
+                let (list, step) = (window.find("plan").bounds(), window.find(SharedString::from(format!("plan-step-{n}"))).bounds());
+                step.top() >= list.top() - px(1.) && step.bottom() <= list.bottom() + px(1.)
+            })
+        };
+        assert!(in_view(cx, 0) && !in_view(cx, 9));
+        *failed.borrow_mut() = true;
+        in_view(cx, 9);
+        assert!(in_view(cx, 9));
+        harness::act(cx, window, |window, cx| window.scroll("plan-step-9", ScrollDelta::Pixels(point(px(0.), px(2_000.))), cx));
+        in_view(cx, 0);
+        assert!(in_view(cx, 0), "it doesn't hold the user there");
     }
 
     /// A plan says nothing by itself; once it runs, each change of state is

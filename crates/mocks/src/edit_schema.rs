@@ -532,8 +532,13 @@ fn tabs(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The page that can be used, alone.
+fn live_page(window: &mut Window, cx: &mut App) -> AnyElement {
+    window.use_keyed_state("es-live", cx, |_, cx| live::Live::new(cx)).into_any_element()
+}
+
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
-    let live = window.use_keyed_state("es-live", cx, |_, cx| live::Live::new(cx));
+    let live = live_page(window, cx);
     let first = v_flex().w_full().child(tabs(cx)).child(live).into_any_element();
     v_flex()
         .id(EDIT_SCHEMA.root)
