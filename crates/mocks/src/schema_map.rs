@@ -59,7 +59,7 @@ pub const SCHEMA_MAP: Board = Board {
         EntryPoint { place: "⌘[ and ⌘]", opens: "unchanged: the tabs visited", new: false },
         EntryPoint { place: "F2 and Rename in menus and the palette", opens: "off, as for a table tab", new: false },
     ],
-    size: (1180., 2920.),
+    size: (1150., 2860.),
     root: "schema-map",
     render,
 };

@@ -101,6 +101,11 @@ impl Layer {
         Self { mark, left: column.name.clone(), right: column.type_name.clone(), words: false, ink: 1., lit }
     }
 
+    /// The foot of a block with an odd number of columns.
+    pub fn is_bare(&self) -> bool {
+        self.left.is_empty() && self.right.is_empty()
+    }
+
     fn words(left: impl Into<SharedString>, right: impl Into<SharedString>) -> Self {
         Self { left: left.into(), right: right.into(), words: true, ink: 1., ..Default::default() }
     }
@@ -177,7 +182,7 @@ impl Block {
     /// Whether this point of the plane lies inside its outline as drawn, with
     /// a little air around it.
     fn covers(&self, spot: Spot) -> bool {
-        const AIR: f32 = 5.;
+        const AIR: f32 = 2.;
         let ((x, y), (px, py), (wide, down)) = (self.middle(), flat(spot), self.face());
         let across = (px - x).abs();
         across < wide + AIR && (py - y).abs() < down + self.reach() + AIR - across * LEAN
@@ -271,8 +276,9 @@ const RIGHT: [Place; PLACES] = [
     Place { at: (28, 1), way: &[(0, 0), (9, 0), (9, -7), (28, -7), (28, 1)] },
 ];
 
-/// Behind the table, from its right side to its left one.
-const ROUND: [Cell; 5] = [(0, 0), (0, -10), (-10, -10), (-10, 0), (0, 0)];
+/// Behind the table, from its right side to its left one; beside the lines to
+/// its middle, so that no arrow lands on another.
+const ROUND: [Cell; 5] = [(-2, 0), (-2, -12), (-12, -12), (-12, -2), (0, -2)];
 
 impl Plan {
     pub fn new(map: &SchemaMap, top: usize, chosen: Option<(Side, usize)>) -> Self {
@@ -352,8 +358,8 @@ impl Plan {
         }
         for (x, y) in self.lines.iter().flat_map(|l| &l.path).map(|p| flat(*p)) {
             // Lines need less air than blocks.
-            wide = wide.max(x.abs() - MARGIN / 2.);
-            tall = tall.max(y.abs() - MARGIN / 2.);
+            wide = wide.max(x.abs() - MARGIN * 0.75);
+            tall = tall.max(y.abs() - MARGIN * 0.75);
         }
         for ((_, y), _) in &self.notes {
             tall = tall.max(10. - y);

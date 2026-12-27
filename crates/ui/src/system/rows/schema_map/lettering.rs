@@ -33,12 +33,18 @@ fn advance(face: &Face, c: char, size: f32) -> f32 {
     f32::from(units) * size / f32::from(face.units_per_em())
 }
 
-/// `text`, or its beginning and "…" where the whole is wider than `room`.
-pub(super) fn cut(text: &str, size: f32, room: f32) -> String {
-    let Some(face) = face() else { return text.to_string() };
+/// How much smaller than its neighbours a line may be before it is cut
+/// instead: "customer_id" is worth more whole than large.
+const SMALLEST: f32 = 0.86;
+
+/// `text` and the size it fits `room` at: a little smaller where that is
+/// enough, else its beginning and "…".
+pub(super) fn fit(text: &str, size: f32, room: f32) -> (String, f32) {
+    let Some(face) = face() else { return (text.to_string(), size) };
     let wide = |text: &str| text.chars().map(|c| advance(face, c, size)).sum::<f32>();
-    if wide(text) <= room {
-        return text.to_string();
+    let whole = wide(text);
+    if whole * SMALLEST <= room {
+        return (text.to_string(), size * (room / whole.max(1.)).min(1.));
     }
     let mut left = room - wide("…");
     let kept: String = text
@@ -48,7 +54,7 @@ pub(super) fn cut(text: &str, size: f32, room: f32) -> String {
             left >= 0.
         })
         .collect();
-    format!("{}…", kept.trim_end())
+    (format!("{}…", kept.trim_end()), size)
 }
 
 /// Draws `text`, the middle of its left end at `start`, going down by `lean`

@@ -15,10 +15,11 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 ## The look
 
 - **Surfaces:** the app's own card and panel colours on the three faces, lightest on top. The table in the middle has a little of the table tabs' olive in it.
-- **Form:** round corners in the grid's own projection; between two layers a seam in the ground's colour, as in the icon, not a line. One outline round the whole block, no other.
+- **Form:** round corners in the grid's own projection; between two layers a seam as in the icon, lighter than the faces by day and darker by night. One outline round the whole block, and a quiet edge where the plane cuts it.
 - **Colour has three meanings:** olive is a primary key, apricot a foreign key, lapis what the user points at or has chosen.
 - **Type:** Inter throughout, 12.5 px names and 11.5 px types in medium, on the app's 22 px compact row. The code face is not used: sheared, it looked like italics beside the names.
-- **Light:** the lower half of a block is seen through the plane, so it is a little dimmer.
+- **Light:** the lower half of a block is seen through the plane, so it is a little dimmer. The grid passes over its faces, never through its words.
+- **Long names** get up to a seventh smaller before they are cut, so `customer_id` is whole on every table.
 
 ## Rules
 
@@ -76,7 +77,7 @@ They follow the face, sheared so that upright strokes stay upright. In the secon
 ## An honest judgement
 
 **Better** than the ⌥↵ menu and a flat list: both directions at once, with columns and types; and fixed places may be remembered, which rows in a list are not.
-**Worse:** sloping words read slower than level ones; the lower half is dimmer by design; names over about 13 letters are cut on related tables; ten tables take ten times a list's room, and past ten it is a list with a picture beside it.
+**Worse:** sloping words read slower than level ones; the lower half is dimmer by design; names over about 12 letters are cut on related tables; ten tables take ten times a list's room, and past ten it is a list with a picture beside it.
 
 **How the user can tell, in the mock:**
 1. On *orders*: say what it points to and through which column, without clicking.
