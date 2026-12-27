@@ -2,7 +2,7 @@
 //! form: the width it was drawn with last, and what its words would take.
 //!
 //! Not here: the short forms themselves (the bar's own: `EditStrip`,
-//! `BottomLine`).
+//! `BottomLine`), and what a sheet's columns make of it (`DraftSheet`).
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Bounds, Entity, Pixels, SharedString, TextRun, Window, font, rems};
@@ -30,8 +30,8 @@ pub(super) fn keep_width(state: Entity<Option<Pixels>>) -> impl FnOnce(Bounds<Pi
     }
 }
 
-/// What `words` take in a bar's small text.
-pub(super) fn words_width(words: &str, window: &mut Window, cx: &App) -> Pixels {
+/// What `words` take in a bar's or a sheet's small text.
+pub(crate) fn words_width(words: &str, window: &mut Window, cx: &App) -> Pixels {
     let size = rems(0.75).to_pixels(window.rem_size());
     let run = TextRun { len: words.len(), font: font(cx.theme().font_family.clone()), ..Default::default() };
     window.text_system().layout_line(words, size, &[run], None).width

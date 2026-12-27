@@ -1,31 +1,36 @@
 //! Board `edit-schema`: a table's definition edited on a page of its own
-//! (docs/PHASE35.md). The first state can be used: cells open, columns are
-//! added, dropped and taken back, and the SQL beside them follows.
+//! (docs/PHASE35.md), second design (27 Dec 2026, after the user's "Review the
+//! edit schema design and improve upon it"). The first state can be used: cells
+//! open, columns and indexes are added, dropped and taken back, the SQL is
+//! reviewed in the panel at the right and applied there.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Dashed amber means "typed, not sent", as in the table
-//!   tab; plus, pencil and minus in green, amber and red say what will happen
-//!   to a line; olive for a primary key and apricot for a foreign one, as on
-//!   the schema map. Red is kept for what is lost or refused.
-//! - Type: Inter, the grid's size; the code face only for expressions and SQL.
-//! - Layout: the table on the left as sheets of one make (the table itself,
-//!   its columns, its keys and indexes), under each other and with no tabs; on
-//!   the right the statements. Both always in sight.
+//! - Colour: none new, and less of it. Dashed amber means "typed, not sent", as
+//!   in the table tab; an amber triangle only what will be refused, red only
+//!   what is lost or was refused; olive a primary key, apricot a foreign one.
+//! - Type: Inter, the grid's size and its 22 px lines; the code face only for
+//!   expressions and SQL.
+//! - Layout: the page is the table and nothing else, at full width. Its name
+//!   and comment are the page's title, its columns the page, its indexes the
+//!   few lines under them. Columns are as wide as what they hold.
 //! - Principle: everything that can be said about the table is a cell, edited
-//!   with the keys of the grid.
-//! - One idea: the SQL on the right is not a preview. The same list is the
-//!   plan, then the progress, then the report of what ran and what did not.
+//!   with the keys of the grid, and each fact is said once.
+//! - One idea: nothing stands beside the table until it is asked for. The
+//!   first change puts three words into the bar that is there; Review SQL opens
+//!   the statements where Table details stands in a table tab, and only there
+//!   is the button that sends them. That list is plan, progress and report.
 //!
-//! Reviewed against the defaults it could fall into: tabs for columns,
-//! indexes and keys with a form in each hide what belongs together and what
-//! was changed; a dialog with the script comes after the decisions it should
-//! inform; coloured whole lines would say "has run", which in the table tab
-//! they do, so a draft is dashed instead.
+//! Reviewed against the defaults it could fall into: a preview always open
+//! takes a third of the page to say "nothing"; one that opens by itself moves
+//! the table under the typing hand; an Apply in the page would send what isn't
+//! in sight; a toolbar with "Add column, Add index, Drop" stands far from the
+//! line it is about, so those are at the last line, the line's end and its menu.
 //!
-//! Not here: the parts (`jnana_ui::system`: `DraftSheet`, `PickList`,
-//! `ChangePlan`, `ApplyBar`), the state that can be used (`live`); the tab bar
-//! and the path row are the app's, drawn here.
+//! Not here: the parts (`jnana_ui::system`), the state that can be used
+//! (`live`) and the table and SQL behind it (`draft`); the tab bar and the
+//! panel's place are the app's, drawn here.
 
+mod draft;
 mod live;
 #[cfg(test)]
 mod live_tests;
@@ -34,12 +39,12 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::system::{
-    ApplyBar, BottomLine, ChangePlan, CommitGuard, DiffKind, DraftCell, DraftRow, DraftSheet, DraftWidth, IconButton, MarkKind, OpenCell, PickList, PlanStep,
-    SectionHeader, SegmentedChoice, Tag, Tone,
+    ApplyBar, Band, BottomLine, ChangePlan, CommitGuard, DiffKind, DraftCell, DraftRow, DraftSheet, DraftStack, DraftStatus, DraftTitle, DraftWidth, IconButton,
+    MarkKind, OpenCell, PickList, PlanStep, SectionHeader, Tag, Tone,
 };
 use jnana_ui::{ACTIVE_TAB_LINE, AppIcon, TAB_HEIGHT, TabKind, tab_close_button, tab_kind_icon, tab_label, tab_prefix};
 
@@ -49,21 +54,21 @@ pub const EDIT_SCHEMA: Board = Board {
     id: "edit-schema",
     phase: "35",
     title: "Editing a table's schema on a page of its own",
-    note: "The first state can be used: click a cell twice or type to edit, types and targets are chosen from a list, Tab and Enter move on, a click on Not null turns it, the button at a line's end takes a change back, and New column adds one. The SQL follows. Everything else is a picture; nothing is ever sent.",
+    note: "The first state can be used: double-click a cell or type to edit it, use New column, Index and the button at a line's end, or right-click a line. In Type, \"numeric(10,2) not null default 0\" fills the line. In an index a comma takes the next column. Review SQL (or the secondary key with Enter, or with I) opens what runs; Apply is there. Making note not null will be refused. Everything else is a picture; nothing is ever sent.",
     entry_points: &[
-        EntryPoint { place: "a table's right-click menu in the Database panel: \"Edit schema\", under \"Open schema\"", opens: "the table's Edit schema tab, the open one if there is one", new: true },
-        EntryPoint { place: "a schema's right-click menu in the Database panel: \"New table…\"", opens: "the same page, empty, its name to be typed", new: true },
-        EntryPoint { place: "the schema tab's path row (map and list): \"Edit schema\"", opens: "the table's Edit schema tab", new: true },
-        EntryPoint { place: "a table tab's right-click menu, beside \"Show schema\"", opens: "the same", new: true },
-        EntryPoint { place: "Table details: \"Edit schema\" in its header; a double click on one of its columns", opens: "the same; from a column, with that column selected", new: true },
-        EntryPoint { place: "palette: \"Edit schema of orders\", \"New table in public\", and on a table's own row", opens: "the same, or the empty page", new: true },
-        EntryPoint { place: "the page's path row: \"Show schema\" and \"Show rows\"", opens: "the table's schema tab or table tab; the draft stays", new: true },
-        EntryPoint { place: "\"Show those rows\" at a refused statement or a warning", opens: "the table tab, filtered to the rows in the way", new: true },
-        EntryPoint { place: "↵, F2 or a character on a cell; Tab, ↵, Esc while typing; ⌘⌫; ⌘Z", opens: "as in the grid; ↵ on the last column adds the next, ⌘⌫ drops a column or key, ⌘Z takes the last change back", new: false },
-        EntryPoint { place: "⌘↵ (Ctrl+Enter off macOS)", opens: "Apply, with its question where there is one; elsewhere it runs a statement", new: false },
-        EntryPoint { place: "⌥↓ and ⌥↑; ⌘F", opens: "the next and previous change; find a column", new: false },
+        EntryPoint { place: "a table's right-click menu in the Database panel: \"Edit schema\", under \"Open schema\"", opens: "the table's Edit schema tab, the open one if there is one", new: false },
+        EntryPoint { place: "a schema's right-click menu in the Database panel: \"New table…\"", opens: "the same page, empty, its name to be typed", new: false },
+        EntryPoint { place: "the schema tab's path row; a table tab's right-click menu; Table details' header and a double click on one of its columns; the palette", opens: "the table's Edit schema tab", new: false },
+        EntryPoint { place: "\"Review SQL\" in the page's path row, from the first change; ⌘↵ (Ctrl+Enter off macOS) while the panel is closed", opens: "What runs, in the place of Table details at the right", new: true },
+        EntryPoint { place: "⌘I, the panel button at the end of the tab bar, View menu and palette (\"What runs\" in this tab, \"Table details\" in the others)", opens: "the same panel, or closes it; remembered apart from Table details", new: true },
+        EntryPoint { place: "\"1 will be refused\" in the path row", opens: "the cell it is about", new: true },
+        EntryPoint { place: "⌘↵ while What runs is open; the button at its foot", opens: "Apply, with its question where there is one", new: true },
+        EntryPoint { place: "a line's end, while the pointer or the selection is on it; its right-click menu", opens: "Drop; in the menu also Undo changes, Index on this column, Copy name", new: true },
+        EntryPoint { place: "\"Show 1 foreign key\" under the indexes", opens: "the foreign keys' own lines, with their rule and name", new: true },
+        EntryPoint { place: "\"Show those rows\" at a warning or a refused statement", opens: "the table tab, filtered to the rows in the way", new: false },
+        EntryPoint { place: "↵, F2 or a character on a cell; Tab, ↵, Esc while typing; ⌘⌫; ⌘Z; ⌥↑ ⌥↓; ⌘F", opens: "as in the grid; ↵ on the last column adds the next", new: false },
     ],
-    size: (1150., 5300.),
+    size: (1400., 5620.),
     root: "edit-schema",
     render,
 };
@@ -80,20 +85,18 @@ const ORDERS: [Col; 11] = [
     ("status", "text", true, "'new'", "", ""),
     ("total", "numeric(10,2)", true, "0", "", "After discount"),
     ("currency", "char(3)", true, "'EUR'", "", ""),
-    ("placed_at", "timestamptz", true, "now()", "", ""),
-    ("shipped_at", "timestamptz", false, "", "", ""),
+    ("placed_at", "timestamp with time zone", true, "now()", "", ""),
+    ("shipped_at", "timestamp with time zone", false, "", "", ""),
     ("courier_id", "bigint", false, "", "", ""),
     ("note", "text", false, "", "", ""),
     ("legacy_ref", "text", false, "", "", "From the old shop"),
-    ("updated_at", "timestamptz", true, "now()", "", ""),
+    ("updated_at", "timestamp with time zone", true, "now()", "", ""),
 ];
+
+const TABLE_COMMENT: &str = "One line per checkout";
 
 /// Said in place of an identity column's default.
 const IDENTITY: &str = "identity";
-
-/// The cells of a column, in the order of [`column_headings`].
-const TYPE: usize = 2;
-const TARGET: usize = 5;
 
 fn column_headings() -> Vec<(&'static str, DraftWidth)> {
     vec![
@@ -127,31 +130,28 @@ fn plain(columns: &[Col]) -> Vec<DraftRow> {
     columns.iter().map(|column| DraftRow::new(cells(*column))).collect()
 }
 
-fn key_headings() -> Vec<(&'static str, DraftWidth)> {
-    vec![
-        ("Key or index", DraftWidth::Word),
-        ("Columns", DraftWidth::Phrase),
-        ("Points to", DraftWidth::Word),
-        ("On delete", DraftWidth::Word),
-        ("Name", DraftWidth::Rest),
-    ]
+/// Under the columns: what isn't a cell of one of them. The first heading is
+/// the sheet's name too. Foreign keys are in "Points to"; asked for, they have
+/// lines here, with what happens on a delete.
+fn key_headings(foreign: bool) -> Vec<(&'static str, DraftWidth)> {
+    let mut headings = vec![("Indexes and other keys", DraftWidth::Phrase), ("Columns", DraftWidth::Phrase)];
+    if foreign {
+        headings.extend([("Points to", DraftWidth::Word), ("On delete", DraftWidth::Word)]);
+    }
+    headings.push(("Name", DraftWidth::Phrase));
+    headings
 }
 
-fn key_cells(kind: &'static str, over: &'static str, target: &'static str, on_delete: &'static str, name: &'static str) -> Vec<DraftCell> {
+fn key_cells(kind: &'static str, over: &'static str, name: &'static str) -> Vec<DraftCell> {
     let over = if kind == "Check" { DraftCell::code(over) } else { DraftCell::text(over) };
-    vec![DraftCell::text(kind), over, DraftCell::target(target), DraftCell::text(on_delete), DraftCell::text(name)]
+    vec![DraftCell::text(kind), over, DraftCell::text(name)]
 }
 
 fn keys() -> Vec<DraftRow> {
-    [
-        ("Primary key", "id", "", "", "orders_pkey"),
-        ("Foreign key", "customer_id", "customers.id", "refuse", "orders_customer_id_fkey"),
-        ("Index", "placed_at", "", "", "orders_placed_at_idx"),
-        ("Check", "total >= 0", "", "", "orders_total_check"),
-    ]
-    .into_iter()
-    .map(|(kind, over, target, on_delete, name)| DraftRow::new(key_cells(kind, over, target, on_delete, name)))
-    .collect()
+    [("Primary key", "id", "orders_pkey"), ("Index", "placed_at", "orders_placed_at_idx"), ("Check", "total >= 0", "orders_total_check")]
+        .into_iter()
+        .map(|(kind, over, name)| DraftRow::new(key_cells(kind, over, name)))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -162,39 +162,35 @@ fn part(id: &str, part: &str) -> SharedString {
     format!("{id}-{part}").into()
 }
 
-fn table_sheet(id: &str, name: DraftCell, comment: &'static str) -> DraftSheet {
-    let headings = vec![("Table", DraftWidth::Phrase), ("Comment", DraftWidth::Rest)];
-    DraftSheet::new(part(id, "table"), headings, vec![DraftRow::new(vec![name, DraftCell::text(comment)])])
-}
-
 fn column_sheet(id: &str, rows: Vec<DraftRow>) -> DraftSheet {
-    DraftSheet::new(part(id, "columns"), column_headings(), rows).numbered().add("New column").on_undo(|_, _, _| {})
+    DraftSheet::new(part(id, "columns"), column_headings(), rows).numbered().add("New column").on_undo(|_, _, _| {}).on_drop_line(|_, _, _| {})
 }
 
-fn key_sheet(id: &str, rows: Vec<DraftRow>) -> DraftSheet {
-    DraftSheet::new(part(id, "keys"), key_headings(), rows).add("Foreign key").add("Index").add("Unique").add("Check").on_undo(|_, _, _| {})
+fn key_sheet(id: &str, rows: Vec<DraftRow>, foreign: bool) -> DraftSheet {
+    let sheet = DraftSheet::new(part(id, "keys"), key_headings(foreign), rows).on_undo(|_, _, _| {}).on_drop_line(|_, _, _| {});
+    sheet.add("Index").add("Unique").add("Check").add("Foreign key over several columns")
 }
 
-/// What stands on the left of a page.
-struct Sheets {
-    table: DraftSheet,
+/// What stands on the page itself.
+struct Middle {
+    title: DraftTitle,
+    production: bool,
+    status: Option<DraftStatus>,
     columns: DraftSheet,
     keys: DraftSheet,
     count: SharedString,
     hint: SharedString,
 }
 
-/// What stands on its right: how many statements, the bar and the plan.
-struct Runs {
-    count: SharedString,
-    bar: ApplyBar,
-    plan: ChangePlan,
+fn title(id: &str, name: DraftCell) -> DraftTitle {
+    DraftTitle::new(part(id, "title"), name, DraftCell::text(TABLE_COMMENT))
 }
 
-/// "shop / public / orders", with the ways to the other tabs of the table.
-fn path(id: &str, table: &'static str, production: bool, cx: &App) -> AnyElement {
+/// The page: the path that ends in the table's own name, what waits in the
+/// draft, the ways to its other tabs; the sheets; the line under them.
+fn middle(id: &str, page: Middle, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    h_flex()
+    let path = h_flex()
         .flex_none()
         .w_full()
         .h(jnana_ui::BAR_HEIGHT)
@@ -204,61 +200,89 @@ fn path(id: &str, table: &'static str, production: bool, cx: &App) -> AnyElement
         .border_b_1()
         .border_color(theme.border)
         .text_xs()
-        .child(Label::new("shop / public /").id(part(id, "path")).text_color(theme.muted_foreground))
-        .child(Label::new(table).id(part(id, "path-table")))
-        .children(production.then(|| Tag::new("Production").tone(Tone::Danger)))
+        .child(div().flex_none().child(Label::new("shop / public /").id(part(id, "path")).text_color(theme.muted_foreground)))
+        .child(page.title)
+        .children(page.production.then(|| Tag::new("Production").tone(Tone::Danger)))
         .child(div().flex_1())
+        .children(page.status)
         .child(IconButton::in_bar(part(id, "find"), AppIcon::Search, "Find a column"))
         .child(IconButton::in_bar(part(id, "schema"), AppIcon::SchemaMap, "Show schema"))
-        .child(IconButton::in_bar(part(id, "rows"), AppIcon::Table, "Show rows"))
-        .into_any_element()
-}
-
-fn left(id: &str, sheets: Sheets) -> AnyElement {
+        .child(IconButton::in_bar(part(id, "rows"), AppIcon::Table, "Show rows"));
     v_flex()
-        .id(part(id, "left"))
-        .flex_1()
+        .size_full()
         .min_w_0()
-        .h_full()
+        .child(path)
+        .child(div().flex_1().min_h_0().w_full().child(DraftStack::new(part(id, "sheets")).sheet(page.columns).sheet(page.keys)))
+        .child(BottomLine::new().count(Some(page.count)).hint(Some(page.hint)))
+        .into_any_element()
+}
+
+/// What runs, in the place and with the head of Table details: Copy SQL and ×
+/// over the statements, the button that sends them under them.
+struct Runs {
+    count: SharedString,
+    plan: ChangePlan,
+    foot: Option<ApplyBar>,
+}
+
+fn panel(
+    id: &str,
+    runs: Runs,
+    on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let head = Band::header(part(id, "runs"))
         .child(
-            v_flex()
+            h_flex()
                 .flex_1()
-                .min_h_0()
-                .gap_3()
-                .child(div().flex_none().w_full().child(sheets.table))
-                .child(sheets.columns)
-                .child(div().flex_none().w_full().child(sheets.keys)),
+                .min_w_0()
+                .gap_2()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(Label::new("What runs").id(part(id, "runs-title"))))
+                .child(div().text_xs().text_color(muted).child(Label::new(runs.count).id(part(id, "runs-count")))),
         )
-        .child(BottomLine::new().count(Some(sheets.count)).hint(Some(sheets.hint)))
-        .into_any_element()
-}
-
-fn right(id: &str, runs: Runs, cx: &App) -> AnyElement {
+        .child(
+            h_flex()
+                .flex_none()
+                .child(IconButton::new(part(id, "copy"), AppIcon::Copy, "Copy SQL").on_click(on_copy))
+                .child(IconButton::new(part(id, "close"), AppIcon::Close, "Close What runs").on_click(on_close)),
+        );
     v_flex()
-        .flex_none()
-        .w(rems(26.))
-        .h_full()
-        .border_l_1()
-        .border_color(cx.theme().border)
-        .child(SectionHeader::new(part(id, "runs"), "What runs").meta(runs.count))
-        .child(runs.bar)
+        .id(part(id, "panel"))
+        .test_support()
+        .size_full()
+        .bg(theme.sidebar)
+        .text_color(theme.sidebar_foreground)
+        .child(head)
         .child(div().flex_1().min_h_0().child(runs.plan))
+        .children(runs.foot)
         .into_any_element()
 }
 
-/// A page, as tall as said: its path row, the table and what runs.
-fn page(id: &'static str, head: AnyElement, tall: f32, sheets: Sheets, runs: Runs, cx: &App) -> AnyElement {
-    v_flex()
+/// A page that is a picture, as tall as said, with the panel where it is open.
+fn page(id: &'static str, tall: f32, main: Middle, runs: Option<Runs>, cx: &App) -> AnyElement {
+    let border = cx.theme().border;
+    let side = runs.map(|runs| div().flex_none().w(rems(PANEL)).h_full().border_l_1().border_color(border).child(panel(id, runs, |_, _, _| {}, |_, _, _| {}, cx)));
+    h_flex()
         .id(id)
         .w_full()
         .h(rems(tall))
+        .items_stretch()
         .overflow_hidden()
         .border_1()
-        .border_color(cx.theme().border)
-        .child(head)
-        .child(div().flex().flex_1().min_h_0().w_full().child(left(id, sheets)).child(right(id, runs, cx)))
+        .border_color(border)
+        .child(div().flex_1().min_w_0().h_full().child(middle(id, main, cx)))
+        .children(side)
         .into_any_element()
 }
+
+/// The panel's width when none is remembered, and what it can be dragged to
+/// (those of Table details), in rem.
+const PANEL: f32 = 26.;
+const PANEL_LEAST: f32 = 17.5;
+const PANEL_MOST: f32 = 37.5;
 
 fn section(id: &'static str, title: &'static str, meta: &'static str, content: AnyElement) -> AnyElement {
     v_flex().w_full().child(SectionHeader::new(id, title).when(!meta.is_empty(), |head| head.meta(meta))).child(content).into_any_element()
@@ -272,132 +296,176 @@ fn typed(id: &'static str, text: &'static str, cx: &App) -> AnyElement {
     cell.into_any_element()
 }
 
-const TOUCHED: &str = "Click a change to go to it";
-const REST: &str = "↵ edit · type to replace · ⌘⌫ drop · ⌘Z undo";
+const REST: &str = "Double-click or ↵ to change any cell · right-click for more";
 const TYPING: &str = "Tab right · ↵ below · Esc undo";
+const CHOOSING: &str = "↑ ↓ choose · ↵ take it · Esc close the list";
 
-const ALL_OR_NOTHING: &str = "All or nothing: it runs in one transaction. If a statement fails, the table stays as it was.";
+const ALL_OR_NOTHING: &str = "All or nothing: if a statement fails, the table stays as it was.";
 const BEGIN: &str = "BEGIN;\nSET LOCAL lock_timeout = '10s';";
 const COMMIT: &str = "COMMIT;";
+/// The two in one line.
+const AROUND: &str = "BEGIN, 10 s lock limit, COMMIT";
 
-fn nothing(id: &str) -> Runs {
-    let plan = ChangePlan::new(part(id, "plan"), Vec::new()).nothing("Nothing to run", "Change a cell, and the SQL that does it is written here. It runs only when you apply it.");
-    Runs { count: "no changes".into(), bar: ApplyBar::new(part(id, "bar"), "Apply").nothing_yet(), plan }
+const LOST: &str = "Deletes its values in about 48,200 rows. After COMMIT they can't be brought back.";
+const NO_NOTE: &str = "212 rows have no note, so this will be refused.";
+
+fn waits(id: &str, says: &'static str) -> DraftStatus {
+    DraftStatus::new(part(id, "draft"), says).on_discard(|_, _, _| {})
 }
 
 // ---------------------------------------------------------------------------
 // The states
 // ---------------------------------------------------------------------------
 
-/// The table with four changes: one added, changed, renamed and dropped.
-fn edited() -> Vec<DraftRow> {
-    let mut rows: Vec<DraftRow> = Vec::new();
-    for column in ORDERS {
-        let mut cells = cells(column);
-        rows.push(match column.0 {
-            "total" => {
-                cells[TYPE] = DraftCell::text("numeric(12,2)").was("numeric(10,2)");
-                DraftRow::new(cells).changed()
-            }
-            "note" => {
-                cells[1] = DraftCell::text("customer_note").was("note");
-                DraftRow::new(cells).changed()
-            }
-            "legacy_ref" => DraftRow::new(cells).dropped(),
-            _ => DraftRow::new(cells),
-        });
-    }
+/// `sql` with one change of it selected.
+fn lit(step: PlanStep, change: usize, sql: &str, clause: &str) -> PlanStep {
+    let from = sql.find(clause).unwrap_or_default();
+    step.lit(change, from..from + clause.len())
+}
+
+fn total_changed() -> DraftRow {
+    let mut total = cells(ORDERS[3]);
+    total[draft::KIND] = DraftCell::text("numeric(12,2)").was("numeric(10,2)");
+    DraftRow::new(total).changed()
+}
+
+/// Nothing but the word itself and three words in the bar above.
+fn one_word(cx: &App) -> AnyElement {
+    let id = "es-word";
+    let mut rows = plain(&ORDERS);
+    rows[3] = total_changed();
+    let main = Middle {
+        title: title(id, DraftCell::text("orders")),
+        production: false,
+        status: Some(waits(id, "1 change").review("Review SQL", |_, _, _| {})),
+        columns: column_sheet(id, rows).selected(3, draft::KIND),
+        keys: key_sheet(id, keys(), false).also("Show 1 foreign key", |_, _, _| {}),
+        count: "11 columns".into(),
+        hint: "was numeric(10,2) · ↵ edit".into(),
+    };
+    page(id, 34., main, None, cx)
+}
+
+/// Four changes, one of which the server will refuse.
+fn several_rows() -> Vec<DraftRow> {
+    let mut rows = plain(&ORDERS);
+    rows[3] = total_changed();
+    let mut courier = cells(ORDERS[7]);
+    courier[draft::TARGET] = DraftCell::target("couriers.id").was("");
+    rows[7] = DraftRow::new(courier).changed();
+    let mut note = cells(ORDERS[8]);
+    note[draft::NOT_NULL] = DraftCell::tick(true).was("no").will_be_refused(NO_NOTE);
+    rows[8] = DraftRow::new(note).changed();
     rows.push(DraftRow::new(cells(("gift_wrap", "boolean", true, "false", "", ""))).added());
     rows
 }
 
-fn edited_plan(id: &str) -> ChangePlan {
-    let steps = vec![
-        PlanStep::new("ALTER TABLE public.orders\n  RENAME COLUMN note TO customer_note;").does(DiffKind::Edit, "Rename note to customer_note"),
-        PlanStep::new("ALTER TABLE public.orders\n  ALTER COLUMN total TYPE numeric(12,2),\n  ADD COLUMN gift_wrap boolean NOT NULL DEFAULT false;")
-            .does(DiffKind::Edit, "Change total from numeric(10,2) to numeric(12,2)")
-            .does(DiffKind::Insert, "Add gift_wrap"),
-        PlanStep::new("ALTER TABLE public.orders\n  DROP COLUMN legacy_ref;")
-            .does(DiffKind::Delete, "Drop legacy_ref")
-            .warns(Tone::Danger, "Deletes its values in about 48,200 rows. After COMMIT they can't be brought back."),
-    ];
-    ChangePlan::new(part(id, "plan"), steps).within(BEGIN, COMMIT).on_go(|_, _, _, _| {})
-}
-
-fn edited_sheets(id: &'static str, hint: &'static str) -> Sheets {
-    Sheets {
-        table: table_sheet(id, DraftCell::text("orders"), "One line per checkout"),
-        columns: column_sheet(id, edited()).selected(3, TYPE),
-        keys: key_sheet(id, keys()),
-        count: "12 columns, 4 changes".into(),
-        hint: hint.into(),
-    }
-}
-
-fn mid_edit(cx: &App) -> AnyElement {
-    let id = "es-edit";
+fn several(cx: &App) -> AnyElement {
+    let id = "es-several";
+    let sql = "ALTER TABLE public.orders\n  ALTER COLUMN total TYPE numeric(12,2),\n  ALTER COLUMN note SET NOT NULL,\n  ADD COLUMN gift_wrap boolean NOT NULL DEFAULT false;";
+    let all = PlanStep::new(sql)
+        .does(DiffKind::Edit, "Change total from numeric(10,2) to numeric(12,2)")
+        .does(DiffKind::Edit, "Require a value in note")
+        .does(DiffKind::Insert, "Add gift_wrap")
+        .warns(Tone::Warning, NO_NOTE)
+        .fix("Show those rows", |_, _, _| {});
+    let point = PlanStep::new("ALTER TABLE public.orders\n  ADD FOREIGN KEY (courier_id)\n  REFERENCES public.couriers (id);").does(DiffKind::Insert, "Point courier_id to couriers.id");
+    let steps = vec![lit(all, 1, sql, "ALTER COLUMN note SET NOT NULL"), point];
     let runs = Runs {
-        count: "3 statements".into(),
-        bar: ApplyBar::new(part(id, "bar"), "Apply 4 changes").loses_data().says(Tone::Muted, ALL_OR_NOTHING),
-        plan: edited_plan(id),
+        count: "2 statements".into(),
+        plan: ChangePlan::new(part(id, "plan"), steps).within(BEGIN, COMMIT).folded(AROUND).on_go(|_, _, _, _| {}),
+        foot: Some(ApplyBar::new(part(id, "bar"), "Apply 4 changes").foot().says(Tone::Muted, ALL_OR_NOTHING)),
     };
-    page(id, path(id, "orders", false, cx), 45.0,edited_sheets(id, "was numeric(10,2) · ↵ edit · ⌘Z undo"), runs, cx)
+    let main = Middle {
+        title: title(id, DraftCell::text("orders")),
+        production: false,
+        status: Some(waits(id, "4 changes").refusal("1 will be refused", |_, _, _| {})),
+        columns: column_sheet(id, several_rows()).selected(8, draft::NOT_NULL),
+        keys: key_sheet(id, keys(), false).also("Show 2 foreign keys", |_, _, _| {}),
+        count: "12 columns".into(),
+        hint: "was no · Space turns it".into(),
+    };
+    page(id, 36., main, Some(runs), cx)
 }
 
-fn pointing(cx: &App) -> AnyElement {
-    let id = "es-point";
-    let columns = column_sheet(id, plain(&ORDERS)).selected(7, TARGET).open(7, TARGET, |_, cx| typed("es-point-open", "cour", cx)).beneath(|_, _| {
-        PickList::new("es-point-list")
-            .heading("bigint, like courier_id")
-            .item("couriers.id", "primary key")
-            .item("courier_contracts.id", "primary key")
-            .heading("Another type")
-            .item("courier_zones.code", "text, unique")
-            .note("Only columns a key can point to are listed.")
-            .into_any_element()
-    });
-    let sheets = Sheets {
-        table: table_sheet(id, DraftCell::text("orders"), "One line per checkout"),
-        columns,
-        keys: key_sheet(id, keys()),
-        count: "11 columns".into(),
-        hint: TYPING.into(),
-    };
-    page(id, path(id, "orders", false, cx), 45.0,sheets, nothing(id), cx)
-}
-
-/// The columns alone, for what is offered while a type is typed.
-fn typing_a_type(cx: &App) -> AnyElement {
-    let mut rows = plain(&ORDERS[..4]);
+fn choosing(cx: &App) -> AnyElement {
+    let id = "es-type";
+    let mut rows = plain(&ORDERS);
     rows.push(DraftRow::new(cells(("weight", "", false, "", "", ""))).added());
-    let sheet = column_sheet("es-type", rows).selected(4, TYPE).open(4, TYPE, |_, cx| typed("es-type-open", "num", cx)).beneath(|_, _| {
+    let columns = column_sheet(id, rows).selected(11, draft::KIND).open(11, draft::KIND, |_, cx| typed("es-type-open", "num", cx)).beneath(|_, _| {
         PickList::new("es-type-list")
             .heading("In this table")
             .item("numeric(10,2)", "total")
             .heading("Types")
             .item("numeric", "exact, any size")
-            .item("numeric(digits, decimals)", "exact, rounded to fit")
+            .item("numeric(p,s)", "exact, p digits with s after the point")
             .item("numrange", "a range of numbers")
-            .note("Any type of this server can be typed, its own ones too.")
+            .note("Any type can be typed, and more: numeric(8,3) not null default 0")
             .into_any_element()
     });
-    v_flex().w_full().h(rems(23.)).border_1().border_color(cx.theme().border).child(sheet).into_any_element()
+    let main = Middle {
+        title: title(id, DraftCell::text("orders")),
+        production: false,
+        status: Some(waits(id, "1 change").review("Review SQL", |_, _, _| {})),
+        columns,
+        keys: key_sheet(id, keys(), false).also("Show 1 foreign key", |_, _, _| {}),
+        count: "12 columns".into(),
+        hint: CHOOSING.into(),
+    };
+    page(id, 36., main, None, cx)
+}
+
+fn indexing(cx: &App) -> AnyElement {
+    let id = "es-index";
+    let mut rows = keys();
+    rows.push(DraftRow::new(key_cells("Index", "", "")).added());
+    let keys = key_sheet(id, rows, false).also("Show 1 foreign key", |_, _, _| {});
+    let keys = keys.selected(3, 1).open(3, 1, |_, cx| typed("es-index-open", "customer_id, pla", cx)).beneath(|_, _| {
+        PickList::new("es-index-list").heading("Columns").item("placed_at", "timestamp with time zone").note("A comma adds the next, ↵ is done. Order counts.").into_any_element()
+    });
+    let main = Middle {
+        title: title(id, DraftCell::text("orders")),
+        production: false,
+        status: None,
+        columns: column_sheet(id, plain(&ORDERS)),
+        keys,
+        count: "11 columns".into(),
+        hint: CHOOSING.into(),
+    };
+    page(id, 36., main, None, cx)
 }
 
 fn before_applying(cx: &App) -> AnyElement {
     let id = "es-ask";
+    let mut rows = plain(&ORDERS);
+    rows[3] = total_changed();
+    rows[9] = DraftRow::new(cells(ORDERS[9])).dropped();
+    let drop = "ALTER TABLE public.orders\n  DROP COLUMN legacy_ref;";
+    let steps = vec![
+        PlanStep::new("ALTER TABLE public.orders\n  ALTER COLUMN total TYPE numeric(12,2);").does(DiffKind::Edit, "Change total from numeric(10,2) to numeric(12,2)"),
+        lit(PlanStep::new(drop).does(DiffKind::Delete, "Drop legacy_ref").warns(Tone::Danger, LOST), 0, drop, "DROP COLUMN legacy_ref"),
+    ];
     let guard = CommitGuard {
-        question: "Drop legacy_ref and make 3 other changes to public.orders?".into(),
+        question: "Drop legacy_ref and make 1 other change to public.orders?".into(),
         strong: Some("On shop, which is Production.".into()),
-        also: Some("The values in legacy_ref are deleted in about 48,200 rows.".into()),
+        also: Some("Its values in about 48,200 rows can't be brought back.".into()),
         open: true,
     };
     let runs = Runs {
-        count: "3 statements".into(),
-        bar: ApplyBar::new(part(id, "bar"), "Apply 4 changes").loses_data().says(Tone::Muted, ALL_OR_NOTHING).guard(guard),
-        plan: edited_plan(id),
+        count: "2 statements".into(),
+        plan: ChangePlan::new(part(id, "plan"), steps).within(BEGIN, COMMIT).folded(AROUND).on_go(|_, _, _, _| {}),
+        foot: Some(ApplyBar::new(part(id, "bar"), "Apply 2 changes").foot().loses_data().says(Tone::Muted, ALL_OR_NOTHING).guard(guard)),
     };
-    page(id, path(id, "orders", true, cx), 45.0,edited_sheets(id, TOUCHED), runs, cx)
+    let main = Middle {
+        title: title(id, DraftCell::text("orders")),
+        production: true,
+        status: Some(waits(id, "2 changes")),
+        columns: column_sheet(id, rows).selected(9, draft::NAME),
+        keys: key_sheet(id, keys(), false).also("Show 1 foreign key", |_, _, _| {}),
+        count: "11 columns".into(),
+        hint: "To be dropped · the button at its end takes that back".into(),
+    };
+    page(id, 36., main, Some(runs), cx)
 }
 
 fn failed(cx: &App) -> AnyElement {
@@ -415,14 +483,10 @@ fn failed(cx: &App) -> AnyElement {
     ];
     let mut rows = plain(&columns);
     let mut customer = cells(columns[1]);
-    customer[TARGET] = DraftCell::target("customers.id").was("").refused();
+    customer[draft::TARGET] = DraftCell::target("customers.id").was("").refused();
     rows[1] = DraftRow::new(customer).changed().refused();
     rows[8] = DraftRow::new(cells(columns[8])).dropped();
-    let key_rows = vec![
-        DraftRow::new(key_cells("Primary key", "id", "", "", "PRIMARY")),
-        DraftRow::new(key_cells("Foreign key", "customer_id", "customers.id", "refuse", "orders_customer_id_fk")).added().refused(),
-        DraftRow::new(key_cells("Index", "placed_at", "", "", "orders_placed_at_idx")),
-    ];
+    let key_rows = vec![DraftRow::new(key_cells("Primary key", "id", "PRIMARY")), DraftRow::new(key_cells("Index", "placed_at", "orders_placed_at_idx"))];
     let steps = vec![
         PlanStep::new("ALTER TABLE shop.orders\n  MODIFY COLUMN total decimal(12,2) NOT NULL DEFAULT 0.00 COMMENT 'After discount',\n  ADD COLUMN courier_id bigint NULL AFTER placed_at;")
             .does(DiffKind::Edit, "Change total from decimal(10,2) to decimal(12,2)")
@@ -439,54 +503,54 @@ fn failed(cx: &App) -> AnyElement {
     ];
     let runs = Runs {
         count: "1 of 3 done".into(),
-        bar: ApplyBar::new(part(id, "bar"), "Apply the 2 left")
-            .loses_data()
-            .says(Tone::Warning, "Stopped at the second. MySQL can't undo the first: it is done and stays. The other two are still in your draft."),
         plan: ChangePlan::new(part(id, "plan"), steps).on_go(|_, _, _, _| {}),
+        foot: Some(
+            ApplyBar::new(part(id, "bar"), "Apply the 2 left")
+                .foot()
+                .loses_data()
+                .says(Tone::Warning, "Stopped at the second. MySQL can't undo the first: it is done and stays."),
+        ),
     };
-    let sheets = Sheets {
-        table: table_sheet(id, DraftCell::text("orders"), "One line per checkout"),
-        columns: column_sheet(id, rows).selected(1, TARGET),
-        keys: key_sheet(id, key_rows),
-        count: "9 columns, 2 changes".into(),
-        hint: TOUCHED.into(),
+    let main = Middle {
+        title: title(id, DraftCell::text("orders")),
+        production: false,
+        status: Some(waits(id, "2 changes left")),
+        columns: column_sheet(id, rows).selected(1, draft::TARGET),
+        keys: key_sheet(id, key_rows, false),
+        count: "9 columns".into(),
+        hint: REST.into(),
     };
-    page(id, path(id, "orders", false, cx), 38., sheets, runs, cx)
+    page(id, 38., main, Some(runs), cx)
 }
 
 fn new_table(cx: &App) -> AnyElement {
     let id = "es-new";
-    let sheets = Sheets {
-        table: table_sheet(id, DraftCell::empty(), "").selected(0, 0).open(0, 0, |_, cx| typed("es-new-open", "", cx)),
+    let main = Middle {
+        title: DraftTitle::new(part(id, "title"), DraftCell::quiet("Name the table"), DraftCell::quiet("Add a comment")).selected(0).open(0, typed("es-new-open", "", cx)),
+        production: false,
+        status: None,
         columns: column_sheet(id, plain(&ORDERS[..1])),
-        keys: key_sheet(id, vec![DraftRow::new(key_cells("Primary key", "id", "", "", ""))]),
+        keys: key_sheet(id, vec![DraftRow::new(key_cells("Primary key", "id", ""))], false),
         count: "1 column".into(),
-        hint: "Name the table · Tab to its columns".into(),
+        hint: "Name the table · ↵ to its first column".into(),
     };
-    let runs = Runs {
-        count: "nothing yet".into(),
-        bar: ApplyBar::new(part(id, "bar"), "Create table").nothing_yet().says(Tone::Muted, "Name the table to create it."),
-        plan: ChangePlan::new(part(id, "plan"), Vec::new()).nothing("Nothing to run", "The CREATE TABLE is written here as soon as the table has a name."),
-    };
-    page(id, path(id, "New table", false, cx), 24., sheets, runs, cx)
+    page(id, 20., main, None, cx)
 }
 
-/// No room for both: the table or what runs, and the bar over either.
+/// The same page with less room: the comment gives way, the sheets scroll
+/// sideways as one, and what waits stays in sight.
 fn narrow(cx: &App) -> AnyElement {
     let id = "es-narrow";
-    let views = SegmentedChoice::new(part(id, "views"), 0, |_, _, _| {}).option("Table").option("What runs (3)");
-    v_flex()
-        .id(id)
-        .w(rems(44.))
-        .h(rems(52.))
-        .overflow_hidden()
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(path(id, "orders", false, cx))
-        .child(h_flex().flex_none().w_full().px_3().pt_2().child(views))
-        .child(ApplyBar::new(part(id, "bar"), "Apply 4 changes").loses_data().says(Tone::Danger, "Dropping legacy_ref deletes its values in about 48,200 rows."))
-        .child(div().flex().flex_1().min_h_0().w_full().child(left(id, edited_sheets(id, "was numeric(10,2) · ↵ edit · ⌘Z undo"))))
-        .into_any_element()
+    let main = Middle {
+        title: title(id, DraftCell::text("orders")),
+        production: false,
+        status: Some(waits(id, "4 changes").refusal("1 will be refused", |_, _, _| {}).review("Review SQL", |_, _, _| {})),
+        columns: column_sheet(id, several_rows()).selected(8, draft::NOT_NULL),
+        keys: key_sheet(id, keys(), false).also("Show 2 foreign keys", |_, _, _| {}),
+        count: "12 columns".into(),
+        hint: NO_NOTE.into(),
+    };
+    div().w(rems(46.)).child(page(id, 36., main, None, cx)).into_any_element()
 }
 
 // ---------------------------------------------------------------------------
@@ -517,8 +581,9 @@ fn tab(id: &'static str, icon: AppIcon, said: &'static str, front: bool, cx: &Ap
         .into_any_element()
 }
 
-/// The three tabs of one table, this one in front.
-fn tabs(cx: &App) -> AnyElement {
+/// The three tabs of one table, this one in front, and at the bar's end the
+/// button of the panel at the right.
+fn tabs(open: bool, on_panel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .flex_none()
@@ -529,6 +594,8 @@ fn tabs(cx: &App) -> AnyElement {
         .child(tab("es-tab-rows", AppIcon::Table, "orders, rows", false, cx))
         .child(tab("es-tab-schema", AppIcon::SchemaMap, "orders, schema", false, cx))
         .child(tab("es-tab-edit", AppIcon::Write, "orders, edit schema", true, cx))
+        .child(div().flex_1())
+        .child(div().px_2().child(IconButton::in_bar_end("es-tab-panel", AppIcon::Inspector, "What runs").pressed(open).on_click(on_panel)))
         .into_any_element()
 }
 
@@ -539,7 +606,6 @@ fn live_page(window: &mut Window, cx: &mut App) -> AnyElement {
 
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let live = live_page(window, cx);
-    let first = v_flex().w_full().child(tabs(cx)).child(live).into_any_element();
     v_flex()
         .id(EDIT_SCHEMA.root)
         .test_support()
@@ -547,13 +613,14 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .px_2()
         .pb_3()
         .gap_4()
-        .child(section("es-s1", "Untouched, in its tab", "can be used", first))
-        .child(section("es-s2", "Four changes, none sent", "PostgreSQL", mid_edit(cx)))
-        .child(section("es-s3", "Choosing what courier_id points to", "", pointing(cx)))
-        .child(section("es-s4", "Choosing a type", "", typing_a_type(cx)))
-        .child(section("es-s5", "Before it runs: a column goes, on Production", "PostgreSQL", before_applying(cx)))
-        .child(section("es-s6", "The second of three refused", "MySQL", failed(cx)))
-        .child(section("es-s7", "A new table", "", new_table(cx)))
-        .child(section("es-s8", "A narrow window", "", narrow(cx)))
+        .child(section("es-s1", "Untouched, in its tab", "can be used", live))
+        .child(section("es-s2", "One word changed", "", one_word(cx)))
+        .child(section("es-s3", "Four changes, one will be refused", "PostgreSQL", several(cx)))
+        .child(section("es-s4", "Choosing a type", "", choosing(cx)))
+        .child(section("es-s5", "An index over two columns", "", indexing(cx)))
+        .child(section("es-s6", "A column goes, on Production", "PostgreSQL", before_applying(cx)))
+        .child(section("es-s7", "The second of three refused", "MySQL", failed(cx)))
+        .child(section("es-s8", "A new table", "", new_table(cx)))
+        .child(section("es-s9", "A narrow window", "", narrow(cx)))
         .into_any_element()
 }

@@ -1,8 +1,45 @@
 # Phase 35: editing a table's schema
 
-Contract. **Approved, being built.** The user saw board `edit-schema` (`crates/mocks/src/edit_schema.rs`) live on 27 Dec 2026: "these mocks are perfect, you did a great job. approved." Its first state can be used in the Mocks window.
+Contract. **First design approved and built; the second waits for the user** (next section). The user saw the first board `edit-schema` (`crates/mocks/src/edit_schema.rs`) live on 27 Dec 2026: "these mocks are perfect, you did a great job. approved." The board now shows the second design. Its first state can be used in the Mocks window.
 
 The user, 27 Dec 2026: "The next phase will focus on the Edit Schema tab. Give me the best design you can think of with the modern, with UX in mind. Following all the standards while keeping it simple to use at the same time. And we are dedicating the whole page just for editing schemas, so things should be as easy as possible. While seamlessly blending with the rest of the app features."
+
+## Second design: waits for the user
+
+The user used the built page and said, 27 Dec 2026: "Review the edit schema design and improve upon it", then "right panes should always be closed when in table schema edit tab" and "the table details panel can be replaced with what runs, panel". The board `edit-schema` shows the answer. **Nothing in this section is to be built before the user approves the board.** Where it differs from the sections below it takes their place; all else in them stands.
+
+**The page is the table.** Untouched there is nothing else: no panel, no button that is off, no explanation.
+- **Path row:** it ends in the table's own name and comment, both edited in place, so the sheet with one line goes. From the first change it also says "4 changes", "1 will be refused" (a press goes to that cell), Discard and Review SQL. One count everywhere: the changes that will run.
+- **Two sheets, read as one.** Columns are as wide as what they hold, can be dragged (a double click fits them again), and past the edge both sheets scroll sideways together, following the selected cell. Lines are 22 px, as in the grid. Comment isn't shown while no column has one; a line's menu adds it.
+- **"Indexes and other keys"** is the lower sheet. A foreign key over one column is only in Points to, with its rule where that is more than refusing ("customers.id, delete too"). "Show 1 foreign key" under the sheet gives those keys their lines, with rule and name.
+- **Adding** is the last line of each sheet: New column; Index, Unique, Check, Foreign key over several columns.
+- **Dropping:** a button at the line's end while the pointer or the selection is on it, or the line's right-click menu (Index on this column, Drop, Undo changes, Copy name), or ⌘⌫.
+
+**What runs is a panel of the app,** in the place of Table details: same head, edge and limits, ⌘I and the same button, which in this tab say "What runs". Table details is never shown here.
+- Its head has the title, the number of statements, Copy SQL and Close. At its foot stand what a failure leaves behind and Apply. **Apply is nowhere else, so nobody sends what isn't in sight.**
+- ⌘↵ or Review SQL opens it; ⌘↵ with it open applies. A key held down counts once. The keyboard stays in the table.
+- Closed at first. Then as the user left it, one setting for all Edit schema tabs, kept apart from Table details, with its own width (390 px at first). An opening by Jnana isn't kept as the user's choice.
+- It opens by itself for a run and for a failure, at that statement; for a tab behind another, when the user comes back to it. Closed during a run, the path row says "Running 2 of 4" and has Stop.
+- BEGIN, the lock limit and COMMIT are one line that names them and opens. The selected change is lit in the statements, in words and in SQL; a press on a change goes to its cell.
+- **Narrow:** the choice "Table | What runs" goes. The table keeps about 500 px while the panel gives way down to its least width; where both don't fit, the panel covers the table until it is closed.
+
+**Typing**
+- A list opens on typing, ↓ or a double click, not when ↵ or Tab only arrives at the cell.
+- Type takes what follows a type: `numeric(10,2) not null default 0` fills three cells.
+- Tab also stops at Not null; Space turns it, ↵ goes on.
+- In a key's columns a comma takes the lit entry, a click adds one and the list stays, ↵ is the end. An index opens to be added to, not to be typed over.
+- A new column that points somewhere takes that column's type, unless the user chose one.
+- A list says how many more there are than it shows, and what a type holds.
+- "delete too (CASCADE)", "set to nothing (SET NULL)": both names are shown and taken.
+- Not null is a box and one click turns it. Key is selected by the first click and turned by the second, or by Space.
+
+**Said once, where it is true**
+- What will be refused has a mark in its cell and is counted in the path row; its reason is at the statement and, while the panel is closed, in the line under the sheets. To the refusals known today come: a new column that is not null without a default while the table has rows ("orders has rows: give weight a default, or this will be refused."; MySQL fills it instead, and that is said), and a target of another type.
+- Amber only for what will be refused, what blocks others or a run that stopped; red for what is lost or was refused; everything else is muted.
+- Who may not apply is told on opening, in the path row's place for the draft.
+- After Apply the sheets stay, locked, until the table is read again. The checks run again when the tab is shown, on Refresh and before Apply.
+
+New parts: `DraftStack`, `DraftTitle`, `DraftStatus`, `DraftWidths`; `DraftSheet`, `ChangePlan`, `ApplyBar` and `ConfirmPopover` have new builders. The app's right-hand place (`crates/app/src/workspace/path_bar.rs`) has to hold a panel given by the tab in front.
 
 ## The idea
 

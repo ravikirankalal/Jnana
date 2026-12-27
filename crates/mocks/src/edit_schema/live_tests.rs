@@ -15,15 +15,17 @@ use crate::Board;
 /// and it takes the keyboard. Between real presses that passes before the
 /// button is up; a test's click is one update, and the keyboard would go to
 /// the question after it.
-static LIVE: Board = Board { id: "edit-schema-live", size: (1150., 700.), render: live_page, ..EDIT_SCHEMA };
+static LIVE: Board = Board { id: "edit-schema-live", size: (1400., 960.), render: live_page, ..EDIT_SCHEMA };
 
 /// Lines of the sheet, from 0, and its cells.
 const CUSTOMER: usize = 1;
 const COURIER: usize = 7;
 const NOTE: usize = 8;
 const LAST: usize = 10;
+const KEY: usize = 0;
 const NAME: usize = 1;
 const KIND: usize = 2;
+const NOT_NULL: usize = 3;
 const TARGET: usize = 5;
 const COMMENT: usize = 6;
 
@@ -38,10 +40,18 @@ fn cell(row: usize, at: usize) -> SharedString {
     format!("es-live-page-columns-cell-{row}-{at}").into()
 }
 
-fn page(cx: &mut TestAppContext) -> Page<'_> {
+/// The page as it opens: the table alone.
+fn untouched(cx: &mut TestAppContext) -> Page<'_> {
     crate::tests::setup(cx);
     let window = crate::tests::open(&LIVE, cx);
     Page { window, cx }
+}
+
+/// The page with What runs open, to read the statements in.
+fn page(cx: &mut TestAppContext) -> Page<'_> {
+    let mut page = untouched(cx);
+    page.click("es-tab-panel");
+    page
 }
 
 impl Page<'_> {
@@ -107,6 +117,10 @@ impl Page<'_> {
                 .map(|sql| sql.label().unwrap_or_default().to_string())
                 .collect()
         })
+    }
+
+    fn is_there(&mut self, id: &'static str) -> bool {
+        self.look(|window| window.try_find(id).is_some())
     }
 
     fn said(&mut self, row: usize, at: usize) -> String {
@@ -233,7 +247,9 @@ fn types_and_targets_are_chosen_from_a_list(cx: &mut TestAppContext) {
     page.open(NOTE, KIND);
     page.input("dat");
     page.press("tab");
-    assert!(page.is_open(NOTE, KIND + 2), "its default");
+    assert_eq!(page.look(|window| window.find(cell(NOTE, NOT_NULL)).selected()), Some(true), "at the box, which Space turns");
+    page.press("tab");
+    assert!(page.is_open(NOTE, NOT_NULL + 1), "then its default");
     page.leave();
     assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE date")]);
     // A click on an entry keeps it, and the cell closes.
@@ -280,8 +296,117 @@ fn a_type_with_a_length_waits_for_it(cx: &mut TestAppContext) {
     page.input("varchar(");
     page.press("enter");
     page.press("enter");
-    assert!(page.said(NOTE, KIND).contains("needs a number for n"));
+    assert!(page.said(NOTE, KIND).contains("needs its numbers"));
     assert!(page.sql().is_empty());
+}
+
+/// The first press shows what runs, the second sends it: never what isn't in
+/// sight. A panel the user closed stays closed.
+#[gpui_kit::test]
+fn what_runs_is_shown_before_it_is_sent(cx: &mut TestAppContext) {
+    let mut page = untouched(cx);
+    assert!(!page.is_there("es-live-page-panel") && !page.is_there("es-live-page-draft"), "nothing but the table");
+    page.fill(NOTE, NAME, "memo");
+    assert!(page.is_there("es-live-page-draft-review") && !page.is_there("es-live-page-panel"), "a change opens nothing");
+    page.secondary("enter");
+    assert_eq!(page.sql(), [alter("RENAME COLUMN note TO memo")]);
+    assert!(page.said(NOTE, NAME).contains("was note"), "not sent yet");
+    page.click("es-live-page-close");
+    assert!(!page.is_there("es-live-page-panel"));
+    page.click("es-live-page-draft-review");
+    page.secondary("enter");
+    assert_eq!(page.look(|window| window.find("es-live-page-plan-step-0").label().map(str::to_string)), Some("Statement 1 of 1, done: Rename note to memo".into()));
+    assert_eq!(page.said(NOTE, NAME), "Column: memo");
+    assert!(!page.is_there("es-live-page-draft"));
+}
+
+/// What will be refused is said at its cell and in the page's bar; sent all
+/// the same, nothing is changed and the draft stays.
+#[gpui_kit::test]
+fn a_refusal_is_known_before_and_changes_nothing(cx: &mut TestAppContext) {
+    let mut page = untouched(cx);
+    page.click(cell(NOTE, NOT_NULL));
+    assert!(page.said(NOTE, NOT_NULL).ends_with("was no. 212 rows have no note, so this will be refused."));
+    page.click(cell(0, NAME));
+    page.click("es-live-page-draft-refusal");
+    assert_eq!(page.look(|window| window.find(cell(NOTE, NOT_NULL)).selected()), Some(true));
+    page.secondary("enter");
+    page.secondary("enter");
+    assert_eq!(page.look(|window| window.find("es-live-page-plan-step-0").label().map(str::to_string)), Some("Statement 1 of 1, failed: Require a value in note".into()));
+    assert!(page.said(NOTE, NOT_NULL).contains("yes, was no") && page.is_there("es-live-page-draft"));
+}
+
+/// A deleted column asks first, wherever the press came from.
+#[gpui_kit::test]
+fn a_lost_column_is_asked_about(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    page.click(cell(NOTE, NAME));
+    page.click(format!("es-live-page-columns-drop-{NOTE}"));
+    assert_eq!(page.sql(), [alter("DROP COLUMN note")]);
+    page.secondary("enter");
+    assert!(page.is_there("es-live-page-bar-guard-confirm") && page.has_line(LAST));
+    page.click("es-live-page-bar-guard-confirm");
+    assert!(!page.has_line(LAST), "one column fewer");
+}
+
+/// In an index a comma takes what is lit and asks for the next; Enter is the
+/// end of it.
+#[gpui_kit::test]
+fn an_index_over_two_columns_is_typed_in_one_go(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    let index = "CREATE INDEX orders_customer_id_placed_at_idx\n  ON public.orders (customer_id, placed_at);";
+    page.click("es-live-page-keys-add-0");
+    for typed in ["cust", ",", "pla"] {
+        page.input(typed);
+    }
+    page.press("enter");
+    assert!(!page.is_there("es-live-open"));
+    assert_eq!(page.sql(), [index]);
+    page.secondary("z");
+    assert!(page.sql().is_empty(), "one change");
+    // By the pointer: each press adds one, and the list stays.
+    page.click("es-live-page-keys-add-0");
+    page.click("es-live-list-1-row");
+    page.input("pla");
+    page.click("es-live-list-0-row");
+    assert!(page.is_there("es-live-open"));
+    page.press("enter");
+    assert_eq!(page.sql(), [index]);
+}
+
+/// A type can be typed with what belongs to it, and a new column that points
+/// somewhere is of that type.
+#[gpui_kit::test]
+fn the_rest_of_a_column_is_filled_with_its_type(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    page.click("es-live-page-columns-add-0");
+    page.input("weight");
+    page.press("tab");
+    page.input("numeric(8,3) not null default 0");
+    page.press("enter");
+    page.input("zone");
+    page.press("enter");
+    page.leave();
+    page.open(LAST + 2, TARGET);
+    page.input("zones");
+    page.press("enter");
+    page.leave();
+    assert_eq!(page.sql()[0], alter("ADD COLUMN weight numeric(8,3) NOT NULL DEFAULT 0,\n  ADD COLUMN zone text"));
+    page.open(LAST + 2, TARGET);
+    page.input("currencies");
+    page.press("enter");
+    page.leave();
+    assert!(page.said(LAST + 2, KIND).contains("char(3)"));
+}
+
+/// A click that only meant the line doesn't take the primary key away.
+#[gpui_kit::test]
+fn the_primary_key_takes_a_second_click(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    page.click(cell(0, KEY));
+    assert!(page.sql().is_empty());
+    page.click(cell(0, KEY));
+    assert_eq!(page.sql(), [alter("DROP CONSTRAINT orders_pkey")]);
 }
 
 #[gpui_kit::test]

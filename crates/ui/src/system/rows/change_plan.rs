@@ -5,19 +5,22 @@
 //! report afterwards: each statement takes its state in place, and one the
 //! server refused opens with the server's words. The one that runs, waits or
 //! fails comes into view by itself, once; scrolling away is the user's. What
-//! goes before and after (BEGIN, COMMIT) is shown too, quietly.
+//! goes before and after (BEGIN, COMMIT) is shown too, quietly, or folded into
+//! one line that opens. The change selected on the page is lit, in words and in
+//! its SQL.
 //!
 //! Not here: the draft (`DraftSheet`), applying it (`ApplyBar`), statements
 //! that were run and are kept as a log (`LogBlock`), steps with no statement
 //! (`StepLog`), and making the SQL (the db crate).
 
+use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, Window, combine_highlights, div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::AppIcon;
@@ -38,12 +41,20 @@ pub struct PlanStep {
     remarks: Vec<SharedString>,
     refused: Option<(SharedString, SharedString)>,
     fix: Option<(SharedString, OnClick)>,
+    lit: Option<(usize, Range<usize>)>,
 }
 
 impl PlanStep {
     /// `sql`: exactly what is sent.
     pub fn new(sql: impl Into<SharedString>) -> Self {
-        Self { sql: sql.into(), does: Vec::new(), warns: Vec::new(), state: None, meanwhile: None, remarks: Vec::new(), refused: None, fix: None }
+        Self { sql: sql.into(), does: Vec::new(), warns: Vec::new(), state: None, meanwhile: None, remarks: Vec::new(), refused: None, fix: None, lit: None }
+    }
+
+    /// The change among its [`Self::does`] that is selected on the page, and
+    /// the bytes of its SQL that make it.
+    pub fn lit(mut self, change: usize, sql: Range<usize>) -> Self {
+        self.lit = Some((change, sql));
+        self
     }
 
     /// A change of the draft it makes ("Rename note to customer_note").
@@ -116,20 +127,29 @@ pub struct ChangePlan {
     steps: Vec<PlanStep>,
     before: Option<SharedString>,
     after: Option<SharedString>,
+    folded: Option<SharedString>,
     nothing: (SharedString, SharedString),
     on_go: Option<OnGo>,
 }
 
 impl ChangePlan {
-    /// Parts: `{id}-step-{n}`, `{id}-sql-{n}`, `{id}-does-{n}-{m}`.
+    /// Parts: `{id}-step-{n}`, `{id}-sql-{n}`, `{id}-does-{n}-{m}`,
+    /// `{id}-frame`, `{id}-before`, `{id}-after`.
     pub fn new(id: impl Into<SharedString>, steps: Vec<PlanStep>) -> Self {
-        Self { id: id.into(), steps, before: None, after: None, nothing: ("Nothing to run".into(), SharedString::default()), on_go: None }
+        Self { id: id.into(), steps, before: None, after: None, folded: None, nothing: ("Nothing to run".into(), SharedString::default()), on_go: None }
     }
 
     /// What is sent before the first and after the last statement.
     pub fn within(mut self, before: impl Into<SharedString>, after: impl Into<SharedString>) -> Self {
         self.before = Some(before.into()).filter(|sql: &SharedString| !sql.is_empty());
         self.after = Some(after.into()).filter(|sql: &SharedString| !sql.is_empty());
+        self
+    }
+
+    /// Those are one line that names them ("BEGIN, 10 s lock limit, COMMIT"),
+    /// and are shown whole once it is pressed.
+    pub fn folded(mut self, words: impl Into<SharedString>) -> Self {
+        self.folded = Some(words.into());
         self
     }
 
@@ -147,13 +167,17 @@ impl ChangePlan {
     }
 }
 
-/// SQL as it is sent, in its colours; `quiet` for what goes around it.
-fn code(id: SharedString, sql: SharedString, quiet: bool, cx: &App) -> AnyElement {
+/// SQL as it is sent, in its colours, `lit` where a change is selected;
+/// `quiet` for what goes around it.
+fn code(id: SharedString, sql: SharedString, lit: Option<Range<usize>>, quiet: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let text = if quiet {
         StyledText::new(sql.clone())
     } else {
-        StyledText::new(sql.clone()).with_highlights(crate::sql_hl::highlights(&sql, theme).full_styles.clone())
+        let lit = lit.filter(|lit| sql.get(lit.clone()).is_some());
+        let light = HighlightStyle { background_color: Some(theme.table_active), ..Default::default() };
+        let styles = crate::sql_hl::highlights(&sql, theme).full_styles.clone();
+        StyledText::new(sql.clone()).with_highlights(combine_highlights(styles, lit.map(|lit| (lit, light))).collect::<Vec<_>>())
     };
     div()
         .id(id)
@@ -200,10 +224,13 @@ fn in_question(steps: &[PlanStep]) -> Option<usize> {
     [MarkKind::Failed, MarkKind::Filler, MarkKind::Waiting, MarkKind::Running].into_iter().find_map(first)
 }
 
-/// Where the list is scrolled to, and the statement it last went to.
+/// Where the list is scrolled to, the statement and the selected change it
+/// last went to, and whether what goes around them is opened.
 struct Follows {
     scroll: ScrollHandle,
     step: Option<usize>,
+    lit: Option<(usize, usize)>,
+    opened: bool,
 }
 
 /// The server's words and what they mean, as sentences: no full stop is added
@@ -238,6 +265,7 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
         Some(state) => margin.child(StateMark::new(state).tight()),
         None => margin.child((n + 1).to_string()),
     };
+    let (lit, sql_lit) = step.lit.unzip();
     let does = step.does.into_iter().enumerate().map(|(m, (kind, text))| {
         let (icon, tone, _) = kind.mark();
         let go = on_go.clone();
@@ -246,6 +274,10 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
             .test_support()
             .gap_1p5()
             .items_center()
+            .role(Role::Button)
+            .aria_label(text.clone())
+            .aria_selected(lit == Some(m))
+            .when(lit == Some(m), |line| line.bg(theme.table_active))
             .when_some(go, |line, go| line.cursor_pointer().hover(|s| s.underline()).on_click(move |_, window, cx| go(n, m, window, cx)))
             .child(div().flex_none().text_color(tone.fg(cx)).child(Icon::new(icon).xsmall()))
             .child(div().min_w_0().child(words(text).id("words")))
@@ -302,7 +334,7 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
                 .min_w_0()
                 .gap_1p5()
                 .child(v_flex().gap_1().children(does))
-                .child(code(part("sql"), step.sql, false, cx))
+                .child(code(part("sql"), step.sql, sql_lit, false, cx))
                 .children(remarks)
                 .children(meanwhile)
                 .children(warns)
@@ -315,16 +347,34 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
 impl RenderOnce for ChangePlan {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
-        let follows = window.use_keyed_state(SharedString::from(format!("{id}-follows")), cx, |_, _| Follows { scroll: ScrollHandle::new(), step: None });
+        let follows = window.use_keyed_state(SharedString::from(format!("{id}-follows")), cx, |_, _| Follows { scroll: ScrollHandle::new(), step: None, lit: None, opened: false });
         let (scroll, step) = (follows.read(cx).scroll.clone(), in_question(&self.steps));
-        if follows.read(cx).step != step {
-            if let Some(step) = step {
-                // Among the children: the words said aloud come first, then
-                // what is sent before.
-                scroll.scroll_to_item(1 + usize::from(self.before.is_some()) + step);
+        let opened = self.folded.is_none() || follows.read(cx).opened;
+        let (before, after) = (self.before.filter(|_| opened), self.after.filter(|_| opened));
+        let news = news(&self.steps);
+        // Among the children: the words said aloud come first, then the line
+        // that opens what goes around, then what is sent before.
+        let above = usize::from(news.is_some()) + usize::from(self.folded.is_some()) + usize::from(before.is_some());
+        let lit = self.steps.iter().enumerate().find_map(|(n, step)| step.lit.as_ref().map(|(m, _)| (n, *m)));
+        let (went, showed) = (follows.read(cx).step, follows.read(cx).lit);
+        if went != step || showed != lit {
+            if let Some(to) = step.filter(|_| went != step).or(lit.filter(|_| showed != lit).map(|(n, _)| n)) {
+                scroll.scroll_to_item(above + to);
             }
-            follows.update(cx, |follows, _| follows.step = step);
+            follows.update(cx, |follows, _| (follows.step, follows.lit) = (step, lit));
         }
+        let frame = self.folded.map(|words| {
+            let (follows, muted) = (follows.clone(), cx.theme().muted_foreground);
+            let chevron = if opened { AppIcon::Expanded } else { AppIcon::Collapsed };
+            let button = Button::new(SharedString::from(format!("{id}-frame"))).ghost().xsmall().text_color(muted).icon(Icon::new(chevron).text_color(muted));
+            let button = button.label(words).aria_expanded(opened).on_click(move |_, _, cx| {
+                follows.update(cx, |follows, cx| {
+                    follows.opened = !follows.opened;
+                    cx.notify();
+                })
+            });
+            h_flex().w_full().px_1().py_1().border_b_1().border_color(cx.theme().border).child(button)
+        });
         let cx: &App = cx;
         let border = cx.theme().border;
         let body = v_flex().id(id.clone()).test_support().size_full().min_h_0().overflow_y_scroll().track_scroll(&scroll).text_xs();
@@ -334,14 +384,14 @@ impl RenderOnce for ChangePlan {
             return body.items_center().justify_center().p_4().child(state);
         }
         let count = self.steps.len();
-        let news = news(&self.steps).map(|news| said_aloud(format!("{id}-news"), news));
+        let news = news.map(|news| said_aloud(format!("{id}-news"), news));
         let around = |part: &str, sql: SharedString| {
-            div().w_full().py_1p5().pl(rems(MARGIN)).pr_3().border_b_1().border_color(border).child(code(SharedString::from(format!("{id}-{part}")), sql, true, cx))
+            div().w_full().py_1p5().pl(rems(MARGIN)).pr_3().border_b_1().border_color(border).child(code(SharedString::from(format!("{id}-{part}")), sql, None, true, cx))
         };
-        let before = self.before.map(|sql| around("before", sql));
-        let after = self.after.map(|sql| around("after", sql));
+        let before = before.map(|sql| around("before", sql));
+        let after = after.map(|sql| around("after", sql));
         let steps: Vec<AnyElement> = self.steps.into_iter().enumerate().map(|(n, step)| draw(&id, n, count, step, &self.on_go, cx)).collect();
-        body.relative().children(news).children(before).children(steps).children(after)
+        body.relative().children(news).children(frame).children(before).children(steps).children(after)
     }
 }
 
@@ -379,6 +429,26 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("plan-does-0-1", cx));
         assert_eq!(*went.borrow(), [(0, 1)]);
+    }
+
+    /// What goes around the statements is one line until it is pressed, and the
+    /// change selected on the page is told apart from its neighbours.
+    #[gpui_kit::test]
+    fn the_frame_opens_and_the_selected_change_is_lit(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 400., 600., |_, _| {
+            let sql = "ALTER TABLE a\n  ADD b text,\n  DROP COLUMN c;";
+            let step = PlanStep::new(sql).does(DiffKind::Insert, "Add b").does(DiffKind::Delete, "Drop c").lit(1, 30..43);
+            ChangePlan::new("plan", vec![step]).within("BEGIN;", "COMMIT;").folded("BEGIN, COMMIT").into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("plan-before").is_none() && window.try_find("plan-after").is_none());
+            assert_eq!((window.find("plan-does-0-0").selected(), window.find("plan-does-0-1").selected()), (Some(false), Some(true)));
+        });
+        harness::act(cx, window, |window, cx| window.click("plan-frame", cx));
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("plan-before").label(), Some("BEGIN;"));
+            assert_eq!(window.find("plan-after").label(), Some("COMMIT;"));
+        });
     }
 
     /// Afterwards the same list is the report: done, refused with the

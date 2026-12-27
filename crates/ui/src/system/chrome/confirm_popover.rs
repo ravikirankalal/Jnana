@@ -34,6 +34,7 @@ pub struct ConfirmPopover {
     lines: Vec<(SharedString, bool)>,
     confirm: (SharedString, AppIcon),
     cancel: SharedString,
+    over: bool,
     open: bool,
     on_open_change: Option<OnOpenChange>,
     on_confirm: Option<OnClick>,
@@ -42,7 +43,7 @@ pub struct ConfirmPopover {
 impl ConfirmPopover {
     /// `title` names the object and the verb, with a question mark.
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, trigger: IconButton) -> Self {
-        Self { id: id.into(), title: title.into(), trigger: Trigger::Icon(trigger), lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), cancel: "Cancel".into(), open: false, on_open_change: None, on_confirm: None }
+        Self { id: id.into(), title: title.into(), trigger: Trigger::Icon(trigger), lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), cancel: "Cancel".into(), over: false, open: false, on_open_change: None, on_confirm: None }
     }
 
     /// The same confirmation opened by a worded button ("Release…").
@@ -81,6 +82,12 @@ impl ConfirmPopover {
     /// still holds the focus.
     pub fn cancel(mut self, label: impl Into<SharedString>) -> Self {
         self.cancel = label.into();
+        self
+    }
+
+    /// It opens over its button, which stands at the foot of a panel.
+    pub fn over(mut self) -> Self {
+        self.over = true;
         self
     }
 
@@ -127,7 +134,8 @@ impl RenderOnce for ConfirmPopover {
         let cancel_label = self.cancel;
         let close = self.on_open_change.clone();
         let focus = cancel_focus.clone();
-        let popover = Popover::new(self.id).anchor(gpui_kit::Anchor::TopRight).open(self.open).track_focus(&cancel_focus);
+        let anchor = if self.over { gpui_kit::Anchor::BottomRight } else { gpui_kit::Anchor::TopRight };
+        let popover = Popover::new(self.id).anchor(anchor).open(self.open).track_focus(&cancel_focus);
         let popover = match self.trigger {
             Trigger::Icon(icon) => popover.trigger(icon),
             Trigger::Button(button) => popover.trigger(button.opens_a_popup()),

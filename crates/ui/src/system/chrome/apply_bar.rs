@@ -2,7 +2,8 @@
 //! `edit-schema`, phase 35): Copy SQL, Discard and the one button that runs
 //! them, named for what it does, then one line that says what a failure would
 //! leave behind. Where data is lost or the connection is Production the button
-//! asks first. While they run it is Stop.
+//! asks first. While they run it is Stop. At the foot of the statements' panel
+//! the line stands over the one button: read down, then decide.
 //!
 //! Not here: what will run (`ChangePlan`), changes that have run and wait for
 //! a Commit (`EditStrip`, `CommitBar`), and when it may run (the screen).
@@ -11,7 +12,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::{App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _};
 
 use crate::AppIcon;
 use crate::system::{CommitGuard, ConfirmPopover, OnClick, Tone, words};
@@ -27,6 +28,7 @@ pub struct ApplyBar {
     empty: bool,
     loses: bool,
     running: bool,
+    foot: bool,
     guard: Option<CommitGuard>,
     on_guard: Option<OnGuard>,
     on_apply: Option<OnClick>,
@@ -48,6 +50,7 @@ impl ApplyBar {
             empty: false,
             loses: false,
             running: false,
+            foot: false,
             guard: None,
             on_guard: None,
             on_apply: None,
@@ -85,6 +88,13 @@ impl ApplyBar {
     /// It is on its way: only Stop is left.
     pub fn running(mut self) -> Self {
         self.running = true;
+        self
+    }
+
+    /// It ends the statements' panel. Copy SQL is in the panel's head then and
+    /// Discard in the page's bar (`DraftStatus`), so neither is here.
+    pub fn foot(mut self) -> Self {
+        self.foot = true;
         self
     }
 
@@ -133,7 +143,7 @@ fn button(id: &SharedString, part: &str, label: impl Into<SharedString>, handler
 impl RenderOnce for ApplyBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let border = cx.theme().border;
-        let id = self.id;
+        let (id, foot) = (self.id, self.foot);
         let says = self.says.map(|(tone, text)| div().w_full().text_xs().text_color(tone.fg(cx)).child(words(text).id(SharedString::from(format!("{id}-says")))));
         let commands = if self.running {
             h_flex().w_full().justify_end().child(button(&id, "stop", "Stop", self.on_stop).outline())
@@ -161,6 +171,9 @@ impl RenderOnce for ApplyBar {
                                 on_apply(event, window, cx);
                             }
                         });
+                    if foot {
+                        popover = popover.over();
+                    }
                     if let Some(strong) = guard.strong {
                         popover = popover.strong_line(strong);
                     }
@@ -175,23 +188,16 @@ impl RenderOnce for ApplyBar {
                 .w_full()
                 .gap_1p5()
                 .items_center()
-                .child(button(&id, "copy", "Copy SQL", self.on_copy).ghost().disabled(self.empty))
+                .when(!foot, |bar| bar.child(button(&id, "copy", "Copy SQL", self.on_copy).ghost().disabled(self.empty)))
                 .child(div().flex_1())
-                .child(button(&id, "discard", "Discard", self.on_discard).ghost().disabled(self.empty))
+                .when(!foot, |bar| bar.child(button(&id, "discard", "Discard", self.on_discard).ghost().disabled(self.empty)))
                 .child(apply)
         };
-        v_flex()
-            .id(id.clone())
-            .test_support()
-            .flex_none()
-            .w_full()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(border)
-            .child(commands)
-            .children(says)
+        let bar = v_flex().id(id.clone()).test_support().flex_none().w_full().gap_2().px_3().py_2().border_color(border);
+        match foot {
+            true => bar.border_t_1().children(says).child(commands),
+            false => bar.border_b_1().child(commands).children(says),
+        }
     }
 }
 
@@ -238,6 +244,23 @@ mod tests {
             assert_eq!(*said.borrow(), expected, "guarded {guarded}, ready {ready}, running {running}");
             harness::look(cx, window, |window, _| assert_eq!(window.try_find("bar-discard").is_some(), !running));
         }
+    }
+
+    /// At a panel's foot only the button that runs it stands, under its words,
+    /// and its question opens over it.
+    #[gpui_kit::test]
+    fn at_the_foot_the_question_opens_over_the_button(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 400., 400., |_, _| {
+            let guard = CommitGuard { question: "Drop legacy_ref?".into(), strong: None, also: None, open: true };
+            let bar = ApplyBar::new("bar", "Apply 2 changes").foot().says(Tone::Muted, "All or nothing.").guard(guard);
+            v_flex().size_full().child(div().flex_1()).child(bar).into_any_element()
+        });
+        harness::look(cx, window, |_, _| {});
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("bar-copy").is_none() && window.try_find("bar-discard").is_none());
+            let (says, apply, answer) = (window.find("bar-says").bounds(), window.find("bar-apply").bounds(), window.find("bar-guard-confirm").bounds());
+            assert!(says.bottom() <= apply.top() && answer.bottom() <= apply.top(), "{says:?}, {answer:?}, {apply:?}");
+        });
     }
 
     /// The whole way by presses at the middle of each button, as a screen

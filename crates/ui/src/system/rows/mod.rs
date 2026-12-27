@@ -14,7 +14,8 @@
 //! of several steps, step by step: a connect, a scan (`StepLog`).
 //! `SchemaMap` (an experiment, phase 34) draws one table's columns and its
 //! related tables on an isometric grid. `DraftSheet` is a definition edited
-//! like a grid, and `ChangePlan` the statements such a draft runs as.
+//! like a grid, `DraftStack` several of them read as one, `DraftTitle` the
+//! name over them, and `ChangePlan` the statements such a draft runs as.
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -26,6 +27,8 @@ mod copy_line;
 mod diff_table;
 mod divider;
 mod draft_sheet;
+mod draft_stack;
+mod draft_title;
 mod empty_state;
 mod error_note;
 mod exact_text;
@@ -55,7 +58,9 @@ pub use change_plan::{ChangePlan, PlanStep};
 pub use copy_line::CopyLine;
 pub use diff_table::{DiffCell, DiffKind, DiffRow, DiffTable};
 pub use divider::divider;
-pub use draft_sheet::{DraftCell, DraftRow, DraftSheet, DraftWidth};
+pub use draft_sheet::{DraftCell, DraftRow, DraftSheet, DraftWidth, DraftWidths};
+pub use draft_stack::DraftStack;
+pub use draft_title::DraftTitle;
 pub use empty_state::EmptyState;
 pub use error_note::ErrorNote;
 pub use exact_text::ExactText;

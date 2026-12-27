@@ -19,8 +19,9 @@
 //! dialog's buttons take Enter and Space, and the footer of a yes-or-no
 //! question (`Answers`, `Question`, `YesOrNo`); and the tables a table tab
 //! went through by foreign key, each a way back (`Trail`); what an open cell
-//! can be filled with, under it (`PickList`); and the bar over a draft that runs
-//! all at once (`ApplyBar`).
+//! can be filled with, under it (`PickList`); and a draft that runs all at once:
+//! the bar with the button that runs it (`ApplyBar`) and what its page says of
+//! it meanwhile (`DraftStatus`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -36,6 +37,7 @@ mod confirm_popover;
 mod dialog_words;
 mod disclosure;
 mod docked_panel;
+mod draft_status;
 mod edge_jumps;
 mod edit_strip;
 mod folder_picker;
@@ -65,6 +67,7 @@ pub use confirm_popover::ConfirmPopover;
 pub use dialog_words::DialogWords;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
+pub use draft_status::DraftStatus;
 pub use edge_jumps::{Edge, EdgeJumps, EdgeTrack};
 pub use edit_strip::{CommitGuard, EditStrip, OpenLine};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
@@ -75,6 +78,7 @@ pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterFiel
 pub use pick_list::PickList;
 pub use query_bar::QueryBar;
 pub use result_strip::{ResultItem, ResultStrip};
+pub(crate) use room::words_width;
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;
