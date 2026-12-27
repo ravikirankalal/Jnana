@@ -77,7 +77,8 @@ impl Ink {
         let table = Accent::TabTable.hex(dark);
         // Light from above and the left.
         let other = if dark {
-            Faces { top: theme.secondary, left: with(theme.popover, theme.secondary, 0.35), right: theme.group_box }
+            // Well over the ground on all three, or only the top is a surface.
+            Faces { top: with(theme.secondary, theme.foreground, 0.05), left: with(theme.popover, theme.secondary, 0.8), right: with(theme.group_box, theme.secondary, 0.35) }
         } else {
             Faces { top: theme.popover, left: with(theme.popover, theme.group_box, 0.55), right: with(theme.group_box, theme.popover, 0.1) }
         };
@@ -88,7 +89,7 @@ impl Ink {
             grid: theme.border.opacity(if dark { 0.6 } else { 0.42 }),
             // Lighter than the faces by day, darker by night.
             seam: if dark { theme.background } else { theme.popover },
-            own: Faces { top: tint(other.top, 0.13), left: tint(other.left, 0.08), right: tint(other.right, 0.07) },
+            own: Faces { top: tint(other.top, if dark { 0.17 } else { 0.13 }), left: tint(other.left, 0.09), right: tint(other.right, 0.08) },
             other,
             edge: with(theme.input, theme.foreground, 0.06),
             text: theme.foreground,
@@ -264,8 +265,8 @@ pub(super) fn paint(plan: &Plan, marked: Marked, scale: f32, bounds: Bounds<Pixe
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         let mut pen = Pen { origin: bounds.center(), scale, window };
         let blocks = plan.blocks();
-        for (whose, shown) in &blocks {
-            half(&mut pen, shown, Half::Under, outline(*whose, &marked, plan, &ink), &ink);
+        for (_, shown) in &blocks {
+            faces(&mut pen, shown, Half::Under, &ink);
         }
         pen.window.paint_quad(fill(bounds, ink.ground.opacity(0.25)));
         grid(&mut pen, plan, &ink);
@@ -276,14 +277,16 @@ pub(super) fn paint(plan: &Plan, marked: Marked, scale: f32, bounds: Bounds<Pixe
         for (line, strength) in lines {
             relation(&mut pen, line, strength, &ink);
         }
-        // The grid passes over the lower faces but not through their words. No
-        // place lets a block hide the lower words of another, so they can wait
-        // until here.
-        for (_, shown) in &blocks {
+        // The grid passes over the lower faces, but not through their words and
+        // outlines. What a nearer block hides of those, its upper half hides,
+        // so they can wait until here.
+        for (whose, shown) in &blocks {
+            edges(&mut pen, shown, Half::Under, outline(*whose, &marked, plan, &ink), &ink);
             words(&mut pen, shown, Half::Under, &ink, cx);
         }
         for (whose, shown) in &blocks {
-            half(&mut pen, shown, Half::Over, outline(*whose, &marked, plan, &ink), &ink);
+            faces(&mut pen, shown, Half::Over, &ink);
+            edges(&mut pen, shown, Half::Over, outline(*whose, &marked, plan, &ink), &ink);
             words(&mut pen, shown, Half::Over, &ink, cx);
             if let Some(Pointed { block, column: Some(ix) }) = marked.pointed
                 && block == *whose
@@ -405,8 +408,8 @@ fn holds(shown: &Block, half: Half, ix: usize) -> bool {
     (shown.top_of(ix) > 0.) == (half == Half::Over)
 }
 
-/// The faces and edges of a block on one side of the plane.
-fn half(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), ink: &Ink) {
+/// The faces of a block on one side of the plane, with their seams.
+fn faces(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink) {
     let faces = if shown.is_main() { ink.own } else { ink.other };
     let reach = shown.reach();
     let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
@@ -425,6 +428,14 @@ fn half(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), in
     if half == Half::Over {
         let path = lid(pen, shown, reach, PathBuilder::fill());
         pen.fill(path, faces.top);
+    }
+}
+
+/// The outline of a block on one side of the plane.
+fn edges(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), ink: &Ink) {
+    let reach = shown.reach();
+    let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
+    if half == Half::Over {
         let path = lid(pen, shown, reach, PathBuilder::stroke(px(width)));
         pen.fill(path, edge);
     }
@@ -448,7 +459,8 @@ fn half(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), in
 /// The words of a block on one side of the plane; under it they are a little
 /// fainter, as the faces are.
 fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
-    let strong = if half == Half::Over { 1. } else { 0.78 };
+    // Not fainter: small words need 4.5 to 1 on both themes' darker face.
+    let strong = if half == Half::Over { 1. } else { 0.92 };
     for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, _)| holds(shown, half, *ix)) {
         layer_words(pen, shown, ix, layer, strong * layer.ink, None, ink, cx);
     }
@@ -476,12 +488,12 @@ fn layer_words(pen: &mut Pen, shown: &Block, ix: usize, layer: &Layer, strong: f
             Mark::Primary => ("PK", ink.primary_key),
             Mark::Foreign => ("FK", ink.foreign_key),
         };
-        pen.along(&mark.into(), 9., color(hue), on_left(10.), LEAN, 20., cx);
+        pen.along(&mark.into(), 8.5, color(hue), on_left(9.), LEAN, 20., cx);
     }
     let name = if layer.words { ink.muted } else { ink.text };
     // Room for the marks only in a block that has some.
-    let indent = if shown.layers.iter().any(|l| l.mark.is_some()) { 26. } else { 12. };
-    pen.along(&layer.left, 12.5, color(name), on_left(indent), LEAN, wide - indent - 1., cx);
+    let indent = if shown.layers.iter().any(|l| l.mark.is_some()) { 27. } else { 10. };
+    pen.along(&layer.left, 12.5, color(name), on_left(indent), LEAN, wide - indent - 3., cx);
     // From the front edge up to the outer one.
     let types = if layer.words { ink.muted } else { ink.types };
     pen.along(&layer.right, 11.5, color(types), (x + 12., y + down - 12. * LEAN - middle), -LEAN, wide - 12. - 8., cx);

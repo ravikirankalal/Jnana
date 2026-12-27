@@ -268,10 +268,12 @@ struct Place {
 }
 
 /// In the order they are taken: up, down, across, then further up and down.
+/// The way across arrives one cell beside the middle: there its last stretch
+/// is long enough for a bend and an arrow head.
 const RIGHT: [Place; PLACES] = [
     Place { at: (0, -17), way: &[(0, 0), (0, -17)] },
     Place { at: (17, 0), way: &[(0, 0), (17, 0)] },
-    Place { at: (14, -14), way: &[(0, 0), (9, 0), (9, -7), (14, -7), (14, -14)] },
+    Place { at: (14, -14), way: &[(0, 0), (9, 0), (9, -7), (13, -7), (13, -14)] },
     Place { at: (-1, -28), way: &[(0, 0), (0, -9), (7, -9), (7, -28), (-1, -28)] },
     Place { at: (28, 1), way: &[(0, 0), (9, 0), (9, -7), (28, -7), (28, 1)] },
 ];
