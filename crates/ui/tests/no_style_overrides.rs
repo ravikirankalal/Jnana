@@ -149,6 +149,13 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
     // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.
     ("MarkColumn::new", &[]),
+    // Board "panel-marks": a left panel's line marked as its tab is.
+    ("ObjectMark::table", &["front"]),
+    ("ObjectMark::missing", &[]),
+    ("ObjectMark::file", &["front"]),
+    ("ObjectMark::folder", &[]),
+    ("ObjectMark::failed", &[]),
+    ("ObjectMark::engine", &[]),
     ("GroupRow::new", &["count", "meta", "folded", "depth", "selected", "quiet_selection", "editing", "tooltip", "trailing"]),
     ("MetaLine::new", &["item", "items", "truncate"]),
     // Board "menu-rows-scan-strip": the menu item the kit cannot draw, and
