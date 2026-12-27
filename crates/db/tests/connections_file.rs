@@ -4,11 +4,11 @@
 //!
 //! Not here: the window's side of it (`jnana-connections`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use jnana_db::store::{PasswordStorage, SecretStore};
+use jnana_db::store::{ConnectionsTrouble, FileWhy, PasswordStorage, SecretStore};
 use jnana_db::{ConnectionProfile, Engine, Store};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -171,11 +171,96 @@ fn an_entry_mended_while_jnana_runs_is_not_dropped() {
     assert!(store.load_profiles().expect("loads").is_empty());
 
     write(&dir, &[value(&mended)]);
-    store.save_profiles(&[named("new")]).expect("saved");
+    store.save_profiles_keeping(&[named("new")], &[], &BTreeSet::new()).expect("saved");
     let written = entries(&dir);
     assert_eq!(written.len(), 2);
     assert_eq!(written[0], value(&mended));
     assert_eq!(store.connections_notice(), None);
+
+    // Removed by the user, it goes.
+    store.save_profiles_keeping(&[], &[], &BTreeSet::from([mended.id])).expect("saved");
+    assert!(!entries(&dir).contains(&value(&mended)));
+}
+
+#[test]
+fn the_trouble_is_told_gravest_first_with_the_unread_ones_named() {
+    let dir = folder();
+    let id = Uuid::new_v4();
+    let mut nameless = unreadable(Uuid::new_v4());
+    nameless["name"] = json!("  ");
+    let mut billing = unreadable(id);
+    billing["name"] = json!(" Billing ");
+    write(&dir, &[billing, nameless]);
+    std::fs::write(dir.join("connections-unreadable.json"), "old").expect("a copy from before");
+    let store = store(&dir);
+    store.listed_profiles().expect("reads");
+    assert_eq!(
+        store.connections_trouble(),
+        [
+            ConnectionsTrouble::SomeUnread { names: vec![Some("Billing".into()), None] },
+            ConnectionsTrouble::KeptBeside { copy: "connections-unreadable.json".into() },
+        ]
+    );
+}
+
+#[test]
+fn a_damaged_file_is_told_with_its_line_and_the_copy_until_hidden() {
+    let dir = folder();
+    std::fs::write(dir.join("connections.json"), "[\n  oops\n]").expect("written");
+    let store = store(&dir);
+    store.listed_profiles().expect_err("damaged");
+    assert_eq!(store.connections_trouble(), [ConnectionsTrouble::Damaged { line: 2 }]);
+
+    store.save_profiles(&[named("new")]).expect("saved");
+    let kept = [ConnectionsTrouble::KeptBeside { copy: "connections-unreadable.json".into() }];
+    assert_eq!(store.connections_trouble(), kept);
+    let restarted = self::store(&dir);
+    restarted.listed_profiles().expect("reads");
+    assert_eq!(restarted.connections_trouble(), kept, "until hidden, restarts and all");
+
+    restarted.hide_copies().expect("hidden");
+    assert_eq!(restarted.connections_trouble(), []);
+    let again = self::store(&dir);
+    again.listed_profiles().expect("reads");
+    assert_eq!(again.connections_trouble(), []);
+    assert!(dir.join("connections-unreadable.json").exists(), "the copy stays");
+
+    // The same breakage once more is news.
+    std::fs::write(dir.join("connections.json"), "[\n  oops\n]").expect("written");
+    again.save_profiles(&[named("newer")]).expect("saved");
+    assert_eq!(again.connections_trouble(), kept);
+}
+
+/// A file its permissions refuse; false where they refuse nothing (root).
+#[cfg(unix)]
+fn refuse(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    std::fs::read(path).is_err()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_may_not_be_read_is_not_replaced() {
+    let dir = folder();
+    write(&dir, &[value(&named("mine"))]);
+    if !refuse(&dir.join("connections.json")) {
+        eprintln!("skipped: permissions don't bind this user");
+        return;
+    }
+    let store = store(&dir);
+    store.listed_profiles().expect_err("refused");
+    assert_eq!(store.connections_trouble(), [ConnectionsTrouble::Unreadable(FileWhy::NotAllowed)]);
+    let error = store.save_profiles(&[named("new")]).expect_err("can't be kept, so not saved");
+    assert_eq!(FileWhy::of(&error), FileWhy::NotAllowed);
+}
+
+#[test]
+fn why_a_save_failed_is_read_from_the_systems_error() {
+    let of = |kind: std::io::ErrorKind| FileWhy::of(&anyhow::Error::new(std::io::Error::from(kind)).context("replacing"));
+    assert_eq!(of(std::io::ErrorKind::StorageFull), FileWhy::DiskFull);
+    assert_eq!(of(std::io::ErrorKind::PermissionDenied), FileWhy::NotAllowed);
+    assert!(matches!(of(std::io::ErrorKind::Interrupted), FileWhy::Other(_)));
 }
 
 #[test]

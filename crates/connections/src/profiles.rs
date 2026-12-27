@@ -3,7 +3,8 @@
 //! [`crate::ConnectionRegistry`] follows it through [`ProfileEvent`].
 //!
 //! Children: `list.rs` (the list and which profiles share a target),
-//! `merging.rs` (twins, merge, keep both, undo).
+//! `merging.rs` (twins, merge, keep both, undo), `trouble.rs` (what is wrong
+//! with the saved file, Try again, Hide).
 //!
 //! Not here: live sessions (`crate::model`).
 
@@ -38,6 +39,9 @@ const GROUPS_FILE: &str = "groups.txt";
 
 mod list;
 mod merging;
+mod trouble;
+#[cfg(test)]
+mod trouble_tests;
 use list::List;
 pub use merging::{OpenStateHook, PassOutcome};
 
@@ -125,6 +129,8 @@ pub struct ProfileStore {
     /// Saves run off the main thread too (the keychain item is written);
     /// a save older than one already written is dropped.
     saves: std::sync::Arc<SaveOrder>,
+    /// What is wrong with the files, and what the user hid of it.
+    told: trouble::Told,
     /// Phase 15: pairs the user kept both of, and merged ids (dropped ->
     /// kept), in `connection-links.json`.
     links: jnana_db::store::ConnectionLinks,
@@ -166,6 +172,12 @@ impl SaveOrder {
         }
         *written = ticket;
         Some(save())
+    }
+
+    /// Runs `read` while no save does.
+    fn alone<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        read()
     }
 }
 
@@ -255,13 +267,13 @@ impl EventEmitter<ProfileEvent> for ProfileStore {}
 pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore> {
     let profiles = store.as_ref().map(read_plain).unwrap_or_default();
     let loading = store.as_ref().map(|_| Loading { plain: profiles.clone() });
-    let store_error = store.as_ref().and_then(file_notice);
     let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
     let links = store.as_ref().and_then(|s| s.load_links().ok()).unwrap_or_default();
     let mut this = ProfileStore {
         profiles: profiles.into(),
         store: store.clone(),
-        store_error,
+        store_error: None,
+        told: Default::default(),
         deleted: Vec::new(),
         groups,
         folded,
@@ -281,6 +293,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         secret_clears: Vec::new(),
     };
     this.sync_groups();
+    this.settle();
     let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
     entity.update(cx, |this, cx| this.start_load(cx));
@@ -448,6 +461,7 @@ impl ProfileStore {
         self.profiles.retain(|p| p.id != id);
         self.session_passwords.remove(&id);
         self.forget_secrets.push(id);
+        self.told.removed.insert(id);
         self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
@@ -633,9 +647,13 @@ impl ProfileStore {
             return;
         }
         match std::fs::create_dir_all(store.dir()).and_then(|_| std::fs::write(store.dir().join(GROUPS_FILE), &text)) {
-            Ok(()) => self.groups_written = Some(text),
-            Err(e) => self.store_error = Some(format!("Couldn’t save groups: {e}").into()),
+            Ok(()) => {
+                self.groups_written = Some(text);
+                self.told.groups = None;
+            }
+            Err(e) => self.told.groups = Some(format!("Couldn’t save groups: {e}").into()),
         }
+        self.compose();
     }
 
     /// Deletes a profile as the user asked (Delete connection), keeping its
@@ -699,30 +717,27 @@ impl ProfileStore {
         // tunnel taken out): only these go; an empty copy in memory
         // never removes a saved one.
         let cleared = std::mem::take(&mut self.secret_clears);
+        // Whatever else the file holds stays: the window may not have it all.
+        let removed: std::collections::BTreeSet<Uuid> =
+            self.told.removed.iter().filter(|id| self.profile(**id).is_none()).copied().collect();
         let saves = self.saves.clone();
         let ticket = saves.ticket();
-        let file = store.clone();
         let save = cx.background_spawn(async move {
             saves.write(ticket, || {
-                store.save_profiles_clearing(&profiles, &cleared)?;
-                // The profile is out of the file already: this removes only
-                // its keychain entries.
-                for id in forget {
-                    store.delete_profile(id)?;
-                }
-                anyhow::Ok(())
+                let result = store.save_profiles_keeping(&profiles, &cleared, &removed).and_then(|()| {
+                    // The profile is out of the file already: this removes
+                    // only its keychain entries.
+                    for id in &forget {
+                        store.delete_profile(*id)?;
+                    }
+                    Ok(())
+                });
+                (result, forget, cleared)
             })
         });
         cx.spawn(async move |this, cx| {
-            if let Some(result) = save.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.store_error = match result {
-                        Err(e) => Some(format!("Couldn’t save connections: {e:#}").into()),
-                        // What could not be read is still so after a save.
-                        Ok(()) => file_notice(&file),
-                    };
-                    cx.notify();
-                });
+            if let Some((result, forget, cleared)) = save.await {
+                let _ = this.update(cx, |this, cx| this.saved(result, forget, cleared, cx));
             }
         })
         .detach();
@@ -737,9 +752,6 @@ impl ProfileStore {
                 // Denied (or the item unreadable): the passwords stay unread,
                 // and connects that need one say so (Try again asks again).
                 self.load_error = self.store.as_ref().and_then(|s| s.keychain_error()).map(|e| keychain_failure(&e));
-                if let Some(notice) = self.store.as_ref().and_then(file_notice) {
-                    self.store_error = Some(notice);
-                }
                 let changed = *self.profiles != loading.plain;
                 merge_loaded(&mut self.profiles, &full, &loading.plain);
                 if changed {
@@ -751,10 +763,11 @@ impl ProfileStore {
             Err(e) => {
                 let why = format!("Couldn’t read saved connections: {e:#}");
                 self.load_error = Some(why.clone());
-                self.store_error = Some(why.into());
+                self.told.connections = Some(why.into());
             }
         }
         self.sync_groups();
+        self.settle();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
         // Phase 15b: at launch, once the secrets are in (the password pick

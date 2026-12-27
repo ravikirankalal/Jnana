@@ -85,8 +85,29 @@ impl Store {
     /// [`Store::save_profiles`], also removing the saved secrets the user
     /// removed: an emptied password, a removed SSH hop or tunnel.
     pub fn save_profiles_clearing(&self, profiles: &[ConnectionProfile], cleared: &[SecretClear]) -> Result<()> {
+        self.write_list(profiles, cleared, None)
+    }
+
+    /// [`Store::save_profiles_clearing`] for a list that may not hold all of
+    /// the file's connections (the window's, after a read that failed): one
+    /// that is neither in `profiles` nor in `removed` stays in the file.
+    pub fn save_profiles_keeping(
+        &self,
+        profiles: &[ConnectionProfile],
+        cleared: &[SecretClear],
+        removed: &std::collections::BTreeSet<uuid::Uuid>,
+    ) -> Result<()> {
+        self.write_list(profiles, cleared, Some(removed))
+    }
+
+    fn write_list(
+        &self,
+        profiles: &[ConnectionProfile],
+        cleared: &[SecretClear],
+        removed: Option<&std::collections::BTreeSet<uuid::Uuid>>,
+    ) -> Result<()> {
         // First: when the old file can't be kept, nothing is written anywhere.
-        let keeping = self.keeping(profiles)?;
+        let keeping = self.keeping(profiles, removed)?;
         let mut stored: Vec<ConnectionProfile> = profiles.iter().filter(|p| !keeping.held.contains(&p.id)).cloned().collect();
         for p in &mut stored {
             if p.password_source == PasswordSource::AskEachTime {
@@ -157,7 +178,6 @@ impl Store {
     /// Removes the profile with `id` (no-op if absent) and its saved secrets.
     /// Returns the updated list.
     pub fn delete_profile(&self, id: uuid::Uuid) -> Result<Vec<ConnectionProfile>> {
-        self.forget_unread(id);
         let mut all = self.load_profiles()?;
         let before = all.len();
         all.retain(|p| p.id != id);

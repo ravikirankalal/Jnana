@@ -33,6 +33,7 @@ mod pins_favorites;
 mod preferences;
 mod profiles;
 
+pub use connections_file::{ConnectionsTrouble, FileWhy};
 pub use pins_favorites::*;
 pub use preferences::*;
 pub use profiles::*;
