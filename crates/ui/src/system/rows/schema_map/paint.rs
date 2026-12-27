@@ -5,9 +5,9 @@
 //! over and under it, as the app's own icon has one row lit.
 //!
 //! One family of surfaces: a face is a card's or a panel's own colour, the
-//! table in the middle with a little of the table tabs' olive in it; corners
-//! are round in the grid's own projection; layers are parted by seams in the
-//! ground's colour, not by lines. One typeface, Inter.
+//! same on every table (the one in the middle is told by its place and size);
+//! corners are round in the grid's own projection; layers are parted by seams
+//! in the ground's colour, not by lines. One typeface, Inter.
 //!
 //! The plan is scaled, never a picture of it, so all is sharp at any zoom; far
 //! out only the tables' names are left, at a size that can be read.
@@ -63,8 +63,7 @@ struct Ink {
     ground: Hsla,
     grid: Hsla,
     seam: Hsla,
-    own: Faces,
-    other: Faces,
+    faces: Faces,
     edge: Hsla,
     text: Hsla,
     types: Hsla,
@@ -86,23 +85,20 @@ fn with(color: Hsla, more: Hsla, share: f32) -> Hsla {
 impl Ink {
     fn new(theme: &Theme) -> Self {
         let dark = theme.is_dark();
-        let table = Accent::TabTable.hex(dark);
         // Light from above and the left.
-        let other = if dark {
+        let faces = if dark {
             // Well over the ground on all three, or only the top is a surface.
             Faces { top: with(theme.secondary, theme.foreground, 0.05), left: with(theme.popover, theme.secondary, 0.8), right: with(theme.group_box, theme.secondary, 0.35) }
         } else {
             Faces { top: theme.popover, left: with(theme.popover, theme.group_box, 0.55), right: with(theme.group_box, theme.popover, 0.1) }
         };
-        let tint = |face: Hsla, share: f32| with(face, table, share);
         Self {
             ground: theme.background,
             // Quiet: the tables are what is read.
             grid: theme.border.opacity(if dark { 0.6 } else { 0.42 }),
             // Lighter than the faces by day, darker by night.
             seam: if dark { theme.background } else { theme.popover },
-            own: Faces { top: tint(other.top, if dark { 0.17 } else { 0.13 }), left: tint(other.left, 0.09), right: tint(other.right, 0.08) },
-            other,
+            faces,
             edge: with(theme.input, theme.foreground, 0.06),
             text: theme.foreground,
             types: with(theme.muted_foreground, theme.foreground, 0.3),
@@ -111,7 +107,7 @@ impl Ink {
             muted: theme.muted_foreground,
             accent: theme.primary,
             on_accent: theme.primary_foreground,
-            primary_key: table,
+            primary_key: Accent::TabTable.hex(dark),
             foreign_key: Accent::ForeignKey.hex(dark),
             ring: theme.ring,
         }
@@ -486,7 +482,7 @@ fn holds(shown: &Block, half: Half, ix: usize) -> bool {
 /// that tie two tables are tinted in every related table, so what tells the
 /// `chosen` one is its top face, its outline and its line.
 fn faces(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink) {
-    let faces = if shown.is_main() { ink.own } else { ink.other };
+    let faces = ink.faces;
     let reach = shown.reach();
     let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
     walls(pen, shown, low, high, faces.left, faces.right);
@@ -641,20 +637,18 @@ mod tests {
                 // What stands on a tinted row: a mark only on the left face.
                 let on_left = [("names", ink.text), ("PK", ink.on_tied(ink.primary_key)), ("FK", ink.on_tied(ink.foreign_key))];
                 let on_right = [("types", ink.types)];
-                for (table, top) in [("own", ink.own.top), ("other", ink.other.top), ("chosen", ink.tied(ink.other).top)] {
+                let (faces, tied) = (ink.faces, ink.tied(ink.faces));
+                for (table, top) in [("a table", faces.top), ("the chosen one", tied.top)] {
                     let note = contrast(ink.note, top);
                     assert!(note >= 4.5, "{called} {table}: the note has {note}");
                 }
-                for (block, faces) in [("own", ink.own), ("other", ink.other)] {
-                    let tied = ink.tied(faces);
-                    let rows = [("left", faces.left, &plain[..]), ("right", faces.right, &plain[..])];
-                    let tinted = [("tinted left", tied.left, &on_left[..]), ("tinted right", tied.right, &on_right[..])];
-                    for (side, face, words) in rows.into_iter().chain(tinted) {
-                        let under = with(face, ink.ground, WASH);
-                        for (what, color) in words.iter().copied() {
-                            let (over, under) = (contrast(color, face), contrast(with(under, color, UNDER), under));
-                            assert!(over >= 4.5 && under >= 4.5, "{called} {block} {side}: {what} have {over} over the plane, {under} under it");
-                        }
+                let rows = [("left", faces.left, &plain[..]), ("right", faces.right, &plain[..])];
+                let tinted = [("tinted left", tied.left, &on_left[..]), ("tinted right", tied.right, &on_right[..])];
+                for (side, face, words) in rows.into_iter().chain(tinted) {
+                    let under = with(face, ink.ground, WASH);
+                    for (what, color) in words.iter().copied() {
+                        let (over, under) = (contrast(color, face), contrast(with(under, color, UNDER), under));
+                        assert!(over >= 4.5 && under >= 4.5, "{called} {side}: {what} have {over} over the plane, {under} under it");
                     }
                 }
             }

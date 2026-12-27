@@ -14,7 +14,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 ## The look
 
-- **Surfaces:** the app's own card and panel colours on the three faces, lightest on top. The table in the middle has a little of the table tabs' olive in it.
+- **Surfaces:** the app's own card and panel colours on the three faces, lightest on top. Every table has the same colours, the one in the middle too (the user, 27 Dec 2026); its place and size tell it.
 - **Form:** round corners in the grid's own projection; between two layers a seam as in the icon, lighter than the faces by day and darker by night. One outline round the whole block, and a quiet edge where the plane cuts it.
 - **Colour has three meanings:** olive is a primary key, apricot a foreign key, lapis what the user points at or has chosen. A lapis tint on a column says that it ties two tables.
 - **Type:** Inter throughout, 12.5 px names and 11.5 px types in medium, on the app's 22 px compact row. The code face is not used: sheared, it looked like italics beside the names.
