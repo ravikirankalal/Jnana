@@ -852,6 +852,22 @@ mod tests {
     }
 
     #[test]
+    fn pinned_columns_keep_their_order_move_with_a_merge_and_old_files_read() {
+        let (from, to) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut kept: FavoriteTables = serde_json::from_str("{\"favorites\": []}").unwrap();
+        assert!(kept.toggle_column(from, "shop", "orders", "status"));
+        assert!(kept.toggle_column(from, "shop", "orders", "id"));
+        assert!(kept.toggle_column(to, "shop", "orders", "id"));
+        let of = |kept: &FavoriteTables, id| kept.pinned_columns(id, "shop", "orders").map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(of(&kept, from), ["status", "id"]);
+        let moved = kept.move_connection(from, to);
+        assert_eq!((of(&kept, from), of(&kept, to)), (vec![], vec!["status".to_string(), "id".to_string()]), "once each");
+        kept.undo_move(&moved);
+        assert_eq!((of(&kept, from).len(), of(&kept, to)), (2, vec!["id".to_string()]));
+        assert!(!kept.toggle_column(to, "shop", "orders", "id"), "unpinned");
+    }
+
+    #[test]
     fn favorites_keep_their_order_per_connection() {
         let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let mut favs = FavoriteTables::default();

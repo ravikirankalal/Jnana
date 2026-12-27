@@ -463,7 +463,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 ## v2 phase 1 (built from the approved canvas "Jnana v2 phase 1")
 
-- Table details at the right edge (⌘I, toolbar toggle; docs/PHASE38.md): the table's name is the button that chooses another (⌘⇧I); Columns · Keys & indexes · DDL; Frequently used over the columns from 12 columns on; the chosen column whole at the foot. It follows the tabs until a table is chosen, then stays and says so. Resizable, 340px default.
+- Table details at the right edge (⌘I, toolbar toggle; docs/PHASE38.md): the table's name is the button that chooses another (⌘⇧I); Columns · Keys & indexes · DDL; "Frequently used and pinned" fixed over "All columns", both headings folding (from 12 columns on, or wherever a column is pinned; no use counts shown); the chosen column whole at the foot. It follows the tabs until a table is chosen, then stays and says so. Resizable, 340px default.
 - Location row: `connection / database / schema ⌄`; the schema menu shows the exact switch statement. Right side: Format SQL (⇧⌘F), word wrap, find.
 - Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Activity (since phase 29: Show activity).
 - Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor). Phase 21: ⌘[ / ⌘] are Back / Forward (the editor's indent keys were already taken back), ⌃- / ⌃⇧- stay as aliases.

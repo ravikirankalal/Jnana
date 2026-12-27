@@ -17,7 +17,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, rems, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, relative, rems, uniform_list,
 };
 use jnana_db::ObjectKind;
 use jnana_ui::AppIcon;
@@ -79,6 +79,9 @@ pub(super) struct Start {
     pub read: Read,
     pub place: Place,
     pub folded: bool,
+    pub all_folded: bool,
+    /// The pinned columns, in the order they were pinned.
+    pub pinned: &'static [&'static str],
     pub selected: Option<&'static str>,
     pub find: &'static str,
     /// The list of tables is open, with this typed.
@@ -87,7 +90,7 @@ pub(super) struct Start {
 
 impl Start {
     pub const fn new(shown: &'static str, front: Front) -> Self {
-        Self { shown, front, read: Read::Shown, place: Place::Columns, folded: false, selected: None, find: "", choosing: None }
+        Self { shown, front, read: Read::Shown, place: Place::Columns, folded: false, all_folded: false, pinned: &[], selected: None, find: "", choosing: None }
     }
 }
 
@@ -98,6 +101,7 @@ pub(super) struct Pane {
     /// It stays on a table that was chosen here, whatever tab is in front.
     kept: bool,
     selected: Option<SharedString>,
+    pins: Vec<SharedString>,
     /// Just copied: a column's name, or all of them ("").
     copied: Option<SharedString>,
     find: Entity<InputState>,
@@ -109,13 +113,11 @@ pub(super) struct Pane {
     _heard: [Subscription; 2],
 }
 
-/// A line of the column list.
+/// A column line in sight, and whether it stands in the upper section.
 #[derive(Clone, Copy)]
-enum Line {
-    Often,
-    Used(usize),
-    All,
-    Column(usize),
+struct Line {
+    column: usize,
+    upper: bool,
 }
 
 /// A line of the tables' list.
@@ -146,6 +148,7 @@ impl Pane {
             kept: start.shown != start.front.table(),
             table,
             selected: start.selected.map(SharedString::from),
+            pins: start.pinned.iter().map(|name| SharedString::from(*name)).collect(),
             copied: None,
             find,
             choose,
@@ -167,6 +170,7 @@ impl Pane {
         self.start.read = Read::Shown;
         self.start.place = Place::Columns;
         self.selected = None;
+        self.pins.clear();
         self.copied = None;
         self.choosing = false;
         let placeholder = placeholder(&self.table);
@@ -292,26 +296,40 @@ impl Pane {
         self.find.read(cx).value().trim().to_lowercase()
     }
 
-    fn lines(&self, cx: &App) -> Vec<Line> {
-        let typed = self.typed(cx);
-        let columns = self.table.columns.iter().enumerate();
-        if !typed.is_empty() {
-            return columns.filter(|(_, c)| c.name.to_lowercase().contains(&typed)).map(|(ix, _)| Line::Column(ix)).collect();
+    /// The upper section's lines: the pinned columns, then those used most.
+    fn upper(&self, cx: &App) -> Vec<Line> {
+        if !self.typed(cx).is_empty() {
+            return Vec::new();
         }
-        let mut lines = Vec::new();
-        if self.table.columns.len() >= MANY && !self.table.used.is_empty() {
-            lines.push(Line::Often);
-            if !self.start.folded {
-                lines.extend((0..self.table.used.len()).map(Line::Used));
-            }
-            lines.push(Line::All);
+        let line = |name: &str| self.table.columns.iter().position(|c| c.name == name).map(|column| Line { column, upper: true });
+        let mut lines: Vec<Line> = self.pins.iter().filter_map(|name| line(name)).collect();
+        if self.table.columns.len() >= MANY || !lines.is_empty() {
+            let unpinned = self.table.used.iter().filter(|name| !self.pins.iter().any(|pin| pin == **name));
+            lines.extend(unpinned.filter_map(|name| line(name)).take(OPENED));
         }
-        lines.extend(columns.map(|(ix, _)| Line::Column(ix)));
         lines
     }
 
-    fn column(&self, id: SharedString, name: &str, uses: Option<u32>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let column = self.table.column(name)?;
+    /// The list's lines.
+    fn lines(&self, cx: &App) -> Vec<Line> {
+        let typed = self.typed(cx);
+        let columns = self.table.columns.iter().enumerate();
+        if typed.is_empty() && self.start.all_folded && !self.upper(cx).is_empty() {
+            return Vec::new();
+        }
+        columns.filter(|(_, c)| c.name.to_lowercase().contains(&typed)).map(|(column, _)| Line { column, upper: false }).collect()
+    }
+
+    fn toggle_pin(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        match self.pins.iter().position(|pin| *pin == name) {
+            Some(at) => drop(self.pins.remove(at)),
+            None => self.pins.push(name),
+        }
+        cx.notify();
+    }
+
+    fn column(&self, id: SharedString, line: Line, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let column = self.table.columns.get(line.column)?;
         let selected = self.selected.as_ref() == Some(&column.name);
         let copied = self.copied.as_ref() == Some(&column.name);
         let (choose, copy) = (column.name.clone(), column.name.clone());
@@ -338,28 +356,27 @@ impl Pane {
         if let Some((table, _)) = column.leads {
             row = row.leads_to(table, cx.listener(move |this, _, window, cx| this.go(table, window, cx)));
         }
-        if let Some(uses) = uses {
-            row = row.uses(uses);
-        }
+        let pinned = self.pins.contains(&column.name);
+        let pin = column.name.clone();
+        let said = format!("{} {}", if pinned { "Unpin" } else { "Pin" }, column.name);
+        let button = IconButton::new(SharedString::from(format!("{id}-pin")), AppIcon::Pin, said)
+            .pressed(pinned)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_pin(pin.clone(), cx)
+            }));
+        row = if pinned { row.pinned(button) } else { row.action(button) };
         Some(row.into_any_element())
+    }
+
+    fn line(&self, line: Line, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let place = if line.upper { "used" } else { "column" };
+        self.column(self.part(&format!("{place}-{}", line.column)), line, cx)
     }
 
     fn rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lines = self.lines(cx);
-        let line = |line: &Line| match *line {
-            Line::Often => {
-                let heading = ColumnsHeading::new(self.part("often"), "Frequently used").meta("uses, last 30 days");
-                let heading = heading.foldable(self.start.folded, cx.listener(|this, folded: &bool, _, cx| this.fold(*folded, cx)).pipe());
-                Some(heading.into_any_element())
-            }
-            Line::All => Some(ColumnsHeading::new(self.part("all"), "All columns").into_any_element()),
-            Line::Used(ix) => {
-                let (name, uses) = self.table.used[ix];
-                self.column(self.part(&format!("used-{ix}")), name, Some(uses), cx)
-            }
-            Line::Column(ix) => self.column(self.part(&format!("column-{ix}")), &self.table.columns[ix].name.clone(), None, cx),
-        };
-        lines.get(range).unwrap_or_default().iter().filter_map(line).collect()
+        lines.get(range).unwrap_or_default().iter().filter_map(|line| self.line(*line, cx)).collect()
     }
 
     fn fold(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -393,12 +410,46 @@ impl Pane {
             .child(left)
             .child(copy_all);
         let lines = self.lines(cx).len();
-        let list = if lines == 0 {
+        let list = if lines == 0 && !self.typed(cx).is_empty() {
             Label::new(format!("No column’s name has “{}” in it.", self.find.read(cx).value())).id(self.part("no-column")).p_3().text_xs().text_color(muted).into_any_element()
         } else {
             uniform_list(self.part("columns"), lines, cx.processor(|this, range, _, cx| this.rows(range, cx))).size_full().py_1().into_any_element()
         };
-        v_flex().flex_1().min_h_0().child(bar).child(div().flex_1().min_h_0().child(list)).children(self.in_hand(cx)).into_any_element()
+        let upper = self.upper(cx);
+        let content = if upper.is_empty() {
+            div().flex_1().min_h_0().w_full().child(list).into_any_element()
+        } else {
+            let often = ColumnsHeading::new(self.part("often"), "Frequently used and pinned")
+                .foldable(self.start.folded, cx.listener(|this, folded: &bool, _, cx| this.fold(*folded, cx)).pipe());
+            let all = ColumnsHeading::new(self.part("all"), "All columns")
+                .meta(format!("{count} columns"))
+                .foldable(self.start.all_folded, cx.listener(|this, folded: &bool, _, cx| this.fold_all(*folded, cx)).pipe());
+            let shown = if self.start.folded { Vec::new() } else { upper };
+            let rows: Vec<AnyElement> = shown.into_iter().filter_map(|line| self.line(line, cx)).collect();
+            let used = self.part("used-lines");
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .pt_1()
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .w_full()
+                        .max_h(relative(0.45))
+                        .child(often)
+                        .child(v_flex().id(used).min_h_0().w_full().overflow_y_scroll().children(rows)),
+                )
+                .child(div().flex_none().w_full().pt_2().child(all))
+                .child(div().flex_1().min_h(rems(7.)).w_full().child(list))
+                .into_any_element()
+        };
+        v_flex().flex_1().min_h_0().child(bar).child(content).children(self.in_hand(cx)).into_any_element()
+    }
+
+    fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
+        self.start.all_folded = folded;
+        cx.notify();
     }
 
     /// All that is known of the chosen column.

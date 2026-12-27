@@ -37,7 +37,7 @@ pub const TABLE_DETAILS: Board = Board {
     id: "table-details",
     phase: "38",
     title: "Table details: switch the table, find a column, follow a key",
-    note: "The name at the top opens the list of tables. A foreign key leads to its table inside the panel; Follow tabs comes back. From 12 columns there is a filter and Frequently used. Press a column to see all of it at the foot.",
+    note: "The name at the top opens the list of tables. A foreign key leads to its table inside the panel; Follow tabs comes back. From 12 columns there is a filter and \"Frequently used and pinned\"; a pinned column brings the section to any table. Both headings fold. Press a column to see all of it at the foot.",
     entry_points: &[
         EntryPoint { place: "the table's name at the panel's top", opens: "the list of this connection's tables and views, the keyboard in its field", new: true },
         EntryPoint { place: "⌘⇧I; palette \"Choose a table for the details\"", opens: "the panel if it is closed, with that list open", new: true },
@@ -47,11 +47,12 @@ pub const TABLE_DETAILS: Board = Board {
         EntryPoint { place: "⌘I; the button at the title bar's end; the View menu", opens: "the panel, on the table of the tab in front", new: false },
         EntryPoint { place: "\"Table details\" in the ⋯ menu of a table in the Database panel", opens: "the panel on that table; it stays there", new: false },
         EntryPoint { place: "the filter over the columns; ⌘F with the keyboard in the panel", opens: "the columns whose name has it", new: true },
-        EntryPoint { place: "Frequently used", opens: "folds and unfolds the columns used most; remembered", new: true },
+        EntryPoint { place: "\"Frequently used and pinned\", \"All columns\"", opens: "each folds and unfolds its section; remembered", new: true },
+        EntryPoint { place: "the pin on a column's line, and Pin column in its menu", opens: "pins the column to the top; a pinned one's pin unpins it", new: true },
         EntryPoint { place: "double-click on a column", opens: "inserts its name in a query tab, else Edit schema on it", new: false },
         EntryPoint { place: "Go to tab, with a query tab in front", opens: "the last table tab", new: false },
     ],
-    size: (1380., 2760.),
+    size: (1380., 3200.),
     root: "table-details",
     render,
 };
@@ -91,6 +92,11 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         state("td-hundreds", "200 columns", USUAL, 28., of("sensor_readings", Front::Table("sensor_readings")), window, cx),
         state("td-found", "Finding a column", USUAL, 28., Start { find: "cost", ..of("shipments", Front::Table("shipments")) }, window, cx),
     ];
+    let pinned = vec![
+        state("td-pinned", "Two columns pinned", USUAL, 28., Start { pinned: &["note", "status"], selected: Some("note"), ..of("orders", ORDERS) }, window, cx),
+        state("td-pinned-few", "A pin on a table of six", LEAST, 28., Start { pinned: &["is_active"], ..of("customers", Front::Table("customers")) }, window, cx),
+        state("td-all-folded", "All columns folded", USUAL, 28., Start { all_folded: true, pinned: &["note"], ..of("orders", ORDERS) }, window, cx),
+    ];
     let widths = vec![
         state("td-least", "Narrowest", LEAST, 28., Start { selected: Some("customer_id"), ..of("orders", ORDERS) }, window, cx),
         state("td-other", "Another table than the tab’s", LEAST, 28., of("shipments", ORDERS), window, cx),
@@ -118,7 +124,7 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .w_full()
         .gap(rems(0.6))
         .pb(rems(1.))
-        .children([first, many, widths, parts, find].map(line))
+        .children([first, many, pinned, widths, parts, find].map(line))
         .child(h_flex().w_full().px_3().gap_2().items_start().children(messages))
         .test_support()
         .into_any_element()

@@ -59,12 +59,16 @@ One idea: **the panel can be walked.** A foreign key shows where it leads and go
 - Dropped or renamed since: said, with Follow tabs. Tables not read yet: the list says "Reading the tables…".
 - An Edit schema tab keeps What runs in this place, unchanged. An agent's step never moves the panel or ends a choice; the automation driver's read of the panel gets "kept".
 
-## Frequently used
+## Frequently used and pinned
 
-- The columns of the shown table used most in the last 30 days: five at most, most used first, then in the table's order. Heading "Frequently used", "uses, last 30 days"; the count stands where "null" stands below.
-- **In the list, on top, and it scrolls away with it:** at 200 columns it would otherwise take six lines from every page.
-- The list below stays complete, as with Favorites. A second heading, "All columns", parts them.
-- **From 12 columns** on, as the filter: a table of six is read at a glance. Nothing counted: no section. Folding is remembered, once for all tables.
+**Changed once built (27 Dec 2026).** The user, on the open panel: "collapse icon or button is not available for All columns section. Because of that it is gettingn hard to know where the frequently used tables section." And: "We should also be able to pin columns in all columns section, pinned clumns should appear in frequently used, we can call it frequently used and pinned." And: "use count need not be shown in frequently used columns, it will confuse the user." So the use count, its "uses, last 30 days" and `ColumnRow::uses` are gone: the count only decides the order. A line in the upper section shows what the same column shows below.
+
+- The section is always called "Frequently used and pinned". First the pinned columns, in the order they were pinned, all of them; then the five used most in the last 30 days that aren't pinned.
+- **It stands fixed above** "All columns", which alone scrolls; it takes at most 45 % of the height and scrolls by itself, so the list keeps at least four lines.
+- **Both headings fold,** drawn as section headings; "All columns" says how many it has. Each fold is remembered, once for all tables. With one folded the arrows walk what is in sight. While the filter has text there are no sections and no folds.
+- **Pinning:** the pin on a column's line (with Copy and Insert), in its menu ("Pin column", "Unpin column") and on the chosen line. A pinned column's pin stays in sight, above and below; pressing it unpins.
+- **Kept** per connection, schema, table and column name in `favorites.json`, with the favorite tables: a merge of connections moves them, a deleted connection's stay unused, older files read. Clear history leaves them. A column that is gone isn't shown; its pin is kept. Every window follows. Agents neither pin nor unpin; the driver's read says which are pinned.
+- **From 12 columns** on the columns used most stand on top, as the filter does; with nothing pinned or counted there is no section and no heading. **With a pin the section stands on every table.**
 - A column that was renamed or dropped is left out: only the table's columns now are asked for.
 - **What is counted:** `History::frequent_columns`: runs whose query names the column, and uses in a table tab. A table tab records, by name only, the columns of each new filter or sort (user or agent) and of the cells a commit wrote; restored tabs, landings, pages, re-runs and newly added rows count nothing (`History::record_column_use`). `SELECT *` names no column.
 - **The same name in two schemas:** the old count (`often_used_columns`, which completion uses) mixes them. The new one takes the schema; a query that names none counts for the table the session's schema means, as in Frequently opened.

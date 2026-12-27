@@ -1,10 +1,9 @@
 //! ColumnRow: one column of a table, to be read (Table details, board
 //! `table-details`): its key, its name, where a foreign key leads, its type in
 //! its family's look, and "null" where it can be, which is all that is said of
-//! that. In a group of the columns used most the last place says how often
-//! instead. The row's commands stand over the last two while the pointer
-//! is on it or it is the selected one. [`ColumnsHeading`] is the line over a
-//! group: the same height, on the same lines, so a virtual list can hold both.
+//! that. The row's commands stand over the last two while the pointer is on
+//! it or it is the selected one; a pinned column's pin stays in sight before
+//! its type. [`ColumnsHeading`] is the line over a group, on the same lines.
 //!
 //! The name gives way last: first where a key leads, then a long type.
 //!
@@ -49,8 +48,8 @@ pub struct ColumnRow {
     key: Option<ColumnKey>,
     leads: Option<(SharedString, OnClick)>,
     nullable: bool,
-    uses: Option<u32>,
     actions: Vec<IconButton>,
+    pin: Option<IconButton>,
     selected: bool,
     on_click: Option<OnClick>,
 }
@@ -66,8 +65,8 @@ impl ColumnRow {
             key: None,
             leads: None,
             nullable: false,
-            uses: None,
             actions: Vec::new(),
+            pin: None,
             selected: false,
             on_click: None,
         }
@@ -89,15 +88,16 @@ impl ColumnRow {
         self
     }
 
-    /// How often it was used: said in place of "null".
-    pub fn uses(mut self, uses: u32) -> Self {
-        self.uses = Some(uses);
-        self
-    }
-
     /// A command on it (Copy name, Insert at cursor).
     pub fn action(mut self, button: IconButton) -> Self {
         self.actions.push(button);
+        self
+    }
+
+    /// It is pinned: the button that unpins it stays in sight, before the
+    /// type, whatever the pointer does.
+    pub fn pinned(mut self, unpin: IconButton) -> Self {
+        self.pin = Some(unpin);
         self
     }
 
@@ -114,9 +114,8 @@ impl ColumnRow {
 
     /// The whole of what the line may have cut.
     fn tip(&self) -> SharedString {
-        let uses = self.uses.map(|uses| format!(" · {uses} use{}", if uses == 1 { "" } else { "s" })).unwrap_or_default();
         let leads = self.leads.as_ref().map(|(table, _)| format!(" · leads to {table}")).unwrap_or_default();
-        format!("{} · {}{leads}{uses}", self.name, self.data_type).into()
+        format!("{} · {}{leads}", self.name, self.data_type).into()
     }
 }
 
@@ -141,11 +140,7 @@ impl RenderOnce for ColumnRow {
             Some(ColumnKey::Foreign) => ", foreign key",
             None => "",
         };
-        let end: SharedString = match self.uses {
-            Some(uses) => uses.to_string().into(),
-            None if self.nullable => "null".into(),
-            None => "".into(),
-        };
+        let end: SharedString = if self.nullable { "null".into() } else { "".into() };
         let has_actions = !self.actions.is_empty();
         // What gives way to the row's commands.
         let gives_way = |d: gpui_kit::Div| {
@@ -190,6 +185,7 @@ impl RenderOnce for ColumnRow {
                     .child(words(self.name).id(part("name")).when(leads.is_some(), |l| l.flex_none().max_w_full()).min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM))
                     .children(leads),
             )
+            .children(self.pin.map(|unpin| div().flex_none().child(unpin)))
             .child(data_type)
             .child(end)
             .children(actions)
@@ -288,7 +284,8 @@ impl RenderOnce for ColumnsHeading {
             })
             // In the keys' place, so the title starts where the names do.
             .child(h_flex().flex_none().w(rems(KEY)).justify_center().children(chevron))
-            .child(words(self.title).id(part("title")).flex_none().text_xs().font_weight(FontWeight::SEMIBOLD))
+            // The words at the end give way first, then the title is cut.
+            .child(words(self.title).id(part("title")).flex_initial().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD))
             .children(self.meta.map(|meta| {
                 h_flex().flex_1().min_w_0().justify_end().child(words(meta).id(part("meta")).min_w_0().truncate().text_xs().text_color(muted))
             }))
@@ -310,9 +307,8 @@ mod tests {
         gpui_kit::base::test_support::texts(window).iter().find(|t| t.text() == text).unwrap_or_else(|| panic!("{text} is drawn")).bounds().left()
     }
 
-    /// A heading and a column are as tall, so one virtual list holds both, and
-    /// start on one line; only what can be null says so, and a count stands in
-    /// its place.
+    /// A heading and a column are as tall and start on one line; only what can
+    /// be null says so.
     #[gpui_kit::test]
     fn a_heading_and_a_column_share_their_lines(cx: &mut TestAppContext) {
         let folded = Rc::new(Cell::new(false));
@@ -320,15 +316,15 @@ mod tests {
         let window = harness::mount(cx, move |_, _| {
             let seen = seen.clone();
             v_flex()
-                .child(ColumnsHeading::new("often", "Frequently used").meta("uses, last 30 days").foldable(false, move |to, _, _| seen.set(to)))
-                .child(ColumnRow::new("used", "status", "text").nullable(true).uses(12))
+                .child(ColumnsHeading::new("often", "Frequently used").meta("5 columns").foldable(false, move |to, _, _| seen.set(to)))
+                .child(ColumnRow::new("used", "status", "text").nullable(true).pinned(IconButton::new("unpin", AppIcon::Pin, "Unpin status")))
                 .child(ColumnRow::new("plain", "id", "bigint").key(ColumnKey::Primary))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
             let labels = harness::labels(window);
-            assert!(labels.iter().any(|l| l == "12"), "{labels:?}");
-            assert!(!labels.iter().any(|l| l.contains("null")), "said once, and only where it can be: {labels:?}");
+            assert_eq!(labels.iter().filter(|l| l.contains("null")).count(), 1, "only where it can be: {labels:?}");
+            assert!(window.find("unpin").bounds().right() <= window.find("used-type").bounds().left(), "the pin stands before the type");
             let height = |id: &'static str| window.find(id).bounds().size.height;
             assert_eq!((height("often"), height("used")), (height("plain"), height("plain")));
             assert_eq!(text_left(window, "Frequently used"), text_left(window, "status"));

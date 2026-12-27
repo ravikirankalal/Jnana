@@ -569,6 +569,11 @@ impl Workspace {
                 PaneLayout::update(cx, |layout| layout.set_frequent_folded(folded));
                 self.inspector.update(cx, |inspector, cx| inspector.set_often_folded(folded, cx));
             }
+            Intent::FoldAllColumns(folded) => {
+                let folded = *folded;
+                PaneLayout::update(cx, |layout| layout.set_all_columns_folded(folded));
+                self.inspector.update(cx, |inspector, cx| inspector.set_all_folded(folded, cx));
+            }
             Intent::GoToTab(TabTarget::LastTableTab) => self.go_to_last_table_tab(window, cx),
             Intent::GoToTab(TabTarget::Tab(id)) => self.show_tab(*id, window, cx),
             Intent::InsertText(text) => {
@@ -590,8 +595,11 @@ impl Workspace {
         crate::typing::watch(cx);
         let explorer = cx.new(|cx| Explorer::new(window, cx));
         let inspector = cx.new(|cx| Inspector::new(window, cx));
-        let folded = PaneLayout::global(cx).is_frequent_folded();
-        inspector.update(cx, |inspector, cx| inspector.set_often_folded(folded, cx));
+        let (folded, all_folded) = (PaneLayout::global(cx).is_frequent_folded(), PaneLayout::global(cx).is_all_columns_folded());
+        inspector.update(cx, |inspector, cx| {
+            inspector.set_often_folded(folded, cx);
+            inspector.set_all_folded(all_folded, cx);
+        });
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
         // Phase 21b: the Agent panel's text filter, on its hold line.
         let agent_filter_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Filter steps, SQL, status"));

@@ -40,6 +40,8 @@ pub enum Intent {
     FollowTabs { connection: Uuid },
     /// Frequently used in Table details was folded or opened: remembered.
     FoldFrequentlyUsed(bool),
+    /// Likewise its "All columns".
+    FoldAllColumns(bool),
     /// Bring a query tab forward.
     GoToTab(TabTarget),
     /// Insert text at the cursor of the query tab in front.

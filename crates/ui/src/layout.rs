@@ -61,6 +61,8 @@ pub struct PaneLayout {
     draft_split: Option<f32>,
     /// Table details' "Frequently used" columns are folded, for all tables.
     frequent_folded: bool,
+    /// Its "All columns" are folded, likewise.
+    all_columns_folded: bool,
 }
 
 impl Default for PaneLayout {
@@ -78,6 +80,7 @@ impl Default for PaneLayout {
             page_panel_width: None,
             draft_split: None,
             frequent_folded: false,
+            all_columns_folded: false,
         }
     }
 }
@@ -189,6 +192,14 @@ impl PaneLayout {
 
     pub fn set_frequent_folded(&mut self, folded: bool) {
         self.frequent_folded = folded;
+    }
+
+    pub fn is_all_columns_folded(&self) -> bool {
+        self.all_columns_folded
+    }
+
+    pub fn set_all_columns_folded(&mut self, folded: bool) {
+        self.all_columns_folded = folded;
     }
 
     pub fn is_page_panel_visible(&self) -> bool {

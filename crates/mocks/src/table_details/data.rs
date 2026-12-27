@@ -93,8 +93,8 @@ pub(super) struct Table {
     pub name: SharedString,
     pub kind: ObjectKind,
     pub columns: Vec<Column>,
-    /// The columns used most and how often, most first.
-    pub used: Vec<(&'static str, u32)>,
+    /// The columns used most, most first.
+    pub used: Vec<&'static str>,
     pub facts: &'static [&'static str],
     pub keys: &'static [Key],
 }
@@ -105,7 +105,7 @@ impl Table {
         Self { schema, name: SharedString::from(name.to_string()), kind, columns, used: Vec::new(), facts: &["1.2k rows", "180 kB"], keys: &[] }
     }
 
-    fn used(mut self, used: &[(&'static str, u32)]) -> Self {
+    fn used(mut self, used: &[&'static str]) -> Self {
         self.used = used.to_vec();
         self
     }
@@ -172,7 +172,7 @@ pub(super) fn table(name: &str) -> Rc<Table> {
                 Column::new("delivered_at", "timestamp with time zone").null(),
             ],
         )
-        .used(&[("status", 48), ("placed_at", 31), ("customer_id", 22), ("total", 17), ("id", 9)])
+        .used(&["status", "placed_at", "customer_id", "total", "id"])
         .facts(&["12k rows", "2.4 MB"])
         .keys(ORDER_KEYS),
         "customers" => Table::new(
@@ -186,10 +186,10 @@ pub(super) fn table(name: &str) -> Rc<Table> {
                 Column::new("created_at", "timestamp with time zone").default("now()"),
             ],
         )
-        .used(&[("email", 14), ("country", 6)])
+        .used(&["email", "country"])
         .facts(&["3.2k rows", "610 kB"]),
-        "shipments" => Table::new(name, shipments()).used(&[("tracking_code", 12), ("delivery_at", 7), ("order_id", 2)]).facts(&["41k rows", "18 MB"]),
-        "sensor_readings" => Table::new(name, readings()).used(&[("taken_at", 85), ("sensor_014", 40), ("sensor_015", 40), ("sensor_120", 4), ("id", 1)]).facts(&["9.6M rows", "7.1 GB"]),
+        "shipments" => Table::new(name, shipments()).used(&["tracking_code", "delivery_at", "order_id"]).facts(&["41k rows", "18 MB"]),
+        "sensor_readings" => Table::new(name, readings()).used(&["taken_at", "sensor_014", "sensor_015", "sensor_120", "id"]).facts(&["9.6M rows", "7.1 GB"]),
         "order_totals" => Table::new(
             name,
             vec![

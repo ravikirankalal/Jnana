@@ -273,6 +273,12 @@ impl Inspector {
                 }
             }),
             cx.observe(&keys, |_, _, cx| cx.notify()),
+            // A column pinned here or in another window.
+            crate::favorites::on_change(cx, |this: &mut Self, cx| {
+                this.relist(cx);
+                this.load_often(cx);
+                cx.notify();
+            }),
             cx.subscribe(&find, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.relist(cx);

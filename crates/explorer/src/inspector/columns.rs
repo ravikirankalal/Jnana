@@ -1,10 +1,11 @@
-//! The columns: the filter and Copy all names, the columns used most, the list
-//! (only the lines in sight built), and the chosen column whole at the foot.
-//! The lines and where keys lead are worked out when what they come from
-//! changes, never for a frame.
+//! The columns: the filter and Copy all names; "Frequently used and pinned",
+//! fixed above; "All columns" and its list (only the lines in sight built);
+//! and the chosen column whole at the foot. The lines and where keys lead are
+//! worked out when what they come from changes, never for a frame.
 //!
 //! Not here: the lines' look (`jnana_ui::system::ColumnRow`), counting uses
-//! (`jnana_db::History`), remembering the fold (the shell).
+//! (`jnana_db::History`), keeping the pins (`crate::favorites`), remembering
+//! the folds (the shell).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,7 +17,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy, SharedString,
-    Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window, div, rems, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window, div, relative, rems, uniform_list,
 };
 use jnana_connections::{ConnectionRegistry, SchemaCatalog, SessionKey};
 use jnana_db::history::ColumnsOf;
@@ -27,35 +28,40 @@ use jnana_ui::system::{ColumnKey, ColumnRow, ColumnsHeading, FactList, IconButto
 use uuid::Uuid;
 
 use super::{COPIED_FOR, Inspector, TableName};
+use crate::favorites;
 
-/// From so many columns there is a filter and a Frequently used: fewer are
-/// read at a glance.
+/// From so many columns there is a filter, and the columns used most stand on
+/// top: fewer are read at a glance.
 const MANY: usize = 12;
-/// How far back, and how many, the columns used most are counted.
+/// How far back, and how many of those not pinned, the columns used most are
+/// counted.
 const DAYS: u32 = 30;
 const MOST: usize = 5;
+/// The upper part's share of the columns' height at most, the lines the list
+/// under it keeps, and a line's height (rem).
+const UPPER: f32 = 0.45;
+const KEPT_LINES: f32 = 4.;
+const LINE: f32 = 1.75;
 
-/// A line of the list; a column by its place in the table.
+/// A column line in sight: its place in the table, and whether it stands in
+/// the upper section.
 #[derive(Clone, Copy, PartialEq)]
-enum Line {
-    Often,
-    Used(usize, u32),
-    All,
-    Column(usize),
-}
-
-impl Line {
-    fn column(self) -> Option<usize> {
-        match self {
-            Self::Used(ix, _) | Self::Column(ix) => Some(ix),
-            Self::Often | Self::All => None,
-        }
-    }
+struct Line {
+    column: usize,
+    upper: bool,
 }
 
 pub(super) struct Columns {
     pub find: Entity<InputState>,
+    /// The lines in sight, in order: the upper section's, then the list's.
     lines: Rc<Vec<Line>>,
+    /// How many of them are the upper section's.
+    used: usize,
+    /// The two headings stand: something is pinned or used, nothing typed.
+    sections: bool,
+    /// The table's pinned columns, in the order they were pinned (a column
+    /// that is gone stays among them).
+    pins: Vec<String>,
     /// Where each column's foreign key leads: the table and its column.
     leads: HashMap<String, (TableName, String)>,
     selected: Option<String>,
@@ -63,11 +69,13 @@ pub(super) struct Columns {
     at: Option<usize>,
     /// Just copied: a column's name, or all of them ("").
     copied: Option<(String, Task<()>)>,
-    often: Vec<(String, u32)>,
+    /// The columns used most, most used first.
+    often: Vec<String>,
     often_read: Option<Task<()>>,
     /// History recorded something since `often` was read.
     often_stale: bool,
     folded: bool,
+    all_folded: bool,
     scroll: UniformListScrollHandle,
     /// The number of columns the filter's placeholder says.
     placeholder: usize,
@@ -78,6 +86,9 @@ impl Columns {
         Self {
             find,
             lines: Rc::default(),
+            used: 0,
+            sections: false,
+            pins: Vec::new(),
             leads: HashMap::new(),
             selected: None,
             at: None,
@@ -86,6 +97,7 @@ impl Columns {
             often_read: None,
             often_stale: false,
             folded: false,
+            all_folded: false,
             scroll: UniformListScrollHandle::new(),
             placeholder: 0,
         }
@@ -95,6 +107,7 @@ impl Columns {
     pub fn forget(&mut self) {
         (self.selected, self.at, self.copied, self.often_read) = (None, None, None, None);
         self.often.clear();
+        self.pins.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 }
@@ -116,7 +129,7 @@ pub(super) fn referenced(reference: &str, schema: &str) -> Option<(TableName, Ve
 }
 
 impl Inspector {
-    /// Frequently used is folded or open, as remembered.
+    /// "Frequently used and pinned" is folded or open, as remembered.
     pub fn set_often_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
         if self.columns.folded != folded {
             self.columns.folded = folded;
@@ -125,10 +138,33 @@ impl Inspector {
         }
     }
 
-    /// The lines and where keys lead, from what is read and typed.
+    /// "All columns" is folded or open, as remembered.
+    pub fn set_all_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
+        if self.columns.all_folded != folded {
+            self.columns.all_folded = folded;
+            self.relist(cx);
+            cx.notify();
+        }
+    }
+
+    /// The shown table's pinned columns that it has now, in the order they
+    /// were pinned (for the automation driver's read of the panel).
+    pub fn pinned(&self) -> Vec<String> {
+        let Some(d) = self.details() else { return Vec::new() };
+        self.columns.pins.iter().filter(|pin| d.columns.iter().any(|c| c.name == **pin)).cloned().collect()
+    }
+
+    /// The lines, the pins and where keys lead, from what is read, typed and
+    /// kept.
     pub(super) fn relist(&mut self, cx: &mut Context<Self>) {
+        let pins = match &self.object {
+            Some((connection, schema, table)) => favorites::pinned_columns(*connection, schema, table, cx),
+            None => Vec::new(),
+        };
+        self.columns.pins = pins;
         let Some(d) = self.details().cloned() else {
             self.columns.lines = Rc::default();
+            (self.columns.used, self.columns.sections) = (0, false);
             self.columns.leads.clear();
             return;
         };
@@ -142,28 +178,32 @@ impl Inspector {
         self.columns.leads = leads;
         let typed = self.columns.find.read(cx).value().trim().to_lowercase();
         let all = d.columns.iter().enumerate();
-        let lines: Vec<Line> = if !typed.is_empty() {
-            all.filter(|(_, c)| c.name.to_lowercase().contains(&typed)).map(|(ix, _)| Line::Column(ix)).collect()
+        let line = |column| Line { column, upper: false };
+        let (lines, used, sections): (Vec<Line>, usize, bool) = if !typed.is_empty() {
+            (all.filter(|(_, c)| c.name.to_lowercase().contains(&typed)).map(|(ix, _)| line(ix)).collect(), 0, false)
         } else {
-            let mut lines = Vec::new();
-            // Only the table's columns as they are now, most used first.
-            let used: Vec<Line> = if d.columns.len() >= MANY {
-                let places: HashMap<&str, usize> = d.columns.iter().enumerate().map(|(ix, c)| (c.name.as_str(), ix)).collect();
-                self.columns.often.iter().filter_map(|(name, uses)| Some(Line::Used(*places.get(name.as_str())?, *uses))).collect()
-            } else {
-                Vec::new()
-            };
-            if !used.is_empty() {
-                lines.push(Line::Often);
-                if !self.columns.folded {
-                    lines.extend(used);
-                }
-                lines.push(Line::All);
+            // Only the table's columns as they are now: the pinned ones, then
+            // those used most.
+            let places: HashMap<&str, usize> = d.columns.iter().enumerate().map(|(ix, c)| (c.name.as_str(), ix)).collect();
+            let upper = |name: &String| Some(Line { column: *places.get(name.as_str())?, upper: true });
+            let mut lines: Vec<Line> = self.columns.pins.iter().filter_map(upper).collect();
+            if d.columns.len() >= MANY || !lines.is_empty() {
+                let unpinned = self.columns.often.iter().filter(|name| !self.columns.pins.contains(*name));
+                lines.extend(unpinned.filter_map(upper).take(MOST));
             }
-            lines.extend(all.map(|(ix, _)| Line::Column(ix)));
-            lines
+            let sections = !lines.is_empty();
+            if self.columns.folded {
+                lines.clear();
+            }
+            let used = lines.len();
+            // Without the two headings nothing is folded away.
+            if !(sections && self.columns.all_folded) {
+                lines.extend(all.map(|(ix, _)| line(ix)));
+            }
+            (lines, used, sections)
         };
         self.columns.lines = Rc::new(lines);
+        (self.columns.used, self.columns.sections) = (used, sections);
         self.columns.at = self.columns.at.filter(|at| *at < self.columns.lines.len());
     }
 
@@ -176,9 +216,15 @@ impl Inspector {
         }
     }
 
+    /// Whether the columns used most are asked for: many columns, or a pin
+    /// (the section stands then).
+    fn counted(&self) -> bool {
+        !self.columns.pins.is_empty() || self.details().is_some_and(|d| d.columns.len() >= MANY)
+    }
+
     /// History recorded something: a table with the section counts again.
     pub(super) fn uses_changed(&mut self, cx: &mut Context<Self>) {
-        if self.details().is_some_and(|d| d.columns.len() >= MANY) {
+        if self.counted() {
             self.columns.often_stale = true;
             cx.notify();
         }
@@ -192,11 +238,15 @@ impl Inspector {
     }
 
     /// The columns used most, read from History off the main thread. Asked
-    /// when the table's columns arrive and after History recorded something.
+    /// when the table's columns arrive, when the pins change and after History
+    /// recorded something.
     pub(super) fn load_often(&mut self, cx: &mut Context<Self>) {
         let Some(object) = self.object.clone() else { return };
         let (connection, schema, table) = object.clone();
-        let Some(d) = self.details().cloned().filter(|d| d.columns.len() >= MANY) else { return };
+        if !self.counted() {
+            return;
+        }
+        let Some(d) = self.details().cloned() else { return };
         let Some(history) = jnana_connections::StatementLog::try_global(cx).and_then(|log| log.read(cx).history()) else { return };
         // A name without a schema means this table as Frequently opened takes
         // it: the current schema's, else the first of that name.
@@ -210,13 +260,16 @@ impl Inspector {
                 .or_else(|| tables.objects.iter().find(same));
             meant.is_none_or(|o| o.schema.eq_ignore_ascii_case(&schema))
         });
+        // Enough to leave five once the pinned ones are set aside.
+        let asked = MOST + self.columns.pins.len();
         self.columns.often_read = Some(cx.spawn(async move |this, cx| {
             let often = cx
                 .background_spawn(async move {
                     let columns: Vec<String> = d.columns.iter().map(|c| c.name.clone()).collect();
                     let of = ColumnsOf { schema: &schema, table: &table, columns: &columns, unqualified };
-                    // Unreadable History: no section, as with nothing counted.
-                    history.frequent_columns(connection, &of, DAYS, MOST).unwrap_or_default()
+                    // Unreadable History: nothing counted.
+                    let used = history.frequent_columns(connection, &of, DAYS, asked).unwrap_or_default();
+                    used.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
                 })
                 .await;
             _ = this.update(cx, |this, cx| {
@@ -227,6 +280,13 @@ impl Inspector {
                 }
             });
         }));
+    }
+
+    /// Pins the column, or unpins it.
+    fn toggle_pin(&mut self, column: &str, cx: &mut Context<Self>) {
+        if let Some((connection, schema, table)) = self.object.clone() {
+            favorites::toggle_column_pin(connection, &schema, &table, column, cx);
+        }
     }
 
     /// Copy name, or all of them comma-separated; says so for a moment.
@@ -292,39 +352,41 @@ impl Inspector {
         cx.notify();
     }
 
-    /// ↑ ↓: the next column line, chosen.
+    /// ↑ ↓: the next line in sight, chosen.
     fn walk(&mut self, down: bool, cx: &mut Context<Self>) {
         let Some(d) = self.details().cloned() else { return };
         let lines = self.columns.lines.clone();
         let next = match (self.columns.at, down) {
-            (None, _) => lines.iter().position(|line| line.column().is_some()),
-            (Some(at), true) => lines.iter().enumerate().skip(at + 1).find(|(_, line)| line.column().is_some()).map(|(ix, _)| ix),
-            (Some(at), false) => lines.iter().take(at).rposition(|line| line.column().is_some()),
+            (None, _) => Some(0),
+            (Some(at), true) => Some(at + 1),
+            (Some(at), false) => at.checked_sub(1),
         };
-        let Some((at, column)) = next.and_then(|at| Some((at, d.columns.get(lines[at].column()?)?))) else { return };
-        self.columns.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        let Some((at, column)) = next.and_then(|at| Some((at, d.columns.get(lines.get(at)?.column)?))) else { return };
+        if let Some(listed) = at.checked_sub(self.columns.used) {
+            self.columns.scroll.scroll_to_item(listed, ScrollStrategy::Nearest);
+        }
         self.pick(at, column.name.clone(), cx);
     }
 
-    fn row(&self, at: usize, d: &TableDetails, ix: usize, uses: Option<u32>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let column = d.columns.get(ix)?;
+    fn row(&self, at: usize, d: &TableDetails, line: Line, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let column = d.columns.get(line.column)?;
         let name = column.name.clone();
-        // A column can stand in two places: each has its own ids.
-        let (place, copy_id) = match uses {
-            Some(_) => ("used", "used-copy"),
-            None => ("col", "copy-name"),
-        };
+        // A column can stand in both sections: each line has its own ids.
+        let (place, part) = if line.upper { ("used", "used-") } else { ("col", "") };
         let id = SharedString::from(format!("inspector-{place}-{name}"));
+        let button_id = |what: &str| SharedString::from(format!("inspector-{part}{what}-{name}"));
         let copied = self.columns.copied.as_ref().is_some_and(|(copied, _)| *copied == name);
+        let pinned = self.columns.pins.contains(&name);
         let lead = self.columns.leads.get(&name);
         let key = if column.primary_key {
             Some(ColumnKey::Primary)
         } else {
             (lead.is_some() || column.foreign_key).then_some(ColumnKey::Foreign)
         };
-        let (choose, copy) = (name.clone(), name.clone());
+        let (choose, copy, pin) = (name.clone(), name.clone(), name.clone());
         let label = if copied { "Copied".to_string() } else { format!("Copy name {name}") };
-        let copy_button = IconButton::new(SharedString::from(format!("inspector-{copy_id}-{name}")), if copied { AppIcon::Copied } else { AppIcon::Copy }, label)
+        let copy_id = if line.upper { button_id("copy") } else { button_id("copy-name") };
+        let copy_button = IconButton::new(copy_id, if copied { AppIcon::Copied } else { AppIcon::Copy }, label)
             .tone(if copied { Tone::Success } else { Tone::Normal })
             .tooltip(if copied { "Copied" } else { "Copy name" })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -344,9 +406,8 @@ impl Inspector {
             }));
         if self.can_insert {
             let insert = name.clone();
-            let id = SharedString::from(format!("inspector-{}-{name}", if uses.is_some() { "used-insert" } else { "insert" }));
             row = row.action(
-                IconButton::new(id, AppIcon::Insert, format!("Insert {name} at the cursor"))
+                IconButton::new(button_id("insert"), AppIcon::Insert, format!("Insert {name} at the cursor"))
                     .tooltip("Insert at cursor\nor double-click the name")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -354,6 +415,15 @@ impl Inspector {
                     })),
             );
         }
+        let pin_button = IconButton::new(button_id("pin"), AppIcon::Pin, format!("{} {name}", if pinned { "Unpin" } else { "Pin" }))
+            .pressed(pinned)
+            .tooltip(if pinned { "Unpin column" } else { "Pin column" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_pin(&pin, cx)
+            }));
+        // A pinned column's pin stays in sight.
+        row = if pinned { row.pinned(pin_button) } else { row.action(pin_button) };
         if let Some((table, _)) = lead {
             let (table, connection) = (table.clone(), self.object.as_ref()?.0);
             row = row.leads_to(
@@ -363,9 +433,6 @@ impl Inspector {
                 }),
             );
         }
-        if let Some(uses) = uses {
-            row = row.uses(uses);
-        }
         let (panel, can_insert, menu_name) = (cx.weak_entity(), self.can_insert, name);
         Some(
             div()
@@ -373,49 +440,90 @@ impl Inspector {
                 .w_full()
                 .child(row)
                 .context_menu(move |menu, _, _| {
-                    let (panel, copied, inserted) = (panel.clone(), menu_name.clone(), menu_name.clone());
-                    let menu = menu.item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                    let (panel, copied, inserted, toggled) = (panel.clone(), menu_name.clone(), menu_name.clone(), menu_name.clone());
+                    let pinning = panel.clone();
+                    let mut menu = menu.item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     }));
-                    if !can_insert {
-                        return menu;
+                    if can_insert {
+                        menu = menu.item(PopupMenuItem::new("Insert at cursor").on_click(move |_, _, cx| {
+                            _ = panel.update(cx, |this, cx| this.insert_name(&inserted, cx));
+                        }));
                     }
-                    menu.item(PopupMenuItem::new("Insert at cursor").on_click(move |_, _, cx| {
-                        _ = panel.update(cx, |this, cx| this.insert_name(&inserted, cx));
+                    menu.item(PopupMenuItem::new(if pinned { "Unpin column" } else { "Pin column" }).on_click(move |_, _, cx| {
+                        _ = pinning.update(cx, |this, cx| this.toggle_pin(&toggled, cx));
                     }))
                 })
                 .into_any_element(),
         )
     }
 
+    /// The lines of `range`, places among all the lines in sight.
     fn rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(d) = self.details().cloned() else { return Vec::new() };
         let lines = self.columns.lines.clone();
         let start = range.start.min(lines.len());
-        let folded = self.columns.folded;
         lines[start..range.end.min(lines.len())]
             .iter()
             .enumerate()
-            .filter_map(|(offset, line)| {
-                let at = start + offset;
-                match *line {
-                    Line::Often => {
-                        let fold = cx.weak_entity();
-                        let heading = ColumnsHeading::new("inspector-often", "Frequently used").meta("uses, last 30 days");
-                        let heading = heading.foldable(folded, move |folded, _, cx| {
-                            _ = fold.update(cx, |this, cx| {
-                                this.set_often_folded(folded, cx);
-                                cx.emit(Intent::FoldFrequentlyUsed(folded));
-                            });
-                        });
-                        Some(heading.into_any_element())
-                    }
-                    Line::All => Some(ColumnsHeading::new("inspector-all", "All columns").into_any_element()),
-                    Line::Used(ix, uses) => self.row(at, &d, ix, Some(uses), cx),
-                    Line::Column(ix) => self.row(at, &d, ix, None, cx),
-                }
-            })
+            .filter_map(|(offset, line)| self.row(start + offset, &d, *line, cx))
             .collect()
+    }
+
+    /// The upper section, fixed; then "All columns" and, under it, the list
+    /// that scrolls.
+    fn render_lines(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
+        let (used, sections) = (self.columns.used, self.columns.sections);
+        let listed = self.columns.lines.len() - used;
+        let list = (listed > 0).then(|| {
+            uniform_list("inspector-columns", listed, cx.processor(move |this, range: Range<usize>, _, cx| {
+                this.rows(range.start + used..range.end + used, cx)
+            }))
+            .track_scroll(&self.columns.scroll)
+            .size_full()
+            .py_1()
+        });
+        if !sections {
+            return div().flex_1().min_h_0().w_full().children(list).into_any_element();
+        }
+        let often = cx.weak_entity();
+        let often = ColumnsHeading::new("inspector-often", "Frequently used and pinned").foldable(self.columns.folded, move |folded, _, cx| {
+            _ = often.update(cx, |this, cx| {
+                this.set_often_folded(folded, cx);
+                cx.emit(Intent::FoldFrequentlyUsed(folded));
+            });
+        });
+        let all = cx.weak_entity();
+        let count = d.columns.len();
+        let all = ColumnsHeading::new("inspector-all", "All columns").meta(format!("{count} columns")).foldable(
+            self.columns.all_folded,
+            move |folded, _, cx| {
+                _ = all.update(cx, |this, cx| {
+                    this.set_all_folded(folded, cx);
+                    cx.emit(Intent::FoldAllColumns(folded));
+                });
+            },
+        );
+        let lines = self.columns.lines.clone();
+        let rows: Vec<AnyElement> = lines[..used].iter().enumerate().filter_map(|(at, line)| self.row(at, d, *line, cx)).collect();
+        let upper = v_flex()
+            .id("inspector-used-part")
+            .test_support()
+            .flex_none()
+            .w_full()
+            .max_h(relative(UPPER))
+            .child(often)
+            .child(v_flex().id("inspector-used-lines").min_h_0().w_full().overflow_y_scroll().children(rows));
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .pt_1()
+            .child(upper)
+            // A hair more air, so the two sections part at a glance.
+            .child(div().flex_none().w_full().pt_2().child(all))
+            .child(div().flex_1().min_h(rems(KEPT_LINES * LINE)).w_full().children(list))
+            .into_any_element()
     }
 
     pub(super) fn render_columns(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
@@ -428,7 +536,8 @@ impl Inspector {
             .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx)));
         let left = if count >= MANY {
             let search = Icon::new(AppIcon::Search).xsmall().text_color(muted);
-            div().flex_1().min_w_0().child(Input::new(&self.columns.find).small().prefix(search).cleanable(true)).into_any_element()
+            let field = Input::new(&self.columns.find).small().prefix(search).cleanable(true);
+            div().id("inspector-find").test_support().flex_1().min_w_0().child(field).into_any_element()
         } else {
             let said = format!("{count} column{}", if count == 1 { "" } else { "s" });
             Label::new(said).id("inspector-count").flex_1().text_xs().text_color(muted).into_any_element()
@@ -444,16 +553,12 @@ impl Inspector {
             .border_color(border)
             .child(left)
             .child(copy_all);
-        let lines = self.columns.lines.len();
-        let list = if lines == 0 && count > 0 {
-            let typed = self.columns.find.read(cx).value();
-            Label::new(format!("No column’s name has “{typed}” in it.")).id("inspector-no-column").p_3().text_xs().text_color(muted).into_any_element()
+        let typed = self.columns.find.read(cx).value();
+        let list = if self.columns.lines.is_empty() && count > 0 && !typed.trim().is_empty() {
+            let words = Label::new(format!("No column’s name has “{typed}” in it.")).id("inspector-no-column").p_3().text_xs().text_color(muted);
+            div().flex_1().min_h_0().child(words).into_any_element()
         } else {
-            uniform_list("inspector-columns", lines, cx.processor(|this, range, _, cx| this.rows(range, cx)))
-                .track_scroll(&self.columns.scroll)
-                .size_full()
-                .py_1()
-                .into_any_element()
+            self.render_lines(d, cx)
         };
         v_flex()
             .flex_1()
@@ -486,7 +591,7 @@ impl Inspector {
                 }
             }))
             .child(bar)
-            .child(div().flex_1().min_h_0().child(list))
+            .child(list)
             .children(self.render_in_hand(d, cx))
             .into_any_element()
     }

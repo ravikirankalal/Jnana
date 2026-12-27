@@ -10,8 +10,10 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, MouseButton, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size,
+};
 use jnana_connections::{ConnectionRegistry, ProfileStore, StatementLog};
 use jnana_db::{ColumnInfo, ConnectionProfile, ConstraintInfo, ConstraintKind, DbObject, DetailsPart, Engine, FakeMeta, ObjectKind, TableDetails};
 use jnana_explorer::{DetailsContext, Inspector, Intent, TableName};
@@ -289,6 +291,92 @@ fn the_columns_used_most_stand_on_top_and_fold(cx: &mut TestAppContext) {
     assert!(!pane.there(cx, "inspector-used-c7"), "folded");
     assert!(pane.there(cx, "inspector-all"));
     assert_eq!(pane.told(), vec![Intent::FoldFrequentlyUsed(true)]);
+}
+
+#[gpui_kit::test]
+fn all_columns_folds_and_both_headings_stay_in_sight(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    let history = cx.update(|cx| StatementLog::global(cx).read(cx).history()).expect("history");
+    history.record_column_use(pane.id, "public", "orders", &["c7".to_string()]);
+    history.flush();
+    pane.loaded(cx, orders(200));
+    pane.wait(cx, "inspector-used-c7");
+    // The list scrolls; the headings and the upper lines don't.
+    pane.act(cx, |window, cx| window.scroll("inspector-col-c3", ScrollDelta::Pixels(point(px(0.), px(-20_000.))), cx));
+    assert!(pane.there(cx, "inspector-col-c199"), "scrolled to the end");
+    assert!(pane.there(cx, "inspector-often") && pane.there(cx, "inspector-all") && pane.there(cx, "inspector-used-c7"));
+    pane.click(cx, "inspector-all");
+    assert!(!pane.there(cx, "inspector-col-c199"), "All columns is folded");
+    assert!(pane.there(cx, "inspector-used-c7"), "Frequently used stays");
+    assert_eq!(pane.told(), vec![Intent::FoldAllColumns(true)]);
+    // While something is typed there are no sections and no folds.
+    pane.click(cx, "inspector-find");
+    pane.act(cx, |window, cx| window.input("c19", cx));
+    assert!(pane.there(cx, "inspector-col-c19"), "a filter shows hits though folded");
+    assert!(!pane.there(cx, "inspector-all") && !pane.there(cx, "inspector-often"));
+}
+
+/// Pins, in one test: it alone writes this binary's favorites file.
+#[gpui_kit::test]
+fn a_pinned_column_stands_first_on_any_table_and_is_kept(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    let history = cx.update(|cx| StatementLog::global(cx).read(cx).history()).expect("history");
+    history.record_column_use(pane.id, "public", "orders", &["c7".to_string()]);
+    history.flush();
+    pane.loaded(cx, orders(14));
+    pane.wait(cx, "inspector-used-c7");
+    // The button, on the chosen line.
+    pane.click(cx, "inspector-col-c9");
+    pane.click(cx, "inspector-pin-c9");
+    assert!(pane.there(cx, "inspector-used-c9"));
+    // The menu.
+    let row = ElementId::Name("inspector-col-c3".into());
+    pane.act(cx, |window, cx| window.right_click(row, cx));
+    pane.act(cx, |window, cx| {
+        let item = window.find_all_by_label("Pin column").into_iter().find(|e| e.visible()).expect("the menu's item");
+        let at = item.bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    let top = |id: &str| {
+        let id = ElementId::Name(id.to_string().into());
+        let mut top = px(0.);
+        pane.act(cx, |window, _| top = window.find(id).bounds().top());
+        top
+    };
+    let (c9, c3, c7) = (top("inspector-used-c9"), top("inspector-used-c3"), top("inspector-used-c7"));
+    assert!(c9 < c3 && c3 < c7, "pinned in the order pinned, then those used most");
+    assert_eq!(pane.inspector.read_with(cx, |i, _| i.pinned()), ["c9", "c3"]);
+    pane.click(cx, "inspector-used-pin-c9");
+    assert!(!pane.there(cx, "inspector-used-c9"), "unpinned");
+    // A column that is gone isn't shown; its pin is kept.
+    pane.loaded(cx, orders(2));
+    assert!(!pane.there(cx, "inspector-often") && pane.inspector.read_with(cx, |i, _| i.pinned().is_empty()));
+    // With a pin the section stands on a small table too, folds and all.
+    pane.loaded(cx, orders(4));
+    assert!(pane.there(cx, "inspector-used-c3") && pane.there(cx, "inspector-all"));
+    // What the next start reads.
+    let store = jnana_db::Store::open_default().expect("the test's store");
+    let kept = store.load_favorites().expect("read");
+    assert_eq!(kept.pinned_columns(pane.id, "public", "orders").collect::<Vec<_>>(), ["c3"]);
+    // Its connection deleted: the panel lets the table go.
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(pane.id, cx)));
+    pane.wait(cx, "inspector-nothing-title");
+}
+
+#[gpui_kit::test]
+fn a_table_of_few_columns_ignores_the_folds(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    cx.update(|cx| {
+        pane.inspector.update(cx, |i, cx| {
+            i.set_often_folded(true, cx);
+            i.set_all_folded(true, cx);
+        })
+    });
+    pane.loaded(cx, orders(3));
+    assert!(pane.there(cx, "inspector-col-c2"));
+    assert!(!pane.there(cx, "inspector-often") && !pane.there(cx, "inspector-all"));
 }
 
 #[gpui_kit::test]
