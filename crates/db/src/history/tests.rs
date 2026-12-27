@@ -817,7 +817,7 @@ fn a_schema_3_file_gets_the_name_columns() {
     assert_eq!(h.run(id).unwrap().unwrap().name.as_deref(), Some("Orders"));
     let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
     let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, "5");
+    assert_eq!(v, "6");
 }
 
 #[test]
@@ -869,7 +869,7 @@ fn a_schema_4_file_gets_the_agent_name_and_code_columns() {
 
     let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
     let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, "5");
+    assert_eq!(v, "6");
 }
 
 #[test]
@@ -990,6 +990,34 @@ fn frequent_columns_are_runs_of_one_table_in_the_window() {
     // Only statements naming the schema when the bare name may mean another.
     assert_eq!(named(h.frequent_columns(c, &of(false), days, 2).unwrap()), ["id 1", "Kind 1"]);
     assert!(h.frequent_columns(c, &of(true), 0, 10).unwrap().is_empty(), "outside the window");
+}
+
+#[test]
+fn filters_sorts_and_edits_in_a_table_tab_count_with_the_runs() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let columns: Vec<String> = ["id", "status", "total"].iter().map(|c| c.to_string()).collect();
+    let names = |list: &[&str]| list.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    // A filter, a sort, a commit (each column once), and a run.
+    h.record_column_use(c, "shop", "orders", &names(&["status"]));
+    h.record_column_use(c, "shop", "orders", &names(&["total"]));
+    h.record_column_use(c, "shop", "orders", &names(&["status", "status", "gone_column"]));
+    h.record_run(read(c, "select status from shop.orders", 1, answer(1, "a")));
+    // Another schema's table, another connection, nothing named.
+    h.record_column_use(c, "archive", "orders", &names(&["id"]));
+    h.record_column_use(other, "shop", "orders", &names(&["id"]));
+    h.record_column_use(c, "shop", "orders", &[]);
+    h.flush();
+    let of = ColumnsOf { schema: "shop", table: "orders", columns: &columns, unqualified: true };
+    let uses = |h: &History| h.frequent_columns(c, &of, 36_500, 5).unwrap();
+    assert_eq!(uses(&h), [("status".to_string(), 3), ("total".to_string(), 1)]);
+
+    // Clear history clears them: one connection's, then all.
+    h.clear_connection(c).unwrap();
+    assert!(uses(&h).is_empty());
+    assert_eq!(h.frequent_columns(other, &of, 36_500, 5).unwrap(), [("id".to_string(), 1)]);
+    h.clear_all().unwrap();
+    assert!(h.frequent_columns(other, &of, 36_500, 5).unwrap().is_empty());
 }
 
 #[test]

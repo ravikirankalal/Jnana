@@ -960,6 +960,31 @@ impl History {
         self.send(writer::Msg::TableOpen { connection, schema: schema.to_string(), name: name.to_string(), at: micros(Local::now()) });
     }
 
+    /// Notes that the user or an agent filtered or sorted a table by
+    /// `columns` in its tab, or committed an edit to them (written in the
+    /// background). Call it once for each filter or sort applied and once
+    /// for each commit; not for pages, refreshes, restored tabs, foreign-key
+    /// landings or the same query run again. Names only: never a value.
+    /// `schema` and `table` are the catalog's spelling.
+    pub fn record_column_use(&self, connection: uuid::Uuid, schema: &str, table: &str, columns: &[String]) {
+        let mut named: Vec<String> = Vec::new();
+        for column in columns {
+            if !column.is_empty() && !named.contains(column) {
+                named.push(column.clone());
+            }
+        }
+        if table.is_empty() || named.is_empty() {
+            return;
+        }
+        self.send(writer::Msg::ColumnUse {
+            connection,
+            schema: schema.to_string(),
+            name: table.to_string(),
+            columns: named,
+            at: micros(Local::now()),
+        });
+    }
+
     /// Tables and views the user opened or ran queries on in the last `days`
     /// days, most first (then by name), the first `limit`: each open counts
     /// once and each run counts once for every table its query names
@@ -1332,12 +1357,13 @@ impl History {
         Ok(tables::rank(rows.into_iter().map(|(text, runs, imported)| (text, runs.max(0) as u64 + u64::from(imported))), limit))
     }
 
-    /// The columns of one table that this connection's statements named most
-    /// in the last `days` days, for Table details' Frequently used: at most
-    /// `limit`, most first (then by name), each with the number of runs that
-    /// named it.
+    /// The columns of one table used most on this connection in the last
+    /// `days` days, for Table details' Frequently used: at most `limit`, most
+    /// first (then by name), each with its number of uses. A use is a run
+    /// that names the column, or a filter, sort or committed edit of it in a
+    /// table tab ([`History::record_column_use`]).
     ///
-    /// What counts: every run History records, by the user or an agent,
+    /// Runs that count: every run History records, by the user or an agent,
     /// failed and stopped ones too (as Frequently opened counts runs), once
     /// per column however often its statement names it. A column is named in
     /// the select list, WHERE / HAVING, a join's ON, INSERT's column list,
@@ -1345,11 +1371,11 @@ impl History {
     /// or, when the statement names one table, without.
     ///
     /// What doesn't count: `SELECT *`; a column without its table in a
-    /// statement that names several; what a table tab runs for its filter,
-    /// sort, pages or edits, EXPLAIN and Jnana's own reads (none are in
-    /// History); imported statements (not runs). History keeps a limited
-    /// number of runs, so a busy connection's window may be shorter than
-    /// `days`; the 5,000 queries run last are looked at.
+    /// statement that names several; a table tab's pages, refreshes and
+    /// foreign-key landings, EXPLAIN and Jnana's own reads; imported
+    /// statements (not runs). History keeps a limited number of runs, so a
+    /// busy connection's window may be shorter than `days`; the 5,000 queries
+    /// run last are looked at.
     ///
     /// Reads and lexes the queries that hold the table's name: call it off
     /// the UI thread, and again when History changes ([`History::changes`]).
@@ -1370,7 +1396,26 @@ impl History {
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        // Two columns that differ by case alone: the exact one.
+        fn real<'a>(columns: &'a [String], column: &str) -> Option<&'a String> {
+            columns.iter().find(|c| *c == column).or_else(|| columns.iter().find(|c| c.to_lowercase() == column.to_lowercase()))
+        }
         let mut uses: HashMap<&str, u64> = HashMap::new();
+        let in_tabs: Vec<(String, i64)> = {
+            let db = self.read.lock();
+            let mut stmt = db.prepare_cached(
+                "SELECT col, count(*) FROM column_uses WHERE connection = ?1 AND schema = ?3 AND name = ?4 AND at >= ?2 GROUP BY col",
+            )?;
+            let found = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since, of.schema, of.table], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+            found.collect::<rusqlite::Result<_>>()?
+        };
+        for (column, n) in in_tabs {
+            if let Some(column) = real(of.columns, &column) {
+                *uses.entry(column).or_default() += n.max(0) as u64;
+            }
+        }
         for (text, runs) in rows {
             let runs = runs.max(0) as u64;
             if runs == 0 {
@@ -1383,14 +1428,10 @@ impl History {
                 if !this {
                     continue;
                 }
-                // Two columns that differ by case alone: the exact one.
-                let real = of.columns.iter().find(|c| **c == column).or_else(|| {
-                    of.columns.iter().find(|c| c.to_lowercase() == column.to_lowercase())
-                });
-                if let Some(real) = real
-                    && !named.contains(&real.as_str())
+                if let Some(found) = real(of.columns, &column)
+                    && !named.contains(&found.as_str())
                 {
-                    named.push(real);
+                    named.push(found);
                 }
             }
             for column in named {

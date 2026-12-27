@@ -36,6 +36,7 @@ pub(crate) enum Msg {
     UndoMove(Box<super::MovedHistory>, mpsc::SyncSender<Result<()>>),
     /// A table or view opened ([`super::History::record_table_open`]).
     TableOpen { connection: uuid::Uuid, schema: String, name: String, at: i64 },
+    ColumnUse { connection: uuid::Uuid, schema: String, name: String, columns: Vec<String>, at: i64 },
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -186,6 +187,19 @@ CREATE TABLE IF NOT EXISTS table_opens (
 );
 CREATE INDEX IF NOT EXISTS table_opens_connection ON table_opens (connection, at);
 
+-- A column the user or an agent filtered or sorted by in a table tab, or
+-- committed an edit to: one row per column each time. Names only, never a
+-- value. Kept and cleared as table_opens is.
+CREATE TABLE IF NOT EXISTS column_uses (
+    connection BLOB NOT NULL,
+    schema TEXT NOT NULL,
+    name TEXT NOT NULL,
+    col TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS column_uses_table ON column_uses (connection, schema, name, at);
+CREATE INDEX IF NOT EXISTS column_uses_at ON column_uses (at);
+
 CREATE TABLE IF NOT EXISTS keep_results_log (
     id INTEGER PRIMARY KEY,
     connection BLOB NOT NULL,
@@ -210,7 +224,8 @@ WHEN old.result_id IS NOT NULL AND new.result_id IS NOT old.result_id BEGIN
 END;
 "#;
 
-const SCHEMA_VERSION: &str = "5";
+/// 6: `column_uses`, a new table, so older files need no change.
+const SCHEMA_VERSION: &str = "6";
 
 /// Columns added to `queries` in schema 3 (phase 11d: imported statements).
 const QUERIES_ADDED: &[(&str, &str)] =
@@ -443,9 +458,26 @@ impl Writer {
                             log::warn!("history: recording a table open: {e:#}");
                         }
                     }
+                    Msg::ColumnUse { connection, schema, name, columns, at } => {
+                        let kept_since = at - OPENS_KEPT_DAYS * 86_400 * 1_000_000;
+                        let c = connection.as_bytes().as_slice();
+                        let written = columns
+                            .iter()
+                            .try_for_each(|column| {
+                                tx.execute(
+                                    "INSERT INTO column_uses (connection, schema, name, col, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                                    params![c, schema, name, column, at],
+                                )
+                                .map(drop)
+                            })
+                            .and_then(|()| tx.execute("DELETE FROM column_uses WHERE at < ?1", [kept_since]));
+                        if let Err(e) = written {
+                            log::warn!("history: recording a column's use: {e:#}");
+                        }
+                    }
                     Msg::Clear(None, ack) => {
                         tx.execute_batch(
-                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log; DELETE FROM names; DELETE FROM table_opens;",
+                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log; DELETE FROM names; DELETE FROM table_opens; DELETE FROM column_uses;",
                         )?;
                         self.stats = Stats::default();
                         cleared = true;
@@ -459,6 +491,7 @@ impl Writer {
                         tx.execute("DELETE FROM keep_results_log WHERE connection = ?1", [c])?;
                         tx.execute("DELETE FROM names WHERE connection = ?1", [c])?;
                         tx.execute("DELETE FROM table_opens WHERE connection = ?1", [c])?;
+                        tx.execute("DELETE FROM column_uses WHERE connection = ?1", [c])?;
                         self.stats = count(&tx)?;
                         cleared = true;
                         clears.push(ack);
