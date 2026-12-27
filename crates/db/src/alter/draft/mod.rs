@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::table::{ForeignRef, Identity, KeyKind, SchemaColumn, SchemaKey, TableSchema};
 
+pub(super) use alike::same_type;
 pub use rebase::{Conflict, ConflictWhy, RebaseNote, Rebased};
 pub use saved::DRAFT_VERSION;
 

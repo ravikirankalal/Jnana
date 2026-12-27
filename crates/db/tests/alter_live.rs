@@ -598,6 +598,115 @@ async fn refuses_rather_than_changes(engine: Engine) {
     assert!(matches!(&mode, Outcome::Rows(r) if r.cell(0, 0) == Some("")), "{mode:?}");
 }
 
+/// The commonest types, each with a value at its edge: a wrong "fits" fails on
+/// it.
+fn sources(engine: Engine) -> &'static [(&'static str, &'static str)] {
+    match engine {
+        Engine::Postgres => &[
+            ("integer", "-2147483648"),
+            ("bigint", "9223372036854775807"),
+            ("text", "repeat('x', 300)"),
+            ("character varying(20)", "repeat('x', 20)"),
+            ("boolean", "false"),
+            ("numeric(10,2)", "99999999.99"),
+            ("timestamp with time zone", "'2024-12-31 23:59:59.999999+00'"),
+            ("timestamp without time zone", "'2024-12-31 23:59:59.999999'"),
+            ("date", "'2024-12-31'"),
+            ("uuid", "'00000000-0000-0000-0000-000000000000'"),
+        ],
+        Engine::MySql => &[
+            ("int", "-2147483648"),
+            ("bigint", "9223372036854775807"),
+            ("varchar(20)", "repeat('x', 20)"),
+            ("text", "repeat('x', 300)"),
+            ("decimal(10,2)", "99999999.99"),
+            ("datetime", "'2099-12-31 23:59:59'"),
+            ("date", "'2099-12-31'"),
+            ("tinyint(1)", "-128"),
+            ("timestamp", "'2024-12-31 23:59:59'"),
+            ("double", "1.5e300"),
+        ],
+        Engine::Oracle => &[
+            ("NUMBER(10)", "9999999999"),
+            ("NUMBER(19)", "9999999999999999999"),
+            ("NUMBER(10,2)", "99999999.99"),
+            ("NUMBER", "1.5"),
+            ("VARCHAR2(20)", "RPAD('x', 20, 'x')"),
+            ("VARCHAR2(200 CHAR)", "RPAD('x', 200, 'x')"),
+            ("CHAR(1)", "'x'"),
+            ("DATE", "SYSDATE"),
+            ("TIMESTAMP(6)", "SYSTIMESTAMP"),
+            ("CLOB", "'x'"),
+        ],
+    }
+}
+
+/// The offered types that can stand as a column's type.
+fn offered(engine: Engine, version: &str) -> Vec<&'static str> {
+    let needs_length = ["VARCHAR2", "NVARCHAR2", "RAW", "varchar", "varbinary"];
+    jnana_db::Offer::of(engine, version)
+        .types
+        .iter()
+        .filter_map(|t| t.usual.first().copied().or((!needs_length.contains(&t.name)).then_some(t.name)))
+        .collect()
+}
+
+#[test]
+fn live_every_fits_and_wont_convert_of_the_list_holds() {
+    each(engines(), matrix);
+}
+
+async fn matrix(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    let drop = match engine {
+        Engine::Oracle => "DROP TABLE jnana_alter_m PURGE",
+        _ => "DROP TABLE IF EXISTS jnana_alter_m",
+    };
+    let mut wrong = Vec::new();
+    for &(from, value) in sources(engine) {
+        let create = format!("CREATE TABLE jnana_alter_m (v {from})");
+        let insert = format!("INSERT INTO jnana_alter_m (v) VALUES ({value})");
+        let fresh = [create.as_str(), insert.as_str()];
+        made(&session, drop, &fresh).await;
+        let base = read(&conn, engine, "jnana_alter_m").await;
+        for to in offered(engine, &base.version) {
+            let mut d = Draft::of(base.clone());
+            let v = line(&d, "v");
+            let fit = d.type_fit(v, to, &jnana_db::FitContext::default());
+            let expected = match fit {
+                jnana_db::TypeFit::Fits => true,
+                jnana_db::TypeFit::WontConvert(_) => false,
+                _ => continue,
+            };
+            d.set_column_type(v, to);
+            if d.is_unchanged() {
+                continue;
+            }
+            let Some(alter) = d.plan().expect("a plan").steps.pop() else { continue };
+            // PostgreSQL undoes it; elsewhere a change that was taken needs
+            // the table again. MariaDB runs it as Apply would, in strict mode.
+            if engine == Engine::Postgres {
+                run(&session, "BEGIN").await;
+            }
+            if engine == Engine::MySql {
+                sql(&session, "SET SESSION sql_mode = 'STRICT_ALL_TABLES'").await;
+            }
+            let outcome = run(&session, &alter.sql).await;
+            let taken = !matches!(outcome, Outcome::Error(_));
+            if engine == Engine::Postgres {
+                run(&session, "ROLLBACK").await;
+            } else if taken {
+                made(&session, drop, &fresh).await;
+            }
+            if taken != expected {
+                wrong.push(format!("{from} to {to}: {fit:?}, but {outcome:?}"));
+            }
+        }
+    }
+    sql(&session, drop).await;
+    assert!(wrong.is_empty(), "{engine:?}:\n{}", wrong.join("\n"));
+}
+
 #[test]
 fn live_a_new_not_null_column_on_rows() {
     each(engines(), new_not_null);

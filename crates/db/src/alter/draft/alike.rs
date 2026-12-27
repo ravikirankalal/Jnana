@@ -91,7 +91,7 @@ fn type_of(engine: Engine, type_sql: &str) -> String {
 
 /// Whether the server's type is the one asked for. Oracle adds the unit of a
 /// length (`(40 CHAR)`) where none was typed.
-fn same_type(engine: Engine, wanted: &str, there: &str) -> bool {
+pub(in crate::alter) fn same_type(engine: Engine, wanted: &str, there: &str) -> bool {
     let (wanted, mut there) = (type_of(engine, wanted), type_of(engine, there));
     if engine == Engine::Oracle && !wanted.ends_with(" char)") && !wanted.ends_with(" byte)") {
         there = there.replace(" char)", ")").replace(" byte)", ")");

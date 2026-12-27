@@ -7,7 +7,7 @@
 use super::table::Limits;
 
 /// A type's name without its size, in the spelling `format_type` uses.
-fn postgres_name(type_sql: &str) -> String {
+pub(super) fn postgres_name(type_sql: &str) -> String {
     let mut plain = String::new();
     let mut depth = 0;
     for c in type_sql.trim().chars() {
@@ -76,7 +76,7 @@ fn family(name: &str, limits: &Limits) -> Option<Family> {
 }
 
 /// A domain's base type, else the name itself.
-fn base(mut name: String, limits: &Limits) -> String {
+pub(super) fn postgres_base(mut name: String, limits: &Limits) -> String {
     // A domain over a domain; bounded, whatever the list says.
     for _ in 0..8 {
         match limits.type_bases.iter().find(|(t, base)| *t == name && !base.is_empty()) {
@@ -95,10 +95,10 @@ pub(crate) fn postgres_wont_convert(from: &str, to: &str, limits: &Limits) -> bo
     if from == to || cast(&from, &to) {
         return false;
     }
-    let (mut a, mut b) = (base(from, limits), base(to, limits));
+    let (mut a, mut b) = (postgres_base(from, limits), postgres_base(to, limits));
     // An array converts as its elements do.
     while let (Some(x), Some(y)) = (a.strip_suffix("[]"), b.strip_suffix("[]")) {
-        (a, b) = (base(x.to_string(), limits), base(y.to_string(), limits));
+        (a, b) = (postgres_base(x.to_string(), limits), postgres_base(y.to_string(), limits));
     }
     if a == b || cast(&a, &b) {
         return false;

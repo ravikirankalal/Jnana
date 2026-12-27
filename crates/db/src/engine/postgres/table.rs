@@ -102,6 +102,21 @@ WHERE oid >= 16384 AND castcontext IN ('a', 'i')",
     Ok(())
 }
 
+/// The columns of the table that a view's definition uses.
+async fn viewed_columns(m: &PgMeta, oid: u32, tracer: &Tracer) -> Result<Vec<String>> {
+    let rows = m
+        .meta_query(
+            &format!(
+                "SELECT DISTINCT a.attname FROM pg_depend d
+JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = {oid} AND d.refobjsubid > 0"
+            ),
+            tracer,
+        )
+        .await?;
+    Ok(rows.iter().map(|r| cell(r, 0)).collect())
+}
+
 /// Tables the user can't point a foreign key at.
 async fn no_references(m: &PgMeta, tracer: &Tracer) -> Result<Vec<(String, String)>> {
     let rows = m
@@ -236,6 +251,7 @@ WHERE n.nspname = {s} AND c.relname = {t}"
 
     table.limits.dependents = dependents(m, oid, tracer).await?;
     conversions(m, &mut table.limits, tracer).await?;
+    table.limits.viewed_columns = viewed_columns(m, oid, tracer).await?;
 
     let columns = m
         .meta_query(

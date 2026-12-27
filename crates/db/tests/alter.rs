@@ -780,6 +780,71 @@ fn a_new_column_that_rows_cannot_take_is_checked() {
 }
 
 #[test]
+fn each_type_of_the_list_says_how_it_suits_the_column() {
+    use jnana_db::{FitContext, KeyTarget, Risk, TypeFit, Unfit};
+    let none = FitContext::default();
+    let fit = |engine: Engine, from: &str, to: &str, context: &FitContext| {
+        let mut base = orders(engine);
+        base.columns[3].type_sql = from.into();
+        let mut d = Draft::of(base);
+        let note = id_of(&d, "note");
+        // Judged against the server's type, whatever was typed in between.
+        d.set_column_type(note, to);
+        d.type_fit(note, to, context)
+    };
+    let pg = |from: &str, to: &str| fit(Engine::Postgres, from, to, &none);
+    assert_eq!(pg("integer", "bigint"), TypeFit::Fits);
+    assert_eq!(pg("character varying(20)", "text"), TypeFit::Fits);
+    assert_eq!(pg("bigint", "integer"), TypeFit::DependsOnValues(Risk::OutOfRange));
+    assert_eq!(pg("text", "character varying(20)"), TypeFit::DependsOnValues(Risk::Longer));
+    assert_eq!(pg("numeric(10,2)", "numeric(8,2)"), TypeFit::DependsOnValues(Risk::OutOfRange));
+    assert_eq!(pg("numeric(10,2)", "numeric(12,1)"), TypeFit::DependsOnValues(Risk::Rounded));
+    assert_eq!(pg("text", "integer"), TypeFit::WontConvert(Unfit::NeedsUsing));
+    assert_eq!(pg("text", "citext"), TypeFit::Unknown);
+
+    let my = |from: &str, to: &str| fit(Engine::MySql, from, to, &none);
+    assert_eq!(my("int", "bigint"), TypeFit::Fits);
+    assert_eq!(my("int", "int unsigned"), TypeFit::DependsOnValues(Risk::OutOfRange));
+    assert_eq!(my("varchar(20)", "int"), TypeFit::DependsOnValues(Risk::Parsed));
+    assert_eq!(my("varchar(20)", "text"), TypeFit::Fits);
+    assert_eq!(my("text", "varchar(100)"), TypeFit::DependsOnValues(Risk::Longer));
+
+    let ora = |from: &str, to: &str| fit(Engine::Oracle, from, to, &none);
+    assert_eq!(ora("NUMBER(10)", "NUMBER(19)"), TypeFit::Fits);
+    assert_eq!(ora("NUMBER(10)", "NUMBER(5)"), TypeFit::DependsOnValues(Risk::HasValues));
+    assert_eq!(ora("VARCHAR2(20)", "NUMBER"), TypeFit::WontConvert(Unfit::NeedsEmpty));
+    assert_eq!(ora("VARCHAR2(20)", "VARCHAR2(10)"), TypeFit::DependsOnValues(Risk::Longer));
+    let empty = FitContext { empty: true, ..Default::default() };
+    assert_eq!(fit(Engine::Oracle, "VARCHAR2(20)", "NUMBER", &empty), TypeFit::Fits);
+
+    // A new column has no values; its default and key still count.
+    let mut d = Draft::of(orders(Engine::Postgres));
+    let added = d.add_column();
+    d.set_default(added, jnana_db::ColumnDefault::Expression("'none'".into()));
+    assert_eq!(d.type_fit(added, "text", &none), TypeFit::Fits);
+    assert_eq!(d.type_fit(added, "integer", &none), TypeFit::WontConvert(Unfit::Default));
+    let customer = id_of(&d, "customer_id");
+    let target = ForeignRef {
+        schema: "public".into(),
+        table: "customers".into(),
+        columns: vec!["id".into()],
+        on_delete: OnDelete::NoAction,
+        on_update: OnDelete::NoAction,
+    };
+    d.set_points_to(customer, Some(target));
+    let targets = [KeyTarget {
+        schema: "public".into(),
+        table: "customers".into(),
+        columns: vec!["id".into()],
+        types: vec!["bigint".into()],
+        primary: true,
+    }];
+    let context = FitContext { targets: &targets, ..Default::default() };
+    assert_eq!(d.target_type(customer, &context).as_deref(), Some("bigint"));
+    assert!(matches!(d.type_fit(customer, "text", &context), TypeFit::WontConvert(Unfit::TargetType { .. })));
+}
+
+#[test]
 fn each_engine_offers_only_what_it_has() {
     let pg = Offer::of(Engine::Postgres, "17.2");
     let my = Offer::of(Engine::MySql, "8.4.0");

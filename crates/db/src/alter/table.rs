@@ -78,6 +78,9 @@ pub struct Limits {
     /// What else hangs on a column (PostgreSQL; elsewhere keys say it all).
     #[serde(default)]
     pub dependents: Vec<Dependent>,
+    /// PostgreSQL: the columns a view uses; their type can't change.
+    #[serde(default)]
+    pub viewed_columns: Vec<String>,
     /// PostgreSQL: the database's domains with their base type, and its enums
     /// with an empty one.
     #[serde(default)]
