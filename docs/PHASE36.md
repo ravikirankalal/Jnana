@@ -1,6 +1,8 @@
 # Phase 36: the table tab's bars
 
-Board `table-result-bar` (`crates/mocks/src/table_result_bar.rs`). **Waits for approval.**
+Board `table-result-bar` (`crates/mocks/src/table_result_bar.rs`). **Approved 27 Dec 2026** (the user: "Looks right").
+
+**Built** in the table tab: the commands on the result's tabs (`QueryTab::result_commands`, one builder that a query tab can use too), the line under the rows, and the table tab's buttons at a fixed size. Still asked of the user, so not done: whether a query tab's commands move up too, and whether the sliding label goes from the other bars (the list below).
 
 The user, 27 Dec 2026:
 

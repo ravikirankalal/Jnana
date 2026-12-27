@@ -31,8 +31,15 @@ impl ResultsControls {
             EditAvailability::Disabled(reason) => (false, reason.to_string(), None),
             _ => (true, "Edit rows".into(), None),
         };
-        // DS22 part 1: an icon button at rest; unavailable, it says why.
-        let button = jnana_ui::IconButton::in_bar("edit-mode", AppIcon::Write, "Edit")
+        // DS22 part 1: an icon button at rest; unavailable, it says why. On a
+        // table tab's result tabs it keeps its size (phase 36); a query
+        // tab's line under the result is as it was.
+        let button = if divider {
+            jnana_ui::IconButton::in_bar("edit-mode", AppIcon::Write, "Edit")
+        } else {
+            jnana_ui::IconButton::in_bar_end("edit-mode", AppIcon::Write, "Edit")
+        };
+        let button = button
             .pressed(self.editing)
             .expanded(self.editing)
             .tooltip(if self.editing { "Leave edit mode" } else { "Edit rows" })

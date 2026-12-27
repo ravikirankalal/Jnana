@@ -221,8 +221,11 @@ fn a_failed_table_load_shows_in_place_of_the_grid_with_retry(cx: &mut TestAppCon
     assert_eq!(problem.title, "Couldn’t load orders");
     assert_eq!(problem.error.as_deref(), Some("ERROR: permission denied for table orders"));
     assert!(tab.read_with(cx, |t, cx| t.table_run_pending(cx)), "Run carries its dot");
-    // Nothing for the path row while no rows are shown.
-    assert!(cx.update(|window, cx| tab.update(cx, |t, cx| t.render_path_actions(window, cx).is_none())));
+    // No commands while no rows are shown: there is nothing to act on.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("table-result-commands").is_none() && window.try_find("raw-results").is_none());
+    });
     // Retry runs the table query again.
     let before = tab.read_with(cx, |t, _| t.run_requests().len());
     cx.update(|window, cx| tab.update(cx, |t, cx| t.retry_table_load(window, cx)));
@@ -2359,10 +2362,34 @@ mod table_tab_states {
         vcx.run_until_parked();
         // (`is_find_open` is the editor's Find in SQL; this is the results'.)
         assert!(tab.read_with(&vcx, |t, cx| t.results_controls().read(cx).find_bar().read(cx).is_open()), "find in results is open");
-        // The shell draws the path row; here the tab's own actions are drawn
-        // to check the field is among them.
-        let actions = tab.update_in(&mut vcx, |t, window, cx| t.render_path_actions(window, cx).is_some());
-        assert!(actions, "the path row's actions, with the find field, show with rows");
+        // Phase 36: the field opens on the line under the rows, and the
+        // commands stand with the result's tabs.
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("table-result-commands").is_some());
+        });
+    }
+
+    /// Phase 36: the commands are those of what is in front.
+    #[gpui_kit::test]
+    fn the_commands_stand_with_the_result_and_go_with_activity(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, two_rows());
+        let events = rows(0, "SELECT * FROM public.users LIMIT 100;", &[("id", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
+        vcx.run_until_parked();
+        let there = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                ["edit-mode", "raw-results", "copy-results", "export"].map(|id| window.try_find(id).is_some())
+            })
+        };
+        assert_eq!(there(&mut vcx), [true; 4]);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        vcx.run_until_parked();
+        assert_eq!(there(&mut vcx), [false; 4], "nothing to act on");
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(there(&mut vcx), [true; 4]);
     }
 
 }

@@ -1,8 +1,9 @@
 //! A table tab is for viewing data (phase 22, board TT): its result section
 //! is the whole tab. No editor, splitter, output tab bar or Messages; a load
 //! that didn't work says so in place of the grid (TT12, TT13), with Retry
-//! and Copy error; the run time and the result's commands sit in the path
-//! row, which the shell draws with [`QueryTab::render_path_actions`].
+//! and Copy error; the result's commands stand at the end of the result's
+//! tabs, and the run time, find and what was copied on the line under the
+//! rows (phase 36).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::notification::Notification;
@@ -14,9 +15,10 @@ use gpui_kit::{
 use jnana_connections::ConnectionRegistry;
 use jnana_db::fmt;
 use jnana_ui::{AppIcon, IconButton, ProgressBar};
+use jnana_ui::system::BottomLine;
 use jnana_ui::actions::{FindInResults, OpenStatements, RunScript, RunStatement, RunTableQuery, ToggleRawResults};
 
-use super::{OutputBody, QueryTab, TABLE_TAB_CONTEXT, loading_state, selected_rows};
+use super::{OutputBody, QueryTab, TABLE_TAB_CONTEXT, loading_state};
 use crate::table_load::{LoadProblem, LoadProblemKind, load_problem};
 
 impl QueryTab {
@@ -56,65 +58,34 @@ impl QueryTab {
         }
     }
 
-    /// The path row's right end in a table tab (TT3): the run time, Edit,
-    /// Raw, Copy ▾ and Export…. `None` in a query tab and while no rows are
-    /// shown. The shell adds the divider and Open as query after it.
-    pub fn render_path_actions(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.table.as_ref()?;
-        // The result's commands go with the result, not with Activity.
+    /// The commands of the result in front, for the end of the result's tabs
+    /// (phase 36): `None` with Activity in front or while no rows are shown.
+    fn front_commands(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.activity_front {
             return None;
         }
-        // A tab opened from Activity: its own rows and find; no run time and
-        // no Edit, whatever the latest load came to.
-        let opened = self.opened_front().map(|o| (o.grid.clone(), self.opened_find()));
-        let (table, find, elapsed) = match opened {
-            Some((grid, find)) => (grid, find?, None),
+        // Rows opened from Activity are their own, and read only, whatever
+        // the latest load came to.
+        let (grid, edit) = match self.opened_front() {
+            Some(opened) => (opened.grid.clone(), false),
             None => {
                 if self.load_problem().is_some() {
                     return None;
                 }
-                let output = self.outputs.get(self.selected_output)?;
-                let OutputBody::Rows(table) = &output.body else { return None };
-                (table.clone(), self.results_ui.read(cx).find_bar().clone(), Some(output.elapsed))
+                let OutputBody::Rows(grid) = &self.outputs.get(self.selected_output)?.body else { return None };
+                (grid.clone(), true)
             }
         };
-        let theme = cx.theme().clone();
-        let n = table.read(cx).delegate().row_count();
-        let selected = selected_rows(table.read(cx), false).len();
-        let raw = self.raw;
-        Some(
-            h_flex()
-                .id("table-path-actions")
-                .test_support()
-                .flex_none()
-                .gap_1()
-                .items_center()
-                // Find in results (⌘F from anywhere in the tab, TT15): its
-                // field opens here, at the row's start; closed it draws nothing.
-                .when(!raw, |row| row.child(find))
-                .when_some(elapsed.filter(|_| self.running.is_none()), |row, elapsed| {
-                    row.child(
-                        div()
-                            .px_1()
-                            .text_size(rems(0.8))
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(fmt::duration(elapsed))),
-                    )
-                })
-                .children(elapsed.and_then(|_| self.results_ui.update(cx, |c, cx| c.render_edit_toggle(false, cx))))
-                .child(
-                    IconButton::in_bar("raw-results", AppIcon::RawText, "Raw")
-                        .pressed(raw)
-                        .tooltip(if raw { "Show the grid" } else { "Show raw results" })
-                        .shortcut(Box::new(ToggleRawResults), Some(jnana_ui::actions::QUERY_CONTEXT))
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
-                )
-                .children(self.render_bar_copy(n, selected, cx))
-                .child(self.render_bar_export(cx))
-                .into_any_element(),
-        )
+        Some(self.result_commands(&grid, edit, cx))
+    }
+
+    /// How long the rows shown took; `None` while a run goes.
+    fn rows_took(&self) -> Option<SharedString> {
+        if self.running.is_some() || self.load_problem().is_some() {
+            return None;
+        }
+        let output = self.outputs.get(self.selected_output)?;
+        matches!(output.body, OutputBody::Rows(_)).then(|| fmt::duration(output.elapsed).into())
     }
 
     /// A table tab: the strips that speak for agents and the session (full
@@ -137,6 +108,11 @@ impl QueryTab {
         // A tab opened from Activity draws itself, its own Raw included.
         let opened = self.render_opened(window, cx);
         let raw = if opened.is_none() && !front && self.raw { self.render_raw(window, cx) } else { None };
+        // The line under the raw text says what the line under the rows does.
+        let raw = raw.map(|raw| {
+            let line = BottomLine::new().hint(self.rows_took()).end(self.copied_words(cx));
+            v_flex().size_full().child(div().flex_1().min_h_0().child(raw)).child(line).into_any_element()
+        });
         let body = match opened.or(raw) {
             Some(shown) => shown,
             // Activity takes the whole area: no edit strip, no paging line.
@@ -152,9 +128,19 @@ impl QueryTab {
                     .loaded_at(cx)
                     .filter(|_| self.came_back)
                     .map(|at| SharedString::from(format!("from {}", at.format("%H:%M"))));
+                let took = match (from, self.rows_took()) {
+                    (Some(from), Some(took)) => Some(SharedString::from(format!("{from} · {took}"))),
+                    (from, took) => from.or(took),
+                };
+                // Find in results (⌘F from anywhere in the tab, TT15) opens at
+                // the line's end; closed it draws nothing.
+                let end = self.rows_took().is_some().then(|| {
+                    let find = self.results_ui.read(cx).find_bar().clone();
+                    h_flex().gap_1().items_center().child(find).children(self.copied_words(cx)).into_any_element()
+                });
                 let (above, below) = self.results_ui.update(cx, |c, cx| {
                     c.set_commit_waiter(waiter);
-                    (c.render_above(cx), c.render_below(from, None, cx))
+                    (c.render_above(cx), c.render_below(took, end, cx))
                 });
                 v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(grid)).child(below).into_any_element()
             }
@@ -167,7 +153,8 @@ impl QueryTab {
         let running = self.running.is_some();
         let load_failed = self.load_problem().is_some();
         let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(load_failed, cx));
-        let tabs = self.result_tabs(None, cx);
+        let commands = self.front_commands(cx);
+        let tabs = self.result_tabs(commands, cx);
         let trail = self.render_trail(cx);
         v_flex()
             .key_context(jnana_ui::actions::QUERY_CONTEXT)
@@ -339,14 +326,14 @@ impl QueryTab {
                 h_flex()
                     .gap_1()
                     .child(
-                        IconButton::in_bar("table-retry", AppIcon::Refresh, "Retry")
+                        IconButton::in_bar_end("table-retry", AppIcon::Refresh, "Retry")
                             .primary()
                             .tooltip(retry_tip)
                             .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.retry_table_load(window, cx))),
                     )
                     .child(
-                        IconButton::in_bar("table-copy-error", AppIcon::Copy, "Copy error")
+                        IconButton::in_bar_end("table-copy-error", AppIcon::Copy, "Copy error")
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                     ),
             )

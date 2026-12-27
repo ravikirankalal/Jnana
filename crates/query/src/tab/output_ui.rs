@@ -229,38 +229,75 @@ impl QueryTab {
             .into_any_element()
     }
 
-    /// Copy in a table tab's path row (DS22 part 1): the bar button copies
-    /// as last chosen; its ▾ ("Copy as…") holds the menu. After a copy it
-    /// says what it copied, as in a query tab.
-    pub(crate) fn render_bar_copy(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
-        if self.copied.is_some() {
-            return vec![self.render_copy_button(total, selected, cx)];
-        }
-        vec![
-            jnana_ui::system::IconButton::in_bar("copy-results", AppIcon::Copy, "Copy")
+    /// What acts on a result, as icons that never grow (phase 36): Edit when
+    /// `edit` (the table's own rows can be, or it says why not), Raw, Copy
+    /// with its ▾, Export…. A table tab's stand at the end of its result's
+    /// tabs.
+    pub(super) fn result_commands(&mut self, grid: &Entity<TableState<ResultsGrid>>, edit: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let rows = grid.read(cx).delegate().row_count();
+        let selected = selected_rows(grid.read(cx), false).len();
+        let edit = edit.then(|| self.results_ui.update(cx, |c, cx| c.render_edit_toggle(false, cx))).flatten();
+        let raw = self.raw;
+        // Copies as last chosen; just after, a tick (the words stand under
+        // the rows).
+        let copy = match &self.copied {
+            Some((said, _)) => jnana_ui::system::IconButton::in_bar_end("copy-results", AppIcon::Copied, said.clone())
+                .tone(jnana_ui::Tone::Success)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.copied = None;
+                    cx.notify();
+                })),
+            None => jnana_ui::system::IconButton::in_bar_end("copy-results", AppIcon::Copy, "Copy")
                 .shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT))
-                .on_click(cx.listener(|this, _, window, cx| this.copy_results(None, CopyScope::Remembered, window, cx)))
-                .into_any_element(),
-            jnana_ui::system::IconButton::menu_part("copy-as", "Copy as…", self.copy_menu(total, selected, cx)).into_any_element(),
-        ]
+                .on_click(cx.listener(|this, _, window, cx| this.copy_results(None, CopyScope::Remembered, window, cx))),
+        };
+        let export = jnana_ui::system::IconButton::in_bar_end("export", AppIcon::Export, "Export…");
+        let export = if self.exporting { export.disabled_because("exporting") } else { export };
+        let entity = cx.entity().downgrade();
+        let export = export.dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            for format in ExportFormat::ALL {
+                let entity = entity.clone();
+                menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
+                    _ = entity.update(cx, |this, cx| this.export(format, window, cx));
+                }));
+            }
+            menu
+        });
+        h_flex()
+            .id("table-result-commands")
+            .test_support()
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .children(edit)
+            .child(
+                jnana_ui::system::IconButton::in_bar_end("raw-results", AppIcon::RawText, "Raw")
+                    .pressed(raw)
+                    .tooltip(if raw { "Show the grid" } else { "Show raw results" })
+                    .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
+            )
+            .child(copy)
+            .child(jnana_ui::system::IconButton::menu_part("copy-as", "Copy as…", self.copy_menu(rows, selected, cx)))
+            .child(export)
+            .into_any_element()
     }
 
-    /// Export… in a table tab's path row: a bar button opening the formats.
-    pub(crate) fn render_bar_export(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let entity = cx.entity().downgrade();
-        let button = jnana_ui::system::IconButton::in_bar("export", AppIcon::Export, "Export…");
-        let button = if self.exporting { button.disabled_because("exporting") } else { button };
-        button
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                for format in ExportFormat::ALL {
-                    let entity = entity.clone();
-                    menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
-                        _ = entity.update(cx, |this, cx| this.export(format, window, cx));
-                    }));
-                }
-                menu
-            })
-            .into_any_element()
+    /// What was just copied, in words, for the line under the rows.
+    pub(super) fn copied_words(&self, cx: &App) -> Option<gpui_kit::AnyElement> {
+        let (said, _) = self.copied.as_ref()?;
+        Some(
+            div()
+                .id("copy-said")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(said.clone())
+                .px_1()
+                .text_xs()
+                .text_color(jnana_ui::Tone::Success.fg(cx))
+                .child(said.clone())
+                .into_any_element(),
+        )
     }
 
     /// The Copy menu: which rows, the format (choosing one copies), column

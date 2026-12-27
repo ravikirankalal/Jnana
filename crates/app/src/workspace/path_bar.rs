@@ -16,7 +16,7 @@ impl Workspace {
     /// part brightest; the schema opens a menu that switches the session's
     /// schema. The editor's tools (Format SQL, Word wrap, Find), then
     /// Cancel, Explain and Run sit at the row's right end.
-    fn render_location(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.active_tab()?.clone();
         let id = tab.read(cx).connection(cx)?;
         let connections = ConnectionRegistry::global(cx).read(cx);
@@ -121,24 +121,19 @@ impl Workspace {
             (tab.is_word_wrap(), tab.is_find_open(cx))
         };
         // Phase 22 (TT3): a table tab has no editor, so no editor tools or
-        // Run file; its row ends with the tab's own actions (run time, Edit,
-        // Raw, Copy ▾, Export…), a divider, then Open as query.
+        // Run file. Its row ends with what is about the table (phase 36): the
+        // result's own commands stand on the result's tabs.
         let tools = if tab.read(cx).is_table_tab() {
-            let actions = tab.update(cx, |tab, cx| tab.render_path_actions(window, cx));
-            let has_actions = actions.is_some();
             h_flex()
                 .flex_none()
                 .gap_1()
                 .items_center()
-                .children(actions)
-                // 1px: the hairline between the tab's actions and Open as query.
-                .when(has_actions, |row| row.child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border)))
                 .child(
-                    IconButton::in_bar("show-schema", AppIcon::SchemaMap, "Show schema")
+                    IconButton::in_bar_end("show-schema", AppIcon::SchemaMap, "Show schema")
                         .on_click(self.listener_for(ShellCommand::ShowSchema, cx)),
                 )
                 .child(
-                    IconButton::in_bar("open-as-query", AppIcon::Query, "Open as query")
+                    IconButton::in_bar_end("open-as-query", AppIcon::Query, "Open as query")
                         .hue(jnana_ui::Accent::TabQuery)
                         .tooltip("Open as query · the table query in a new query tab, not run")
                         .on_click(cx.listener(|this, _, window, cx| this.open_as_query(window, cx))),
@@ -328,7 +323,7 @@ impl Workspace {
             }))
             // The split's edge is moved with the keys too.
             .on_key_up(cx.listener(|this, _, _, cx| this.save_split(cx)))
-            .children(self.render_location(window, cx))
+            .children(self.render_location(cx))
             .children(self.render_apply_notice(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(restore_card);

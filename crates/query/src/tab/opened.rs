@@ -361,9 +361,11 @@ impl QueryTab {
         let again = run_again.then(|| {
             IconButton::labelled("run-opened-again", AppIcon::Run, "Run again").on_click(cx.listener(|this, _, window, cx| this.run_opened_again(window, cx)))
         });
-        // A table tab's find, Raw, Copy and Export are in its path row.
+        // A table tab's Raw, Copy and Export stand on its result's tabs; its
+        // line has find and what was copied.
         let end = if self.is_table_tab() {
-            h_flex().gap_1().items_center().children(again).into_any_element()
+            let find = (!is_raw).then_some(find);
+            h_flex().gap_1().items_center().children(find).children(self.copied_words(cx)).children(again).into_any_element()
         } else {
             let status = self.render_status(window, cx);
             let end = h_flex().gap_1().items_center().when(!is_raw, |row| row.child(find));

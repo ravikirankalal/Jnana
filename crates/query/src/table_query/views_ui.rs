@@ -189,7 +189,7 @@ impl ResultsControls {
         let open = self.views_open && self.views_menu.is_some();
         let toggle = cx.entity().downgrade();
         let menu = self.views_menu.clone();
-        let trigger = IconButton::in_bar("table-views", AppIcon::History, "Views")
+        let trigger = IconButton::in_bar_end("table-views", AppIcon::History, "Views")
             .tooltip(format!("Recent views of {name}"))
             .shortcut(Box::new(jnana_ui::actions::PreviousView), Some(jnana_ui::actions::TABLE_CONTEXT))
             .expanded(open);
