@@ -137,7 +137,7 @@ impl EditSchemaTab {
         if !plan.deletes_values() && !production {
             return None;
         }
-        let changes: Vec<&Change> = plan.steps.iter().flat_map(|step| &step.changes).collect();
+        let changes: Vec<&Change> = plan.steps.iter().flat_map(|step| &step.changes).filter(|change| words::is_the_users(change)).collect();
         let dropped: Vec<&str> = changes
             .iter()
             .filter_map(|change| match change {
@@ -284,7 +284,7 @@ impl EditSchemaTab {
         let mut changed_from = None;
         let said: (Tone, String) = match &report.outcome {
             ApplyOutcome::Applied => {
-                let count = plan.steps.iter().map(|step| step.changes.len()).sum();
+                let count = words::users_changes(&plan);
                 changed_from = Some(self.name.clone());
                 self.name = plan.table.clone().into();
                 self.draft = None;
@@ -343,8 +343,7 @@ impl EditSchemaTab {
         };
         // What ran is part of the table now, however the server wrote it back.
         if report.outcome != ApplyOutcome::Applied && !plan.all_or_nothing {
-            let done = plan.steps.iter().zip(&report.steps).filter(|(_, state)| matches!(state, StepState::Done { .. }));
-            self.ran = done.flat_map(|(step, _)| step.lines.iter().copied()).collect();
+            self.ran = report.done_lines(&plan);
         }
         // Without an answer a new table may be there: it is looked for first.
         if matches!(report.outcome, ApplyOutcome::Unknown { .. }) && self.is_new_table() {

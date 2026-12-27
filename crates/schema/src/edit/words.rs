@@ -6,7 +6,8 @@
 
 use jnana_db::Engine;
 use jnana_db::alter::{
-    Change, CheckAnswer, CheckWhat, ConflictWhy, Draft, DraftCheck, DraftLine, Effect, KeyKind, KeyRole, OnDelete, ProblemWhat, RebaseNote, Rights,
+    AlterPlan, Change, CheckAnswer, CheckWhat, ConflictWhy, DependentKind, Draft, DraftCheck, DraftLine, Effect, KeyKind, KeyRole, OnDelete, ProblemWhat,
+    RebaseNote, Rights,
 };
 use jnana_ui::system::{DiffKind, Tone};
 
@@ -73,6 +74,29 @@ fn role(role: KeyRole) -> &'static str {
     }
 }
 
+/// Whether the user made it: what only goes with a dropped column is said,
+/// not counted.
+pub(super) fn is_the_users(change: &Change) -> bool {
+    !matches!(change, Change::DropDependent { .. })
+}
+
+/// How many changes of the user's the plan makes.
+pub(super) fn users_changes(plan: &AlterPlan) -> usize {
+    plan.steps.iter().flat_map(|step| &step.changes).filter(|change| is_the_users(change)).count()
+}
+
+fn dependent(kind: DependentKind) -> &'static str {
+    match kind {
+        DependentKind::Index => "index",
+        DependentKind::Constraint => "constraint",
+        DependentKind::Statistics => "statistics",
+        DependentKind::Sequence => "sequence",
+        DependentKind::Policy => "policy",
+        DependentKind::Trigger => "trigger",
+        DependentKind::GeneratedColumn => "generated column",
+    }
+}
+
 /// One change of the plan, in words.
 pub(super) fn change(draft: &Draft, change: &Change) -> (DiffKind, String) {
     use DiffKind::{Delete, Edit, Insert};
@@ -108,6 +132,7 @@ pub(super) fn change(draft: &Draft, change: &Change) -> (DiffKind, String) {
         Change::AddKey { name, role: what, .. } => (Insert, format!("Add {} {name}", role(*what))),
         Change::DropKey { name, role: what, .. } => (Delete, format!("Drop {} {name}", role(*what))),
         Change::RenameKey { from, to } => (Edit, format!("Rename {from} to {to}")),
+        Change::DropDependent { kind, name, .. } => (Delete, format!("Also drops the {} {name}, which uses it.", dependent(*kind))),
     }
 }
 
@@ -129,7 +154,8 @@ pub(super) fn effect(effect: &Effect, all_or_nothing: bool) -> (Tone, String) {
             (if *writes_wait { Tone::Warning } else { Tone::Muted }, format!("Copies the table{size}; it can be read meanwhile, and {writes}"))
         }
         Effect::ReadsTable { .. } =>(Tone::Warning, "Reads the whole table; writes wait meanwhile".into()),
-        Effect::BlocksWrites => (Tone::Warning, "Writes to the table wait until it is built".into()),
+        Effect::WillBeRefused { kind, name, .. } => (Tone::Danger, format!("Will be refused: the {} {name} uses it.", dependent(*kind))),
+        Effect::BlocksWrites =>(Tone::Warning, "Writes to the table wait until it is built".into()),
     }
 }
 

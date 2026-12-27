@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui_kit::{Context, SharedString, Task};
 use jnana_connections::ForeignKeys;
 use jnana_db::MetaError;
-use jnana_db::alter::{Draft, KeyKind, KeyTarget, LineId, NewKey, Offer, RebaseNote, TableSchema};
+use jnana_db::alter::{Draft, KeyTarget, Offer, RebaseNote, TableSchema};
 
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
@@ -83,12 +83,6 @@ impl EditSchemaTab {
         let next = match self.draft.take() {
             None if self.name.is_empty() => Draft::new_table(now),
             None => Draft::of(now),
-            // Its CREATE TABLE ran and something after it didn't.
-            Some(draft) if draft.is_new_table() && !self.name.is_empty() => {
-                self.ran.clear();
-                self.history.clear();
-                after_creating(&draft, now)
-            }
             Some(draft) if self.ran.is_empty() && same_table(draft.base(), &now) => draft,
             Some(draft) => {
                 let rebased = draft.onto_after(now, &std::mem::take(&mut self.ran));
@@ -169,57 +163,6 @@ impl EditSchemaTab {
     pub(super) fn is_reading(&self) -> bool {
         self.reading.task.is_some()
     }
-}
-
-/// The draft of a new table once the table is there: what of it the server
-/// doesn't have yet (comments, keys, indexes) as changes to that table.
-fn after_creating(wanted: &Draft, now: TableSchema) -> Draft {
-    let mut draft = Draft::of(now);
-    if draft.comment().is_none()
-        && let Some(comment) = wanted.comment()
-    {
-        draft.set_comment(comment);
-    }
-    let named = |draft: &Draft, name: &str| draft.columns().iter().find(|column| column.value.name.eq_ignore_ascii_case(name)).map(|column| column.id);
-    for column in wanted.columns() {
-        if let (Some(comment), Some(id)) = (&column.value.comment, named(&draft, &column.value.name))
-            && draft.column(id).is_some_and(|there| there.value.comment.is_none())
-        {
-            draft.set_column_comment(id, comment);
-        }
-    }
-    for key in wanted.keys() {
-        let columns: Vec<(LineId, bool)> = key
-            .value
-            .columns
-            .iter()
-            .filter_map(|c| Some((named(&draft, &wanted.column(c.column)?.value.name)?, c.descending)))
-            .collect();
-        let name = wanted.key_name(key.id);
-        // There under its name, or under one the server chose.
-        let there = draft.keys().iter().any(|there| {
-            there.value.name.eq_ignore_ascii_case(&name)
-                || (std::mem::discriminant(&there.value.kind) == std::mem::discriminant(&key.value.kind)
-                    && there.value.columns.iter().map(|c| c.column).eq(columns.iter().map(|(id, _)| *id)))
-        });
-        if there {
-            continue;
-        }
-        let what = match &key.value.kind {
-            KeyKind::Primary => NewKey::Primary,
-            KeyKind::Unique => NewKey::Unique,
-            KeyKind::Foreign(to) => NewKey::Foreign(to.clone()),
-            KeyKind::Check(_) => NewKey::Check,
-            KeyKind::Index { .. } => NewKey::Index,
-        };
-        let id = draft.add_key(what);
-        draft.set_key_name(id, &key.value.name);
-        draft.set_key_columns(id, &columns);
-        if let KeyKind::Check(condition) = &key.value.kind {
-            draft.set_check(id, condition);
-        }
-    }
-    draft
 }
 
 /// Whether the server's table is the one the draft was made on; its

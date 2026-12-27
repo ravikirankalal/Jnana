@@ -37,7 +37,10 @@ fn made_at(tab: &EditSchemaTab, step: &AlterStep, change: &Change) -> At {
     };
     let at = |found: Option<(Sheet, usize)>, cell| found.map(|(sheet, row)| grid::at(sheet, row, cell));
     let found = match change {
-        Change::AddColumn { column: c, .. } | Change::DropColumn { column: c } | Change::MoveColumn { column: c, .. } => at(column(c), grid::NAME),
+        Change::AddColumn { column: c, .. }
+        | Change::DropColumn { column: c }
+        | Change::DropDependent { column: c, .. }
+        | Change::MoveColumn { column: c, .. } => at(column(c), grid::NAME),
         Change::RenameColumn { to, .. } => at(column(to), grid::NAME),
         Change::ColumnType { column: c, .. } => at(column(c), grid::KIND),
         Change::NotNull { column: c, .. } => at(column(c), grid::NOT_NULL),
@@ -77,8 +80,13 @@ impl EditSchemaTab {
         if self.was_primary(column) {
             warnings.push((Tone::Danger, words::PRIMARY_GOES.to_string()));
         }
+        // Where the plan already says what will refuse the drop, it has said it.
+        let refusal_known = self.plan.as_ref().and_then(|plan| plan.as_ref().ok()).is_some_and(|plan| {
+            let mut effects = plan.steps.iter().flat_map(|step| &step.effects);
+            effects.any(|effect| matches!(effect, Effect::WillBeRefused { column: c, .. } if c == column))
+        });
         let tables = self.pointing_at(column, cx);
-        if !tables.is_empty() {
+        if !tables.is_empty() && !refusal_known {
             warnings.push((Tone::Warning, words::refused_drop(&tables)));
         }
         warnings
@@ -94,6 +102,15 @@ impl EditSchemaTab {
             _ => None,
         };
         if let Some(column) = &dropped {
+            // Nothing is more serious than that it won't happen.
+            let refused = plan.and_then(|plan| {
+                let mut effects = plan.steps.iter().flat_map(|step| &step.effects);
+                let found = effects.find(|effect| matches!(effect, Effect::WillBeRefused { column: c, .. } if c == column))?;
+                Some(words::effect(found, plan.all_or_nothing).1)
+            });
+            if refused.is_some() {
+                return refused;
+            }
             if let Some((_, words)) = self.goes_with(column, cx).into_iter().next() {
                 return Some(words);
             }
@@ -206,7 +223,7 @@ impl EditSchemaTab {
             _ => "no changes".into(),
         };
 
-        let changes = self.runnable().map_or(0, |plan| plan.steps.iter().map(|step| step.changes.len()).sum::<usize>());
+        let changes = self.runnable().map_or(0, words::users_changes);
         let action = if new_table {
             "Create table".to_string()
         } else if self.applying.left_done() && changes > 0 {
