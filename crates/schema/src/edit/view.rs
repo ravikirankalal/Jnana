@@ -64,6 +64,8 @@ impl EditSchemaTab {
         }
         let says = match &no_right {
             Some(why) => format!("{why} You can draft and copy the SQL."),
+            // Its lines aren't changes to anything yet.
+            None if self.is_new_table() => "New table".to_string(),
             None => words::counted(changes, "change", "changes"),
         };
         let mut status = DraftStatus::new(ID, says);

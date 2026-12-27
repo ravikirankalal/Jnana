@@ -305,11 +305,21 @@ impl EditSchemaTab {
             })
             .on_stop(move |_, _, cx| _ = on_stop.update(cx, |this, cx| this.stop(cx)));
 
-        let nothing = match (new_table, self.plan.as_ref()) {
-            (true, _) => "The CREATE TABLE is written here as soon as the table has a name.",
-            (false, Some(Err(_))) => "A marked cell has to be completed first.",
-            (false, _) => "Change a cell, and the SQL that does it is written here. It runs only when you apply it.",
+        // A draft the user touched says what is still missing.
+        let missing = match (&self.plan, draft) {
+            (Some(Err(problems)), Some(draft)) if self.changes() > 0 => {
+                let found = problems.iter().find(|problem| self.cursor.pending != Some(problem.line));
+                found.map(|problem| words::problem(draft, problem))
+            }
+            _ => None,
         };
+        let nothing = missing.unwrap_or_else(|| {
+            let words = match new_table {
+                true => "The CREATE TABLE is written here as soon as the table has a name.",
+                false => "Change a cell, and the SQL that does it is written here. It runs only when you apply it.",
+            };
+            words.to_string()
+        });
         let mut plan = ChangePlan::new("edit-schema-plan", steps).nothing("Nothing to run", nothing);
         if let Some(shown) = &shown
             && !shown.plan.is_empty()
@@ -371,11 +381,7 @@ impl EditSchemaTab {
             return Some((Tone::Warning, why));
         }
         let draft = self.draft.as_ref()?;
-        if let Some(Err(problems)) = &self.plan
-            && let Some(problem) = problems.iter().find(|problem| self.cursor.pending != Some(problem.line))
-        {
-            return Some((Tone::Muted, words::problem(draft, problem)));
-        }
+        // What stops a plan is said where its statements would stand.
         let plan = self.runnable()?;
         if !self.server.connected(self.connection, cx) {
             return Some((Tone::Muted, "Not connected: Apply connects first.".into()));

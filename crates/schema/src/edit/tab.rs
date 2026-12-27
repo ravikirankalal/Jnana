@@ -262,6 +262,11 @@ impl EditSchemaTab {
         if let Some(Ok(plan)) = &self.plan {
             return super::words::users_changes(plan);
         }
+        // A new table's lines are never "changed": touched and without a plan,
+        // it still waits.
+        if draft.is_new_table() {
+            return usize::from(*draft != Draft::new_table(draft.base().clone()));
+        }
         let goes_with_a_column = |line| match line {
             DraftLine::Key(id) => draft.key(id).is_some_and(|key| key.dropped_with.is_some()),
             _ => false,

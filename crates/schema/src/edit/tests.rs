@@ -547,7 +547,7 @@ fn a_foreign_key_goes_on_to_what_it_points_to_and_takes_a_rule_as_sql(cx: &mut T
     p.input("total");
     p.press("enter");
     assert!(p.there("edit-schema-open"), "Points to is open");
-    assert_eq!(p.said("edit-schema-bar-says"), "Choose what it points to.");
+    assert_eq!(p.said("edit-schema-plan-nothing-description"), "Choose what it points to.");
     p.input("cour");
     p.press("enter");
     p.double_click(&key_cell("foreign", 0, 2));
@@ -641,6 +641,56 @@ fn a_type_that_wont_do_is_marked_and_counted_in_the_path_row(cx: &mut TestAppCon
     p.click("edit-schema-draft-refusal");
     p.press("enter");
     assert!(p.there("edit-schema-open"), "the press went to the type, which opens");
+}
+
+/// A kept draft can hold what no cell lets be typed: a column with no type.
+#[gpui_kit::test]
+fn a_new_table_with_a_typeless_column_says_so_and_sends_nothing(cx: &mut TestAppContext) {
+    let context = TableSchema { name: String::new(), columns: Vec::new(), keys: Vec::new(), ..orders(Rights::Allowed) };
+    let mut draft = Draft::new_table(context.clone());
+    draft.set_name("gifts");
+    let column = draft.add_column();
+    draft.set_column_name(column, "label");
+    let mut p = page_of(cx, "", context, None);
+    p.tab.update(&mut p.vcx, |tab, cx| {
+        tab.set_panel_shown(false, cx);
+        tab.set_kept_draft(&draft.to_saved(), cx);
+    });
+    p.frames();
+    assert_eq!(p.said("edit-schema-draft-says"), "New table");
+    assert!(p.there("edit-schema-draft-refusal") && p.there("edit-schema-draft-discard") && p.there("edit-schema-draft-review"));
+    assert_eq!(p.said("edit-schema-plan-nothing-description"), "It needs a type.");
+    assert!(p.tab.read_with(&p.vcx, |tab, _| tab.draft_to_save().is_some() && tab.changes() == 1));
+    assert!(p.question().is_some());
+    p.click(&cell(1, 1));
+    p.press(&format!("{SECONDARY}-enter"));
+    assert_eq!(p.shows.get(), 1);
+    p.tab.update(&mut p.vcx, |tab, cx| tab.set_panel_shown(true, cx));
+    p.frames();
+    p.press(&format!("{SECONDARY}-enter"));
+    p.click("edit-schema-bar-apply");
+    assert!(p.shop.applied.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_table_that_exists_counts_a_change_that_has_no_plan(cx: &mut TestAppContext) {
+    let mut draft = Draft::of(orders(Rights::Allowed));
+    let column = draft.add_column();
+    draft.set_column_name(column, "label");
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.tab.update(&mut p.vcx, |tab, cx| tab.set_kept_draft(&draft.to_saved(), cx));
+    p.frames();
+    assert_eq!(p.said("edit-schema-draft-says"), "1 change");
+    assert!(p.there("edit-schema-draft-refusal") && p.there("edit-schema-draft-discard"));
+    assert_eq!(p.said("edit-schema-plan-nothing-description"), "It needs a type.");
+}
+
+#[gpui_kit::test]
+fn an_untouched_new_table_says_nothing(cx: &mut TestAppContext) {
+    let context = TableSchema { name: String::new(), columns: Vec::new(), keys: Vec::new(), ..orders(Rights::Allowed) };
+    let mut p = page_of(cx, "", context, None);
+    assert!(!p.there("edit-schema-draft-says") && !p.there("edit-schema-bar-apply"));
+    assert_eq!(p.tab.read_with(&p.vcx, |tab, _| (tab.draft_to_save(), tab.changes())), (None, 0));
 }
 
 #[gpui_kit::test]

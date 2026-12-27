@@ -474,7 +474,7 @@ impl EditSchemaTab {
 }
 
 /// The cell a problem is said at.
-fn problem_cell(sheet: Sheet, what: &jnana_db::alter::ProblemWhat) -> usize {
+pub(super) fn problem_cell(sheet: Sheet, what: &jnana_db::alter::ProblemWhat) -> usize {
     use jnana_db::alter::ProblemWhat as What;
     match (sheet, what) {
         (Sheet::Table, _) => grid::TABLE_NAME,

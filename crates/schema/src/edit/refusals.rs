@@ -1,5 +1,5 @@
-//! What is known beforehand to be refused, and at which cell: from the plan,
-//! from the checks and from how a column's type fits its values.
+//! What is known beforehand to be refused, and at which cell: what a plan
+//! still misses, and from the plan, the checks and how a type fits its values.
 //!
 //! Not here: the checks themselves (`checks`), marking the cells (`sheets`),
 //! counting them in the path row (`view`).
@@ -8,6 +8,7 @@ use jnana_db::alter::{CheckWhat, DraftLine, Effect, LineState, TypeFit};
 
 use super::grid::{self, At, Part, Sheet};
 use super::offers;
+use super::sheets;
 use super::tab::EditSchemaTab;
 use super::words;
 
@@ -35,6 +36,14 @@ impl EditSchemaTab {
         }
         let mut found: Vec<Refusal> = Vec::new();
         let column = |id, cell| grid::place(draft, offer, DraftLine::Column(id)).map(|(sheet, row)| grid::at(sheet, row, cell));
+        // What is still missing stops the whole plan.
+        let problems = self.plan.as_ref().and_then(|plan| plan.as_ref().err()).map(Vec::as_slice).unwrap_or_default();
+        for problem in problems.iter().filter(|problem| self.cursor.pending != Some(problem.line)) {
+            if let Some((sheet, row)) = grid::place(draft, offer, problem.line) {
+                let at = grid::at(sheet, row, sheets::problem_cell(sheet, &problem.what));
+                found.push(Refusal { at, why: words::problem(draft, problem) });
+            }
+        }
         for check in self.found_in_the_way().into_iter().filter(|check| check.refuses) {
             let Some((sheet, row)) = grid::place(draft, offer, check.line) else { continue };
             let cell = match sheet {
