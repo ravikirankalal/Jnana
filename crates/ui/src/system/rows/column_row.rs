@@ -158,7 +158,10 @@ impl RenderOnce for ColumnRow {
                 .bottom_0()
                 .right(rems(0.375))
                 .gap_0p5()
-                .when(!selected, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                // Clear, never `invisible()`: an element with no visibility
+                // takes no press, so a screen reader's (a click at its
+                // middle) or a quick hand's lands on the row instead.
+                .when(!selected, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
                 .children(self.actions)
         });
         let leads = self.leads.map(|(table, on_go)| LeadsTo { id: part("leads"), table, on_go });
@@ -297,8 +300,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use gpui_kit::component::v_flex;
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, px};
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, TestAppContext, px};
 
     use super::*;
     use crate::system::harness;
@@ -333,6 +336,33 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("often", cx));
         assert!(folded.get(), "a click asks for the other state");
+    }
+
+    /// A press at a command's middle with no pointer having come first, as a
+    /// screen reader sends it, reaches the command, not the line.
+    #[gpui_kit::test]
+    fn a_command_out_of_sight_still_takes_a_press(cx: &mut TestAppContext) {
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let seen = said.clone();
+        let window = harness::mount_sized(cx, 400., 100., move |_, _| {
+            let (pin, choose) = (seen.clone(), seen.clone());
+            ColumnRow::new("row", "fee", "numeric")
+                .action(IconButton::new("pin", AppIcon::Pin, "Pin fee").tooltip("Pin column").named("Pin fee").on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    pin.borrow_mut().push("pin")
+                }))
+                .on_click(move |_, _, _| choose.borrow_mut().push("choose"))
+                .into_any_element()
+        });
+        let at = harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("pin").label(), Some("Pin fee"), "the line's own name, not the tooltip's");
+            window.find("pin").bounds().center()
+        });
+        harness::act(cx, window, move |window, cx| {
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+        assert_eq!(*said.borrow(), ["pin"]);
     }
 
     /// Going where a key leads is not choosing the line; in the narrowest pane

@@ -387,7 +387,10 @@ impl Inspector {
         let (choose, copy, pin) = (name.clone(), name.clone(), name.clone());
         let label = if copied { "Copied".to_string() } else { format!("Copy name {name}") };
         let copy_id = if line.upper { button_id("copy") } else { button_id("copy-name") };
+        // Each says its column: the tooltips are the same on every line.
+        let copy_said = if copied { "Copied".to_string() } else { format!("Copy name {name}") };
         let copy_button = IconButton::new(copy_id, if copied { AppIcon::Copied } else { AppIcon::Copy }, label)
+            .named(copy_said)
             .tone(if copied { Tone::Success } else { Tone::Normal })
             .tooltip(if copied { "Copied" } else { "Copy name" })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -410,6 +413,7 @@ impl Inspector {
             row = row.action(
                 IconButton::new(button_id("insert"), AppIcon::Insert, format!("Insert {name} at the cursor"))
                     .tooltip("Insert at cursor\nor double-click the name")
+                    .named(format!("Insert {name} at the cursor"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.insert_name(&insert, cx)
@@ -419,6 +423,7 @@ impl Inspector {
         let pin_button = IconButton::new(button_id("pin"), AppIcon::Pin, format!("{} {name}", if pinned { "Unpin" } else { "Pin" }))
             .pressed(pinned)
             .tooltip(if pinned { "Unpin column" } else { "Pin column" })
+            .named(format!("{} {name}", if pinned { "Unpin" } else { "Pin" }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_pin(&pin, cx)

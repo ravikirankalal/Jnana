@@ -325,9 +325,17 @@ fn a_pinned_column_stands_first_on_any_table_and_is_kept(cx: &mut TestAppContext
     history.flush();
     pane.loaded(cx, orders(14));
     pane.wait(cx, "inspector-used-c7");
-    // The button, on the chosen line.
-    pane.click(cx, "inspector-col-c9");
-    pane.click(cx, "inspector-pin-c9");
+    // Each command says its own column, and takes a press while it is out of
+    // sight, as a screen reader sends one: down and up at its middle.
+    assert_eq!(pane.said(cx, "inspector-pin-c9"), "Pin c9");
+    assert_eq!(pane.said(cx, "inspector-copy-name-c9"), "Copy name c9");
+    assert_eq!(pane.said(cx, "inspector-insert-c9"), "Insert c9 at the cursor");
+    let pin = ElementId::Name("inspector-pin-c9".into());
+    pane.act(cx, |window, cx| {
+        let at = window.find(pin).bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
     assert!(pane.there(cx, "inspector-used-c9"));
     // The menu.
     let row = ElementId::Name("inspector-col-c3".into());
