@@ -65,6 +65,8 @@ pub(super) struct Columns {
     copied: Option<(String, Task<()>)>,
     often: Vec<(String, u32)>,
     often_read: Option<Task<()>>,
+    /// History recorded something since `often` was read.
+    often_stale: bool,
     folded: bool,
     scroll: UniformListScrollHandle,
     /// The number of columns the filter's placeholder says.
@@ -82,6 +84,7 @@ impl Columns {
             copied: None,
             often: Vec::new(),
             often_read: None,
+            often_stale: false,
             folded: false,
             scroll: UniformListScrollHandle::new(),
             placeholder: 0,
@@ -173,8 +176,23 @@ impl Inspector {
         }
     }
 
+    /// History recorded something: a table with the section counts again.
+    pub(super) fn uses_changed(&mut self, cx: &mut Context<Self>) {
+        if self.details().is_some_and(|d| d.columns.len() >= MANY) {
+            self.columns.often_stale = true;
+            cx.notify();
+        }
+    }
+
+    /// Called as the pane is drawn.
+    pub(super) fn recount(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.columns.often_stale) {
+            self.load_often(cx);
+        }
+    }
+
     /// The columns used most, read from History off the main thread. Asked
-    /// when the table's columns arrive and when History records something.
+    /// when the table's columns arrive and after History recorded something.
     pub(super) fn load_often(&mut self, cx: &mut Context<Self>) {
         let Some(object) = self.object.clone() else { return };
         let (connection, schema, table) = object.clone();

@@ -90,10 +90,15 @@ WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}
 ORDER BY ORDINAL_POSITION"
         );
         let rows = self.meta_query(&sql, tracer).await?;
+        // MariaDB writes the word NULL for a nullable column without a
+        // default (a text default stands in quotes there).
+        let says_null = |r: &Vec<Option<String>>| r[4].as_deref() == Some("NULL");
+        let null_is_none = rows.iter().any(says_null) && self.is_mariadb(tracer).await;
         Ok(rows
             .into_iter()
             .map(|r| {
-                let (default, generated) = my_server_filled(r[4].clone(), r[5].as_deref());
+                let default = r[4].clone().filter(|_| !(null_is_none && says_null(&r)));
+                let (default, generated) = my_server_filled(default, r[5].as_deref());
                 ColumnInfo {
                     name: r[0].clone().unwrap_or_default(),
                     data_type: r[1].clone().unwrap_or_default(),

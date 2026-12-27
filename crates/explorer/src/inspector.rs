@@ -284,12 +284,13 @@ impl Inspector {
                 }
             }),
         ];
-        // A use recorded, or a run that names the table: counted again.
+        // A use recorded, or a run that names the table: counted again when
+        // the pane is next drawn, so a hidden one reads nothing.
         let history = jnana_connections::StatementLog::try_global(cx).and_then(|log| log.read(cx).history()).map(|history| {
             let mut changes = history.changes();
             cx.spawn(async move |this, cx| {
                 while changes.changed().await.is_ok() {
-                    if this.update(cx, |this, cx| this.load_often(cx)).is_err() {
+                    if this.update(cx, |this, cx| this.uses_changed(cx)).is_err() {
                         break;
                     }
                 }
@@ -741,6 +742,7 @@ impl Render for Inspector {
         if self.stale {
             self.ensure(cx);
         }
+        self.recount(cx);
         self.name_filter(window, cx);
         if self.place == Place::Ddl {
             self.fill_ddl(window, cx);
