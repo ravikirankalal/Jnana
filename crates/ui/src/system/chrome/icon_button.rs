@@ -50,13 +50,13 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, v_flex};
 use gpui_kit::{
     Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{CountBadge, OnClick, ProgressBar, Tone, words};
+use crate::system::{CountBadge, OnClick, ProgressBar, Tone, busy, words};
 use crate::{AppIcon, BrandMark, PopupTrigger as _};
 
 /// Where the button sits; each fixes its variant and size.
@@ -469,9 +469,9 @@ impl IconButton {
                 .ml(rems(-4. / 15.))
                 .child(Icon::new(self.icon).text_color(muted).with_size(rems(12. / 15.).to_pixels(window.rem_size())))
         } else if self.loading {
-            // Working: the kit's spinner takes the icon's place, the button is
-            // dimmed and ignores clicks.
-            button.min_w(rems(24. / 15.)).loading(true)
+            // Working: a spinner takes the icon's place, the button is dimmed
+            // and ignores clicks.
+            busy(button.w(rems(24. / 15.)).min_w(rems(24. / 15.)), None, Size::Small, !enabled)
         } else {
             // The icon and nothing else, in the same square whatever happens
             // to it: a tone (just copied) or a hue is its ink. In the title
@@ -498,8 +498,10 @@ impl IconButton {
             Some((action, context)) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
             _ => button.tooltip(tip),
         };
-        let button = clicked(button, self.on_click, self.opens);
-        let button = match self.menu {
+        // A working button takes no press: no click and no menu.
+        let loading = self.loading;
+        let button = if loading { button } else { clicked(button, self.on_click, self.opens) };
+        let button = match self.menu.filter(|_| !loading) {
             Some((anchor, items)) => {
                 let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
                 match self.on_menu_open_change {
@@ -618,6 +620,7 @@ impl RenderOnce for IconButton {
         let tinted = matches!(role, Role::Inline | Role::Header) || self.tone != Tone::Normal;
         let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx)));
         let button = Button::new(id.clone());
+        let loading = self.loading;
         let button = match self.mark {
             // Without the padding the kit gives a button with children: it
             // clips what doesn't fit, so a mark wider than the rest lost its sides.
@@ -628,13 +631,23 @@ impl RenderOnce for IconButton {
                 let glyph = div().id(SharedString::from(format!("{id}-glyph"))).test_support().flex_none();
                 button.px_0().child(glyph.child(icon.with_size(crate::RAIL_ICON)))
             }
+            None if loading => {
+                // With a child the kit would pad an icon-only button as one
+                // with words.
+                let button = match role {
+                    Role::Inline => button.size_5().p_0(),
+                    Role::Header => button.size_6().p_0(),
+                    _ => button,
+                };
+                let words = (role == Role::Labelled).then(|| self.label.clone());
+                busy(button, words, if role == Role::Inline { Size::XSmall } else { Size::Small }, !enabled)
+            }
             None => button.icon(icon),
         };
         let button = button
             .accessibility_label(name)
             .selected(pressed)
             .disabled(!enabled)
-            .loading(self.loading)
             .tab_stop(!self.keep_focus);
         let announce = self.toggle && self.expanded.is_none() && self.menu.is_none();
         let button = button.when(announce, |b| b.toggled(pressed));
@@ -643,7 +656,7 @@ impl RenderOnce for IconButton {
             Role::Labelled => {
                 // The label is the kit's own; a tone colours the words too.
                 let tone = self.tone;
-                let b = button.small().h(rems(24. / 15.)).label(self.label.clone());
+                let b = button.small().h(rems(24. / 15.)).when(!loading, |b| b.label(self.label.clone()));
                 let b = if primary {
                     b.primary()
                 } else if self.outlined {
@@ -661,7 +674,8 @@ impl RenderOnce for IconButton {
             (Some(tip), _) => button.tooltip(tip),
             (None, _) => button,
         };
-        let button = clicked(button, self.on_click, self.opens)
+        let button = if loading { button } else { clicked(button, self.on_click, self.opens) };
+        let button = button
             .when_some(self.focus, |b, focus| b.track_focus(&focus))
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
             .when_some(self.reveal.filter(|_| !pressed), |b, group| b.opacity(0.).group_hover(group, |s| s.opacity(1.)));
@@ -683,7 +697,7 @@ impl RenderOnce for IconButton {
             }
             None => button,
         };
-        let element = match self.menu {
+        let element = match self.menu.filter(|_| !loading) {
             Some((anchor, items)) => {
                 let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
                 match self.on_menu_open_change {

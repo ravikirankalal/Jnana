@@ -19,9 +19,8 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Size, Sizable as _};
-use crate::system::{StatusDot, Tone};
+use crate::system::{Spinner, StatusDot, Tone};
 use gpui_kit::{App, Hsla, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
 /// Three quarters of a ring on a 16-unit grid: turned by the spinner.
@@ -355,7 +354,7 @@ impl RenderOnce for StatusMark {
             ConnWord::Connected => slot.child(StatusDot::new(Tone::Success)),
             ConnWord::NotConnected { .. } | ConnWord::WaitingForConnect => slot.child(StatusDot::new(Tone::Muted).ring()),
             ConnWord::Connecting | ConnWord::Reconnecting => {
-                slot.child(Spinner::new().icon(Icon::empty().data(RING_ARC)).color(theme.warning).with_size(Size::Size(ring)))
+                slot.child(Spinner::new().icon(RING_ARC).tone(Tone::Warning).with_size(Size::Size(ring)))
             }
             ConnWord::SessionLost { .. } => slot.child(StatusDot::new(Tone::Danger)),
             ConnWord::NotAnswering { .. } => slot.child(StatusDot::new(Tone::Warning)),

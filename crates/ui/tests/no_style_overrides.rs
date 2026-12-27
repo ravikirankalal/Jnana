@@ -21,6 +21,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Keycap::text", &["plain"]),
     ("SectionHeader::new", &["meta", "foldable", "band", "large"]),
     ("LoadingRow::new", &["id", "detail", "elapsed"]),
+    ("Spinner::new", &["icon", "tone", "accent", "primary", "xsmall", "small", "with_size"]),
     ("LinkButton::new", &["detail", "on_click"]),
     ("CommitBar::new", &["prompt", "narrow", "busy", "waiting", "left", "keeps", "on_roll_back", "on_commit"]),
     ("RollbackClock::new", &["if_left_open", "margin", "keeps"]),

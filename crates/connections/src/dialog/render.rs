@@ -7,12 +7,11 @@
 //! does (`super`).
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme, WindowExt as _, h_flex,
     button::{Button, ButtonVariants as _},
     input::Input,
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenuItem},
-    spinner::Spinner,
     switch::Switch,
     v_flex,
 };
@@ -28,7 +27,7 @@ use super::log::tunnel_log;
 use super::style::{BODY_HEIGHT, NAV_WIDTH, cv, hint, label, panel, segmented, segmented_fit, success_tint};
 use super::{CONTEXT, ConnectionDialog, Kind, Loading, SshKind, Step};
 use gpui_kit::base::TestSupportExt as _;
-use jnana_ui::system::{Band, Caption, IconButton, ListRow, MenuRow, StatusDot};
+use jnana_ui::system::{Band, Caption, IconButton, ListRow, MenuRow, Spinner, StatusDot, busy};
 use jnana_ui::{AppIcon, FormField, SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
@@ -892,14 +891,14 @@ impl ConnectionDialog {
         v_flex()
             .gap(cv(6.))
             .child(
-                h_flex().justify_between().child(label("Route")).child(
-                    Button::new("test-tunnel")
-                        .outline()
-                        .xsmall()
-                        .label("Test tunnel")
-                        .loading(testing)
-                        .on_click(cx.listener(|this, _, _, cx| this.test_tunnel(cx))),
-                ),
+                h_flex().justify_between().child(label("Route")).child({
+                    let button = Button::new("test-tunnel").outline().xsmall().accessibility_label("Test tunnel");
+                    if testing {
+                        busy(button, Some("Test tunnel".into()), Size::XSmall, false)
+                    } else {
+                        button.label("Test tunnel").on_click(cx.listener(|this, _, _, cx| this.test_tunnel(cx)))
+                    }
+                }),
             )
             .children(steps)
     }

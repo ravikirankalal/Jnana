@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, Size, WindowExt as _,
     button::Button,
     form::{Field, Form},
     h_flex,
@@ -28,7 +28,7 @@ use jnana_connections::{ProfileEvent, ProfileStore, StatementLog};
 use jnana_db::history::HistoryLimits;
 use jnana_db::{History, fmt};
 use jnana_ui::AppPrefs;
-use jnana_ui::system::{DialogWords, Question as _, YesOrNo};
+use jnana_ui::system::{DialogWords, Question as _, YesOrNo, busy};
 use uuid::Uuid;
 
 /// A pause in typing after which a changed limit applies.
@@ -300,14 +300,14 @@ impl HistoryPane {
                             .child("Removes run records and kept results, for every connection or for one."),
                     ),
             )
-            .child(
-                Button::new("history-clear")
+            .child({
+                let button = Button::new("history-clear")
                     .outline()
                     .small()
-                    .label("Clear history…")
-                    .disabled(!has_history || self.clearing)
-                    .loading(self.clearing)
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .accessibility_label("Clear history…")
+                    .disabled(!has_history || self.clearing);
+                let button = if self.clearing { busy(button, Some("Clear history…".into()), Size::Small, true) } else { button.label("Clear history…") };
+                button.dropdown_menu(move |mut menu, _, _| {
                         let item = |label: String, scope: ClearScope| {
                             let pane = pane.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -322,8 +322,8 @@ impl HistoryPane {
                             menu = menu.item(item(format!("{name}…"), ClearScope::Connection(*id)));
                         }
                         menu
-                    }),
-            )
+                    })
+            })
     }
 }
 

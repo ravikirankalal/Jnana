@@ -1,7 +1,7 @@
-use gpui_kit::component::{ActiveTheme as _, Icon, spinner::Spinner, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder as _};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{StatusDot, Tone};
+use jnana_ui::system::{Spinner, StatusDot, Tone};
 
 use crate::ConnStatus;
 

@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     list::ListItem,
@@ -43,7 +43,7 @@ use gpui_kit::{
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
 use gpui_kit::base::TestSupportExt as _;
-use jnana_ui::system::{IconButton, ListRow, LoadingRow, MarkColumn, ObjectMark, Tone};
+use jnana_ui::system::{IconButton, ListRow, LoadingRow, MarkColumn, ObjectMark, Tone, busy};
 use jnana_ui::{tab_icon, tab_icon_box, AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
@@ -1028,14 +1028,14 @@ impl Explorer {
             .text_xs()
             .child(Icon::new(AppIcon::Error).xsmall().text_color(cx.theme().danger))
             .child(div().flex_1().min_w_0().truncate().child("Session ended by the server"))
-            .child(
-                Button::new("explorer-reconnect")
-                    .outline()
-                    .xsmall()
-                    .label("Reconnect")
-                    .loading(reconnecting)
-                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, cx))),
-            )
+            .child({
+                let button = Button::new("explorer-reconnect").outline().xsmall().accessibility_label("Reconnect");
+                if reconnecting {
+                    busy(button, Some("Reconnect".into()), Size::XSmall, false)
+                } else {
+                    button.label("Reconnect").on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, cx)))
+                }
+            })
             .into_any_element()
     }
 

@@ -11,7 +11,7 @@
 //! placed over the strip after the editor's own layout of the same frame, so
 //! they follow scrolling, wrapping and folding without lag.
 
-use gpui_kit::component::spinner::Spinner;
+use jnana_ui::system::{Spinner, Tone};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Size, Sizable as _, h_flex};
 use gpui_kit::{
@@ -274,11 +274,7 @@ impl QueryTab {
                     .aria_label(SharedString::from(format!("Cancel statement {number}")))
                     .relative()
                     .child(div().absolute().child(glyph(RING_TRACK).text_color(theme.border)))
-                    .child(
-                        div().absolute().child(
-                            Spinner::new().icon(glyph(RING_ARC)).color(accent).with_size(Size::Size(ring)),
-                        ),
-                    )
+                    .child(div().absolute().child(turning(kind.is_change(), ring)))
                     .child(div().absolute().child(glyph(RING_STOP).text_color(accent)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| this.cancel(cx)))
@@ -292,11 +288,7 @@ impl QueryTab {
                     .aria_label(SharedString::from(format!("Statement {number} running; cancel unavailable")))
                     .relative()
                     .child(div().absolute().child(glyph(RING_TRACK).text_color(theme.border)))
-                    .child(
-                        div().absolute().child(
-                            Spinner::new().icon(glyph(RING_ARC)).color(accent).with_size(Size::Size(ring)),
-                        ),
-                    )
+                    .child(div().absolute().child(turning(kind.is_change(), ring)))
                     .tooltip(|window, cx| Tooltip::new("Running. Cancel isn’t available on this connection").build(window, cx))
                     .into_any_element()
             }
@@ -327,6 +319,13 @@ impl QueryTab {
             }
         }
     }
+}
+
+/// The running statement's turning arc, in its badge's colour: warning for a
+/// write or schema change.
+fn turning(is_change: bool, ring: Pixels) -> Spinner {
+    let spinner = Spinner::new().icon(RING_ARC).with_size(Size::Size(ring));
+    if is_change { spinner.tone(Tone::Warning) } else { spinner.primary() }
 }
 
 /// A run badge's tooltip text, before its keys: "Run statement 3 · writes data".

@@ -23,7 +23,7 @@
 //!   small muted dot.
 //! - The rest: the margin's character in its colour.
 
-use gpui_kit::component::spinner::Spinner;
+use crate::system::{Spinner, Tone};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
@@ -207,9 +207,11 @@ impl RenderOnce for StateMark {
         let boxed = |inner: gpui_kit::AnyElement| div().flex_none().size(rems(MARK)).flex().items_center().justify_center().child(inner).into_any_element();
         let drawn = |data: &'static [u8], color: Hsla| Icon::empty().data(data).size(rems(MARK)).text_color(color).into_any_element();
         let mark = match shape {
-            MarkShape::Spinner(color) => {
+            MarkShape::Spinner(_) => {
                 let size = rems(MARK).to_pixels(window.rem_size());
-                boxed(Spinner::new().icon(Icon::empty().data(RUNNING_ARC)).color(color).with_size(Size::Size(size)).into_any_element())
+                let spinner = Spinner::new().icon(RUNNING_ARC).with_size(Size::Size(size));
+                let spinner = if self.quiet { spinner.tone(Tone::Muted) } else { spinner.accent(Accent::RunTime) };
+                boxed(spinner.into_any_element())
             }
             MarkShape::Bars(color) => {
                 let bar = || div().w(rems(0.156)).h(rems(0.5625)).bg(color);
