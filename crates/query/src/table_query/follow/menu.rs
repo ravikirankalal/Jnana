@@ -6,7 +6,6 @@
 //! Not here: going where a line says (`super`), reading the keys
 //! (`jnana_connections::keys`), the rows' look (`jnana_ui::system`).
 
-use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{DismissEvent, FocusHandle, KeyDownEvent, Point};
 use jnana_connections::{ForeignKeys, Known};
 use jnana_ui::system::{EmptyState, ErrorNote, LoadingRow, MenuRow, SectionHeader, divider};

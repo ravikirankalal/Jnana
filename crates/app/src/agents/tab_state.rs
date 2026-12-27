@@ -110,6 +110,7 @@ impl Call<'_> {
             Call::Edit { keys, by_number } | Call::Mark { keys, by_number } => {
                 let edit = matches!(self, Call::Edit { .. });
                 match change {
+                    Table => true,
                     Cell { key, .. } | Row { key, .. } => keys.contains(key),
                     Query(_) | Rerun | Committed { deleted_rows: true } | Ended { deleted_rows: true, .. } | RowsRemoved | Done => by_number,
                     // What it believes is written isn't.

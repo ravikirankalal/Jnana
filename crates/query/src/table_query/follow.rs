@@ -12,7 +12,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{Pixels, Point};
 use jnana_connections::ForeignKeys;
