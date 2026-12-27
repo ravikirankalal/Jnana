@@ -636,7 +636,8 @@ fn value(cell: &DraftCell, struck: bool, cx: &App) -> gpui_kit::Div {
             .justify_center()
             .rounded_sm()
             .border_1()
-            .border_color(if *on { theme.muted_foreground } else { theme.input })
+            // Off as plain to see as on: a field's outline is too faint here.
+            .border_color(theme.muted_foreground)
             .text_color(hue(theme.foreground))
             .children(on.then(|| Icon::new(AppIcon::Allowed).xsmall())),
         Value::Key(on) => mark(*on, AppIcon::PrimaryKey, hue(Accent::TabTable.color(cx))),
