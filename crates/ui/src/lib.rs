@@ -84,6 +84,11 @@ pub const RAIL_WIDTH: gpui_kit::Pixels = gpui_kit::px(44.);
 pub const RAIL_BUTTON: gpui_kit::Pixels = gpui_kit::px(36.);
 pub const RAIL_ICON: gpui_kit::Pixels = gpui_kit::px(20.);
 
+/// A database's mark beside a connection's two lines (the connection header,
+/// the first page's rows): twice the 14px of a one-line row's (the user, 27
+/// Dec 2026).
+pub const TWO_LINE_MARK: gpui_kit::Rems = gpui_kit::rems(28. / 15.);
+
 /// Initializes the themes, preferences and key bindings. Call after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     // Start the database runtime eagerly so the first query does not pay for it.

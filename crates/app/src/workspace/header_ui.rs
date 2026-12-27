@@ -54,8 +54,6 @@ use uuid::Uuid;
 
 use super::{ShellCommand, Workspace, connection};
 
-/// The header's engine mark: twice the 14 px of a row's.
-const HEADER_MARK: gpui_kit::Rems = rems(28. / 15.);
 /// How many saved connections the switcher lists under Recent.
 const RECENT: usize = 5;
 /// How often the open switcher looks for changed marks and tab counts.
@@ -555,7 +553,7 @@ impl Workspace {
             .pl(rems(0.5))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx)))
-            .child(icon.size(HEADER_MARK));
+            .child(icon.size(jnana_ui::TWO_LINE_MARK));
         let trigger = Button::new("connection-switcher")
             .track_focus(&self.switcher_trigger)
             .ghost()

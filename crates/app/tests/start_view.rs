@@ -218,6 +218,10 @@ fn one_row_is_lit_and_no_row_changes_its_height(cx: &mut TestAppContext) {
             assert!(w.find(part(of, "go")).bounds().size.height >= target, "a 24 px target");
         }
         assert_eq!(w.find(part(saved, "database")).label(), Some("PostgreSQL"), "the mark is named for its database");
+        let (mark, name, line) = (w.find(part(saved, "database")).bounds(), w.find(part(saved, "title")).bounds(), w.find(part(saved, "summary")).bounds());
+        assert_eq!(mark.size.height, gpui_kit::px(28.));
+        assert!(mark.right() <= name.left() && name.left() == line.left(), "beside both lines: {mark:?} {name:?} {line:?}");
+        assert!((mark.center().y - (name.top() + line.bottom()) / 2.).abs() < gpui_kit::px(2.), "centred on them: {mark:?} {name:?} {line:?}");
     });
     forget(cx, &[other]);
 }

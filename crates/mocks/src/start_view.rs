@@ -245,7 +245,8 @@ fn menu(p: &str, cx: &App) -> AnyElement {
 fn row(p: &str, c: &Conn, lit: bool, open_menu: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let id = key(p, c.id);
-    let mut line = ListRow::new(id.clone(), c.name).selected(lit).leading(MarkColumn::new(engine_icon(c.mark, cx).small())).summary(c.state.tone(), c.line);
+    let mark = div().flex_none().child(engine_icon(c.mark, cx).size(jnana_ui::TWO_LINE_MARK));
+    let mut line = ListRow::new(id.clone(), c.name).selected(lit).leading(mark).summary(c.state.tone(), c.line);
     if let Some(env) = c.env {
         line = line.after_title(env_word(env, cx));
     }
