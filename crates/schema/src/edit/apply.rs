@@ -95,6 +95,17 @@ impl EditSchemaTab {
         ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|profile| profile.environment == Some(Environment::Production))
     }
 
+    /// Why this user or connection may not change the table at all.
+    pub(super) fn no_right(&self, cx: &App) -> Option<String> {
+        let draft = self.draft.as_ref()?;
+        let name = if draft.is_new_table() { draft.name() } else { &self.name };
+        let connection = self.connection_name(cx);
+        if ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|profile| profile.read_only) {
+            return Some(words::read_only(&connection));
+        }
+        words::rights(&draft.base().rights, &self.schema, name, draft.is_new_table(), &connection)
+    }
+
     /// Why the statements can't run now, whatever they are.
     pub(super) fn blocked(&self, cx: &App) -> Option<String> {
         let draft = self.draft.as_ref()?;
@@ -105,10 +116,7 @@ impl EditSchemaTab {
         if !self.reading.done && self.server.connected(self.connection, cx) {
             return Some(format!("{name} has to be read and compared first."));
         }
-        if ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|profile| profile.read_only) {
-            return Some(words::read_only(&connection));
-        }
-        if let Some(why) = words::rights(&draft.base().rights, &self.schema, name, draft.is_new_table(), &connection) {
+        if let Some(why) = self.no_right(cx) {
             return Some(why);
         }
         if !draft.conflicts().is_empty() {
@@ -133,7 +141,8 @@ impl EditSchemaTab {
 
     /// The plan, when there is one that can be run.
     pub(super) fn runnable(&self) -> Option<&AlterPlan> {
-        self.plan.as_ref()?.as_ref().ok().filter(|plan| !plan.is_empty())
+        // What was applied isn't run again while the table is being read.
+        self.plan.as_ref().filter(|_| self.applied.is_none())?.as_ref().ok().filter(|plan| !plan.is_empty())
     }
 
     /// What is asked at the button, when something is.
@@ -180,6 +189,7 @@ impl EditSchemaTab {
         }
         if self.question(cx).is_some() && !self.applying.guard_open {
             self.applying.guard_open = true;
+            self.check_again(cx);
             return cx.notify();
         }
         self.apply(cx);
@@ -188,6 +198,7 @@ impl EditSchemaTab {
     /// Runs the plan, connecting first where there is no session.
     pub(super) fn apply(&mut self, cx: &mut Context<Self>) {
         self.applying.guard_open = false;
+        self.check_again(cx);
         if self.is_applying() || self.blocked(cx).is_some() || self.runnable().is_none() {
             return cx.notify();
         }
@@ -306,12 +317,14 @@ impl EditSchemaTab {
                 let count = words::users_changes(&plan);
                 changed_from = Some(self.name.clone());
                 self.name = plan.table.clone().into();
-                // Kept until the table is read, to tell what was made otherwise.
-                self.applied = self.draft.take();
+                // The sheets stay, locked, until the table is read: then
+                // what was made otherwise can be told.
+                self.applied = self.draft.clone();
                 self.ran = report.done_lines(&plan);
                 self.history.clear();
                 self.checks.clear();
                 self.plan = None;
+                self.cursor.close();
                 read_again = true;
                 (Tone::Muted, format!("Applied {}.", words::counted(count, "change", "changes")))
             }

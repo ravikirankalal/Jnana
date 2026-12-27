@@ -85,7 +85,7 @@ pub struct EditSchemaTab {
     pub(super) width: Option<Pixels>,
     /// In a narrow tab: what runs is shown, not the table.
     pub(super) show_runs: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<EditSchemaEvent> for EditSchemaTab {}
@@ -122,6 +122,8 @@ impl EditSchemaTab {
         find.update(cx, |find, _| find.return_focus_to(focus.clone()));
         let registry = ConnectionRegistry::global(cx);
         let subscriptions = [
+            // Shown again: the rows may have changed meanwhile.
+            cx.on_focus_in(&focus, window, |this, _, cx| this.check_again(cx)),
             cx.subscribe(&registry, |this, _, event, cx| {
                 let RegistryEvent::StatusChanged(id) = event else { return };
                 if *id == this.connection {
@@ -235,7 +237,12 @@ impl EditSchemaTab {
     /// How many lines of the table the draft changes. A key that goes with
     /// its column is that column's change.
     pub fn changes(&self) -> usize {
-        let Some(draft) = &self.draft else { return 0 };
+        // What ran is no longer waiting, read back or not.
+        let Some(draft) = self.draft.as_ref().filter(|_| self.applied.is_none()) else { return 0 };
+        // One count everywhere: the button's, where there is a plan.
+        if let Some(Ok(plan)) = &self.plan {
+            return super::words::users_changes(plan);
+        }
         let goes_with_a_column = |line| match line {
             DraftLine::Key(id) => draft.key(id).is_some_and(|key| key.dropped_with.is_some()),
             _ => false,
@@ -259,7 +266,7 @@ impl EditSchemaTab {
 
     /// Whether the draft holds something the user did.
     fn worth_keeping(&self) -> bool {
-        self.draft.as_ref().is_some_and(|draft| {
+        self.draft.as_ref().filter(|_| self.applied.is_none()).is_some_and(|draft| {
             if draft.is_new_table() { *draft != Draft::new_table(draft.base().clone()) } else { self.changes() > 0 }
         })
     }
@@ -308,6 +315,7 @@ impl EditSchemaTab {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.drawn && !self.is_applying() {
             self.read(cx);
+            self.check_again(cx);
         }
     }
 

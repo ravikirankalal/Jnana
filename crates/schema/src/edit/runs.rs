@@ -172,7 +172,8 @@ impl EditSchemaTab {
         }
         let found: Vec<_> = self.found_in_the_way().into_iter().filter(|found| step.lines.contains(&found.line)).collect();
         for found in &found {
-            drawn = drawn.warns(Tone::Warning, found.words.clone());
+            let tone = if found.serious { Tone::Warning } else { Tone::Muted };
+            drawn = drawn.warns(tone, found.words.clone());
         }
         let filter = found.iter().find_map(|found| found.filter.clone());
         let state = shown.states.and_then(|states| states.get(n));
@@ -251,7 +252,7 @@ impl EditSchemaTab {
         if loses {
             bar = bar.loses_data();
         }
-        let said = self.bar_words(narrow, new_table, changes, cx);
+        let said = self.bar_words(narrow, changes, cx);
         if let Some((tone, words)) = said {
             bar = bar.says(tone, words);
         }
@@ -314,7 +315,7 @@ impl EditSchemaTab {
 
     /// The line under the bar's buttons: how far a run is, what it ended in,
     /// why it can't run, or what a failure would leave behind.
-    fn bar_words(&self, narrow: bool, new_table: bool, changes: usize, cx: &App) -> Option<(Tone, String)> {
+    fn bar_words(&self, narrow: bool, changes: usize, cx: &App) -> Option<(Tone, String)> {
         if let Some(run) = &self.applying.run {
             let waiting = run.states.iter().any(|state| *state == StepState::WaitingForLock);
             let words = match run.phase {
@@ -340,6 +341,10 @@ impl EditSchemaTab {
         if let Some((tone, words)) = &self.applying.said {
             return Some((*tone, words.to_string()));
         }
+        // Said on opening, before the work.
+        if let Some(why) = self.no_right(cx) {
+            return Some((Tone::Warning, format!("{why} You can draft and copy the SQL.")));
+        }
         if let Some(why) = self.blocked(cx)
             && (changes > 0 || self.changes() > 0)
         {
@@ -349,8 +354,7 @@ impl EditSchemaTab {
         if let Some(Err(problems)) = &self.plan
             && let Some(problem) = problems.iter().find(|problem| self.cursor.pending != Some(problem.line))
         {
-            let why = draft.conflicts().iter().find(|conflict| conflict.line == problem.line).map(|conflict| conflict.why);
-            return Some((Tone::Muted, words::problem(&problem.what, problem.line, why, new_table)));
+            return Some((Tone::Muted, words::problem(draft, problem)));
         }
         let plan = self.runnable()?;
         if !self.server.connected(self.connection, cx) {

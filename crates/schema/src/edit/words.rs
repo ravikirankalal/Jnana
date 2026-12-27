@@ -6,8 +6,8 @@
 
 use jnana_db::Engine;
 use jnana_db::alter::{
-    AlterPlan, Change, CheckAnswer, CheckWhat, ConflictWhy, DependentKind, Draft, DraftCheck, DraftLine, Effect, KeyKind, KeyRole, OnDelete, ProblemWhat,
-    RebaseNote, Rights,
+    AlterPlan, Change, CheckAnswer, CheckWhat, ConflictWhy, DependentKind, Draft, DraftCheck, DraftLine, Effect, KeyKind, KeyRole, OnDelete, Problem,
+    ProblemWhat, RebaseNote, Rights,
 };
 use jnana_ui::system::{DiffKind, Tone};
 
@@ -57,10 +57,38 @@ pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
 
 pub(super) fn rule(rule: OnDelete) -> &'static str {
     match rule {
-        OnDelete::NoAction | OnDelete::Restrict => "refuse",
-        OnDelete::Cascade => "delete too",
-        OnDelete::SetNull => "set to nothing",
-        OnDelete::SetDefault => "set to default",
+        OnDelete::NoAction => "refuse (NO ACTION)",
+        OnDelete::Restrict => "refuse (RESTRICT)",
+        OnDelete::Cascade => "delete too (CASCADE)",
+        OnDelete::SetNull => "set to nothing (SET NULL)",
+        OnDelete::SetDefault => "set to default (SET DEFAULT)",
+    }
+}
+
+/// The platform's key for a shortcut, as written before the key.
+pub(super) fn secondary() -> &'static str {
+    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" }
+}
+
+/// Whether `typed` names the rule: in full, in plain words or as SQL.
+pub(super) fn names_rule(typed: &str, of: OnDelete) -> bool {
+    let full = rule(of);
+    let (plain, sql) = full.split_once(" (").unwrap_or((full, ""));
+    let typed = typed.trim();
+    [full, plain, sql.trim_end_matches(')')].iter().any(|name| typed.eq_ignore_ascii_case(name))
+}
+
+/// What a check would have told.
+fn unchecked(what: &CheckWhat) -> String {
+    match what {
+        CheckWhat::Nulls { column } => format!("whether any {column} is empty"),
+        CheckWhat::TooLong { column, limit } => format!("whether any {column} is longer than {limit}"),
+        CheckWhat::HasValues { column } | CheckWhat::TypeNeedsEmpty { column, .. } => format!("whether {column} is empty"),
+        CheckWhat::Duplicates { columns } => format!("whether ({}) repeats", columns.join(", ")),
+        CheckWhat::Failing { condition } => format!("whether every row meets {condition}"),
+        CheckWhat::Orphans { columns, table } => format!("whether every {} is in {table}", columns.join(", ")),
+        CheckWhat::NewNotNull { .. } | CheckWhat::NewRepeats { .. } => "whether the table has rows".into(),
+        CheckWhat::ViewsUsing { .. } => "which views use it".into(),
     }
 }
 
@@ -183,7 +211,7 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
     match (answer, &check.what) {
         (CheckAnswer::Count(0), _) => None,
         (CheckAnswer::Names(names), _) if names.is_empty() => None,
-        (CheckAnswer::TooSlow, _) => Some("Not checked: the table is large.".into()),
+        (CheckAnswer::TooSlow, what) => Some(format!("Not checked: {}. The table is large.", unchecked(what))),
         (CheckAnswer::Failed(why), _) => Some(format!("Couldn't check: {why}")),
         (CheckAnswer::Count(n), what) => {
             let rows = |one: &str, many: &str| {
@@ -204,6 +232,11 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                     "{} a value in {column}. Oracle changes {from} to {to} only while the column is empty.",
                     rows("has", "have")
                 ),
+                CheckWhat::NewNotNull { column, refused: true } => {
+                    format!("{} has rows: give {column} a default, or this will be refused.", draft.base().name)
+                }
+                CheckWhat::NewNotNull { column, refused: false } => format!("{} has rows: they get 0, '' or a zero date in {column}.", draft.base().name),
+                CheckWhat::NewRepeats { columns } => format!("Every row gets the same {}{refused}", columns.join(", ")),
                 CheckWhat::Duplicates { columns } => {
                     let values = if *n == 1 { "1 value of".to_string() } else { format!("{} values of", number(*n as i64)) };
                     let occur = if *n == 1 { "occurs" } else { "occur" };
@@ -234,9 +267,16 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
 }
 
 /// Why a line can't be planned.
-pub(super) fn problem(what: &ProblemWhat, line: DraftLine, conflict: Option<ConflictWhy>, new_table: bool) -> String {
+pub(super) fn problem(draft: &Draft, problem: &Problem) -> String {
+    let (line, new_table) = (problem.line, draft.is_new_table());
+    let conflict = draft.conflicts().iter().find(|conflict| conflict.line == line).map(|conflict| conflict.why);
+    let points_nowhere = match line {
+        DraftLine::Key(id) => draft.key(id).is_some_and(|key| matches!(&key.value.kind, KeyKind::Foreign(to) if to.table.is_empty())),
+        _ => false,
+    };
     // No wildcard arm: a new variant has to get its words.
-    match what {
+    match &problem.what {
+        ProblemWhat::ColumnCount if points_nowhere => "Choose what it points to.".into(),
         ProblemWhat::NameMissing if new_table && line == DraftLine::Table => "Name the table to create it.".into(),
         ProblemWhat::NameMissing => "It needs a name.".into(),
         ProblemWhat::NameTaken if matches!(line, DraftLine::Column(_)) => "Another column has this name.".into(),

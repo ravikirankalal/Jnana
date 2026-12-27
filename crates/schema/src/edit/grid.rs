@@ -248,7 +248,7 @@ pub(super) enum Takes {
 }
 
 fn dropped(name: &str) -> Takes {
-    Takes::Nothing(Some(format!("{name} is to be dropped. ⌘Z or the button at its end takes that back.")))
+    Takes::Nothing(Some(format!("{name} is to be dropped. {}Z or the button at its end takes that back.", words::secondary())))
 }
 
 /// Why the column can only be dropped.
@@ -303,7 +303,9 @@ pub(super) fn takes(draft: &Draft, offer: &Offer, at: At) -> Takes {
 pub(super) fn rules(offer: &Offer) -> Vec<(OnDelete, &'static str)> {
     let mut rules: Vec<(OnDelete, &'static str)> = Vec::new();
     for rule in offer.on_delete {
-        if rules.iter().all(|(_, word)| *word != words::rule(*rule)) {
+        // Both "refuse" rules are one choice.
+        let plain = |word: &str| word.split(" (").next().unwrap_or_default().to_string();
+        if rules.iter().all(|(_, word)| plain(word) != plain(words::rule(*rule))) {
             rules.push((*rule, words::rule(*rule)));
         }
     }

@@ -40,7 +40,7 @@ impl History {
 impl EditSchemaTab {
     /// Whether the draft can be changed now.
     pub(super) fn editable(&self) -> bool {
-        self.draft.is_some() && !self.is_applying()
+        self.draft.is_some() && !self.is_applying() && self.applied.is_none()
     }
 
     /// Changes the draft, as one step of undo. Nothing if nothing differs.

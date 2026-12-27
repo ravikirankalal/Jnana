@@ -9,7 +9,9 @@ use jnana_db::alter::{Draft, DraftLine, KeyTarget, Offer};
 use super::grid::{self, At, Sheet};
 
 /// What fits under a cell; typing finds the others.
-const OFFERED: usize = 8;
+pub(super) const OFFERED: usize = 8;
+/// The types of this table's columns listed before the server's own.
+const USED: usize = 3;
 
 const NEED_LENGTH: [&str; 5] = ["varchar", "varbinary", "VARCHAR2", "NVARCHAR2", "RAW"];
 const EXACT: [&str; 3] = ["numeric", "decimal", "NUMBER"];
@@ -75,12 +77,13 @@ pub(super) fn note(at: At) -> Option<&'static str> {
 /// `typed`: what the user has typed, lower case; empty while the cell's own
 /// value stands in the field.
 pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: At, typed: &str) -> Vec<Choice> {
-    let mut found = match (at.sheet, at.cell, grid::line(draft, offer, at)) {
+    match (at.sheet, at.cell, grid::line(draft, offer, at)) {
         (Sheet::Columns, grid::KIND, Some(DraftLine::Column(id))) => {
             let mut found: Vec<Choice> = Vec::new();
             for column in draft.columns().iter().filter(|column| column.id != id && !column.dropped) {
                 let kind = &column.value.type_sql;
-                if !kind.is_empty() && found.iter().all(|choice| choice.label != *kind) {
+                let fits = !kind.is_empty() && kind.to_lowercase().starts_with(typed);
+                if fits && found.len() < USED && found.iter().all(|choice| choice.label != *kind) {
                     found.push(choice("In this table", kind, &column.value.name));
                 }
             }
@@ -92,9 +95,9 @@ pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: A
             for kind in offer.types {
                 // Some are no type without their length, some can be given one.
                 if NEED_LENGTH.contains(&kind.name) {
-                    push("Types", &format!("{}(n)", kind.name), "type the length");
+                    push("Types", &format!("{}(n)", kind.name), kind.hint);
                 } else {
-                    push("Types", kind.name, "");
+                    push("Types", kind.name, kind.hint);
                 }
                 if EXACT.contains(&kind.name) {
                     push("Types", &format!("{}(p,s)", kind.name), "type the digits");
@@ -109,7 +112,7 @@ pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: A
             for own in &draft.base().own_types {
                 push("Of this database", own, "");
             }
-            found.retain(|choice| choice.label.to_lowercase().starts_with(typed));
+            found.retain(|choice| choice.group == "In this table" || choice.label.to_lowercase().starts_with(typed));
             found
         }
         (Sheet::Columns, grid::TARGET, Some(DraftLine::Column(id))) => {
@@ -159,7 +162,7 @@ pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: A
         }
         (Sheet::Keys, grid::ON_DELETE, _) => grid::rules(offer)
             .into_iter()
-            .filter(|(_, word)| word.starts_with(typed))
+            .filter(|(_, word)| word.to_lowercase().contains(typed))
             .map(|(_, word)| choice("On delete", word, ""))
             .collect(),
         (Sheet::Columns, grid::DEFAULT, Some(DraftLine::Column(id))) => grid::identity_word(draft, offer, id)
@@ -167,7 +170,5 @@ pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: A
             .map(|word| vec![choice("The database fills it", word, "numbered by the server")])
             .unwrap_or_default(),
         _ => Vec::new(),
-    };
-    found.truncate(OFFERED);
-    found
+    }
 }

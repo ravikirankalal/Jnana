@@ -17,7 +17,10 @@ use super::tab::EditSchemaTab;
 use super::words;
 
 const TOUCHED: &str = "Click a change to go to it";
-const REST: &str = "↵ edit · type to replace · ⌘⌫ drop · ⌘Z undo";
+fn rest() -> String {
+    let key = words::secondary();
+    format!("↵ edit · type to replace · {key}⌫ drop · {key}Z undo")
+}
 const TYPING: &str = "Tab right · ↵ below · Esc undo";
 const CHOOSING: &str = "↑ ↓ choose · ↵ take it · Esc close the list";
 
@@ -38,9 +41,20 @@ impl EditSchemaTab {
                 continue;
             }
             let Some((sheet, row)) = grid::place(draft, offer, problem.line) else { continue };
-            let why = draft.conflicts().iter().find(|conflict| conflict.line == problem.line).map(|conflict| conflict.why);
             let cell = problem_cell(sheet, &problem.what);
-            marks.push((grid::at(sheet, row, cell), words::problem(&problem.what, problem.line, why, draft.is_new_table())));
+            marks.push((grid::at(sheet, row, cell), words::problem(draft, problem)));
+        }
+        // A new key from a column of another type.
+        for (row, column) in draft.columns().iter().enumerate().filter(|(_, column)| !column.dropped) {
+            let Some(key) = grid::foreign_of(draft, column.id).filter(|key| key.from.is_none()) else { continue };
+            let jnana_db::alter::KeyKind::Foreign(to) = &key.value.kind else { continue };
+            let target = self.reading.targets.iter().find(|t| t.schema == to.schema && t.table == to.table && t.columns == to.columns);
+            let Some(kind) = target.and_then(|target| target.types.first()) else { continue };
+            if !kind.eq_ignore_ascii_case(&column.value.type_sql) {
+                let label = grid::target_label(draft, &to.schema, &to.table, &to.columns);
+                let why = format!("{label} is {kind}, {} is {}.", column.value.name, column.value.type_sql);
+                marks.push((grid::at(Sheet::Columns, row, grid::TARGET), why));
+            }
         }
         marks
     }
@@ -175,6 +189,10 @@ impl EditSchemaTab {
             return sheet_of;
         }
         let this = cx.weak_entity();
+        let note = match (self.hidden_offers(cx), offers::note(at)) {
+            (0, note) => note.map(String::from),
+            (more, note) => Some(format!("{more} more, type to find.{}", note.map(|note| format!(" {note}")).unwrap_or_default())),
+        };
         sheet_of.beneath(move |_, _: &mut App| {
             let this = this.clone();
             let mut list = PickList::new("edit-schema-list").lit(lit);
@@ -186,8 +204,8 @@ impl EditSchemaTab {
                 }
                 list = list.item(choice.label.clone(), choice.detail.clone());
             }
-            if let Some(note) = offers::note(at) {
-                list = list.note(note);
+            if let Some(note) = &note {
+                list = list.note(note.clone());
             }
             list.on_pick(move |ix, window, cx| _ = this.update(cx, |this, cx| this.pick(ix, window, cx))).into_any_element()
         })
@@ -211,17 +229,17 @@ impl EditSchemaTab {
             return if self.offers(cx).is_empty() { TYPING.into() } else { CHOOSING.into() };
         }
         if draft.is_new_table() && draft.name().is_empty() {
-            return "Name the table · Tab to its columns".into();
+            return "Name the table · ↵ its first column".into();
         }
         let was = match grid::line(draft, offer, at) {
             Some(DraftLine::Column(id)) => grid::column_was_text(draft, offer, id, at.cell).filter(|was| *was != grid::column_text(draft, offer, id, at.cell)),
             _ => None,
         };
         match was {
-            Some(was) if was.is_empty() => "was empty · ↵ edit · ⌘Z undo".into(),
-            Some(was) => format!("was {was} · ↵ edit · ⌘Z undo"),
+            Some(was) if was.is_empty() => format!("was empty · ↵ edit · {}Z undo", words::secondary()),
+            Some(was) => format!("was {was} · ↵ edit · {}Z undo", words::secondary()),
             None if self.changes() > 0 && at.sheet == Sheet::Table => TOUCHED.into(),
-            None => REST.into(),
+            None => rest(),
         }
     }
 

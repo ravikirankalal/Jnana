@@ -115,8 +115,9 @@ impl EditSchemaTab {
 
     /// A cell was pressed.
     pub(super) fn press(&mut self, to: At, times: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // A click in the open field is the field's own.
+        // A click in the open field is the field's own; it brings the list.
         if self.cursor.field.is_some() && self.cursor.at == to {
+            self.show_list(cx);
             return;
         }
         self.keep(cx);
@@ -128,7 +129,9 @@ impl EditSchemaTab {
         if self.cursor.at.sheet == Sheet::Columns && matches!(to.cell, grid::KEY | grid::NOT_NULL) {
             self.turn(cx);
         } else if times > 1 {
+            // The second click: the field and what it offers.
             self.open(None, window, cx);
+            self.show_list(cx);
         }
         cx.notify();
     }

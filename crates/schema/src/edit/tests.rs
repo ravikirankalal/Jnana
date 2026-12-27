@@ -40,6 +40,8 @@ struct Shop {
     steps: Cell<usize>,
     events: RefCell<Option<mpsc::UnboundedSender<ApplyEvent>>>,
     targets: RefCell<Vec<KeyTarget>>,
+    /// What every check answers; nothing in the way, unless set.
+    found: RefCell<Option<CheckAnswer>>,
 }
 
 fn ready<T: 'static>(value: T) -> Option<Read<T>> {
@@ -69,7 +71,7 @@ impl Server for Shop {
     }
 
     fn check(&self, _: Uuid, _: &DraftCheck, _: &App) -> Option<Read<CheckAnswer>> {
-        ready(CheckAnswer::Count(0))
+        ready(self.found.borrow().clone().unwrap_or(CheckAnswer::Count(0)))
     }
 
     fn apply(&self, _: Uuid, plan: AlterPlan, _: EntityId, _: SharedString, _: &mut App) -> Running {
@@ -454,6 +456,144 @@ fn an_index_mariadb_will_cut_is_said_beforehand(cx: &mut TestAppContext) {
     assert!(warnings.iter().any(|said| said == words), "the statement warns {warnings:?}");
 }
 
+/// What the first statement warns of.
+fn warnings(p: &mut Page) -> Vec<String> {
+    (0..4).map(|n| format!("edit-schema-plan-warns-0-{n}")).filter_map(|id| p.there(&id).then(|| p.said(&id))).collect()
+}
+
+fn key_cell(row: usize, at: usize) -> String {
+    format!("edit-schema-keys-cell-{row}-{at}")
+}
+
+#[gpui_kit::test]
+fn a_comma_takes_the_lit_column_and_the_next_follows(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.click("edit-schema-keys-add-1");
+    p.input("tot,");
+    p.input("no");
+    p.press("enter");
+    let said = p.said(&key_cell(1, 1));
+    assert!(said.starts_with("Columns: total, note"), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn a_foreign_key_goes_on_to_what_it_points_to_and_takes_a_rule_as_sql(cx: &mut TestAppContext) {
+    let mut p = with_couriers(cx);
+    p.click("edit-schema-keys-add-0");
+    p.input("total");
+    p.press("enter");
+    assert!(p.there("edit-schema-open"), "Points to is open");
+    assert_eq!(p.said("edit-schema-bar-says"), "Choose what it points to.");
+    p.input("cour");
+    p.press("enter");
+    p.double_click(&key_cell(1, 3));
+    p.input("cascade");
+    p.press("enter");
+    let said = p.said(&key_cell(1, 3));
+    assert!(said.starts_with("On delete: delete too (CASCADE)"), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn tab_rests_on_not_null_and_space_turns_it(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(2, 2));
+    p.press("escape");
+    p.double_click(&cell(2, 2));
+    p.press("tab");
+    assert!(!p.there("edit-schema-open"), "nothing to type at Not null");
+    p.press("space");
+    assert_eq!(p.said(&cell(2, 3)), "Not null: yes, was no");
+}
+
+#[gpui_kit::test]
+fn a_new_column_takes_the_type_of_the_key_it_points_to(cx: &mut TestAppContext) {
+    let mut p = with_couriers(cx);
+    p.double_click(&cell(2, 1));
+    p.press("enter");
+    p.input("courier_id");
+    p.press("tab");
+    p.press("escape");
+    p.double_click(&cell(3, 5));
+    p.input("cour");
+    p.press("enter");
+    p.press("escape");
+    assert_eq!(p.said(&cell(3, 2)), "Type: bigint");
+}
+
+#[gpui_kit::test]
+fn a_type_written_as_a_column_fills_its_cells(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(2, 2));
+    p.input("varchar(40) not null default 'x y'");
+    p.press("enter");
+    assert_eq!(p.said(&cell(2, 2)), "Type: varchar(40), was text");
+    assert_eq!(p.said(&cell(2, 3)), "Not null: yes, was no");
+    assert!(p.said(&cell(2, 4)).starts_with("Default: 'x y'"));
+}
+
+#[gpui_kit::test]
+fn a_list_says_what_it_does_not_show(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(2, 2));
+    let note = p.said("edit-schema-list-note");
+    assert!(note.contains("more, type to find."), "{note:?}");
+}
+
+#[gpui_kit::test]
+fn enter_on_a_new_tables_name_opens_its_first_new_column(cx: &mut TestAppContext) {
+    let context = TableSchema { name: String::new(), columns: Vec::new(), keys: Vec::new(), ..orders(Rights::Allowed) };
+    let mut p = page_of(cx, "", context, None);
+    p.input("gifts");
+    p.press("enter");
+    assert!(p.there("edit-schema-columns-row-1") && p.there("edit-schema-open"));
+}
+
+#[gpui_kit::test]
+fn a_new_required_column_is_said_to_be_refused(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    *p.shop.found.borrow_mut() = Some(CheckAnswer::Count(1));
+    p.double_click(&cell(2, 1));
+    p.press("enter");
+    p.input("gift");
+    p.press("tab");
+    p.press("escape");
+    p.click(&cell(3, 3));
+    let words = "orders has rows: give gift a default, or this will be refused.";
+    let said = warnings(&mut p);
+    assert!(said.iter().any(|said| said == words), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn a_warning_is_asked_about_again_on_refresh(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    *p.shop.found.borrow_mut() = Some(CheckAnswer::Count(2));
+    p.click(&cell(2, 3));
+    let words = "2 rows have no note, so this will be refused.";
+    assert!(warnings(&mut p).iter().any(|said| said == words));
+    // Fixed in another tab.
+    *p.shop.found.borrow_mut() = None;
+    p.tab.update(&mut p.vcx, |tab, cx| tab.refresh(cx));
+    p.frames();
+    assert!(!warnings(&mut p).iter().any(|said| said == words));
+}
+
+#[gpui_kit::test]
+fn the_sheets_stay_locked_until_the_table_is_read_after_apply(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.rename(2, "customer_note");
+    p.click("edit-schema-bar-apply");
+    // The read after it doesn't come.
+    *p.shop.table.borrow_mut() = None;
+    let answer = p.shop.answer.borrow_mut().take().expect("running");
+    let done = StepState::Done { elapsed: Duration::ZERO };
+    assert!(answer.send(ApplyReport { outcome: ApplyOutcome::Applied, steps: vec![done], left_over: None }).is_ok());
+    p.frames();
+    assert!(p.there("edit-schema-columns-row-2"), "the sheets stay");
+    assert_eq!(p.question(), None, "nothing waits");
+    p.double_click(&cell(2, 1));
+    assert!(!p.there("edit-schema-open"), "locked");
+}
+
 #[gpui_kit::test]
 fn the_draft_is_kept_and_put_back(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::Allowed), None);
@@ -544,8 +684,10 @@ fn after_a_failure_what_ran_is_no_longer_waiting_however_the_server_wrote_it(cx:
 #[gpui_kit::test]
 fn who_may_not_change_the_table_can_still_draft(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::NotOwner { owner: "app_owner".into() }), None);
+    // Said on opening, before any work.
+    assert!(p.said("edit-schema-bar-says").starts_with("Only app_owner can change orders."));
     p.rename(2, "customer_note");
-    assert_eq!(p.said("edit-schema-bar-says"), "Only app_owner can change orders.");
+    assert_eq!(p.said("edit-schema-bar-says"), "Only app_owner can change orders. You can draft and copy the SQL.");
     p.click("edit-schema-bar-apply");
     assert!(p.shop.applied.borrow().is_empty());
 }

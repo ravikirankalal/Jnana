@@ -82,9 +82,8 @@ impl EditSchemaTab {
         let mut changed = false;
         let mut differs = Vec::new();
         // All of it ran: only what the server made otherwise is left to say.
-        if self.draft.is_none()
-            && let Some(applied) = self.applied.take()
-        {
+        if let Some(applied) = self.applied.take() {
+            self.draft = None;
             differs = applied.onto_after(now.clone(), &std::mem::take(&mut self.ran)).notes;
             differs.retain(|note| matches!(note, RebaseNote::Differs { .. }));
         }

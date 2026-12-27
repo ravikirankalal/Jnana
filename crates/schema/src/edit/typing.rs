@@ -6,7 +6,7 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window};
-use jnana_db::alter::DraftLine;
+use jnana_db::alter::{DraftLine, KeyKind, LineId};
 
 use super::commit;
 use super::grid::{self, At, Sheet, Takes};
@@ -33,11 +33,13 @@ pub(super) struct Cursor {
     pub says: Option<(At, String)>,
     /// A new line that is added only once it has a name (a key: columns).
     pub pending: Option<DraftLine>,
+    /// New columns whose type the user typed or chose.
+    pub typed_types: Vec<LineId>,
 }
 
 impl Default for Cursor {
     fn default() -> Self {
-        Self { at: grid::at(Sheet::Columns, 0, grid::NAME), field: None, says: None, pending: None }
+        Self { at: grid::at(Sheet::Columns, 0, grid::NAME), field: None, says: None, pending: None, typed_types: Vec::new() }
     }
 }
 
@@ -51,7 +53,7 @@ impl Cursor {
 fn tab_cells(sheet: Sheet) -> &'static [usize] {
     match sheet {
         Sheet::Table => &[grid::TABLE_NAME, grid::TABLE_COMMENT],
-        Sheet::Columns => &[grid::NAME, grid::KIND, grid::DEFAULT, grid::TARGET, grid::COMMENT],
+        Sheet::Columns => &[grid::NAME, grid::KIND, grid::NOT_NULL, grid::DEFAULT, grid::TARGET, grid::COMMENT],
         Sheet::Keys => &[grid::OVER, grid::KEY_TARGET, grid::ON_DELETE, grid::KEY_NAME],
     }
 }
@@ -75,9 +77,9 @@ impl EditSchemaTab {
         if !self.editable() {
             return;
         }
-        let listed = match (&self.draft, &self.reading.offer) {
+        match (&self.draft, &self.reading.offer) {
             (Some(draft), Some(offer)) => match grid::takes(draft, offer, at) {
-                Takes::Typed { listed } => listed,
+                Takes::Typed { .. } => {}
                 Takes::Toggle => return,
                 Takes::Nothing(why) => {
                     self.cursor.says = why.map(|why| (at, why));
@@ -85,37 +87,96 @@ impl EditSchemaTab {
                 }
             },
             _ => return,
-        };
+        }
         // Why this cell's last text wasn't kept stays said over it.
         self.cursor.says.take_if(|(cell, _)| *cell != at);
         let had = self.text_at(at);
         let shown = if typed.is_none() { had.clone() } else { String::new() };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(shown));
-        let heard = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
-            InputEvent::Change => this.heard(cx),
+        let heard = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.heard(window, cx),
             InputEvent::Blur => _ = this.keep(cx),
             _ => {}
         });
-        self.cursor.field = Some(Field { input: input.clone(), typed: false, listed, lit: None, had, _heard: heard });
+        // A list opens with typing, ↓ or a second click, not on arriving.
+        self.cursor.field = Some(Field { input: input.clone(), typed: false, listed: false, lit: None, had, _heard: heard });
+        // A key's columns are added to, not replaced.
+        let adding = self.columns_cell();
         input.update(cx, |input, cx| {
             input.focus(window, cx);
             match typed {
                 // Typed in, so that the caret stands after it.
                 Some(typed) => input.replace(SharedString::from(typed), window, cx),
+                None if adding => {
+                    let end = input.value().len();
+                    input.set_selected_range(end..end, cx);
+                }
                 None => input.select_all(window, cx),
             }
         });
         cx.notify();
     }
 
+    /// Whether the selected cell is a key's columns.
+    fn columns_cell(&self) -> bool {
+        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return false };
+        let at = self.cursor.at;
+        let checks = matches!(grid::line(draft, offer, at), Some(DraftLine::Key(id)) if draft.key(id).is_some_and(|key| matches!(key.value.kind, KeyKind::Check(_))));
+        at.sheet == Sheet::Keys && at.cell == grid::OVER && !checks
+    }
+
+    /// Opens the list under the open cell, where the cell has one. Whether it
+    /// did.
+    pub(super) fn show_list(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cursor.field.as_ref().is_none_or(|field| field.listed) {
+            return false;
+        }
+        if let Some(field) = &mut self.cursor.field {
+            field.listed = true;
+        }
+        let shows = !self.offers(cx).is_empty();
+        if let Some(field) = &mut self.cursor.field {
+            field.listed = shows;
+        }
+        cx.notify();
+        shows
+    }
+
+    /// A comma after part of a column's name takes the column it lights.
+    fn take_at_comma(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.columns_cell() {
+            return;
+        }
+        let Some(field) = &self.cursor.field else { return };
+        let value = field.input.read(cx).value().to_string();
+        let Some(typed) = value.trim_end().strip_suffix(',') else { return };
+        let (before, part) = offers::last_part(typed);
+        if part.is_empty() {
+            return;
+        }
+        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return };
+        let so_far = format!("{before} {}", part.to_lowercase());
+        let found = offers::choices(draft, offer, &self.reading.targets, self.cursor.at, so_far.trim_start());
+        let lit = found.iter().find(|choice| choice.label.eq_ignore_ascii_case(part)).or(found.first());
+        let Some(name) = lit.map(|choice| choice.label.clone()) else { return };
+        let before = before.trim_end();
+        let text = if before.is_empty() { format!("{name}, ") } else { format!("{before} {name}, ") };
+        field.input.clone().update(cx, |input, cx| {
+            let end = text.len();
+            input.set_value(SharedString::from(text), window, cx);
+            input.set_selected_range(end..end, cx);
+        });
+    }
+
     /// The text changed: the list follows it, its best match lit.
-    fn heard(&mut self, cx: &mut Context<Self>) {
+    fn heard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_at_comma(window, cx);
+        let columns = self.columns_cell();
         let Some(field) = &mut self.cursor.field else { return };
         field.typed = true;
         field.listed = true;
         let typed = field.input.read(cx).value().trim().to_lowercase();
         let offered = self.offers(cx);
-        let columns = self.cursor.at.sheet == Sheet::Keys && self.cursor.at.cell == grid::OVER;
         let part = if columns { offers::last_part(&typed).1.to_string() } else { typed };
         let best = match part.is_empty() || offered.is_empty() {
             true => None,
@@ -127,8 +188,20 @@ impl EditSchemaTab {
         cx.notify();
     }
 
-    /// What the open cell can be filled with, as far as it is typed.
+    /// The entries shown under the open cell.
     pub(super) fn offers(&self, cx: &App) -> Vec<Choice> {
+        let mut found = self.all_offers(cx);
+        found.truncate(offers::OFFERED);
+        found
+    }
+
+    /// How many entries there are beyond those shown.
+    pub(super) fn hidden_offers(&self, cx: &App) -> usize {
+        self.all_offers(cx).len().saturating_sub(offers::OFFERED)
+    }
+
+    /// What the open cell can be filled with, as far as it is typed.
+    fn all_offers(&self, cx: &App) -> Vec<Choice> {
         let (Some(draft), Some(offer), Some(field)) = (&self.draft, &self.reading.offer, self.cursor.field.as_ref().filter(|field| field.listed)) else {
             return Vec::new();
         };
@@ -136,7 +209,13 @@ impl EditSchemaTab {
         if matches!(grid::takes(draft, offer, self.cursor.at), Takes::Typed { listed: false }) {
             return Vec::new();
         }
-        let typed = if field.typed { field.input.read(cx).value().trim().to_lowercase() } else { String::new() };
+        let value = field.input.read(cx).value().trim().to_lowercase();
+        let typed = match (field.typed, self.columns_cell()) {
+            (true, _) => value,
+            // What the key has is not offered again; all the rest is.
+            (false, true) if !value.is_empty() => format!("{value},"),
+            (false, _) => String::new(),
+        };
         offers::choices(draft, offer, &self.reading.targets, self.cursor.at, &typed)
     }
 
@@ -145,10 +224,14 @@ impl EditSchemaTab {
     /// open with that part selected.
     fn take(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(label) = self.offers(cx).into_iter().nth(ix).map(|choice| choice.label) else { return false };
-        let columns = self.cursor.at.sheet == Sheet::Keys && self.cursor.at.cell == grid::OVER;
+        let columns = self.columns_cell();
         let Some(field) = &mut self.cursor.field else { return false };
         let label = if columns {
-            let value = field.input.read(cx).value();
+            let mut value = field.input.read(cx).value().trim().to_string();
+            // Untyped, the cell holds whole columns: the entry goes after them.
+            if !field.typed && !value.is_empty() {
+                value.push(',');
+            }
             let before = offers::last_part(&value).0.trim_end().to_string();
             if before.is_empty() { label } else { format!("{before} {label}") }
         } else {
@@ -166,8 +249,18 @@ impl EditSchemaTab {
         to_type.is_none()
     }
 
-    /// A click on an entry takes and keeps it.
+    /// A click on an entry takes and keeps it; on a key's column it is added
+    /// and the list stays for the next.
     pub(super) fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.columns_cell() {
+            if self.take(ix, window, cx)
+                && let Some(field) = &mut self.cursor.field
+            {
+                (field.typed, field.listed) = (false, true);
+                field.input.clone().update(cx, |input, cx| input.focus(window, cx));
+            }
+            return;
+        }
         if self.take(ix, window, cx) {
             self.keep(cx);
             self.focus.focus(window, cx);
@@ -189,6 +282,19 @@ impl EditSchemaTab {
         self.cursor.says.take_if(|(cell, _)| *cell == at);
         if !self.editable() {
             return true;
+        }
+        let new_column = match (&self.draft, &self.reading.offer) {
+            (Some(draft), Some(offer)) => match grid::line(draft, offer, at) {
+                Some(DraftLine::Column(id)) if draft.column(id).is_some_and(|column| column.from.is_none()) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(id) = new_column
+            && at.cell == grid::KIND
+            && field.typed
+        {
+            self.cursor.typed_types.push(id);
         }
         if self.cursor.pending.is_some() {
             // Adding it and filling it are one change, already in history.
@@ -217,9 +323,29 @@ impl EditSchemaTab {
         }
         if *draft != before {
             self.history.push(before);
+            self.take_targets_type();
             self.moved_on(cx);
         }
         true
+    }
+
+    /// A new column that points to a key has the key's type, unless the user
+    /// gave it one.
+    fn take_targets_type(&mut self) {
+        let Some(draft) = &mut self.draft else { return };
+        let pointing: Vec<(LineId, String)> = draft
+            .columns()
+            .iter()
+            .filter(|column| column.from.is_none() && !self.cursor.typed_types.contains(&column.id))
+            .filter_map(|column| {
+                let KeyKind::Foreign(to) = &grid::foreign_of(draft, column.id)?.value.kind else { return None };
+                let target = self.reading.targets.iter().find(|t| t.schema == to.schema && t.table == to.table && t.columns == to.columns)?;
+                Some((column.id, target.types.first()?.clone()))
+            })
+            .collect();
+        for (id, kind) in pointing {
+            draft.set_column_type(id, &kind);
+        }
     }
 
     /// Esc: closes the list alone; without one, drops what was typed.
@@ -276,6 +402,15 @@ impl EditSchemaTab {
             return;
         }
         let sheet = self.cursor.at.sheet;
+        // A foreign key goes on to what it points to.
+        if down && sheet == Sheet::Keys && self.cursor.at.cell == grid::OVER && self.points_nowhere() {
+            self.cursor.at.cell = grid::KEY_TARGET;
+            return self.open(None, window, cx);
+        }
+        // A new table's name goes on to its first new column.
+        if down && sheet == Sheet::Table && self.cursor.at.cell == grid::TABLE_NAME && self.is_new_table() {
+            return self.first_new_column(window, cx);
+        }
         if let Some(row) = self.next_line(down) {
             self.cursor.at.row = row;
             self.open(None, window, cx);
@@ -286,8 +421,25 @@ impl EditSchemaTab {
         }
     }
 
-    /// An arrow while typing: moves in the list, else to the line beside.
+    /// Whether the selected key is a foreign one with no target yet.
+    fn points_nowhere(&self) -> bool {
+        let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return false };
+        matches!(grid::line(draft, offer, self.cursor.at), Some(DraftLine::Key(id))
+            if draft.key(id).is_some_and(|key| matches!(&key.value.kind, KeyKind::Foreign(to) if to.table.is_empty())))
+    }
+
+    fn first_new_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_column().is_some() {
+            self.open(None, window, cx);
+        }
+    }
+
+    /// An arrow while typing: moves in the list, else to the line beside. ↓
+    /// opens the list first.
     pub(super) fn arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if down && self.show_list(cx) {
+            return;
+        }
         let count = self.offers(cx).len();
         let Some(field) = self.cursor.field.as_mut().filter(|_| count > 0) else { return self.step(down, false, window, cx) };
         field.lit = Some(match (field.lit, down) {
@@ -314,12 +466,15 @@ impl EditSchemaTab {
             return;
         }
         let at = self.cursor.at;
+        if !back && at.sheet == Sheet::Table && at.cell == grid::TABLE_NAME && self.is_new_table() {
+            return self.first_new_column(window, cx);
+        }
         let cells: Vec<usize> = tab_cells(at.sheet)
             .iter()
             .copied()
             .filter(|cell| {
                 let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return false };
-                matches!(grid::takes(draft, offer, grid::at(at.sheet, at.row, *cell)), Takes::Typed { .. })
+                !matches!(grid::takes(draft, offer, grid::at(at.sheet, at.row, *cell)), Takes::Nothing(_))
             })
             .collect();
         let beside = match back {
@@ -336,7 +491,9 @@ impl EditSchemaTab {
             (None, None) if at.sheet == Sheet::Table && !back => grid::at(Sheet::Columns, 0, grid::NAME),
             (None, None) => return,
         };
+        // Not null is turned with Space, not typed: the keyboard rests there.
         self.open(None, window, cx);
+        cx.notify();
     }
 
     /// The field has the keyboard while it is open.
