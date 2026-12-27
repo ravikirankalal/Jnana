@@ -106,7 +106,6 @@ pub struct IconButton {
     count: Option<usize>,
     tip: Option<SharedString>,
     menu: Option<(Anchor, MenuItems)>,
-    hue: Option<crate::Accent>,
     reveal: Option<SharedString>,
     on_menu_open_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     loading: bool,
@@ -151,7 +150,6 @@ impl IconButton {
             count: None,
             tip: None,
             menu: None,
-            hue: None,
             reveal: None,
             on_menu_open_change: None,
             loading: false,
@@ -213,13 +211,6 @@ impl IconButton {
     /// the owner keeps it to show the button pressed while the menu is open.
     pub fn on_menu_open_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_menu_open_change = Some(Rc::new(handler));
-        self
-    }
-
-    /// A bar button whose icon carries a kind hue (Open as query: the query
-    /// tab's magenta), the same cue as the tab's own icon.
-    pub fn hue(mut self, hue: crate::Accent) -> Self {
-        self.hue = Some(hue);
         self
     }
 
@@ -474,14 +465,13 @@ impl IconButton {
             busy(button.w(rems(24. / 15.)).min_w(rems(24. / 15.)), None, Size::Small, !enabled)
         } else {
             // The icon and nothing else, in the same square whatever happens
-            // to it: a tone (just copied) or a hue is its ink. In the title
-            // bar it has the size of the tabs' icons.
+            // to it: a tone (just copied) is its ink. In the title bar it has
+            // the size of the tabs' icons.
             let glyph = if self.title_bar { crate::bar_glyph_size(self.icon) } else { rems(14. / 15.).to_pixels(window.rem_size()) };
             let icon = Icon::new(self.icon).with_size(glyph);
-            let icon = match (self.tone, self.hue) {
-                (Tone::Normal, Some(hue)) => icon.text_color(hue.color(cx)),
-                (Tone::Normal, None) => icon,
-                (tone, _) => icon.text_color(tone.fg(cx)),
+            let icon = match self.tone {
+                Tone::Normal => icon,
+                tone => icon.text_color(tone.fg(cx)),
             };
             let icon = div().id(SharedString::from(format!("{id}-glyph"))).test_support().flex_none().child(icon);
             button.w(rems(24. / 15.)).min_w(rems(24. / 15.)).child(icon)

@@ -3,11 +3,11 @@
 //! and no arrow on a query that has nothing more to show.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new, and less of it: Open as query keeps its magenta, Copy
-//!   is green for the moment after it copied, Edit is filled while it is on.
+//! - Colour: none new, and less of it: Copy is green for the moment after it
+//!   copied, Edit is filled while it is on.
 //! - Type: unchanged. Names of commands leave the bars for their tooltips.
 //! - Layout, top to bottom: where you are (the path) and what is about the
-//!   table (Show schema, Open as query); what is asked (query, filters, Run);
+//!   table (Show schema); what is asked (query, filters, Run);
 //!   the results' tabs and, at their right end, what acts on the one in
 //!   front; its rows; and under them what is true of them (count, time, find).
 //! - One idea: a command stands on the edge of the thing it changes. Reading
@@ -36,7 +36,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
 use jnana_ui::actions::{CopyResults, QUERY_CONTEXT, ToggleEditMode, ToggleRawResults};
 use jnana_ui::system::{BottomLine, Chip, ErrorNote, IconButton, LogBlock, MarkKind, Paging, QueryBar, ResultItem, ResultStrip, SectionHeader, Tone};
-use jnana_ui::{Accent, AppIcon};
+use jnana_ui::AppIcon;
 
 use crate::edit_flow::{self, State};
 use crate::result_activity::grid;
@@ -48,7 +48,7 @@ pub const TABLE_RESULT_BAR: Board = Board {
     id: "table-result-bar",
     phase: "36",
     title: "Query and table tabs: the result's commands on the result's tab bar",
-    note: "First the query tab: the same four commands, then a line, then the panel's own buttons; under them the table tab, as approved. Edit, Raw, Copy and Export stand at the right end of the result's tabs; the top bar keeps Show schema and Open as query. No button grows under the pointer: its name and key are in its tooltip. The query's arrow is there only while there is more to show.",
+    note: "First the query tab: the same four commands, then a line, then the panel's own buttons; under them the table tab, as approved. Edit, Raw, Copy and Export stand at the right end of the result's tabs; the top bar keeps Show schema. No button grows under the pointer: its name and key are in its tooltip. The query's arrow is there only while there is more to show.",
     entry_points: &[
         EntryPoint { place: "Edit at the right end of the result's tabs; the palette and the View menu (no key of its own)", opens: "edit mode, its strip directly under the button; again: leaves it. Moved from the path row", new: false },
         EntryPoint { place: "Raw at the right end of the result's tabs; ⌘⇧R; palette \"Show raw results\"", opens: "the raw text in the grid's place; again: the grid. Moved from the path row", new: false },
@@ -59,7 +59,7 @@ pub const TABLE_RESULT_BAR: Board = Board {
         EntryPoint { place: "a query tab: Edit, Raw, Copy, ▾ and Export… at the right end of the result's tabs; same keys", opens: "as in a table tab. Moved from the line under the result", new: false },
         EntryPoint { place: "a query tab's ⋯ (Panel options), where the bar is narrow", opens: "the commands there is no room for, then where the panel docks", new: true },
         EntryPoint { place: "Show schema in the path row", opens: "the table's schema tab", new: false },
-        EntryPoint { place: "Open as query in the path row; the tab's menu; the palette", opens: "the query in a new query tab, not run", new: false },
+        EntryPoint { place: "Open as query in the tab's menu and the palette; no button", opens: "the query in a new query tab, not run", new: false },
         EntryPoint { place: "the arrow at the query line's end, only while the query is cut or has several lines", opens: "the whole query on its lines; again: one line", new: false },
     ],
     size: (1380., 6000.),
@@ -113,12 +113,6 @@ fn path(id: &'static str, table: &'static str, cx: &App) -> AnyElement {
         .child(Label::new(format!("shop / public / {table}")).id(part(id, "path")).text_sm().text_color(theme.muted_foreground))
         .child(div().flex_1())
         .child(IconButton::in_bar(part(id, "schema"), AppIcon::SchemaMap, "Show schema").on_click(|_, _, _| {}))
-        .child(
-            IconButton::in_bar(part(id, "as-query"), AppIcon::Query, "Open as query")
-                .hue(Accent::TabQuery)
-                .tooltip("Open as query · the table query in a new query tab, not run")
-                .on_click(|_, _, _| {}),
-        )
         .into_any_element()
 }
 

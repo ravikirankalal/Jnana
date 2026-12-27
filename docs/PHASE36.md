@@ -46,7 +46,8 @@ Built: `result_line` keeps find, the status and what was copied; `render_output_
 | Edit, Raw, Copy, Copy as ▾, Export… | path row | right end of the result's tab bar, same order |
 | Run time | path row | the line under the rows: "First 500 rows · 12 ms" |
 | Find (⌘F) | path row | the line under the rows, at its right end |
-| Show schema, Open as query | path row | path row: they are about the table |
+| Show schema | path row | path row: it is about the table |
+| Open as query | path row | no button (the user, 27 Dec 2026: "open as query button is not required in the table tab."); the tab's menu, the bar end's menu and the palette keep it |
 | The hairline before Show schema | path row | gone |
 
 Shortcuts, menus and the palette do not change.

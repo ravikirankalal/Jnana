@@ -80,7 +80,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "tone", "named", "loading", "on_menu_open_change"],
+        &["primary", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "tone", "named", "loading", "on_menu_open_change"],
     ),
     (
         "IconButton::in_title_bar",

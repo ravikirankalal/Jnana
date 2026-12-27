@@ -167,7 +167,7 @@ there, together.
 | A column's filter mark | `funnel` | a table tab's column headers; the query bar's own Filter stays `list-filter` |
 | Follow a foreign key | `arrow-right` | a table tab's key cells, on the pointer's cell and the selected one (board `foreign-keys`) |
 | A table's schema tab (an experiment) | `layers` | the tab, in the table tab's hue (board `schema-map`) |
-| Open as query | the Query kind icon (`file-code`, query hue) | a table tab's path row, tab menu and palette |
+| Open as query | the Query kind icon (`file-code`, query hue) | a table tab's menu, the bar end's menu and the palette; no button |
 | Needs a password | `lock` | the palette's "Enter password…" |
 | Disclosure open · closed | `chevron-down` · `chevron-right` | the Disclosure component, menu parts, the terminal's menu button |
 | Edit · rename | `pencil` | a table tab's edit mode, palette Rename…, an agent's edit step |
@@ -477,7 +477,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 ## Table tab parts (phase 22, board DS22)
 
-- Where the commands stand (phase 36, board `table-result-bar`, replacing TT3's path row): Edit, Raw, Copy with ▾ and Export… at the right end of the result's tabs; run time, find and what was copied on the line under the rows; Show schema and Open as query in the path row. Copy turns into a green tick. A query tab does the same, with a hairline and the panel's ⋯, size and fold after the commands; a bar under 30 rem keeps Raw and Export in ⋯, under 20 rem Edit and Copy too.
+- Where the commands stand (phase 36, board `table-result-bar`, replacing TT3's path row): Edit, Raw, Copy with ▾ and Export… at the right end of the result's tabs; run time, find and what was copied on the line under the rows; Show schema in the path row (Open as query has no button there since 27 Dec 2026). Copy turns into a green tick. A query tab does the same, with a hairline and the panel's ⋯, size and fold after the commands; a bar under 30 rem keeps Raw and Export in ⋯, under 20 rem Edit and Copy too.
 - Bar buttons (`IconButton::in_bar`, every bar and panel head) are 24 px squares, icon only, and never change size: no label slides out. Name and shortcut sit in the tooltip (the kit's usual delay); a disabled button gives its reason there.
 - Anything that turns or slides while work goes on is drawn at 30 frames a second at most (`ANIMATION_FPS`): the library's `Spinner`, `busy` and `ProgressBar`, never the kit's `Spinner`, `Button::loading` or indeterminate `Progress`, which ask for every screen frame and can stall the window.
 - Foreign keys (board `foreign-keys`): a key column's header says where it leads after its type; cells at rest carry nothing, and the pointed and the selected one show an arrow at the left end (⌄ where rows point to the value). Once a key is followed, a trail over the query names each table on the way.
