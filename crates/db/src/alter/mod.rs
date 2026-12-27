@@ -36,4 +36,4 @@ pub use draft::{
 pub use offer::{Offer, TypeChoice};
 pub use plan::{AlterPlan, AlterStep, Change, Effect, KeyRole, Problem, ProblemWhat};
 pub use read::KeyTarget;
-pub use table::{ForeignRef, Identity, KeyColumn, KeyKind, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema};
+pub use table::{ForeignRef, Identity, KeyColumn, KeyKind, Limits, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema};

@@ -74,6 +74,7 @@ fn orders(engine: Engine) -> TableSchema {
         own_types: Vec::new(),
         rights: Rights::Allowed,
         backslash_escapes: engine == Engine::MySql,
+        limits: Default::default(),
     }
 }
 
@@ -132,8 +133,16 @@ fn what_is_copied_is_what_runs_lock_limit_included() {
     assert!(pg.script().ends_with("DROP COLUMN customer_id;\nCOMMIT;"));
 
     let my = mixed(Engine::MySql).plan().unwrap();
-    assert_eq!(my.before, ["SET @jnana_lock_wait = @@SESSION.lock_wait_timeout", "SET SESSION lock_wait_timeout = 10"]);
-    assert_eq!(my.after, ["SET SESSION lock_wait_timeout = @jnana_lock_wait"]);
+    // Strict mode, so that a value that doesn't fit refuses the change.
+    assert_eq!(
+        my.before,
+        [
+            "SET @jnana_lock_wait = @@SESSION.lock_wait_timeout, @jnana_sql_mode = @@SESSION.sql_mode",
+            "SET SESSION lock_wait_timeout = 10",
+            "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES')",
+        ]
+    );
+    assert_eq!(my.after, ["SET SESSION sql_mode = @jnana_sql_mode", "SET SESSION lock_wait_timeout = @jnana_lock_wait"]);
     assert!(!my.all_or_nothing);
 
     let ora = mixed(Engine::Oracle).plan().unwrap();
@@ -147,7 +156,11 @@ fn a_dropped_column_says_what_it_deletes() {
         let plan = mixed(engine).plan().unwrap();
         assert!(plan.deletes_values());
         let last = plan.steps.last().unwrap();
-        assert_eq!(last.effects, [Effect::DeletesValues { column: n(engine, "customer_id"), rows: Some(48_200) }]);
+        let mut said = vec![Effect::DeletesValues { column: n(engine, "customer_id"), rows: Some(48_200) }];
+        if engine == Engine::Oracle {
+            said.push(Effect::CopiesTable { size_bytes: Some(2_000_000_000), writes_wait: true });
+        }
+        assert_eq!(last.effects, said);
         assert_eq!(last.changes, [Change::DropColumn { column: n(engine, "customer_id") }]);
     }
 }
@@ -382,12 +395,16 @@ fn what_ran_is_known_again_in_the_servers_words() {
         columns: vec![KeyColumn { name: "id".into(), descending: false }],
         drop_only: None,
     });
-    // The server names a check's column; the typed one had none.
-    now.keys.last_mut().unwrap().columns.clear();
 
-    let rebased = d.onto(now);
+    let rebased = d.onto(now.clone());
     assert!(rebased.draft.conflicts().is_empty(), "{:?}", rebased.draft.conflicts());
     assert!(rebased.draft.is_unchanged(), "{:?}", rebased.draft.changed_lines());
+
+    // A condition the server rewrote beyond recognition is known by the run.
+    now.keys.last_mut().unwrap().kind = KeyKind::Check("((id >= 1) AND (id <= 9))".into());
+    let ran: Vec<DraftLine> = d.plan().unwrap().steps.into_iter().flat_map(|s| s.lines).collect();
+    let after = d.onto_after(now, &ran).draft;
+    assert!(after.conflicts().is_empty() && after.is_unchanged(), "{:?}", after.changed_lines());
 }
 
 #[test]
@@ -478,6 +495,69 @@ fn a_narrower_oracle_number_asks_whether_there_are_values() {
     assert_eq!(check.sql, "SELECT COUNT(*) FROM JNANA.ORDERS WHERE CUSTOMER_ID IS NOT NULL");
     assert!(asks("NUMBER(10,1)").is_some(), "less scale");
     assert!(asks("NUMBER(12,2)").is_none() && asks("NUMBER").is_none(), "wider");
+}
+
+#[test]
+fn costs_are_said_only_where_proven_and_on_a_large_table() {
+    let widened = |engine: Engine, version: &str, to: &str, rows: i64, bytes: i64| {
+        let mut base = orders(engine);
+        base.version = version.into();
+        (base.row_estimate, base.size_bytes) = (Some(rows), Some(bytes));
+        let mut d = Draft::of(base);
+        let customer = id_of(&d, "customer_id");
+        d.set_column_type(customer, to);
+        d.plan().unwrap().steps.remove(0).effects
+    };
+    let (rows, bytes) = (48_200_000, 2_000_000_000);
+    assert_eq!(
+        widened(Engine::Postgres, "16.2", "integer", rows, bytes),
+        [Effect::RewritesTable { size_bytes: Some(bytes) }]
+    );
+    assert!(widened(Engine::Postgres, "16.2", "integer", 100, 8192).is_empty(), "a small table");
+    let copies = |writes_wait| [Effect::CopiesTable { size_bytes: Some(bytes), writes_wait }];
+    assert_eq!(widened(Engine::MySql, "10.11.14-MariaDB", "int", rows, bytes), copies(true));
+    assert_eq!(widened(Engine::MySql, "11.4.14-MariaDB", "int", rows, bytes), copies(false));
+    assert!(widened(Engine::MySql, "11.2.1-MariaDB", "int", rows, bytes).is_empty(), "not known");
+    assert_eq!(widened(Engine::MySql, "8.4.0", "int", rows, bytes), copies(true));
+}
+
+#[test]
+fn oracle_says_which_step_waits_without_limit_and_drops_identity_alone() {
+    let mut d = Draft::of(orders(Engine::Oracle));
+    let id = id_of(&d, "id");
+    d.set_default(id, jnana_db::ColumnDefault::None);
+    let added = d.add_column();
+    d.set_column_name(added, "extra");
+    d.set_column_type(added, "NUMBER");
+    let index = d.add_key(NewKey::Index);
+    d.set_key_columns(index, &[(added, false)]);
+    let plan = d.plan().unwrap();
+    assert_eq!(plan.steps[0].sql, "ALTER TABLE JNANA.ORDERS MODIFY ID DROP IDENTITY");
+    let waits: Vec<bool> = plan.steps.iter().map(|s| s.unbounded_wait).collect();
+    assert_eq!(waits, [false, true, false]);
+}
+
+#[test]
+fn a_missing_privilege_is_said_on_its_step() {
+    let mut base = orders(Engine::MySql);
+    base.limits.no_index = Some("INDEX".into());
+    let mut d = Draft::of(base);
+    let note = id_of(&d, "note");
+    d.set_column_type(note, "text");
+    let index = d.add_key(NewKey::Index);
+    d.set_key_columns(index, &[(note, false)]);
+    let lacks: Vec<Option<String>> = d.plan().unwrap().steps.into_iter().map(|s| s.lacks).collect();
+    assert_eq!(lacks, [None, Some("INDEX".to_string())]);
+}
+
+#[test]
+fn a_read_only_oracle_table_keeps_its_columns() {
+    let mut base = orders(Engine::Oracle);
+    base.limits.read_only_table = true;
+    let mut d = Draft::of(base);
+    let note = id_of(&d, "note");
+    d.drop_column(note);
+    assert!(d.plan().unwrap_err().iter().any(|p| p.what == ProblemWhat::TableReadOnly));
 }
 
 #[test]

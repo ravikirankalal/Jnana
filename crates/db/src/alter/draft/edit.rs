@@ -100,6 +100,7 @@ impl Draft {
         let Some(at) = self.columns.iter().position(|c| c.id == id) else { return };
         let line = self.columns.remove(at);
         self.columns.insert(to.min(self.columns.len()), line);
+        self.reorder();
         self.settled(DraftLine::Column(id));
     }
 
@@ -236,8 +237,12 @@ impl Draft {
             }
         }
         let gone = on_server.is_none();
+        // Oracle drops an index on an expression of the column without a word;
+        // its definition names the column in quotes.
+        let named = on_server.as_deref().filter(|_| self.base.engine == Engine::Oracle).map(|n| format!("\"{n}\""));
         for k in &mut self.keys {
-            if !k.value.columns.iter().any(|c| c.column == id) {
+            let in_expression = named.as_ref().is_some_and(|n| k.value.drop_only.as_ref().is_some_and(|d| d.contains(n)));
+            if !in_expression && !k.value.columns.iter().any(|c| c.column == id) {
                 continue;
             }
             if k.from.is_none() {
@@ -297,6 +302,7 @@ impl Draft {
                     // The server no longer has it: the line goes.
                     None => {
                         self.columns.remove(at);
+                        self.reorder();
                     }
                 }
             }
@@ -329,6 +335,7 @@ impl Draft {
         let mine = position(&line);
         let to = self.columns.iter().rposition(|l| position(l).is_some_and(|p| Some(p) < mine)).map_or(0, |i| i + 1);
         self.columns.insert(to, line);
+        self.reorder();
     }
 
     fn edit_column(&mut self, id: LineId, change: impl FnOnce(&mut SchemaColumn)) {
@@ -355,6 +362,7 @@ impl Draft {
                 if let Some(l) = self.columns.iter_mut().find(|c| c.id == id)
                     && l.from.as_deref().is_some_and(|n| self.base.column(n).is_none())
                 {
+                    // It was in no order to move in, so none changes.
                     l.from = None;
                 }
             }

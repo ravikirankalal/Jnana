@@ -9,7 +9,9 @@ use anyhow::Result;
 
 use super::catalog::{OraMeta, oracle_major};
 use super::driver::{column_type, index_expression, is_not_null_check};
-use crate::alter::{ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema};
+use crate::alter::{
+    ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Limits, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema,
+};
 use crate::sql::quote_literal;
 use crate::{Engine, Tracer};
 
@@ -44,18 +46,34 @@ async fn rights(m: &OraMeta, user: &str, schema: &str, table: Option<&str>, trac
     if schema == user || holds(m, "ALTER ANY TABLE", tracer).await? {
         return Ok(Rights::Allowed);
     }
+    let (s, t) = (q(schema), q(table));
     let granted = m
         .meta_query(
             &format!(
-                "SELECT 1 FROM all_tab_privs WHERE table_schema = {} AND table_name = {} AND privilege = 'ALTER'
-AND (grantee IN (USER, 'PUBLIC') OR grantee IN (SELECT role FROM session_roles))",
-                q(schema),
-                q(table)
+                "SELECT 1 FROM all_tab_privs WHERE table_schema = {s} AND table_name = {t} AND privilege = 'ALTER'
+AND (grantee IN (USER, 'PUBLIC') OR grantee IN (SELECT role FROM session_roles))
+UNION ALL SELECT 1 FROM role_tab_privs WHERE owner = {s} AND table_name = {t} AND privilege = 'ALTER'
+AND role IN (SELECT role FROM session_roles)"
             ),
             tracer,
         )
         .await?;
     Ok(if granted.is_empty() { Rights::Missing { privilege: "ALTER".into() } } else { Rights::Allowed })
+}
+
+/// On another user's table: `ALTER` allows neither dropping a column nor a new
+/// index in its schema.
+async fn limits(m: &OraMeta, user: &str, schema: &str, tracer: &Tracer) -> Result<Limits> {
+    let mut limits = Limits::default();
+    if schema != user {
+        if !holds(m, "DROP ANY TABLE", tracer).await? {
+            limits.no_drop_column = Some("DROP ANY TABLE".into());
+        }
+        if !holds(m, "CREATE ANY INDEX", tracer).await? {
+            limits.no_index = Some("CREATE ANY INDEX".into());
+        }
+    }
+    Ok(limits)
 }
 
 /// `name`: `None` for what a new table in `schema` starts from. `user`: the
@@ -81,14 +99,18 @@ pub(crate) async fn read(
         own_types: Vec::new(),
         rights: rights(m, user, schema, name, tracer).await.unwrap_or_default(),
         backslash_escapes: false,
+        limits: limits(m, user, schema, tracer).await.unwrap_or_default(),
     };
     let Some(name) = name else { return Ok(table) };
     table.name = name.to_string();
     let (s, t) = (q(schema), q(name));
     let major = oracle_major(version);
-    let rel = m.meta_query(&format!("SELECT num_rows FROM all_tables WHERE owner = {s} AND table_name = {t}"), tracer).await?;
+    let rel = m
+        .meta_query(&format!("SELECT num_rows, read_only FROM all_tables WHERE owner = {s} AND table_name = {t}"), tracer)
+        .await?;
     let Some(rel) = rel.into_iter().next() else { anyhow::bail!("{schema}.{name} no longer exists") };
     table.row_estimate = number(&rel, 0);
+    table.limits.read_only_table = cell(&rel, 1) == "YES";
     if schema == user {
         let size = m
             .meta_query(&format!("SELECT SUM(bytes) FROM user_segments WHERE segment_name = {t} AND segment_type LIKE 'TABLE%'"), tracer)
@@ -283,7 +305,10 @@ WHERE table_owner = {s} AND table_name = {t}"
             Some(e) => {
                 let plain = index_expression(e);
                 if table.columns.iter().all(|c| c.name != plain) {
-                    key.drop_only = Some(plain.clone());
+                    key.drop_only = Some(match key.drop_only.take() {
+                        Some(before) => format!("{before}, {plain}"),
+                        None => plain.clone(),
+                    });
                 }
                 plain
             }

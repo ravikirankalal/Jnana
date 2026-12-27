@@ -58,6 +58,7 @@ impl Draft {
         if !self.new_table {
             rebase_table(self, &mut draft, &mut notes);
             rebase_columns(self, &mut draft, &mut notes);
+            draft.reorder();
             rebase_keys(self, &mut draft, &mut notes);
         }
         let lines: Vec<DraftLine> = draft
@@ -68,6 +69,45 @@ impl Draft {
             .chain([DraftLine::Table])
             .collect();
         draft.conflicts.retain(|c| lines.contains(&c.line));
+        Rebased { draft, notes }
+    }
+
+    /// [`Draft::onto`] after a run: `ran` are the lines of the statements that
+    /// are done (`AlterStep::lines` of each `StepState::Done`). What the
+    /// server has under such a line's name is that line, however the server
+    /// wrote it back.
+    pub fn onto_after(&self, now: TableSchema, ran: &[DraftLine]) -> Rebased {
+        let Rebased { mut draft, mut notes } = self.onto(now);
+        let now = draft.base.clone();
+        for &line in ran {
+            match line {
+                DraftLine::Table => continue,
+                DraftLine::Column(id) => {
+                    let Some(old) = self.column(id).filter(|c| !c.dropped) else { continue };
+                    let Some(server) = now.column(&old.value.name) else { continue };
+                    draft.columns.retain(|c| c.id == id || c.from.as_deref() != Some(server.name.as_str()));
+                    let Some(l) = draft.columns.iter_mut().find(|c| c.id == id) else { continue };
+                    l.from = Some(server.name.clone());
+                    l.value = server.clone();
+                }
+                DraftLine::Key(id) => {
+                    let Some(old) = self.key(id).filter(|k| !k.dropped) else { continue };
+                    let Some(server) = now.key(&self.key_name(old.id)) else { continue };
+                    let value = draft.draft_key(server);
+                    draft.keys.retain(|k| k.id == id || k.from.as_deref() != Some(server.name.as_str()));
+                    let Some(l) = draft.keys.iter_mut().find(|k| k.id == id) else { continue };
+                    l.from = Some(server.name.clone());
+                    l.value = value;
+                }
+            }
+            draft.conflicts.retain(|c| c.line != line);
+        }
+        draft.reorder();
+        notes.retain(|n| match n {
+            RebaseNote::ColumnAdded(name) => draft.columns.iter().all(|c| c.from.as_deref() != Some(name) || !ran.contains(&DraftLine::Column(c.id))),
+            RebaseNote::KeyAdded(name) => draft.keys.iter().all(|k| k.from.as_deref() != Some(name) || !ran.contains(&DraftLine::Key(k.id))),
+            _ => true,
+        });
         Rebased { draft, notes }
     }
 }

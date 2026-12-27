@@ -4,9 +4,10 @@
 //! failed, what didn't run and what is unknown.
 //!
 //! The lock limit is the plan's on PostgreSQL and MySQL. Oracle doesn't obey
-//! `DDL_LOCK_TIMEOUT` for every `ALTER`, so there Jnana also cancels a
-//! statement seen waiting on another session for that long; where the wait
-//! can't be seen (no `V$SESSION`), it keeps running and Stop is the user's.
+//! `DDL_LOCK_TIMEOUT` everywhere, so there Jnana also cancels a statement seen
+//! waiting on another session for that long; where the wait can't be seen (no
+//! `V$SESSION`), and for a step with `AlterStep::unbounded_wait` (adding a
+//! column), it keeps running and Stop is the user's.
 //!
 //! Not here: making the plan (`plan`), the statement pipeline (`user.rs`),
 //! asking the user first (the page), taking a free connection (the pool:
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::plan::AlterPlan;
+use super::plan::{AlterPlan, AlterStep};
 use super::table::TableSchema;
 use crate::control::BlockedBy;
 use crate::gate::Source;
@@ -162,9 +163,9 @@ async fn send(s: &Arc<UserSession>, sql: &str) -> Executed {
 
 /// One step, watched: says when it waits for a lock, and on Oracle cancels it
 /// at the limit. `true`: Jnana cancelled it for the lock.
-async fn watched(s: &Arc<UserSession>, sql: &str, index: usize, events: &UnboundedSender<ApplyEvent>) -> (Executed, bool) {
+async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events: &UnboundedSender<ApplyEvent>) -> (Executed, bool) {
     let started = Instant::now();
-    let work = send(s, sql);
+    let work = send(s, &change.sql);
     tokio::pin!(work);
     let mut waiting_since: Option<Instant> = None;
     let mut gave_up = false;
@@ -184,7 +185,9 @@ async fn watched(s: &Arc<UserSession>, sql: &str, index: usize, events: &Unbound
                     waiting_since = Some(if started.elapsed() < SAY_WAITING * 2 { started } else { Instant::now() });
                     let _ = events.send(ApplyEvent::Step { index, state: StepState::WaitingForLock });
                 }
+                // A step the limit doesn't hold for waits, and says so.
                 if s.engine() == Engine::Oracle
+                    && !change.unbounded_wait
                     && waiting_since.is_some_and(|t| t.elapsed() >= LOCK_LIMIT)
                     && let Some(run) = s.snapshot().running
                 {
@@ -272,6 +275,9 @@ async fn ready(
     if s.shared.profile.read_only {
         return Err(NotStarted::Refused(crate::safety::read_only_message(&name)));
     }
+    if let Some(privilege) = plan.steps.iter().find_map(|step| step.lacks.as_deref()) {
+        return Err(NotStarted::Refused(format!("{name} needs {privilege} for this change. Nothing was sent.")));
+    }
     // MySQL and Oracle would commit it.
     if s.snapshot().txn.is_some() {
         return Err(NotStarted::Refused(format!("This connection to {name} has a transaction open. Commit or roll it back first.")));
@@ -329,7 +335,7 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
             return prepared;
         }
         set(report, index, StepState::Running);
-        let (r, gave_up) = watched(s, &step.sql, index, events).await;
+        let (r, gave_up) = watched(s, step, index, events).await;
         let Some((message, unknown)) = failure(&r) else {
             set(report, index, StepState::Done { elapsed: r.elapsed });
             continue;

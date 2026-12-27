@@ -45,6 +45,28 @@ pub struct TableSchema {
     /// `NO_BACKSLASH_ESCAPES`). Ignored elsewhere.
     #[serde(default)]
     pub backslash_escapes: bool,
+    /// What narrows some changes and not others.
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// What a table or its user allows only in part. Each `no_` names the
+/// privilege the change would need.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// Oracle `READ ONLY` table: adding and changing columns work, dropping
+    /// and renaming don't.
+    #[serde(default)]
+    pub read_only_table: bool,
+    /// MySQL: the bytes a character of the table's character set can take.
+    #[serde(default)]
+    pub char_bytes: Option<u8>,
+    #[serde(default)]
+    pub no_index: Option<String>,
+    #[serde(default)]
+    pub no_rename: Option<String>,
+    #[serde(default)]
+    pub no_drop_column: Option<String>,
 }
 
 impl TableSchema {
@@ -180,7 +202,7 @@ pub enum Rights {
     /// A privilege the user lacks, as the server names it (`ALTER`, `CREATE`,
     /// `ALTER ANY TABLE`).
     Missing { privilege: String },
-    /// The connection is read-only.
+    /// The connection or the server is read-only.
     ReadOnly,
     /// It could not be told; the server decides.
     #[default]

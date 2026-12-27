@@ -98,6 +98,9 @@ pub struct Offer {
     pub reorder_new: bool,
     /// The whole plan is one transaction: a failure leaves the table as it was.
     pub all_or_nothing: bool,
+    /// Text longer than a new, shorter limit refuses the change; it is never
+    /// cut. (MySQL and MariaDB: the plan turns strict mode on.)
+    pub shorter_text_refused: bool,
 }
 
 /// MySQL enforces checks from 8.0.16, MariaDB from 10.2.1.
@@ -130,6 +133,7 @@ impl Offer {
             reorder: engine == Engine::MySql,
             reorder_new: true,
             all_or_nothing,
+            shorter_text_refused: true,
         }
     }
 }

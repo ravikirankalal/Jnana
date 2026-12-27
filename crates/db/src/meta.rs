@@ -114,6 +114,8 @@ pub(crate) enum MetaKey {
     KeyTargets(Option<String>),
     /// A schema change's check, by its query.
     Check(String),
+    /// Whether a schema already has an object of a table's name.
+    NameTaken(String, String),
     Databases,
     Schemas(String),
     /// Unique: never shared.
@@ -434,6 +436,7 @@ pub(crate) enum MetaOutput {
     TableSchema(Arc<crate::alter::TableSchema>),
     KeyTargets(Arc<Vec<crate::alter::KeyTarget>>),
     Check(Arc<crate::alter::CheckAnswer>),
+    NameTaken(bool),
     Databases(Arc<Vec<DatabaseInfo>>),
     Schemas(Arc<Vec<SchemaInfo>>),
     Plan(Arc<Plan>),

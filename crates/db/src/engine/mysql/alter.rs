@@ -1,21 +1,86 @@
 //! MySQL's and MariaDB's statements for a schema change. A column is always
 //! restated in full (a `MODIFY` or `CHANGE` drops what it doesn't say).
 //!
+//! The plan runs under strict `sql_mode`: without it the server writes `''`
+//! over NULLs and cuts longer text with a warning instead of refusing.
+//!
 //! Not here: what changed (`alter::diff`), reading the table (`table`).
 
-use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, step};
-use crate::alter::{AlterStep, Change, DraftLine, Identity, KeyKind, KeyRole, SchemaColumn};
+use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, step, text_length};
+use crate::alter::{AlterStep, Change, DraftLine, Effect, Identity, KeyKind, KeyRole, SchemaColumn};
 
 pub(crate) fn script(d: &Diff) -> Script {
     let steps = if d.draft.is_new_table() { create(d) } else { change(d) };
     Script {
+        // Both old values first: once that ran, there is something to put back.
         before: vec![
-            "SET @jnana_lock_wait = @@SESSION.lock_wait_timeout".into(),
+            "SET @jnana_lock_wait = @@SESSION.lock_wait_timeout, @jnana_sql_mode = @@SESSION.sql_mode".into(),
             "SET SESSION lock_wait_timeout = 10".into(),
+            "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES')".into(),
         ],
         steps,
-        after: vec!["SET SESSION lock_wait_timeout = @jnana_lock_wait".into()],
+        after: vec![
+            "SET SESSION sql_mode = @jnana_sql_mode".into(),
+            "SET SESSION lock_wait_timeout = @jnana_lock_wait".into(),
+        ],
     }
+}
+
+/// Whether a copying `ALTER` makes writes wait: MySQL and MariaDB before 11
+/// do, MariaDB from 11.4 doesn't; in between it isn't known.
+fn writes_wait(d: &Diff) -> Option<bool> {
+    let mut numbers = d.draft.base().version.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u32>().ok());
+    let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    if !mariadb(d) || version < (11, 0) {
+        Some(true)
+    } else if version >= (11, 4) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn copy_effects(d: &Diff, copies: bool) -> Vec<Effect> {
+    match writes_wait(d) {
+        Some(writes_wait) if copies => d.costs([Effect::CopiesTable { size_bytes: d.size(), writes_wait }]),
+        _ => Vec::new(),
+    }
+}
+
+/// The bytes a character of this column can take, where it is known.
+fn char_bytes(d: &Diff, c: &SchemaColumn) -> Option<u32> {
+    let from_collation = c.collation.as_deref().and_then(|name| {
+        [("utf8mb4", 4), ("utf8mb3", 3), ("utf8_", 3), ("latin1", 1), ("ascii", 1)]
+            .iter()
+            .find(|(set, _)| name.starts_with(set))
+            .map(|(_, bytes)| *bytes)
+    });
+    from_collation.or_else(|| d.draft.base().limits.char_bytes.map(u32::from))
+}
+
+/// Whether the change of type makes the server copy the table, as measured on
+/// MariaDB and as MySQL's documentation states.
+fn copies(d: &Diff, c: &ColumnDiff) -> bool {
+    let Some(was) = c.was else { return false };
+    let (old, new) = (was.type_sql.to_ascii_lowercase(), c.now.type_sql.to_ascii_lowercase());
+    if old == new || new.starts_with("enum") || new.starts_with("set(") {
+        return false;
+    }
+    if old.starts_with("varchar") && new.starts_with("varchar") {
+        let Some((a, b)) = text_length(&old).zip(text_length(&new)) else { return false };
+        // A length up to 255 bytes is written in one byte, a longer one in two.
+        return b < a
+            || match char_bytes(d, was) {
+                Some(width) => a * width <= 255 && b * width > 255,
+                None => a <= 63 && b > 255,
+            };
+    }
+    if !mariadb(d) {
+        return true;
+    }
+    let whole = |t: &str| ["tinyint", "smallint", "mediumint", "int", "bigint"].into_iter().find(|w| t.starts_with(w));
+    let whole_changed = whole(&old).zip(whole(&new)).is_some_and(|(a, b)| a != b);
+    whole_changed || (old.starts_with("decimal") && new.starts_with("decimal"))
 }
 
 fn mariadb(d: &Diff) -> bool {
@@ -111,7 +176,11 @@ fn change(d: &Diff) -> Vec<AlterStep> {
     let table = d.table();
     // An index or unique whose every column goes, goes with them: dropped
     // first, MySQL could refuse (an auto_increment column must stay a key).
-    let with_columns = |k: &KeyDiff| k.gone_with_columns && matches!(k.role, KeyRole::Primary | KeyRole::Unique | KeyRole::Index);
+    // A unique over several columns is dropped first (MariaDB error 1072).
+    let with_columns = |k: &KeyDiff| {
+        k.gone_with_columns
+            && (matches!(k.role, KeyRole::Primary | KeyRole::Index) || (k.role == KeyRole::Unique && k.columns.len() == 1))
+    };
     for k in d.key_drops.iter().filter(|k| !with_columns(k)) {
         let name = d.ident(&k.name);
         let clause = match k.role {
@@ -166,10 +235,9 @@ fn change(d: &Diff) -> Vec<AlterStep> {
         changes.push(Change::RenameKey { from, to: k.name.clone() });
         lines.push(DraftLine::Key(k.line));
     }
-    // Which changes rewrite or block depends on the algorithm the server
-    // picks: nothing is said until it is measured.
     if !parts.is_empty() {
-        steps.push(step(format!("ALTER TABLE {table}\n  {}", parts.join(",\n  ")), changes, lines, vec![]));
+        let effects = copy_effects(d, d.columns.iter().any(|c| copies(d, c)));
+        steps.push(step(format!("ALTER TABLE {table}\n  {}", parts.join(",\n  ")), changes, lines, effects));
     }
 
     for k in &d.key_adds {
@@ -177,7 +245,9 @@ fn change(d: &Diff) -> Vec<AlterStep> {
             Some(body) => format!("ALTER TABLE {table} ADD {}", named_constraint(d, k, &body)),
             None => index_statement(d, k, &table),
         };
-        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], vec![]));
+        // A foreign key is checked by copying; so is a check on MariaDB.
+        let copying = k.role == KeyRole::Foreign || (k.role == KeyRole::Check && mariadb(d));
+        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], copy_effects(d, copying)));
     }
 
     if !d.dropped.is_empty() {

@@ -65,6 +65,12 @@ pub struct AlterStep {
     pub lines: Vec<DraftLine>,
     /// Only what is known to be true of this server and type.
     pub effects: Vec<Effect>,
+    /// The plan's lock limit doesn't hold for it (Oracle adding a column): it
+    /// waits until the other sessions are done, and only Stop ends it.
+    pub unbounded_wait: bool,
+    /// A privilege the signed-in user lacks for it, as the server names it:
+    /// `apply_alter` refuses the whole plan.
+    pub lacks: Option<String>,
 }
 
 /// One change, as data. Names are the server's before a rename in the same
@@ -106,6 +112,9 @@ pub enum Effect {
     DeletesValues { column: String, rows: Option<i64> },
     /// The table is written anew; nobody reads or writes it meanwhile.
     RewritesTable { size_bytes: Option<i64> },
+    /// The table is written anew and can be read meanwhile; `writes_wait`:
+    /// writes can't go on.
+    CopiesTable { size_bytes: Option<i64>, writes_wait: bool },
     /// Every row is read; writes wait meanwhile.
     ReadsTable { size_bytes: Option<i64> },
     /// Writes wait until the index is built.
@@ -137,6 +146,9 @@ pub enum ProblemWhat {
     Conflict,
     /// Oracle: a column that exists can't become an identity column.
     IdentityNotAdded,
+    /// Oracle: a read-only table's columns can't be dropped or renamed, nor
+    /// the table renamed.
+    TableReadOnly,
 }
 
 impl Draft {
@@ -154,14 +166,16 @@ impl Draft {
             Engine::MySql => crate::engine::mysql::alter::script(&diff),
             Engine::Oracle => crate::engine::oracle::alter::script(&diff),
         };
-        let empty = script.steps.is_empty();
+        let mut steps = script.steps;
+        diff.mark_lacks(&mut steps);
+        let empty = steps.is_empty();
         Ok(AlterPlan {
             base: self.base.clone(),
             engine,
             table: self.name.clone(),
             all_or_nothing: engine.capabilities().transactional_ddl,
             before: if empty { Vec::new() } else { script.before },
-            steps: script.steps,
+            steps,
             after: if empty { Vec::new() } else { script.after },
         })
     }

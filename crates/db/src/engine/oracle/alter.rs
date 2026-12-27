@@ -3,8 +3,8 @@
 //! Not here: what changed (`alter::diff`), reading the table (`table`),
 //! ending the session whose lock limit was set (`alter::apply`).
 
-use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, step};
-use crate::alter::{AlterStep, Change, DraftLine, Identity, KeyKind, KeyRole, SchemaColumn};
+use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, step, text_length};
+use crate::alter::{AlterStep, Change, DraftLine, Effect, Identity, KeyKind, KeyRole, SchemaColumn};
 
 pub(crate) fn script(d: &Diff) -> Script {
     let steps = if d.draft.is_new_table() { create(d) } else { change(d) };
@@ -151,6 +151,19 @@ fn change(d: &Diff) -> Vec<AlterStep> {
         steps.push(step(sql, vec![Change::RenameKey { from, to: k.name.clone() }], vec![DraftLine::Key(k.line)], vec![]));
     }
 
+    // Taking a column's identity away is a clause of its own, and goes first:
+    // a new default needs it gone.
+    for c in &d.columns {
+        if c.was.is_some_and(|w| w.identity.is_some()) && c.now.identity.is_none() {
+            steps.push(step(
+                format!("ALTER TABLE {table} MODIFY {} DROP IDENTITY", d.ident(&c.now.name)),
+                vec![Change::Identity { column: c.name(), now: false }],
+                vec![DraftLine::Column(c.line)],
+                vec![],
+            ));
+        }
+    }
+
     let added: Vec<&ColumnDiff> = d.columns.iter().filter(|c| c.was.is_none()).collect();
     let modified: Vec<(&ColumnDiff, String)> = d.columns.iter().filter_map(|c| Some((c, modification(d, c)?))).collect();
     let (mut parts, mut changes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
@@ -162,37 +175,65 @@ fn change(d: &Diff) -> Vec<AlterStep> {
         let list: Vec<&str> = modified.iter().map(|(_, s)| s.as_str()).collect();
         parts.push(format!("MODIFY (\n    {}\n  )", list.join(",\n    ")));
     }
-    let mut reads = false;
+    let (mut reads, mut rewrites) = (false, false);
     for c in added.iter().copied().chain(modified.iter().map(|(c, _)| *c)) {
-        changes.extend(
-            d.column_changes(c)
-                .into_iter()
-                .filter(|c| !matches!(c, Change::RenameColumn { .. } | Change::ColumnComment { .. } | Change::MoveColumn { .. })),
-        );
+        // The identity it lost is its own statement's.
+        changes.extend(d.column_changes(c).into_iter().filter(|c| {
+            !matches!(
+                c,
+                Change::RenameColumn { .. }
+                    | Change::ColumnComment { .. }
+                    | Change::MoveColumn { .. }
+                    | Change::Identity { now: false, .. }
+            )
+        }));
         lines.push(DraftLine::Column(c.line));
-        reads |= c.was.is_some_and(|w| w.nullable && !c.now.nullable);
+        match c.was {
+            // A default worked out row by row is written into every row.
+            None => rewrites |= c.now.default.as_ref().is_some_and(|v| v.to_ascii_uppercase().contains("SYS_GUID")),
+            Some(w) => {
+                let shorter = text_length(&w.type_sql).zip(text_length(&c.now.type_sql)).is_some_and(|(a, b)| b < a);
+                reads |= shorter || (w.nullable && !c.now.nullable);
+            }
+        }
     }
     if !parts.is_empty() {
-        let effects = if reads { vec![d.reads_table()] } else { vec![] };
-        steps.push(step(format!("ALTER TABLE {table}\n  {}", parts.join("\n  ")), changes, lines, effects));
+        let effect = if rewrites {
+            Some(Effect::CopiesTable { size_bytes: d.size(), writes_wait: true })
+        } else {
+            reads.then(|| d.reads_table())
+        };
+        let mut s = step(format!("ALTER TABLE {table}\n  {}", parts.join("\n  ")), changes, lines, d.costs(effect));
+        // ADD COLUMN waits for other sessions whatever the lock limit says.
+        s.unbounded_wait = !added.is_empty();
+        steps.push(s);
     }
 
     for k in &d.key_adds {
-        let (sql, effects) = match d.constraint_body(k) {
-            Some(body) => (format!("ALTER TABLE {table} ADD CONSTRAINT {} {body}", d.ident(&k.name)), vec![d.reads_table()]),
-            None => (index_statement(d, k, &table), vec![crate::alter::Effect::BlocksWrites]),
+        let (sql, effect) = match d.constraint_body(k) {
+            Some(body) => {
+                // A primary key or a unique builds an index, which writes wait for.
+                let effect =
+                    if matches!(k.role, KeyRole::Primary | KeyRole::Unique) { Effect::BlocksWrites } else { d.reads_table() };
+                (format!("ALTER TABLE {table} ADD CONSTRAINT {} {body}", d.ident(&k.name)), effect)
+            }
+            None => (index_statement(d, k, &table), Effect::BlocksWrites),
         };
-        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], effects));
+        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], d.costs([effect])));
     }
     comment_steps(d, &mut steps);
 
     if !d.dropped.is_empty() {
         let list: Vec<String> = d.dropped.iter().map(|c| d.ident(&c.name())).collect();
+        // DROP COLUMN rewrites the table. (SET UNUSED wouldn't, and promises
+        // something else.)
+        let mut effects: Vec<Effect> = d.dropped.iter().map(|c| d.drop_effect(c)).collect();
+        effects.push(Effect::CopiesTable { size_bytes: d.size(), writes_wait: true });
         steps.push(step(
             format!("ALTER TABLE {table} DROP ({})", list.join(", ")),
             d.dropped.iter().map(|c| Change::DropColumn { column: c.name() }).collect(),
             d.dropped.iter().map(|c| DraftLine::Column(c.line)).collect(),
-            d.dropped.iter().map(|c| d.drop_effect(c)).collect(),
+            d.costs(effects),
         ));
     }
     steps

@@ -6,7 +6,9 @@
 use anyhow::{Context as _, Result};
 
 use super::catalog::PgMeta;
-use crate::alter::{ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema};
+use crate::alter::{
+    ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Limits, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema,
+};
 use crate::sql::quote_literal;
 use crate::{Engine, Tracer};
 
@@ -92,7 +94,11 @@ pub(crate) async fn read(m: &PgMeta, version: &str, schema: &str, name: Option<&
         own_types: own_types(m, tracer).await?,
         rights: Rights::Unknown,
         backslash_escapes: false,
+        limits: Limits::default(),
     };
+    // A read-only server (a standby, or the database set so) refuses every change.
+    let read_only = m.meta_query("SELECT current_setting('transaction_read_only')", tracer).await?;
+    let read_only = read_only.first().is_some_and(|r| cell(r, 0) == "on");
     let Some(name) = name else {
         let rows = m
             .meta_query(
@@ -103,6 +109,9 @@ pub(crate) async fn read(m: &PgMeta, version: &str, schema: &str, name: Option<&
         if let Some(r) = rows.first() {
             table.rights = if yes(r, 0) { Rights::Allowed } else { Rights::Missing { privilege: "CREATE".into() } };
         }
+        if read_only {
+            table.rights = Rights::ReadOnly;
+        }
         return Ok(table);
     };
     table.name = name.to_string();
@@ -111,7 +120,8 @@ pub(crate) async fn read(m: &PgMeta, version: &str, schema: &str, name: Option<&
         .meta_query(
             &format!(
                 "SELECT c.oid::text, c.relkind::text, c.reltuples::bigint::text, pg_total_relation_size(c.oid)::text,
-       obj_description(c.oid, 'pg_class'), pg_get_userbyid(c.relowner), pg_has_role(c.relowner, 'USAGE')::text
+       obj_description(c.oid, 'pg_class'), pg_get_userbyid(c.relowner), pg_has_role(c.relowner, 'USAGE')::text,
+       has_schema_privilege(c.relnamespace, 'CREATE')::text
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = {s} AND c.relname = {t}"
             ),
@@ -126,7 +136,17 @@ WHERE n.nspname = {s} AND c.relname = {t}"
     table.row_estimate = cell(&rel, 2).parse().ok().filter(|n: &i64| *n >= 0);
     table.size_bytes = cell(&rel, 3).parse().ok();
     table.comment = opt(&rel, 4);
-    table.rights = if yes(&rel, 6) { Rights::Allowed } else { Rights::NotOwner { owner: cell(&rel, 5) } };
+    table.rights = if read_only {
+        Rights::ReadOnly
+    } else if yes(&rel, 6) {
+        Rights::Allowed
+    } else {
+        Rights::NotOwner { owner: cell(&rel, 5) }
+    };
+    // An index, a unique and a primary key need CREATE on the schema too.
+    if !yes(&rel, 7) {
+        table.limits.no_index = Some("CREATE".into());
+    }
 
     let columns = m
         .meta_query(

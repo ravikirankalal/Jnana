@@ -14,6 +14,8 @@ mod edit;
 mod rebase;
 mod saved;
 
+use std::collections::{BTreeSet, HashMap};
+
 use serde::{Deserialize, Serialize};
 
 use super::table::{ForeignRef, Identity, KeyKind, SchemaColumn, SchemaKey, TableSchema};
@@ -126,6 +128,10 @@ pub struct Draft {
     pub(super) next: u32,
     #[serde(default)]
     pub(super) conflicts: Vec<Conflict>,
+    /// The columns that changed place, worked out when the order changes
+    /// ([`Draft::reorder`]).
+    #[serde(skip)]
+    moved: BTreeSet<LineId>,
 }
 
 impl Draft {
@@ -139,6 +145,7 @@ impl Draft {
             keys: Vec::new(),
             next: 0,
             conflicts: Vec::new(),
+            moved: BTreeSet::new(),
             base,
         };
         for c in d.base.columns.clone() {
@@ -255,25 +262,36 @@ impl Draft {
     }
 
     /// Whether the column was moved relative to the other columns the server
-    /// has (those in the longest run still in the server's order stayed).
+    /// has.
     pub(super) fn moved(&self, id: LineId) -> bool {
-        let at = |l: &ColumnLine| l.from.as_deref().and_then(|n| self.base.columns.iter().position(|c| c.name == n));
-        let order: Vec<(LineId, usize)> = self.columns.iter().filter_map(|l| Some((l.id, at(l)?))).collect();
-        // Longest increasing subsequence: those did not move.
-        let mut best: Vec<Vec<LineId>> = Vec::with_capacity(order.len());
-        for (i, &(line, pos)) in order.iter().enumerate() {
-            let mut run = order[..i]
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, p))| *p < pos)
-                .map(|(j, _)| best[j].clone())
-                .max_by_key(Vec::len)
-                .unwrap_or_default();
-            run.push(line);
-            best.push(run);
+        self.moved.contains(&id)
+    }
+
+    /// Works out which columns moved: those outside the longest run still in
+    /// the server's order. To be called when the order of the lines, or what
+    /// a line stands for, changes.
+    pub(super) fn reorder(&mut self) {
+        let at: HashMap<&str, usize> = self.base.columns.iter().enumerate().map(|(i, c)| (c.name.as_str(), i)).collect();
+        let order: Vec<(LineId, usize)> =
+            self.columns.iter().filter_map(|l| Some((l.id, *at.get(l.from.as_deref()?)?))).collect();
+        // `ends[n]`: the entry ending the best run of length n + 1.
+        let mut ends: Vec<usize> = Vec::new();
+        let mut before: Vec<Option<usize>> = Vec::with_capacity(order.len());
+        for (i, &(_, position)) in order.iter().enumerate() {
+            let length = ends.partition_point(|&e| order[e].1 < position);
+            before.push(length.checked_sub(1).map(|l| ends[l]));
+            match ends.get_mut(length) {
+                Some(end) => *end = i,
+                None => ends.push(i),
+            }
         }
-        let stayed = best.into_iter().max_by_key(Vec::len).unwrap_or_default();
-        order.iter().any(|(l, _)| *l == id) && !stayed.contains(&id)
+        let mut moved: BTreeSet<LineId> = order.iter().map(|(l, _)| *l).collect();
+        let mut stayed = ends.last().copied();
+        while let Some(i) = stayed {
+            moved.remove(&order[i].0);
+            stayed = before[i];
+        }
+        self.moved = moved;
     }
 
     /// A server key with its columns as this draft's lines.

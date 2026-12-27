@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use super::catalog::MyMeta;
-use crate::alter::{ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema};
+use crate::alter::{
+    ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Limits, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema,
+};
 use crate::engine::Dialect as _;
 use crate::{Engine, LiteralStyle, Tracer};
 
@@ -79,35 +81,59 @@ async fn mode(m: &MyMeta, profile_mode: &str, tracer: &Tracer) -> Result<bool> {
     Ok(LiteralStyle::from_sql_mode(&sql_mode).mysql_backslash_escapes)
 }
 
-/// Whether the user holds `privilege` on the table or schema. Privileges of a
-/// role in use aren't listed, so with one nothing is said.
-async fn rights(m: &MyMeta, schema: &str, table: Option<&str>, privilege: &str, tracer: &Tracer) -> Rights {
-    let q = |s: &str| crate::sql::quote_literal(s, Engine::MySql);
-    let me = "CONCAT('''', REPLACE(CURRENT_USER(), '@', '''@'''), '''')";
-    let (s, p) = (q(schema), q(privilege));
-    let on_table = table
-        .map(|t| {
-            format!(
-                "\nUNION ALL SELECT 1 FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = {me} AND PRIVILEGE_TYPE = {p} AND TABLE_SCHEMA = {s} AND TABLE_NAME = {}",
-                q(t)
-            )
-        })
-        .unwrap_or_default();
-    let sql = format!(
-        "SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = {me} AND PRIVILEGE_TYPE = {p}
-UNION ALL SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = {me} AND PRIVILEGE_TYPE = {p} AND {s} LIKE TABLE_SCHEMA{on_table}"
-    );
-    // verify: a user without grants on mysql.* sees its own privileges here.
-    match m.meta_query(&sql, tracer).await {
-        Ok(rows) if !rows.is_empty() => Rights::Allowed,
-        Ok(_) => match m.meta_query("SELECT CURRENT_ROLE()", tracer).await {
-            Ok(r) if r.first().and_then(|r| opt(r, 0)).is_none_or(|v| v == "NONE") => {
-                Rights::Missing { privilege: privilege.to_string() }
-            }
-            _ => Rights::Unknown,
-        },
-        Err(_) => Rights::Unknown,
+/// Whether a line of `SHOW GRANTS` gives `privilege` on the table (or the
+/// whole schema).
+fn gives(grant: &str, privilege: &str, schema: &str, table: Option<&str>) -> bool {
+    let Some((privileges, rest)) = grant.strip_prefix("GRANT ").and_then(|g| g.split_once(" ON ")) else { return false };
+    let object = rest.split_once(" TO ").map_or(rest, |(o, _)| o);
+    // `db`.* , `db`.`table` or *.*; a name may hold a dot inside its backticks.
+    let at = object.find("`.").map(|i| i + 1).or_else(|| object.find("*.").map(|i| i + 1));
+    let Some(at) = at else { return false };
+    let name = |s: &str| s.trim_matches('`').replace("\\_", "_").replace("\\%", "%");
+    let (database, on) = (name(&object[..at]), name(&object[at + 1..]));
+    let database_fits =
+        database == "*" || database == schema || database.strip_suffix('%').is_some_and(|p| schema.starts_with(p));
+    let table_fits = on == "*" || table.is_some_and(|t| on == t);
+    database_fits && table_fits && privileges.split(',').any(|p| p.trim() == privilege || p.trim() == "ALL PRIVILEGES")
+}
+
+/// The right to make the change, what only some changes need, and a server
+/// that is read-only. MariaDB lists the role in use with `SHOW GRANTS`; with a
+/// role on MySQL, which doesn't, what isn't listed is not known.
+async fn rights(m: &MyMeta, mariadb: bool, schema: &str, table: Option<&str>, tracer: &Tracer) -> (Rights, Limits) {
+    let mut limits = Limits::default();
+    let Ok(rows) = m.meta_query("SHOW GRANTS", tracer).await else { return (Rights::Unknown, limits) };
+    let grants: Vec<String> = rows.iter().map(|r| cell(r, 0)).collect();
+    let has = |privilege: &str| grants.iter().any(|g| gives(g, privilege, schema, table));
+    let anywhere = |privilege: &str| grants.iter().any(|g| gives(g, privilege, "*", None));
+    let read_only = m.meta_query("SELECT @@global.read_only", tracer).await.ok();
+    let read_only = read_only.and_then(|r| r.first().map(|r| cell(r, 0))).is_some_and(|v| v == "1" || v == "ON");
+    if read_only && !["SUPER", "READ_ONLY ADMIN", "READ ONLY ADMIN"].iter().any(|p| anywhere(p)) {
+        return (Rights::ReadOnly, limits);
     }
+    let hidden = !mariadb
+        && m.meta_query("SELECT CURRENT_ROLE()", tracer)
+            .await
+            .map_or(true, |r| r.first().and_then(|r| opt(r, 0)).is_some_and(|v| v != "NONE"));
+    let needed = if table.is_some() { "ALTER" } else { "CREATE" };
+    let rights = match has(needed) {
+        true => Rights::Allowed,
+        false if hidden => Rights::Unknown,
+        false => Rights::Missing { privilege: needed.into() },
+    };
+    if table.is_some() && !hidden {
+        limits.no_index = (!has("INDEX")).then(|| "INDEX".into());
+        limits.no_rename = (!has("DROP")).then(|| "DROP".into());
+    }
+    (rights, limits)
+}
+
+/// The most bytes a character takes in the character set of a collation.
+fn char_bytes(collation: &str) -> Option<u8> {
+    [("utf8mb4", 4), ("utf8mb3", 3), ("utf8_", 3), ("latin1", 1), ("ascii", 1)]
+        .iter()
+        .find(|(set, _)| collation.starts_with(set))
+        .map(|(_, bytes)| *bytes)
 }
 
 /// `name`: `None` for what a new table in `schema` starts from.
@@ -136,10 +162,11 @@ pub(crate) async fn read(
         own_types: Vec::new(),
         rights: Rights::Unknown,
         backslash_escapes: mode(m, profile_mode, tracer).await?,
+        limits: Limits::default(),
     };
     let style = LiteralStyle { mysql_backslash_escapes: table.backslash_escapes };
     let Some(name) = name else {
-        table.rights = rights(m, schema, None, "CREATE", tracer).await;
+        (table.rights, table.limits) = rights(m, mariadb, schema, None, tracer).await;
         return Ok(table);
     };
     table.name = name.to_string();
@@ -161,7 +188,8 @@ FROM information_schema.TABLES WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
     table.size_bytes = cell(&rel, 2).parse().ok();
     table.comment = opt(&rel, 3);
     let collation = opt(&rel, 4);
-    table.rights = rights(m, schema, Some(name), "ALTER", tracer).await;
+    (table.rights, table.limits) = rights(m, mariadb, schema, Some(name), tracer).await;
+    table.limits.char_bytes = collation.as_deref().and_then(char_bytes);
 
     // SRS_ID is MySQL 8's alone.
     let srs = if mariadb || version.starts_with('5') { "NULL" } else { "SRS_ID" };

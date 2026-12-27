@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use super::diff::Diff;
+use super::diff::{Diff, digits, text_length};
 use super::draft::{Draft, DraftKey, DraftLine};
 use super::table::{KeyKind, SchemaColumn};
 use crate::Engine;
@@ -58,16 +58,6 @@ pub enum CheckAnswer {
     Failed(String),
 }
 
-/// The length in `varchar(20)`, `VARCHAR2(100 CHAR)`, `character(3)`.
-fn length(type_sql: &str) -> Option<u32> {
-    let t = type_sql.to_ascii_lowercase();
-    if !t.contains("char") {
-        return None;
-    }
-    let inside = t.split_once('(')?.1;
-    inside.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
-}
-
 fn textual(type_sql: &str) -> bool {
     let t = type_sql.to_ascii_lowercase();
     ["char", "text", "clob"].iter().any(|k| t.contains(k))
@@ -75,25 +65,9 @@ fn textual(type_sql: &str) -> bool {
 
 /// The new limit when the column's values may not fit it.
 fn shorter(was: &SchemaColumn, now: &SchemaColumn) -> Option<u32> {
-    let limit = length(&now.type_sql)?;
-    let longer_before = length(&was.type_sql).map_or(textual(&was.type_sql), |old| old > limit);
+    let limit = text_length(&now.type_sql)?;
+    let longer_before = text_length(&was.type_sql).map_or(textual(&was.type_sql), |old| old > limit);
     longer_before.then_some(limit)
-}
-
-/// Precision and scale of an Oracle number type; a scale of `None` is any.
-fn digits(type_sql: &str) -> Option<(i32, Option<i32>)> {
-    let t: String = type_sql.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
-    let (base, rest) = t.split_once('(').map_or((t.as_str(), None), |(b, r)| (b, r.strip_suffix(')')));
-    match base {
-        "INTEGER" | "INT" | "SMALLINT" => Some((38, Some(0))),
-        "NUMBER" | "NUMERIC" | "DECIMAL" => {
-            let Some(rest) = rest else { return Some((38, None)) };
-            let (precision, scale) = rest.split_once(',').unwrap_or((rest, "0"));
-            let precision = if precision == "*" { 38 } else { precision.parse().ok()? };
-            Some((precision, Some(scale.parse().ok()?)))
-        }
-        _ => None,
-    }
 }
 
 /// Whether the new number type holds less than the old one.

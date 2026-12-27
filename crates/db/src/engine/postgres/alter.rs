@@ -2,7 +2,7 @@
 //!
 //! Not here: what changed (`alter::diff`), reading the table (`table`).
 
-use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, step};
+use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, digits, step, text_length};
 use crate::alter::{AlterStep, Change, DraftLine, Effect, Identity, KeyKind, KeyRole, SchemaColumn};
 
 pub(crate) fn script(d: &Diff) -> Script {
@@ -137,20 +137,37 @@ fn clauses(d: &Diff, c: &ColumnDiff) -> Vec<String> {
     out
 }
 
-/// Only changes between whole-number types, and a new identity column, are
-/// known to write the table anew.
+/// The changes known to write the table anew: another whole-number width, a
+/// shorter `varchar`, another numeric scale, and a new column whose value is
+/// worked out row by row.
 fn rewrites(c: &ColumnDiff) -> bool {
-    let whole = |t: &str| matches!(t.to_ascii_lowercase().as_str(), "smallint" | "integer" | "int" | "bigint" | "int2" | "int4" | "int8");
     let width = |t: &str| match t.to_ascii_lowercase().as_str() {
-        "smallint" | "int2" => 2,
-        "bigint" | "int8" => 8,
-        _ => 4,
+        "smallint" | "int2" => Some(2),
+        "integer" | "int" | "int4" => Some(4),
+        "bigint" | "int8" => Some(8),
+        _ => None,
     };
+    let now = &c.now.type_sql;
     match c.was {
-        // verify: ADD COLUMN ... AS IDENTITY rewrites (a volatile value per row).
-        None => c.now.identity.is_some(),
-        // verify: smallint, integer and bigint changes rewrite.
-        Some(w) => whole(&w.type_sql) && whole(&c.now.type_sql) && width(&w.type_sql) != width(&c.now.type_sql),
+        None => {
+            // verify: an identity column is such a value (nextval).
+            c.now.identity.is_some()
+                || c.now.default.as_ref().is_some_and(|d| {
+                    let d = d.to_ascii_lowercase();
+                    ["random(", "gen_random_uuid(", "nextval(", "clock_timestamp(", "uuid_generate"].iter().any(|f| d.contains(f))
+                })
+        }
+        Some(w) if w.type_sql == *now => false,
+        Some(w) => {
+            // verify: smallint rewrites like integer to bigint.
+            let whole = width(&w.type_sql).zip(width(now)).is_some_and(|(a, b)| a != b);
+            let shorter = text_length(&w.type_sql).zip(text_length(now)).is_some_and(|(a, b)| b < a);
+            let scale = digits(&w.type_sql)
+                .and_then(|d| d.1)
+                .zip(digits(now).and_then(|d| d.1))
+                .is_some_and(|(a, b)| a != b);
+            whole || shorter || (scale && width(&w.type_sql).is_none() && width(now).is_none())
+        }
     }
 }
 
@@ -211,11 +228,11 @@ fn change(d: &Diff) -> Vec<AlterStep> {
     }
     if !parts.is_empty() {
         if rewrite {
-            effects.push(Effect::RewritesTable { size_bytes: d.draft.base().size_bytes });
+            effects.push(Effect::RewritesTable { size_bytes: d.size() });
         } else if reads {
             effects.push(d.reads_table());
         }
-        steps.push(step(format!("ALTER TABLE {table}\n  {}", parts.join(",\n  ")), changes, lines, effects));
+        steps.push(step(format!("ALTER TABLE {table}\n  {}", parts.join(",\n  ")), changes, lines, d.costs(effects)));
     }
 
     for k in &d.key_adds {
@@ -231,7 +248,7 @@ fn change(d: &Diff) -> Vec<AlterStep> {
             }
             None => (index_statement(d, k, &table), vec![Effect::BlocksWrites]),
         };
-        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], effects));
+        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], d.costs(effects)));
     }
     comment_steps(d, &mut steps);
 

@@ -39,6 +39,8 @@ impl Draft {
         if version.v != DRAFT_VERSION {
             return None;
         }
-        serde_json::from_str::<In>(text).ok().map(|i| i.draft)
+        let mut draft = serde_json::from_str::<In>(text).ok()?.draft;
+        draft.reorder();
+        Some(draft)
     }
 }

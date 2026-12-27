@@ -5,10 +5,16 @@
 //! Not here: the statements themselves (`engine/<name>/alter.rs`), their
 //! order's types (`plan`).
 
+use std::collections::HashMap;
+
 use super::draft::{Draft, DraftKey, DraftLine, KeyLine, LineId, LineState};
 use super::plan::{AlterStep, Change, Effect, KeyRole, Problem, ProblemWhat};
 use super::table::{KeyKind, OnDelete, SchemaColumn};
 use crate::{Engine, LiteralStyle};
+
+/// From here a statement that reads or writes every row is worth saying.
+const LARGE_ROWS: i64 = 100_000;
+const LARGE_BYTES: i64 = 50 * 1024 * 1024;
 
 /// One engine's statements.
 pub(crate) struct Script {
@@ -81,9 +87,12 @@ impl<'a> Diff<'a> {
     pub fn of(draft: &'a Draft) -> Diff<'a> {
         let new = draft.new_table;
         let kept: Vec<&super::draft::ColumnLine> = draft.columns.iter().filter(|c| !c.dropped).collect();
+        let server: HashMap<&str, &SchemaColumn> = draft.base.columns.iter().map(|c| (c.name.as_str(), c)).collect();
+        // From here on every line is new.
+        let appended = kept.iter().rposition(|l| l.from.is_some()).map_or(0, |i| i + 1);
         let mut columns = Vec::new();
         for (i, line) in kept.iter().enumerate() {
-            let was = draft.column_was(line.id);
+            let was = line.from.as_deref().and_then(|n| server.get(n).copied());
             let moved = was.is_some() && draft.moved(line.id);
             if was.is_some_and(|w| *w == line.value) && !moved {
                 continue;
@@ -95,7 +104,7 @@ impl<'a> Diff<'a> {
                 moved,
                 after: i.checked_sub(1).map(|j| kept[j].value.name.clone()),
                 // Appended at the end without saying where.
-                last: kept[i + 1..].iter().all(|l| l.from.is_none()),
+                last: i + 1 >= appended,
             });
         }
         let dropped = draft
@@ -103,7 +112,7 @@ impl<'a> Diff<'a> {
             .iter()
             .filter(|c| c.dropped && !new)
             .filter_map(|c| {
-                let was = draft.column_was(c.id)?;
+                let was = c.from.as_deref().and_then(|n| server.get(n).copied())?;
                 Some(ColumnDiff { line: c.id, was: Some(was), now: &c.value, moved: false, after: None, last: false })
             })
             .collect();
@@ -252,8 +261,49 @@ impl<'a> Diff<'a> {
         Effect::DeletesValues { column: c.name(), rows: self.draft.base.row_estimate }
     }
 
+    /// Whether the table is large enough for a cost to matter; yes when
+    /// neither rows nor size is known.
+    fn large(&self) -> bool {
+        let (rows, bytes) = (self.draft.base.row_estimate, self.draft.base.size_bytes);
+        !self.draft.new_table
+            && ((rows.is_none() && bytes.is_none())
+                || rows.is_some_and(|r| r >= LARGE_ROWS)
+                || bytes.is_some_and(|b| b >= LARGE_BYTES))
+    }
+
+    /// The costs to say: none for a small table (deleted values are said
+    /// whatever the size).
+    pub fn costs(&self, effects: impl IntoIterator<Item = Effect>) -> Vec<Effect> {
+        let large = self.large();
+        effects.into_iter().filter(|e| large || matches!(e, Effect::DeletesValues { .. })).collect()
+    }
+
+    pub fn size(&self) -> Option<i64> {
+        self.draft.base.size_bytes
+    }
+
     pub fn reads_table(&self) -> Effect {
-        Effect::ReadsTable { size_bytes: self.draft.base.size_bytes }
+        Effect::ReadsTable { size_bytes: self.size() }
+    }
+
+    /// Puts on each step the privilege the user lacks for it.
+    pub fn mark_lacks(&self, steps: &mut [AlterStep]) {
+        let limits = &self.draft.base.limits;
+        if self.draft.new_table {
+            return;
+        }
+        for step in steps {
+            step.lacks = step.changes.iter().find_map(|change| match change {
+                // PostgreSQL's unique and primary key build an index too.
+                Change::AddKey { role: KeyRole::Primary | KeyRole::Unique, .. } if self.engine() == Engine::Postgres => {
+                    limits.no_index.clone()
+                }
+                Change::AddKey { role: KeyRole::Index, .. } => limits.no_index.clone(),
+                Change::RenameTable { .. } => limits.no_rename.clone(),
+                Change::DropColumn { .. } => limits.no_drop_column.clone(),
+                _ => None,
+            });
+        }
     }
 
     /// The changes of a column's definition, as data.
@@ -289,9 +339,36 @@ impl<'a> Diff<'a> {
     }
 }
 
+/// The length in `varchar(20)`, `VARCHAR2(100 CHAR)`, `character(3)`.
+pub(crate) fn text_length(type_sql: &str) -> Option<u32> {
+    let t = type_sql.to_ascii_lowercase();
+    if !t.contains("char") {
+        return None;
+    }
+    let inside = t.split_once('(')?.1;
+    inside.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Precision and scale of an exact number type (`numeric(10,2)`, `NUMBER`); a
+/// scale of `None` is any.
+pub(crate) fn digits(type_sql: &str) -> Option<(i32, Option<i32>)> {
+    let t: String = type_sql.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+    let (base, rest) = t.split_once('(').map_or((t.as_str(), None), |(b, r)| (b, r.split_once(')').map(|(r, _)| r)));
+    match base {
+        "INTEGER" | "INT" | "SMALLINT" => Some((38, Some(0))),
+        "NUMBER" | "NUMERIC" | "DECIMAL" => {
+            let Some(rest) = rest else { return Some((38, None)) };
+            let (precision, scale) = rest.split_once(',').unwrap_or((rest, "0"));
+            let precision = if precision == "*" { 38 } else { precision.parse().ok()? };
+            Some((precision, Some(scale.parse().ok()?)))
+        }
+        _ => None,
+    }
+}
+
 /// A statement under construction.
 pub(crate) fn step(sql: String, changes: Vec<Change>, lines: Vec<DraftLine>, effects: Vec<Effect>) -> AlterStep {
-    AlterStep { sql, changes, lines, effects }
+    AlterStep { sql, changes, lines, effects, unbounded_wait: false, lacks: None }
 }
 
 fn role(kind: &KeyKind) -> KeyRole {
@@ -347,6 +424,16 @@ impl Draft {
         if self.new_table && kept.is_empty() {
             add(DraftLine::Table, ProblemWhat::NoColumnsInTable);
         }
+        // How many kept lines want each name, and which lines the server has
+        // under it.
+        let folded = |name: &str| if engine == Engine::MySql { name.to_lowercase() } else { name.to_string() };
+        let mut wanted: HashMap<String, usize> = HashMap::new();
+        for c in &kept {
+            *wanted.entry(folded(&c.value.name)).or_default() += 1;
+        }
+        let held: HashMap<String, LineId> =
+            self.columns.iter().filter_map(|c| Some((folded(c.from.as_deref()?), c.id))).collect();
+        let server: HashMap<&str, &SchemaColumn> = self.base.columns.iter().map(|c| (c.name.as_str(), c)).collect();
         for c in &kept {
             let line = DraftLine::Column(c.id);
             let name = &c.value.name;
@@ -356,12 +443,8 @@ impl Draft {
                 // Another line's name, or a name the server still holds when
                 // this statement runs (a column renamed or dropped later).
                 let changed = c.from.as_deref() != Some(name.as_str());
-                let taken = changed
-                    && (kept.iter().any(|o| o.id != c.id && same(engine, &o.value.name, name))
-                        || self
-                            .columns
-                            .iter()
-                            .any(|o| o.id != c.id && o.from.as_deref().is_some_and(|f| same(engine, f, name))));
+                let key = folded(name);
+                let taken = changed && (wanted.get(&key).is_some_and(|&n| n > 1) || held.get(&key).is_some_and(|&id| id != c.id));
                 if taken {
                     add(line, ProblemWhat::NameTaken);
                 }
@@ -369,9 +452,21 @@ impl Draft {
             if c.value.type_sql.trim().is_empty() {
                 add(line, ProblemWhat::TypeMissing);
             }
-            let gains_identity = c.value.identity.is_some() && self.column_was(c.id).is_some_and(|w| w.identity.is_none());
+            let was = c.from.as_deref().and_then(|n| server.get(n));
+            let gains_identity = c.value.identity.is_some() && was.is_some_and(|w| w.identity.is_none());
             if engine == Engine::Oracle && gains_identity {
                 add(line, ProblemWhat::IdentityNotAdded);
+            }
+            if self.base.limits.read_only_table && was.is_some_and(|w| w.name != *name) {
+                add(line, ProblemWhat::TableReadOnly);
+            }
+        }
+        if self.base.limits.read_only_table && !self.new_table {
+            if self.name != self.base.name {
+                add(DraftLine::Table, ProblemWhat::TableReadOnly);
+            }
+            for c in self.columns.iter().filter(|c| c.dropped) {
+                add(DraftLine::Column(c.id), ProblemWhat::TableReadOnly);
             }
         }
         let keys: Vec<&KeyLine> = self.keys.iter().filter(|k| !k.dropped).collect();

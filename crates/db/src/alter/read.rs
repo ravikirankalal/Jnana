@@ -10,7 +10,7 @@ use super::check::{CHECK_LIMIT, CheckAnswer, CheckWhat, DraftCheck};
 use super::table::{Rights, TableSchema};
 use crate::engine::{mysql, oracle, postgres};
 use crate::meta::{MetaBackend, MetaKey, MetaOutput};
-use crate::{Connection, MetaRequest, MetaTicket, Tracer};
+use crate::{Connection, Engine, MetaRequest, MetaTicket, Tracer};
 
 /// Columns a foreign key can point at: a table's primary key or a unique.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +122,58 @@ impl Connection {
             },
             |o| match o {
                 MetaOutput::TableSchema(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// Whether something in `schema` already has this table's name (a table, a
+    /// view…): asked for a new table's draft, which may have been created by a
+    /// run that was cut off before it said so.
+    pub fn table_name_taken(&self, schema: &str, name: &str, r: MetaRequest) -> MetaTicket<bool> {
+        let (s, n) = (schema.to_string(), name.to_string());
+        self.submit(
+            MetaKey::NameTaken(s.clone(), n.clone()),
+            r,
+            move |b, t| {
+                let (s, n) = (s.clone(), n.clone());
+                Box::pin(async move {
+                    let q = |engine: Engine, v: &str| crate::sql::quote_literal(v, engine);
+                    let rows = match &*b {
+                        MetaBackend::Postgres(m) => {
+                            let sql = format!(
+                                "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = {} AND c.relname = {}",
+                                q(Engine::Postgres, &s),
+                                q(Engine::Postgres, &n)
+                            );
+                            m.meta_query(&sql, &t).await
+                        }
+                        MetaBackend::MySql(m) => {
+                            let sql = format!(
+                                "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {}",
+                                q(Engine::MySql, &s),
+                                q(Engine::MySql, &n)
+                            );
+                            m.meta_query(&sql, &t).await
+                        }
+                        MetaBackend::Oracle(m) => {
+                            let sql = format!(
+                                "SELECT 1 FROM all_objects WHERE owner = {} AND object_name = {}
+AND object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'SYNONYM', 'SEQUENCE')",
+                                q(Engine::Oracle, &s),
+                                q(Engine::Oracle, &n)
+                            );
+                            m.meta_query(&sql, &t).await
+                        }
+                        #[cfg(any(test, feature = "test-support"))]
+                        MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(MetaOutput::NameTaken(!rows.is_empty()))
+                })
+            },
+            |o| match o {
+                MetaOutput::NameTaken(v) => Some(v),
                 _ => None,
             },
         )

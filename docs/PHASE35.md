@@ -77,7 +77,7 @@ On Oracle a plain name typed in lower or mixed case becomes upper case, as Oracl
 | Said above the plan | "All or nothing: it runs in one transaction. If a statement fails, the table stays as it was." | "MySQL can't undo a statement that has run. If one fails, those before it stay." | The same, for Oracle |
 | Sent before it | `BEGIN; SET LOCAL lock_timeout = '10s'` | `SET SESSION lock_wait_timeout = 10`, put back after | `ALTER SESSION SET DDL_LOCK_TIMEOUT = 10`; not put back, the session ends after Apply |
 
-Oracle doesn't obey this limit for every statement and the old value can't be read, so Jnana also cancels a statement it sees waiting on another session for 10 s, and where the user can't see the wait (no access to `V$SESSION`) it says the statement is still running and leaves Stop to the user.
+Oracle doesn't obey this limit everywhere and the old value can't be read, so Jnana also cancels a statement it sees waiting on another session for 10 s; where the user can't see the wait (no access to `V$SESSION`), and for adding a column, which says it waits until other sessions are done, Stop is the user's.
 
 With one statement the MySQL and Oracle line is not shown: there is nothing in the middle. All of this SQL is in the plan. It goes to Activity and History as the user's own.
 
