@@ -320,8 +320,8 @@ impl Workspace {
                 .into_any_element()
         };
         // Plain while something runs: the blue belongs to starting a run.
-        let cancel = |id: &'static str, icon: AppIcon, tip: &'static str, cx: &mut Context<Self>| {
-            IconButton::in_bar(id, icon, "Cancel")
+        let cancel = |id: &'static str, tip: &'static str, cx: &mut Context<Self>| {
+            IconButton::in_bar(id, AppIcon::StopFile, "Cancel")
                 .tooltip(tip)
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
@@ -330,7 +330,7 @@ impl Workspace {
         let run = if running && !running_file && cancel_off.is_some() {
             off_button("cancel-statement-off")
         } else if running && !running_file {
-            cancel("cancel-statement", AppIcon::Stop, "Cancel the statement", cx)
+            cancel("cancel-statement", "Cancel the statement", cx)
         } else {
             IconButton::in_bar("run-statement", AppIcon::Run, "Run")
                 .primary()
@@ -343,7 +343,7 @@ impl Workspace {
         let run_file = if running_file && cancel_off.is_some() {
             off_button("cancel-run-off")
         } else if running_file {
-            cancel("cancel-run", AppIcon::StopFile, "Cancel the file run", cx)
+            cancel("cancel-run", "Cancel the file run", cx)
         } else {
             // As filled as Run, in a file's colour: a pair that tells apart.
             IconButton::in_bar("run-file", AppIcon::RunScript, "Run file")

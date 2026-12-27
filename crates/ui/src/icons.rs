@@ -121,7 +121,7 @@ pub enum AppIcon {
     Refresh,
     /// The arc that spins while a view refreshes.
     Refreshing,
-    /// A filled square: cancel the file run (the Run file button while it runs).
+    /// A filled square: cancel what runs (Run's or Run file's place meanwhile).
     StopFile,
     /// A connection that is not connected and waits for a click (the
     /// Restore card's power mark).

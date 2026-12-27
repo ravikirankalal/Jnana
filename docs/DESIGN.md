@@ -122,8 +122,8 @@ there, together.
 | Primary key | `key-round` | tree column |
 | Run statement | `play` | query-tab row, palette |
 | Run file | `file-play` | query-tab row (beside Run, no words; Run on the primary blue, Run file on a file's magenta: the user, 27 Dec 2026), palette |
-| Cancel · stopped at the row limit | `circle-stop` | query-tab row (in Run's place while a statement runs), running receipt, result receipt |
-| Cancel the file run | `jnana-stop` (a filled square) | the Run file button while it runs |
+| Cancel · stopped at the row limit | `circle-stop` | running receipt, result receipt |
+| Cancel what runs | `jnana-stop` (a filled square) | the query-tab row: Run's or Run file's place while it runs |
 | Explain · plan | `list-tree` | query-tab row, palette |
 | Export | `download` | result receipt |
 | Recent queries (query history) | `rotate-ccw-clock` | palette (⌘K `!` scope), query tab, the terminal's ⌃R search |
