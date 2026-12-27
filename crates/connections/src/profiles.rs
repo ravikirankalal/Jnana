@@ -207,9 +207,15 @@ fn secret_clears(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<jnana_
 
 /// The saved profiles as the file has them, without the keychain (its
 /// secrets come later, from [`Store::load_profiles`] off the main thread).
-/// With passwords kept in the file they are already here.
+/// With passwords kept in the file they are already here. Empty when the file
+/// can't be read, which the store keeps a copy of before it writes over it.
 fn read_plain(store: &Store) -> Vec<ConnectionProfile> {
-    std::fs::read(store.connections_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    store.listed_profiles().unwrap_or_default()
+}
+
+/// What the user should know about the saved file, for `store_error`.
+fn file_notice(store: &Store) -> Option<SharedString> {
+    store.connections_notice().map(SharedString::from)
 }
 
 /// The full list once the keychain answered: an untouched profile is the
@@ -249,12 +255,13 @@ impl EventEmitter<ProfileEvent> for ProfileStore {}
 pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore> {
     let profiles = store.as_ref().map(read_plain).unwrap_or_default();
     let loading = store.as_ref().map(|_| Loading { plain: profiles.clone() });
+    let store_error = store.as_ref().and_then(file_notice);
     let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
     let links = store.as_ref().and_then(|s| s.load_links().ok()).unwrap_or_default();
     let mut this = ProfileStore {
         profiles: profiles.into(),
         store: store.clone(),
-        store_error: None,
+        store_error,
         deleted: Vec::new(),
         groups,
         folded,
@@ -694,6 +701,7 @@ impl ProfileStore {
         let cleared = std::mem::take(&mut self.secret_clears);
         let saves = self.saves.clone();
         let ticket = saves.ticket();
+        let file = store.clone();
         let save = cx.background_spawn(async move {
             saves.write(ticket, || {
                 store.save_profiles_clearing(&profiles, &cleared)?;
@@ -708,7 +716,11 @@ impl ProfileStore {
         cx.spawn(async move |this, cx| {
             if let Some(result) = save.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.store_error = result.err().map(|e| format!("Couldn’t save connections: {e:#}").into());
+                    this.store_error = match result {
+                        Err(e) => Some(format!("Couldn’t save connections: {e:#}").into()),
+                        // What could not be read is still so after a save.
+                        Ok(()) => file_notice(&file),
+                    };
                     cx.notify();
                 });
             }
@@ -725,6 +737,9 @@ impl ProfileStore {
                 // Denied (or the item unreadable): the passwords stay unread,
                 // and connects that need one say so (Try again asks again).
                 self.load_error = self.store.as_ref().and_then(|s| s.keychain_error()).map(|e| keychain_failure(&e));
+                if let Some(notice) = self.store.as_ref().and_then(file_notice) {
+                    self.store_error = Some(notice);
+                }
                 let changed = *self.profiles != loading.plain;
                 merge_loaded(&mut self.profiles, &full, &loading.plain);
                 if changed {
@@ -953,6 +968,35 @@ mod tests {
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].id, id);
         assert_eq!(read[0].name, "shop (renamed)");
+    }
+
+    /// An entry this version can't read shows nowhere, is written back by a
+    /// save, and stays told about.
+    #[gpui_kit::test]
+    fn an_unreadable_connection_is_told_about_after_a_save(cx: &mut TestAppContext) {
+        let store = temp_store();
+        let dir_store = store.clone();
+        let good = serde_json::to_value(named("shop", "db.internal", 5432)).expect("json");
+        let bad = serde_json::json!({ "id": Uuid::new_v4(), "engine": "made-up-engine" });
+        std::fs::write(store.connections_path(), serde_json::json!([good, bad]).to_string()).expect("written");
+        let profiles = cx.update(|cx| install(cx, Some(store)));
+        let told = "1 saved connection couldn't be read. It is kept in connections.json.";
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.profiles().len(), 1, "the good one, at once");
+            assert_eq!(s.store_error().map(|e| e.as_ref()), Some(told));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(named("new", "db.internal", 5433), cx)));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.profiles().len(), 2);
+            assert_eq!(s.store_error().map(|e| e.as_ref()), Some(told), "a save that worked says it still");
+        });
+        assert_eq!(dir_store.load_profiles().expect("reads").len(), 2);
+        let file: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(dir_store.connections_path()).expect("the file")).expect("a list");
+        assert!(file.contains(&bad));
     }
 
     #[gpui_kit::test]

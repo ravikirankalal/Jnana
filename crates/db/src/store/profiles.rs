@@ -10,8 +10,9 @@
 use super::*;
 
 impl Store {
-    /// All saved profiles; empty when the file does not exist yet. A file that
-    /// exists but cannot be parsed is an error, so it is never silently overwritten.
+    /// All saved profiles; empty when the file does not exist yet. An entry
+    /// that can't be read is left out and kept in the file; a file that can't
+    /// be read as a list is an error (see [`Store::connections_notice`]).
     ///
     /// With the keychain, passwords (and SSH secrets) are filled in from the
     /// cached keychain item. The first time, the per-connection items of older
@@ -19,19 +20,12 @@ impl Store {
     /// file (older versions, or saved while no keychain was available) are
     /// moved into the item and removed from the file.
     pub fn load_profiles(&self) -> Result<Vec<ConnectionProfile>> {
-        let mut profiles: Vec<ConnectionProfile> = read_json(&self.connections_path())?.unwrap_or_default();
-        // Profiles imported before the DBeaver import split a port typed into
-        // the Host box ("10.0.0.5:1521") dial "[10.0.0.5:1521]:1521"; repair
-        // them here. The file is rewritten on the next save.
-        for p in &mut profiles {
-            if let Some((host, port)) = crate::connect::split_port_from_host(&p.host) {
-                p.host = host;
-                p.port = port;
-            }
-        }
+        let mut profiles = self.listed_profiles()?;
         if self.password_storage() == PasswordStorage::Keychain {
             if self.vault.needs_migration() {
-                let ids: Vec<uuid::Uuid> = profiles.iter().map(|p| p.id).collect();
+                // An unread entry's old item moves too: this runs only once.
+                let mut ids: Vec<uuid::Uuid> = profiles.iter().map(|p| p.id).collect();
+                ids.extend(self.unread_ids());
                 self.vault.migrate_legacy(&ids);
             }
             let mut rewrite = false;
@@ -81,6 +75,9 @@ impl Store {
     /// never erase it. Only "ask each time" removes a saved password here;
     /// anything else the user removed goes through
     /// [`Store::save_profiles_clearing`].
+    ///
+    /// What the file holds and this version can't read is written back with
+    /// the list, as the file has it now.
     pub fn save_profiles(&self, profiles: &[ConnectionProfile]) -> Result<()> {
         self.save_profiles_clearing(profiles, &[])
     }
@@ -88,17 +85,20 @@ impl Store {
     /// [`Store::save_profiles`], also removing the saved secrets the user
     /// removed: an emptied password, a removed SSH hop or tunnel.
     pub fn save_profiles_clearing(&self, profiles: &[ConnectionProfile], cleared: &[SecretClear]) -> Result<()> {
-        let mut stored: Vec<ConnectionProfile> = profiles.to_vec();
+        // First: when the old file can't be kept, nothing is written anywhere.
+        let keeping = self.keeping(profiles)?;
+        let mut stored: Vec<ConnectionProfile> = profiles.iter().filter(|p| !keeping.held.contains(&p.id)).cloned().collect();
         for p in &mut stored {
             if p.password_source == PasswordSource::AskEachTime {
                 p.password.clear();
             }
         }
         if self.password_storage() == PasswordStorage::File {
-            return write_json(&self.dir, CONNECTIONS_FILE, &stored);
+            return self.write_keeping(&stored, &keeping);
         }
         let in_keychain = self.vault.update(|map| {
-            for clear in cleared {
+            let kept = |id: &uuid::Uuid| !keeping.held.contains(id);
+            for clear in cleared.iter().filter(|c| kept(c.id())) {
                 match clear {
                     SecretClear::Password(id) => {
                         map.remove(&id.to_string());
@@ -139,7 +139,7 @@ impl Store {
                 }
             }
         }
-        write_json(&self.dir, CONNECTIONS_FILE, &stored)
+        self.write_keeping(&stored, &keeping)
     }
 
     /// Inserts `profile`, or replaces the saved profile with the same id in place.
@@ -157,13 +157,15 @@ impl Store {
     /// Removes the profile with `id` (no-op if absent) and its saved secrets.
     /// Returns the updated list.
     pub fn delete_profile(&self, id: uuid::Uuid) -> Result<Vec<ConnectionProfile>> {
+        self.forget_unread(id);
         let mut all = self.load_profiles()?;
         let before = all.len();
         all.retain(|p| p.id != id);
         if all.len() != before {
             self.save_profiles(&all)?;
         }
-        if self.password_storage() == PasswordStorage::Keychain {
+        // An entry the file still holds unread keeps its secrets.
+        if self.password_storage() == PasswordStorage::Keychain && !self.unread_ids().contains(&id) {
             let key = id.to_string();
             let prefix = format!("{key}/");
             self.vault.update(|map| map.retain(|k, _| *k != key && !k.starts_with(&prefix)));
@@ -308,6 +310,15 @@ pub enum SecretClear {
     Ssh(uuid::Uuid, String),
     /// Every SSH secret of the profile (its tunnel was removed).
     AllSsh(uuid::Uuid),
+}
+
+impl SecretClear {
+    /// The profile whose secret it is.
+    fn id(&self) -> &uuid::Uuid {
+        match self {
+            SecretClear::Password(id) | SecretClear::Ssh(id, _) | SecretClear::AllSsh(id) => id,
+        }
+    }
 }
 
 fn ssh_key(id: uuid::Uuid, hop: &str) -> String {
