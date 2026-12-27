@@ -246,6 +246,7 @@ fn drafted() -> String {
         own_types: Vec::new(),
         rights: Default::default(),
         backslash_escapes: false,
+        limits: Default::default(),
     });
     draft.set_name("couriers");
     draft.to_saved()

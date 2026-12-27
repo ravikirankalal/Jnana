@@ -76,7 +76,8 @@ impl EditSchemaTab {
             .iter()
             .filter_map(|check| {
                 let answer = self.checks.held.get(check)?.answer.as_ref()?;
-                let words = words::check(draft, check, answer, self.state(check.line) == LineState::Dropped)?;
+                let refused = self.reading.offer.is_some_and(|offer| offer.shorter_text_refused);
+                let words = words::check(draft, check, answer, self.state(check.line) == LineState::Dropped, refused)?;
                 Some(Found { line: check.line, words, filter: check.filter.clone() })
             })
             .collect();

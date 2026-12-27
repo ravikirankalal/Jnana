@@ -108,6 +108,20 @@ impl EditSchemaTab {
         if !draft.conflicts().is_empty() {
             return Some("Take back or redo the marked changes first.".into());
         }
+        // The server would refuse the whole plan.
+        let lacks = self.runnable().and_then(|plan| plan.steps.iter().find_map(|step| step.lacks.as_deref()));
+        if let Some(privilege) = lacks {
+            return Some(format!("You need the {privilege} privilege to change {name}."));
+        }
+        if self.is_new_table() {
+            if self.taken.as_deref() == Some(draft.name()) {
+                return Some(format!("{}.{} exists now: it is not created twice.", self.schema, draft.name()));
+            }
+            // A run that was cut off may have created it.
+            if self.unfinished {
+                return Some(format!("Checking first whether {name} was created…"));
+            }
+        }
         None
     }
 
@@ -327,6 +341,15 @@ impl EditSchemaTab {
             Some(left) => (Tone::Warning, format!("{} {left}", said.1)),
             None => said,
         };
+        // What ran is part of the table now, however the server wrote it back.
+        if report.outcome != ApplyOutcome::Applied && !plan.all_or_nothing {
+            let done = plan.steps.iter().zip(&report.steps).filter(|(_, state)| matches!(state, StepState::Done { .. }));
+            self.ran = done.flat_map(|(step, _)| step.lines.iter().copied()).collect();
+        }
+        // Without an answer a new table may be there: it is looked for first.
+        if matches!(report.outcome, ApplyOutcome::Unknown { .. }) && self.is_new_table() {
+            self.unfinished = true;
+        }
         self.applying.said = Some((said.0, said.1.into()));
         self.applying.last = Some((plan, report));
         if read_again {

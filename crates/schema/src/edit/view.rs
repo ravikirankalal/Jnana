@@ -93,6 +93,11 @@ impl EditSchemaTab {
         } else if self.is_reading() {
             notes.push(LoadingRow::new(format!("Reading {} again…", self.title())).id("edit-schema-reading-again").into_any_element());
         }
+        if let Some(name) = self.taken.as_ref().filter(|name| self.draft.as_ref().is_some_and(|draft| draft.name() == name.as_str())) {
+            let words = format!("{}.{name} exists now. A run that was cut off may have created it.", self.schema);
+            let open = IconButton::labelled("edit-schema-open-it", AppIcon::Table, "Open it").on_click(cx.listener(|this, _, _, cx| this.open_taken(cx)));
+            notes.push(h_flex().gap_2().items_center().child(Caption::new("edit-schema-taken", words)).child(open).into_any_element());
+        }
         if self.unfinished {
             let words = format!("A change to {} was running when Jnana closed. It is read and compared before anything else.", self.title());
             notes.push(Caption::new("edit-schema-unfinished", words).into_any_element());

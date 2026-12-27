@@ -123,7 +123,12 @@ pub(super) fn effect(effect: &Effect, all_or_nothing: bool) -> (Tone, String) {
             let size = size_bytes.map(|bytes| format!(" ({})", size(bytes))).unwrap_or_default();
             (Tone::Warning, format!("Rewrites the table{size}; nobody can read or write it meanwhile"))
         }
-        Effect::ReadsTable { .. } => (Tone::Warning, "Reads the whole table; writes wait meanwhile".into()),
+        Effect::CopiesTable { size_bytes, writes_wait } => {
+            let size = size_bytes.map(|bytes| format!(" ({})", size(bytes))).unwrap_or_default();
+            let writes = if *writes_wait { "writes wait" } else { "writes go on" };
+            (if *writes_wait { Tone::Warning } else { Tone::Muted }, format!("Copies the table{size}; it can be read meanwhile, and {writes}"))
+        }
+        Effect::ReadsTable { .. } =>(Tone::Warning, "Reads the whole table; writes wait meanwhile".into()),
         Effect::BlocksWrites => (Tone::Warning, "Writes to the table wait until it is built".into()),
     }
 }
@@ -136,10 +141,10 @@ pub(super) fn refused_drop(tables: &[String]) -> String {
 }
 
 /// What a check found, `None` where nothing stands in the way. `dropped`:
-/// its line is to be dropped.
-pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dropped: bool) -> Option<String> {
+/// its line is to be dropped. `too_long_refused`: the engine refuses text over
+/// a shorter limit, and never cuts it.
+pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dropped: bool, too_long_refused: bool) -> Option<String> {
     let engine = draft.base().engine;
-    // MySQL may cut or refuse, by a mode Jnana doesn't read.
     let refused = ", so this will be refused.";
     match (answer, &check.what) {
         (CheckAnswer::Count(0), _) => None,
@@ -154,7 +159,7 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                 CheckWhat::Nulls { column } => format!("{}{refused}", rows(&format!("has no {column}"), &format!("have no {column}"))),
                 CheckWhat::TooLong { limit, .. } => {
                     let values = if *n == 1 { "1 value is".to_string() } else { format!("{} values are", number(*n as i64)) };
-                    let end = if engine == Engine::MySql { "." } else { refused };
+                    let end = if too_long_refused { refused } else { ", and will be cut to it." };
                     format!("{values} longer than {limit}{end}")
                 }
                 CheckWhat::HasValues { column } => format!(
@@ -205,6 +210,7 @@ pub(super) fn problem(what: &ProblemWhat, line: DraftLine, conflict: Option<Conf
         ProblemWhat::NoColumnsInTable => "A table needs at least one column.".into(),
         ProblemWhat::Conflict => self::conflict(conflict).into(),
         ProblemWhat::IdentityNotAdded => "Oracle can't make an existing column an identity column.".into(),
+        ProblemWhat::TableReadOnly => "The table is read-only: its columns can't be dropped or renamed, nor the table renamed.".into(),
     }
 }
 

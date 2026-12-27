@@ -11,19 +11,20 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, EntityId, SharedString, TestAppContext, VisualTestContext, px, size};
 use jnana_connections::{ConnectionRegistry, ProfileStore};
 use jnana_db::alter::{
-    AlterPlan, ApplyOutcome, ApplyReport, CheckAnswer, DraftCheck, Identity, KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
+    AlterPlan, ApplyOutcome, ApplyReport, CheckAnswer, Draft, DraftCheck, Identity,KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
     StepState, TableSchema,
 };
-use jnana_db::{ConnectionProfile, Engine, Environment};
+use jnana_db::{ConnectionProfile, Engine, Environment, MetaError};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::server::{Read, Running, Server};
+use super::server::{Answer, Read, Running, Server};
 use super::tab::EditSchemaTab;
 
 const SECONDARY: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
@@ -35,6 +36,8 @@ struct Shop {
     reads: Cell<usize>,
     applied: RefCell<Vec<String>>,
     answer: RefCell<Option<oneshot::Sender<ApplyReport>>>,
+    taken: Cell<bool>,
+    steps: Cell<usize>,
 }
 
 fn ready<T: 'static>(value: T) -> Option<Read<T>> {
@@ -59,6 +62,10 @@ impl Server for Shop {
         ready(Vec::new())
     }
 
+    fn name_taken(&self, _: Uuid, _: &str, _: &str, _: &App) -> Option<Answer<Result<bool, MetaError>>> {
+        Some(Box::pin(std::future::ready(Ok(self.taken.get()))))
+    }
+
     fn check(&self, _: Uuid, _: &DraftCheck, _: &App) -> Option<Read<CheckAnswer>> {
         ready(CheckAnswer::Count(0))
     }
@@ -69,6 +76,7 @@ impl Server for Shop {
         let (answer, report) = oneshot::channel();
         *self.answer.borrow_mut() = Some(answer);
         let steps = plan.steps.len();
+        self.steps.set(steps);
         let report = Box::pin(async move {
             report.await.unwrap_or(ApplyReport { outcome: ApplyOutcome::Stopped, steps: vec![StepState::NotRun; steps], left_over: None })
         });
@@ -100,6 +108,7 @@ fn orders(rights: Rights) -> TableSchema {
         own_types: Vec::new(),
         rights,
         backslash_escapes: false,
+        limits: Default::default(),
     }
 }
 
@@ -130,6 +139,11 @@ fn setup(cx: &mut TestAppContext) {
 
 /// public.orders' Edit schema tab, drawn and read.
 fn page(cx: &mut TestAppContext, table: TableSchema, environment: Option<Environment>) -> Page {
+    page_of(cx, "orders", table, environment)
+}
+
+/// The tab called `name`; an empty name is a new table.
+fn page_of(cx: &mut TestAppContext, name: &'static str, table: TableSchema, environment: Option<Environment>) -> Page {
     setup(cx);
     cx.executor().allow_parking();
     let mut profile = ConnectionProfile::new(Engine::Postgres);
@@ -143,7 +157,7 @@ fn page(cx: &mut TestAppContext, table: TableSchema, environment: Option<Environ
     let (handle, tab) = cx
         .update(|cx| {
             gpui_kit::open_window(Default::default(), cx, move |window, cx| {
-                cx.new(|cx| EditSchemaTab::with_server(id, "public".into(), "orders".into(), server, window, cx))
+                cx.new(|cx| EditSchemaTab::with_server(id, "public".into(), name.into(), server, window, cx))
             })
         })
         .expect("open the test window");
@@ -167,9 +181,14 @@ impl Page {
         self.vcx.update(|window, _| window.try_find(id).is_some())
     }
 
+    /// What a screen reader is told: a row or a cell by its label, words by
+    /// their value.
     fn said(&mut self, id: &str) -> String {
         let id = ElementId::Name(id.to_string().into());
-        self.vcx.update(|window, _| window.find(id).label().unwrap_or_default().to_string())
+        self.vcx.update(|window, _| {
+            let found = window.find(id);
+            found.label().or_else(|| found.value()).unwrap_or_default().to_string()
+        })
     }
 
     fn click(&mut self, id: &str) {
@@ -266,7 +285,7 @@ fn production_is_asked_before_anything_runs(cx: &mut TestAppContext) {
     p.rename(2, "customer_note");
     p.click("edit-schema-bar-apply");
     assert!(p.shop.applied.borrow().is_empty(), "asked first");
-    assert!(p.there("edit-schema-bar-guard"));
+    assert!(p.there("edit-schema-bar-guard-cancel"), "no question; the bar says {:?}", p.said("edit-schema-bar-says"));
 }
 
 #[gpui_kit::test]
@@ -282,9 +301,60 @@ fn a_refused_statement_says_the_server_words_and_keeps_the_draft(cx: &mut TestAp
     assert!(answer.send(ApplyReport { outcome, steps: vec![failed], left_over: None }).is_ok());
     p.frames();
     assert!(!p.tab.read_with(&p.vcx, |tab, _| tab.is_applying()));
-    assert!(p.said("edit-schema-plan-step-0").contains("failed"));
-    assert!(p.said("edit-schema-bar-says").starts_with("Nothing changed: the table is as it was."));
+    let (step, bar) = (p.said("edit-schema-plan-step-0"), p.said("edit-schema-bar-says"));
+    assert!(step.contains("failed"), "the statement says {step:?}");
+    assert!(bar.starts_with("Nothing changed: the table is as it was."), "the bar says {bar:?}");
     assert_eq!(p.question().as_deref(), Some("Discard 1 change to orders?"));
+}
+
+#[gpui_kit::test]
+fn a_new_table_from_a_cut_off_run_is_looked_for_and_not_created_twice(cx: &mut TestAppContext) {
+    let context = TableSchema { name: String::new(), columns: Vec::new(), keys: Vec::new(), ..orders(Rights::Allowed) };
+    let mut draft = Draft::new_table(context.clone());
+    draft.set_name("gifts");
+    let saved = format!("unfinished:{}", draft.to_saved());
+    let mut p = page_of(cx, "", context, None);
+    p.shop.taken.set(true);
+    p.tab.update(&mut p.vcx, |tab, cx| tab.set_kept_draft(&saved, cx));
+    p.frames();
+    assert!(p.said("edit-schema-taken").starts_with("public.gifts exists now."));
+    assert_eq!(p.said("edit-schema-bar-says"), "public.gifts exists now: it is not created twice.");
+    p.click("edit-schema-bar-apply");
+    assert!(p.shop.applied.borrow().is_empty());
+    *p.shop.table.borrow_mut() = Some(TableSchema { name: "gifts".into(), ..orders(Rights::Allowed) });
+    p.click("edit-schema-open-it");
+    assert_eq!(p.tab.read_with(&p.vcx, |tab, _| (tab.name().clone(), tab.changes())), ("gifts".into(), 0));
+}
+
+#[gpui_kit::test]
+fn after_a_failure_what_ran_is_no_longer_waiting_however_the_server_wrote_it(cx: &mut TestAppContext) {
+    let table = TableSchema { engine: Engine::MySql, version: "8.4.0".into(), ..orders(Rights::Allowed) };
+    let mut p = page(cx, table.clone(), None);
+    // The total's type, then an index on it.
+    p.double_click(&cell(1, 2));
+    p.input("int");
+    p.press("enter");
+    p.press("enter");
+    p.press("escape");
+    p.press("escape");
+    p.click("edit-schema-keys-add-1");
+    p.input("total");
+    p.press("enter");
+    p.press("enter");
+    assert_eq!(p.question().as_deref(), Some("Discard 2 changes to orders?"));
+    p.click("edit-schema-bar-apply");
+    assert_eq!(p.shop.steps.get(), 2);
+    // The server writes the type its own way.
+    let mut now = table;
+    now.columns[1].type_sql = "int(11)".into();
+    *p.shop.table.borrow_mut() = Some(now);
+    let answer = p.shop.answer.borrow_mut().take().expect("running");
+    let done = StepState::Done { elapsed: Duration::ZERO };
+    let failed = StepState::Failed { message: "Duplicate key name".into(), lock_timeout: false };
+    let outcome = ApplyOutcome::Failed { step: Some(1), message: "Duplicate key name".into(), lock_timeout: false };
+    assert!(answer.send(ApplyReport { outcome, steps: vec![done, failed], left_over: None }).is_ok());
+    p.frames();
+    assert_eq!(p.question().as_deref(), Some("Discard 1 change to orders?"), "only the index is left");
 }
 
 #[gpui_kit::test]

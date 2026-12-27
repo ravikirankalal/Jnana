@@ -48,6 +48,11 @@ pub struct EditSchemaTab {
     /// The draft was kept while it was being applied, and the table has not
     /// been read since.
     pub(super) unfinished: bool,
+    /// A new table's name that the server was found to have already.
+    pub(super) taken: Option<String>,
+    /// The lines of the statements a failed run got done, until the table has
+    /// been read again.
+    pub(super) ran: Vec<DraftLine>,
     pub(super) connection: Uuid,
     pub(super) schema: SharedString,
     /// The table's name on the server; empty for one not created yet.
@@ -134,6 +139,8 @@ impl EditSchemaTab {
         ];
         Self {
             unfinished: false,
+            taken: None,
+            ran: Vec::new(),
             connection,
             schema,
             name,

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui_kit::{Context, SharedString, Task};
 use jnana_connections::ForeignKeys;
 use jnana_db::MetaError;
-use jnana_db::alter::{Draft, KeyTarget, Offer, RebaseNote, TableSchema};
+use jnana_db::alter::{Draft, KeyKind, KeyTarget, LineId, NewKey, Offer, RebaseNote, TableSchema};
 
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
@@ -19,6 +19,7 @@ use super::words;
 pub(super) struct Reading {
     task: Option<Task<()>>,
     targets_task: Option<Task<()>>,
+    name_task: Option<Task<()>>,
     /// Why the last read failed, in the server's words.
     pub error: Option<SharedString>,
     /// The draft has been put on an answer of this session.
@@ -44,6 +45,7 @@ impl EditSchemaTab {
             return;
         };
         self.reading.error = None;
+        self.look_for_the_table(cx);
         self.reading.task = Some(cx.spawn(async move |this, cx| {
             let answer = asked.await;
             _ = this.update(cx, |this, cx| {
@@ -81,9 +83,15 @@ impl EditSchemaTab {
         let next = match self.draft.take() {
             None if self.name.is_empty() => Draft::new_table(now),
             None => Draft::of(now),
-            Some(draft) if same_table(draft.base(), &now) => draft,
+            // Its CREATE TABLE ran and something after it didn't.
+            Some(draft) if draft.is_new_table() && !self.name.is_empty() => {
+                self.ran.clear();
+                self.history.clear();
+                after_creating(&draft, now)
+            }
+            Some(draft) if self.ran.is_empty() && same_table(draft.base(), &now) => draft,
             Some(draft) => {
-                let rebased = draft.onto(now);
+                let rebased = draft.onto_after(now, &std::mem::take(&mut self.ran));
                 changed = rebased.notes.iter().any(|note| !matches!(note, RebaseNote::AlreadyThere(_)));
                 self.reading.notes = rebased.notes.iter().filter_map(words::rebased).collect();
                 // Undo would bring back a draft of the table as it was.
@@ -95,10 +103,50 @@ impl EditSchemaTab {
         self.settle();
         self.recompute(cx);
         self.go_to_wanted_column(cx);
-        // Compared now, so the note about an unfinished run has had its say.
-        self.unfinished = false;
+        // Compared now, so the note about an unfinished run has had its say. A
+        // new table has no table to compare with: its name is looked for.
+        if !self.is_new_table() {
+            self.unfinished = false;
+        }
         cx.emit(EditSchemaEvent::DraftChanged);
         self.run_waiting(changed, cx);
+    }
+
+    /// For a new table whose run was cut off: whether it was created. Apply is
+    /// off until that is answered.
+    fn look_for_the_table(&mut self, cx: &mut Context<Self>) {
+        let name = match &self.draft {
+            Some(draft) if self.unfinished && self.is_new_table() => draft.name().to_string(),
+            _ => return,
+        };
+        let Some(asked) = self.server.name_taken(self.connection, &self.schema, &name, cx) else { return };
+        self.reading.name_task = Some(cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            _ = this.update(cx, |this, cx| {
+                // Unanswered, it stays to be asked at the next read.
+                if let Ok(taken) = answer {
+                    this.unfinished = false;
+                    this.taken = taken.then_some(name);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// "Open it": the tab becomes the tab of the table that is there.
+    pub(super) fn open_taken(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.taken.take() else { return };
+        self.name = name.into();
+        self.draft = None;
+        self.states = None;
+        self.plan = None;
+        self.history.clear();
+        self.checks.clear();
+        self.applying.forget();
+        self.reading.done = false;
+        self.read(cx);
+        cx.emit(EditSchemaEvent::TableChanged { was: SharedString::default() });
+        cx.emit(EditSchemaEvent::DraftChanged);
     }
 
     pub(super) fn connection_changed(&mut self, cx: &mut Context<Self>) {
@@ -121,6 +169,57 @@ impl EditSchemaTab {
     pub(super) fn is_reading(&self) -> bool {
         self.reading.task.is_some()
     }
+}
+
+/// The draft of a new table once the table is there: what of it the server
+/// doesn't have yet (comments, keys, indexes) as changes to that table.
+fn after_creating(wanted: &Draft, now: TableSchema) -> Draft {
+    let mut draft = Draft::of(now);
+    if draft.comment().is_none()
+        && let Some(comment) = wanted.comment()
+    {
+        draft.set_comment(comment);
+    }
+    let named = |draft: &Draft, name: &str| draft.columns().iter().find(|column| column.value.name.eq_ignore_ascii_case(name)).map(|column| column.id);
+    for column in wanted.columns() {
+        if let (Some(comment), Some(id)) = (&column.value.comment, named(&draft, &column.value.name))
+            && draft.column(id).is_some_and(|there| there.value.comment.is_none())
+        {
+            draft.set_column_comment(id, comment);
+        }
+    }
+    for key in wanted.keys() {
+        let columns: Vec<(LineId, bool)> = key
+            .value
+            .columns
+            .iter()
+            .filter_map(|c| Some((named(&draft, &wanted.column(c.column)?.value.name)?, c.descending)))
+            .collect();
+        let name = wanted.key_name(key.id);
+        // There under its name, or under one the server chose.
+        let there = draft.keys().iter().any(|there| {
+            there.value.name.eq_ignore_ascii_case(&name)
+                || (std::mem::discriminant(&there.value.kind) == std::mem::discriminant(&key.value.kind)
+                    && there.value.columns.iter().map(|c| c.column).eq(columns.iter().map(|(id, _)| *id)))
+        });
+        if there {
+            continue;
+        }
+        let what = match &key.value.kind {
+            KeyKind::Primary => NewKey::Primary,
+            KeyKind::Unique => NewKey::Unique,
+            KeyKind::Foreign(to) => NewKey::Foreign(to.clone()),
+            KeyKind::Check(_) => NewKey::Check,
+            KeyKind::Index { .. } => NewKey::Index,
+        };
+        let id = draft.add_key(what);
+        draft.set_key_name(id, &key.value.name);
+        draft.set_key_columns(id, &columns);
+        if let KeyKind::Check(condition) = &key.value.kind {
+            draft.set_check(id, condition);
+        }
+    }
+    draft
 }
 
 /// Whether the server's table is the one the draft was made on; its

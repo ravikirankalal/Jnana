@@ -37,6 +37,8 @@ pub(super) trait Server {
     fn table(&self, connection: Uuid, schema: &str, name: &str, cx: &App) -> Option<Read<TableSchema>>;
     fn new_table(&self, connection: Uuid, schema: &str, cx: &App) -> Option<Read<TableSchema>>;
     fn key_targets(&self, connection: Uuid, cx: &App) -> Option<Read<Vec<KeyTarget>>>;
+    /// Whether something in `schema` already has this name.
+    fn name_taken(&self, connection: Uuid, schema: &str, name: &str, cx: &App) -> Option<Answer<Result<bool, MetaError>>>;
     fn check(&self, connection: Uuid, check: &DraftCheck, cx: &App) -> Option<Read<CheckAnswer>>;
     /// Runs `plan` for `tab`, known in Activity and History by `title`.
     fn apply(&self, connection: Uuid, plan: AlterPlan, tab: EntityId, title: SharedString, cx: &mut App) -> Running;
@@ -70,6 +72,11 @@ impl Server for Live {
 
     fn key_targets(&self, connection: Uuid, cx: &App) -> Option<Read<Vec<KeyTarget>>> {
         let ticket = session(connection, cx)?.key_targets(None, MetaRequest::soon());
+        Some(Box::pin(ticket))
+    }
+
+    fn name_taken(&self, connection: Uuid, schema: &str, name: &str, cx: &App) -> Option<Answer<Result<bool, MetaError>>> {
+        let ticket = session(connection, cx)?.table_name_taken(schema, name, MetaRequest::now(None).fresh());
         Some(Box::pin(ticket))
     }
 

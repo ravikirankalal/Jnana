@@ -135,6 +135,12 @@ impl EditSchemaTab {
                 }
             }
         }
+        if step.unbounded_wait {
+            drawn = drawn.warns(Tone::Warning, "Waits until other sessions are done with the table. Stop it any time.");
+        }
+        if let Some(privilege) = &step.lacks {
+            drawn = drawn.warns(Tone::Danger, format!("You need the {privilege} privilege for this."));
+        }
         let found: Vec<_> = self.found_in_the_way().into_iter().filter(|found| step.lines.contains(&found.line)).collect();
         for found in &found {
             drawn = drawn.warns(Tone::Warning, found.words.clone());
