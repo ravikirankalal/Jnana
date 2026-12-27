@@ -4,13 +4,24 @@
 //!
 //! Not here: what the draft holds and what its changes are
 //! (`jnana_db::alter`), the tab bar, the closing dialog and the session file
-//! (`jnana`).
+//! (`jnana`), reading, typing, applying and drawing (the sibling modules).
 
-use gpui_kit::{
-    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Render, SharedString, Styled as _, Window, div,
-};
-use jnana_db::alter::Draft;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::{AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Window};
+use jnana_connections::{ConnectionRegistry, RegistryEvent};
+use jnana_db::alter::{AlterPlan, Draft, LineState, Problem};
+use jnana_ui::system::PanelFilter;
 use uuid::Uuid;
+
+use super::apply::Applying;
+use super::change::History;
+use super::checks::Checks;
+use super::grid::{self, At, Sheet};
+use super::read::Reading;
+use super::server::{Live, Server};
+use super::typing::Cursor;
 
 /// What the tab asks or tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,15 +40,40 @@ pub enum EditSchemaEvent {
     ShowRows { filter: Option<String> },
 }
 
+/// Before a kept draft whose statements were on their way.
+const UNFINISHED: &str = "unfinished:";
+
 pub struct EditSchemaTab {
-    connection: Uuid,
-    schema: SharedString,
+    /// The draft was kept while it was being applied, and the table has not
+    /// been read since.
+    pub(super) unfinished: bool,
+    pub(super) connection: Uuid,
+    pub(super) schema: SharedString,
     /// The table's name on the server; empty for one not created yet.
-    name: SharedString,
-    focus: FocusHandle,
-    draft: Option<Draft>,
+    pub(super) name: SharedString,
+    pub(super) focus: FocusHandle,
+    pub(super) server: Rc<dyn Server>,
+    /// Drawn once: nothing is read before.
+    pub(super) drawn: bool,
+    pub(super) draft: Option<Draft>,
+    pub(super) reading: Reading,
+    pub(super) history: History,
+    pub(super) cursor: Cursor,
+    /// The statements of the draft, or what stops them.
+    pub(super) plan: Option<Result<AlterPlan, Vec<Problem>>>,
+    pub(super) checks: Checks,
+    pub(super) applying: Applying,
+    pub(super) find: Entity<PanelFilter>,
+    pub(super) search: Entity<InputState>,
+    /// Which of the columns that match is shown.
+    pub(super) found: usize,
     /// The column to select once the table is read.
-    wanted_column: Option<SharedString>,
+    pub(super) wanted_column: Option<SharedString>,
+    /// The tab's width as last drawn.
+    pub(super) width: Option<Pixels>,
+    /// In a narrow tab: what runs is shown, not the table.
+    pub(super) show_runs: bool,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<EditSchemaEvent> for EditSchemaTab {}
@@ -50,8 +86,8 @@ impl Focusable for EditSchemaTab {
 
 impl EditSchemaTab {
     /// The tab of a table that exists. Nothing is read before it is drawn.
-    pub fn new(connection: Uuid, schema: SharedString, name: SharedString, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { connection, schema, name, focus: cx.focus_handle(), draft: None, wanted_column: None }
+    pub fn new(connection: Uuid, schema: SharedString, name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_server(connection, schema, name, Rc::new(Live), window, cx)
     }
 
     /// The same page for a table to be created in `schema`.
@@ -59,18 +95,81 @@ impl EditSchemaTab {
         Self::new(connection, schema, SharedString::default(), window, cx)
     }
 
+    /// The tab over `server`; an empty `name` is a new table.
+    pub(super) fn with_server(
+        connection: Uuid,
+        schema: SharedString,
+        name: SharedString,
+        server: Rc<dyn Server>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a column"));
+        let find = cx.new(|cx| PanelFilter::new(search.clone(), window, cx));
+        find.update(cx, |find, _| find.return_focus_to(focus.clone()));
+        let registry = ConnectionRegistry::global(cx);
+        let subscriptions = [
+            cx.subscribe(&registry, |this, _, event, cx| {
+                let RegistryEvent::StatusChanged(id) = event else { return };
+                if *id == this.connection {
+                    this.connection_changed(cx);
+                }
+            }),
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.found = 0;
+                    this.find_column(cx);
+                }
+                // Enter goes on to the next column that matches.
+                InputEvent::PressEnter { .. } => {
+                    this.found += 1;
+                    this.find_column(cx);
+                }
+                _ => {}
+            }),
+        ];
+        Self {
+            unfinished: false,
+            connection,
+            schema,
+            name,
+            focus,
+            server,
+            drawn: false,
+            draft: None,
+            reading: Reading::default(),
+            history: History::default(),
+            cursor: Cursor::default(),
+            plan: None,
+            checks: Checks::default(),
+            applying: Applying::default(),
+            find,
+            search,
+            found: 0,
+            wanted_column: None,
+            width: None,
+            show_runs: false,
+            _subscriptions: subscriptions,
+        }
+    }
+
     /// Takes back the draft the session file kept, before the first draw. It
     /// is compared with the table when the tab is shown. Text this build
     /// can't read is dropped.
     pub fn set_kept_draft(&mut self, saved: &str, cx: &mut Context<Self>) {
-        self.draft = Draft::from_saved(saved);
+        let unfinished = saved.strip_prefix(UNFINISHED);
+        self.unfinished = unfinished.is_some();
+        self.draft = Draft::from_saved(unfinished.unwrap_or(saved));
         cx.notify();
     }
 
     /// The draft for the session file, one line; `None` when there is nothing
-    /// to keep.
+    /// to keep. One taken while a run was unfinished says so, and is read and
+    /// compared with the table before anything else.
     pub fn draft_to_save(&self) -> Option<String> {
-        self.draft.as_ref().filter(|draft| worth_keeping(draft)).map(Draft::to_saved)
+        let saved = self.draft.as_ref().filter(|draft| worth_keeping(draft)).map(Draft::to_saved)?;
+        Some(if self.unfinished || self.applying.run.is_some() { format!("{UNFINISHED}{saved}") } else { saved })
     }
 
     pub fn connection(&self) -> Uuid {
@@ -105,14 +204,29 @@ impl EditSchemaTab {
         format!("{}, edit schema", self.title()).into()
     }
 
-    /// How many lines of the table the draft changes.
+    /// How many lines of the table the draft changes. A key that goes with
+    /// its column is that column's change.
     pub fn changes(&self) -> usize {
-        self.draft.as_ref().map_or(0, |draft| draft.changed_lines().len())
+        let Some(draft) = &self.draft else { return 0 };
+        let goes_with_a_column = |line| match line {
+            jnana_db::alter::DraftLine::Key(id) => draft.key(id).is_some_and(|key| key.dropped_with.is_some()),
+            _ => false,
+        };
+        draft.changed_lines().into_iter().filter(|line| !goes_with_a_column(*line) && draft.line_state(*line) != LineState::Unchanged).count()
     }
 
     /// Statements are on their way: the tab is not closed meanwhile.
     pub fn is_applying(&self) -> bool {
-        false
+        self.applying.is_running()
+    }
+
+    /// Whether a failure or a Stop leaves the table as it was.
+    pub fn all_or_nothing(&self) -> bool {
+        match (self.applying.running_plan(), &self.reading.offer) {
+            (Some(plan), _) => plan.all_or_nothing,
+            (None, Some(offer)) => offer.all_or_nothing,
+            (None, None) => false,
+        }
     }
 
     /// What to ask before closing the tab; `None` when it closes at once.
@@ -121,7 +235,7 @@ impl EditSchemaTab {
         if draft.is_new_table() {
             return Some("Discard the new table?".into());
         }
-        Some(format!("Discard {} to {}?", counted(self.changes()), self.name).into())
+        Some(format!("Discard {} to {}?", super::words::counted(self.changes(), "change", "changes"), self.name).into())
     }
 
     /// One line for agents, which only see the tab.
@@ -129,8 +243,7 @@ impl EditSchemaTab {
         let waiting = match self.changes() {
             _ if self.is_new_table() => "not created yet".to_string(),
             0 => "no changes waiting".to_string(),
-            1 => "1 change waiting for the user".to_string(),
-            n => format!("{n} changes waiting for the user"),
+            n => format!("{} waiting for the user", super::words::counted(n, "change", "changes")),
         };
         format!("{}, {waiting}", self.full_title()).into()
     }
@@ -138,11 +251,41 @@ impl EditSchemaTab {
     /// Opened from one of the table's columns: that line is selected.
     pub fn select_column(&mut self, column: SharedString, cx: &mut Context<Self>) {
         self.wanted_column = Some(column);
-        cx.notify();
+        self.go_to_wanted_column(cx);
     }
 
     /// The window's Refresh: the table is read again and the draft put on it.
+    /// Nothing for a tab never drawn, which reads when it is.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.drawn && !self.is_applying() {
+            self.read(cx);
+        }
+    }
+
+    pub(super) fn go_to_wanted_column(&mut self, cx: &mut Context<Self>) {
+        let (Some(draft), Some(wanted)) = (&self.draft, &self.wanted_column) else { return };
+        if !self.reading.done {
+            return;
+        }
+        if let Some(row) = draft.columns().iter().position(|column| column.value.name == wanted.as_ref()) {
+            self.cursor.at = At { sheet: Sheet::Columns, row, cell: grid::NAME };
+        }
+        self.wanted_column = None;
+        cx.notify();
+    }
+
+    /// A test's stand-in for a run on its way, for the window's tests.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_applying(&mut self, cx: &mut Context<Self>) {
+        self.applying.pretend = true;
+        cx.notify();
+    }
+
+    /// The simulated run ends.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_report(&mut self, cx: &mut Context<Self>) {
+        self.applying.pretend = false;
+        cx.emit(EditSchemaEvent::DraftChanged);
         cx.notify();
     }
 }
@@ -150,14 +293,4 @@ impl EditSchemaTab {
 /// Whether the draft holds something the user did.
 fn worth_keeping(draft: &Draft) -> bool {
     if draft.is_new_table() { *draft != Draft::new_table(draft.base().clone()) } else { !draft.is_unchanged() }
-}
-
-fn counted(changes: usize) -> String {
-    if changes == 1 { "1 change".to_string() } else { format!("{changes} changes") }
-}
-
-impl Render for EditSchemaTab {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().track_focus(&self.focus)
-    }
 }

@@ -1,0 +1,330 @@
+//! Running the plan: why it can't run now, the question asked first, the run
+//! with each statement's state, Stop, and what is left and said afterwards.
+//!
+//! Not here: sending it (`server`, `jnana_db::alter`), drawing the bar and
+//! the plan (`runs`).
+
+use std::rc::Rc;
+
+use gpui_kit::{App, Context, SharedString, Task};
+use jnana_connections::ConnectionRegistry;
+use jnana_db::Environment;
+use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, Change, Effect, NotStarted, StepState};
+use jnana_ui::system::{CommitGuard, Tone};
+
+use super::tab::{EditSchemaEvent, EditSchemaTab};
+use super::words;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Connecting,
+    Checking,
+    Running,
+}
+
+pub(super) struct Run {
+    pub plan: AlterPlan,
+    pub states: Vec<StepState>,
+    pub phase: Phase,
+    pub stopping: bool,
+    stop: Rc<dyn Fn(&mut App) -> bool>,
+    _tasks: [Task<()>; 2],
+}
+
+#[derive(Default)]
+pub(super) struct Applying {
+    pub run: Option<Run>,
+    /// The last run's plan and report, shown until the draft changes.
+    pub last: Option<(AlterPlan, ApplyReport)>,
+    /// What is said at the bar after a run or instead of one.
+    pub said: Option<(Tone, SharedString)>,
+    pub guard_open: bool,
+    /// Apply was pressed without a session: it runs once there is one.
+    waiting: bool,
+    /// A test's run on its way.
+    pub pretend: bool,
+}
+
+impl Applying {
+    pub(super) fn is_running(&self) -> bool {
+        self.run.is_some() || self.waiting || self.pretend
+    }
+
+    pub(super) fn running_plan(&self) -> Option<&AlterPlan> {
+        self.run.as_ref().map(|run| &run.plan)
+    }
+
+    pub(super) fn is_waiting_for_connection(&self) -> bool {
+        self.waiting
+    }
+
+    /// The draft moved on.
+    pub(super) fn forget(&mut self) {
+        self.last = None;
+        self.said = None;
+        self.guard_open = false;
+    }
+
+    /// The statements that ran and stay, when a run ended part way.
+    pub(super) fn left_done(&self) -> bool {
+        self.last.as_ref().is_some_and(|(plan, report)| {
+            !plan.all_or_nothing && report.outcome != ApplyOutcome::Applied && report.steps.iter().any(|step| matches!(step, StepState::Done { .. }))
+        })
+    }
+}
+
+impl EditSchemaTab {
+    pub(super) fn connection_name(&self, cx: &App) -> SharedString {
+        ConnectionRegistry::global(cx)
+            .read(cx)
+            .profile(self.connection)
+            .map(|profile| SharedString::from(profile.display_name()))
+            .unwrap_or_else(|| "The connection".into())
+    }
+
+    pub(super) fn is_production(&self, cx: &App) -> bool {
+        ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|profile| profile.environment == Some(Environment::Production))
+    }
+
+    /// Why the statements can't run now, whatever they are.
+    pub(super) fn blocked(&self, cx: &App) -> Option<String> {
+        let draft = self.draft.as_ref()?;
+        let name = if draft.is_new_table() { draft.name() } else { &self.name };
+        let connection = self.connection_name(cx);
+        // A kept or a stale draft is compared with the table before anything.
+        // Without a session Apply connects, and does that first.
+        if !self.reading.done && self.server.connected(self.connection, cx) {
+            return Some(format!("{name} has to be read and compared first."));
+        }
+        if ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|profile| profile.read_only) {
+            return Some(words::read_only(&connection));
+        }
+        if let Some(why) = words::rights(&draft.base().rights, &self.schema, name, draft.is_new_table(), &connection) {
+            return Some(why);
+        }
+        if !draft.conflicts().is_empty() {
+            return Some("Take back or redo the marked changes first.".into());
+        }
+        None
+    }
+
+    /// The plan, when there is one that can be run.
+    pub(super) fn runnable(&self) -> Option<&AlterPlan> {
+        self.plan.as_ref()?.as_ref().ok().filter(|plan| !plan.is_empty())
+    }
+
+    /// What is asked at the button, when something is.
+    pub(super) fn question(&self, cx: &App) -> Option<CommitGuard> {
+        let plan = self.runnable()?;
+        let production = self.is_production(cx);
+        if !plan.deletes_values() && !production {
+            return None;
+        }
+        let changes: Vec<&Change> = plan.steps.iter().flat_map(|step| &step.changes).collect();
+        let dropped: Vec<&str> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::DropColumn { column } => Some(column.as_str()),
+                _ => None,
+            })
+            .collect();
+        let table = format!("{}.{}", self.schema, plan.table);
+        let others = changes.len() - dropped.len();
+        let question = match (dropped.is_empty(), others) {
+            (true, n) => format!("Make {} to {table}?", words::counted(n, "change", "changes")),
+            (false, 0) => format!("Drop {} from {table}?", dropped.join(", ")),
+            (false, n) => format!("Drop {} and make {} to {table}?", dropped.join(", "), words::counted(n, "other change", "other changes")),
+        };
+        let also = plan.steps.iter().flat_map(|step| &step.effects).find_map(|effect| match effect {
+            Effect::DeletesValues { column, rows } => {
+                let rows = rows.map(|rows| format!(" in about {} rows", words::number(rows))).unwrap_or_default();
+                Some(format!("The values in {column} are deleted{rows}."))
+            }
+            _ => None,
+        });
+        Some(CommitGuard {
+            question: question.into(),
+            strong: production.then(|| format!("On {}, which is Production.", self.connection_name(cx)).into()),
+            also: also.map(Into::into),
+            open: self.applying.guard_open,
+        })
+    }
+
+    /// ⌘↵: asks first where the button would.
+    pub(super) fn press_apply(&mut self, cx: &mut Context<Self>) {
+        if !self.keep(cx) || self.is_applying() || self.blocked(cx).is_some() || self.runnable().is_none() {
+            return;
+        }
+        if self.question(cx).is_some() && !self.applying.guard_open {
+            self.applying.guard_open = true;
+            return cx.notify();
+        }
+        self.apply(cx);
+    }
+
+    /// Runs the plan, connecting first where there is no session.
+    pub(super) fn apply(&mut self, cx: &mut Context<Self>) {
+        self.applying.guard_open = false;
+        if self.is_applying() || self.blocked(cx).is_some() || self.runnable().is_none() {
+            return cx.notify();
+        }
+        if !self.server.connected(self.connection, cx) {
+            self.applying.waiting = true;
+            self.applying.said = Some((Tone::Muted, format!("Connecting to {} first…", self.connection_name(cx)).into()));
+            let connection = self.connection;
+            ConnectionRegistry::global(cx).update(cx, |registry, cx| registry.connect(connection, cx));
+            return cx.notify();
+        }
+        self.start(cx);
+    }
+
+    /// The table has been read for the Apply that waited for a session.
+    /// `changed`: someone else changed it, so the user looks first.
+    pub(super) fn run_waiting(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if !self.applying.waiting {
+            return;
+        }
+        self.applying.waiting = false;
+        self.applying.said = changed.then(|| (Tone::Warning, "The table changed since your draft was made: nothing ran. Look at the changes and apply again.".into()));
+        if !changed && self.blocked(cx).is_none() && self.runnable().is_some() {
+            self.start(cx);
+        }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.runnable().cloned() else { return };
+        self.cursor.close();
+        self.applying.forget();
+        let title = self.full_title();
+        let mut running = self.server.apply(self.connection, plan.clone(), cx.entity_id(), title, cx);
+        let events = cx.spawn(async move |this, cx| {
+            while let Some(event) = running.events.recv().await {
+                if this.update(cx, |this, cx| this.heard_of_run(event, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let report = running.report;
+        let done = cx.spawn(async move |this, cx| {
+            let report = report.await;
+            _ = this.update(cx, |this, cx| this.finish(report, cx));
+        });
+        let states = vec![StepState::NotRun; plan.steps.len()];
+        self.applying.run = Some(Run { plan, states, phase: Phase::Checking, stopping: false, stop: running.stop, _tasks: [events, done] });
+        cx.notify();
+    }
+
+    fn heard_of_run(&mut self, event: ApplyEvent, cx: &mut Context<Self>) {
+        let Some(run) = &mut self.applying.run else { return };
+        match event {
+            ApplyEvent::Connecting => run.phase = Phase::Connecting,
+            ApplyEvent::Checking => run.phase = Phase::Checking,
+            ApplyEvent::Step { index, state } => {
+                run.phase = Phase::Running;
+                if let Some(held) = run.states.get_mut(index) {
+                    *held = state;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Cancels the running statement; on PostgreSQL all is undone.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.applying.waiting {
+            self.applying.waiting = false;
+            self.applying.said = Some((Tone::Muted, "Stopped before anything ran.".into()));
+            cx.emit(EditSchemaEvent::DraftChanged);
+            return cx.notify();
+        }
+        let Some(run) = &mut self.applying.run else { return };
+        run.stopping = true;
+        let stop = run.stop.clone();
+        if !stop(cx) {
+            // Nothing was sent yet: there is no answer to wait for.
+            let steps = vec![StepState::NotRun; run.plan.steps.len()];
+            self.finish(ApplyReport { outcome: ApplyOutcome::NotStarted(NotStarted::Stopped), steps, left_over: None }, cx);
+        }
+        cx.notify();
+    }
+
+    fn finish(&mut self, report: ApplyReport, cx: &mut Context<Self>) {
+        let Some(run) = self.applying.run.take() else { return };
+        let plan = run.plan;
+        let done = report.steps.iter().filter(|step| matches!(step, StepState::Done { .. })).count();
+        let engine = self.draft.as_ref().map(|draft| words::server_name(draft.base().engine, &draft.base().version)).unwrap_or("The server");
+        let left_over = report.left_over.clone();
+        let mut read_again = false;
+        let mut changed_from = None;
+        let said: (Tone, String) = match &report.outcome {
+            ApplyOutcome::Applied => {
+                let count = plan.steps.iter().map(|step| step.changes.len()).sum();
+                changed_from = Some(self.name.clone());
+                self.name = plan.table.clone().into();
+                self.draft = None;
+                self.history.clear();
+                self.checks.clear();
+                self.plan = None;
+                read_again = true;
+                (Tone::Muted, format!("Applied {}.", words::counted(count, "change", "changes")))
+            }
+            ApplyOutcome::NotStarted(why) => match why {
+                NotStarted::Changed(now) => {
+                    self.took((**now).clone(), cx);
+                    (Tone::Warning, "The table changed since your draft was made: nothing ran. Look at the changes and apply again.".into())
+                }
+                NotStarted::Unread(why) | NotStarted::Refused(why) => (Tone::Danger, format!("Nothing ran. {why}")),
+                NotStarted::Stopped => (Tone::Muted, "Stopped before anything ran.".into()),
+            },
+            ApplyOutcome::Failed { step, lock_timeout, message } => {
+                let lock = lock_timeout.then_some(" It gave up waiting for another session's lock; apply when it is free.").unwrap_or_default();
+                let mut words = if plan.all_or_nothing {
+                    format!("Nothing changed: the table is as it was.{lock}")
+                } else if done == 0 {
+                    format!("Nothing ran: the table is as it was.{lock}")
+                } else {
+                    format!("{engine} can't undo what ran: it is done and stays. The rest is still in your draft.{lock}")
+                };
+                // A statement of the plan says its own words below; the COMMIT
+                // and what is sent around them have only this place.
+                if step.is_none() {
+                    words = format!("{message} {words}");
+                }
+                (Tone::Warning, words)
+            }
+            ApplyOutcome::Stopped if plan.all_or_nothing || done == 0 => (Tone::Muted, "Stopped: nothing changed.".into()),
+            ApplyOutcome::Stopped => (Tone::Warning, format!("Stopped. {engine} can't undo what ran: it is done and stays. The rest is still in your draft.")),
+            ApplyOutcome::Unknown { message } => {
+                read_again = true;
+                changed_from = Some(self.name.clone());
+                let words = format!("{message} What took effect is not known until {} is read again.", self.title());
+                (Tone::Warning, words)
+            }
+        };
+        if !plan.all_or_nothing && done > 0 && report.outcome != ApplyOutcome::Applied {
+            read_again = true;
+            changed_from = Some(self.name.clone());
+            let renamed = plan.steps.iter().zip(&report.steps).any(|(step, state)| {
+                matches!(state, StepState::Done { .. }) && step.changes.iter().any(|change| matches!(change, Change::RenameTable { .. }))
+            });
+            if renamed || self.name.is_empty() {
+                self.name = plan.table.clone().into();
+            }
+        }
+        let said = match left_over {
+            Some(left) => (Tone::Warning, format!("{} {left}", said.1)),
+            None => said,
+        };
+        self.applying.said = Some((said.0, said.1.into()));
+        self.applying.last = Some((plan, report));
+        if read_again {
+            self.reading.done = false;
+            self.read(cx);
+        }
+        if let Some(was) = changed_from {
+            cx.emit(EditSchemaEvent::TableChanged { was });
+        }
+        cx.emit(EditSchemaEvent::DraftChanged);
+        cx.notify();
+    }
+}

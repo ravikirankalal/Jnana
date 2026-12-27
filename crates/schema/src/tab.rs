@@ -27,6 +27,8 @@ pub enum SchemaTabEvent {
     OpenSchema { schema: SharedString, name: SharedString },
     /// This table's table tab.
     ShowRows,
+    /// This table's Edit schema tab.
+    EditSchema,
 }
 
 /// A column's name and type.

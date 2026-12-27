@@ -1,0 +1,240 @@
+//! Every sentence the page says about the draft: what each change does, what
+//! it costs or loses, what a check found, why a line can't be planned, and
+//! why the user can't apply.
+//!
+//! Not here: where they are said (`sheets`, `runs`, `view`).
+
+use jnana_db::Engine;
+use jnana_db::alter::{
+    Change, CheckAnswer, CheckWhat, ConflictWhy, Draft, DraftCheck, DraftLine, Effect, KeyKind, KeyRole, LineState, OnDelete, ProblemWhat, RebaseNote,
+    Rights,
+};
+use jnana_ui::system::{DiffKind, Tone};
+
+pub(super) const ALL_OR_NOTHING: &str = "All or nothing: it runs in one transaction. If a statement fails, the table stays as it was.";
+
+/// What a failure would leave behind, said above more than one statement.
+pub(super) fn before_running(engine: Engine, version: &str, all_or_nothing: bool, statements: usize) -> Option<String> {
+    if all_or_nothing {
+        return Some(ALL_OR_NOTHING.into());
+    }
+    (statements > 1).then(|| format!("{} can't undo a statement that has run. If one fails, those before it stay.", server_name(engine, version)))
+}
+
+pub(super) fn server_name(engine: Engine, version: &str) -> &'static str {
+    if engine == Engine::MySql && version.contains("MariaDB") { "MariaDB" } else { engine.label() }
+}
+
+/// "48,200".
+pub(super) fn number(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    if n < 0 { format!("-{grouped}") } else { grouped }
+}
+
+fn size(bytes: i64) -> String {
+    let mut size = bytes as f64;
+    let mut unit = "bytes";
+    for larger in ["KB", "MB", "GB", "TB"] {
+        if size < 1024. {
+            break;
+        }
+        size /= 1024.;
+        unit = larger;
+    }
+    format!("about {size:.0} {unit}")
+}
+
+pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+pub(super) fn rule(rule: OnDelete) -> &'static str {
+    match rule {
+        OnDelete::NoAction | OnDelete::Restrict => "refuse",
+        OnDelete::Cascade => "delete too",
+        OnDelete::SetNull => "set to nothing",
+        OnDelete::SetDefault => "set to default",
+    }
+}
+
+fn role(role: KeyRole) -> &'static str {
+    match role {
+        KeyRole::Primary => "primary key",
+        KeyRole::Unique => "unique constraint",
+        KeyRole::Foreign => "foreign key",
+        KeyRole::Check => "check",
+        KeyRole::Index => "index",
+    }
+}
+
+/// One change of the plan, in words.
+pub(super) fn change(draft: &Draft, change: &Change) -> (DiffKind, String) {
+    use DiffKind::{Delete, Edit, Insert};
+    match change {
+        Change::CreateTable { name } => (Insert, format!("Create {name}")),
+        Change::RenameTable { from, to } => (Edit, format!("Rename {from} to {to}")),
+        Change::TableComment { now: Some(_) } => (Edit, "Change the table’s comment".into()),
+        Change::TableComment { now: None } => (Edit, "Remove the table’s comment".into()),
+        Change::AddColumn { column, .. } => (Insert, format!("Add {column}")),
+        Change::DropColumn { column } => (Delete, format!("Drop {column}")),
+        Change::RenameColumn { from, to } => (Edit, format!("Rename {from} to {to}")),
+        Change::ColumnType { column, from, to } => (Edit, format!("Change {column} from {from} to {to}")),
+        Change::NotNull { column, not_null: true } => (Edit, format!("Require a value in {column}")),
+        Change::NotNull { column, not_null: false } => (Edit, format!("Allow no value in {column}")),
+        Change::Default { column, now: Some(value), .. } => (Edit, format!("Set the default of {column} to {value}")),
+        Change::Default { column, now: None, .. } => (Edit, format!("Remove the default of {column}")),
+        Change::Identity { column, now: true } => (Edit, format!("Let the database number {column}")),
+        Change::Identity { column, now: false } => (Edit, format!("Stop numbering {column}")),
+        Change::ColumnComment { column, .. } => (Edit, format!("Change the comment of {column}")),
+        Change::MoveColumn { column, after: Some(after) } => (Edit, format!("Move {column} after {after}")),
+        Change::MoveColumn { column, after: None } => (Edit, format!("Move {column} first")),
+        Change::AddKey { name, role: KeyRole::Primary, columns } => (Insert, format!("Make ({}) the primary key, {name}", columns.join(", "))),
+        Change::AddKey { name, role: KeyRole::Foreign, columns } => {
+            let target = draft.keys().iter().find_map(|key| match &key.value.kind {
+                KeyKind::Foreign(to) if draft.key_name(key.id) == *name => Some(super::grid::target_label(draft, &to.schema, &to.table, &to.columns)),
+                _ => None,
+            });
+            match target {
+                Some(target) => (Insert, format!("Point {} to {target}", columns.join(", "))),
+                None => (Insert, format!("Add foreign key {name}")),
+            }
+        }
+        Change::AddKey { name, role: what, .. } => (Insert, format!("Add {} {name}", role(*what))),
+        Change::DropKey { name, role: what, .. } => (Delete, format!("Drop {} {name}", role(*what))),
+        Change::RenameKey { from, to } => (Edit, format!("Rename {from} to {to}")),
+    }
+}
+
+/// What a statement costs or loses.
+pub(super) fn effect(effect: &Effect, all_or_nothing: bool) -> (Tone, String) {
+    match effect {
+        Effect::DeletesValues { rows, .. } => {
+            let rows = rows.map(|rows| format!(" in about {} rows", number(rows))).unwrap_or_default();
+            let after = if all_or_nothing { "After COMMIT they" } else { "They" };
+            (Tone::Danger, format!("Deletes its values{rows}. {after} can't be brought back."))
+        }
+        Effect::RewritesTable { size_bytes } => {
+            let size = size_bytes.map(|bytes| format!(" ({})", size(bytes))).unwrap_or_default();
+            (Tone::Warning, format!("Rewrites the table{size}; nobody can read or write it meanwhile"))
+        }
+        Effect::ReadsTable { .. } => (Tone::Warning, "Reads the whole table; writes wait meanwhile".into()),
+        Effect::BlocksWrites => (Tone::Warning, "Writes to the table wait until it is built".into()),
+    }
+}
+
+pub(super) const PRIMARY_GOES: &str = "The primary key goes with it. Without one, rows of this table can't be edited in Jnana.";
+
+pub(super) fn refused_drop(tables: &[String]) -> String {
+    let points = if tables.len() == 1 { "points" } else { "point" };
+    format!("{} {points} to it, so the drop will be refused.", tables.join(", "))
+}
+
+/// What a check found, `None` where nothing stands in the way. The table is
+/// `name`.
+pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer) -> Option<String> {
+    let engine = draft.base().engine;
+    // MySQL may cut or refuse, by a mode Jnana doesn't read.
+    let refused = ", so this will be refused.";
+    match (answer, &check.what) {
+        (CheckAnswer::Count(0), _) => None,
+        (CheckAnswer::Names(names), _) if names.is_empty() => None,
+        (CheckAnswer::TooSlow, _) => Some("Not checked: the table is large.".into()),
+        (CheckAnswer::Failed(why), _) => Some(format!("Couldn't check: {why}")),
+        (CheckAnswer::Count(n), what) => {
+            let rows = |one: &str, many: &str| {
+                if *n == 1 { format!("1 row {one}") } else { format!("{} rows {many}", number(*n as i64)) }
+            };
+            Some(match what {
+                CheckWhat::Nulls { column } => format!("{}{refused}", rows(&format!("has no {column}"), &format!("have no {column}"))),
+                CheckWhat::TooLong { limit, .. } => {
+                    let values = if *n == 1 { "1 value is".to_string() } else { format!("{} values are", number(*n as i64)) };
+                    let end = if engine == Engine::MySql { "." } else { refused };
+                    format!("{values} longer than {limit}{end}")
+                }
+                CheckWhat::Duplicates { columns } => {
+                    let values = if *n == 1 { "1 value of".to_string() } else { format!("{} values of", number(*n as i64)) };
+                    let occur = if *n == 1 { "occurs" } else { "occur" };
+                    format!("{values} ({}) {occur} more than once{refused}", columns.join(", "))
+                }
+                CheckWhat::Failing { condition } => {
+                    let meet = format!("meet {condition}");
+                    format!("{}{refused}", rows(&format!("doesn't {meet}"), &format!("don't {meet}")))
+                }
+                CheckWhat::Orphans { columns, table } => {
+                    let columns = columns.join(", ");
+                    format!("{} that nothing in {table} has.", rows(&format!("has a {columns}"), &format!("have a {columns}")))
+                }
+                CheckWhat::ViewsUsing { .. } => return None,
+            })
+        }
+        (CheckAnswer::Names(names), _) => {
+            let dropped = matches!(draft.line_state(check.line), LineState::Dropped);
+            let then = match (engine, dropped) {
+                (Engine::Postgres, true) => "PostgreSQL will refuse the drop.",
+                (Engine::Postgres, false) => "PostgreSQL renames it in them too.",
+                _ => "They stop working.",
+            };
+            let views = if names.len() == 1 { "the view" } else { "the views" };
+            Some(format!("Used by {views} {}. {then}", names.join(", ")))
+        }
+    }
+}
+
+/// Why a line can't be planned.
+pub(super) fn problem(what: &ProblemWhat, line: DraftLine, conflict: Option<ConflictWhy>, new_table: bool) -> String {
+    // No wildcard arm: a new variant has to get its words.
+    match what {
+        ProblemWhat::NameMissing if new_table && line == DraftLine::Table => "Name the table to create it.".into(),
+        ProblemWhat::NameMissing => "It needs a name.".into(),
+        ProblemWhat::NameTaken if matches!(line, DraftLine::Column(_)) => "Another column has this name.".into(),
+        ProblemWhat::NameTaken => "Another key or index has this name.".into(),
+        ProblemWhat::TypeMissing => "It needs a type.".into(),
+        ProblemWhat::NoColumns => "It needs at least one column.".into(),
+        ProblemWhat::NoCondition => "It needs a condition.".into(),
+        ProblemWhat::ColumnCount => "It needs as many columns as it points to.".into(),
+        ProblemWhat::NoColumnsInTable => "A table needs at least one column.".into(),
+        ProblemWhat::Conflict => self::conflict(conflict).into(),
+    }
+}
+
+pub(super) fn conflict(why: Option<ConflictWhy>) -> &'static str {
+    match why {
+        Some(ConflictWhy::Gone) => "It is no longer on the server: take the change back.",
+        Some(ConflictWhy::NameTaken) => "The name is now taken on the server.",
+        Some(ConflictWhy::Changed) | None => "It changed on the server: redo the change or take it back.",
+    }
+}
+
+/// What differs on the server from what the draft was made on.
+pub(super) fn rebased(note: &RebaseNote) -> Option<String> {
+    Some(match note {
+        RebaseNote::ColumnAdded(name) | RebaseNote::KeyAdded(name) => format!("{name} was added by someone else."),
+        RebaseNote::ColumnRemoved(name) | RebaseNote::KeyRemoved(name) => format!("{name} was dropped by someone else."),
+        RebaseNote::ColumnChanged(name) | RebaseNote::KeyChanged(name) => format!("{name} was changed by someone else."),
+        RebaseNote::TableCommentChanged => "The table’s comment was changed by someone else.".into(),
+        RebaseNote::AlreadyThere(_) => return None,
+    })
+}
+
+/// Why the signed-in user can't run it. `name`: the table, `schema`: its
+/// schema.
+pub(super) fn rights(rights: &Rights, schema: &str, name: &str, new_table: bool, connection: &str) -> Option<String> {
+    match rights {
+        Rights::Allowed | Rights::Unknown => None,
+        Rights::NotOwner { owner } => Some(format!("Only {owner} can change {name}.")),
+        Rights::Missing { privilege } if new_table => Some(format!("You need the {privilege} privilege to create a table in {schema}.")),
+        Rights::Missing { privilege } => Some(format!("You need the {privilege} privilege to change {name}.")),
+        Rights::ReadOnly => Some(read_only(connection)),
+    }
+}
+
+pub(super) fn read_only(connection: &str) -> String {
+    format!("{connection} is read-only.")
+}

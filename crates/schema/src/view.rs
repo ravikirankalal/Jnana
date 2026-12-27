@@ -15,15 +15,15 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, rems,
 };
-use jnana_connections::{ConnectionRegistry, ForeignKeys, Known};
-use jnana_db::ColumnInfo;
+use jnana_connections::{ConnectionRegistry, ForeignKeys, Known, SchemaCatalog};
+use jnana_db::{ColumnInfo, ObjectKind};
 use jnana_ui::AppIcon;
 use jnana_ui::system::{
     Caption, EmptyState, ErrorNote, IconButton, LoadingRow, MapColumn, MapRead, MapRelation, MapTable, PanelFilterField, SchemaMap,
 };
 
 use crate::arrange::{Related, Relations};
-use crate::tab::SchemaTab;
+use crate::tab::{SchemaTab, SchemaTabEvent};
 
 /// What a `MapTable` was made from. None of it changes in place: whatever is
 /// read or arranged again is another `Arc` or `Rc`, and these are held.
@@ -139,6 +139,14 @@ impl SchemaTab {
             .unwrap_or_else(|| "The connection".into())
     }
 
+    /// Whether the objects last read say this is a view.
+    fn is_view(&self, cx: &App) -> bool {
+        SchemaCatalog::global(cx).read(cx).snapshot(self.connection()).is_some_and(|snapshot| {
+            let found = snapshot.objects.iter().find(|object| object.schema == self.schema().as_ref() && object.name == self.name().as_ref());
+            found.is_some_and(|object| object.kind != ObjectKind::Table)
+        })
+    }
+
     /// "shop / public /", as a table tab's path says it.
     fn path(&self, cx: &App) -> SharedString {
         let mut parts: Vec<String> = Vec::new();
@@ -185,6 +193,11 @@ impl SchemaTab {
                     .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
             )
             .child(other.on_click(cx.listener(move |this, _, _, cx| this.set_list(!list, cx))))
+            // A view is a query: it is not edited here.
+            .children((!self.is_view(cx)).then(|| {
+                IconButton::in_bar("schema-edit", AppIcon::Write, "Edit schema")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SchemaTabEvent::EditSchema)))
+            }))
             .child(IconButton::in_bar("schema-show-rows", AppIcon::Table, "Show rows").on_click(cx.listener(|this, _, _, cx| this.show_rows(cx))))
             .into_any_element()
     }

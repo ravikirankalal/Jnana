@@ -1,0 +1,79 @@
+//! The reads that tell what a change would run into, run when the change is
+//! made. An answer is kept by its check (line, kind and query), so one of an
+//! older draft never lands on a newer one; a check no longer called for is
+//! dropped with its read.
+//!
+//! Not here: which checks a draft calls for (`jnana_db::alter`), their words
+//! (`words`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui_kit::{Context, Task};
+use jnana_db::alter::{CheckAnswer, DraftCheck, DraftLine};
+
+use super::tab::EditSchemaTab;
+use super::words;
+
+struct Held {
+    answer: Option<Arc<CheckAnswer>>,
+    _task: Task<()>,
+}
+
+#[derive(Default)]
+pub(super) struct Checks(HashMap<DraftCheck, Held>);
+
+impl Checks {
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Something a check found in the way of a line.
+pub(super) struct Found {
+    pub line: DraftLine,
+    pub words: String,
+    /// The rows in the way, where they can be shown.
+    pub filter: Option<String>,
+}
+
+impl EditSchemaTab {
+    pub(super) fn check(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else { return };
+        let wanted = draft.checks();
+        self.checks.0.retain(|check, _| wanted.contains(check));
+        for check in wanted {
+            if self.checks.0.contains_key(&check) {
+                continue;
+            }
+            let Some(asked) = self.server.check(self.connection, &check, cx) else { continue };
+            let key = check.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let answer = asked.await;
+                _ = this.update(cx, |this, cx| {
+                    if let (Ok(answer), Some(held)) = (answer, this.checks.0.get_mut(&key)) {
+                        held.answer = Some(answer);
+                        cx.notify();
+                    }
+                });
+            });
+            self.checks.0.insert(check, Held { answer: None, _task: task });
+        }
+    }
+
+    /// What the checks answered so far stands in the way.
+    pub(super) fn found_in_the_way(&self) -> Vec<Found> {
+        let Some(draft) = &self.draft else { return Vec::new() };
+        let mut found: Vec<Found> = draft
+            .checks()
+            .into_iter()
+            .filter_map(|check| {
+                let answer = self.checks.0.get(&check)?.answer.as_ref()?;
+                let words = words::check(draft, &check, answer)?;
+                Some(Found { line: check.line, words, filter: check.filter.clone() })
+            })
+            .collect();
+        found.dedup_by(|a, b| a.line == b.line && a.words == b.words);
+        found
+    }
+}

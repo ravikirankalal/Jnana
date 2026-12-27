@@ -12,6 +12,11 @@ jnana-db.workspace = true
 jnana-connections = { path = "../connections" }
 jnana-ui = { path = "../ui" }
 uuid.workspace = true
+tokio.workspace = true
+
+[features]
+# Stand-ins the window's tests drive a tab with (a run in flight).
+test-support = []
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
