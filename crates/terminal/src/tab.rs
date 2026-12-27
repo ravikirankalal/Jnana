@@ -1166,7 +1166,17 @@ impl TerminalTab {
     #[cfg(any(test, feature = "test-support"))]
     pub fn age_running_for_test(&mut self, by: Duration) {
         if let Some(r) = self.running.as_mut() {
-            r.started = r.started.checked_sub(by).unwrap_or(r.started);
+            let started = r.started.min(Instant::now());
+            r.started = started.checked_sub(by).unwrap_or(started);
+        }
+    }
+
+    /// Headless tests: the running statement's clock stays at zero until
+    /// [`Self::age_running_for_test`], however slow the machine is.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_running_clock_for_test(&mut self) {
+        if let Some(r) = self.running.as_mut() {
+            r.started = Instant::now() + Duration::from_secs(3_600);
         }
     }
 

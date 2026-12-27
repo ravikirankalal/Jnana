@@ -777,7 +777,12 @@ fn a_running_row_offers_stop_after_two_seconds(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     let terminal = agent_with_terminal(&ui, cx);
-    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    ui.act(cx, |window, cx| {
+        terminal.update(cx, |t, cx| {
+            t.submit("select pg_sleep(600);", window, cx);
+            t.hold_running_clock_for_test();
+        })
+    });
     let block = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("its block");
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(terminal.downgrade()), block: Some(block), outcome: None, ..step(1, "wait a while") }, cx)));
     cx.run_until_parked();

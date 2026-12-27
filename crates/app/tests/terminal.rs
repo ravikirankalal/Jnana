@@ -98,7 +98,12 @@ fn block_state(id: u64) -> gpui_kit::ElementId {
 fn the_spinner_runs_only_while_the_statement_does(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let tab = open_simulated(&ui, cx);
-    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| {
+            t.submit("select pg_sleep(600);", window, cx);
+            t.hold_running_clock_for_test();
+        })
+    });
     let id = tab.read_with(cx, |t, _| t.blocks()[0].id);
     ui.look(cx, |w, _| {
         assert!(w.find_all("state-mark-running").len() >= 3, "margin, prompt and tab (and the bar) turn");
