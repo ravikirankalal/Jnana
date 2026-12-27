@@ -17,7 +17,7 @@ use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
     SharedString, Styled as _, Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::actions::ToggleDetails;
+use jnana_ui::actions::{DRAFT_BOX_CONTEXT, ToggleDetails};
 use jnana_ui::system::{
     ApplyBar, ChangePlan, CommitGuard, DraftCell, DraftRow, DraftSheet, DraftStatus, DraftTitle, DraftWidths, MarkKind, OpenCell, PickList, PlanStep, Tone,
 };
@@ -885,7 +885,6 @@ impl Live {
                 "right" => self.at.cell = (cell + 1).min(self.stops(self.at.sheet).end - 1),
                 "space" if turns => self.turn(cx),
                 "enter" if turns => self.step(true, true, window, cx),
-                "tab" if turns => self.aside(stroke.modifiers.shift, window, cx),
                 "enter" | "f2" => self.open(None, false, window, cx),
                 "backspace" | "delete" | "tab" | "escape" => return,
                 _ => match &stroke.key_char {
@@ -1387,6 +1386,8 @@ impl Render for Live {
             cx.notify();
         });
         let bar = tabs(self.panel, toggle, cx);
+        // Tab goes from cell to cell while one is typed into, and from a box.
+        let on_box = self.field.is_none() && self.focus.is_focused(window) && self.takes(self.at) == Takes::Turn;
         v_flex()
             .id("es-live")
             .w_full()
@@ -1414,17 +1415,20 @@ impl Render for Live {
                     cx.stop_propagation();
                     this.arrow(false, window, cx);
                 }))
-                .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.escape(window, cx);
+                }))
+            })
+            .when(on_box, |d| d.key_context(DRAFT_BOX_CONTEXT))
+            .when(on_box || self.field.is_some(), |d| {
+                d.capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                     cx.stop_propagation();
                     this.aside(false, window, cx);
                 }))
                 .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
                     cx.stop_propagation();
                     this.aside(true, window, cx);
-                }))
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    this.escape(window, cx);
                 }))
             })
             .child(bar)

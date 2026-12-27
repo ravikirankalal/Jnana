@@ -250,6 +250,9 @@ fn types_and_targets_are_chosen_from_a_list(cx: &mut TestAppContext) {
     assert_eq!(page.look(|window| window.find(cell(NOTE, NOT_NULL)).selected()), Some(true), "at the box, which Space turns");
     page.press("tab");
     assert!(page.is_open(NOTE, NOT_NULL + 1), "then its default");
+    page.press("shift-tab");
+    page.press("shift-tab");
+    assert!(page.is_open(NOTE, KIND), "and back over the box");
     page.leave();
     assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE date")]);
     // A click on an entry keeps it, and the cell closes.

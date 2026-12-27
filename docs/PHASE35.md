@@ -26,7 +26,7 @@ The user used the built page and said, 27 Dec 2026: "Review the edit schema desi
 **Typing**
 - A list opens on typing, ↓ or a double click, not when ↵ or Tab only arrives at the cell.
 - Type takes what follows a type: `numeric(10,2) not null default 0` fills three cells.
-- Tab also stops at Not null; Space turns it, ↵ goes on.
+- **Tab, decided once:** Tab and ⇧Tab open the next cell that is typed into, as in the grid, without its list and with its value selected. Not null isn't typed into, so there Tab selects the box: Space turns it, ↵ goes to the line below, and the next Tab opens the cell after it. The window's root has Tab for the next control, so the page sets `DRAFT_BOX_CONTEXT` while a box is selected and has the keyboard, and only then. From any other closed cell Tab leaves the sheet.
 - In a key's columns a comma takes the lit entry, a click adds one and the list stays, ↵ is the end. An index opens to be added to, not to be typed over.
 - A new column that points somewhere takes that column's type, unless the user chose one.
 - A list says how many more there are than it shows, and what a type holds.
