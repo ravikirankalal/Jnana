@@ -332,6 +332,23 @@ fn a_narrow_tab_shows_the_list(cx: &mut TestAppContext) {
     assert!(t.there("schema-map-columns"));
 }
 
+/// A panel beside the tab opens or closes: the tab asks for the frame that
+/// draws it for its new width, with nothing else to redraw it (on the Mac it
+/// stayed a list, "too narrow for the map").
+#[gpui_kit::test]
+fn a_new_width_brings_its_own_frame(cx: &mut TestAppContext) {
+    let mut t = orders(cx, columns(), shop());
+    t.wait_for("schema-map-out-0");
+    t.frames();
+    t.vcx.update(|window, cx| window.simulate_next_frame(cx));
+    for (width, map) in [(600., false), (1300., true)] {
+        t.vcx.simulate_resize(size(px(width), px(800.)));
+        t.vcx.update(|window, cx| window.simulate_next_frame(cx));
+        t.vcx.run_until_parked();
+        assert_eq!(t.there("schema-map-columns"), map, "{width} wide");
+    }
+}
+
 #[gpui_kit::test]
 fn places_are_kept_when_the_keys_are_read_again(cx: &mut TestAppContext) {
     let mut t = orders(cx, columns(), shop());

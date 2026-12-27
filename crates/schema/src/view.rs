@@ -284,11 +284,14 @@ impl Render for SchemaTab {
             .child(path)
             .children((!notes.is_empty()).then(|| v_flex().flex_none().w_full().px_3().py_1().gap_1().children(notes)))
             .child(div().flex_1().min_h_0().child(body))
-            .on_prepaint(move |bounds, _, cx| {
-                me.update(cx, |this, cx| {
+            .on_prepaint(move |bounds, window, cx| {
+                me.update(cx, |this, _| {
                     if this.width != Some(bounds.size.width) {
                         this.width = Some(bounds.size.width);
-                        cx.notify();
+                        // A notify while drawing brings no frame: the map or
+                        // the list is chosen again with the next one.
+                        let tab = me.entity_id();
+                        window.on_next_frame(move |_, cx| cx.notify(tab));
                     }
                 });
             })
