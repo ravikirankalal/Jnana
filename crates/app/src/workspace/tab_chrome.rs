@@ -772,7 +772,8 @@ fn query_tab_menu(
     } else {
         command("Duplicate", ShellCommand::DuplicateTab)
     };
-    let menu = menu.item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)).disabled(scratch)).item(second);
+    let renames = ws.read(cx).can_rename(&tab, cx);
+    let menu = menu.item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)).disabled(!renames)).item(second);
     let menu = if others.is_empty() || scratch {
         menu.item(PopupMenuItem::new("Move to connection").disabled(true))
     } else {

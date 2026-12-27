@@ -464,7 +464,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Location row: `connection / database / schema ⌄`; the schema menu shows the exact switch statement. Right side: Format SQL (⇧⌘F), word wrap, find.
 - Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Activity (since phase 29: Show activity).
 - Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor). Phase 21: ⌘[ / ⌘] are Back / Forward (the editor's indent keys were already taken back), ⌃- / ⌃⇧- stay as aliases.
-- Query tab menu (chevron): Rename… (F2), Duplicate, Move to connection, Copy SQL, Close other tabs, Close tab.
+- Query tab menu (chevron): Rename… (F2), Duplicate, Move to connection, Copy SQL, Close other tabs, Close tab. A table tab is named after its table and can't be renamed (Rename is greyed, as on the scratch tab).
 - A run finishing out of sight puts a primary dot on its query tab (and connection tab) until seen.
 - Status row over results for multi-statement runs or warnings; opens to one line per statement.
 - Empty states are command lists with shortcuts; no connection lists saved connections.

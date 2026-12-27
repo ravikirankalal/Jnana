@@ -467,7 +467,7 @@ impl QueryTab {
                         this.results_ui.update(cx, |c, cx| c.delete_selected(cx));
                     }))
                     // ↵ and F2 open the selected cell in edit mode; else they
-                    // go on (F2 renames the tab).
+                    // go on (F2 renames a query tab).
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::EditCell, window, cx| {
                         if !this.results_ui.update(cx, |c, cx| c.edit_selected_cell(window, cx)) {
                             cx.propagate();

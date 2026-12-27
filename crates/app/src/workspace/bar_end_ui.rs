@@ -281,11 +281,11 @@ fn tab_list_menu(
 /// ⋯ (board PL f3): one list for the tab in front, of any kind.
 fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(ws) = workspace.upgrade() else { return menu };
-    let (query_front, table_front, scratch, others, right) = {
+    let (query_front, table_front, renames, others, right) = {
         let w = ws.read(cx);
         let other_front = w.front_terminal().is_some();
         let front = (!other_front).then(|| w.active_tab().cloned()).flatten();
-        let scratch = front.as_ref().is_some_and(|t| w.is_scratch_tab(t));
+        let renames = front.as_ref().is_some_and(|t| w.can_rename(t, cx));
         let table_front = front.as_ref().is_some_and(|t| t.read(cx).is_table_tab());
         let (others, right) = match (w.conns.active(), &front) {
             (Some(conn), Some(front)) => {
@@ -295,7 +295,7 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
             }
             _ => (false, false),
         };
-        (front.is_some(), table_front, scratch, others, right)
+        (front.is_some(), table_front, renames, others, right)
     };
     let command = |label: &'static str, command: ShellCommand| {
         let ws = workspace.clone();
@@ -316,7 +316,7 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
     } else {
         command("Duplicate tab", ShellCommand::DuplicateTab).disabled(!query_front)
     };
-    menu.item(command("Rename tab\u{2026}", ShellCommand::RenameTab).action(Box::new(jnana_ui::actions::RenameTab)).disabled(!query_front || scratch))
+    menu.item(command("Rename tab\u{2026}", ShellCommand::RenameTab).action(Box::new(jnana_ui::actions::RenameTab)).disabled(!renames))
         .item(second)
         .item(command("Copy SQL", ShellCommand::CopySql).disabled(!query_front))
         .separator()

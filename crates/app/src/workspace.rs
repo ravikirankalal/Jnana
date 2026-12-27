@@ -1934,16 +1934,21 @@ impl Workspace {
         self.conns.tabs().iter().flat_map(|t| t.all()).find(|q| q.entity_id() == id).cloned()
     }
 
+    /// Whether the user names `tab`: a scratch tab is named after its
+    /// connection and a table tab after its table.
+    pub(crate) fn can_rename(&self, tab: &Entity<QueryTab>, cx: &App) -> bool {
+        !self.is_scratch_tab(tab) && !tab.read(cx).is_table_tab()
+    }
+
     /// Asks for the query tab's new name (F2). A script is named after its
-    /// file, so its file is renamed (the Scripts tree follows); a table tab
-    /// or a tab without a file gets the name as its title, and an empty name
-    /// goes back to the title its SQL gives it.
+    /// file, so its file is renamed (the Scripts tree follows); a tab without
+    /// a file gets the name as its title, and an empty name goes back to the
+    /// title its SQL gives it. Nothing for a tab that can't be renamed.
     pub fn rename_tab(&mut self, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        // A scratch tab is named after its connection.
-        if self.is_scratch_tab(&tab) {
+        if !self.can_rename(&tab, cx) {
             return;
         }
-        if scripts::tab_file(&tab, cx).is_some() && !tab.read(cx).is_table_tab() {
+        if scripts::tab_file(&tab, cx).is_some() {
             self.ask_script_name(tab, files::ScriptName::Rename, window, cx);
             return;
         }

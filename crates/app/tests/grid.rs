@@ -289,7 +289,7 @@ fn keys_do_nothing_behind_a_prompt_over_a_table_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn f2_in_the_grid_edits_the_cell_in_edit_mode_and_renames_the_tab_otherwise(cx: &mut TestAppContext) {
+fn f2_in_a_table_tabs_grid_edits_the_cell_in_edit_mode_and_does_nothing_otherwise(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
@@ -298,8 +298,10 @@ fn f2_in_the_grid_edits_the_cell_in_edit_mode_and_renames_the_tab_otherwise(cx: 
     cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&jnana_query::StandInEdits::default())));
     ui.click(cx, "table-cell-0:2");
     ui.press(cx, "f2");
-    ui.look(cx, |w, _| assert!(shown(w, "rename-ok"), "not edit mode: F2 renames the tab"));
-    ui.press(cx, "escape");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "rename-ok"), "not edit mode: a table tab is not renamed");
+        assert!(!shown(w, "open-cell"));
+    });
 
     ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
     // Another cell, past the ticks: a second click on the selected one would
@@ -310,6 +312,31 @@ fn f2_in_the_grid_edits_the_cell_in_edit_mode_and_renames_the_tab_otherwise(cx: 
         assert!(shown(w, "open-cell"), "F2 types into the cell");
         assert!(!shown(w, "rename-ok"));
     });
+}
+
+/// Rename is a query tab's: a table tab greys it in the menu bar, leaves it
+/// out of the palette, and F2 opens nothing.
+#[gpui_kit::test]
+fn a_table_tab_offers_no_rename_and_a_query_tab_does(cx: &mut TestAppContext) {
+    use jnana_ui::actions::RenameTab;
+    let ui = boot(cx);
+    let offers = |ui: &Ui, cx: &mut TestAppContext| {
+        let menu = ui.look(cx, |window, cx| window.is_action_available(&RenameTab, cx));
+        ui.press(cx, "secondary-k");
+        ui.type_text(cx, "Rename tab");
+        let palette = ui.look(cx, |w, _| has_visible_label(w, "Rename tab\u{2026}"));
+        ui.press(cx, "escape");
+        ui.press(cx, "f2");
+        let dialog = ui.look(cx, |w, _| shown(w, "rename-ok"));
+        if dialog {
+            ui.press(cx, "escape");
+        }
+        (menu, palette, dialog)
+    };
+    ui.press(cx, "secondary-t");
+    assert_eq!(offers(&ui, cx), (true, true, true), "a query tab");
+    ui.open_table(cx, "public", "orders");
+    assert_eq!(offers(&ui, cx), (false, false, false), "a table tab");
 }
 
 #[gpui_kit::test]

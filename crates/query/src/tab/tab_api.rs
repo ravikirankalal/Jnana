@@ -244,8 +244,11 @@ impl QueryTab {
     }
 
     /// Names the tab; `None` or a blank name goes back to the title derived
-    /// from its SQL.
+    /// from its SQL. A table tab takes none: it is named after its table.
     pub fn set_custom_title(&mut self, title: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.table.is_some() {
+            return;
+        }
         self.custom_title = title.map(|t| SharedString::from(t.trim().to_string())).filter(|t| !t.is_empty());
         self.update_title(cx);
         cx.notify();
