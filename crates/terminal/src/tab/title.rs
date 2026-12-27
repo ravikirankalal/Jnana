@@ -38,6 +38,14 @@ impl TerminalTab {
         self.given.as_ref()
     }
 
+    /// The terminal passes to another agent: a name the last one gave ends,
+    /// as it says nothing of the new one's work. The user's stays.
+    pub fn end_agent_name(&mut self, cx: &mut Context<Self>) {
+        if self.given.as_ref().is_some_and(|n| n.agent.is_some()) {
+            self.set_given_name("", None, cx);
+        }
+    }
+
     /// Names the terminal for `agent` (`None`: its user), on one line and no
     /// longer than [`MAX_TAB_NAME`]. A blank name goes back to the shell's.
     pub fn set_given_name(&mut self, name: &str, agent: Option<String>, cx: &mut Context<Self>) {

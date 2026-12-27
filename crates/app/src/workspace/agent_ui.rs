@@ -1226,6 +1226,8 @@ impl Workspace {
                 h_flex()
                     .id(format!("{id}-state"))
                     .test_support()
+                    // A role, or its words are in no accessibility tree.
+                    .role(gpui_kit::Role::Label)
                     .aria_label(said.join(" · "))
                     .pl(rems(WHO))
                     .min_w_0()

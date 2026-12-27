@@ -1092,6 +1092,70 @@ fn tool(ui: &Ui, cx: &mut TestAppContext, name: &str, args: serde_json::Value) -
     panic!("{name} didn't answer");
 }
 
+/// `NAMER`'s session, its client connected, with a terminal of its own.
+fn namer_with_terminal(ui: &Ui, cx: &mut TestAppContext) -> Entity<TerminalTab> {
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    let tab = open_simulated(ui, cx);
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(NAMER, id, cx);
+        jnana::agents::connect_for_test(NAMER, cx);
+        jnana::agents::give_terminal_for_test(&tab, cx);
+    });
+    cx.run_until_parked();
+    tab
+}
+
+fn name_it(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>) {
+    let args = serde_json::json!({ "terminal": tab.entity_id().as_u64(), "name": "Stuck orders", "reason": "Say what it watches" });
+    let out = tool(ui, cx, "rename_terminal", args);
+    assert_eq!(out["status"], "renamed", "{out}");
+}
+
+/// The agent says goodbye, and a new session of the same program asks for a
+/// terminal: it is handed the one left there.
+fn handed_on(ui: &Ui, cx: &mut TestAppContext) -> serde_json::Value {
+    let id = profile().id;
+    cx.update(jnana::agents::goodbye_for_test);
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(NAMER, id, cx);
+        jnana::agents::connect_for_test(NAMER, cx);
+    });
+    let out = tool(ui, cx, "open_terminal", serde_json::json!({ "connection": PROFILE_NAME, "reason": "Look", "wait_ms": 100 }));
+    assert_eq!(out["adopted"], true, "{out}");
+    out
+}
+
+#[gpui_kit::test]
+fn an_agents_name_ends_when_its_terminal_passes_to_another_agent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = namer_with_terminal(&ui, cx);
+    name_it(&ui, cx, &tab);
+    let out = handed_on(&ui, cx);
+    assert!(tab.read_with(cx, |t, _| t.given_name().is_none()), "{out}");
+    assert_ne!(out["terminal"], "Stuck orders", "{out}");
+}
+
+#[gpui_kit::test]
+fn a_name_the_user_gave_stays_when_its_terminal_passes_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = namer_with_terminal(&ui, cx);
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.set_given_name("My check", None, cx)));
+    let out = handed_on(&ui, cx);
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), "My check", "{out}");
+}
+
+#[gpui_kit::test]
+fn an_agent_resuming_its_session_keeps_the_name_it_gave(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = namer_with_terminal(&ui, cx);
+    name_it(&ui, cx, &tab);
+    let session = tool(&ui, cx, "list_tabs", serde_json::json!({}))["session"].clone();
+    cx.update(jnana::agents::leave_for_test);
+    let out = tool(&ui, cx, "resume", serde_json::json!({ "session": session }));
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), "Stuck orders", "{out}");
+}
+
 #[gpui_kit::test]
 fn an_agent_names_its_own_terminal_and_never_the_users_name(cx: &mut TestAppContext) {
     use serde_json::json;
