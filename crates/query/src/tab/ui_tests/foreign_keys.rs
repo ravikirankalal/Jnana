@@ -441,14 +441,33 @@ fn nothing_follows_from_a_null_or_from_a_cell_typed_into(cx: &mut TestAppContext
     t.keys("alt-enter");
     assert!(!there(&mut t.vcx, "follow-menu"), "NULL points to no row");
     let controls = t.tab.read_with(&t.vcx, |t, _| t.results_controls().clone());
-    controls.update_in(&mut t.vcx, |c, window, cx| {
-        c.edit_for_test(vec!["id".into()], window, cx);
-        c.begin_typing_for_test(0, 1, window, cx);
-    });
+    controls.update_in(&mut t.vcx, |c, window, cx| c.edit_for_test(vec!["id".into()], window, cx));
+    frames(&mut t.vcx);
+    // Edit mode puts the ticks before the columns: customer_id is column 3.
+    t.click("table-cell-0:3");
+    t.keys("enter");
+    assert!(there(&mut t.vcx, "open-cell"));
+    t.keys("alt-enter");
+    assert!(!there(&mut t.vcx, "follow-menu"), "the key is the field's");
+    assert_eq!((t.sent().len(), t.title().as_str()), (sent, "orders"));
+}
+
+#[gpui_kit::test]
+fn a_cell_left_open_without_the_keyboard_is_settled_and_followed_from(cx: &mut TestAppContext) {
+    let mut t = orders(cx, shop(), shop_rows());
+    t.keys_arrive();
+    t.vcx.deactivate_window();
+    let controls = t.tab.read_with(&t.vcx, |t, _| t.results_controls().clone());
+    controls.update_in(&mut t.vcx, |c, window, cx| c.edit_for_test(vec!["id".into()], window, cx));
+    frames(&mut t.vcx);
+    t.click("table-cell-0:3");
+    t.keys("enter");
+    assert!(there(&mut t.vcx, "open-cell"));
+    let grid = t.tab.read_with(&t.vcx, |t, _| t.shown_results()).expect("a grid");
+    t.vcx.update(|window, cx| grid.focus_handle(cx).focus(window, cx));
     frames(&mut t.vcx);
     t.keys("alt-enter");
-    assert!(!there(&mut t.vcx, "follow-menu"));
-    assert_eq!((t.sent().len(), t.title().as_str()), (sent, "orders"));
+    assert_eq!(t.sent().last().map(String::as_str), Some(CUSTOMER_SQL), "nothing was typed: this tab follows");
 }
 
 #[gpui_kit::test]

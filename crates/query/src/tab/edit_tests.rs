@@ -6,7 +6,7 @@
 //! (`jnana_db`), the order rules (`table_query::journal`).
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use jnana_db::{ConnectionProfile, EditFailureKind, Engine, Environment};
 
 use super::test_support::rows;
@@ -767,4 +767,46 @@ fn a_refused_delete_is_kept_and_can_be_given_up(cx: &mut TestAppContext) {
     click(&mut vcx, "edit-forget");
     assert_eq!(shown(&controls, &mut vcx)[1], "2,b,x");
     assert!(found(&mut vcx, "pick-row-1"), "no longer to be deleted");
+}
+
+/// An inactive window never says a field lost the keyboard: a click on another
+/// cell settles the open one all the same, keeping what was typed.
+#[gpui_kit::test]
+fn a_cell_left_open_without_the_keyboard_is_settled_by_a_click_elsewhere(cx: &mut TestAppContext) {
+    let (_tab, controls, _db, mut vcx) = editing(cx);
+    vcx.deactivate_window();
+    // Past the ticks and the row numbers: name is table column 3, note 4.
+    click(&mut vcx, "table-cell-0:3");
+    press(&mut vcx, "enter");
+    vcx.simulate_input("q");
+    press(&mut vcx, "enter");
+    assert!(found(&mut vcx, "open-cell"), "Enter goes on to the row below");
+    click(&mut vcx, "table-cell-2:4");
+    assert!(!found(&mut vcx, "open-cell"), "nothing typed: it just closes");
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>q ran"]);
+
+    press(&mut vcx, "enter");
+    vcx.simulate_input("n");
+    vcx.run_until_parked();
+    click(&mut vcx, "table-cell-1:2");
+    assert!(!found(&mut vcx, "open-cell"));
+    assert_eq!(shown(&controls, &mut vcx)[2], "3,c,n", "what was typed is kept");
+    assert_eq!(open_changes(&controls, &mut vcx).len(), 2, "kept once");
+}
+
+/// Esc that reaches the grid, the open cell's field not having the keyboard,
+/// settles the cell.
+#[gpui_kit::test]
+fn esc_settles_a_cell_left_open_without_the_keyboard(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    vcx.deactivate_window();
+    click(&mut vcx, "table-cell-0:3");
+    press(&mut vcx, "enter");
+    vcx.simulate_input("q");
+    vcx.run_until_parked();
+    let grid = tab.read_with(&vcx, |t, _| t.shown_results().expect("rows"));
+    vcx.update(|window, cx| grid.focus_handle(cx).focus(window, cx));
+    press(&mut vcx, "escape");
+    assert!(!found(&mut vcx, "open-cell"));
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>q ran"]);
 }

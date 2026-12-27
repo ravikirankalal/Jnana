@@ -57,6 +57,26 @@ impl ResultsGrid {
         self.editor.is_some()
     }
 
+    /// Whether the open cell's field has the keyboard.
+    pub(crate) fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.field.is_focused(window, cx))
+    }
+
+    /// Whether the selection has moved off the cell typed into. Its field
+    /// keeps what it holds only on losing the keyboard, which a window that
+    /// isn't active never says.
+    pub(crate) fn left_open_cell(table: &TableState<Self>) -> bool {
+        let grid = table.delegate();
+        if grid.editor.is_none() {
+            return false;
+        }
+        let open = grid.editor_position();
+        match table.selected_cell() {
+            Some(at) => open != Some(at),
+            None => table.selected_row().is_some_and(|row| open.map(|(r, _)| r) != Some(row)),
+        }
+    }
+
     /// The data row the user is at: typing into it, or the one selected.
     pub(crate) fn current_row(table: &TableState<Self>) -> Option<usize> {
         let grid = table.delegate();

@@ -48,8 +48,21 @@ impl QueryTab {
                     let (row, col) = (*row, *col);
                     this.results_ui.update(cx, |c, cx| c.on_double_click(row, col, window, cx));
                 }
+                // Another cell or row chosen: an open cell left behind is
+                // settled, its field's own leaving or not.
+                TableEvent::SelectCell(..) | TableEvent::SelectRow(..) => {
+                    if ResultsGrid::left_open_cell(table.read(cx)) {
+                        this.results_ui.update(cx, |c, cx| c.close_cell(cx));
+                    }
+                    cx.notify();
+                }
                 // Esc in the grid clears the picked rows with the selection.
+                // It reaches the grid only when the open cell's field doesn't
+                // have the keyboard: that cell is settled too.
                 TableEvent::ClearSelection => {
+                    if table.read(cx).delegate().is_typing() {
+                        this.results_ui.update(cx, |c, cx| c.close_cell(cx));
+                    }
                     table.update(cx, |t, cx| {
                         t.delegate_mut().clear_picked();
                         cx.notify();

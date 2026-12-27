@@ -354,7 +354,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-\\", Box::new(DockOutput), None, cx),
         key_binding("secondary-shift-f", Box::new(FormatSql), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-f", Box::new(FormatSql), Some(EDITOR_IN_QUERY), cx),
-        key_binding("f2", Box::new(RenameTab), None, cx),
+        // On the window, not contextless: a binding with no context ranks as
+        // deep as whatever has the keyboard, and would beat the grid's F2.
+        key_binding("f2", Box::new(RenameTab), Some("Workspace"), cx),
         // Suggestions (phase 13): in a query tab and its editor (after the
         // kit's Input bindings, so it wins there). The terminal binds the
         // same keys in its prompt to its own `SuggestOpen`.
@@ -443,7 +445,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("New connection", Box::new(NewConnection), None),
         ("Queries", Box::new(ShowHistory), None),
         ("Show agent activity", Box::new(ShowAgentActivity), None),
-        ("Rename tab", Box::new(RenameTab), None),
+        ("Rename tab", Box::new(RenameTab), Some("Workspace")),
         ("Previous connection", Box::new(PrevConnectionTab), None),
         ("Next connection", Box::new(NextConnectionTab), None),
         ("Switch to connection 1–9", Box::new(SwitchToConnection(1)), None),

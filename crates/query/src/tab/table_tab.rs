@@ -184,6 +184,15 @@ impl QueryTab {
                 // An opened tab is read only.
                 if this.opened_front().is_none() {
                     this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                    // Turned on from the palette or the View menu, the
+                    // keyboard is on the tab: the grid's keys need the grid.
+                    if this.results_ui.read(cx).is_edit_mode()
+                        && !this.activity_front
+                        && !this.raw
+                        && let Some(table) = this.selected_table()
+                    {
+                        table.focus_handle(cx).focus(window, cx);
+                    }
                 }
             }))
             // Heard here, not on the grid: the palette and the View menu

@@ -99,17 +99,21 @@ impl ResultsControls {
 
     /// ⌥↵, ⌥⇧↵, the palette and the View menu: follows the selected cell,
     /// or opens the menu at it. Where there is nothing to follow it says so.
-    /// False while a cell is typed into: the keys are the field's.
+    /// False while the open cell's field has the keyboard: the keys are its.
     pub(crate) fn follow_selected(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(grid) = self.grid().filter(|g| g.read(cx).delegate().is_typing()) {
+            if grid.read(cx).delegate().field_focused(window, cx) {
+                return false;
+            }
+            // A cell left open without the keyboard is settled first.
+            self.close_cell(cx);
+        }
         let own = self.table.is_some() && self.applied.group.is_none() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let found = match self.grid().filter(|_| own) {
             None => Err("Nothing to follow here."),
             Some(grid) => {
                 let table = grid.read(cx);
                 let delegate = table.delegate();
-                if delegate.typing(cx).is_some() {
-                    return false;
-                }
                 match table.selected_cell() {
                     None => Err("Select a cell to follow its key."),
                     Some((row, col)) if matches!(delegate.offer(row, col), Some(Offer::Null)) => Err("NULL points to no row."),
