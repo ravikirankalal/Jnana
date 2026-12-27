@@ -190,7 +190,7 @@ impl SchemaTab {
     pub(crate) fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
         let held = keys.modifiers;
-        if keys.key == "f" && held.secondary() {
+        if keys.key == "f" && held.secondary(cx) {
             cx.stop_propagation();
             self.open_find(window, cx);
             return;

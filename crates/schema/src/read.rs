@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui_kit::{App, Context, SharedString, Task};
+use gpui_kit::{App, AppContext as _, Context, SharedString, Task};
 use jnana_connections::{ConnectionRegistry, ForeignKeys, Known, MetaSource, RegistryEvent, StatementLog};
 use jnana_db::{ColumnInfo, ForeignKey, MetaError, MetaRequest};
 
