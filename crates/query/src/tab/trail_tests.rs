@@ -4,7 +4,7 @@
 //! Not here: following from a cell (`table_query`), choosing a table in the
 //! Database panel, restore and reopen (the app's tests).
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, EntityId, TestAppContext, VisualTestContext};
 use jnana_db::sql::{Filter, FilterOp};
 use jnana_db::{ConnectionProfile, Engine};
@@ -36,7 +36,7 @@ fn orders(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext) {
             })
         })
         .expect("open the test window");
-    let mut vcx = VisualTestContext::from_window(handle, cx);
+    let vcx = VisualTestContext::from_window(handle, cx);
     vcx.run_until_parked();
     (tab, vcx)
 }

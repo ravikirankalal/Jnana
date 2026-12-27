@@ -320,6 +320,33 @@ impl Orders {
         }
     }
 
+    /// How many reads of foreign keys the server was asked for.
+    fn key_reads(&self) -> usize {
+        self.fake.started().iter().filter(|s| s.starts_with("foreign keys")).count()
+    }
+
+    /// Waits for read number `n` to answer, then makes sure no more follow.
+    fn wait_for_reads(&mut self, n: usize) {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let held = self.tab.read_with(&self.vcx, |t, cx| {
+                let connection = t.connection(cx).expect("a connection");
+                jnana_connections::ForeignKeys::global(cx).read(cx).out_of(connection, "public", "orders")
+            });
+            if self.key_reads() >= n && matches!(held, jnana_connections::Known::Known(_)) {
+                break;
+            }
+            assert!(Instant::now() < until, "timed out waiting for read {n} of the keys");
+            std::thread::sleep(Duration::from_millis(5));
+            frames(&mut self.vcx);
+        }
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(5));
+            frames(&mut self.vcx);
+        }
+        assert_eq!(self.key_reads(), n);
+    }
+
     fn grid_has_keys(&mut self) -> bool {
         let grid = self.tab.read_with(&self.vcx, |t, _| t.shown_results()).expect("a grid");
         self.vcx.update(|window, cx| grid.read(cx).focus_handle(cx).is_focused(window))
@@ -349,7 +376,7 @@ fn following_a_key_filters_the_table_and_selects_its_key_cell(cx: &mut TestAppCo
     assert_eq!(t.title(), "orders › customers");
     assert_eq!(t.selected(), Some((0, 1)), "the first row's id");
     assert!(t.grid_has_keys(), "⌥↵ goes on from there");
-    let recent = t.tab.read_with(&t.vcx, |t, cx| {
+    let recent = t.tab.update(&mut t.vcx, |t, cx| {
         let key = crate::views::table_key(t.connection(cx).expect("a connection"), "public", "customers");
         crate::views::listed(&key, cx).len()
     });
@@ -396,9 +423,11 @@ fn a_new_tab_is_asked_of_the_app_when_wanted_or_when_changes_are_open(cx: &mut T
     });
     controls.update(&mut t.vcx, |c, cx| c.set_cell_for_test(0, 3, "paid", cx));
     frames(&mut t.vcx);
-    t.click("table-cell-0:2");
+    assert!(t.tab.read_with(&t.vcx, |t, cx| t.has_unapplied_edits(cx)), "a change is open");
+    // Edit mode puts the ticks before the columns: customer_id is one over.
+    t.click("table-cell-0:3");
     t.keys("alt-enter");
-    assert_eq!(asked.borrow().last(), Some(&("customers".to_string(), true)));
+    assert_eq!(asked.borrow().as_slice(), [("customers".to_string(), false), ("customers".to_string(), true)]);
     assert_eq!((t.sent().len(), t.title().as_str()), (sent, "orders"), "this tab stays, with its changes");
 }
 
@@ -484,7 +513,7 @@ fn a_failed_read_of_the_keys_says_why_never_none(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_follow_to_a_missing_table_forgets_the_keys(cx: &mut TestAppContext) {
+fn a_follow_to_a_missing_table_reads_the_keys_again_once(cx: &mut TestAppContext) {
     let answer: SimulatedRuns = Rc::new(move |script: &str, base, confirmed| {
         if script.contains("public.customers") {
             Some(Gated::Ran(failed(0, script, "ERROR 42P01: relation \"public.customers\" does not exist")))
@@ -494,11 +523,15 @@ fn a_follow_to_a_missing_table_forgets_the_keys(cx: &mut TestAppContext) {
     });
     let mut t = orders(cx, shop(), answer);
     t.keys_arrive();
-    t.click("table-cell-0:2");
-    t.keys("alt-enter");
-    let held = t.tab.read_with(&t.vcx, |t, cx| {
-        let connection = t.connection(cx).expect("a connection");
-        jnana_connections::ForeignKeys::global(cx).read(cx).out_of(connection, "public", "orders")
-    });
-    assert_eq!(held, jnana_connections::Known::NotAsked);
+    assert_eq!(t.key_reads(), 1);
+    // Each failure forgets the keys, and the table left behind, whose rows
+    // are on the trail, has them read again: once, not in a loop.
+    for reads in [2, 3] {
+        t.click("table-cell-0:2");
+        t.keys("alt-enter");
+        assert_eq!(t.title(), "orders › customers");
+        t.wait_for_reads(reads);
+        t.tab.update_in(&mut t.vcx, |t, window, cx| t.step_back(window, cx));
+        frames(&mut t.vcx);
+    }
 }
