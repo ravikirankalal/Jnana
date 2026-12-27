@@ -814,11 +814,19 @@ fn each_type_of_the_list_says_how_it_suits_the_column() {
     assert_eq!(ora("NUMBER(10)", "NUMBER(5)"), TypeFit::DependsOnValues(Risk::HasValues));
     assert_eq!(ora("VARCHAR2(20)", "NUMBER"), TypeFit::WontConvert(Unfit::NeedsEmpty));
     assert_eq!(ora("VARCHAR2(20)", "VARCHAR2(10)"), TypeFit::DependsOnValues(Risk::Longer));
-    // Between the two character sets nothing is certain either way, and the
-    // plan's checks don't claim an empty column is needed.
+    // To a national type nothing is certain either way, and the plan's checks
+    // don't claim an empty column is needed. The way back is refused.
     assert_eq!(ora("VARCHAR2(20)", "NVARCHAR2(100)"), TypeFit::DependsOnValues(Risk::Parsed));
     assert_eq!(ora("CHAR(1)", "NVARCHAR2(100)"), TypeFit::DependsOnValues(Risk::Parsed));
-    assert_eq!(ora("NVARCHAR2(20)", "VARCHAR2(10)"), TypeFit::DependsOnValues(Risk::Longer));
+    assert_eq!(ora("VARCHAR2(20)", "NCHAR(10)"), TypeFit::DependsOnValues(Risk::Longer));
+    assert_eq!(ora("NVARCHAR2(20)", "VARCHAR2(100 CHAR)"), TypeFit::WontConvert(Unfit::NeedsEmpty));
+    assert_eq!(ora("NCHAR(4)", "CHAR(10)"), TypeFit::WontConvert(Unfit::NeedsEmpty));
+    let mut base = orders(Engine::Oracle);
+    base.columns[3].type_sql = "NVARCHAR2(20)".into();
+    let mut back = Draft::of(base);
+    let note = id_of(&back, "note");
+    back.set_column_type(note, "VARCHAR2(100)");
+    assert!(back.checks().iter().any(|c| matches!(c.what, CheckWhat::TypeNeedsEmpty { .. })), "{:?}", back.checks());
     let mut crossing = Draft::of(orders(Engine::Oracle));
     let note = id_of(&crossing, "note");
     crossing.set_column_type(note, "NVARCHAR2(200)");

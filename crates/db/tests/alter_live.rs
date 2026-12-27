@@ -682,8 +682,9 @@ async fn matrix(engine: Engine) {
             let mut d = Draft::of(base.clone());
             let v = line(&d, "v");
             let fit = d.type_fit(v, to, &jnana_db::FitContext::default());
-            // `None`: nothing is promised; what Oracle does between the two
-            // character sets is printed, to be read.
+            // `None`: nothing is promised; what Oracle does with the national
+            // types then is printed, to be read. The way back from them is a
+            // `WontConvert`, asserted like the others.
             let is_national = |t: &str| t.starts_with("NV") || t.starts_with("NC");
             let national = engine == Engine::Oracle && (is_national(from) || is_national(to));
             let expected = match fit {

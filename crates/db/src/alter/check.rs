@@ -175,8 +175,14 @@ impl Draft {
                 let function = match engine {
                     Engine::Postgres => "char_length",
                     Engine::MySql => "CHAR_LENGTH",
-                    // Without CHAR the limit counts bytes.
-                    Engine::Oracle if c.now.type_sql.to_ascii_uppercase().contains("CHAR)") => "LENGTH",
+                    // Without CHAR the limit counts bytes; a national type's
+                    // (`NVARCHAR2`, `NCHAR`) always counts characters.
+                    Engine::Oracle
+                        if c.now.type_sql.to_ascii_uppercase().contains("CHAR)")
+                            || c.now.type_sql.trim_start().to_ascii_uppercase().starts_with('N') =>
+                    {
+                        "LENGTH"
+                    }
                     Engine::Oracle => "LENGTHB",
                 };
                 let filter = format!("{function}({column}) > {limit}");

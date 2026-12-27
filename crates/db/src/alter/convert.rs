@@ -145,18 +145,15 @@ fn oracle_group(type_sql: &str) -> Option<&'static str> {
 
 /// Whether Oracle changes `from` into `to` only while the column is empty.
 ///
-/// Not said between the national and the database character types: 23.26
-/// takes it with a value there, and older servers aren't measured (see
-/// [`oracle_crosses_character_sets`]).
+/// Not said from `VARCHAR2`/`CHAR` to the national types: 23.26 takes that
+/// with values that fit, and older servers aren't measured (see
+/// [`oracle_to_national`]). The way back it refuses (ORA-01439).
 pub(crate) fn oracle_needs_empty(from: &str, to: &str) -> bool {
-    !oracle_crosses_character_sets(from, to) && oracle_group(from).zip(oracle_group(to)).is_some_and(|(a, b)| a != b)
+    !oracle_to_national(from, to) && oracle_group(from).zip(oracle_group(to)).is_some_and(|(a, b)| a != b)
 }
 
-/// Text moving between `VARCHAR2`/`CHAR` and `NVARCHAR2`/`NCHAR`: it may or
-/// may not be taken with values.
-pub(super) fn oracle_crosses_character_sets(from: &str, to: &str) -> bool {
-    matches!(
-        (oracle_group(from), oracle_group(to)),
-        (Some("char"), Some("nchar")) | (Some("nchar"), Some("char"))
-    )
+/// Text moving from `VARCHAR2`/`CHAR` to `NVARCHAR2`/`NCHAR`: it may or may
+/// not be taken with values.
+pub(super) fn oracle_to_national(from: &str, to: &str) -> bool {
+    (oracle_group(from), oracle_group(to)) == (Some("char"), Some("nchar"))
 }
