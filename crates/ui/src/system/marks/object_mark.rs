@@ -43,10 +43,10 @@ impl ObjectMark {
         Self { of, front: false }
     }
 
-    /// A table, a view or a materialized view; a script that opens as a
-    /// table's tab.
+    /// A table, or a view or materialized view in the views' own hue; a
+    /// script that opens as a table's tab.
     pub fn table(kind: ObjectKind) -> Self {
-        Self::of(Of::Tab(AppIcon::for_object(kind), TabKind::Table))
+        Self::of(Of::Tab(AppIcon::for_object(kind), TabKind::for_object(kind)))
     }
 
     /// A table or view the connection doesn't have: its icon, quiet.

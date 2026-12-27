@@ -61,12 +61,23 @@ pub enum TabKind {
     /// A tab on a .sql file: the query's hue.
     File,
     Table,
+    /// A view or a materialized view (phase 37), told apart by their icons.
+    View,
     Terminal,
     /// A table's schema (phase 34): the table's hue, told apart by its icon.
     Schema,
 }
 
 impl TabKind {
+    /// The kind of the tab a table or view opens in.
+    pub fn for_object(kind: jnana_db::ObjectKind) -> Self {
+        use jnana_db::ObjectKind;
+        match kind {
+            ObjectKind::Table => Self::Table,
+            ObjectKind::View | ObjectKind::MaterializedView => Self::View,
+        }
+    }
+
     /// Its kind icon's colour: the kind's hue on the front tab, moved 18 %
     /// toward the bar's colour on a back tab. Scratch is ink.
     pub fn hue(self, front: bool, cx: &App) -> Hsla {
@@ -76,6 +87,7 @@ impl TabKind {
             TabKind::Scratch => theme.foreground,
             TabKind::Query | TabKind::File => crate::Accent::TabQuery.color(cx),
             TabKind::Table | TabKind::Schema => crate::Accent::TabTable.color(cx),
+            TabKind::View => crate::Accent::TabView.color(cx),
             TabKind::Terminal => crate::Accent::TabTerminal.color(cx),
         };
         // In Oklab: the kit's `mix` moves the hue by `factor` toward the
@@ -326,8 +338,8 @@ mod tests {
             (TabKind::Query, AppIcon::Query),
             (TabKind::File, AppIcon::Scripts),
             (TabKind::Table, AppIcon::for_object(ObjectKind::Table)),
-            (TabKind::Table, AppIcon::for_object(ObjectKind::View)),
-            (TabKind::Table, AppIcon::for_object(ObjectKind::MaterializedView)),
+            (TabKind::View, AppIcon::for_object(ObjectKind::View)),
+            (TabKind::View, AppIcon::for_object(ObjectKind::MaterializedView)),
             (TabKind::Terminal, AppIcon::Terminal),
             (TabKind::Terminal, AppIcon::Agent),
             (TabKind::Schema, AppIcon::SchemaMap),
