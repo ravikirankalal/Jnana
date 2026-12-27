@@ -107,6 +107,31 @@ fn closing_a_running_tab_requests_one_cancel_and_the_tab_goes_at_once(cx: &mut T
     assert_eq!(probe.cancels(), 1, "one cancel request");
 }
 
+/// Run and Run file are two icons of one size in the path row; while a
+/// statement runs, Cancel stands where Run was.
+#[gpui_kit::test]
+fn run_and_run_file_are_icons_and_cancel_takes_the_place_of_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    simulated(&ui, cx, 1);
+    let tab = new_tab(&ui, cx);
+    let place = ui.look(cx, |window, _| {
+        let (run, file) = (window.find("run-statement"), window.find("run-file"));
+        assert!(run.label().is_some_and(|l| l.starts_with("Run,")), "{:?}", run.label());
+        assert!(file.label().is_some_and(|l| l.starts_with("Run file,")), "{:?}", file.label());
+        assert_eq!(run.bounds().size, file.bounds().size, "no words on either");
+        assert!(run.bounds().right() <= file.bounds().left());
+        run.bounds()
+    });
+    let (handle, probe) = RunHandle::for_test(SessionId::FIRST);
+    tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find("cancel-statement").bounds(), place);
+        assert!(window.try_find("run-statement").is_none() && window.try_find("run-file").is_some());
+    });
+    ui.click(cx, "cancel-statement");
+    assert_eq!(probe.cancels(), 1);
+}
+
 #[gpui_kit::test]
 fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
     let ui = boot(cx);

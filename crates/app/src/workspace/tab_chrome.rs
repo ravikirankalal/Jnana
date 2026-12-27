@@ -283,9 +283,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Explain, then Run file at the path bar's right end; while the file
-    /// runs, Run file becomes Cancel (Esc). A single statement runs from the
-    /// editor's gutter (⌘↵, ⌘1–⌘9).
+    /// Explain, then Run (the statement at the cursor, ⌘↵) and Run file
+    /// (⌘⇧↵) at the path bar's right end, both icons; while one of them runs,
+    /// Cancel (Esc) stands in its place. The editor's gutter runs a statement
+    /// too (⌘1–⌘9).
     pub(super) fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         // Rows still loading hold the tab as a statement's run does.
         let running = self.active_tab().is_some_and(|t| t.read(cx).is_running() || t.read(cx).is_paging(cx));
@@ -312,39 +313,51 @@ impl Workspace {
             let (title, lines) = cancel_off.clone().unwrap_or_default();
             // The name carries what the tooltip says, in plain words.
             let name = SharedString::from(format!("Cancel, unavailable. {title}. {}", lines.join(" ")));
-            IconButton::labelled(id, AppIcon::Stop, "Cancel")
+            IconButton::new(id, AppIcon::Stop, "Cancel")
                 .disabled_because("unavailable")
                 .tooltip_lines(title, lines.into_iter().map(SharedString::from))
                 .named(name)
                 .into_any_element()
         };
-        let big = if running_file && cancel_off.is_some() {
-            off_button("cancel-run-off")
-        } else if running_file {
-            // Secondary while it runs: the blue belongs to starting a run.
-            IconButton::labelled("cancel-run", AppIcon::StopFile, "Cancel")
-                .tooltip("Cancel the file run")
+        // Plain while something runs: the blue belongs to starting a run.
+        let cancel = |id: &'static str, icon: AppIcon, tip: &'static str, cx: &mut Context<Self>| {
+            IconButton::in_bar(id, icon, "Cancel")
+                .tooltip(tip)
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
                 .into_any_element()
+        };
+        let run = if running && !running_file && cancel_off.is_some() {
+            off_button("cancel-statement-off")
+        } else if running && !running_file {
+            cancel("cancel-statement", AppIcon::Stop, "Cancel the statement", cx)
         } else {
-            // The keys are in the tooltip, not on the blue.
-            IconButton::labelled("run-file", AppIcon::Run, "Run file")
+            IconButton::in_bar("run-statement", AppIcon::Run, "Run")
                 .primary()
-                .tooltip("Run all statements in this file")
+                .tooltip("Run · the statement at the cursor")
+                .shortcut(Box::new(RunStatement), Some(QUERY_CONTEXT))
+                .when_some(off, |b, why| b.disabled_because(why))
+                .on_click(self.listener_for(ShellCommand::RunStatement, cx))
+                .into_any_element()
+        };
+        let run_file = if running_file && cancel_off.is_some() {
+            off_button("cancel-run-off")
+        } else if running_file {
+            cancel("cancel-run", AppIcon::StopFile, "Cancel the file run", cx)
+        } else {
+            IconButton::in_bar("run-file", AppIcon::RunScript, "Run file")
+                .tooltip("Run file · all its statements")
                 .shortcut(Box::new(RunScript), Some(QUERY_CONTEXT))
                 .when_some(off, |b, why| b.disabled_because(why))
                 .on_click(self.listener_for(ShellCommand::RunScript, cx))
                 .into_any_element()
         };
-        // A statement runs where Cancel can't stop it: the off Cancel before Explain.
-        let statement_off = (running && !running_file && cancel_off.is_some()).then(|| off_button("cancel-statement-off"));
         h_flex()
             .flex_none()
             .gap_1()
-            .children(statement_off)
             .child(self.render_explain_button(off, cx))
-            .child(big)
+            .child(run)
+            .child(run_file)
             .into_any_element()
     }
 

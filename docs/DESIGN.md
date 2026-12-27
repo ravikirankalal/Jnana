@@ -121,8 +121,8 @@ there, together.
 | Materialized view | own glyph: the eye in a table's closed frame | tree, palette |
 | Primary key | `key-round` | tree column |
 | Run statement | `play` | query-tab row, palette |
-| Run script | `file-play` | palette |
-| Cancel · stopped at the row limit | `circle-stop` | query-tab row, running receipt, result receipt |
+| Run file | `file-play` | query-tab row (an icon beside Run, no words: the user, 27 Dec 2026), palette |
+| Cancel · stopped at the row limit | `circle-stop` | query-tab row (in Run's place while a statement runs), running receipt, result receipt |
 | Cancel the file run | `jnana-stop` (a filled square) | the Run file button while it runs |
 | Explain · plan | `list-tree` | query-tab row, palette |
 | Export | `download` | result receipt |
