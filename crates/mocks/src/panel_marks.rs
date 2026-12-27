@@ -2,8 +2,8 @@
 //! the same icon, hue and size as in the tab bar.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: the tab bar's two hues and none new: olive for tables and views,
-//!   magenta for files. At rest a line has the strength of a tab behind the
+//! - Colour: the tab bar's hues: olive for tables, magenta for files, and one
+//!   new, light cyan for views (the user's wish on this board). At rest a line has the strength of a tab behind the
 //!   front one; the selected line that of the front tab. Folders, a missing
 //!   table and a query's line stay without a hue.
 //! - Type: unchanged.
@@ -35,7 +35,7 @@ pub const PANEL_MARKS: Board = Board {
     id: "panel-marks",
     phase: "37",
     title: "Left panels: the tab bar's icons, colours and size",
-    note: "The tab bar, then the Database, Scripts and Connections panels. A table, a view and a file have the icon and hue of the tab they open. The names stay where they are.",
+    note: "The tab bar, then the Database, Scripts and Connections panels. A table, a view and a file have the icon and hue of the tab they open; views have a hue of their own. The names stay where they are.",
     entry_points: &[
         EntryPoint { place: "a table or view in the Database panel (double-click, its ⋯ menu)", opens: "its tab, with the same icon and hue", new: false },
         EntryPoint { place: "a file in the Scripts panel (click)", opens: "its tab, with the same icon and hue: a table's for a table tab's script, else a file's", new: false },
@@ -81,7 +81,8 @@ fn tabs(cx: &App) -> AnyElement {
         .border_color(theme.border)
         .child(tab("pm-tab-orders", AppIcon::Table, TabKind::Table, "orders", true, cx))
         .child(tab("pm-tab-customers", AppIcon::Table, TabKind::Table, "customers", false, cx))
-        .child(tab("pm-tab-totals", AppIcon::View, TabKind::Table, "order_totals", false, cx))
+        .child(tab("pm-tab-totals", AppIcon::View, TabKind::View, "order_totals", false, cx))
+        .child(tab("pm-tab-revenue", AppIcon::MaterializedView, TabKind::View, "revenue_by_month", false, cx))
         .child(tab("pm-tab-file", AppIcon::Scripts, TabKind::File, "monthly_revenue.sql", false, cx))
         .child(tab("pm-tab-query", AppIcon::Query, TabKind::Query, "Query 3", false, cx))
         .into_any_element()
@@ -162,8 +163,9 @@ fn panel(id: &'static str, title: &'static str, lines: Vec<ListRow>, cx: &App) -
 fn database(cx: &App) -> AnyElement {
     use ObjectKind::{MaterializedView, Table, View};
     let lines = vec![
-        heading("pm-fav", "Favorites", "2", cx),
+        heading("pm-fav", "Favorites", "3", cx),
         object("pm-fav-customers", "customers", Table, "3.2k", false, true, cx),
+        object("pm-fav-totals", "order_totals", View, "", false, true, cx),
         ListRow::new("pm-fav-prices", "old_prices").tone(Tone::Muted).leading(ObjectMark::missing(Table)).trailing(MarkColumn::new(div())),
         heading("pm-freq", "Frequently opened", "last 30 days", cx),
         object("pm-freq-refunds", "refunds", Table, "38", false, false, cx),
@@ -174,7 +176,7 @@ fn database(cx: &App) -> AnyElement {
         object("pm-totals", "order_totals", View, "", false, true, cx),
         object("pm-orders", "orders", Table, "12k", true, true, cx),
         object("pm-refunds", "refunds", Table, "1.1k", false, false, cx),
-        object("pm-revenue", "revenue_by_month", MaterializedView, "36", false, false, cx),
+        object("pm-revenue", "revenue_by_month", MaterializedView, "36", false, true, cx),
     ];
     panel("pm-database", "Database", lines, cx)
 }

@@ -527,7 +527,7 @@ impl Workspace {
                     .min_w_0()
                     .gap_1p5()
                     // The mark in the 1 rem column every row's mark stands in.
-                    .child(MarkColumn::new(jnana_ui::engine_icon(mark, cx).small()))
+                    .child(jnana_ui::system::ObjectMark::engine(mark))
                     .child(div().id("connection-header-name").test_support().aria_label(SharedString::from(p.display_name())).min_w_0().truncate().text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(p.display_name()))
                     .children(env.map(|e| {
                         let color = if e == Environment::Production { theme.danger } else { theme.warning };

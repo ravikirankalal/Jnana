@@ -129,14 +129,16 @@ pub(super) fn render_row(
     // One level is a mark column and its gap (board "connections-rows"): a
     // folder's items and sub-folders stand one level in from the folder.
     let depth = entry.depth() as u8;
-    let (icon, error, target): (Option<AppIcon>, bool, Option<Target>) = match &node {
-        Some(Node::Folder { path }) => (Some(AppIcon::Schema), false, Some(Target::Folder(path.clone()))),
+    // A coloured mark opens as a tab with the same mark (board "panel-marks").
+    // A table tab's header doesn't say when its table is a view.
+    let (mark, error, target): (Option<ObjectMark>, bool, Option<Target>) = match &node {
+        Some(Node::Folder { path }) => (None, false, Some(Target::Folder(path.clone()))),
         Some(Node::Script { path, header, .. }) => (
-            Some(if header.is_some() { AppIcon::Table } else { AppIcon::Query }),
+            Some(if header.is_some() { ObjectMark::table(ObjectKind::Table) } else { ObjectMark::file() }.front(selected)),
             false,
             Some(Target::Script { path: path.clone(), table: header.is_some() }),
         ),
-        Some(Node::Note { error }) => (error.then_some(AppIcon::Error), *error, None),
+        Some(Node::Note { error }) => (error.then(ObjectMark::failed), *error, None),
         _ => (None, false, None),
     };
     let is_note = matches!(node, Some(Node::Note { .. }) | None);
@@ -175,7 +177,10 @@ pub(super) fn render_row(
             })
     });
     // The mark in the 1 rem column at the left, whatever the row is.
-    let kind_slot = MarkColumn::new(div().when_some(icon, |this, icon| this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted }))));
+    let kind_slot = match mark {
+        Some(mark) => mark.into_any_element(),
+        None => MarkColumn::new(div()).into_any_element(),
+    };
     // A table tab's script names its table and shows the header; any other
     // script, where it is.
     let tip: Option<(SharedString, Option<SharedString>)> = match &node {
@@ -339,7 +344,7 @@ fn script_tooltip(text: SharedString, line: Option<SharedString>) -> Tooltip {
             .child(
                 h_flex()
                     .gap(rems(0.375))
-                    .child(Icon::new(AppIcon::Table).xsmall().text_color(theme.muted_foreground))
+                    .child(ObjectMark::table(ObjectKind::Table))
                     .child(text.clone()),
             )
             .child(

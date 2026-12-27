@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::bar_order::BarTab;
 use super::menu_search::{self, matches};
 use super::reopen_ui::Closed;
+use super::tab_chrome::table_mark;
 use super::{ShellCommand, Workspace};
 
 /// A tab in the list, and how to bring it forward.
@@ -93,8 +94,8 @@ impl Workspace {
             let scratch = conn.is_scratch(q);
             let (icon, kind) = if scratch {
                 (AppIcon::Scratch, TabKind::Scratch)
-            } else if t.table_target().is_some() {
-                (AppIcon::Table, TabKind::Table)
+            } else if let Some(target) = t.home_target() {
+                table_mark(conn.id, target, cx)
             } else if t.file_path().is_some() {
                 (AppIcon::Scripts, TabKind::File)
             } else {

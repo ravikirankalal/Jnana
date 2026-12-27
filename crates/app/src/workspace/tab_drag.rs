@@ -13,6 +13,7 @@ use jnana_ui::system::{StripSide, TabDropMark};
 use jnana_ui::TabKind;
 
 use super::bar_order::{BarTab, drop_place, gap_before};
+use super::tab_chrome::table_mark;
 use super::*;
 
 /// A bar tab being dragged: which tab, of which connection's bar, and what
@@ -104,8 +105,8 @@ impl Workspace {
             BarTab::Edit(_) => (AppIcon::Write, TabKind::Schema),
             BarTab::Query(q) => {
                 let q = q.read(cx);
-                if q.is_table_tab() {
-                    (AppIcon::Table, TabKind::Table)
+                if let Some(target) = q.home_target() {
+                    table_mark(q.connection(cx).unwrap_or_default(), target, cx)
                 } else if q.file_path().is_some() {
                     (AppIcon::Scripts, TabKind::File)
                 } else {

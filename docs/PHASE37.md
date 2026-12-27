@@ -1,6 +1,6 @@
 # Phase 37: the left panels' icons
 
-Board `panel-marks` (`crates/mocks/src/panel_marks.rs`). **Waits for the user.**
+Board `panel-marks` (`crates/mocks/src/panel_marks.rs`). **Approved 27 Dec 2026** with one change (the user: "mocks look good, but, views should be of different color."), which is in the board now: views and materialized views have a hue of their own, in the panels and in their tabs (`TabKind::View`).
 
 The user, 27 Dec 2026:
 
@@ -12,7 +12,8 @@ A coloured mark opens as a tab, and that tab has the same mark. Everything else 
 
 | Line | Icon | Colour |
 |---|---|---|
-| Table, view, materialized view | as today | the table tab's |
+| Table | as today | the table tab's olive |
+| View, materialized view | as today, each its own drawing | the views' own light cyan, on their tabs too |
 | `.sql` file | the file tab's (today: a query's) | the file tab's |
 | A table tab's script | table (its header doesn't say when it is a view) | the table tab's |
 | Folder, schema | as today | quiet |
@@ -24,6 +25,16 @@ A coloured mark opens as a tab, and that tab has the same mark. Everything else 
 - **Strength.** At rest the hue of a tab behind the front one, so a list of 200 tables stays calm; on the selected line the front tab's. Contrast is at least 3.2:1 on every ground in both themes. The panels and the title bar have the same ground, so the colours match exactly.
 - **Open in a tab** is still said by the dot at the right, not by the icon.
 - **Size.** The tab bar's: drawings reach 14 px, about 11 today.
+
+## The views' hue
+
+`Accent::TabView`: dark `#78DDFB`, light `#014867`; `TabKind::View` for views and materialized views (`TabKind::for_object` says which).
+
+- **Why not teal:** done's green is a teal in both themes, so a teal view would read as a state. Light cyan lies between it and the selection's blue, at least 25° of hue from both and from every other kind (a theme test checks it).
+- **Distances** (OKLab × 100). Beside it in the tab bar and panels the nearest colour is done's green in the dark theme (12.2) and the quiet grey in the light one (8.3); the table's olive is 17 and 16 away.
+- **Nearest of all** are two column types: programs' cyan in the dark theme (7.0), numbers' sky in the light one (5.7). They stand inside a schema page, on other glyphs.
+- **Contrast:** a tab behind the front one, on a selected line: 5.6:1 dark, 4.2:1 light; everywhere else more.
+- A view's schema tab keeps the schema tabs' hue: there the hue says what the page is.
 
 ## What does not move
 

@@ -428,11 +428,6 @@ impl Workspace {
                 let group: SharedString = format!("query-tab-{}", tab.entity_id()).into();
                 let running = tab.read(cx).is_running();
                 let has_file = tab.read(cx).file_path().is_some();
-                // A table tab on a view (or materialized view) carries its mark.
-                let table_kind = table.as_ref().and_then(|t| {
-                    let schema = SchemaCatalog::global(cx).read(cx).snapshot(conn.id)?;
-                    schema.find(t.schema(), t.name()).map(|o| o.kind)
-                });
                 // A save pending or failed, or (Ask mode) text never saved.
                 let unsaved = tab.read(cx).is_unsaved(cx);
                 let close = tab.clone();
@@ -453,10 +448,8 @@ impl Workspace {
                 // mark on a table tab, a file mark on a file tab.
                 let (icon, kind) = if scratch {
                     (AppIcon::Scratch, jnana_ui::TabKind::Scratch)
-                } else if let Some(object) = table_kind {
-                    (AppIcon::for_object(object), jnana_ui::TabKind::Table)
-                } else if table.is_some() {
-                    (AppIcon::Table, jnana_ui::TabKind::Table)
+                } else if let Some(target) = &table {
+                    table_mark(conn.id, target, cx)
                 } else if has_file {
                     (AppIcon::Scripts, jnana_ui::TabKind::File)
                 } else {
@@ -842,6 +835,13 @@ fn query_tab_menu(
         .separator()
         .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!closable_others))
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))
+}
+
+/// The icon and kind of a table tab on `target`: a view's or materialized
+/// view's own where the catalog knows it is one, else a table's.
+pub(super) fn table_mark(connection: Uuid, target: &TableTarget, cx: &App) -> (AppIcon, jnana_ui::TabKind) {
+    let object = SchemaCatalog::global(cx).read(cx).snapshot(connection).and_then(|s| s.find(target.schema(), target.name()).map(|o| o.kind));
+    object.map_or((AppIcon::Table, jnana_ui::TabKind::Table), |kind| (AppIcon::for_object(kind), jnana_ui::TabKind::for_object(kind)))
 }
 
 /// A tab's close button: always on the tab in front, in its flow right after

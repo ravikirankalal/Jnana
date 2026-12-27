@@ -150,6 +150,52 @@ mod tests {
         serde_json::from_value(serde_json::json!(s)).expect("a colour")
     }
 
+    fn luminance(c: gpui_kit::Hsla) -> f32 {
+        let c = c.to_rgb();
+        let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    fn contrast(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
+        (luminance(a).max(luminance(b)) + 0.05) / (luminance(a).min(luminance(b)) + 0.05)
+    }
+
+    /// A tab's kind icon (phase 37), full or in a back tab's softer hue, is
+    /// seen (3:1) on the title bar, the panels and a selected line, and a
+    /// view's hue is 25° or more from the other kinds, the states and the
+    /// selection, in both themes.
+    #[gpui_kit::test]
+    fn a_kind_icon_is_seen_and_a_views_is_its_own(cx: &mut gpui_kit::TestAppContext) {
+        use crate::{Accent, TabKind};
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            for mode in [KitThemeMode::Dark, KitThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let selected = theme.sidebar.blend(theme.list_active);
+                for kind in [TabKind::Query, TabKind::File, TabKind::Table, TabKind::View, TabKind::Terminal, TabKind::Schema] {
+                    for front in [true, false] {
+                        for ground in [theme.title_bar, theme.sidebar, selected] {
+                            let seen = contrast(kind.hue(front, cx), ground);
+                            assert!(seen >= 3., "{mode:?} {kind:?} front={front}: {seen}");
+                        }
+                    }
+                }
+                let view = Accent::TabView.color(cx);
+                let mut others = vec![("primary".to_string(), theme.primary), ("success".into(), theme.success), ("warning".into(), theme.warning), ("danger".into(), theme.danger)];
+                others.extend([Accent::TabTable, Accent::TabQuery, Accent::TabTerminal, Accent::ForeignKey, Accent::You, Accent::Agent].map(|a| (format!("{a:?}"), a.color(cx))));
+                for (name, other) in others {
+                    let apart = (view.h - other.h).abs() * 360.;
+                    let apart = apart.min(360. - apart);
+                    assert!(apart >= 25., "{mode:?}: a view is {apart}° from {name}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn table_names_are_the_accent_and_data_types_in_the_keyword_colour() {
         // Phase 19 palette: table names (`type`) are the one accent,
@@ -194,12 +240,6 @@ mod tests {
     fn the_light_theme_reads_at_aa_on_every_surface(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::ActiveTheme as _;
 
-        fn luminance(c: gpui_kit::Hsla) -> f32 {
-            let c = c.to_rgb();
-            let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-        }
-        let contrast = |a, b| (luminance(a).max(luminance(b)) + 0.05) / (luminance(a).min(luminance(b)) + 0.05);
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::init(cx);
@@ -217,7 +257,7 @@ mod tests {
             ];
             text.extend(["comment", "keyword", "string", "type"].map(|n| (n.to_string(), syntax(n))));
             use crate::Accent::*;
-            text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, ForeignKey, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
+            text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, TabView, ForeignKey, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
             text.extend([TypeNumber, TypeTime, TypeBool, TypeStructured].map(|a| (format!("{a:?}"), a.hex(false))));
             for (name, colour) in text {
                 let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);

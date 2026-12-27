@@ -31,8 +31,13 @@ pub enum Accent {
     TabTerminal,
     /// Query and SQL file tabs: magenta.
     TabQuery,
-    /// Table and view tabs: olive.
+    /// Table tabs: olive.
     TabTable,
+    /// View and materialized view tabs (phase 37, board `panel-marks`): light
+    /// cyan, between done's green and the selection's blue, 25° or more of
+    /// hue from either. A column type's sky and cyan are nearer; they stand
+    /// inside a schema page, on other glyphs.
+    TabView,
     /// "FK" on a schema map (phase 34, an experiment): apricot, beside a
     /// primary key's "PK" in the table's own olive.
     ForeignKey,
@@ -78,6 +83,8 @@ impl Accent {
             (Accent::TabQuery, false) => 0x962C84,
             (Accent::TabTable, true) => 0xC3D17A,
             (Accent::TabTable, false) => 0x4B570D,
+            (Accent::TabView, true) => 0x78DDFB,
+            (Accent::TabView, false) => 0x014867,
             (Accent::ForeignKey, true) => 0xF0A37E,
             (Accent::ForeignKey, false) => 0x9A431B,
             (Accent::You, true) => 0x5BD68B,

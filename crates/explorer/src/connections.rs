@@ -38,7 +38,7 @@ use jnana_connections::{
     open_connection_dialog,
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
-use jnana_ui::system::{GroupRow, IconButton, ListRow, MarkColumn, MenuRow, SectionHeader};
+use jnana_ui::system::{GroupRow, IconButton, ListRow, MarkColumn, MenuRow, ObjectMark, SectionHeader};
 use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
 use uuid::Uuid;
 
@@ -422,7 +422,7 @@ impl Render for DragGhost {
             .shadow_md()
             .text_sm()
             .text_color(theme.popover_foreground)
-            .child(jnana_ui::engine_icon(self.0.mark, cx).small())
+            .child(ObjectMark::engine(self.0.mark))
             .child(self.0.name.clone())
     }
 }
@@ -1068,7 +1068,7 @@ impl ConnectionsPage {
         let line = ListRow::new(format!("{element_id}-line"), name.clone())
             .selected(selected)
             .depth(depth)
-            .leading(MarkColumn::new(jnana_ui::engine_icon(mark, cx).small()));
+            .leading(ObjectMark::engine(mark));
         let line = match (renaming, env) {
             (Some(input), _) => line.editing(Input::new(&input).xsmall()),
             (None, Some(e)) => line.after_title(div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())),

@@ -17,7 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{AnyElement, AnyView, App, IntoElement, RenderOnce, SharedString, Styled as _, Window};
 
 use crate::AppIcon;
-use crate::system::{ListRow, MarkColumn};
+use crate::system::{ListRow, MarkColumn, ObjectMark};
 
 /// One group's or folder's line.
 #[derive(IntoElement)]
@@ -102,7 +102,7 @@ impl RenderOnce for GroupRow {
         let mut row = ListRow::new(self.id, self.title)
             .selected(self.selected)
             .depth(self.depth)
-            .leading(MarkColumn::new(Icon::new(AppIcon::Schema).small().text_color(muted)))
+            .leading(ObjectMark::folder(false))
             .meta(self.meta);
         if self.quiet {
             row = row.quiet_selection();
