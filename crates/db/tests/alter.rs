@@ -4,8 +4,9 @@
 //! Not here: what the servers do with them (`alter_live.rs`).
 
 use jnana_db::{
-    Change, CheckWhat, ConflictWhy, Draft, DraftLine, Effect, Engine, ForeignRef, Identity, KeyColumn, KeyKind, LineId, LineState,
-    Locked, NewKey, Offer, OnDelete, ProblemWhat, RebaseNote, Rights, SchemaColumn, SchemaKey, TableSchema,
+    Change, CheckWhat, ConflictWhy, Dependent, DependentKind, Draft, DraftLine, Effect, Engine, ForeignRef, Identity, KeyColumn,
+    KeyKind, LineId, LineState, Locked, NewKey, Offer, OnDelete, ProblemWhat, RebaseNote, Rights, SchemaColumn, SchemaKey,
+    TableSchema,
 };
 
 const ENGINES: [Engine; 3] = [Engine::Postgres, Engine::MySql, Engine::Oracle];
@@ -296,6 +297,63 @@ fn a_new_table_is_one_create_then_its_index_and_comment() {
 }
 
 #[test]
+fn a_created_table_keeps_what_did_not_run() {
+    for engine in ENGINES {
+        let mut context = orders(engine);
+        context.name = String::new();
+        let mut d = Draft::new_table(context);
+        d.set_name("invoices");
+        d.set_comment("Bills");
+        let id = d.columns()[0].id;
+        let total = d.add_column();
+        d.set_column_name(total, "total");
+        d.set_column_type(total, types(engine).0);
+        d.set_column_comment(total, "After tax");
+        for (name, columns) in [("first_idx", vec![(total, false)]), ("second_idx", vec![(total, false), (id, false)])] {
+            let index = d.add_key(NewKey::Index);
+            d.set_key_name(index, name);
+            d.set_key_columns(index, &columns);
+        }
+
+        // CREATE TABLE and the first index ran. MySQL's comments are in the
+        // CREATE, the others' come after.
+        let mut now = orders(engine);
+        now.name = n(engine, "invoices");
+        let mut there = column(engine, "total", types(engine).0, true);
+        if engine == Engine::MySql {
+            now.comment = Some("Bills".into());
+            there.comment = Some("After tax".into());
+        }
+        now.columns = vec![now.columns[0].clone(), there];
+        now.keys.truncate(1);
+        now.keys.push(SchemaKey {
+            name: n(engine, "first_idx"),
+            kind: KeyKind::Index { unique: false, method: None },
+            columns: vec![KeyColumn { name: n(engine, "total"), descending: false }],
+            drop_only: None,
+        });
+
+        let after = d.onto(now).draft;
+        assert!(!after.is_new_table());
+        assert_eq!(after.column(total).unwrap().value.name, n(engine, "total"), "lines keep their ids");
+        let expected: &[&str] = match engine {
+            Engine::Postgres => &[
+                "CREATE INDEX second_idx ON public.invoices (total, id)",
+                "COMMENT ON TABLE public.invoices IS 'Bills'",
+                "COMMENT ON COLUMN public.invoices.total IS 'After tax'",
+            ],
+            Engine::MySql => &["CREATE INDEX second_idx ON shop.invoices (total, id)"],
+            Engine::Oracle => &[
+                "CREATE INDEX JNANA.SECOND_IDX ON JNANA.INVOICES (TOTAL, ID)",
+                "COMMENT ON TABLE JNANA.INVOICES IS 'Bills'",
+                "COMMENT ON COLUMN JNANA.INVOICES.TOTAL IS 'After tax'",
+            ],
+        };
+        assert_eq!(sql(&after), expected, "{engine:?}");
+    }
+}
+
+#[test]
 fn names_are_quoted_only_where_needed() {
     let renamed = |engine: Engine, to: &str| {
         let mut d = Draft::of(orders(engine));
@@ -548,6 +606,54 @@ fn a_missing_privilege_is_said_on_its_step() {
     d.set_key_columns(index, &[(note, false)]);
     let lacks: Vec<Option<String>> = d.plan().unwrap().steps.into_iter().map(|s| s.lacks).collect();
     assert_eq!(lacks, [None, Some("INDEX".to_string())]);
+}
+
+#[test]
+fn what_hangs_on_a_column_is_shown_going_or_refusing() {
+    let engine = Engine::Postgres;
+    let mut base = orders(engine);
+    // An index on `customer_id` that names `note` only in its condition.
+    base.keys.push(SchemaKey {
+        name: "orders_noted_idx".into(),
+        kind: KeyKind::Index { unique: false, method: None },
+        columns: vec![KeyColumn { name: "customer_id".into(), descending: false }],
+        drop_only: Some("CREATE INDEX ... WHERE note IS NOT NULL".into()),
+    });
+    let hangs = |kind, name: &str, refuses| Dependent { column: "note".into(), kind, name: name.into(), refuses };
+    base.limits.dependents = vec![
+        hangs(DependentKind::Index, "orders_noted_idx", false),
+        hangs(DependentKind::Statistics, "orders_stats", false),
+        hangs(DependentKind::Policy, "own_rows", true),
+    ];
+    let mut d = Draft::of(base);
+    let note = id_of(&d, "note");
+    d.drop_column(note);
+    let plan = d.plan().unwrap();
+    assert_eq!(plan.steps[0].sql, "DROP INDEX public.orders_noted_idx");
+    let drop = plan.steps.last().unwrap();
+    let along = Change::DropDependent { column: "note".into(), kind: DependentKind::Statistics, name: "orders_stats".into() };
+    assert!(drop.changes.contains(&along), "{:?}", drop.changes);
+    let refused = Effect::WillBeRefused { column: "note".into(), kind: DependentKind::Policy, name: "own_rows".into() };
+    assert!(drop.effects.contains(&refused), "{:?}", drop.effects);
+    d.take_back(DraftLine::Column(note));
+    assert!(d.is_unchanged(), "the index comes back with its column");
+}
+
+#[test]
+fn a_foreign_key_needs_references_on_its_target() {
+    let mut base = orders(Engine::Postgres);
+    base.limits.no_references = vec![("public".into(), "customers".into())];
+    let mut d = Draft::of(base);
+    let customer = id_of(&d, "customer_id");
+    let target = ForeignRef {
+        schema: "public".into(),
+        table: "customers".into(),
+        columns: vec!["id".into()],
+        on_delete: OnDelete::NoAction,
+        on_update: OnDelete::NoAction,
+    };
+    d.set_points_to(customer, Some(target));
+    assert_eq!(d.plan().unwrap().steps[0].lacks.as_deref(), Some("REFERENCES on public.customers"));
 }
 
 #[test]

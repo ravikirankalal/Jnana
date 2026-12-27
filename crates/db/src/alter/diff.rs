@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use super::draft::{Draft, DraftKey, DraftLine, KeyLine, LineId, LineState};
 use super::plan::{AlterStep, Change, Effect, KeyRole, Problem, ProblemWhat};
-use super::table::{KeyKind, OnDelete, SchemaColumn};
+use super::table::{DependentKind, KeyKind, OnDelete, SchemaColumn};
 use crate::{Engine, LiteralStyle};
 
 /// From here a statement that reads or writes every row is worth saying.
@@ -286,13 +286,48 @@ impl<'a> Diff<'a> {
         Effect::ReadsTable { size_bytes: self.size() }
     }
 
+    /// What dropping the columns takes along without a line of its own, and
+    /// what will make the server refuse.
+    pub fn dependents(&self) -> (Vec<Change>, Vec<Effect>) {
+        let (mut along, mut refused) = (Vec::new(), Vec::new());
+        let dropped: Vec<String> = self.dropped.iter().map(ColumnDiff::name).collect();
+        for d in &self.draft.base.limits.dependents {
+            // A key that has its own statement is gone before the column.
+            if !dropped.contains(&d.column) || self.key_drops.iter().any(|k| k.name == d.name) {
+                continue;
+            }
+            let (column, kind, name) = (d.column.clone(), d.kind, d.name.clone());
+            if d.refuses {
+                if !(kind == DependentKind::GeneratedColumn && dropped.contains(&name)) {
+                    refused.push(Effect::WillBeRefused { column, kind, name });
+                }
+            } else {
+                along.push(Change::DropDependent { column, kind, name });
+            }
+        }
+        (along, refused)
+    }
+
+    /// The table a foreign key step adds a key to that the user may not point
+    /// at.
+    fn unreferenced(&self, step: &AlterStep) -> Option<String> {
+        step.lines.iter().find_map(|line| {
+            let DraftLine::Key(id) = line else { return None };
+            let KeyKind::Foreign(f) = &self.draft.key(*id)?.value.kind else { return None };
+            let added = step.changes.iter().any(|c| matches!(c, Change::AddKey { .. } | Change::CreateTable { .. }));
+            let barred = self.draft.base.limits.no_references.iter().any(|(s, t)| *s == f.schema && *t == f.table);
+            (added && barred).then(|| format!("REFERENCES on {}.{}", f.schema, f.table))
+        })
+    }
+
     /// Puts on each step the privilege the user lacks for it.
     pub fn mark_lacks(&self, steps: &mut [AlterStep]) {
         let limits = &self.draft.base.limits;
-        if self.draft.new_table {
-            return;
-        }
         for step in steps {
+            step.lacks = self.unreferenced(step);
+            if step.lacks.is_some() || self.draft.new_table {
+                continue;
+            }
             step.lacks = step.changes.iter().find_map(|change| match change {
                 // PostgreSQL's unique and primary key build an index too.
                 Change::AddKey { role: KeyRole::Primary | KeyRole::Unique, .. } if self.engine() == Engine::Postgres => {

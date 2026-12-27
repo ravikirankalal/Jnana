@@ -118,7 +118,8 @@ fn clauses(d: &Diff, c: &ColumnDiff) -> Vec<String> {
         out.push(alter("SET NOT NULL".into()));
     }
     match (was.identity, now.identity) {
-        // verify: ADD GENERATED in the same statement as SET NOT NULL.
+        // Taken in the same statement as SET NOT NULL. Live:
+        // `live_postgres_a_new_column_type_and_identity` (the rewrites below too).
         (None, Some(i)) => out.push(alter(format!("ADD {}", generated(i)))),
         (Some(a), Some(b)) if a != b => {
             let how = if b == Identity::Always { "ALWAYS" } else { "BY DEFAULT" };
@@ -150,7 +151,7 @@ fn rewrites(c: &ColumnDiff) -> bool {
     let now = &c.now.type_sql;
     match c.was {
         None => {
-            // verify: an identity column is such a value (nextval).
+            // An identity column is such a value (nextval).
             c.now.identity.is_some()
                 || c.now.default.as_ref().is_some_and(|d| {
                     let d = d.to_ascii_lowercase();
@@ -159,7 +160,6 @@ fn rewrites(c: &ColumnDiff) -> bool {
         }
         Some(w) if w.type_sql == *now => false,
         Some(w) => {
-            // verify: smallint rewrites like integer to bigint.
             let whole = width(&w.type_sql).zip(width(now)).is_some_and(|(a, b)| a != b);
             let shorter = text_length(&w.type_sql).zip(text_length(now)).is_some_and(|(a, b)| b < a);
             let scale = digits(&w.type_sql)
@@ -254,11 +254,16 @@ fn change(d: &Diff) -> Vec<AlterStep> {
 
     if !d.dropped.is_empty() {
         let parts: Vec<String> = d.dropped.iter().map(|c| format!("DROP COLUMN {}", d.ident(&c.name()))).collect();
+        let (along, refused) = d.dependents();
+        let mut changes: Vec<Change> = d.dropped.iter().map(|c| Change::DropColumn { column: c.name() }).collect();
+        changes.extend(along);
+        let mut effects: Vec<Effect> = d.dropped.iter().map(|c| d.drop_effect(c)).collect();
+        effects.extend(refused);
         steps.push(step(
             format!("ALTER TABLE {table}\n  {}", parts.join(",\n  ")),
-            d.dropped.iter().map(|c| Change::DropColumn { column: c.name() }).collect(),
+            changes,
             d.dropped.iter().map(|c| DraftLine::Column(c.line)).collect(),
-            d.dropped.iter().map(|c| d.drop_effect(c)).collect(),
+            effects,
         ));
     }
     steps

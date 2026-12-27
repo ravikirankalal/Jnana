@@ -64,7 +64,7 @@ async fn answer(b: &MetaBackend, version: &str, sql: &str, t: &Tracer) -> anyhow
         }
         // Oracle has no statement limit to set: the exchange is cut and the
         // metadata session given up (the next read opens a new one).
-        // verify: a cut read leaves the connection closable.
+        // Live: `live_a_slow_check_is_cut_and_reads_go_on`.
         MetaBackend::Oracle(m) => match tokio::time::timeout(CHECK_LIMIT, m.meta_query(sql, t)).await {
             Ok(rows) => rows,
             Err(_) => {

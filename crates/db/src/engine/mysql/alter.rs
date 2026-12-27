@@ -204,7 +204,8 @@ fn change(d: &Diff) -> Vec<AlterStep> {
     let renames = has_rename_column(&d.draft.base().version);
     let (mut parts, mut changes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     for c in &d.columns {
-        // verify: AFTER naming a column renamed or added in the same statement.
+        // AFTER names a column as renamed or added by this statement. Live
+        // (MariaDB): `live_mysql_quotes_defaults_and_places_survive`. verify: MySQL.
         match c.was {
             None => {
                 let place = if c.last { String::new() } else { place(d, c) };

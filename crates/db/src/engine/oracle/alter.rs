@@ -44,7 +44,7 @@ fn modification(d: &Diff, c: &ColumnDiff) -> Option<String> {
         s.push_str(&format!(" {}", now.type_sql));
     }
     match (was.identity, now.identity) {
-        // verify: MODIFY changes the kind of an identity column in this form.
+        // Live: `live_oracle_identity_kind_and_number_digits`.
         (Some(a), Some(b)) if a != b => s.push_str(&format!(" {}", generated(b))),
         _ => {}
     }

@@ -7,7 +7,8 @@ use anyhow::{Context as _, Result};
 
 use super::catalog::PgMeta;
 use crate::alter::{
-    ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Limits, Locked, OnDelete, Rights, SchemaColumn, SchemaKey, TableSchema,
+    Dependent, DependentKind, ForeignRef, Identity, KeyColumn, KeyKind, KeyTarget, Limits, Locked, OnDelete, Rights, SchemaColumn,
+    SchemaKey, TableSchema,
 };
 use crate::sql::quote_literal;
 use crate::{Engine, Tracer};
@@ -78,6 +79,68 @@ ORDER BY 1",
     Ok(rows.iter().map(|r| cell(r, 0)).collect())
 }
 
+/// Tables the user can't point a foreign key at.
+async fn no_references(m: &PgMeta, tracer: &Tracer) -> Result<Vec<(String, String)>> {
+    let rows = m
+        .meta_query(
+            "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND NOT has_table_privilege(c.oid, 'REFERENCES') AND NOT has_any_column_privilege(c.oid, 'REFERENCES')",
+            tracer,
+        )
+        .await?;
+    Ok(rows.iter().map(|r| (cell(r, 0), cell(r, 1))).collect())
+}
+
+/// What depends on a column of the table: `deptype` `a` goes with it, `n`
+/// makes the drop be refused. Views are asked about by their own check.
+async fn dependents(m: &PgMeta, oid: u32, tracer: &Tracer) -> Result<Vec<Dependent>> {
+    let rows = m
+        .meta_query(
+            &format!(
+                "SELECT a.attname,
+       CASE WHEN x.relkind IN ('i', 'I') THEN 'index' WHEN x.relkind = 'S' THEN 'sequence'
+            WHEN con.oid IS NOT NULL THEN 'constraint' WHEN st.oid IS NOT NULL THEN 'statistics'
+            WHEN pol.oid IS NOT NULL THEN 'policy' WHEN tg.oid IS NOT NULL THEN 'trigger'
+            WHEN gen.attname IS NOT NULL THEN 'generated' END,
+       COALESCE(x.relname, con.conname, st.stxname, pol.polname, tg.tgname, gen.attname), d.deptype::text
+FROM pg_depend d
+JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+LEFT JOIN pg_class x ON d.classid = 'pg_class'::regclass AND x.oid = d.objid
+LEFT JOIN pg_constraint con ON d.classid = 'pg_constraint'::regclass AND con.oid = d.objid
+LEFT JOIN pg_statistic_ext st ON d.classid = 'pg_statistic_ext'::regclass AND st.oid = d.objid
+LEFT JOIN pg_policy pol ON d.classid = 'pg_policy'::regclass AND pol.oid = d.objid
+LEFT JOIN pg_trigger tg ON d.classid = 'pg_trigger'::regclass AND tg.oid = d.objid
+LEFT JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND ad.oid = d.objid
+LEFT JOIN pg_attribute gen ON gen.attrelid = ad.adrelid AND gen.attnum = ad.adnum AND gen.attnum <> d.refobjsubid
+WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = {oid} AND d.refobjsubid > 0 AND d.deptype IN ('a', 'n')
+ORDER BY 1, 2, 3"
+            ),
+            tracer,
+        )
+        .await?;
+    let mut out: Vec<Dependent> = Vec::new();
+    for r in &rows {
+        let kind = match cell(r, 1).as_str() {
+            "index" => DependentKind::Index,
+            "sequence" => DependentKind::Sequence,
+            "constraint" => DependentKind::Constraint,
+            "statistics" => DependentKind::Statistics,
+            "policy" => DependentKind::Policy,
+            "trigger" => DependentKind::Trigger,
+            "generated" => DependentKind::GeneratedColumn,
+            // The column's own default, a view's rule, a type.
+            _ => continue,
+        };
+        let found = Dependent { column: cell(r, 0), kind, name: cell(r, 2), refuses: cell(r, 3) == "n" };
+        // A column can be named twice (its index's key and condition).
+        if !out.contains(&found) {
+            out.push(found);
+        }
+    }
+    Ok(out)
+}
+
 /// `name`: `None` for what a new table in `schema` starts from.
 pub(crate) async fn read(m: &PgMeta, version: &str, schema: &str, name: Option<&str>, tracer: &Tracer) -> Result<TableSchema> {
     let s = quote_literal(schema, Engine::Postgres);
@@ -94,7 +157,7 @@ pub(crate) async fn read(m: &PgMeta, version: &str, schema: &str, name: Option<&
         own_types: own_types(m, tracer).await?,
         rights: Rights::Unknown,
         backslash_escapes: false,
-        limits: Limits::default(),
+        limits: Limits { no_references: no_references(m, tracer).await?, ..Limits::default() },
     };
     // A read-only server (a standby, or the database set so) refuses every change.
     let read_only = m.meta_query("SELECT current_setting('transaction_read_only')", tracer).await?;
@@ -147,6 +210,8 @@ WHERE n.nspname = {s} AND c.relname = {t}"
     if !yes(&rel, 7) {
         table.limits.no_index = Some("CREATE".into());
     }
+
+    table.limits.dependents = dependents(m, oid, tracer).await?;
 
     let columns = m
         .meta_query(

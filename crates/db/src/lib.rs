@@ -82,7 +82,7 @@ pub use agents::{
 pub use agents::code_runs::{CodeRefs, CodeSha, CodeStepRef, CodeStore, RunId as CodeRunId};
 pub use alter::{
     AlterPlan, AlterStep, ApplyEvent, ApplyOutcome, ApplyReport, CHECK_LIMIT, Change, CheckAnswer, CheckWhat, ColumnDefault,
-    ColumnLine, Conflict, ConflictWhy, DRAFT_VERSION, Draft, DraftCheck, DraftKey, DraftKeyColumn, DraftLine, Effect, ForeignRef,
+    ColumnLine, Conflict, ConflictWhy, DRAFT_VERSION, Dependent, DependentKind, Draft, DraftCheck, DraftKey, DraftKeyColumn, DraftLine, Effect, ForeignRef,
     Identity, KeyColumn, KeyKind, KeyLine, KeyRole, KeyTarget, Limits, LineId, LineState, Locked, NewKey, NotStarted, Offer, OnDelete,
     Problem, ProblemWhat, RebaseNote, Rebased, Rights, SchemaColumn, SchemaKey, StepState, TableSchema, TypeChoice,
 };

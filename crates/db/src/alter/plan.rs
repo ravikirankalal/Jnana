@@ -8,7 +8,7 @@
 
 use super::diff::Diff;
 use super::draft::{Draft, DraftLine};
-use super::table::TableSchema;
+use super::table::{DependentKind, TableSchema};
 use crate::Engine;
 
 /// The plan of one draft.
@@ -93,6 +93,9 @@ pub enum Change {
     AddKey { name: String, role: KeyRole, columns: Vec<String> },
     DropKey { name: String, role: KeyRole, columns: Vec<String> },
     RenameKey { from: String, to: String },
+    /// Goes with a dropped column and has no line of its own (statistics, a
+    /// sequence).
+    DropDependent { column: String, kind: DependentKind, name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +122,8 @@ pub enum Effect {
     ReadsTable { size_bytes: Option<i64> },
     /// Writes wait until the index is built.
     BlocksWrites,
+    /// The server will refuse to drop `column`: this depends on it.
+    WillBeRefused { column: String, kind: DependentKind, name: String },
 }
 
 /// Why no plan can be made: said at the line.

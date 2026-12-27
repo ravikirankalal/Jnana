@@ -77,7 +77,8 @@ fn narrower(was: &str, now: &str) -> bool {
         (_, (38, None)) => false,
         // Any scale before, one scale after.
         ((_, None), _) => true,
-        // verify: fewer digits before the point alone is refused too.
+        // Fewer digits before the point alone is refused too. Live:
+        // `live_oracle_identity_kind_and_number_digits`.
         ((p, Some(s)), (q, Some(t))) => q < p || t < s || q - t < p - s,
         ((p, Some(_)), (q, None)) => q < p,
     }
@@ -216,7 +217,8 @@ ORDER BY 1"
                 )
             }
             // MySQL keeps a view's text with every name in backticks; there is
-            // no column list to ask. verify: MySQL and MariaDB both.
+            // no column list to ask. Live (MariaDB):
+            // `live_views_that_use_a_column_are_named`. verify: MySQL.
             Engine::MySql => {
                 let holds = |text: String| format!("\n  AND LOCATE({}, VIEW_DEFINITION) > 0", d.literal(&text));
                 let tick = |n: &str| format!("`{}`", n.replace('`', "``"));

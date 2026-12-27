@@ -65,6 +65,24 @@ AND role IN (SELECT role FROM session_roles)"
 /// index in its schema.
 async fn limits(m: &OraMeta, user: &str, schema: &str, tracer: &Tracer) -> Result<Limits> {
     let mut limits = Limits::default();
+    // A foreign key needs REFERENCES granted to the table's owner himself
+    // (never through a role); only one's own grants can be read for sure.
+    if schema == user {
+        limits.no_references = m
+            .meta_query(
+                "SELECT t.owner, t.table_name FROM all_tables t JOIN all_users u ON u.username = t.owner
+WHERE u.oracle_maintained = 'N' AND t.owner <> USER
+  AND NOT EXISTS (SELECT 1 FROM all_tab_privs p WHERE p.table_schema = t.owner AND p.table_name = t.table_name
+                  AND p.privilege = 'REFERENCES' AND p.grantee IN (USER, 'PUBLIC'))
+  AND NOT EXISTS (SELECT 1 FROM all_col_privs c WHERE c.table_schema = t.owner AND c.table_name = t.table_name
+                  AND c.privilege = 'REFERENCES' AND c.grantee IN (USER, 'PUBLIC'))",
+                tracer,
+            )
+            .await?
+            .iter()
+            .map(|r| (cell(r, 0), cell(r, 1)))
+            .collect();
+    }
     if schema != user {
         if !holds(m, "DROP ANY TABLE", tracer).await? {
             limits.no_drop_column = Some("DROP ANY TABLE".into());

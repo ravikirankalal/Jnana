@@ -7,7 +7,7 @@
 //! Not here: what the edits amount to (`super`), validation before a plan
 //! (`crate::alter::plan`).
 
-use super::super::table::{ForeignRef, Identity, KeyKind, OnDelete, SchemaColumn, TableSchema};
+use super::super::table::{DependentKind, ForeignRef, Identity, KeyKind, OnDelete, SchemaColumn, TableSchema};
 use super::{ColumnDefault, ColumnLine, Draft, DraftKey, DraftKeyColumn, DraftLine, KeyLine, LineId, NewKey};
 use crate::Engine;
 
@@ -240,9 +240,21 @@ impl Draft {
         // Oracle drops an index on an expression of the column without a word;
         // its definition names the column in quotes.
         let named = on_server.as_deref().filter(|_| self.base.engine == Engine::Oracle).map(|n| format!("\"{n}\""));
+        // PostgreSQL says what else goes with the column: an index that names
+        // it only in its condition or an expression.
+        let tied: Vec<String> = self
+            .base
+            .limits
+            .dependents
+            .iter()
+            .filter(|d| !d.refuses && Some(d.column.as_str()) == on_server.as_deref())
+            .filter(|d| matches!(d.kind, DependentKind::Index | DependentKind::Constraint))
+            .map(|d| d.name.clone())
+            .collect();
         for k in &mut self.keys {
-            let in_expression = named.as_ref().is_some_and(|n| k.value.drop_only.as_ref().is_some_and(|d| d.contains(n)));
-            if !in_expression && !k.value.columns.iter().any(|c| c.column == id) {
+            let hangs_on = k.from.as_ref().is_some_and(|n| tied.contains(n))
+                || named.as_ref().is_some_and(|n| k.value.drop_only.as_ref().is_some_and(|d| d.contains(n)));
+            if !hangs_on && !k.value.columns.iter().any(|c| c.column == id) {
                 continue;
             }
             if k.from.is_none() {

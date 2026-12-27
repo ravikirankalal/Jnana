@@ -4,6 +4,8 @@
 //! Not here: reading the table again (`crate::alter::read`), comparing before
 //! Apply (`crate::alter::apply`).
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::super::table::TableSchema;
@@ -51,7 +53,14 @@ pub struct Rebased {
 impl Draft {
     /// The same changes on `now`. Lines keep their ids. A line already in
     /// conflict stays so.
+    ///
+    /// A new table's draft put on a table that has a name (its `CREATE TABLE`
+    /// ran) becomes a draft of that table: what the server doesn't have yet
+    /// (keys, indexes, comments) is its changes.
     pub fn onto(&self, now: TableSchema) -> Rebased {
+        if self.new_table && !now.name.is_empty() {
+            return Rebased { draft: self.created(now), notes: Vec::new() };
+        }
         let mut draft = self.clone();
         let mut notes = Vec::new();
         draft.base = now;
@@ -72,11 +81,79 @@ impl Draft {
         Rebased { draft, notes }
     }
 
-    /// [`Draft::onto`] after a run: `ran` are the lines of the statements that
-    /// are done (`AlterStep::lines` of each `StepState::Done`). What the
-    /// server has under such a line's name is that line, however the server
-    /// wrote it back.
+    /// The draft of the table a new table's draft created, lines keeping
+    /// their ids.
+    fn created(&self, now: TableSchema) -> Draft {
+        let mut draft = Draft::of(now);
+        let server_columns = std::mem::take(&mut draft.columns);
+        let server_keys = std::mem::take(&mut draft.keys);
+        draft.next = self.next;
+        // The server may fold a name's case.
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+
+        let mut renumbered = HashMap::new();
+        for mut line in server_columns {
+            let wanted = self.columns.iter().find(|w| !w.dropped && same(&w.value.name, &line.value.name));
+            let id = wanted.map_or_else(|| draft.new_id(), |w| w.id);
+            renumbered.insert(line.id, id);
+            line.id = id;
+            if line.value.comment.is_none() {
+                line.value.comment = wanted.and_then(|w| w.value.comment.clone());
+            }
+            draft.columns.push(line);
+        }
+        for wanted in self.columns.iter().filter(|w| !w.dropped) {
+            if draft.column(wanted.id).is_none() {
+                draft.columns.push(ColumnLine { from: None, ..wanted.clone() });
+            }
+        }
+
+        let mut server_keys: Vec<(KeyLine, bool)> = server_keys
+            .into_iter()
+            .map(|mut k| {
+                for c in &mut k.value.columns {
+                    c.column = renumbered.get(&c.column).copied().unwrap_or(c.column);
+                }
+                (k, false)
+            })
+            .collect();
+        let mut missing = Vec::new();
+        for wanted in self.keys.iter().filter(|k| !k.dropped) {
+            // There under its name, or under one the server chose.
+            let name = self.key_name(wanted.id);
+            let at = server_keys.iter().position(|(k, used)| !used && same(&k.value.name, &name)).or_else(|| {
+                server_keys.iter().position(|(k, used)| !used && alike::key(&wanted.value, &k.value))
+            });
+            match at.and_then(|at| server_keys.get_mut(at)) {
+                Some(found) => {
+                    found.0.id = wanted.id;
+                    found.1 = true;
+                }
+                None => missing.push(KeyLine { from: None, ..wanted.clone() }),
+            }
+        }
+        for (mut key, used) in server_keys {
+            if !used {
+                key.id = draft.new_id();
+            }
+            draft.keys.push(key);
+        }
+        draft.keys.extend(missing);
+        if draft.comment.is_none() {
+            draft.comment = self.comment.clone();
+        }
+        draft.reorder();
+        draft
+    }
+
+    /// [`Draft::onto`] after a run: `ran` are the lines whose statements are
+    /// all done ([`crate::ApplyReport::done_lines`]). What the server has
+    /// under such a line's name is that line, however the server wrote it
+    /// back.
     pub fn onto_after(&self, now: TableSchema, ran: &[DraftLine]) -> Rebased {
+        if self.new_table {
+            return self.onto(now);
+        }
         let Rebased { mut draft, mut notes } = self.onto(now);
         let now = draft.base.clone();
         for &line in ran {

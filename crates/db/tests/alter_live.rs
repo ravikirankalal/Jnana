@@ -249,6 +249,55 @@ async fn failure_in_the_middle(engine: Engine) {
 }
 
 #[test]
+fn live_a_created_table_is_not_created_again() {
+    // PostgreSQL undoes the CREATE TABLE with the rest.
+    each(engines().into_iter().filter(|e| *e != Engine::Postgres).collect(), created_once);
+}
+
+async fn created_once(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    let drop = match engine {
+        Engine::Oracle => "DROP TABLE jnana_alter_n PURGE",
+        _ => "DROP TABLE IF EXISTS jnana_alter_n",
+    };
+    sql(&session, drop).await;
+    let ticket = conn.new_table_schema(schema(engine), MetaRequest::now(None));
+    let context = (*step("read", ticket).await.expect("the schema")).clone();
+    let mut d = Draft::new_table(context);
+    d.set_name("jnana_alter_n");
+    let id = d.columns()[0].id;
+    let v = d.add_column();
+    d.set_column_name(v, "v");
+    d.set_column_comment(v, "kept");
+    // The second index is refused: too long a key on MariaDB (error 1071),
+    // the same columns twice on Oracle (ORA-01408).
+    let (type_sql, first) = match engine {
+        Engine::Oracle => ("VARCHAR2(100)", v),
+        _ => ("varchar(2000)", id),
+    };
+    d.set_column_type(v, type_sql);
+    let mut indexes = Vec::new();
+    for (name, column) in [("jnana_alter_n1", first), ("jnana_alter_n2", v)] {
+        let index = d.add_key(NewKey::Index);
+        d.set_key_name(index, name);
+        d.set_key_columns(index, &[(column, false)]);
+        indexes.push(index);
+    }
+
+    let plan = d.plan().expect("a plan");
+    let report = apply(&conn, &session, &d).await;
+    assert!(matches!(report.outcome, ApplyOutcome::Failed { step: Some(2), .. }), "{engine:?}: {report:?}");
+    let now = read(&conn, engine, "jnana_alter_n").await;
+    let after = d.onto_after(now, &report.done_lines(&plan)).draft;
+    assert!(!after.is_new_table());
+    assert!(after.changed_lines().contains(&DraftLine::Key(indexes[1])), "{engine:?}: {}", left(&after));
+    assert!(!after.changed_lines().contains(&DraftLine::Key(indexes[0])), "{engine:?}: {}", left(&after));
+    let script = after.plan().expect("a plan").script();
+    assert!(!script.contains("CREATE TABLE"), "{engine:?}: {script}");
+    sql(&session, drop).await;
+}
+
+#[test]
 fn live_a_lock_held_by_another_session_gives_up() {
     // Oracle doesn't obey its limit for every statement, and the wait is only
     // seen by a user who can read V$SESSION: not asserted here.
@@ -280,7 +329,221 @@ async fn lock_held(engine: Engine) {
 
 /// MariaDB and MySQL, where the servers answer.
 fn mysql() -> Vec<Engine> {
-    engines().into_iter().filter(|e| *e == Engine::MySql).collect()
+    only(Engine::MySql)
+}
+
+fn only(engine: Engine) -> Vec<Engine> {
+    engines().into_iter().filter(|e| *e == engine).collect()
+}
+
+/// The single value of a one-row read.
+async fn value(session: &Lease, text: &str) -> String {
+    match sql(session, text).await {
+        Outcome::Rows(rows) => rows.cell(0, 0).unwrap_or_default().to_string(),
+        other => panic!("{text}: {other:?}"),
+    }
+}
+
+async fn made(session: &Lease, drop: &str, statements: &[&str]) {
+    sql(session, drop).await;
+    for statement in statements {
+        let outcome = sql(session, statement).await;
+        assert!(!matches!(outcome, Outcome::Error(_)), "{statement}: {outcome:?}");
+    }
+}
+
+#[test]
+fn live_postgres_what_hangs_on_a_column_goes_in_sight() {
+    each(only(Engine::Postgres), hangs_on_a_column);
+}
+
+async fn hangs_on_a_column(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    made(
+        &session,
+        "DROP TABLE IF EXISTS jnana_alter_f",
+        &[
+            "CREATE TABLE jnana_alter_f (id integer PRIMARY KEY, a integer, note text, n serial)",
+            "CREATE INDEX jnana_alter_f_part ON jnana_alter_f (a) WHERE note IS NOT NULL",
+            "CREATE INDEX jnana_alter_f_expr ON jnana_alter_f (lower(note))",
+            "CREATE STATISTICS jnana_alter_f_stats ON a, n FROM jnana_alter_f",
+        ],
+    )
+    .await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_f").await);
+    let (note, serial) = (line(&d, "note"), line(&d, "n"));
+    d.drop_column(note);
+    d.drop_column(serial);
+    let script = d.plan().expect("a plan");
+    let shown = format!("{:?}", script.steps);
+    for name in ["jnana_alter_f_part", "jnana_alter_f_expr", "jnana_alter_f_stats", "jnana_alter_f_n_seq"] {
+        assert!(shown.contains(name), "{name} in {shown}");
+    }
+    let report = apply(&conn, &session, &d).await;
+    assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
+    // Nothing of them is left that the plan didn't show.
+    let left = value(&session, "SELECT COUNT(*) FROM pg_indexes WHERE tablename = 'jnana_alter_f'").await;
+    assert_eq!(left, "1", "the primary key's");
+}
+
+#[test]
+fn live_postgres_a_new_column_type_and_identity() {
+    each(only(Engine::Postgres), identity_and_width);
+}
+
+/// What the plan claims about rewrites: the table's file changes.
+async fn identity_and_width(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    made(
+        &session,
+        "DROP TABLE IF EXISTS jnana_alter_g",
+        &["CREATE TABLE jnana_alter_g (id integer, s smallint)", "INSERT INTO jnana_alter_g VALUES (1, 1)"],
+    )
+    .await;
+    let file = "SELECT pg_relation_filenode('jnana_alter_g')::text";
+
+    let before = value(&session, file).await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_g").await);
+    let s = line(&d, "s");
+    d.set_column_type(s, "integer");
+    assert_eq!(apply(&conn, &session, &d).await.outcome, ApplyOutcome::Applied);
+    let widened = value(&session, file).await;
+    assert_ne!(before, widened, "smallint to integer rewrites");
+
+    // An identity on a column that was nullable: SET NOT NULL in the same statement.
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_g").await);
+    let id = line(&d, "id");
+    d.set_default(id, ColumnDefault::Identity(jnana_db::Identity::ByDefault));
+    let report = apply(&conn, &session, &d).await;
+    assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
+
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_g").await);
+    let added = d.add_column();
+    d.set_column_name(added, "k");
+    d.set_column_type(added, "bigint");
+    d.set_default(added, ColumnDefault::Identity(jnana_db::Identity::ByDefault));
+    let before = value(&session, file).await;
+    assert_eq!(apply(&conn, &session, &d).await.outcome, ApplyOutcome::Applied);
+    assert_ne!(before, value(&session, file).await, "a new identity column rewrites");
+}
+
+#[test]
+fn live_oracle_identity_kind_and_number_digits() {
+    each(only(Engine::Oracle), identity_kind_and_digits);
+}
+
+async fn identity_kind_and_digits(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    made(
+        &session,
+        "DROP TABLE jnana_alter_h PURGE",
+        &[
+            "CREATE TABLE jnana_alter_h (id NUMBER(10) GENERATED BY DEFAULT AS IDENTITY, n NUMBER(10,2))",
+            "INSERT INTO jnana_alter_h (n) VALUES (1.5)",
+        ],
+    )
+    .await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_h").await);
+    let id = line(&d, "id");
+    d.set_default(id, ColumnDefault::Identity(jnana_db::Identity::Always));
+    let report = apply(&conn, &session, &d).await;
+    assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
+
+    // Fewer digits before the point, the same precision: refused with values.
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_h").await);
+    let n = line(&d, "n");
+    d.set_column_type(n, "NUMBER(10,4)");
+    assert!(d.checks().iter().any(|c| matches!(c.what, jnana_db::CheckWhat::HasValues { .. })));
+    let report = apply(&conn, &session, &d).await;
+    assert!(matches!(&report.outcome, ApplyOutcome::Failed { message, .. } if message.contains("ORA-01440")), "{report:?}");
+}
+
+#[test]
+fn live_a_slow_check_is_cut_and_reads_go_on() {
+    each(engines(), slow_check);
+}
+
+async fn slow_check(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    table(&session, engine, "jnana_alter_i").await;
+    let sql = match engine {
+        Engine::Postgres => "SELECT COUNT(*) FROM pg_sleep(10)",
+        // SLEEP would answer instead of failing when cut.
+        Engine::MySql => {
+            "SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c"
+        }
+        Engine::Oracle => "SELECT COUNT(*) FROM all_objects a, all_objects b, all_objects c",
+    };
+    let check = jnana_db::DraftCheck {
+        line: DraftLine::Table,
+        what: jnana_db::CheckWhat::Nulls { column: "x".into() },
+        sql: sql.into(),
+        filter: None,
+    };
+    let answer = step("the check", conn.draft_check(&check, MetaRequest::now(None))).await.expect("an answer");
+    assert_eq!(*answer, jnana_db::CheckAnswer::TooSlow, "{engine:?}");
+    read(&conn, engine, "jnana_alter_i").await;
+}
+
+#[test]
+fn live_views_that_use_a_column_are_named() {
+    each(engines(), views_named);
+}
+
+async fn views_named(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    sql(&session, "DROP VIEW jnana_alter_jv").await;
+    table(&session, engine, "jnana_alter_j").await;
+    made(&session, "DROP VIEW jnana_alter_jv", &["CREATE VIEW jnana_alter_jv AS SELECT name FROM jnana_alter_j"]).await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_j").await);
+    let name = line(&d, "name");
+    d.set_column_name(name, &n(engine, "title"));
+    let check = d.checks().into_iter().find(|c| matches!(c.what, jnana_db::CheckWhat::ViewsUsing { .. })).expect("a check");
+    let answer = step("the check", conn.draft_check(&check, MetaRequest::now(None))).await.expect("an answer");
+    assert!(
+        matches!(&*answer, jnana_db::CheckAnswer::Names(v) if v.iter().any(|v| v.to_lowercase().ends_with("jnana_alter_jv"))),
+        "{engine:?}: {answer:?}"
+    );
+    sql(&session, "DROP VIEW jnana_alter_jv").await;
+}
+
+#[test]
+fn live_mysql_quotes_defaults_and_places_survive() {
+    each(mysql(), quotes_and_places);
+}
+
+/// Defaults and checks holding quotes, binary defaults, and `AFTER` naming a
+/// column renamed or added by the same statement.
+async fn quotes_and_places(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    made(
+        &session,
+        "DROP TABLE IF EXISTS jnana_alter_k",
+        &["CREATE TABLE jnana_alter_k (a int, b int, v varchar(20) DEFAULT (concat('it''s', 'x')), \
+           w varbinary(4) DEFAULT 'ab', CHECK (v <> 'no''t'))"],
+    )
+    .await;
+    let before = read(&conn, engine, "jnana_alter_k").await;
+    let mut d = Draft::of(before.clone());
+    let (a, b) = (line(&d, "a"), line(&d, "b"));
+    d.set_column_name(b, "c");
+    let added = d.add_column();
+    d.set_column_name(added, "x");
+    d.set_column_type(added, "int");
+    d.move_column(added, 2);
+    d.move_column(a, 2);
+    for name in ["v", "w"] {
+        let id = line(&d, name);
+        d.set_column_comment(id, "kept");
+    }
+    let report = apply(&conn, &session, &d).await;
+    assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
+    let after = read(&conn, engine, "jnana_alter_k").await;
+    let names: Vec<&str> = after.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["c", "x", "a", "v", "w"]);
+    for name in ["v", "w"] {
+        assert_eq!(after.column(name).unwrap().default, before.column(name).unwrap().default, "{name}");
+    }
 }
 
 #[test]

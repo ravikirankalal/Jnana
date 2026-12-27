@@ -67,6 +67,42 @@ pub struct Limits {
     pub no_rename: Option<String>,
     #[serde(default)]
     pub no_drop_column: Option<String>,
+    /// `(schema, table)` a new foreign key can't point at, for want of
+    /// `REFERENCES` (PostgreSQL, Oracle; MariaDB asks for none).
+    #[serde(default)]
+    pub no_references: Vec<(String, String)>,
+    /// What else hangs on a column (PostgreSQL; elsewhere keys say it all).
+    #[serde(default)]
+    pub dependents: Vec<Dependent>,
+}
+
+/// Something that depends on a column, so that dropping the column drops it
+/// too or is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependent {
+    pub column: String,
+    pub kind: DependentKind,
+    /// Its name; a generated column's is the column's.
+    pub name: String,
+    /// The server refuses the drop while it is there; else it goes with it.
+    pub refuses: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DependentKind {
+    /// An index, also one that only names the column in its expression or
+    /// condition.
+    Index,
+    /// A check or a key, this table's or another's.
+    Constraint,
+    /// Extended statistics.
+    Statistics,
+    /// A sequence the column owns.
+    Sequence,
+    /// A row security policy.
+    Policy,
+    Trigger,
+    GeneratedColumn,
 }
 
 impl TableSchema {

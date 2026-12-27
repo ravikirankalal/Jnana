@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::draft::DraftLine;
 use super::plan::{AlterPlan, AlterStep};
 use super::table::TableSchema;
 use crate::control::BlockedBy;
@@ -101,6 +102,23 @@ pub struct ApplyReport {
     pub steps: Vec<StepState>,
     /// Problems putting the session back (the lock limit), in words.
     pub left_over: Option<String>,
+}
+
+impl ApplyReport {
+    /// The lines of `plan` whose statements are all done: what
+    /// `Draft::onto_after` takes as the server's. A line a later statement
+    /// still has to change is not among them.
+    pub fn done_lines(&self, plan: &AlterPlan) -> Vec<DraftLine> {
+        let (done, left): (Vec<_>, Vec<_>) =
+            plan.steps.iter().zip(&self.steps).partition(|(_, state)| matches!(state, StepState::Done { .. }));
+        let mut out: Vec<DraftLine> = Vec::new();
+        for line in done.iter().flat_map(|(step, _)| &step.lines) {
+            if !out.contains(line) && !left.iter().any(|(step, _)| step.lines.contains(line)) {
+                out.push(*line);
+            }
+        }
+        out
+    }
 }
 
 impl Connection {
