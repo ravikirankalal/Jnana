@@ -10,7 +10,7 @@
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
 //! | [`IconButton::in_bar`] | a table tab's bars (phase 22, DS22 part 1) | ghost or primary, 24 px; the label slides out on hover or focus |
-//! | [`IconButton::in_bar_end`] | the title bar's right end (tab list, ⋯, Table details, Preferences, "+") | as `in_bar`, never slides its label out |
+//! | [`IconButton::in_bar_end`] | the title bar's right end (tab list, ⋯, Table details, Preferences, "+"), the table tab's bars | as `in_bar`, never slides its label out |
 //! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
 //! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 18 px icon |
 //!
@@ -278,10 +278,12 @@ impl IconButton {
         Self { role: Role::Bar, ..Self::new(id, icon, label) }
     }
 
-    /// A command at the title bar's right end (tab list, ⋯, Table details,
-    /// Preferences, "+"): the same 24 px ghost square, but fixed in size: its
-    /// label is its tooltip and accessible name only, and never slides out on
-    /// hover or focus.
+    /// A bar command that never moves its neighbours: the title bar's right
+    /// end (tab list, ⋯, Table details, Preferences, "+") and the table tab's
+    /// bars (board `table-result-bar`). The same 24 px ghost square, but
+    /// fixed in size: its label is its tooltip and accessible name only, and
+    /// never slides out on hover or focus. A tone is the icon's ink (Copy
+    /// just after it copied).
     pub fn in_bar_end(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
         Self { fixed: true, ..Self::in_bar(id, icon, label) }
     }
@@ -498,6 +500,16 @@ impl IconButton {
                 // Working: the kit's spinner takes the icon's place, the
                 // button is dimmed and ignores clicks; no label slides out.
                 button.min_w(rems(24. / 15.)).loading(true)
+            } else if self.fixed {
+                // The icon and nothing else, in the same square whatever
+                // happens to it: a tone (just copied) or a hue is its ink.
+                let icon = Icon::new(self.icon).with_size(rems(14. / 15.).to_pixels(window.rem_size()));
+                let icon = match (self.tone, self.hue) {
+                    (Tone::Normal, Some(hue)) => icon.text_color(hue.color(cx)),
+                    (Tone::Normal, None) => icon,
+                    (tone, _) => icon.text_color(tone.fg(cx)),
+                };
+                button.w(rems(24. / 15.)).min_w(rems(24. / 15.)).child(icon)
             } else {
                 let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
                 button.min_w(rems(24. / 15.)).child(reveal)

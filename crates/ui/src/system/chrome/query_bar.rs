@@ -9,6 +9,13 @@
 //! conditions as chips, Filter, Limit, Clear all, then Run with its "not yet
 //! run" dot, the one mark that the query has not been run.
 //!
+//! The button that opens the query is there only while there is something to
+//! open: the query has several lines, or its one line is longer than the room
+//! for it. It stands between the query and Copy, so neither the query's left
+//! edge nor Copy moves as it comes and goes. The room is measured with the
+//! button's place in it, so its coming can't make the query fit or not fit.
+//! A query that fits is on its one line, also when it was asked to be open.
+//!
 //! While there are many conditions for the width, the chips give way: Filter,
 //! Limit, Clear all and Run stay whole.
 //!
@@ -20,7 +27,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::{SelectableText, TestSupportExt as _};
+use gpui_kit::base::{ElementExt as _, SelectableText, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -31,6 +38,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{QUERY_CONTEXT, RunTableQuery, TABLE_CONTEXT};
+use crate::system::chrome::room::{code_width, keep_width, last_width};
 use crate::system::{Chip, IconButton, OnClick, sql_type, words};
 use crate::{AppIcon, PopupTrigger as _, Shortcut};
 
@@ -84,8 +92,10 @@ impl QueryBar {
         }
     }
 
-    /// The query can be opened to all its lines: whether it is open, and what
-    /// is told when the button asks for the other (the new state).
+    /// The query can be opened to all its lines: whether the user asked for
+    /// that, and what is told when the button asks for the other (the new
+    /// state). Nothing is drawn of it while the whole query stands on its one
+    /// line.
     pub fn expand(mut self, open: bool, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.expand = Some((open, Rc::new(on_toggle)));
         self
@@ -138,12 +148,28 @@ impl QueryBar {
 }
 
 impl RenderOnce for QueryBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let id = self.id.clone();
         let part = |suffix: &str| SharedString::from(format!("{id}-{suffix}"));
         let dimmed = self.elsewhere.is_some();
-        let open = self.expand.as_ref().is_some_and(|(open, _)| *open);
+        // SQL's size; its line is closer than a block's, 18 px at 12.5.
+        let size = sql_type(cx).0;
+
+        // Is there more than the one line shows? The room is the last frame's.
+        let several = self.sql.contains('\n');
+        // On one line a line break reads as a space; byte for byte, so the
+        // colours stay in place. The tooltip and Copy have the query itself.
+        let line: SharedString = if several { self.sql.replace('\n', " ").into() } else { self.sql.clone() };
+        let asked = self.expand.as_ref().is_some_and(|(open, _)| *open);
+        let (kept, room) = last_width(part("room"), window, cx);
+        let more = several
+            || match room {
+                Some(room) => code_width(&line, size, window, cx) > room,
+                // Not yet drawn: as it was asked for, so nothing flashes.
+                None => asked,
+            };
+        let open = asked && more;
 
         let elsewhere = self.elsewhere.map(|(said, on_show)| {
             h_flex()
@@ -166,8 +192,6 @@ impl RenderOnce for QueryBar {
                 .child(Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT)))
         });
 
-        // SQL's size; its line is closer than a block's, 18 px at 12.5.
-        let size = sql_type(cx).0;
         let highlights = crate::sql_hl::highlights(&self.sql, &theme).full_styles.clone();
         let (tip, copy) = (self.sql.clone(), self.sql.clone());
         let text = div()
@@ -188,28 +212,37 @@ impl RenderOnce for QueryBar {
                     Tooltip::element(move |_, _| div().max_w(rems(40.)).child(tip.clone())).build(window, cx)
                 })
             })
-            .child(SelectableText::new(part("sql-text"), self.sql.clone()).highlights(highlights));
-        let expand = self.expand.map(|(open, on_toggle)| {
+            .child(SelectableText::new(part("sql-text"), if open { self.sql.clone() } else { line }).highlights(highlights));
+        let expand = self.expand.filter(|_| more).map(|(_, on_toggle)| {
             let (icon, label) = if open { (AppIcon::Up, "Show one line") } else { (AppIcon::Expanded, "Show the whole query") };
-            IconButton::in_bar(part("expand"), icon, label).expanded(open).on_click(move |_, window, cx| on_toggle(!open, window, cx))
+            IconButton::in_bar_end(part("expand"), icon, label).expanded(open).on_click(move |_, window, cx| on_toggle(!open, window, cx))
         });
         let query = h_flex()
             .id(part("query"))
             .test_support()
             .w_full()
-            .gap_1p5()
+            .gap_1()
             .pl_3()
             .pr(rems(0.4))
             .when(open, |line| line.items_start().py_1())
             .when(!open, |line| line.items_center())
             .when(!open, |line| line.pt_0p5())
             .children(elsewhere)
-            .child(text)
+            // The query's room, the button's place in it.
             .child(
-                h_flex().flex_none().gap_1().items_center().children(expand).child(
-                    IconButton::in_bar(part("copy"), AppIcon::Copy, "Copy query")
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .when(open, |room| room.items_start())
+                    .when(!open, |room| room.items_center())
+                    .on_prepaint(keep_width(kept))
+                    .child(text)
+                    .children(expand),
+            )
+            .child(
+                IconButton::in_bar_end(part("copy"), AppIcon::Copy, "Copy query")
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))),
             );
 
         let limit = self.limit.map(|limit| {
@@ -250,7 +283,7 @@ impl RenderOnce for QueryBar {
                 .on_click(move |e, window, cx| on_clear(e, window, cx))
         });
         let run = self.run.map(|(pending, on_run)| {
-            IconButton::in_bar(part("run"), AppIcon::Run, "Run")
+            IconButton::in_bar_end(part("run"), AppIcon::Run, "Run")
                 .primary()
                 // The dot adds ", not yet run" to the button's words.
                 .dot(pending)
@@ -366,6 +399,10 @@ mod tests {
                 .child(QueryBar::new("open", LONG).expand(true, |_, _, _| {}))
                 .into_any_element()
         });
+        // The first frame says the width; the next is drawn for it.
+        for _ in 0..3 {
+            harness::look(cx, window, |_, _| {});
+        }
         harness::look(cx, window, |window, _| {
             assert!(window.find("open-query").bounds().size.height > window.find("shut-query").bounds().size.height);
             assert_eq!(window.find("shut-expand").expanded(), Some(false));
@@ -373,6 +410,36 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("shut-expand", cx));
         assert!(asked.get());
+    }
+
+    /// A query that stands whole on its line has no button and is not open,
+    /// whatever was asked; a cut one or one of several lines has it, and
+    /// neither the query nor Copy stands elsewhere for it.
+    #[gpui_kit::test]
+    fn the_button_is_there_only_while_there_is_more_to_show(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 700., 400., |_, _| {
+            v_flex()
+                .child(QueryBar::new("fits", SHORT).expand(false, |_, _, _| {}))
+                .child(QueryBar::new("fits-open", SHORT).expand(true, |_, _, _| {}))
+                .child(QueryBar::new("cut", LONG).expand(false, |_, _, _| {}))
+                .child(QueryBar::new("lines", "SELECT *\nFROM public.orders;").expand(false, |_, _, _| {}))
+                .into_any_element()
+        });
+        for _ in 0..3 {
+            harness::look(cx, window, |_, _| {});
+        }
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("fits-expand").is_none(), "nothing to open");
+            assert!(window.try_find("fits-open-expand").is_none(), "nothing to close");
+            let at = |bar: &str, part: &str| window.find(SharedString::from(format!("{bar}-{part}"))).bounds();
+            assert_eq!(at("fits-open", "query").size.height, at("fits", "query").size.height, "it closed by itself");
+            assert_eq!(at("lines", "query").size.height, at("fits", "query").size.height, "several lines, shut: one line");
+            for bar in ["cut", "lines"] {
+                assert_eq!(window.find(SharedString::from(format!("{bar}-expand"))).expanded(), Some(false), "{bar}");
+                assert_eq!(at(bar, "sql").left(), at("fits", "sql").left(), "{bar}: the query stays");
+                assert_eq!(at(bar, "copy").left(), at("fits", "copy").left(), "{bar}: Copy stays");
+            }
+        });
     }
 
     /// Narrow: the chips give way; Filter, Limit, Run and Copy stay inside.
