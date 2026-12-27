@@ -119,20 +119,23 @@ impl Ink {
 }
 
 impl Ink {
-    /// The faces of a column that ties two tables, and the top of the table
-    /// chosen.
-    fn tied(&self, faces: Faces) -> Faces {
-        Faces { top: with(faces.top, self.accent, 0.18), left: with(faces.left, self.accent, 0.24), right: with(faces.right, self.accent, 0.20) }
+    /// The left and the right face of the row under the pointer.
+    fn pointed(&self) -> (Hsla, Hsla) {
+        (self.accent, with(self.accent, self.ground, 0.06))
     }
 
-    /// The colour of a "PK" or "FK" on such a column: nearer to the text, or
-    /// the small letters sink into the tint.
-    fn on_tied(&self, hue: Hsla) -> Hsla {
-        with(hue, self.text, 0.45)
+    /// Of a column that ties two tables: the same lapis, a step toward the
+    /// ground. A longer step would take the words on it under 4.5 to 1.
+    fn tied(&self) -> (Hsla, Hsla) {
+        (with(self.accent, self.ground, 0.16), with(self.accent, self.ground, 0.18))
     }
 
-    /// The side faces of every other row: a quiet shade of the faces, well
-    /// under the tint of a column that ties.
+    /// The top face of the table chosen.
+    fn chosen(&self) -> Hsla {
+        with(self.faces.top, self.accent, 0.32)
+    }
+
+    /// The side faces of every other row: a quiet shade of the faces.
     fn striped(&self, faces: Faces) -> Faces {
         Faces { top: faces.top, left: with(faces.left, self.text, self.stripe), right: with(faces.right, self.text, self.stripe) }
     }
@@ -341,18 +344,21 @@ pub(super) fn paint(plan: &Plan, marked: Marked, sight: &Shown, window: &mut Win
         for (line, strength) in lines {
             relation(&mut pen, line, strength, &ink);
         }
-        // The grid passes over the lower faces, but not through their words and
-        // outlines. What a nearer block hides of those, its upper half hides,
-        // so they can wait until here.
+        // The grid passes over the lower faces, but not through their words,
+        // their solid rows and outlines. No two blocks touch, so those can
+        // wait until here.
         for (whose, shown) in &blocks {
+            ties(&mut pen, shown, Half::Under, &ink);
             edges(&mut pen, shown, Half::Under, outline(*whose, &marked, plan, &ink), &ink);
-            words(&mut pen, shown, Half::Under, &ink, cx);
+            words(&mut pen, shown, Half::Under, false, &ink, cx);
         }
         pen.paint_written();
         for (whose, shown) in &blocks {
-            faces(&mut pen, shown, Half::Over, is_chosen(*whose, &marked), &ink);
+            let chosen = is_chosen(*whose, &marked);
+            faces(&mut pen, shown, Half::Over, chosen, &ink);
+            ties(&mut pen, shown, Half::Over, &ink);
             edges(&mut pen, shown, Half::Over, outline(*whose, &marked, plan, &ink), &ink);
-            words(&mut pen, shown, Half::Over, &ink, cx);
+            words(&mut pen, shown, Half::Over, chosen, &ink, cx);
             // Before a nearer block is laid over them.
             pen.paint_written();
             if let Some(Pointed { block, column: Some(ix) }) = marked.pointed
@@ -381,7 +387,7 @@ fn is_chosen(whose: Whose, marked: &Marked) -> bool {
 /// A block's outline: its width and colour.
 fn outline(whose: Whose, marked: &Marked, plan: &Plan, ink: &Ink) -> (f32, Hsla) {
     if is_chosen(whose, marked) {
-        (1.5, ink.accent)
+        (2.25, ink.accent)
     } else if whose.is_some() && whose == marked.focused {
         (2., ink.ring)
     } else if whose.is_none() && plan.scrolls && marked.hot {
@@ -502,18 +508,33 @@ fn extent(shown: &Block, half: Half) -> Option<(f32, f32)> {
     }
 }
 
+/// One layer solid on both faces, a seam over and under it, as the app's own
+/// icon has one row lit.
+fn solid_row(pen: &mut Pen, shown: &Block, ix: usize, (left, right): (Hsla, Hsla), ink: &Ink) {
+    let top = shown.top_of(ix);
+    walls(pen, shown, top - LAYER, top, ink.seam, ink.seam);
+    walls(pen, shown, top - LAYER + SEAM, top - SEAM, left, right);
+}
+
+/// The columns that tie two tables, on one side of the plane. Under it they
+/// are laid over the wash and the grid, so they look the same as over it.
+fn ties(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink) {
+    for (ix, _) in shown.layers.iter().enumerate().filter(|(ix, layer)| layer.lit && holds(shown, half, *ix)) {
+        solid_row(pen, shown, ix, ink.tied(), ink);
+    }
+}
+
 /// The faces of a block on one side of the plane, with their seams. Columns
-/// that tie two tables are tinted in every related table, so what tells the
+/// that tie two tables stand out in every related table, so what tells the
 /// `chosen` one is its top face, its outline and its line.
 fn faces(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink) {
     let faces = ink.faces;
     let Some((low, high)) = extent(shown, half) else { return };
     walls(pen, shown, low, high, faces.left, faces.right);
-    for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, l)| (l.lit || l.striped) && holds(shown, half, *ix)) {
+    let striped = ink.striped(faces);
+    for (ix, _) in shown.layers.iter().enumerate().filter(|(ix, l)| l.striped && !l.lit && holds(shown, half, *ix)) {
         let top = shown.top_of(ix);
-        // A tie takes the stripe's place: one tint wherever it falls.
-        let row = if layer.lit { ink.tied(faces) } else { ink.striped(faces) };
-        walls(pen, shown, top - LAYER, top, row.left, row.right);
+        walls(pen, shown, top - LAYER, top, striped.left, striped.right);
     }
     // Seams, but not where the plane is, which has an edge of its own.
     let mut seams = PathBuilder::stroke(px(SEAM * pen.scale));
@@ -523,7 +544,7 @@ fn faces(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink) {
     pen.fill(seams, ink.seam);
     if half == Half::Over {
         let path = lid(pen, shown, high, PathBuilder::fill());
-        pen.fill(path, if chosen { ink.tied(faces).top } else { faces.top });
+        pen.fill(path, if chosen { ink.chosen() } else { faces.top });
     }
 }
 
@@ -552,8 +573,8 @@ fn edges(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), i
 }
 
 /// The words of a block on one side of the plane; under it they are a little
-/// fainter, as the faces are.
-fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
+/// fainter, as the faces are, but not those on a solid row.
+fn words(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink, cx: &mut App) {
     if !pen.words {
         // The name alone, as large on screen as it is in the app's lists.
         if half == Half::Over {
@@ -566,7 +587,8 @@ fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
     // Not fainter: small words need 4.5 to 1 on both themes' darker face.
     let strong = if half == Half::Over { 1. } else { UNDER };
     for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, _)| holds(shown, half, *ix)) {
-        layer_words(pen, shown, ix, layer, strong * layer.ink, None, ink, cx);
+        let (strong, solid) = if layer.lit { (1., Some(ink.on_accent)) } else { (strong * layer.ink, None) };
+        layer_words(pen, shown, ix, layer, strong, solid, ink, cx);
     }
     let over = shown.over();
     if half == Half::Over {
@@ -575,12 +597,12 @@ fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
         // from the middle.
         let room = 2. * wide * (1. - 17. / down) - 16.;
         pen.level(&shown.name, if shown.is_main() { 14.5 } else { 13. }, true, ink.text, (x, y - over - 9.), room, cx);
-        pen.level(&shown.note, 11.5, false, ink.note, (x, y - over + 9.), room, cx);
+        pen.level(&shown.note, 11.5, false, if chosen { ink.text } else { ink.note }, (x, y - over + 9.), room, cx);
     }
 }
 
 /// A layer's name on the left face and its type on the right one; all in
-/// `solid` on the lit row.
+/// `solid` on a solid row.
 #[allow(clippy::too_many_arguments)]
 fn layer_words(pen: &mut Pen, shown: &Block, ix: usize, layer: &Layer, strong: f32, solid: Option<Hsla>, ink: &Ink, cx: &mut App) {
     let ((x, y), (wide, down)) = (shown.middle(), shown.face());
@@ -592,29 +614,21 @@ fn layer_words(pen: &mut Pen, shown: &Block, ix: usize, layer: &Layer, strong: f
             Mark::Primary => ("PK", ink.primary_key),
             Mark::Foreign => ("FK", ink.foreign_key),
         };
-        let hue = match layer {
-            Layer { lit: true, .. } => ink.on_tied(hue),
-            Layer { striped: true, .. } => ink.on_striped(hue),
-            _ => hue,
-        };
+        let hue = if layer.striped { ink.on_striped(hue) } else { hue };
         pen.along(&mark.into(), 8.5, color(hue), on_left(9.), LEAN, 20., cx);
     }
-    // Words that stand for columns of a key are as plain as those.
-    let quiet = layer.words && !layer.lit;
-    let name = if quiet { ink.muted } else { ink.text };
+    let name = if layer.words { ink.muted } else { ink.text };
     // Room for the marks only in a block that has some.
     let indent = if shown.layers.iter().any(|l| l.mark.is_some()) { 27. } else { 10. };
     pen.along(&layer.left, 12.5, color(name), on_left(indent), LEAN, wide - indent - 3., cx);
     // From the front edge up to the outer one.
-    let types = if quiet { ink.muted } else { ink.types };
+    let types = if layer.words { ink.muted } else { ink.types };
     pen.along(&layer.right, 11.5, color(types), (x + 12., y + down - 12. * LEAN - middle), -LEAN, wide - 12. - 8., cx);
 }
 
-/// The column under the pointer: solid, over everything, a seam round it.
+/// The column under the pointer: over everything, the brightest row there is.
 fn lit_row(pen: &mut Pen, shown: &Block, ix: usize, ink: &Ink, cx: &mut App) {
-    let top = shown.top_of(ix);
-    walls(pen, shown, top - LAYER, top, ink.seam, ink.seam);
-    walls(pen, shown, top - LAYER + SEAM, top - SEAM, ink.accent, with(ink.accent, ink.ground, 0.14));
+    solid_row(pen, shown, ix, ink.pointed(), ink);
     if pen.words {
         layer_words(pen, shown, ix, &shown.layers[ix], 1., Some(ink.on_accent), ink, cx);
         pen.paint_written();
@@ -634,6 +648,9 @@ fn scroll_thumb(pen: &mut Pen, main: &Block, (from, to): (f32, f32), hot: bool, 
     let at = pen.place(x + across, y + down - across * LEAN - top + start);
     let size = size(px(3. * pen.scale), px(long * pen.scale));
     let color = if hot { ink.accent } else { ink.muted.opacity(0.6) };
+    // Told from a solid row under it by a rim in the seams' colour.
+    let rim = Bounds::new(at, size).dilate(px(pen.scale));
+    pen.window.paint_quad(fill(rim, ink.seam).corner_radii(px(2.5 * pen.scale)));
     pen.window.paint_quad(fill(Bounds::new(at, size), color).corner_radii(px(1.5 * pen.scale)));
 }
 
@@ -660,24 +677,37 @@ mod tests {
                 Theme::change(mode, None, cx);
                 let ink = Ink::new(cx.theme());
                 let plain = [("types", ink.types), ("words", ink.muted)];
-                // What stands on a tinted row: a mark only on the left face.
-                let on_left = [("names", ink.text), ("PK", ink.on_tied(ink.primary_key)), ("FK", ink.on_tied(ink.foreign_key))];
-                let on_right = [("types", ink.types)];
+                // A mark stands only on the left face.
                 let striped_left = [("words", ink.muted), ("PK", ink.on_striped(ink.primary_key)), ("FK", ink.on_striped(ink.foreign_key))];
-                let (faces, tied, striped) = (ink.faces, ink.tied(ink.faces), ink.striped(ink.faces));
-                // A stripe is there to be seen, and quieter than a tie.
-                for (face, stripe, tie) in [(faces.left, striped.left, tied.left), (faces.right, striped.right, tied.right)] {
-                    let (stripe, tie) = (contrast(face, stripe), contrast(face, tie));
-                    assert!(stripe >= 1.15 && tie > stripe * 1.1, "{called}: a stripe has {stripe}, a tie {tie}");
+                let striped_right = [("types", ink.types)];
+                let (faces, tied, pointed, striped) = (ink.faces, ink.tied(), ink.pointed(), ink.striped(ink.faces));
+                let sides = [
+                    ("left", faces.left, striped.left, tied.0, pointed.0),
+                    ("right", faces.right, striped.right, tied.1, pointed.1),
+                ];
+                for (side, face, stripe, tie, lit) in sides {
+                    // Told apart at a glance, a stripe quietly, a tie plainly.
+                    let said = format!("{called} {side}");
+                    assert!(contrast(face, stripe) >= 1.15, "{said}: a stripe has {}", contrast(face, stripe));
+                    for (what, row) in [("a plain row", face), ("a stripe", stripe)] {
+                        assert!(contrast(tie, row) >= 2.5, "{said}: a tie has {} from {what}", contrast(tie, row));
+                    }
+                    // Of the two the row under the pointer is the brighter.
+                    let (step, from_ground) = (contrast(lit, tie), (contrast(lit, ink.ground), contrast(tie, ink.ground)));
+                    assert!(step >= 1.2 && from_ground.0 > from_ground.1, "{said}: a step of {step}, {from_ground:?} from the ground");
+                    // Solid rows are the same over the plane and under it.
+                    for (what, row) in [("a tie", tie), ("the row under the pointer", lit)] {
+                        let words = contrast(ink.on_accent, row);
+                        assert!(words >= 4.5, "{said}: words on {what} have {words}");
+                    }
                 }
-                for (table, top) in [("a table", faces.top), ("the chosen one", tied.top)] {
-                    let note = contrast(ink.note, top);
+                for (table, note, top) in [("a table", ink.note, faces.top), ("the chosen one", ink.text, ink.chosen())] {
+                    let note = contrast(note, top);
                     assert!(note >= 4.5, "{called} {table}: the note has {note}");
                 }
                 let rows = [("left", faces.left, &plain[..]), ("right", faces.right, &plain[..])];
-                let tinted = [("tinted left", tied.left, &on_left[..]), ("tinted right", tied.right, &on_right[..])];
-                let stripes = [("striped left", striped.left, &striped_left[..]), ("striped right", striped.right, &on_right[..])];
-                for (side, face, words) in rows.into_iter().chain(tinted).chain(stripes) {
+                let stripes = [("striped left", striped.left, &striped_left[..]), ("striped right", striped.right, &striped_right[..])];
+                for (side, face, words) in rows.into_iter().chain(stripes) {
                     let under = with(face, ink.ground, WASH);
                     for (what, color) in words.iter().copied() {
                         let (over, under) = (contrast(color, face), contrast(with(under, color, UNDER), under));

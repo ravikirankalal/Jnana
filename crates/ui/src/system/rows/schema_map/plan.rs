@@ -10,8 +10,8 @@
 //!
 //! Tables this one points to stand on the right, tables that point to it on
 //! the left; the left half is the right one with `a` and `b` exchanged. The
-//! table in the middle and the related ones are the same [`Block`]. A line ends where it reaches a block's outline, so it never
-//! runs over its words.
+//! table in the middle and the related ones are the same [`Block`]. A line ends
+//! where it reaches a block's outline, so it never runs over its words.
 //!
 //! Not here: colours, text and strokes (`paint`), what is chosen and how far
 //! the columns are scrolled (`schema_map`).
@@ -30,16 +30,21 @@ pub(super) const LEAN: f32 = 0.5;
 pub(super) const LAYER: f32 = 22.;
 
 /// Tables with more columns than this scroll.
-pub(super) const ALL_COLUMNS: usize = 14;
-/// The columns in sight of a table that scrolls; with the words over and
-/// under them, as many layers as the tallest table that doesn't.
-pub(super) const WINDOW: usize = 12;
+pub(super) const ALL_COLUMNS: usize = 20;
+/// The columns in sight of a table that scrolls: never fewer than of one that
+/// doesn't. With the words over and under them it has two layers more,
+/// wherever it is scrolled to. The places leave room for any height: none is
+/// over or under the middle table.
+pub(super) const WINDOW: usize = ALL_COLUMNS;
 /// The columns in sight of a related table that has more than one over this;
-/// with the line that counts the rest, six layers. The places in [`RIGHT`]
+/// with the line that counts the rest, six layers. The places ([`places`])
 /// have room for no more.
 const SOME_COLUMNS: usize = 5;
-/// The related tables there is a place for on each side.
-const PLACES: usize = 5;
+/// The related tables there is a place for, both sides together. All of them
+/// fit a pane of 1,150 by 700 at the least zoom.
+const PLACES: usize = 40;
+/// And on one side, when the other has few: as far as that zoom shows.
+const PLACES_OF_A_SIDE: usize = FIRST.len() + 32;
 
 /// Half a footprint's side, in cells.
 const HALF: i32 = 4;
@@ -61,10 +66,12 @@ pub(super) fn window_of(columns: usize, top: usize) -> (usize, usize) {
     if columns <= ALL_COLUMNS { (0, columns) } else { (top.min(columns - WINDOW), WINDOW) }
 }
 
-/// How many related tables get a place of their own, and how many share the
-/// last one.
-pub(super) fn placed(tables: usize) -> (usize, usize) {
-    if tables <= PLACES { (tables, 0) } else { (PLACES - 1, tables - (PLACES - 1)) }
+/// How many of a side's tables get a place of their own, and how many share
+/// the last one. Half of all places are each side's for certain; what the
+/// `other` side leaves of its half, this one may take.
+pub(super) fn placed(tables: usize, other: usize) -> (usize, usize) {
+    let room = (PLACES - other.min(PLACES / 2)).min(PLACES_OF_A_SIDE);
+    if tables <= room { (tables, 0) } else { (room - 1, tables - (room - 1)) }
 }
 
 /// A point of the plane in design pixels from the middle of the map.
@@ -281,22 +288,80 @@ pub(super) struct Pointed {
 }
 
 /// A place on the right side: its middle, and the way to it from the table.
-struct Place {
-    at: Cell,
-    way: &'static [Cell],
-}
+type Place = (Cell, Vec<Cell>);
 
-/// In the order they are taken: up, down, across, then further up and down.
+/// The first places on the right: up, down, across, then further up and down.
 /// Far enough apart that no two of the tallest blocks touch, with a way
 /// between them for each line. The way across arrives two cells beside the
 /// middle, where its last stretch has room for a bend and an arrow head.
-const RIGHT: [Place; PLACES] = [
-    Place { at: (0, -17), way: &[(0, 0), (0, -17)] },
-    Place { at: (17, 0), way: &[(0, 0), (17, 0)] },
-    Place { at: (16, -16), way: &[(0, 0), (9, 0), (9, -8), (14, -8), (14, -16)] },
-    Place { at: (0, -30), way: &[(0, 0), (0, -9), (8, -9), (8, -30), (0, -30)] },
-    Place { at: (30, 0), way: &[(0, 0), (9, 0), (9, -8), (30, -8), (30, 0)] },
+const FIRST: [(Cell, &[Cell]); 5] = [
+    ((0, -17), &[(0, 0), (0, -17)]),
+    ((17, 0), &[(0, 0), (17, 0)]),
+    ((16, -16), &[(0, 0), (9, 0), (9, -8), (14, -8), (14, -16)]),
+    ((0, -30), &[(0, 0), (0, -9), (8, -9), (8, -30), (0, -30)]),
+    ((30, 0), &[(0, 0), (9, 0), (9, -8), (30, -8), (30, 0)]),
 ];
+
+/// Further out, blocks stand in the squares of a wider grid, [`SQUARE`] cells
+/// each: how many squares down the right and up it. The nearest come first.
+/// Each is followed by its mirror image under the middle table, but for the
+/// two straight across from it, which are their own.
+const OUTWARD: [(i32, i32); 17] = [
+    (1, 2),
+    (-1, 2),
+    (0, 3),
+    (-1, 3),
+    (2, 2),
+    (1, 3),
+    (0, 4),
+    (-2, 3),
+    (-1, 4),
+    (2, 3),
+    (1, 4),
+    (0, 5),
+    (-2, 4),
+    (-1, 5),
+    (3, 3),
+    (2, 4),
+    (1, 5),
+];
+
+/// The tallest blocks in squares side by side stand 24 px apart, and a line
+/// between them keeps 14 px from both.
+const SQUARE: i32 = 16;
+
+/// The places on the right, in the order they are taken: the same for any
+/// number of tables, so one more never moves the others.
+fn places() -> impl Iterator<Item = Place> {
+    let first = FIRST.into_iter().map(|(at, way)| (at, way.to_vec()));
+    let outward = OUTWARD.into_iter().flat_map(|(down, up)| {
+        let above = further(down, up);
+        // Up and down change places.
+        let under = |(a, b): Cell| (-b, -a);
+        let below = (down != up).then(|| (under(above.0), above.1.iter().copied().map(under).collect()));
+        std::iter::once(above).chain(below)
+    });
+    first.chain(outward)
+}
+
+/// A place in the upper half. Its line leaves the table with all the others
+/// of that half, along one trunk that runs outward between the first two files
+/// of squares. The blocks beside the trunk have a branch straight to them; for
+/// the others a branch turns off between two rows. So lines that have parted
+/// never meet again, and none crosses another.
+fn further(down: i32, up: i32) -> Place {
+    const TRUNK: i32 = SQUARE / 2;
+    let (a, b) = (down * SQUARE, -up * SQUARE);
+    let mut way = vec![(0, 0), (0, -TRUNK - 1), (TRUNK, -TRUNK - 1)];
+    match down {
+        0 | 1 => way.push((TRUNK, b)),
+        // On the near side of its row, or on the far one.
+        2.. => way.extend([(TRUNK, b + TRUNK), (a, b + TRUNK)]),
+        _ => way.extend([(TRUNK, b - TRUNK), (a, b - TRUNK)]),
+    }
+    way.push((a, b));
+    ((a, b), way)
+}
 
 /// Behind the table, from its right side to its left one; beside the lines to
 /// its middle, so that no arrow lands on another.
@@ -369,16 +434,15 @@ impl Plan {
 
     fn add_side(&mut self, map: &MapTable, side: Side) {
         let relations = map.side(side);
-        let (shown, more) = placed(relations.len());
+        let (shown, more) = map.placed(side);
         let mut blocks: Vec<(Option<usize>, Block)> = relations.iter().take(shown).enumerate().map(|(ix, r)| (Some(ix), other_block(r, side))).collect();
         if more > 0 {
             blocks.push((None, rest_block(&relations[shown..])));
         }
-        for ((which, mut block), place) in blocks.into_iter().zip(&RIGHT) {
-            let mut way = place.way.to_vec();
-            block.at = place.at;
+        for ((which, mut block), (at, mut way)) in blocks.into_iter().zip(places()) {
+            block.at = at;
             if side == Side::In {
-                block.at = (place.at.1, place.at.0);
+                block.at = (at.1, at.0);
                 // The key is on the other table: the line starts there.
                 way = way.into_iter().rev().map(|(a, b)| (b, a)).collect();
             }
@@ -538,15 +602,16 @@ mod tests {
     /// lines follow the grid, and the plane never cuts a layer.
     #[test]
     fn everything_stands_on_the_grids_crossings() {
-        for columns in [1, 2, 8, 14, 200] {
+        for columns in [1, 2, 8, 19, 20, 21, 200] {
             let names = (0..columns).map(|n| MapColumn::new(format!("c{n}"), "text"));
             let map = MapTable::new("t").columns(names).points_to_itself("c0", "c0");
-            let map = (0..7).fold(map, |map, n| {
+            let map = (0..PLACES_OF_A_SIDE + 1).fold(map, |map, n| {
                 let other = MapRelation::new(format!("o{n}")).columns((0..n).map(|c| MapColumn::new(format!("c{c}"), "text"))).key("c0", "c0");
-                map.points_to(other.clone()).pointed_to_by(other)
+                let map = if n < PLACES - PLACES_OF_A_SIDE { map.points_to(other.clone()) } else { map };
+                map.pointed_to_by(other)
             });
             let plan = Plan::new(&map, 0, None);
-            assert_eq!((plan.others.len(), plan.lines.len()), (2 * PLACES, 2 * PLACES + 1));
+            assert_eq!((plan.others.len(), plan.lines.len()), (PLACES, PLACES + 1));
             for (_, block) in plan.blocks() {
                 let (over, under) = (block.over() / LAYER, block.under() / LAYER);
                 assert!(over.fract() == 0. && under.fract() == 0., "{}: the plane falls between two layers", block.name);
@@ -595,22 +660,122 @@ mod tests {
         assert_eq!(&*plan.others[3].block.layers[5].right, "1 in the key");
     }
 
-    /// `other` tables a side, each of `columns`.
-    fn surrounded(middle: usize, other: usize, columns: impl Fn(usize) -> usize) -> MapTable {
+    /// So many tables it points to and that point to it, each of `columns`.
+    fn surrounded(middle: usize, (out, into): (usize, usize), columns: impl Fn(usize) -> usize) -> MapTable {
         let named = |count: usize| (0..count).map(|n| MapColumn::new(format!("c{n}"), "text"));
-        (0..other).fold(MapTable::new("t").columns(named(middle)), |map, n| {
-            let other = MapRelation::new(format!("o{n}")).columns(named(columns(n))).key("c0", "c0");
-            map.points_to(other.clone()).pointed_to_by(other)
-        })
+        let other = |n: usize| MapRelation::new(format!("o{n}")).columns(named(columns(n))).key("c0", "c0");
+        let map = (0..out).fold(MapTable::new("t").columns(named(middle)), |map, n| map.points_to(other(n)));
+        (0..into).fold(map, |map, n| map.pointed_to_by(other(n)))
     }
 
-    /// Whatever their heights, no two blocks touch as they are drawn, and no
-    /// line runs under a table it doesn't belong to.
+    /// Every table has a place while there are places, on one side nearly all
+    /// of them; no side is left with less than half by the other.
+    #[test]
+    fn the_places_are_shared_by_both_sides() {
+        let shares = |out, into| MapTable::drawn_of(out, into);
+        for all in [(0, 0), (5, 5), (6, 1), (20, 20), (3, 37), (37, 0), (12, 28)] {
+            assert_eq!(shares(all.0, all.1), all);
+        }
+        // With more, the last place of a side says how many.
+        assert_eq!(shares(41, 0), (36, 0));
+        assert_eq!(shares(4, 100), (4, 35));
+        assert_eq!(shares(21, 20), (19, 20));
+        assert_eq!(shares(100, 100), (19, 19));
+        for (out, into) in (0..60).flat_map(|out| (0..60).map(move |into| (out, into))) {
+            let ((a, more_a), (b, more_b)) = (placed(out, into), placed(into, out));
+            assert!((a + more_a, b + more_b) == (out, into));
+            assert!(a + b + usize::from(more_a > 0) + usize::from(more_b > 0) <= PLACES, "{out} and {into}");
+        }
+        assert_eq!(places().count(), PLACES_OF_A_SIDE);
+    }
+
+    /// One table more moves none of those that stand.
+    #[test]
+    fn a_table_keeps_its_place_as_others_come() {
+        let standing = |count: usize| {
+            let plan = Plan::new(&surrounded(3, (count, 3), |_| 2), 0, None);
+            plan.others.iter().filter(|o| o.side == Side::Out && o.which.is_some()).map(|o| o.block.at).collect::<Vec<_>>()
+        };
+        let all = standing(PLACES_OF_A_SIDE);
+        assert_eq!(all[..5], [(0, -17), (17, 0), (16, -16), (0, -30), (30, 0)], "those the user knows");
+        for count in 0..PLACES_OF_A_SIDE + 3 {
+            assert!(all.starts_with(&standing(count)), "{count}");
+        }
+    }
+
+    /// Lines share a trunk from the table on; once parted they neither meet
+    /// nor cross, so each can be followed to its table.
+    #[test]
+    fn lines_that_have_parted_never_meet_again() {
+        let crossings = |way: Vec<Cell>| {
+            let mut all = vec![way[0]];
+            for stretch in way.windows(2) {
+                let ((a, b), (to_a, to_b)) = (stretch[0], stretch[1]);
+                let long = (to_a - a).abs() + (to_b - b).abs();
+                all.extend((1..=long).map(|n| (a + (to_a - a).signum() * n, b + (to_b - b).signum() * n)));
+            }
+            all
+        };
+        let ways: Vec<Vec<Cell>> = places().map(|(_, way)| crossings(way)).collect();
+        for (at, one) in ways.iter().enumerate() {
+            for other in &ways[at + 1..] {
+                let shared = one.iter().zip(other).take_while(|(one, other)| one == other).count();
+                let rest: HashSet<&Cell> = one[shared..].iter().collect();
+                assert!(other[shared..].iter().all(|cell| !rest.contains(cell)), "to {:?} and {:?}", one.last(), other.last());
+            }
+        }
+    }
+
+    /// A pane of 1,150 by 700 shows all places, however they are shared.
+    #[test]
+    fn all_places_are_in_sight_at_once() {
+        use super::super::sight::{Pane, Wanted};
+        for sides in [(20, 20), (37, 3), (3, 37)] {
+            let plan = Plan::new(&surrounded(200, sides, |_| 9), 0, None);
+            let pane = Pane { wide: 1150., tall: 700., base: 1. };
+            let sight = Wanted::All.sight(plan.half, pane);
+            let (left, top, right, bottom) = sight.frame(pane);
+            for (l, t, r, b) in plan.others.iter().map(|o| o.block.frame()) {
+                assert!(l > left && t > top && r < right && b < bottom, "{sides:?} at {}", sight.zoom);
+            }
+        }
+    }
+
+    /// However many columns the middle table has, the others stand where they
+    /// stood, beside it with their lines, and it is whole and readable at
+    /// first in a pane of 1,150 by 700.
+    #[test]
+    fn a_taller_middle_moves_nothing_and_covers_nothing() {
+        use super::super::sight::{Pane, Wanted};
+        let standing = |plan: &Plan| plan.others.iter().map(|o| o.block.at).collect::<Vec<_>>();
+        let first = standing(&Plan::new(&surrounded(0, (20, 20), |_| 9), 0, None));
+        for columns in (1..=ALL_COLUMNS + 1).chain([200]) {
+            let plan = Plan::new(&surrounded(columns, (20, 20), |_| 9), 0, None);
+            assert_eq!(plan.main.layers.len(), if columns > ALL_COLUMNS { WINDOW + 2 } else { columns });
+            assert_eq!(standing(&plan), first, "{columns} columns");
+            let (left, top, right, bottom) = plan.main.frame();
+            for (l, _, r, _) in plan.others.iter().map(|o| o.block.frame()) {
+                assert!(r + 30. < left || l > right + 30., "{columns} columns: a block over or under the table");
+            }
+            for bend in plan.lines.iter().flat_map(|l| &l.path[1..l.path.len() - 1]) {
+                assert!(flat(*bend).0.abs() > right + 14., "{columns} columns: a line behind the table");
+            }
+            let seen = Wanted::First.sight(plan.half, Pane { wide: 1150., tall: 700., base: 1. });
+            let sight = seen.frame(Pane { wide: 1150., tall: 700., base: 1. });
+            assert!(seen.zoom >= 0.75 && left > sight.0 && top > sight.1 && right < sight.2 && bottom < sight.3, "{columns} columns at {}", seen.zoom);
+        }
+    }
+
+    /// Whatever their number and heights, no two blocks touch as they are
+    /// drawn, no line runs under a table it doesn't belong to, and each
+    /// arrives with room for its bend and its arrow head. Fewer tables stand
+    /// in the first of the same places, so the full map stands for them.
     #[test]
     fn blocks_and_lines_keep_clear_of_each_other() {
-        for middle in [1, 14, 200] {
+        for (middle, sides) in [(1, (37, 3)), (20, (20, 20)), (200, (3, 37))] {
             for (what, columns) in [("tall", [9, 9, 9, 9, 9]), ("mixed", [2, 9, 4, 6, 1]), ("mixed", [9, 1, 9, 3, 7])] {
-                let plan = Plan::new(&surrounded(middle, 5, |n| columns[n]), 0, None);
+                let plan = Plan::new(&surrounded(middle, sides, |n| columns[n % 5]), 0, None);
+                assert_eq!(plan.others.len(), PLACES);
                 let blocks = plan.blocks();
                 for (at, (_, one)) in blocks.iter().enumerate() {
                     assert!(one.is_main() || one.layers.len() <= 6, "{}: {} layers", one.name, one.layers.len());
@@ -625,10 +790,17 @@ mod tests {
                     }
                 }
                 for line in &plan.lines {
+                    let long = |stretch: &[Spot]| (stretch[1].0 - stretch[0].0).abs() + (stretch[1].1 - stretch[0].1).abs();
+                    let (out, stretches) = (matches!(line.of, Some((Side::Out, _))), line.path.windows(2));
+                    // The one at the related table.
+                    let last = if out { stretches.last() } else { line.path.windows(2).next() };
+                    assert!(last.is_some_and(|last| long(last) > 1.6), "{what}: no room at the end of {:?}", line.path);
                     for (_, block) in blocks.iter().filter(|(whose, _)| whose.is_some() && *whose != line.of) {
                         for stretch in line.path.windows(2) {
                             let on = |share: f32| (stretch[0].0 + (stretch[1].0 - stretch[0].0) * share, stretch[0].1 + (stretch[1].1 - stretch[0].1) * share);
-                            assert!((0..=100).all(|n| !block.covers(on(n as f32 / 100.))), "{what}: a line under {:?}", block.at);
+                            // Twice in every cell.
+                            let steps = (long(stretch) * 2.).ceil().max(1.);
+                            assert!((0..=steps as i32).all(|n| !block.covers(on(n as f32 / steps))), "{what}: a line under {:?}", block.at);
                         }
                     }
                 }
@@ -642,7 +814,7 @@ mod tests {
     #[test]
     fn a_block_ends_with_its_last_row() {
         for rows in 1..=7 {
-            let plan = Plan::new(&surrounded(rows, 0, |_| 0), 0, None);
+            let plan = Plan::new(&surrounded(rows, (0, 0), |_| 0), 0, None);
             assert_eq!(plan.main.layers.len(), rows);
             // Down the left face, a little beside the front edge.
             let (x, edge) = (-10., 64. - 5. - rows.div_ceil(2) as f32 * 22.);
@@ -657,8 +829,23 @@ mod tests {
             assert_eq!(bottom - top, 128. + end);
         }
         // Scrolling, a table is as tall at its ends as between them.
-        let map = surrounded(200, 0, |_| 0);
-        assert!([0, 1, 90, 188].into_iter().all(|top| Plan::new(&map, top, None).main.layers.len() == ALL_COLUMNS));
+        let map = surrounded(200, (0, 0), |_| 0);
+        assert!([0, 1, 90, 180].into_iter().all(|top| Plan::new(&map, top, None).main.layers.len() == WINDOW + 2));
+    }
+
+    /// Twenty columns stand in full. Of one more, twenty are in sight, between
+    /// the lines that count the rest.
+    #[test]
+    fn twenty_columns_stand_before_any_is_hidden() {
+        let rows = |columns: usize, top: usize| {
+            let plan = Plan::new(&surrounded(columns, (0, 0), |_| 0), top, None);
+            (plan.scrolls, plan.main.layers.iter().map(|l| l.left.to_string()).collect::<Vec<_>>())
+        };
+        let named = |from: usize, to: usize| (from..to).map(|n| format!("c{n}")).collect::<Vec<_>>();
+        assert_eq!(rows(20, 0), (false, named(0, 20)));
+        for (top, above, below) in [(0, "from the first", "1 more below"), (1, "1 more above", "to the last")] {
+            assert_eq!(rows(21, top), (true, [vec![above.to_string()], named(top, top + 20), vec![below.to_string()]].concat()));
+        }
     }
 
     /// Up to six columns are shown whole, of more five and how many are left.
@@ -667,13 +854,14 @@ mod tests {
     #[test]
     fn five_columns_are_shown_and_every_other_row_is_striped() {
         let striped = |block: &Block| block.layers.iter().filter(|l| l.striped).map(|l| l.left.to_string()).collect::<Vec<_>>();
-        let map = surrounded(200, 2, |n| 6 + n);
+        let map = surrounded(200, (2, 2), |n| 6 + n);
         let plan = Plan::new(&map, 0, None);
         let left = |at: usize| plan.others[at].block.layers.iter().map(|l| l.left.to_string()).collect::<Vec<_>>();
         assert_eq!(left(0), ["c0", "c1", "c2", "c3", "c4", "c5"]);
         assert_eq!(left(1), ["c0", "c1", "c2", "c3", "c4", "2 more"]);
         assert_eq!(striped(&plan.others[1].block), ["c1", "c3"], "the count is no column");
-        assert_eq!(striped(&plan.main), ["c1", "c3", "c5", "c7", "c9", "c11"]);
-        assert_eq!(striped(&Plan::new(&map, 1, None).main), ["c1", "c3", "c5", "c7", "c9", "c11"], "scrolled by one, the same columns");
+        let odd: Vec<String> = (1..20).step_by(2).map(|n| format!("c{n}")).collect();
+        assert_eq!(striped(&plan.main), odd);
+        assert_eq!(striped(&Plan::new(&map, 1, None).main), odd, "scrolled by one, the same columns");
     }
 }
