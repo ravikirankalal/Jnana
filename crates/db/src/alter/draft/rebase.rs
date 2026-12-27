@@ -295,7 +295,9 @@ fn rebase_columns(old: &Draft, draft: &mut Draft, notes: &mut Vec<RebaseNote>) {
                         l.value = current.clone();
                     } else {
                         if line.dropped {
+                            // What was wanted was of the column as it was.
                             l.value = current.clone();
+                            l.before_drop = None;
                         }
                         conflict(draft, DraftLine::Column(id), ConflictWhy::Changed);
                     }
@@ -339,7 +341,8 @@ fn rebase_columns(old: &Draft, draft: &mut Draft, notes: &mut Vec<RebaseNote>) {
         let before = now.columns[..position].iter().rev().find_map(|c| lines.iter().position(|l| l.from.as_deref() == Some(c.name.as_str())));
         let at = before.map_or(0, |i| i + 1);
         let id = draft.new_id();
-        lines.insert(at, ColumnLine { id, from: Some(column.name.clone()), dropped: false, value: column.clone() });
+        let value = column.clone();
+        lines.insert(at, ColumnLine { id, from: Some(column.name.clone()), dropped: false, value, before_drop: None });
         notes.push(RebaseNote::ColumnAdded(column.name.clone()));
     }
     draft.columns = lines;
@@ -423,7 +426,14 @@ fn rebase_keys(old: &Draft, draft: &mut Draft, notes: &mut Vec<RebaseNote>) {
     }
     // A column line that left the draft leaves its keys' column lists.
     for l in &mut lines {
+        let had = l.value.columns.len();
         l.value.columns.retain(|c| draft.columns.iter().any(|line| line.id == c.column));
+        // One that was wanted with a column the server no longer has is not
+        // made without it unsaid.
+        let as_there = l.from.as_deref().and_then(|n| now.key(n)).is_some_and(|k| draft.draft_key(k) == l.value);
+        if l.value.columns.len() < had && !l.dropped && !as_there {
+            conflict(draft, DraftLine::Key(l.id), ConflictWhy::Gone);
+        }
     }
     draft.keys = lines;
 }

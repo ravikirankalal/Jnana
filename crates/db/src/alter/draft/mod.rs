@@ -53,8 +53,11 @@ pub struct ColumnLine {
     pub from: Option<String>,
     #[serde(default)]
     pub dropped: bool,
-    /// As wanted.
+    /// As wanted. A dropped column shows the server's.
     pub value: SchemaColumn,
+    /// What a dropped column was wanted as, for keeping it again.
+    #[serde(default)]
+    pub before_drop: Option<SchemaColumn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +154,7 @@ impl Draft {
         };
         for c in d.base.columns.clone() {
             let id = d.new_id();
-            d.columns.push(ColumnLine { id, from: Some(c.name.clone()), dropped: false, value: c });
+            d.columns.push(ColumnLine { id, from: Some(c.name.clone()), dropped: false, value: c, before_drop: None });
         }
         for k in d.base.keys.clone() {
             let id = d.new_id();

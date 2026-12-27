@@ -513,6 +513,23 @@ impl Draft {
         let keys: Vec<&KeyLine> = self.keys.iter().filter(|k| !k.dropped).collect();
         for k in &keys {
             let line = DraftLine::Key(k.id);
+            // A key that would lose a column: said, never made without it.
+            let lost: Vec<String> = self
+                .columns
+                .iter()
+                .filter(|c| c.dropped)
+                .filter(|c| {
+                    k.value.columns.iter().any(|x| x.column == c.id)
+                        || c.from.as_deref().is_some_and(|n| self.hangs_on(n, k))
+                })
+                .map(|c| c.value.name.clone())
+                .collect();
+            if !lost.is_empty() {
+                for column in lost {
+                    add(line, ProblemWhat::ColumnDropped { column });
+                }
+                continue;
+            }
             if self.line_state(line) == LineState::Unchanged && !self.new_table {
                 continue;
             }

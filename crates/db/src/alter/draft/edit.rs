@@ -40,7 +40,7 @@ impl Draft {
         };
         let id = d.new_id();
         let value = SchemaColumn { name: name.into(), type_sql: type_sql.into(), identity: Some(identity), ..Default::default() };
-        d.columns.push(ColumnLine { id, from: None, dropped: false, value });
+        d.columns.push(ColumnLine { id, from: None, dropped: false, value, before_drop: None });
         d.set_primary(id, true);
         d
     }
@@ -60,7 +60,7 @@ impl Draft {
     pub fn add_column(&mut self) -> LineId {
         let id = self.new_id();
         let value = SchemaColumn { nullable: true, ..Default::default() };
-        self.columns.push(ColumnLine { id, from: None, dropped: false, value });
+        self.columns.push(ColumnLine { id, from: None, dropped: false, value, before_drop: None });
         id
     }
 
@@ -186,11 +186,12 @@ impl Draft {
         self.edit_key(id, |k| k.name = typed_name(engine, name, &k.name, server.as_deref()));
     }
 
-    /// The key's columns in order, each with "descending" (indexes only).
+    /// The key's columns in order, each with "descending" (indexes only). A
+    /// dropped column stays in the list it is given in: the plan says so.
     pub fn set_key_columns(&mut self, id: LineId, columns: &[(LineId, bool)]) {
         let columns: Vec<DraftKeyColumn> = columns
             .iter()
-            .filter(|(c, _)| self.column(*c).is_some_and(|l| !l.dropped))
+            .filter(|(c, _)| self.column(*c).is_some())
             .map(|&(column, descending)| DraftKeyColumn { column, descending })
             .collect();
         self.edit_key(id, |k| k.columns = columns);
@@ -221,51 +222,82 @@ impl Draft {
         });
     }
 
-    /// Drops a column. A new one just goes; one on the server stays, struck
-    /// through, with its other changes gone. Keys that use it go with it.
+    /// Drops a column. A new one just goes, from keys too. One on the server
+    /// stays, struck through, and shows the server's; [`Draft::take_back`]
+    /// gives back the draft as it was.
+    ///
+    /// The server's keys that use it, unchanged in the draft, go with it, as
+    /// the server would drop them. A key that is new or changed keeps the
+    /// column in its list and is a problem until the column is kept or leaves
+    /// the list: nothing is made that wasn't asked for.
     pub fn drop_column(&mut self, id: LineId) {
-        let Some(at) = self.columns.iter().position(|c| c.id == id) else { return };
-        let on_server = self.columns[at].from.clone();
-        let was = on_server.as_deref().and_then(|n| self.base.column(n)).cloned();
-        match was {
-            Some(was) => {
-                self.columns[at].value = was;
-                self.columns[at].dropped = true;
-            }
-            None => {
-                self.columns.remove(at);
-            }
+        let Some(at) = self.columns.iter().position(|c| c.id == id && !c.dropped) else { return };
+        let was = self.columns[at].from.as_deref().and_then(|n| self.base.column(n)).cloned();
+        let Some(was) = was else {
+            self.columns.remove(at);
+            self.keys.retain_mut(|k| {
+                let had = k.value.columns.len();
+                k.value.columns.retain(|c| c.column != id);
+                k.from.is_some() || had == 0 || !k.value.columns.is_empty()
+            });
+            self.settled(DraftLine::Column(id));
+            return;
+        };
+        let name = was.name.clone();
+        let going: Vec<LineId> = self
+            .keys
+            .iter()
+            .filter(|k| !k.dropped && self.key_was(k.id).is_some_and(|w| self.draft_key(w) == k.value))
+            .filter(|k| k.value.columns.iter().any(|c| c.column == id) || self.hangs_on(&name, k))
+            .map(|k| k.id)
+            .collect();
+        let line = &mut self.columns[at];
+        line.before_drop = (line.value != was).then(|| std::mem::replace(&mut line.value, was));
+        line.dropped = true;
+        for k in self.keys.iter_mut().filter(|k| going.contains(&k.id)) {
+            k.dropped = true;
+            k.dropped_with = Some(id);
         }
-        let gone = on_server.is_none();
-        // Oracle drops an index on an expression of the column without a word;
-        // its definition names the column in quotes.
-        let named = on_server.as_deref().filter(|_| self.base.engine == Engine::Oracle).map(|n| format!("\"{n}\""));
+        self.settled(DraftLine::Column(id));
+    }
+
+    /// Whether the server's key goes with the column `column` although it
+    /// doesn't list it.
+    pub(in crate::alter) fn hangs_on(&self, column: &str, key: &KeyLine) -> bool {
+        let Some(name) = key.from.as_deref() else { return false };
         // PostgreSQL says what else goes with the column: an index that names
         // it only in its condition or an expression.
-        let tied: Vec<String> = self
-            .base
-            .limits
-            .dependents
-            .iter()
-            .filter(|d| !d.refuses && Some(d.column.as_str()) == on_server.as_deref())
-            .filter(|d| matches!(d.kind, DependentKind::Index | DependentKind::Constraint))
-            .map(|d| d.name.clone())
-            .collect();
-        for k in &mut self.keys {
-            let hangs_on = k.from.as_ref().is_some_and(|n| tied.contains(n))
-                || named.as_ref().is_some_and(|n| k.value.drop_only.as_ref().is_some_and(|d| d.contains(n)));
-            if !hangs_on && !k.value.columns.iter().any(|c| c.column == id) {
+        let tied = self.base.limits.dependents.iter().any(|d| {
+            !d.refuses && d.column == column && d.name == name && matches!(d.kind, DependentKind::Index | DependentKind::Constraint)
+        });
+        // Oracle drops an index on an expression of the column without a word;
+        // its definition names the column in quotes.
+        tied || self.base.engine == Engine::Oracle
+            && key.value.drop_only.as_ref().is_some_and(|d| d.contains(&format!("\"{column}\"")))
+    }
+
+    /// Takes a drop back: the column and the keys that went with it.
+    fn keep_column(&mut self, at: usize) {
+        let line = &mut self.columns[at];
+        let id = line.id;
+        line.dropped = false;
+        if let Some(value) = line.before_drop.take() {
+            line.value = value;
+        }
+        for i in 0..self.keys.len() {
+            if self.keys[i].dropped_with != Some(id) {
                 continue;
             }
-            if k.from.is_none() {
-                k.value.columns.retain(|c| c.column != id);
-            } else if !k.dropped {
-                k.dropped = true;
-                k.dropped_with = (!gone).then_some(id);
-            }
+            // One that uses another dropped column stays gone with that one.
+            let still = self.keys[i]
+                .value
+                .columns
+                .iter()
+                .map(|c| c.column)
+                .find(|c| self.column(*c).is_some_and(|l| l.dropped));
+            self.keys[i].dropped = still.is_some();
+            self.keys[i].dropped_with = still;
         }
-        self.keys.retain(|k| k.from.is_some() || !k.value.columns.is_empty() || matches!(k.value.kind, KeyKind::Check(_)));
-        self.settled(DraftLine::Column(id));
     }
 
     /// Drops a key or index. A new one just goes.
@@ -284,7 +316,8 @@ impl Draft {
     }
 
     /// The button at a line's end: everything in the line is as on the
-    /// server again. A new line goes.
+    /// server again. A new line goes. A dropped column is only kept again,
+    /// with what was changed in it before the drop.
     pub fn take_back(&mut self, line: DraftLine) {
         match line {
             DraftLine::Table => {
@@ -295,18 +328,9 @@ impl Draft {
                 let Some(at) = self.columns.iter().position(|c| c.id == id) else { return };
                 let was = self.columns[at].from.as_deref().and_then(|n| self.base.column(n)).cloned();
                 match was {
+                    Some(_) if self.columns[at].dropped => self.keep_column(at),
                     Some(was) => {
-                        let restored = self.columns[at].dropped;
                         self.columns[at].value = was;
-                        self.columns[at].dropped = false;
-                        if restored {
-                            for k in &mut self.keys {
-                                if k.dropped_with == Some(id) {
-                                    k.dropped = false;
-                                    k.dropped_with = None;
-                                }
-                            }
-                        }
                         self.put_back_in_order(id);
                     }
                     // A column of a new table, or one added to this one.

@@ -160,6 +160,9 @@ pub enum ProblemWhat {
     /// Oracle: a read-only table's columns can't be dropped or renamed, nor
     /// the table renamed.
     TableReadOnly,
+    /// A key, index, unique or foreign key names a column that is dropped.
+    /// Said on the key's line.
+    ColumnDropped { column: String },
 }
 
 impl Draft {

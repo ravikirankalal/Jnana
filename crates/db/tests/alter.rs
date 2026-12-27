@@ -232,6 +232,77 @@ fn a_dropped_column_takes_its_index_along_and_gives_it_back() {
 }
 
 #[test]
+fn a_column_dropped_and_kept_again_leaves_the_draft_as_it_was() {
+    for engine in ENGINES {
+        let mut d = Draft::of(orders(engine));
+        let (customer, note) = (id_of(&d, "customer_id"), id_of(&d, "note"));
+        let both = d.add_key(NewKey::Index);
+        d.set_key_columns(both, &[(note, false), (customer, true)]);
+        let alone = d.add_key(NewKey::Unique);
+        d.set_key_columns(alone, &[(note, false)]);
+        let foreign = d.add_key(NewKey::Foreign(ForeignRef {
+            schema: orders(engine).schema,
+            table: n(engine, "people"),
+            columns: vec![n(engine, "a"), n(engine, "b")],
+            on_delete: OnDelete::Cascade,
+            on_update: OnDelete::NoAction,
+        }));
+        d.set_key_columns(foreign, &[(customer, false), (note, false)]);
+        // The server's primary key, changed to take the column too.
+        d.set_primary(note, true);
+        d.set_column_name(note, &n(engine, "remark"));
+        let before = d.clone();
+        let names: Vec<String> = [both, alone, foreign].iter().map(|k| d.key_name(*k)).collect();
+
+        d.drop_column(note);
+        // Nothing is made without the column: each says so, and no plan.
+        assert_eq!(d.key(both).unwrap().value.columns.len(), 2, "{engine:?}");
+        assert_eq!(d.key(alone).unwrap().value.columns.len(), 1);
+        let problems = d.plan().unwrap_err();
+        let dropped = ProblemWhat::ColumnDropped { column: n(engine, "note") };
+        for key in [both, alone, foreign, d.keys()[0].id] {
+            assert!(problems.iter().any(|p| p.line == DraftLine::Key(key) && p.what == dropped), "{engine:?}: {problems:?}");
+        }
+        // It is kept over a restart as it is.
+        let mut read = Draft::from_saved(&d.to_saved()).expect("the draft");
+        assert_eq!(read, d);
+
+        read.take_back(DraftLine::Column(note));
+        assert_eq!(read, before, "{engine:?}");
+        assert_eq!([both, alone, foreign].iter().map(|k| read.key_name(*k)).collect::<Vec<_>>(), names);
+    }
+}
+
+#[test]
+fn what_is_changed_after_a_drop_stays_the_users() {
+    let mut d = Draft::of(orders(Engine::Postgres));
+    let (customer, status, note) = (id_of(&d, "customer_id"), id_of(&d, "status"), id_of(&d, "note"));
+    let index = d.add_key(NewKey::Index);
+    d.set_key_columns(index, &[(note, false), (customer, false)]);
+    d.drop_column(note);
+    // The user takes the column out of the index: now it can be made.
+    d.set_key_columns(index, &[(customer, false)]);
+    d.set_column_type(status, "character varying(20)");
+    assert!(d.plan().is_ok());
+    d.take_back(DraftLine::Column(note));
+    assert_eq!(d.key(index).unwrap().value.columns.len(), 1);
+    assert_eq!(d.column(status).unwrap().value.type_sql, "character varying(20)");
+
+    // A server's index over two dropped columns comes back with the second.
+    let mut base = orders(Engine::Postgres);
+    base.keys[1].columns.push(KeyColumn { name: "note".into(), descending: false });
+    let mut d = Draft::of(base);
+    let before = d.clone();
+    let (status, note, server) = (id_of(&d, "status"), id_of(&d, "note"), d.keys()[1].id);
+    d.drop_column(status);
+    d.drop_column(note);
+    d.take_back(DraftLine::Column(status));
+    assert_eq!(d.line_state(DraftLine::Key(server)), LineState::Dropped);
+    d.take_back(DraftLine::Column(note));
+    assert_eq!(d, before);
+}
+
+#[test]
 fn mysql_restates_the_whole_column() {
     let mut base = orders(Engine::MySql);
     base.columns[3] = SchemaColumn {
