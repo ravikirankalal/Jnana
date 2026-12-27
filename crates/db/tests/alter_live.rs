@@ -269,18 +269,32 @@ async fn created_once(engine: Engine) {
     let v = d.add_column();
     d.set_column_name(v, "v");
     d.set_column_comment(v, "kept");
-    // The second index is refused: on text without a length on MariaDB (error
-    // 1170), the same columns twice on Oracle (ORA-01408).
-    let (type_sql, first) = match engine {
-        Engine::Oracle => ("VARCHAR2(100)", v),
-        _ => ("text", id),
+    // The second index is refused: more columns than a key takes on MariaDB
+    // (error 1070; it makes a prefix of a value too long rather than
+    // refusing), the same columns twice on Oracle (ORA-01408). Foreign keys
+    // are part of CREATE TABLE, so they can't fail after it.
+    let (first, second) = match engine {
+        Engine::Oracle => {
+            d.set_column_type(v, "VARCHAR2(100)");
+            (vec![(v, false)], vec![(v, false)])
+        }
+        _ => {
+            d.set_column_type(v, "int");
+            let mut many = vec![(v, false)];
+            for i in 0..32 {
+                let extra = d.add_column();
+                d.set_column_name(extra, &format!("c{i}"));
+                d.set_column_type(extra, "int");
+                many.push((extra, false));
+            }
+            (vec![(id, false)], many)
+        }
     };
-    d.set_column_type(v, type_sql);
     let mut indexes = Vec::new();
-    for (name, column) in [("jnana_alter_n1", first), ("jnana_alter_n2", v)] {
+    for (name, columns) in [("jnana_alter_n1", first), ("jnana_alter_n2", second)] {
         let index = d.add_key(NewKey::Index);
         d.set_key_name(index, name);
-        d.set_key_columns(index, &[(column, false)]);
+        d.set_key_columns(index, &columns);
         indexes.push(index);
     }
 
@@ -599,6 +613,13 @@ async fn new_not_null(engine: Engine) {
     d.set_column_name(added, &n(engine, "note"));
     d.set_column_type(added, if engine == Engine::Oracle { "VARCHAR2(10)" } else { "varchar(10)" });
     d.set_nullable(added, false);
+    if engine == Engine::MySql {
+        // A date has no value of its own: does strict mode refuse it?
+        let day = d.add_column();
+        d.set_column_name(day, "day");
+        d.set_column_type(day, "date");
+        d.set_nullable(day, false);
+    }
     let check = d.checks().into_iter().find(|c| matches!(c.what, jnana_db::CheckWhat::NewNotNull { .. })).expect("a check");
     let answer = step("the check", conn.draft_check(&check, MetaRequest::now(None))).await.expect("an answer");
     assert_eq!(*answer, jnana_db::CheckAnswer::Count(1), "{engine:?}");
@@ -606,6 +627,7 @@ async fn new_not_null(engine: Engine) {
     if engine == Engine::MySql {
         assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
         assert_eq!(value(&session, "SELECT note FROM jnana_alter_q").await, "");
+        assert_eq!(value(&session, "SELECT CAST(day AS CHAR) FROM jnana_alter_q").await, "0000-00-00");
     } else {
         assert!(matches!(report.outcome, ApplyOutcome::Failed { .. }), "{engine:?}: {report:?}");
     }

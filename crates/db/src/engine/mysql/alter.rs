@@ -68,8 +68,14 @@ fn prefix(d: &Diff, k: &KeyDiff) -> Option<Effect> {
     let [(column, _)] = k.columns.as_slice() else { return None };
     let c = d.draft.columns().iter().find(|c| !c.dropped && c.value.name == *column)?;
     let t = c.value.type_sql.to_ascii_lowercase();
+    // TEXT and BLOB columns take no whole key either; the tiny ones fit.
+    let long = |kind: &str| ["", "medium", "long"].iter().any(|size| t.starts_with(&format!("{size}{kind}")));
     let (length, width) = if t.starts_with("varbinary") || t.starts_with("binary") {
         (t.split_once('(')?.1.split(')').next()?.parse().ok()?, 1)
+    } else if long("blob") {
+        (65_535, 1)
+    } else if long("text") {
+        (65_535, char_bytes(d, &c.value)?)
     } else {
         (text_length(&t)?, char_bytes(d, &c.value)?)
     };

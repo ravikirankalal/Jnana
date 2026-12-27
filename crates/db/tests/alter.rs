@@ -714,6 +714,16 @@ fn an_index_made_on_a_prefix_is_said_before_and_after() {
     let step = d.plan().unwrap().steps.remove(0);
     assert!(step.effects.contains(&Effect::IndexesPrefix { column: "note".into(), chars: 768 }), "{:?}", step.effects);
 
+    // A TEXT column has no length to give and is cut the same way.
+    let mut long = base.clone();
+    long.columns[3].type_sql = "text".into();
+    let mut on_text = Draft::of(long);
+    let note_there = id_of(&on_text, "note");
+    let added = on_text.add_key(NewKey::Index);
+    on_text.set_key_columns(added, &[(note_there, false)]);
+    let effects = on_text.plan().unwrap().steps.remove(0).effects;
+    assert!(effects.contains(&Effect::IndexesPrefix { column: "note".into(), chars: 768 }), "{effects:?}");
+
     base.keys.push(SchemaKey {
         name: "note_idx".into(),
         kind: KeyKind::Index { unique: false, method: None },
