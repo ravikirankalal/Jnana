@@ -80,20 +80,34 @@ impl EditSchemaTab {
         self.reading.done = true;
         self.reading.error = None;
         let mut changed = false;
+        let mut differs = Vec::new();
+        // All of it ran: only what the server made otherwise is left to say.
+        if self.draft.is_none()
+            && let Some(applied) = self.applied.take()
+        {
+            differs = applied.onto_after(now.clone(), &std::mem::take(&mut self.ran)).notes;
+            differs.retain(|note| matches!(note, RebaseNote::Differs { .. }));
+        }
         let next = match self.draft.take() {
             None if self.name.is_empty() => Draft::new_table(now),
             None => Draft::of(now),
             Some(draft) if self.ran.is_empty() && same_table(draft.base(), &now) => draft,
             Some(draft) => {
                 let rebased = draft.onto_after(now, &std::mem::take(&mut self.ran));
-                changed = rebased.notes.iter().any(|note| !matches!(note, RebaseNote::AlreadyThere(_)));
-                self.reading.notes = rebased.notes.iter().filter_map(words::rebased).collect();
+                let (made, others): (Vec<_>, Vec<_>) = rebased.notes.into_iter().partition(|note| matches!(note, RebaseNote::Differs { .. }));
+                differs = made;
+                changed = others.iter().any(|note| !matches!(note, RebaseNote::AlreadyThere(_)));
+                self.reading.notes = others.iter().filter_map(words::rebased).collect();
                 // Undo would bring back a draft of the table as it was.
                 self.history.clear();
                 rebased.draft
             }
         };
         self.draft = Some(next);
+        // Stays until the next edit or Apply.
+        if !differs.is_empty() {
+            self.applying.differs = differs.iter().filter_map(words::rebased).collect();
+        }
         self.settle();
         self.recompute(cx);
         self.go_to_wanted_column(cx);

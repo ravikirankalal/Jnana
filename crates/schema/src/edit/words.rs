@@ -137,8 +137,13 @@ pub(super) fn change(draft: &Draft, change: &Change) -> (DiffKind, String) {
 }
 
 /// What a statement costs or loses.
-pub(super) fn effect(effect: &Effect, all_or_nothing: bool) -> (Tone, String) {
+pub(super) fn effect(effect: &Effect, plan: &AlterPlan) -> (Tone, String) {
+    let all_or_nothing = plan.all_or_nothing;
     match effect {
+        Effect::IndexesPrefix { column, chars } => {
+            let server = server_name(plan.engine, &plan.base.version);
+            (Tone::Warning, format!("{server} will index only the first {chars} characters of {column}."))
+        }
         Effect::DeletesValues { rows, .. } => {
             let rows = rows.map(|rows| format!(" in about {} rows", number(rows))).unwrap_or_default();
             let after = if all_or_nothing { "After COMMIT they" } else { "They" };
@@ -262,6 +267,7 @@ pub(super) fn rebased(note: &RebaseNote) -> Option<String> {
         RebaseNote::ColumnRemoved(name) | RebaseNote::KeyRemoved(name) => format!("{name} was dropped by someone else."),
         RebaseNote::ColumnChanged(name) | RebaseNote::KeyChanged(name) => format!("{name} was changed by someone else."),
         RebaseNote::TableCommentChanged => "The table’s comment was changed by someone else.".into(),
+        RebaseNote::Differs { name, there, .. } => format!("{name} was made differently: the server has {there}."),
         RebaseNote::AlreadyThere(_) => return None,
     })
 }

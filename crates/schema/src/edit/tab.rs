@@ -53,6 +53,10 @@ pub struct EditSchemaTab {
     /// The lines of the statements a failed run got done, until the table has
     /// been read again.
     pub(super) ran: Vec<DraftLine>,
+    /// The draft that was applied, until the table has been read again.
+    pub(super) applied: Option<Draft>,
+    /// A new table's name has been opened for typing once.
+    pub(super) name_offered: bool,
     pub(super) connection: Uuid,
     pub(super) schema: SharedString,
     /// The table's name on the server; empty for one not created yet.
@@ -141,6 +145,8 @@ impl EditSchemaTab {
             unfinished: false,
             taken: None,
             ran: Vec::new(),
+            applied: None,
+            name_offered: false,
             connection,
             schema,
             name,
@@ -172,6 +178,8 @@ impl EditSchemaTab {
         let unfinished = saved.strip_prefix(UNFINISHED);
         self.unfinished = unfinished.is_some();
         self.draft = Draft::from_saved(unfinished.unwrap_or(saved));
+        // A field open on another draft holds nothing of this one.
+        self.cursor.close();
         // Nothing worked out from another draft stands.
         self.states = None;
         self.plan = None;

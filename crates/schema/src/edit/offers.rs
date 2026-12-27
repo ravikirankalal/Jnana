@@ -33,6 +33,15 @@ pub(super) fn to_type(label: &str) -> Option<std::ops::Range<usize>> {
     Some(label.len() - found.len() + 1..label.len() - 1)
 }
 
+/// The target with its schema written ("public.couriers.id"), which finds it
+/// too.
+pub(super) fn full(target: &KeyTarget) -> String {
+    match target.columns.as_slice() {
+        [column] => format!("{}.{}.{column}", target.schema, target.table),
+        columns => format!("{}.{} ({})", target.schema, target.table, columns.join(", ")),
+    }
+}
+
 /// One entry of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Choice {
@@ -109,7 +118,11 @@ pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: A
             let alike = format!("{kind}, like {name}");
             let mut found: Vec<Choice> = Vec::new();
             let mut others: Vec<Choice> = Vec::new();
-            for target in targets.iter().filter(|target| target.columns.len() == 1) {
+            let fits = |target: &&KeyTarget| {
+                let label = grid::target_label(draft, &target.schema, &target.table, &target.columns);
+                target.columns.len() == 1 && (label.to_lowercase().contains(typed) || full(target).to_lowercase().contains(typed))
+            };
+            for target in targets.iter().filter(fits) {
                 let label = grid::target_label(draft, &target.schema, &target.table, &target.columns);
                 let key = if target.primary { "primary key" } else { "unique" };
                 let of = target.types.first().map(String::as_str).unwrap_or_default();
@@ -120,20 +133,16 @@ pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: A
                 }
             }
             found.extend(others);
-            found.retain(|choice| choice.label.to_lowercase().contains(typed));
             found
         }
-        (Sheet::Keys, grid::KEY_TARGET, _) => {
-            let mut found: Vec<Choice> = targets
-                .iter()
-                .map(|target| {
-                    let label = grid::target_label(draft, &target.schema, &target.table, &target.columns);
-                    choice("Points to", &label, if target.primary { "primary key" } else { "unique" })
-                })
-                .collect();
-            found.retain(|choice| choice.label.to_lowercase().contains(typed));
-            found
-        }
+        (Sheet::Keys, grid::KEY_TARGET, _) => targets
+            .iter()
+            .filter_map(|target| {
+                let label = grid::target_label(draft, &target.schema, &target.table, &target.columns);
+                let fits = label.to_lowercase().contains(typed) || full(target).to_lowercase().contains(typed);
+                fits.then(|| choice("Points to", &label, if target.primary { "primary key" } else { "unique" }))
+            })
+            .collect(),
         (Sheet::Keys, grid::OVER, _) => {
             let (before, part) = last_part(typed);
             let taken: Vec<String> = before.split(',').map(|name| name.trim().to_lowercase()).collect();

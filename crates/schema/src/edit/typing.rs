@@ -86,7 +86,8 @@ impl EditSchemaTab {
             },
             _ => return,
         };
-        self.cursor.says = None;
+        // Why this cell's last text wasn't kept stays said over it.
+        self.cursor.says.take_if(|(cell, _)| *cell != at);
         let had = self.text_at(at);
         let shown = if typed.is_none() { had.clone() } else { String::new() };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(shown));
@@ -184,6 +185,8 @@ impl EditSchemaTab {
         cx.notify();
         let value = field.input.read(cx).value().trim().to_string();
         let at = self.cursor.at;
+        // Said again below if it still can't be kept.
+        self.cursor.says.take_if(|(cell, _)| *cell == at);
         if !self.editable() {
             return true;
         }

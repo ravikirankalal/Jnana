@@ -54,7 +54,10 @@ impl EditSchemaTab {
                 "left" => self.cursor.at.cell = at.cell.saturating_sub(1),
                 "right" => self.cursor.at.cell = (at.cell + 1).min(grid::width(at.sheet) - 1),
                 "enter" | "space" if toggle => self.turn(cx),
-                "enter" | "f2" => self.open(None, window, cx),
+                "enter" | "f2" => {
+                    self.cursor.says = says;
+                    self.open(None, window, cx);
+                }
                 "backspace" | "delete" | "tab" => return,
                 "escape" if self.applying.guard_open => self.applying.guard_open = false,
                 "escape" => return,

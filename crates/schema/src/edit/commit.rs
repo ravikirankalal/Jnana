@@ -12,7 +12,10 @@ fn no_target(value: &str) -> String {
 
 /// The target called `label`, with the rules of `was`.
 fn target(draft: &Draft, targets: &[KeyTarget], label: &str, was: Option<&ForeignRef>) -> Option<ForeignRef> {
-    let found = targets.iter().find(|target| grid::target_label(draft, &target.schema, &target.table, &target.columns).eq_ignore_ascii_case(label))?;
+    let found = targets.iter().find(|target| {
+        grid::target_label(draft, &target.schema, &target.table, &target.columns).eq_ignore_ascii_case(label)
+            || super::offers::full(target).eq_ignore_ascii_case(label)
+    })?;
     Some(ForeignRef {
         schema: found.schema.clone(),
         table: found.table.clone(),

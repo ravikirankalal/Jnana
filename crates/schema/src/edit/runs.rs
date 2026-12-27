@@ -111,7 +111,7 @@ impl EditSchemaTab {
             let found = effects.find(|effect| {
                 matches!(effect, Effect::WillBeRefused { column: c, .. } | Effect::WontConvert { column: c, .. } if *c == column)
             })?;
-            Some(words::effect(found, plan.all_or_nothing).1)
+            Some(words::effect(found, plan).1)
         });
         if refused.is_some() {
             return refused;
@@ -123,7 +123,7 @@ impl EditSchemaTab {
             let deletes = plan.and_then(|plan| {
                 let effects = plan.steps.iter().flat_map(|step| &step.effects);
                 let found = effects.into_iter().find(|effect| matches!(effect, Effect::DeletesValues { column: c, .. } if c == column))?;
-                Some(words::effect(found, plan.all_or_nothing).1)
+                Some(words::effect(found, plan).1)
             });
             if deletes.is_some() {
                 return deletes;
@@ -134,7 +134,7 @@ impl EditSchemaTab {
         }
         let plan = plan?;
         let own = plan.steps.iter().find(|step| step.lines == [line])?;
-        own.effects.first().map(|effect| words::effect(effect, plan.all_or_nothing).1)
+        own.effects.first().map(|effect| words::effect(effect, plan).1)
     }
 
     fn waiting_words(&self) -> String {
@@ -150,12 +150,18 @@ impl EditSchemaTab {
             drawn = drawn.does(kind, words);
         }
         for effect in &step.effects {
-            let (tone, words) = words::effect(effect, shown.plan.all_or_nothing);
+            let (tone, words) = words::effect(effect, shown.plan);
             drawn = drawn.warns(tone, words);
             if let Effect::DeletesValues { column, .. } = effect {
                 for (tone, words) in self.goes_with(column, cx) {
                     drawn = drawn.warns(tone, words);
                 }
+            }
+        }
+        // What the server said about it, in its words: no failure.
+        if shown.states.is_some() {
+            for (_, message) in self.applying.heard.iter().filter(|(step, _)| *step == n) {
+                drawn = drawn.warns(Tone::Muted, message.clone());
             }
         }
         if step.unbounded_wait {
@@ -354,7 +360,7 @@ impl EditSchemaTab {
         if narrow {
             let worst = plan.steps.iter().flat_map(|step| &step.effects).find(|effect| matches!(effect, Effect::DeletesValues { .. }));
             if let Some(effect) = worst.or_else(|| plan.steps.iter().flat_map(|step| &step.effects).next()) {
-                return Some(words::effect(effect, plan.all_or_nothing));
+                return Some(words::effect(effect, plan));
             }
         }
         words::before_running(plan.engine, &draft.base().version, plan.all_or_nothing, plan.steps.len()).map(|words| (Tone::Muted, words))

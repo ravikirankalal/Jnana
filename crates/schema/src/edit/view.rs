@@ -21,6 +21,7 @@ use jnana_ui::system::{
     Caption, EmptyState, ErrorNote, IconButton, LoadingRow, PanelFilterField, SegmentedChoice, Tag, Tone,
 };
 
+use super::grid::{self, Sheet};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 
 /// Below this the table and what runs take turns.
@@ -110,7 +111,20 @@ impl EditSchemaTab {
         for (n, words) in self.reading.notes.iter().enumerate() {
             notes.push(Caption::new(SharedString::from(format!("edit-schema-note-{n}")), words.clone()).into_any_element());
         }
+        for (n, words) in self.applying.differs.iter().enumerate() {
+            notes.push(Caption::new(SharedString::from(format!("edit-schema-differs-{n}")), words.clone()).into_any_element());
+        }
         notes
+    }
+
+    /// A new table opens with its name open to be typed, unless the keyboard
+    /// is somewhere else (a dialog, another field).
+    fn offer_the_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.focused(cx).is_some() && !self.focus.contains_focused(window, cx) {
+            return;
+        }
+        self.cursor.at = grid::at(Sheet::Table, 0, grid::TABLE_NAME);
+        self.open(None, window, cx);
     }
 
     /// What stands in place of the page while there is no table to show.
@@ -198,6 +212,11 @@ impl Render for EditSchemaTab {
         if !self.drawn {
             self.drawn = true;
             cx.defer_in(window, |this, _, cx| this.read(cx));
+        }
+        let unnamed = self.draft.as_ref().is_some_and(|draft| draft.name().is_empty());
+        if !self.name_offered && self.reading.done && self.is_new_table() && unnamed {
+            self.name_offered = true;
+            cx.defer_in(window, |this, window, cx| this.offer_the_name(window, cx));
         }
         let path = self.path_row(cx);
         let (notes, body) = match self.instead(cx) {

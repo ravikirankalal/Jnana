@@ -31,7 +31,7 @@ pub(super) struct Run {
     pub phase: Phase,
     pub stopping: bool,
     stop: Rc<dyn Fn(&mut App) -> bool>,
-    _tasks: [Task<()>; 2],
+    _task: Task<()>,
 }
 
 #[derive(Default)]
@@ -41,6 +41,10 @@ pub(super) struct Applying {
     pub last: Option<(AlterPlan, ApplyReport)>,
     /// What is said at the bar after a run or instead of one.
     pub said: Option<(Tone, SharedString)>,
+    /// What the server said about each statement of the last run.
+    pub heard: Vec<(usize, String)>,
+    /// What the server made otherwise than asked.
+    pub differs: Vec<String>,
     pub guard_open: bool,
     /// Apply was pressed without a session: it runs once there is one.
     waiting: bool,
@@ -65,6 +69,8 @@ impl Applying {
     pub(super) fn forget(&mut self) {
         self.last = None;
         self.said = None;
+        self.heard.clear();
+        self.differs.clear();
         self.guard_open = false;
     }
 
@@ -224,19 +230,31 @@ impl EditSchemaTab {
         self.applying.forget();
         let title = self.full_title();
         let Running { events: mut heard, report, stop } = self.server.apply(self.connection, plan.clone(), cx.entity_id(), title, cx);
-        let events = cx.spawn(async move |this, cx| {
-            while let Some(event) = heard.recv().await {
-                if this.update(cx, |this, cx| this.heard_of_run(event, cx)).is_err() {
-                    break;
+        // One task, so that what was sent before the report is heard before it.
+        let task = cx.spawn(async move |this, cx| {
+            let mut report = report;
+            loop {
+                tokio::select! {
+                    biased;
+                    Some(event) = heard.recv() => {
+                        if this.update(cx, |this, cx| this.heard_of_run(event, cx)).is_err() {
+                            break;
+                        }
+                    }
+                    report = &mut report => {
+                        _ = this.update(cx, |this, cx| {
+                            while let Ok(event) = heard.try_recv() {
+                                this.heard_of_run(event, cx);
+                            }
+                            this.finish(report, cx);
+                        });
+                        break;
+                    }
                 }
             }
         });
-        let done = cx.spawn(async move |this, cx| {
-            let report = report.await;
-            _ = this.update(cx, |this, cx| this.finish(report, cx));
-        });
         let states = vec![StepState::NotRun; plan.steps.len()];
-        self.applying.run = Some(Run { plan, states, phase: Phase::Queued, stopping: false, stop, _tasks: [events, done] });
+        self.applying.run = Some(Run { plan, states, phase: Phase::Queued, stopping: false, stop, _task: task });
         cx.notify();
     }
 
@@ -251,6 +269,7 @@ impl EditSchemaTab {
                     *held = state;
                 }
             }
+            ApplyEvent::Said { index, messages } => self.applying.heard.extend(messages.into_iter().map(|message| (index, message))),
         }
         cx.notify();
     }
@@ -287,7 +306,9 @@ impl EditSchemaTab {
                 let count = words::users_changes(&plan);
                 changed_from = Some(self.name.clone());
                 self.name = plan.table.clone().into();
-                self.draft = None;
+                // Kept until the table is read, to tell what was made otherwise.
+                self.applied = self.draft.take();
+                self.ran = report.done_lines(&plan);
                 self.history.clear();
                 self.checks.clear();
                 self.plan = None;

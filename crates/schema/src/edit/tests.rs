@@ -17,7 +17,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, EntityId, SharedString, TestAppContext, VisualTestContext, px, size};
 use jnana_connections::{ConnectionRegistry, ProfileStore};
 use jnana_db::alter::{
-    AlterPlan, ApplyOutcome, ApplyReport, CheckAnswer, Dependent, DependentKind, Draft, DraftCheck,Identity,KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
+    AlterPlan, ApplyEvent, ApplyOutcome,ApplyReport, CheckAnswer, Dependent, DependentKind, Draft, DraftCheck,Identity,KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
     StepState, TableSchema,
 };
 use jnana_db::{ConnectionProfile, Engine, Environment, MetaError};
@@ -38,6 +38,8 @@ struct Shop {
     answer: RefCell<Option<oneshot::Sender<ApplyReport>>>,
     taken: Cell<bool>,
     steps: Cell<usize>,
+    events: RefCell<Option<mpsc::UnboundedSender<ApplyEvent>>>,
+    targets: RefCell<Vec<KeyTarget>>,
 }
 
 fn ready<T: 'static>(value: T) -> Option<Read<T>> {
@@ -59,7 +61,7 @@ impl Server for Shop {
     }
 
     fn key_targets(&self, _: Uuid, _: &App) -> Option<Read<Vec<KeyTarget>>> {
-        ready(Vec::new())
+        ready(self.targets.borrow().clone())
     }
 
     fn name_taken(&self, _: Uuid, _: &str, _: &str, _: &App) -> Option<Answer<Result<bool, MetaError>>> {
@@ -72,7 +74,8 @@ impl Server for Shop {
 
     fn apply(&self, _: Uuid, plan: AlterPlan, _: EntityId, _: SharedString, _: &mut App) -> Running {
         self.applied.borrow_mut().push(plan.script());
-        let (_, events) = mpsc::unbounded_channel();
+        let (sender, events) = mpsc::unbounded_channel();
+        *self.events.borrow_mut() = Some(sender);
         let (answer, report) = oneshot::channel();
         *self.answer.borrow_mut() = Some(answer);
         let steps = plan.steps.len();
@@ -347,6 +350,94 @@ fn what_goes_with_a_dropped_column_and_what_refuses_it_are_said(cx: &mut TestApp
         .filter_map(|id| p.there(&id).then(|| p.said(&id)))
         .collect();
     assert!(warnings.iter().any(|words| words == refused), "the statement warns {warnings:?}");
+}
+
+/// A page over a server that offers couriers' key.
+fn with_couriers(cx: &mut TestAppContext) -> Page {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    *p.shop.targets.borrow_mut() =
+        vec![KeyTarget { schema: "public".into(), table: "couriers".into(), columns: vec!["id".into()], types: vec!["bigint".into()], primary: true }];
+    p.tab.update(&mut p.vcx, |tab, cx| tab.refresh(cx));
+    p.frames();
+    p
+}
+
+#[gpui_kit::test]
+fn a_target_typed_with_its_schema_is_found(cx: &mut TestAppContext) {
+    let mut p = with_couriers(cx);
+    p.double_click(&cell(1, 5));
+    p.input("public.cour");
+    p.press("enter");
+    p.press("escape");
+    assert!(p.said(&cell(1, 5)).starts_with("Points to: couriers.id"), "{:?}", p.said(&cell(1, 5)));
+}
+
+#[gpui_kit::test]
+fn a_text_that_is_no_target_is_not_dropped_without_a_word(cx: &mut TestAppContext) {
+    let mut p = with_couriers(cx);
+    p.double_click(&cell(1, 5));
+    p.input("nowhere");
+    p.press("enter");
+    p.press("enter");
+    p.press("escape");
+    let said = p.said(&cell(1, 5));
+    assert!(said.contains("No key can point to “nowhere”"), "the cell says {said:?}");
+}
+
+#[gpui_kit::test]
+fn a_new_table_opens_with_its_name_to_be_typed(cx: &mut TestAppContext) {
+    let context = TableSchema { name: String::new(), columns: Vec::new(), keys: Vec::new(), ..orders(Rights::Allowed) };
+    let mut p = page_of(cx, "", context, None);
+    assert!(p.there("edit-schema-open"));
+    p.input("gifts");
+    p.press("tab");
+    assert_eq!(p.tab.read_with(&p.vcx, |tab, _| tab.title()), "gifts");
+}
+
+/// What the server did otherwise, and what it said, stay to be read after the
+/// run until the next edit.
+#[gpui_kit::test]
+fn what_the_server_said_and_made_otherwise_stays_until_the_next_edit(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(1, 2));
+    p.input("numeric(12,2)");
+    p.press("enter");
+    p.press("escape");
+    p.press("escape");
+    p.click("edit-schema-bar-apply");
+    let mut now = orders(Rights::Allowed);
+    now.columns[1].type_sql = "numeric(12,4)".into();
+    *p.shop.table.borrow_mut() = Some(now);
+    let events = p.shop.events.borrow().clone().expect("running");
+    assert!(events.send(ApplyEvent::Said { index: 0, messages: vec!["the value was rounded".into()] }).is_ok());
+    let answer = p.shop.answer.borrow_mut().take().expect("running");
+    let done = StepState::Done { elapsed: Duration::ZERO };
+    assert!(answer.send(ApplyReport { outcome: ApplyOutcome::Applied, steps: vec![done], left_over: None }).is_ok());
+    p.frames();
+    assert_eq!(p.said("edit-schema-bar-says"), "Applied 1 change.");
+    let differs = p.said("edit-schema-differs-0");
+    assert!(differs.starts_with("total was made differently: the server has numeric(12,4)"), "{differs:?}");
+    let under: Vec<String> = (0..4)
+        .map(|n| format!("edit-schema-plan-warns-0-{n}"))
+        .filter_map(|id| p.there(&id).then(|| p.said(&id)))
+        .collect();
+    assert!(under.iter().any(|said| said == "the value was rounded"), "under the statement: {under:?}");
+    p.click(&cell(2, 3));
+    assert!(!p.there("edit-schema-differs-0"), "gone with the next edit");
+}
+
+#[gpui_kit::test]
+fn a_type_postgres_wont_convert_is_said_beforehand(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(2, 2));
+    p.input("integer");
+    p.press("enter");
+    let warnings: Vec<String> = (0..3)
+        .map(|n| format!("edit-schema-plan-warns-0-{n}"))
+        .filter_map(|id| p.there(&id).then(|| p.said(&id)))
+        .collect();
+    let words = "PostgreSQL can't turn text into integer by itself; it needs a USING, which can be run in a terminal.";
+    assert!(warnings.iter().any(|said| said == words), "the statement warns {warnings:?}");
 }
 
 #[gpui_kit::test]
