@@ -4505,6 +4505,7 @@ dependencies = [
  "jnana-mocks",
  "jnana-query",
  "jnana-report",
+ "jnana-schema",
  "jnana-scripts",
  "jnana-terminal",
  "jnana-ui",

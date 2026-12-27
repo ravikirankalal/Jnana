@@ -60,6 +60,8 @@ pub enum TabKind {
     File,
     Table,
     Terminal,
+    /// A table's schema (phase 34): the table's hue, told apart by its icon.
+    Schema,
 }
 
 impl TabKind {
@@ -71,7 +73,7 @@ impl TabKind {
         let hue = match self {
             TabKind::Scratch => theme.foreground,
             TabKind::Query | TabKind::File => crate::Accent::TabQuery.color(cx),
-            TabKind::Table => crate::Accent::TabTable.color(cx),
+            TabKind::Table | TabKind::Schema => crate::Accent::TabTable.color(cx),
             TabKind::Terminal => crate::Accent::TabTerminal.color(cx),
         };
         // In Oklab: the kit's `mix` moves the hue by `factor` toward the

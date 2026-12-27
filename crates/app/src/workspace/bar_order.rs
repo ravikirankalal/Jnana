@@ -1,8 +1,8 @@
 //! One order for a connection's tab bar (the user, 16 Dec: "the terminal
 //! tabs are sticking to the right. Make them behave like regular tabs").
 //!
-//! After the pinned scratch tab, query, file, table and terminal tabs share
-//! one list, in the order they opened: a new tab goes after the bar's last
+//! After the pinned scratch tab, query, file, table, terminal and schema tabs
+//! share one list, in the order they opened: a new tab goes after the bar's last
 //! tab, whatever its kind. The bar, its clicks, ⌘⇧[ ⌘⇧], the tab list,
 //! Close tabs to the right and session.txt all read this order.
 //!
@@ -21,6 +21,7 @@ use super::Workspace;
 pub(crate) enum BarTab {
     Query(Entity<QueryTab>),
     Terminal(Entity<jnana_terminal::TerminalTab>),
+    Schema(Entity<jnana_schema::SchemaTab>),
 }
 
 impl BarTab {
@@ -28,6 +29,7 @@ impl BarTab {
         match self {
             BarTab::Query(t) => t.entity_id(),
             BarTab::Terminal(t) => t.entity_id(),
+            BarTab::Schema(t) => t.entity_id(),
         }
     }
 }
@@ -168,6 +170,7 @@ impl Workspace {
             items.extend(conn.queries.iter().map(|q| (q.entity_id(), BarTab::Query(q.clone()))));
         }
         items.extend(self.terminals_of(connection).into_iter().map(|t| (t.entity_id(), BarTab::Terminal(t))));
+        items.extend(self.schemas_of(connection).into_iter().map(|t| (t.entity_id(), BarTab::Schema(t))));
         let order = self.bar_order.get(&connection).map(Vec::as_slice).unwrap_or_default();
         in_order(items, order)
     }
@@ -227,6 +230,11 @@ impl Workspace {
             BarTab::Terminal(t) => {
                 let t = t.clone();
                 self.select_terminal(&t, window, cx);
+                self.user_acted(cx);
+            }
+            BarTab::Schema(t) => {
+                let t = t.clone();
+                self.select_schema(&t, window, cx);
                 self.user_acted(cx);
             }
         }

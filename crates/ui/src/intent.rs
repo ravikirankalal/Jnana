@@ -12,6 +12,8 @@ use uuid::Uuid;
 pub enum Intent {
     /// Open (or bring forward) the table tab of a table.
     OpenTable { connection: Uuid, schema: SharedString, name: SharedString },
+    /// Open (or bring forward) the schema tab of a table or view.
+    OpenSchema { connection: Uuid, schema: SharedString, name: SharedString },
     /// A new query tab on `connection` holding `sql`; `run` runs it at once.
     OpenSql { connection: Uuid, sql: String, run: bool },
     /// Open a script file, on `connection` when given.

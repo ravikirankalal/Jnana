@@ -331,3 +331,16 @@ fn the_context_menu_offers_a_query_on_the_table_and_quotes_its_name(cx: &mut Tes
     tree.press(cx, "secondary-shift-c");
     assert_eq!(tree.clipboard(cx).as_deref(), Some(r#"public."Order Items""#));
 }
+
+#[gpui_kit::test]
+fn the_context_menu_opens_a_tables_schema(cx: &mut TestAppContext) {
+    let tree = boot(cx, Engine::Postgres, shop());
+    let row = tree.row(cx, "orders");
+    tree.act(cx, |window, cx| window.right_click(row, cx));
+    tree.intents.borrow_mut().clear();
+    tree.click_label(cx, "Open schema");
+    let asked = tree.intents.borrow().iter().any(
+        |i| matches!(i, Intent::OpenSchema { connection, schema, name } if *connection == tree.id && schema.as_ref() == "public" && name.as_ref() == "orders"),
+    );
+    assert!(asked, "{:?}", tree.intents.borrow());
+}

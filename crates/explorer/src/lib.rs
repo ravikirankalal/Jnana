@@ -807,6 +807,12 @@ impl Explorer {
         cx.emit(Intent::OpenTable { connection, schema: obj.schema.into(), name: obj.name.into() });
     }
 
+    /// Opens the table's schema tab (or brings it forward).
+    fn open_schema(&mut self, node: &SharedString, cx: &mut Context<Self>) {
+        let Some((connection, obj)) = self.object(node, cx) else { return };
+        cx.emit(Intent::OpenSchema { connection, schema: obj.schema.into(), name: obj.name.into() });
+    }
+
     fn copy(&self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
         let text = match self.nodes.get(node) {
             Some(Node::Object { .. } | Node::Absent { .. }) => {
@@ -1498,6 +1504,7 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
                 .disabled(absent),
         )
         .item(item(format!("New query on {name}").into(), |this, node, cx| this.new_query_on(node, cx)).disabled(absent))
+        .item(item("Open schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))
         .separator()
         .item(item("Copy name".into(), |this, node, cx| this.copy(node, false, cx)).action(Box::new(CopyName)))
         .item(item("Copy qualified name".into(), |this, node, cx| this.copy(node, true, cx)).action(Box::new(CopyQualifiedName)))

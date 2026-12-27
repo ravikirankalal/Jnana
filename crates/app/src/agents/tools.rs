@@ -342,6 +342,10 @@ async fn run_free(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
 }
 
 async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // Phase 34: no tool works in a schema tab.
+    if let Some(refusal) = cx.update(|cx| super::schema_tabs::refusal(client, args, false, t, cx)) {
+        return Err(refusal);
+    }
     // 17b: codemode, and wait or stop on a code run.
     if let Some(res) = Box::pin(super::code::intercept(client, tool, args, t, cx)).await {
         return res;
@@ -371,6 +375,10 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
 
 /// Each tool's own run.
 async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // A table's name no other tab has now means its schema tab.
+    if let Some(refusal) = cx.update(|cx| super::schema_tabs::refusal(client, args, true, t, cx)) {
+        return Err(refusal);
+    }
     match tool {
         "list_connections" => Ok(cx.update(|cx| list_connections(client, cx))),
         // 17g: names the session (the gate before every other tool is the hub's).

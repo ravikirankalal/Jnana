@@ -36,6 +36,7 @@ use super::{ShellCommand, Workspace};
 enum Pick {
     Query(Entity<QueryTab>),
     Terminal(Entity<jnana_terminal::TerminalTab>),
+    Schema(Entity<jnana_schema::SchemaTab>),
 }
 
 #[derive(Clone)]
@@ -63,6 +64,17 @@ impl Workspace {
                     rows.push(self.terminal_row(&term, other_front, cx));
                     continue;
                 }
+                BarTab::Schema(schema) => {
+                    rows.push(ListRow {
+                        title: schema.read(cx).full_title(),
+                        icon: AppIcon::SchemaMap,
+                        kind: TabKind::Schema,
+                        front: other_front == Some(schema.entity_id().as_u64()),
+                        mark: None,
+                        pick: Pick::Schema(schema.clone()),
+                    });
+                    continue;
+                }
             };
             let q = &q;
             let t = q.read(cx);
@@ -76,8 +88,13 @@ impl Workspace {
             } else {
                 (AppIcon::Query, TabKind::Query)
             };
+            // Beside its schema tab, a table tab says which it is.
+            let title = match t.home_target() {
+                Some(target) if self.has_schema_tab(conn.id, target, cx) => format!("{}, rows", t.title()).into(),
+                _ => t.title(),
+            };
             rows.push(ListRow {
-                title: t.title(),
+                title,
                 icon,
                 kind,
                 front: front_query.as_ref() == Some(q),
@@ -118,6 +135,7 @@ impl Workspace {
                 }
             }
             Pick::Terminal(t) => self.select_terminal(t, window, cx),
+            Pick::Schema(t) => self.select_schema(t, window, cx),
         }
     }
 
@@ -134,6 +152,7 @@ impl Workspace {
             match tab {
                 BarTab::Query(q) => self.request_close_query_tab(&q, window, cx),
                 BarTab::Terminal(t) => self.request_close_terminal(&t, window, cx),
+                BarTab::Schema(t) => self.close_schema(&t, window, cx),
             }
         }
     }
@@ -260,6 +279,7 @@ fn tab_list_menu(
             let ws = ws.clone();
             let icon = match &c {
                 Closed::Table { .. } => AppIcon::Table,
+                Closed::Schema { .. } => AppIcon::SchemaMap,
                 Closed::File(_) => AppIcon::Scripts,
                 Closed::Text(_) => AppIcon::Query,
             };
@@ -290,7 +310,7 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
         let table_front = front.as_ref().is_some_and(|t| t.read(cx).is_table_tab());
         let (others, right) = match (w.conns.active(), &front) {
             (Some(conn), Some(front)) => {
-                let others = conn.queries.iter().any(|q| q != front);
+                let others = conn.queries.iter().any(|q| q != front) || !w.schemas_of(conn.id).is_empty();
                 let right = !w.tabs_right_of(conn.id, front).is_empty();
                 (others, right)
             }

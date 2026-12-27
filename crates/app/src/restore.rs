@@ -89,6 +89,9 @@ pub enum SavedTab {
     Terminal { id: Uuid, last_agent: Option<LastAgent>, open_writes: Option<usize> },
     /// An untitled query tab's text, kept as a draft file (14l).
     Draft(PathBuf),
+    /// A table's schema tab (phase 34). A Jnana that doesn't know it skips
+    /// its line.
+    Schema { schema: String, name: String },
 }
 
 impl SavedTab {
@@ -295,6 +298,7 @@ fn tab_lines(out: &mut String, c: &SavedConnection) {
         match tab {
             SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
             SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path.display())),
+            SavedTab::Schema { schema, name } => out.push_str(&format!("schema {} {schema}\t{name}\n", c.id)),
             SavedTab::Table { schema, name, state } => {
                 out.push_str(&format!("table {} {schema}\t{name}", c.id));
                 // The state line has tabs of its own: the rest of the line, verbatim.
@@ -426,7 +430,7 @@ impl SessionFile {
                         r.front = shift(r.front, r.saved.tabs.len());
                     }
                 }
-                "file" | "draft" | "table" | "terminal" => {
+                "file" | "draft" | "table" | "terminal" | "schema" => {
                     let Some((id, value)) = rest.split_once(' ') else { continue };
                     let Ok(id) = id.parse::<Uuid>() else { continue };
                     let Some(tab) = parse_tab(kind, value) else { continue };
@@ -528,6 +532,10 @@ fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
     Some(match kind {
         "file" => SavedTab::File(PathBuf::from(value)),
         "draft" => SavedTab::Draft(PathBuf::from(value)),
+        "schema" => {
+            let (schema, name) = value.split_once('\t').filter(|(s, n)| !s.is_empty() && !n.is_empty())?;
+            SavedTab::Schema { schema: schema.into(), name: name.into() }
+        }
         "terminal" => {
             let mut fields = value.split('\t');
             let id = fields.next()?.trim().parse::<Uuid>().ok()?;

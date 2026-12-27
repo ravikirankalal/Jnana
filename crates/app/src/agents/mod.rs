@@ -61,6 +61,7 @@ pub mod identity;
 mod names;
 mod object_tools;
 mod result_tools;
+mod schema_tabs;
 mod table_tools;
 pub mod tab_state;
 pub mod table_end;

@@ -1,8 +1,9 @@
 //! Phase 21 shortcuts (docs/PHASE21.md): ⌘⇧T reopens the tab closed last
 //! on the current connection, and ⌃⌘1–9 switch to connection N.
 //!
-//! Reopen is for this session only and covers query tabs: a file tab
-//! reopens its file, an untitled tab its text, a table tab its table. A
+//! Reopen is for this session only and covers query and schema tabs: a file
+//! tab reopens its file, an untitled tab its text, a table tab its table, a
+//! schema tab its table's schema. A
 //! closed terminal's blocks are forgotten when it closes, so it isn't
 //! offered: a new empty terminal would not be the tab that was closed.
 
@@ -24,6 +25,7 @@ pub(crate) enum Closed {
     File(PathBuf),
     Text(String),
     Table { schema: String, name: String },
+    Schema { schema: String, name: String },
 }
 
 impl Closed {
@@ -33,6 +35,7 @@ impl Closed {
         match self {
             Closed::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
             Closed::Table { name, .. } => name.clone(),
+            Closed::Schema { name, .. } => format!("{name}, schema"),
             Closed::Text(text) => {
                 let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
                 let short: String = line.chars().take(40).collect();
@@ -59,7 +62,17 @@ impl Workspace {
             }
             Closed::Text(text)
         };
-        let id = tab.entity_id();
+        self.push_closed(connection, tab.entity_id(), closed);
+    }
+
+    /// Notes schema tab `tab` as closed, before it goes.
+    pub(super) fn note_closed_schema(&mut self, tab: &Entity<jnana_schema::SchemaTab>, cx: &mut Context<Self>) {
+        let t = tab.read(cx);
+        let closed = Closed::Schema { schema: t.schema().to_string(), name: t.name().to_string() };
+        self.push_closed(t.connection(), tab.entity_id(), closed);
+    }
+
+    fn push_closed(&mut self, connection: Uuid, id: gpui_kit::EntityId, closed: Closed) {
         let at = self.bar_tabs(connection).iter().position(|t| t.entity_id() == id).unwrap_or(usize::MAX);
         self.closed_tabs.push((connection, closed));
         self.closed_at.push(at);
@@ -116,6 +129,7 @@ impl Workspace {
     fn reopen_now(&mut self, connection: Uuid, closed: Closed, window: &mut Window, cx: &mut Context<Self>) {
         match closed {
             Closed::Table { schema, name } => self.open_table(connection, schema.into(), name.into(), window, cx),
+            Closed::Schema { schema, name } => self.open_schema_tab(connection, schema.into(), name.into(), window, cx),
             Closed::File(path) if path.is_file() => {
                 let tab = scripts::open_file_tab(&path, connection, window, cx);
                 self.add_tab(connection, tab, window, cx);
