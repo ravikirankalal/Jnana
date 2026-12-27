@@ -110,11 +110,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the page in front whether its panel is in sight, which is what
-    /// ⌘↵ goes by.
+    /// Tells each page whether its statements are in sight, which is what ⌘↵
+    /// goes by. A tab behind is told they are not, so that one which comes
+    /// forward untold shows them before it sends anything.
     pub(super) fn sync_page_panel(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.front_edit() {
-            let shown = self.page_panel_shown(tab.entity_id(), cx);
+        let front = self.front_edit();
+        for tab in self.edit_tabs() {
+            let shown = front.as_ref() == Some(&tab) && self.page_panel_shown(tab.entity_id(), cx);
             tab.update(cx, |tab, cx| tab.set_panel_shown(shown, cx));
         }
     }

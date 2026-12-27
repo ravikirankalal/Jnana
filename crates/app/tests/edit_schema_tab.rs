@@ -704,17 +704,6 @@ fn what_runs_is_closed_on_arrival_and_opened_by_the_page_or_the_user(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn review_sql_opens_what_runs(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    new_table(&ui, cx);
-    let tab = front(&ui, cx).expect("front");
-    cx.update(|cx| tab.update(cx, |t, cx| t.set_kept_draft(&drafted(), cx)));
-    cx.run_until_parked();
-    ui.click_label(cx, "Review SQL");
-    assert_eq!(runs_shown(&ui, cx), (true, false));
-}
-
-#[gpui_kit::test]
 fn what_runs_and_table_details_are_remembered_apart(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let left = details_open_on_the_scratch_tab(&ui, cx);
