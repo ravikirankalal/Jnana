@@ -241,10 +241,33 @@ pub enum AppIcon {
     Identity,
     /// Something sent: Lucide send.
     Send,
+
+    // Editing a schema (board "edit-schema", phase 35).
+    /// Drop a column, a key or an index: Lucide trash. ([`AppIcon::Delete`]
+    /// is the minus beside a count of deleted rows, no command.)
+    Drop,
+    /// A foreign key: Lucide key-square, a key like [`AppIcon::PrimaryKey`]
+    /// with another head, so the two tell apart without their colours.
+    ForeignKey,
+    /// An index: Lucide list-ordered.
+    Index,
+    /// A rule that values differ: Lucide equal-not.
+    Unique,
+    /// Rules a row is checked against: Lucide list-checks.
+    Checks,
+    /// What a column holds: text (Lucide type), numbers (hash), true or false
+    /// (toggle-left), dates and times (calendar), what programs read (binary)
+    /// and any other type (shapes).
+    HoldsText,
+    HoldsNumbers,
+    HoldsTruth,
+    HoldsTimes,
+    HoldsStructure,
+    HoldsOther,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 108] = [
+    pub const ALL: [AppIcon; 119] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -353,6 +376,17 @@ impl AppIcon {
         Self::Identity,
         Self::Send,
         Self::Delete,
+        Self::Drop,
+        Self::ForeignKey,
+        Self::Index,
+        Self::Unique,
+        Self::Checks,
+        Self::HoldsText,
+        Self::HoldsNumbers,
+        Self::HoldsTruth,
+        Self::HoldsTimes,
+        Self::HoldsStructure,
+        Self::HoldsOther,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -537,6 +571,17 @@ impl IconNamed for AppIcon {
             Self::Identity => Lucide::FingerprintPattern,
             Self::Send => Lucide::Send,
             Self::Delete => Lucide::Minus,
+            Self::Drop => Lucide::Trash,
+            Self::ForeignKey => Lucide::KeySquare,
+            Self::Index => Lucide::ListOrdered,
+            Self::Unique => Lucide::EqualNot,
+            Self::Checks => Lucide::ListChecks,
+            Self::HoldsText => Lucide::Type,
+            Self::HoldsNumbers => Lucide::Hash,
+            Self::HoldsTruth => Lucide::ToggleLeft,
+            Self::HoldsTimes => Lucide::Calendar,
+            Self::HoldsStructure => Lucide::Binary,
+            Self::HoldsOther => Lucide::Shapes,
         };
         lucide.path()
     }

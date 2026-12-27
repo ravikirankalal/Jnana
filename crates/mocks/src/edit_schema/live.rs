@@ -1,12 +1,12 @@
 //! The first state of board `edit-schema`, which can be used: cells are edited
 //! with the keys of the grid, types, keys and columns are chosen from a list,
-//! lines are dropped at their end or from their menu, and what runs is
-//! reviewed and applied in the panel at the right. Only what it takes to judge
-//! the page by hand; nothing is sent.
+//! lines are dropped at their end or from their menu, each kind of key has its
+//! tab, and what runs is reviewed and applied in the panel at the right. Only
+//! what it takes to judge the page by hand; nothing is sent.
 //!
 //! Not here: how it looks (`jnana_ui::system`), the table, its SQL and what
-//! will be refused (`draft`), the other states (the parent), and the page's
-//! real rules (docs/PHASE35.md).
+//! will be refused (`draft`), which types fit (`fits`), the other states (the
+//! parent), and the page's real rules (docs/PHASE35.md).
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline};
@@ -19,13 +19,15 @@ use gpui_kit::{
 };
 use jnana_ui::actions::{DRAFT_BOX_CONTEXT, ToggleDetails};
 use jnana_ui::system::{
-    ApplyBar, ChangePlan, CommitGuard, DraftCell, DraftRow, DraftSheet, DraftStatus, DraftTitle, DraftWidths, MarkKind, OpenCell, PickList, PlanStep, Tone,
+    ApplyBar, ChangePlan, CommitGuard, DraftCell, DraftRow, DraftShare, DraftSheet, DraftStatus, DraftTitle, DraftWidths, MarkKind, OpenCell, PickList, PlanStep,
+    SheetTabs, Tone, TypeFamily,
 };
 
-use super::draft::{At, DEFAULT, Draft, KEY, KIND, Kind, NAME, NOT_NULL, RULES, Refusal, Sheet, TARGET, TARGETS, COMMENT, at, split_type};
+use super::draft::{At, COMMENT, DEFAULT, Draft, KEY, KIND, Kind, METHODS, NAME, NOT_NULL, RULES, Refusal, Sheet, TABS, TARGET, TARGETS, at, split_type};
+use super::fits::{Fit, fit};
 use super::{
-    ALL_OR_NOTHING, AROUND, BEGIN, CHOOSING, COMMIT, Middle, PANEL, PANEL_LEAST, PANEL_MOST, REST, Runs, TYPING, column_headings, default_cell, key_headings, middle,
-    panel, part, tabs,
+    ALL_OR_NOTHING, AROUND, BEGIN, CHOOSING, COMMIT, FIT_WORDS, Middle, PANEL, PANEL_LEAST, PANEL_MOST, REST, Runs, TYPING, column_headings, comment_cell,
+    default_cell, key_headings, key_tabs, key_words, middle, panel, part, tabs, target_cell,
 };
 
 const ID: &str = "es-live-page";
@@ -54,17 +56,27 @@ const TYPES: [(&str, &str); 18] = [
 /// End an entry that isn't whole until numbers are typed for them.
 const NUMBERS: [&str; 2] = ["(n)", "(p,s)"];
 
-/// What fits under a cell; the list says how many more there are.
-const OFFERED: usize = 8;
+const UNPOINTED: &str = "Choose what it points to.";
 
-/// What a cell of the lower sheet says.
+/// What a cell of a key's line says.
 #[derive(Clone, Copy, PartialEq)]
 enum KeyPart {
-    Kind,
     Over,
+    Condition,
     Target,
     Rule,
+    Method,
     Name,
+}
+
+/// The cells of a kind's lines, as [`key_headings`] names them.
+fn key_parts(kind: Kind) -> &'static [KeyPart] {
+    match kind {
+        Kind::Foreign => &[KeyPart::Over, KeyPart::Target, KeyPart::Rule, KeyPart::Name],
+        Kind::Index => &[KeyPart::Over, KeyPart::Method, KeyPart::Name],
+        Kind::Unique | Kind::Primary => &[KeyPart::Over, KeyPart::Name],
+        Kind::Check => &[KeyPart::Condition, KeyPart::Name],
+    }
 }
 
 /// What is offered under a cell.
@@ -73,6 +85,7 @@ enum List {
     Types,
     Targets,
     Rules,
+    Methods,
     Columns,
 }
 
@@ -101,6 +114,8 @@ struct Offer {
     group: String,
     label: String,
     detail: String,
+    family: Option<TypeFamily>,
+    fits: bool,
 }
 
 /// What was applied: the table before it, what was wanted, and the statement
@@ -120,19 +135,20 @@ pub(super) struct Live {
     before: Vec<Draft>,
     after: Vec<Draft>,
     at: At,
+    /// The kind whose tab is in front.
+    front: Kind,
     field: Option<Field>,
     /// The selected line was just added, and goes again if it is left empty.
     pending: bool,
-    /// Why something at a cell wasn't done, and what is said once besides.
+    /// Why something at a cell wasn't done.
     says: Option<(At, String)>,
-    note: Option<&'static str>,
-    /// The foreign keys have lines of their own in the lower sheet.
-    foreign: bool,
     panel: bool,
     width: Option<Pixels>,
+    share: DraftShare,
     guard: bool,
     ran: Option<Ran>,
-    widths: [DraftWidths; 2],
+    /// Of the columns, and of each tab's table.
+    widths: [DraftWidths; 5],
     focus: FocusHandle,
 }
 
@@ -156,13 +172,13 @@ impl Live {
             before: Vec::new(),
             after: Vec::new(),
             at: at(Sheet::Columns, 0, NAME),
+            front: Kind::Foreign,
             field: None,
             pending: false,
             says: None,
-            note: None,
-            foreign: false,
             panel: false,
             width: None,
+            share: DraftShare::default(),
             guard: false,
             ran: None,
             widths: Default::default(),
@@ -180,7 +196,7 @@ impl Live {
         }
         self.before.push(std::mem::replace(&mut self.draft, draft));
         self.after.clear();
-        (self.says, self.note, self.ran, self.guard) = (None, None, None, false);
+        (self.says, self.ran, self.guard) = (None, None, false);
         self.settle();
     }
 
@@ -201,6 +217,9 @@ impl Live {
 
     /// The selection stays on a line that is there.
     fn settle(&mut self) {
+        if self.lines(self.at.sheet) == 0 {
+            self.at = at(Sheet::Columns, 0, NAME);
+        }
         self.at.row = self.at.row.min(self.lines(self.at.sheet).saturating_sub(1));
         self.at.cell = self.at.cell.min(self.stops(self.at.sheet).end - 1);
     }
@@ -223,22 +242,21 @@ impl Live {
         self.open(None, false, window, cx);
     }
 
-    fn add_key(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(kind) = [Kind::Index, Kind::Unique, Kind::Check].get(which).copied() else {
-            self.note = Some("No other table here has a key over several columns to point to.");
-            return cx.notify();
-        };
+    /// A new key of the kind in front, its columns offered at once: it is
+    /// nothing without them.
+    fn add_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.front;
         self.change(cx, |draft| _ = draft.add_key(kind, Vec::new()));
-        self.at = at(Sheet::Keys, self.draft.keys.len() - 1, 1);
+        self.at = at(Sheet::Keys(kind), self.lines(Sheet::Keys(kind)) - 1, 0);
         self.pending = true;
-        // An index is nothing but its columns: they are offered at once.
         self.open(None, true, window, cx);
     }
 
     fn index_on(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(uid) = self.draft.cols.get(row).map(|col| col.uid) else { return };
         self.change(cx, |draft| _ = draft.add_key(Kind::Index, vec![uid]));
-        self.at = at(Sheet::Keys, self.draft.keys.len() - 1, 1);
+        self.front = Kind::Index;
+        self.at = at(Sheet::Keys(Kind::Index), self.lines(Sheet::Keys(Kind::Index)) - 1, 0);
     }
 
     /// Space or a click on Key or Not null.
@@ -255,22 +273,20 @@ impl Live {
         }
         let had = self.base.keys.iter().find(|key| key.kind == Kind::Primary).cloned();
         self.change(cx, |draft| {
-            let Some(at) = draft.keys.iter().position(|key| key.kind == Kind::Primary) else {
+            let Some(place) = draft.keys.iter().position(|key| key.kind == Kind::Primary) else {
                 draft.add_key(Kind::Primary, vec![uid]);
                 return;
             };
-            let key = &mut draft.keys[at];
-            if key.dropped {
-                (key.dropped, key.over) = (false, vec![uid]);
+            if draft.keys[place].dropped {
+                (draft.keys[place].dropped, draft.keys[place].over) = (false, vec![uid]);
             } else if !primary {
-                key.over.push(uid);
+                draft.keys[place].over.push(uid);
             } else {
-                key.over.retain(|over| *over != uid);
-                if key.over.is_empty() {
+                draft.keys[place].over.retain(|over| *over != uid);
+                if draft.keys[place].over.is_empty() {
                     match had {
-                        // It stays in sight, struck through, until it has run.
-                        Some(had) if key.was => *key = super::draft::Key { dropped: true, ..had },
-                        _ => _ = draft.keys.remove(at),
+                        Some(had) if draft.keys[place].was => draft.keys[place] = super::draft::Key { dropped: true, ..had },
+                        _ => _ = draft.keys.remove(place),
                     }
                 }
             }
@@ -278,9 +294,9 @@ impl Live {
     }
 
     /// The line goes: as the server has it, what else was changed in it is
-    /// gone from the draft.
+    /// gone from the draft. One the server doesn't have just goes.
     fn drop_line(&mut self, line: At, cx: &mut Context<Self>) {
-        let (base, foreign) = (self.base.clone(), self.foreign_col(line));
+        let (base, place) = (self.base.clone(), self.place(line));
         self.change(cx, |draft| match line.sheet {
             Sheet::Title => {}
             Sheet::Columns => {
@@ -293,23 +309,19 @@ impl Live {
                     }
                 }
             }
-            Sheet::Keys => match (draft.keys.get(line.row).map(|key| key.uid), foreign) {
-                (Some(uid), _) => match base.keys.iter().find(|key| key.uid == uid) {
-                    Some(was) => draft.keys[line.row] = super::draft::Key { dropped: true, ..was.clone() },
-                    None => _ = draft.keys.remove(line.row),
-                },
-                (None, Some(col)) => {
-                    draft.cols[col].text[TARGET].clear();
-                    draft.cols[col].rule = 0;
+            Sheet::Keys(_) => {
+                let Some(place) = place else { return };
+                match base.key(draft.keys[place].uid) {
+                    Some(was) => draft.keys[place] = super::draft::Key { dropped: true, ..was.clone() },
+                    None => _ = draft.keys.remove(place),
                 }
-                _ => {}
-            },
+            }
         });
     }
 
     /// Takes back all that was changed in a line.
     fn take_back(&mut self, line: At, cx: &mut Context<Self>) {
-        let (base, foreign) = (self.base.clone(), self.foreign_col(line));
+        let (base, place) = (self.base.clone(), self.place(line));
         // An added column goes, and what was made on it.
         if line.sheet == Sheet::Columns && self.draft.cols.get(line.row).is_some_and(|col| !col.was) {
             return self.drop_line(line, cx);
@@ -317,32 +329,31 @@ impl Live {
         self.change(cx, |draft| match line.sheet {
             Sheet::Title => {}
             Sheet::Columns => {
-                if let Some(was) = draft.cols.get(line.row).and_then(|col| base.col(col.uid)) {
-                    draft.cols[line.row] = was.clone();
+                let Some(was) = draft.cols.get(line.row).and_then(|col| base.col(col.uid)) else { return };
+                draft.cols[line.row] = was.clone();
+                // What it points to is a cell of its line.
+                draft.point(was.uid, "");
+                if let Some(key) = base.foreign(was.uid) {
+                    draft.keys.retain(|other| other.uid != key.uid);
+                    draft.keys.insert(0, key.clone());
                 }
             }
-            Sheet::Keys => match (draft.keys.get(line.row).cloned(), foreign) {
-                (Some(key), _) => match base.keys.iter().find(|was| was.uid == key.uid) {
-                    Some(was) => {
-                        draft.keys[line.row] = was.clone();
-                        // One that went with its column comes back with it.
-                        for col in &mut draft.cols {
-                            if let Some(had) = base.col(col.uid).filter(|_| col.dropped && was.over.contains(&col.uid)) {
-                                *col = had.clone();
-                            }
-                        }
+            Sheet::Keys(_) => {
+                let Some(place) = place else { return };
+                let Some(was) = base.key(draft.keys[place].uid) else {
+                    draft.keys.remove(place);
+                    return;
+                };
+                draft.keys[place] = was.clone();
+                // One that went with its column comes back with it.
+                for col in &mut draft.cols {
+                    if col.dropped && was.over.contains(&col.uid)
+                        && let Some(had) = base.col(col.uid)
+                    {
+                        *col = had.clone();
                     }
-                    None => _ = draft.keys.remove(line.row),
-                },
-                (None, Some(at)) => {
-                    let col = &mut draft.cols[at];
-                    let had = base.col(col.uid);
-                    col.text[TARGET] = had.map(|had| had.text[TARGET].clone()).unwrap_or_default();
-                    col.rule = had.map_or(0, |had| had.rule);
-                    col.key_name = had.map(|had| had.key_name.clone()).unwrap_or_default();
                 }
-                _ => {}
-            },
+            }
         });
     }
 
@@ -354,18 +365,11 @@ impl Live {
 
     // --- what the cells hold ------------------------------------------------
 
-    fn key_parts(&self) -> &'static [KeyPart] {
-        match self.foreign {
-            true => &[KeyPart::Kind, KeyPart::Over, KeyPart::Target, KeyPart::Rule, KeyPart::Name],
-            false => &[KeyPart::Kind, KeyPart::Over, KeyPart::Name],
-        }
-    }
-
     fn lines(&self, sheet: Sheet) -> usize {
         match sheet {
             Sheet::Title => 1,
             Sheet::Columns => self.draft.cols.len(),
-            Sheet::Keys => self.draft.keys.len() + if self.foreign { self.draft.foreign().len() } else { 0 },
+            Sheet::Keys(kind) => self.draft.of(kind).len(),
         }
     }
 
@@ -374,14 +378,22 @@ impl Live {
         match sheet {
             Sheet::Title => 0..2,
             Sheet::Columns => NAME..COMMENT + 1,
-            Sheet::Keys => 1..self.key_parts().len(),
+            Sheet::Keys(kind) => 0..key_parts(kind).len(),
         }
     }
 
-    /// The column whose foreign key this line of the lower sheet is.
-    fn foreign_col(&self, line: At) -> Option<usize> {
-        let nth = line.row.checked_sub(self.draft.keys.len()).filter(|_| self.foreign && line.sheet == Sheet::Keys)?;
-        self.draft.foreign().get(nth).copied()
+    /// The place among all keys of the one in this line.
+    fn place(&self, line: At) -> Option<usize> {
+        match line.sheet {
+            Sheet::Keys(kind) => self.draft.of(kind).get(line.row).copied(),
+            _ => None,
+        }
+    }
+
+    /// What a key's cell says, and its key.
+    fn key_cell(&self, at: At) -> Option<(&super::draft::Key, KeyPart)> {
+        let Sheet::Keys(kind) = at.sheet else { return None };
+        Some((&self.draft.keys[self.place(at)?], *key_parts(kind).get(at.cell)?))
     }
 
     fn takes(&self, at: At) -> Takes {
@@ -394,39 +406,38 @@ impl Live {
                 (_, TARGET) => Takes::Chosen(List::Targets),
                 _ => Takes::Text,
             },
-            Sheet::Keys => {
-                let part = self.key_parts().get(at.cell).copied().unwrap_or(KeyPart::Kind);
-                match (self.draft.keys.get(at.row), part) {
-                    (Some(key), _) if self.draft.is_gone(key) => Takes::Nothing,
-                    (Some(key), KeyPart::Over) => if key.kind == Kind::Check { Takes::Text } else { Takes::Chosen(List::Columns) },
-                    (_, KeyPart::Name) => Takes::Text,
-                    (None, KeyPart::Target) => Takes::Chosen(List::Targets),
-                    (None, KeyPart::Rule) => Takes::Chosen(List::Rules),
-                    _ => Takes::Nothing,
-                }
-            }
+            Sheet::Keys(_) => match self.key_cell(at) {
+                None => Takes::Nothing,
+                Some((key, _)) if self.draft.is_gone(key) => Takes::Nothing,
+                Some((_, KeyPart::Over)) => Takes::Chosen(List::Columns),
+                Some((_, KeyPart::Target)) => Takes::Chosen(List::Targets),
+                Some((_, KeyPart::Rule)) => Takes::Chosen(List::Rules),
+                Some((_, KeyPart::Method)) => Takes::Chosen(List::Methods),
+                Some((_, KeyPart::Condition | KeyPart::Name)) => Takes::Text,
+            },
         }
     }
 
     /// The text of a cell, as it opens.
     fn text(&self, at: At) -> String {
         let draft = &self.draft;
-        match at.sheet {
-            Sheet::Title => if at.cell == 0 { draft.name.clone() } else { draft.comment.clone() },
-            Sheet::Columns => draft.cols.get(at.row).map(|col| col.text[at.cell].clone()).unwrap_or_default(),
-            Sheet::Keys => {
-                let part = self.key_parts().get(at.cell).copied().unwrap_or(KeyPart::Kind);
-                let col = self.foreign_col(at).map(|col| &draft.cols[col]);
-                match (draft.keys.get(at.row), col, part) {
-                    (Some(key), _, KeyPart::Over) if key.kind == Kind::Check => draft.condition(&self.base, key),
-                    (Some(key), _, KeyPart::Over) => draft.over(key),
-                    (Some(key), _, KeyPart::Name) => draft.key_name(key),
-                    (_, Some(col), KeyPart::Target) => col.text[TARGET].clone(),
-                    (_, Some(col), KeyPart::Rule) => RULES[col.rule].0.into(),
-                    (_, Some(col), KeyPart::Name) => draft.foreign_name(col),
-                    _ => String::new(),
-                }
-            }
+        match (at.sheet, at.cell) {
+            (Sheet::Title, 0) => draft.name.clone(),
+            (Sheet::Title, _) => draft.comment.clone(),
+            (Sheet::Columns, cell) => match draft.cols.get(at.row) {
+                Some(col) if cell == TARGET => draft.foreign(col.uid).map(|key| key.target.clone()).unwrap_or_default(),
+                Some(col) => col.text[cell].clone(),
+                None => String::new(),
+            },
+            (Sheet::Keys(_), _) => match self.key_cell(at) {
+                None => String::new(),
+                Some((key, KeyPart::Over)) => draft.over(key),
+                Some((key, KeyPart::Condition)) => draft.condition(&self.base, key),
+                Some((key, KeyPart::Target)) => key.target.clone(),
+                Some((key, KeyPart::Rule)) => RULES[key.rule].0.into(),
+                Some((key, KeyPart::Method)) => METHODS[key.method].0.into(),
+                Some((key, KeyPart::Name)) => draft.key_name(key),
+            },
         }
     }
 
@@ -435,72 +446,67 @@ impl Live {
         let mut draft = self.draft.clone();
         let had = self.text(at);
         let needed = |what: &str| format!("{what}, so it is {had} again.");
-        let col = match at.sheet {
-            Sheet::Title => {
-                match (at.cell, value) {
-                    (0, "") => return Err(needed("A table needs a name")),
-                    (0, _) => draft.name = value.into(),
-                    _ => draft.comment = value.into(),
-                }
-                return Ok(draft);
-            }
-            Sheet::Columns => at.row,
-            Sheet::Keys => match (at.row < draft.keys.len(), self.foreign_col(at)) {
-                (true, _) => {
-                    let (over, name) = (self.takes(at) == Takes::Chosen(List::Columns), self.key_parts()[at.cell] == KeyPart::Name);
-                    let columns = if over { draft.columns_named(value).map_err(|name| format!("The table has no column called “{name}”."))? } else { Vec::new() };
-                    let key = &mut draft.keys[at.row];
-                    match (over, name, value) {
-                        (true, _, "") => return Err(needed("It needs a column")),
-                        (true, ..) => key.over = columns,
-                        (_, true, _) => key.name = value.into(),
-                        (_, _, "") => return Err(needed("A check needs a condition")),
-                        _ => key.condition = value.into(),
-                    }
-                    return Ok(draft);
-                }
-                (_, Some(col)) => col,
-                _ => return Ok(draft),
-            },
+        let target = |value: &str| match TARGETS.iter().find(|(column, ..)| *column == value) {
+            None if !value.is_empty() => Err(format!("No key can point to “{value}”: it isn’t a table’s primary key or a unique column.")),
+            found => Ok(found),
         };
-        let what = self.takes(at);
-        let col = &mut draft.cols[col];
-        match what {
-            Takes::Chosen(List::Types) => {
-                let (kind, not_null, default) = split_type(value);
-                if kind.is_empty() {
-                    return Err(needed("A column needs a type"));
+        match at.sheet {
+            Sheet::Title => match (at.cell, value) {
+                (0, "") => return Err(needed("A table needs a name")),
+                (0, _) => draft.name = value.into(),
+                _ => draft.comment = value.into(),
+            },
+            Sheet::Columns => match at.cell {
+                KIND => {
+                    let (kind, not_null, default) = split_type(value);
+                    if kind.is_empty() {
+                        return Err(needed("A column needs a type"));
+                    }
+                    if NUMBERS.iter().any(|numbers| kind.ends_with(numbers)) {
+                        return Err(needed(&format!("{kind} needs its numbers")));
+                    }
+                    let col = &mut draft.cols[at.row];
+                    (col.text[KIND], col.chosen) = (kind, true);
+                    col.not_null |= not_null;
+                    if let Some(default) = default {
+                        col.text[DEFAULT] = default;
+                    }
                 }
-                if NUMBERS.iter().any(|numbers| kind.ends_with(numbers)) {
-                    return Err(needed(&format!("{kind} needs its numbers")));
-                }
-                (col.text[KIND], col.chosen) = (kind, true);
-                col.not_null |= not_null;
-                if let Some(default) = default {
-                    col.text[DEFAULT] = default;
-                }
-            }
-            Takes::Chosen(List::Targets) => {
-                let found = TARGETS.iter().find(|(column, ..)| *column == value);
-                if found.is_none() && !value.is_empty() {
-                    return Err(format!("No key can point to “{value}”: it isn’t a table’s primary key or a unique column."));
-                }
-                col.text[TARGET] = value.into();
-                match found {
+                TARGET => {
+                    let found = target(value)?;
+                    let uid = draft.cols[at.row].uid;
+                    draft.point(uid, value);
                     // A new column is of the type it points to, unless the
                     // user chose one.
-                    Some((_, kind, _)) if !col.chosen => col.text[KIND] = kind.to_string(),
-                    None => col.rule = 0,
-                    _ => {}
+                    if let Some((_, kind, _)) = found.filter(|_| !draft.cols[at.row].chosen) {
+                        draft.cols[at.row].text[KIND] = kind.to_string();
+                    }
+                }
+                NAME if value.is_empty() => return Err(needed("A column needs a name")),
+                cell => draft.cols[at.row].text[cell] = value.into(),
+            },
+            Sheet::Keys(_) => {
+                let (Some(place), Some((_, part))) = (self.place(at), self.key_cell(at)) else { return Ok(draft) };
+                match part {
+                    KeyPart::Over if value.is_empty() => return Err(needed("It needs a column")),
+                    KeyPart::Over => draft.keys[place].over = draft.columns_named(value).map_err(|name| format!("The table has no column called “{name}”."))?,
+                    KeyPart::Condition if value.is_empty() => return Err(needed("A check needs a condition")),
+                    KeyPart::Condition => draft.keys[place].condition = value.into(),
+                    KeyPart::Target if value.is_empty() => return Err(UNPOINTED.into()),
+                    KeyPart::Target => {
+                        target(value)?;
+                        draft.keys[place].target = value.into();
+                    }
+                    KeyPart::Rule => {
+                        let low = value.to_lowercase();
+                        // Its words, or the server's own.
+                        let rule = RULES.iter().position(|(label, words, _)| label.to_lowercase() == low || *words == low || (!low.is_empty() && label.to_lowercase().contains(&format!("({low}"))));
+                        draft.keys[place].rule = rule.ok_or("On delete is one of: refuse, delete too, set to nothing.")?;
+                    }
+                    KeyPart::Method => draft.keys[place].method = METHODS.iter().position(|(name, _)| *name == value).ok_or("It is one of: btree, hash, gin, gist, brin.")?,
+                    KeyPart::Name => draft.keys[place].name = value.into(),
                 }
             }
-            Takes::Chosen(List::Rules) => match RULES.iter().position(|(label, words, _)| *label == value || *words == value || label.to_lowercase().contains(&format!("({})", value.to_lowercase()))) {
-                Some(rule) => col.rule = rule,
-                None => return Err("On delete is one of: refuse, delete too, set to nothing.".into()),
-            },
-            _ if at.sheet == Sheet::Keys => col.key_name = value.into(),
-            _ if at.cell == NAME && value.is_empty() => return Err(needed("A column needs a name")),
-            _ => col.text[at.cell] = value.into(),
         }
         Ok(draft)
     }
@@ -515,7 +521,6 @@ impl Live {
             return cx.notify();
         }
         self.says.take_if(|(cell, _)| *cell != self.at);
-        self.note = None;
         let shown = if typed.is_none() { self.text(self.at) } else { String::new() };
         let more = matches!(takes, Takes::Chosen(List::Columns)) && !shown.is_empty();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(shown));
@@ -569,10 +574,12 @@ impl Live {
             }
         }
         let text = self.typed(cx);
-        let typed = if columns { last_part(&text).1 } else { text.trim() }.to_lowercase();
+        let part = if columns { last_part(&text).1 } else { text.trim() };
+        let typed = part.to_lowercase();
         let Some(field) = &mut self.field else { return };
         (field.typed, field.listed) = (true, matches!(takes, Takes::Chosen(_)));
-        let (offers, _) = self.offers(cx);
+        // What is typed whole; else the first, and those that fit come first.
+        let offers = self.offers(cx);
         let best = if typed.is_empty() { None } else { offers.iter().position(|offer| offer.label.to_lowercase() == typed).or((!offers.is_empty()).then_some(0)) };
         if let Some(field) = &mut self.field {
             field.lit = best;
@@ -588,60 +595,94 @@ impl Live {
         names.filter(|name| !name.is_empty() && name.to_lowercase().contains(&part) && !taken.contains(&name.to_lowercase().as_str())).collect()
     }
 
-    /// What the open cell can be filled with, as far as it is typed, and how
-    /// many more there are than fit.
-    fn offers(&self, cx: &App) -> (Vec<Offer>, usize) {
-        let (Some(field), Takes::Chosen(list)) = (self.field.as_ref().filter(|field| field.listed), self.takes(self.at)) else { return (Vec::new(), 0) };
+    /// The types for a column. With values in it: what fits, what depends on
+    /// them, what the server won't do, in this order.
+    fn types_for(&self, col: &super::draft::Col, typed: &str) -> Vec<Offer> {
+        // The column's own, those used beside it, the others.
+        let mut types: Vec<(String, String, bool)> = Vec::new();
+        let old = self.base.col(col.uid).map(|old| old.text[KIND].clone());
+        if let Some(old) = &old {
+            types.push((old.clone(), "now".into(), true));
+        }
+        for other in self.draft.cols.iter().filter(|other| other.uid != col.uid && !other.dropped && !other.text[KIND].is_empty()) {
+            if types.iter().all(|(kind, ..)| *kind != other.text[KIND]) {
+                types.push((other.text[KIND].clone(), other.text[NAME].clone(), true));
+            }
+        }
+        for (kind, words) in TYPES {
+            if types.iter().all(|(other, ..)| other != kind) {
+                types.push((kind.into(), words.into(), false));
+            }
+        }
+        types.retain(|(kind, ..)| kind.starts_with(typed));
+        let mut offers: Vec<(usize, Offer)> = types
+            .into_iter()
+            .map(|(label, words, used)| {
+                let family = Some(TypeFamily::of(&label));
+                let (group, detail) = match old.as_deref().map(|old| fit(old, &label)) {
+                    None => (usize::from(!used), words),
+                    Some(Fit::Fits) => (0, words),
+                    Some(Fit::Depends(how)) => (1, how.into()),
+                    Some(Fit::Cannot(why)) => (2, why.into()),
+                    Some(Fit::Unknown) => (1, "the server decides".into()),
+                };
+                let groups = if old.is_some() { FIT_WORDS } else { ["In this table", "Types", ""] };
+                (group, Offer { group: groups[group].into(), label, detail, family, fits: old.is_none() || group < 2 })
+            })
+            .collect();
+        offers.sort_by_key(|(group, _)| *group);
+        offers.into_iter().map(|(_, offer)| offer).collect()
+    }
+
+    /// What the open cell can be filled with, as far as it is typed.
+    fn offers(&self, cx: &App) -> Vec<Offer> {
+        let (Some(field), Takes::Chosen(list)) = (self.field.as_ref().filter(|field| field.listed), self.takes(self.at)) else { return Vec::new() };
         let text = self.typed(cx);
         let typed = if field.typed { text.trim().to_lowercase() } else { String::new() };
-        let offer = |group: &str, label: &str, detail: &str| Offer { group: group.into(), label: label.into(), detail: detail.into() };
+        let offer = |group: &str, label: &str, detail: &str| Offer { group: group.into(), label: label.into(), detail: detail.into(), family: None, fits: true };
+        // The column a type or a target is for: of its line, or the key's only
+        // one.
         let col = match self.at.sheet {
             Sheet::Columns => self.draft.cols.get(self.at.row),
-            _ => self.foreign_col(self.at).map(|col| &self.draft.cols[col]),
+            _ => self.key_cell(self.at).and_then(|(key, _)| if let [uid] = key.over.as_slice() { self.draft.col(*uid) } else { None }),
         };
-        let mut offers: Vec<Offer> = Vec::new();
-        match (list, col) {
-            (List::Types, Some(col)) => {
-                for other in self.draft.cols.iter().filter(|other| other.uid != col.uid && !other.dropped) {
-                    let kind = &other.text[KIND];
-                    if !kind.is_empty() && offers.iter().all(|offer| offer.label != *kind) {
-                        offers.push(offer("In this table", kind, &other.text[NAME]));
-                    }
-                }
-                let others: Vec<Offer> = TYPES.iter().filter(|(name, _)| offers.iter().all(|offer| offer.label != *name)).map(|(name, words)| offer("Types", name, words)).collect();
-                offers.extend(others);
-                offers.retain(|offer| offer.label.starts_with(&typed));
-            }
-            (List::Targets, Some(col)) => {
-                // A new column takes the type of what it points to, so none
-                // is of another type.
-                let (alike, others): (Vec<_>, Vec<_>) = TARGETS.iter().partition(|(_, kind, _)| !col.chosen || *kind == col.text[KIND]);
-                let group = if col.chosen { format!("{}, like {}", col.text[KIND], col.text[NAME]) } else { "Its type comes with it".to_string() };
-                offers.extend(alike.into_iter().map(|(column, kind, key)| offer(&group, column, &if col.chosen { key.to_string() } else { format!("{kind}, {key}") })));
-                offers.extend(others.into_iter().map(|(column, kind, key)| offer("Another type", column, &format!("{kind}, {key}"))));
+        match list {
+            List::Types => col.map(|col| self.types_for(col, &typed)).unwrap_or_default(),
+            List::Targets => {
+                // A new column takes the type of what it points to.
+                let kind = col.filter(|col| col.chosen).map(|col| (col.text[KIND].as_str(), col.text[NAME].as_str()));
+                let (alike, others): (Vec<_>, Vec<_>) = TARGETS.iter().partition(|(_, to, _)| kind.is_none_or(|(kind, _)| *to == kind));
+                let group = match (kind, col) {
+                    (Some((kind, name)), _) => format!("{kind}, like {name}"),
+                    (None, Some(_)) => "Its type comes with it".to_string(),
+                    (None, None) => "One column each".to_string(),
+                };
+                let mut offers: Vec<Offer> = alike.into_iter().map(|(column, to, key)| Offer { family: Some(TypeFamily::of(to)), ..offer(&group, column, key) }).collect();
+                offers.extend(others.into_iter().map(|(column, to, _)| Offer { family: Some(TypeFamily::of(to)), fits: false, ..offer("Of another type", column, &format!("is {to}")) }));
                 offers.retain(|offer| offer.label.contains(&typed));
+                offers
             }
-            (List::Rules, _) => offers.extend(RULES.iter().filter(|(label, ..)| label.to_lowercase().contains(&typed)).map(|(label, ..)| offer("When its row is deleted", label, ""))),
-            (List::Columns, _) => {
+            List::Rules => RULES.iter().filter(|(label, ..)| label.to_lowercase().contains(&typed)).map(|(label, ..)| offer("When the row it points to is deleted", label, "")).collect(),
+            List::Methods => METHODS.iter().filter(|(name, _)| name.starts_with(&typed)).map(|(name, words)| offer("How it is kept", name, words)).collect(),
+            List::Columns => {
                 let (before, part) = last_part(&text);
                 // Untouched, what it holds stays and the others are offered.
                 let (before, part) = if field.typed { (before, part) } else { (text.as_str(), "") };
-                offers.extend(self.columns_like(before, part).into_iter().map(|name| {
-                    let kind = self.draft.cols.iter().find(|col| col.text[NAME] == name).map(|col| col.text[KIND].clone()).unwrap_or_default();
-                    offer("Columns", &name, &kind)
-                }));
+                let names = self.columns_like(before, part).into_iter();
+                names
+                    .map(|name| {
+                        let kind = self.draft.cols.iter().find(|col| col.text[NAME] == name).map(|col| col.text[KIND].clone()).unwrap_or_default();
+                        Offer { family: Some(TypeFamily::of(&kind)), ..offer("Columns", &name, &kind) }
+                    })
+                    .collect()
             }
-            _ => {}
         }
-        let more = offers.len().saturating_sub(OFFERED);
-        offers.truncate(OFFERED);
-        (offers, more)
     }
 
     /// Fills the field with an entry; its list goes. `false` for one that isn't
     /// whole yet: the field stays, what is to be typed selected.
     fn take(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(label) = self.offers(cx).0.into_iter().nth(ix).map(|offer| offer.label) else { return true };
+        let Some(label) = self.offers(cx).into_iter().nth(ix).map(|offer| offer.label) else { return true };
         let text = self.typed(cx);
         let typed = self.field.as_ref().is_some_and(|field| field.typed);
         let filled = match self.takes(self.at) {
@@ -714,7 +755,7 @@ impl Live {
 
     /// Esc: closes the list alone; without one, drops what was typed.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choosing = !self.offers(cx).0.is_empty();
+        let choosing = !self.offers(cx).is_empty();
         // A new index has nothing but its list: it goes with it.
         let empty = self.pending && self.typed(cx).trim().is_empty();
         if let Some(field) = self.field.as_mut().filter(|_| choosing && !empty) {
@@ -731,8 +772,16 @@ impl Live {
 
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lit = self.field.as_ref().filter(|field| field.listed).and_then(|field| field.lit);
-        if lit.is_none_or(|lit| self.take(lit, window, cx)) {
-            self.step(true, true, window, cx);
+        if lit.is_some_and(|lit| !self.take(lit, window, cx)) {
+            return;
+        }
+        let foreign = Sheet::Keys(Kind::Foreign);
+        let (is_new, count) = (self.pending && self.at.sheet == foreign, self.lines(foreign));
+        self.step(true, true, window, cx);
+        // A foreign key is nothing without what it points to: on to that.
+        if is_new && !self.pending && self.lines(foreign) == count {
+            self.at.cell = 1;
+            self.open(None, true, window, cx);
         }
     }
 
@@ -775,7 +824,7 @@ impl Live {
         if down && matches!(self.takes(self.at), Takes::Chosen(_)) && let Some(field) = &mut self.field {
             field.listed = true;
         }
-        let count = self.offers(cx).0.len();
+        let count = self.offers(cx).len();
         let Some(field) = self.field.as_mut().filter(|_| count > 0) else { return self.step(down, false, window, cx) };
         field.lit = Some(match (field.lit, down) {
             (None, true) => 0,
@@ -825,8 +874,11 @@ impl Live {
         self.keep(cx);
         self.forget_pending();
         self.at = to;
+        if let Sheet::Keys(kind) = to.sheet {
+            self.front = kind;
+        }
         self.settle();
-        (self.says, self.note, self.guard) = (None, None, false);
+        (self.says, self.guard) = (None, false);
         self.focus.focus(window, cx);
         match self.takes(self.at) {
             // The primary key isn't lost to a click that only meant the line.
@@ -837,20 +889,34 @@ impl Live {
         cx.notify();
     }
 
-    /// To the cell a change was made in.
+    /// To the cell a change was made in; its tab comes forward.
     fn go(&mut self, to: At, window: &mut Window, cx: &mut Context<Self>) {
         self.press(to, 0, window, cx);
     }
 
+    /// Another tab: its first line, where it has one.
+    fn show(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep(cx);
+        self.forget_pending();
+        self.front = kind;
+        if matches!(self.at.sheet, Sheet::Keys(_)) || self.lines(Sheet::Keys(kind)) > 0 {
+            self.at = at(Sheet::Keys(kind), 0, 0);
+        }
+        self.settle();
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn move_line(&mut self, down: bool) {
         let here = self.at;
+        let keys = Sheet::Keys(self.front);
         self.at = match (here.sheet, down) {
             (sheet, true) if here.row + 1 < self.lines(sheet) => At { row: here.row + 1, ..here },
             (_, false) if here.row > 0 => At { row: here.row - 1, ..here },
             (Sheet::Title, true) => at(Sheet::Columns, 0, NAME),
-            (Sheet::Columns, true) if self.lines(Sheet::Keys) > 0 => at(Sheet::Keys, 0, 1),
+            (Sheet::Columns, true) if self.lines(keys) > 0 => at(keys, 0, 0),
             (Sheet::Columns, false) => at(Sheet::Title, 0, 0),
-            (Sheet::Keys, false) => at(Sheet::Columns, self.lines(Sheet::Columns).saturating_sub(1), here.cell),
+            (Sheet::Keys(_), false) => at(Sheet::Columns, self.lines(Sheet::Columns).saturating_sub(1), NAME),
             _ => here,
         };
     }
@@ -876,7 +942,6 @@ impl Live {
                 }
             }
         } else {
-            self.note = None;
             let turns = self.takes(self.at) == Takes::Turn;
             match stroke.key.as_str() {
                 "up" => self.move_line(false),
@@ -944,9 +1009,11 @@ impl Live {
             .enumerate()
             .map(|(n, step)| {
                 places.push(step.does.iter().map(|does| does.at).collect());
-                let here = |place: &At| (place.sheet, place.row) == (self.at.sheet, self.at.row);
-                // The cell's own change, else the first of its line.
-                let selected = step.does.iter().position(|does| does.at == self.at).or_else(|| step.does.iter().position(|does| here(&does.at))).filter(|_| !done);
+                let line = |place: At| (place.sheet, place.row) == (self.at.sheet, self.at.row);
+                // The cell's own change, else the first of its line; a foreign
+                // key is lit from its column too.
+                let own = step.does.iter().position(|does| does.at == self.at || does.twin == Some(self.at));
+                let selected = own.or_else(|| step.does.iter().position(|does| line(does.at))).filter(|_| !done);
                 let mut drawn = PlanStep::new(step.sql.clone());
                 if let Some(selected) = selected {
                     drawn = drawn.lit(selected, step.does[selected].clause.clone());
@@ -1033,7 +1100,7 @@ impl Live {
             Some(was) => cell.was(was),
             None => cell,
         };
-        match (&self.says, refusals.iter().find(|refusal| refusal.at == at)) {
+        match (&self.says, refusals.iter().find(|refusal| refusal.at == at || refusal.twin == Some(at))) {
             (Some((here, why)), _) if *here == at => cell.wrong(why.clone()),
             (_, Some(refusal)) => cell.will_be_refused(refusal.why.clone()),
             _ => cell,
@@ -1045,20 +1112,23 @@ impl Live {
             let had = self.base.col(col.uid);
             let yes = |on: bool| String::from(if on { "yes" } else { "no" });
             let was = |cell: usize| match (had?, cell) {
-                (had, KEY) => (self.base.is_primary(col.uid) != self.draft.is_primary(col.uid) && !col.dropped).then(|| yes(self.base.is_primary(had.uid))),
+                (_, KEY) => {
+                    let before = self.base.is_primary(col.uid);
+                    (before != self.draft.is_primary(col.uid) && !col.dropped).then(|| String::from(if before { "primary key" } else { "none" }))
+                }
                 (had, NOT_NULL) => (had.not_null != col.not_null).then(|| yes(had.not_null)),
-                (had, TARGET) => (Draft::points_to(had) != Draft::points_to(col)).then(|| Draft::points_to(had)),
+                (_, TARGET) => (self.base.points_to(col.uid) != self.draft.points_to(col.uid)).then(|| self.base.points_to(col.uid)),
                 (had, _) => (had.text[cell] != col.text[cell]).then(|| had.text[cell].clone()),
             };
             let text = |cell: usize| col.text[cell].clone();
             let values = [
-                DraftCell::key(self.draft.is_primary(col.uid)),
-                DraftCell::text(text(NAME)),
-                DraftCell::text(text(KIND)),
+                DraftCell::keys(self.draft.is_primary(col.uid), self.draft.leads_to(col.uid)),
+                DraftCell::name(text(NAME)),
+                DraftCell::data_type(text(KIND)),
                 DraftCell::tick(col.not_null),
                 default_cell(&col.text[DEFAULT]),
-                DraftCell::target(Draft::points_to(col)),
-                DraftCell::text(text(COMMENT)),
+                target_cell(self.draft.points_to(col.uid)),
+                comment_cell(text(COMMENT)),
             ];
             let changed = (KEY..=COMMENT).any(|cell| was(cell).is_some());
             let cells = values.into_iter().enumerate().map(|(cell, value)| self.marked(at(Sheet::Columns, row, cell), value, was(cell), refusals)).collect();
@@ -1073,71 +1143,47 @@ impl Live {
         self.draft.cols.iter().enumerate().map(line).collect()
     }
 
-    fn key_rows(&self) -> Vec<DraftRow> {
-        let line = |row: usize, kind: &'static str, over: DraftCell, target: DraftCell, rule: DraftCell, name: DraftCell| {
-            let cells = self.key_parts().iter().enumerate().map(|(cell, part)| {
-                let value = match part {
-                    KeyPart::Kind => DraftCell::text(kind),
-                    KeyPart::Over => over.clone(),
-                    KeyPart::Target => target.clone(),
-                    KeyPart::Rule => rule.clone(),
-                    KeyPart::Name => name.clone(),
-                };
-                self.marked(at(Sheet::Keys, row, cell), value, None, &[])
+    fn key_rows(&self, kind: Kind, refusals: &[Refusal]) -> Vec<DraftRow> {
+        let line = |(row, place): (usize, usize)| {
+            let key = &self.draft.keys[place];
+            let had = self.base.key(key.uid);
+            let whole = !key.over.is_empty() || !key.condition.is_empty();
+            // The name it is getting is made of its columns.
+            let name = if whole { self.draft.key_name(key) } else { String::new() };
+            let cells: Vec<(DraftCell, Option<String>)> = key_parts(kind)
+                .iter()
+                .map(|part| {
+                    let differs = |same: bool, was: String| (!same).then_some(was);
+                    match part {
+                        KeyPart::Over => (DraftCell::name(self.draft.over(key)), had.and_then(|had| differs(had.over == key.over, self.base.over(had)))),
+                        KeyPart::Condition => (DraftCell::code(self.draft.condition(&self.base, key)), had.and_then(|had| differs(had.condition == key.condition, had.condition.clone()))),
+                        KeyPart::Target => (target_cell(key.target.clone()).if_empty(UNPOINTED), had.and_then(|had| differs(had.target == key.target, had.target.clone()))),
+                        KeyPart::Rule => (DraftCell::text(RULES[key.rule].0), had.and_then(|had| differs(had.rule == key.rule, RULES[had.rule].0.into()))),
+                        KeyPart::Method => (DraftCell::text(METHODS[key.method].0), had.and_then(|had| differs(had.method == key.method, METHODS[had.method].0.into()))),
+                        KeyPart::Name => (DraftCell::text(name.clone()), had.and_then(|had| differs(had.name == name, had.name.clone()))),
+                    }
+                })
+                .collect();
+            let differs = cells.iter().any(|(_, was)| was.is_some());
+            let unpointed = kind == Kind::Foreign && whole && key.target.is_empty();
+            let cells = cells.into_iter().enumerate().map(|(cell, (value, was))| {
+                let value = if unpointed && cell == 1 { value.wrong(UNPOINTED) } else { value };
+                self.marked(at(Sheet::Keys(kind), row, cell), value, was, refusals)
             });
-            DraftRow::new(cells.collect())
+            let line = DraftRow::new(cells.collect());
+            match had {
+                None => line.added(),
+                Some(_) if self.draft.is_gone(key) => line.dropped(),
+                Some(_) if differs => line.changed(),
+                _ => line,
+            }
         };
-        let changed = |cell: DraftCell, was: Option<String>| match was {
-            Some(was) => cell.was(was),
-            None => cell,
-        };
-        let mut rows: Vec<DraftRow> = Vec::new();
-        for (row, key) in self.draft.keys.iter().enumerate() {
-            let had = self.base.keys.iter().find(|had| had.uid == key.uid);
-            let over = if key.kind == Kind::Check { DraftCell::code(self.draft.condition(&self.base, key)) } else { DraftCell::text(self.draft.over(key)) };
-            let was_over = had.filter(|had| had.over != key.over || had.condition != key.condition);
-            let was_over = was_over.map(|had| if had.kind == Kind::Check { had.condition.clone() } else { self.base.over(had) });
-            // The name an index is getting is made of its columns.
-            let name = if key.over.is_empty() && key.condition.is_empty() { String::new() } else { self.draft.key_name(key) };
-            let was_name = had.filter(|had| had.name != name).map(|had| had.name.clone());
-            let differs = was_over.is_some() || was_name.is_some();
-            let drawn = line(row, key.kind.word(), changed(over, was_over), DraftCell::empty(), DraftCell::empty(), changed(DraftCell::text(name), was_name));
-            rows.push(match had {
-                None => drawn.added(),
-                Some(_) if self.draft.is_gone(key) => drawn.dropped(),
-                Some(_) if differs => drawn.changed(),
-                _ => drawn,
-            });
-        }
-        for (n, col) in self.draft.foreign().into_iter().enumerate().filter(|_| self.foreign) {
-            let col = &self.draft.cols[col];
-            let had = self.base.col(col.uid).filter(|had| !had.text[TARGET].is_empty());
-            let was = |now: &str, had: Option<String>| had.filter(|had| had != now);
-            let (target, rule, name) = (col.text[TARGET].clone(), RULES[col.rule].0, self.draft.foreign_name(col));
-            let was_target = was(&target, had.map(|had| had.text[TARGET].clone()));
-            let was_rule = was(rule, had.map(|had| RULES[had.rule].0.to_string()));
-            let was_name = was(&name, had.map(|had| self.base.foreign_name(had)));
-            let differs = was_target.is_some() || was_rule.is_some() || was_name.is_some();
-            let drawn = line(
-                self.draft.keys.len() + n,
-                "Foreign key",
-                DraftCell::text(col.text[NAME].clone()),
-                changed(DraftCell::target(target), was_target),
-                changed(DraftCell::text(rule), was_rule),
-                changed(DraftCell::text(name), was_name),
-            );
-            rows.push(match had {
-                None => drawn.added(),
-                Some(_) if differs => drawn.changed(),
-                _ => drawn,
-            });
-        }
-        rows
+        self.draft.of(kind).into_iter().enumerate().map(line).collect()
     }
 
     fn open_field(&self) -> Option<OpenCell> {
         let field = self.field.as_ref()?;
-        Some(OpenCell::new("es-live-open", Input::new(&field.input).appearance(false).bordered(false).xsmall().px_0().w_full()))
+        Some(OpenCell::new("es-live-open", Input::new(&field.input).appearance(false).bordered(false).small().px_0().w_full()))
     }
 
     /// Selection, the open cell with what it offers, and the handlers of a
@@ -1167,28 +1213,24 @@ impl Live {
         let Some(field) = &self.field else { return lines };
         let (input, lit) = (field.input.clone(), field.lit);
         lines = lines.open(row, cell, move |_, _: &mut App| {
-            let field = Input::new(&input).appearance(false).bordered(false).xsmall().px_0().w_full();
+            let field = Input::new(&input).appearance(false).bordered(false).small().px_0().w_full();
             OpenCell::new("es-live-open", field).into_any_element()
         });
-        let (offers, more) = self.offers(cx);
+        let offers = self.offers(cx);
         if offers.is_empty() {
             return lines;
         }
-        let what = match self.takes(self.at) {
+        let note = match self.takes(self.at) {
             Takes::Chosen(List::Types) => "Any type can be typed, and more: numeric(8,3) not null default 0",
             Takes::Chosen(List::Columns) => "A comma adds the next, ↵ is done. Order counts.",
             Takes::Chosen(List::Targets) => "Only columns a key can point to are listed.",
             _ => "",
         };
-        let note = match (more, what) {
-            (0, what) => what.to_string(),
-            (more, what) => format!("{more} more, type to find them. {what}"),
-        };
         lines.beneath(move |_, _: &mut App| {
             let this = this.clone();
             let mut list = PickList::new("es-live-list").lit(lit);
             if !note.is_empty() {
-                list = list.note(note.clone());
+                list = list.note(note);
             }
             let mut group = "";
             for offer in &offers {
@@ -1197,30 +1239,33 @@ impl Live {
                     list = list.heading(group.to_string());
                 }
                 list = list.item(offer.label.clone(), offer.detail.clone());
+                if let Some(family) = offer.family {
+                    list = list.data_type(family);
+                }
+                if !offer.fits {
+                    list = list.unfit();
+                }
             }
             list.on_pick(move |ix, window, cx| _ = this.update(cx, |this, cx| this.pick(ix, window, cx))).into_any_element()
         })
     }
 
-    /// The line under the sheets: why, or what the keys do here. What the open
+    /// The line under the page: why, or what the keys do here. What the open
     /// panel says is not said twice.
     fn hint(&self, refusals: &[Refusal], cx: &App) -> String {
         if let Some((_, why)) = self.says.as_ref().filter(|(here, _)| *here == self.at) {
             return why.clone();
         }
-        if let Some(note) = self.note {
-            return note.into();
-        }
         if self.field.is_some() {
-            return if self.offers(cx).0.is_empty() { TYPING.into() } else { CHOOSING.into() };
+            return if self.offers(cx).is_empty() { TYPING.into() } else { CHOOSING.into() };
         }
-        if let Some(refusal) = refusals.iter().find(|refusal| refusal.at == self.at && !self.panel) {
+        if let Some(refusal) = refusals.iter().find(|refusal| (refusal.at == self.at || refusal.twin == Some(self.at)) && !self.panel) {
             return refusal.why.clone();
         }
-        match (self.takes(self.at), self.at.cell) {
-            (Takes::Turn, KEY) => "Space, or a click on the selected cell, puts it into the primary key or takes it out".into(),
-            (Takes::Turn, _) => "Space or a click turns it · ↵ goes on".into(),
-            (Takes::Nothing, _) if self.at.sheet == Sheet::Columns => "To be dropped · the button at its end takes that back".into(),
+        match (self.takes(self.at), self.at.sheet, self.at.cell) {
+            (Takes::Turn, _, KEY) => "Space, or a click on the selected cell, puts it into the primary key or takes it out".into(),
+            (Takes::Turn, ..) => "Space or a click turns it · ↵ goes on".into(),
+            (Takes::Nothing, Sheet::Columns | Sheet::Keys(_), _) => "To be dropped · the button at its end keeps it".into(),
             _ => REST.into(),
         }
     }
@@ -1228,8 +1273,8 @@ impl Live {
     fn columns(&self, refusals: &[Refusal], cx: &mut Context<Self>) -> DraftSheet {
         let this = cx.entity().downgrade();
         let on_add = this.clone();
-        let sheet = DraftSheet::new(part(ID, "columns"), column_headings(), self.column_rows(refusals));
-        let sheet = sheet.numbered().keeps(&self.widths[0]).add("New column").on_add(move |_, window, cx| {
+        let sheet = DraftSheet::new(part(ID, "columns"), column_headings(), self.column_rows(refusals)).numbered().roomy();
+        let sheet = sheet.keeps(&self.widths[0]).add("New column").on_add(move |_, window, cx| {
             _ = on_add.update(cx, |this, cx| {
                 if this.keep(cx) {
                     this.forget_pending();
@@ -1258,40 +1303,39 @@ impl Live {
         self.wired(Sheet::Columns, sheet, cx)
     }
 
-    fn keys(&self, cx: &mut Context<Self>) -> DraftSheet {
+    fn keys(&self, refusals: &[Refusal], cx: &mut Context<Self>) -> DraftSheet {
         let this = cx.entity().downgrade();
-        let on_add = this.clone();
-        let sheet = DraftSheet::new(part(ID, "keys"), key_headings(self.foreign), self.key_rows());
-        let sheet = sheet.add("Index").add("Unique").add("Check").add("Foreign key over several columns");
-        let mut sheet = sheet.keeps(&self.widths[1]).on_add(move |which, window, cx| {
-            _ = on_add.update(cx, |this, cx| {
-                if this.keep(cx) {
-                    this.forget_pending();
-                    this.add_key(which, window, cx);
-                }
-            })
-        });
-        let foreign = self.draft.foreign().len();
-        if foreign > 0 || self.foreign {
-            let what = counted(foreign, "foreign key");
-            let label = if self.foreign { format!("Hide {what}") } else { format!("Show {what}") };
-            sheet = sheet.also(label, cx.listener(|this, _, _, cx| {
-                this.keep(cx);
-                this.forget_pending();
-                this.foreign = !this.foreign;
-                this.widths[1] = DraftWidths::default();
-                this.settle();
-                cx.notify();
-            }));
-        }
-        let gone: Vec<(bool, bool)> = self.draft.keys.iter().map(|key| (self.draft.is_gone(key), self.base.keys.iter().all(|had| had != key))).collect();
+        let kind = self.front;
+        let widths = 1 + TABS.iter().position(|tab| *tab == kind).unwrap_or_default();
+        // One name for each tab's table: each has its own place and widths.
+        let id = part(ID, ["foreign", "indexes", "unique", "checks"][widths - 1]);
+        let sheet = DraftSheet::new(id, key_headings(kind), self.key_rows(kind, refusals)).roomy().nothing(key_words(kind).2).keeps(&self.widths[widths]);
+        let lines: Vec<(bool, bool)> = self.draft.of(kind).into_iter().map(|place| &self.draft.keys[place]).map(|key| (self.draft.is_gone(key), self.base.keys.iter().all(|had| had != key))).collect();
         let sheet = sheet.menu(move |row, menu, _, _| {
-            let (gone, changed) = gone.get(row).copied().unwrap_or((false, false));
-            let line = at(Sheet::Keys, row, 0);
+            let (gone, changed) = lines.get(row).copied().unwrap_or((false, false));
+            let line = at(Sheet::Keys(kind), row, 0);
             let menu = if gone { menu } else { menu.item(item(&this, "Drop it".into(), move |live, _, cx| live.drop_line(line, cx))) };
             if gone || changed { menu.item(item(&this, "Undo changes".into(), move |live, _, cx| live.take_back(line, cx))) } else { menu }
         });
-        self.wired(Sheet::Keys, sheet, cx)
+        self.wired(Sheet::Keys(kind), sheet, cx)
+    }
+
+    /// The tabs, each with what waits in it.
+    fn kinds(&self, refusals: &[Refusal], cx: &mut Context<Self>) -> SheetTabs {
+        let tab = |kind: Kind| {
+            let places = self.draft.of(kind);
+            let changed = places.iter().any(|place| self.base.keys.iter().all(|had| *had != self.draft.keys[*place]) || self.draft.is_gone(&self.draft.keys[*place]));
+            let here = |at: Option<At>| at.is_some_and(|at| at.sheet == Sheet::Keys(kind));
+            (places.len(), changed, refusals.iter().any(|refusal| here(Some(refusal.at)) || here(refusal.twin)))
+        };
+        let on_select = cx.entity().downgrade();
+        let tabs = key_tabs(ID, self.front, tab, move |kind, window, cx| _ = on_select.update(cx, |this, cx| this.show(kind, window, cx)));
+        tabs.add(key_words(self.front).1, cx.listener(|this, _, window, cx| {
+            if this.keep(cx) {
+                this.forget_pending();
+                this.add_key(window, cx);
+            }
+        }))
     }
 
     fn title(&self, cx: &mut Context<Self>) -> DraftTitle {
@@ -1335,19 +1379,24 @@ impl Render for Live {
                 Some(first) => status.refusal(format!("{} will be refused", refusals.len()), cx.listener(move |this, _, window, cx| this.go(first, window, cx))),
                 None => status,
             };
-            if self.panel { status } else { status.review("Review SQL", cx.listener(|this, _, window, cx| {
+            if self.panel {
+                return status;
+            }
+            status.review("Review SQL", cx.listener(|this, _, window, cx| {
                 // The table keeps the keyboard: ⌘↵ goes on from here.
                 this.focus.focus(window, cx);
                 this.review(cx);
-            })) }
+            }))
         });
         let main = Middle {
             title: self.title(cx),
             production: false,
             status,
+            count: self.draft.cols.len(),
             columns: self.columns(&refusals, cx),
-            keys: self.keys(cx),
-            count: counted(self.draft.cols.len(), "column").into(),
+            tabs: self.kinds(&refusals, cx),
+            keys: self.keys(&refusals, cx),
+            share: self.share.clone(),
             hint: self.hint(&refusals, cx).into(),
         };
         let side = self.panel.then(|| {

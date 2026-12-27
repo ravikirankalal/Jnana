@@ -600,7 +600,8 @@ impl IconButton {
         let full = reach.is_some() || *over.read(cx) || focus.is_focused(window);
         let theme = cx.theme();
         let (radius, hover, ring) = (theme.radius, theme.secondary_hover, theme.ring);
-        let ink = if full { theme.foreground } else { theme.muted_foreground };
+        // A tone (a bin's danger) shows once it is reached, not in every row.
+        let ink = if full { self.tone.fg(cx) } else { theme.muted_foreground };
         let button = Button::new(id.clone())
             .ghost()
             .small()

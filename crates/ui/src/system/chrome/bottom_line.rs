@@ -131,6 +131,7 @@ impl RenderOnce for BottomLine {
             }
             _ => self.hint.clone(),
         };
+        let counted = self.count.is_some();
         // In a narrow pane the words give way; the end's commands don't.
         let left = h_flex()
             .flex_1()
@@ -141,7 +142,7 @@ impl RenderOnce for BottomLine {
             .gap_1p5()
             .items_center()
             .children(self.count.map(|c| words(c).id("paging-count")))
-            .when_some(hint, |this, hint| this.child("·").child(words(hint).id("paging-hint")))
+            .when_some(hint, |this, hint| this.when(counted, |this| this.child("·")).child(words(hint).id("paging-hint")))
             .when(more, |this| this.child("·"))
             .map(|this| match self.paging {
                 Paging::None => this,

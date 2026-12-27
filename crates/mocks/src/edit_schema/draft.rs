@@ -3,14 +3,16 @@
 //! them would be refused. Only what it takes to judge the page by hand:
 //! PostgreSQL, one table, a few facts about its rows.
 //!
-//! Not here: the page and its keys (`live`), and the real page's SQL and
-//! rules, which docs/PHASE35.md gives to the db and schema crates.
+//! Not here: the page and its keys (`live`), whether a column's values fit
+//! another type (`fits`), and the real page's SQL and rules, which
+//! docs/PHASE35.md gives to the db and schema crates.
 
 use std::ops::Range;
 
 use jnana_db::sql::quote_ident_standard as named;
 use jnana_ui::system::{DiffKind, Tone};
 
+use super::fits::{Fit, fit};
 use super::{ORDERS, TABLE_COMMENT};
 
 /// The cells of a column's line.
@@ -25,6 +27,10 @@ pub(super) const COMMENT: usize = 6;
 /// What ON DELETE does, in words with the server's own, and its clause.
 pub(super) const RULES: [(&str, &str, &str); 3] =
     [("refuse", "refuse", ""), ("delete too (CASCADE)", "delete too", " ON DELETE CASCADE"), ("set to nothing (SET NULL)", "set to nothing", " ON DELETE SET NULL")];
+
+/// How an index is kept, and what each is for.
+pub(super) const METHODS: [(&str, &str); 5] =
+    [("btree", "equal, less, sorted"), ("hash", "equal only"), ("gin", "inside JSON and arrays"), ("gist", "ranges and places"), ("brin", "very large, in order")];
 
 /// Columns a key can point to, of the schema's other tables.
 pub(super) const TARGETS: [(&str, &str, &str); 7] = [
@@ -41,12 +47,25 @@ pub(super) const TARGETS: [(&str, &str, &str); 7] = [
 const EMPTY: [(&str, &str); 4] = [("shipped_at", "1,904"), ("courier_id", "2,310"), ("note", "212"), ("legacy_ref", "44,689")];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Kind {
+    /// Said at its columns alone.
+    Primary,
+    Foreign,
+    Index,
+    Unique,
+    Check,
+}
+
+/// The tabs under the columns, in their order.
+pub(super) const TABS: [Kind; 4] = [Kind::Foreign, Kind::Index, Kind::Unique, Kind::Check];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Sheet {
     /// The table's name and comment.
     Title,
     Columns,
-    /// Indexes and other keys, then the foreign keys while they are shown.
-    Keys,
+    /// The keys of one kind, in its tab.
+    Keys(Kind),
 }
 
 /// A cell: its sheet, line and heading.
@@ -64,7 +83,7 @@ pub(super) fn at(sheet: Sheet, row: usize, cell: usize) -> At {
 #[derive(Clone, PartialEq)]
 pub(super) struct Col {
     pub uid: usize,
-    /// By the cells' numbers; the two marks are empty.
+    /// By the cells' numbers; the marks and the target are the keys'.
     pub text: [String; 7],
     pub not_null: bool,
     /// The server has it.
@@ -72,29 +91,6 @@ pub(super) struct Col {
     pub dropped: bool,
     /// The user chose the type.
     pub chosen: bool,
-    /// Which of [`RULES`] its foreign key has, and its name if it was given
-    /// one.
-    pub rule: usize,
-    pub key_name: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Primary,
-    Unique,
-    Index,
-    Check,
-}
-
-impl Kind {
-    pub(super) fn word(self) -> &'static str {
-        match self {
-            Kind::Primary => "Primary key",
-            Kind::Unique => "Unique",
-            Kind::Index => "Index",
-            Kind::Check => "Check",
-        }
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -103,6 +99,11 @@ pub(super) struct Key {
     pub kind: Kind,
     /// Its columns, by their uid.
     pub over: Vec<usize>,
+    /// A foreign key's column pointed to, and which of [`RULES`] it has.
+    pub target: String,
+    pub rule: usize,
+    /// How an index is kept: one of [`METHODS`].
+    pub method: usize,
     pub condition: String,
     /// Empty: made from its columns.
     pub name: String,
@@ -119,11 +120,13 @@ pub(super) struct Draft {
     next: usize,
 }
 
-/// One change in words, the cell it was made in and its part of the SQL.
+/// One change in words, the cell it was made in (a foreign key's column shows
+/// it too) and its part of the SQL.
 pub(super) struct Does {
     pub kind: DiffKind,
     pub words: String,
     pub at: At,
+    pub twin: Option<At>,
     pub clause: Range<usize>,
 }
 
@@ -138,6 +141,7 @@ pub(super) struct Statement {
 #[derive(Clone)]
 pub(super) struct Refusal {
     pub at: At,
+    pub twin: Option<At>,
     pub why: String,
     pub server: String,
     /// The rows in the way can be shown.
@@ -148,11 +152,16 @@ impl Statement {
     /// One change, which is all of it.
     fn one(sql: String, kind: DiffKind, words: String, at: At) -> Self {
         let clause = 0..sql.len();
-        Self { sql, does: vec![Does { kind, words, at, clause }], warns: Vec::new(), refusal: None }
+        Self { sql, does: vec![Does { kind, words, at, twin: None, clause }], warns: Vec::new(), refusal: None }
     }
 
     fn warns(mut self, tone: Tone, words: impl Into<String>) -> Self {
         self.warns.push((tone, words.into()));
+        self
+    }
+
+    fn also_at(mut self, twin: Option<At>) -> Self {
+        self.does.iter_mut().for_each(|does| does.twin = twin);
         self
     }
 }
@@ -185,59 +194,61 @@ pub(super) fn split_type(text: &str) -> (String, bool, Option<String>) {
 impl Draft {
     /// The table as the server has it.
     pub(super) fn orders() -> Self {
-        let col = |(uid, (name, kind, not_null, default, target, comment)): (usize, super::Col)| Col {
+        let col = |(uid, (name, kind, not_null, default, _, comment)): (usize, super::Col)| Col {
             uid,
-            text: ["", name, kind, "", default, target, comment].map(String::from),
+            text: ["", name, kind, "", default, "", comment].map(String::from),
             not_null,
             was: true,
             dropped: false,
             chosen: true,
-            rule: 0,
-            key_name: if target.is_empty() { String::new() } else { format!("orders_{name}_fkey") },
         };
-        let cols: Vec<Col> = ORDERS.into_iter().enumerate().map(col).collect();
-        let over = |name: &str| cols.iter().filter(|col| col.text[NAME] == name).map(|col| col.uid).collect::<Vec<_>>();
-        let key = |uid: usize, kind: Kind, column: &str, name: &str, condition: &str| Key {
-            uid,
-            kind,
-            over: over(column),
-            condition: condition.into(),
-            name: name.into(),
-            was: true,
-            dropped: false,
-        };
-        let keys = vec![
-            key(100, Kind::Primary, "id", "orders_pkey", ""),
-            key(101, Kind::Index, "placed_at", "orders_placed_at_idx", ""),
-            key(102, Kind::Check, "total", "orders_total_check", "total >= 0"),
-        ];
-        Self { name: "orders".into(), comment: TABLE_COMMENT.into(), cols, keys, next: 200 }
+        let mut table = Self { name: "orders".into(), comment: TABLE_COMMENT.into(), cols: ORDERS.into_iter().enumerate().map(col).collect(), keys: Vec::new(), next: 100 };
+        let columns = [("id", Kind::Primary, "orders_pkey"), ("customer_id", Kind::Foreign, "orders_customer_id_fkey"), ("placed_at", Kind::Index, "orders_placed_at_idx"), ("total", Kind::Check, "orders_total_check")];
+        for (column, kind, name) in columns {
+            let over = table.columns_named(column).unwrap_or_default();
+            let key = table.add_key(kind, over);
+            let key = &mut table.keys[key];
+            (key.name, key.was) = (name.into(), true);
+            match kind {
+                Kind::Foreign => key.target = "customers.id".into(),
+                Kind::Check => key.condition = "total >= 0".into(),
+                _ => {}
+            }
+        }
+        table
     }
 
     pub(super) fn add_column(&mut self) -> usize {
         self.next += 1;
-        let col = Col {
-            uid: self.next,
-            text: ["", "", "text", "", "", "", ""].map(String::from),
-            not_null: false,
-            was: false,
-            dropped: false,
-            chosen: false,
-            rule: 0,
-            key_name: String::new(),
-        };
-        self.cols.push(col);
+        let text = ["", "", "text", "", "", "", ""].map(String::from);
+        self.cols.push(Col { uid: self.next, text, not_null: false, was: false, dropped: false, chosen: false });
         self.cols.len() - 1
     }
 
+    /// Adds a key, and gives its place among all of them.
     pub(super) fn add_key(&mut self, kind: Kind, over: Vec<usize>) -> usize {
         self.next += 1;
-        self.keys.push(Key { uid: self.next, kind, over, condition: String::new(), name: String::new(), was: false, dropped: false });
+        self.keys.push(Key { uid: self.next, kind, over, target: String::new(), rule: 0, method: 0, condition: String::new(), name: String::new(), was: false, dropped: false });
         self.keys.len() - 1
     }
 
     pub(super) fn col(&self, uid: usize) -> Option<&Col> {
         self.cols.iter().find(|col| col.uid == uid)
+    }
+
+    pub(super) fn key(&self, uid: usize) -> Option<&Key> {
+        self.keys.iter().find(|key| key.uid == uid)
+    }
+
+    /// The places among all keys of one kind's, in the order of its tab.
+    pub(super) fn of(&self, kind: Kind) -> Vec<usize> {
+        self.keys.iter().enumerate().filter(|(_, key)| key.kind == kind).map(|(place, _)| place).collect()
+    }
+
+    /// The cell `cell` of the key at `place`.
+    pub(super) fn key_at(&self, place: usize, cell: usize) -> At {
+        let kind = self.keys[place].kind;
+        at(Sheet::Keys(kind), self.of(kind).iter().position(|other| *other == place).unwrap_or_default(), cell)
     }
 
     pub(super) fn col_name(&self, uid: usize) -> &str {
@@ -253,6 +264,32 @@ impl Draft {
     /// Whether the column is in the primary key.
     pub(super) fn is_primary(&self, uid: usize) -> bool {
         self.keys.iter().any(|key| key.kind == Kind::Primary && !key.dropped && key.over.contains(&uid))
+    }
+
+    /// The foreign key over this column alone, which "Points to" is about.
+    pub(super) fn foreign(&self, uid: usize) -> Option<&Key> {
+        self.keys.iter().find(|key| key.kind == Kind::Foreign && !key.dropped && key.over == [uid])
+    }
+
+    /// What any foreign key it is part of points to.
+    pub(super) fn leads_to(&self, uid: usize) -> String {
+        let key = self.keys.iter().find(|key| key.kind == Kind::Foreign && !self.is_gone(key) && key.over.contains(&uid));
+        key.map(|key| key.target.clone()).unwrap_or_default()
+    }
+
+    /// Points the column to `target`, "" for nowhere.
+    pub(super) fn point(&mut self, uid: usize, target: &str) {
+        let place = self.keys.iter().position(|key| key.kind == Kind::Foreign && key.over == [uid]);
+        match (place, target) {
+            (None, "") => {}
+            (Some(place), "") if self.keys[place].was => self.keys[place].dropped = true,
+            (Some(place), "") => _ = self.keys.remove(place),
+            (Some(place), target) => (self.keys[place].target, self.keys[place].dropped) = (target.into(), false),
+            (None, target) => {
+                let place = self.add_key(Kind::Foreign, vec![uid]);
+                self.keys[place].target = target.into();
+            }
+        }
     }
 
     /// Whether the key goes, by itself or with one of its columns.
@@ -272,14 +309,11 @@ impl Draft {
         let over: String = key.over.iter().map(|uid| format!("_{}", self.col_name(*uid))).collect();
         match key.kind {
             Kind::Primary => format!("{}_pkey", self.name),
+            Kind::Foreign => format!("{}{over}_fkey", self.name),
             Kind::Unique => format!("{}{over}_key", self.name),
             Kind::Index => format!("{}{over}_idx", self.name),
             Kind::Check => format!("{}_check", self.name),
         }
-    }
-
-    pub(super) fn foreign_name(&self, col: &Col) -> String {
-        if col.key_name.is_empty() { format!("{}_{}_fkey", self.name, col.text[NAME]) } else { col.key_name.clone() }
     }
 
     /// The check's condition, with its column's name as it is now.
@@ -292,17 +326,12 @@ impl Draft {
 
     /// What the column points to, with what happens on a delete where that is
     /// more than refusing it.
-    pub(super) fn points_to(col: &Col) -> String {
-        match col.text[TARGET].as_str() {
-            "" => String::new(),
-            target if col.rule == 0 => target.to_string(),
-            target => format!("{target}, {}", RULES[col.rule].1),
+    pub(super) fn points_to(&self, uid: usize) -> String {
+        match self.foreign(uid) {
+            None => String::new(),
+            Some(key) if key.rule == 0 => key.target.clone(),
+            Some(key) => format!("{}, {}", key.target, RULES[key.rule].1),
         }
-    }
-
-    /// The lines of the columns whose foreign keys the lower sheet can show.
-    pub(super) fn foreign(&self) -> Vec<usize> {
-        self.cols.iter().enumerate().filter(|(_, col)| !col.dropped && !col.text[TARGET].is_empty()).map(|(row, _)| row).collect()
     }
 
     /// The table once all of it has run.
@@ -316,9 +345,6 @@ impl Draft {
         done.cols.retain(|col| !col.dropped);
         for col in &mut done.cols {
             (col.was, col.chosen) = (true, true);
-            if !col.text[TARGET].is_empty() {
-                col.key_name = self.foreign_name(col);
-            }
         }
         done
     }
@@ -327,36 +353,53 @@ impl Draft {
     pub(super) fn refusals(&self, base: &Draft) -> Vec<Refusal> {
         let mut found = Vec::new();
         for (row, col) in self.cols.iter().enumerate().filter(|(_, col)| !col.dropped && !col.text[NAME].is_empty()) {
-            let (name, here) = (&col.text[NAME], |cell| at(Sheet::Columns, row, cell));
+            let (name, kind, here) = (&col.text[NAME], &col.text[KIND], |cell| at(Sheet::Columns, row, cell));
             let nulls = || format!("column \"{name}\" of relation \"{}\" contains null values", self.name);
             match base.col(col.uid) {
                 None if col.not_null && col.text[DEFAULT].is_empty() => found.push(Refusal {
                     at: here(DEFAULT),
+                    twin: None,
                     why: format!("{} has rows: give {name} a default, or this will be refused.", base.name),
                     server: nulls(),
                     rows: false,
                 }),
                 Some(old) if col.not_null && !old.not_null => {
                     if let Some((_, rows)) = EMPTY.iter().find(|(empty, _)| *empty == old.text[NAME]) {
-                        found.push(Refusal { at: here(NOT_NULL), why: format!("{rows} rows have no {name}, so this will be refused."), server: nulls(), rows: true });
+                        let why = format!("{rows} rows have no {name}, so this will be refused.");
+                        found.push(Refusal { at: here(NOT_NULL), twin: None, why, server: nulls(), rows: true });
                     }
                 }
                 _ => {}
             }
-            let text = |kind: &str| kind == "text" || kind.starts_with("varchar") || kind.starts_with("char");
-            let (kind, target) = (&col.text[KIND], &col.text[TARGET]);
-            let new = base.col(col.uid).is_none_or(|old| old.text[TARGET] != *target);
-            if let Some((_, to, _)) = TARGETS.iter().find(|(column, ..)| column == target).filter(|_| new)
-                && to != kind
-                && !(text(to) && text(kind))
+            if let Some(old) = base.col(col.uid)
+                && let Fit::Cannot(_) = fit(&old.text[KIND], kind)
             {
                 found.push(Refusal {
-                    at: here(TARGET),
-                    why: format!("{target} is {to} and {name} is {kind}, so this will be refused."),
-                    server: format!("foreign key constraint \"{}\" cannot be implemented", self.foreign_name(col)),
+                    at: here(KIND),
+                    twin: None,
+                    why: format!("PostgreSQL can't turn {} into {kind} by itself: it needs a USING, so this will be refused.", old.text[KIND]),
+                    server: format!("column \"{name}\" cannot be cast automatically to type {kind}"),
                     rows: false,
                 });
             }
+        }
+        let text = |kind: &str| kind == "text" || kind.starts_with("varchar") || kind.starts_with("char");
+        for (place, key) in self.keys.iter().enumerate().filter(|(_, key)| key.kind == Kind::Foreign && !self.is_gone(key) && !key.target.is_empty()) {
+            if base.key(key.uid).is_some_and(|old| old.target == key.target && old.over == key.over) {
+                continue;
+            }
+            let Some((target, to, _)) = TARGETS.iter().find(|(target, ..)| *target == key.target) else { continue };
+            let server = format!("foreign key constraint \"{}\" cannot be implemented", self.key_name(key));
+            let alone = if let [uid] = key.over.as_slice() { self.cols.iter().position(|col| col.uid == *uid) } else { None };
+            let why = match alone.map(|row| &self.cols[row]) {
+                None => format!("{target} is one column and the key has {}, so this will be refused.", key.over.len()),
+                Some(col) if *to != col.text[KIND] && !(text(to) && text(&col.text[KIND])) => {
+                    format!("{target} is {to} and {} is {}, so this will be refused.", col.text[NAME], col.text[KIND])
+                }
+                _ => continue,
+            };
+            let (here, twin) = (self.key_at(place, 1), alone.map(|row| at(Sheet::Columns, row, TARGET)));
+            found.push(Refusal { at: twin.unwrap_or(here), twin: Some(here), why, server, rows: false });
         }
         found
     }
@@ -369,6 +412,7 @@ impl Draft {
         let alter = |clause: &str| format!("ALTER TABLE {table}\n  {clause};");
         let (mut first, mut renames, mut keys, mut comments, mut drops) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut all: Vec<(String, DiffKind, String, At)> = Vec::new();
+        let mut costs: Vec<(Tone, String)> = Vec::new();
 
         if self.name != base.name {
             let sql = format!("ALTER TABLE public.{}\n  RENAME TO {};", named(&base.name), named(&self.name));
@@ -408,6 +452,9 @@ impl Draft {
                     let mut set = |cell: usize, clause: String, words: String| all.push((format!("ALTER COLUMN {sql_name} {clause}"), DiffKind::Edit, words, here(cell)));
                     if differs(KIND) {
                         set(KIND, format!("TYPE {}", col.text[KIND]), format!("Change {name} from {} to {}", before(KIND), col.text[KIND]));
+                        if let Fit::Depends(how) = fit(before(KIND), &col.text[KIND]) {
+                            costs.push((Tone::Muted, format!("Values of {name}: {how}.")));
+                        }
                     }
                     if old.not_null != col.not_null {
                         let (clause, words) = if col.not_null { ("SET", "Require a value in") } else { ("DROP", "Allow no value in") };
@@ -421,24 +468,6 @@ impl Draft {
                     }
                 }
             }
-            let (from, to) = (before(TARGET), col.text[TARGET].as_str());
-            let old_rule = old.map_or(0, |old| old.rule);
-            if from != to || (!to.is_empty() && old_rule != col.rule) {
-                if let Some(old) = old.filter(|_| !from.is_empty()) {
-                    let sql = alter(&format!("DROP CONSTRAINT {}", named(&base.foreign_name(old))));
-                    first.push(Statement::one(sql, DiffKind::Delete, format!("Stop pointing {name} to {from}"), here(TARGET)));
-                }
-                if !to.is_empty() {
-                    let called = if col.key_name.is_empty() { String::new() } else { format!("CONSTRAINT {} ", named(&col.key_name)) };
-                    let sql = alter(&format!("ADD {called}FOREIGN KEY ({sql_name})\n  REFERENCES {}{}", referred(to), RULES[col.rule].2));
-                    let rule = if col.rule == 0 { String::new() } else { format!(", {}", RULES[col.rule].1) };
-                    keys.push(Statement::one(sql, DiffKind::Insert, format!("Point {name} to {to}{rule}"), here(TARGET)));
-                }
-            } else if let Some(old) = old.filter(|old| !to.is_empty() && old.key_name != col.key_name) {
-                let (from, to) = (base.foreign_name(old), self.foreign_name(col));
-                let sql = alter(&format!("RENAME CONSTRAINT {} TO {}", named(&from), named(&to)));
-                renames.push(Statement::one(sql, DiffKind::Edit, format!("Rename {from} to {to}"), here(TARGET)));
-            }
             if differs(COMMENT) {
                 let value = if col.text[COMMENT].is_empty() { "NULL".to_string() } else { quoted(&col.text[COMMENT]) };
                 let sql = format!("COMMENT ON COLUMN {table}.{sql_name}\n  IS {value};");
@@ -446,45 +475,68 @@ impl Draft {
             }
         }
 
-        for (row, key) in self.keys.iter().enumerate() {
-            let here = |cell| at(Sheet::Keys, row, cell);
-            let old = base.keys.iter().find(|old| old.uid == key.uid);
+        for (place, key) in self.keys.iter().enumerate() {
             // One that goes with its column is no statement of its own.
             if self.is_gone(key) && !key.dropped {
                 continue;
             }
-            let word = key.kind.word().to_lowercase();
-            let drop = |name: &str| match key.kind {
-                Kind::Index => format!("DROP INDEX public.{};", named(name)),
-                _ => alter(&format!("DROP CONSTRAINT {}", named(name))),
+            let alone = if let [uid] = key.over.as_slice() { self.cols.iter().position(|col| col.uid == *uid) } else { None };
+            // The primary key is said at its columns alone.
+            let (here, twin) = match key.kind {
+                Kind::Primary => (at(Sheet::Columns, alone.unwrap_or_default(), KEY), None),
+                Kind::Foreign => (self.key_at(place, 0), alone.map(|row| at(Sheet::Columns, row, TARGET))),
+                _ => (self.key_at(place, 0), None),
             };
-            let changed = old.is_some_and(|old| old.over != key.over || old.condition != key.condition);
-            if let Some(old) = old
-                && (key.dropped || changed)
-            {
-                let step = Statement::one(drop(&old.name), DiffKind::Delete, format!("Drop {word} {}", old.name), here(0));
-                let bare = key.kind == Kind::Primary && (key.dropped || key.over.is_empty());
+            let (over, name) = (self.over(key), self.key_name(key));
+            let old = base.key(key.uid);
+            let changed = old.is_some_and(|old| old.over != key.over || old.condition != key.condition || old.target != key.target || old.rule != key.rule || old.method != key.method);
+            if let Some(old) = old.filter(|_| key.dropped || changed) {
+                let sql = match key.kind {
+                    Kind::Index => format!("DROP INDEX public.{};", named(&old.name)),
+                    _ => alter(&format!("DROP CONSTRAINT {}", named(&old.name))),
+                };
+                let words = match key.kind {
+                    Kind::Primary => "Drop the primary key".to_string(),
+                    Kind::Foreign => format!("Stop pointing {} to {}", self.over(old), old.target),
+                    Kind::Index => format!("Drop index {}", old.name),
+                    Kind::Unique | Kind::Check => format!("Drop {}", old.name),
+                };
+                let step = Statement::one(sql, DiffKind::Delete, words, here).also_at(twin);
+                let bare = key.kind == Kind::Primary && key.dropped;
                 first.push(if bare { step.warns(Tone::Danger, "Without a primary key, rows of this table can't be edited in Jnana.") } else { step });
             }
-            let name = self.key_name(key);
-            if key.dropped || (key.over.is_empty() && key.condition.is_empty()) {
+            let whole = match key.kind {
+                Kind::Check => !key.condition.is_empty(),
+                Kind::Foreign => !key.over.is_empty() && !key.target.is_empty(),
+                _ => !key.over.is_empty(),
+            };
+            if key.dropped || !whole {
                 continue;
             }
             if old.is_none() || changed {
-                let over = key.over.iter().map(|uid| named(self.col_name(*uid)).to_string()).collect::<Vec<_>>().join(", ");
+                let columns = key.over.iter().map(|uid| named(self.col_name(*uid)).to_string()).collect::<Vec<_>>().join(", ");
                 let (sql, words) = match key.kind {
-                    Kind::Index => (format!("CREATE INDEX {}\n  ON {table} ({over});", named(&name)), format!("Index {}", self.over(key))),
-                    Kind::Unique => (alter(&format!("ADD CONSTRAINT {} UNIQUE ({over})", named(&name))), format!("Allow each {} once", self.over(key))),
-                    Kind::Primary => (alter(&format!("ADD CONSTRAINT {} PRIMARY KEY ({over})", named(&name))), format!("Make {} the primary key", self.over(key))),
+                    Kind::Index => {
+                        let method = if key.method == 0 { String::new() } else { format!(" USING {}", METHODS[key.method].0) };
+                        (format!("CREATE INDEX {}\n  ON {table}{method} ({columns});", named(&name)), format!("Index {over}"))
+                    }
+                    Kind::Unique => (alter(&format!("ADD CONSTRAINT {} UNIQUE ({columns})", named(&name))), format!("Allow each {over} once")),
+                    Kind::Primary => (alter(&format!("ADD CONSTRAINT {} PRIMARY KEY ({columns})", named(&name))), format!("Make {over} the primary key")),
                     Kind::Check => (alter(&format!("ADD CONSTRAINT {} CHECK ({})", named(&name), key.condition)), format!("Check {}", key.condition)),
+                    Kind::Foreign => {
+                        let called = if key.name.is_empty() { String::new() } else { format!("CONSTRAINT {} ", named(&key.name)) };
+                        let rule = if key.rule == 0 { String::new() } else { format!(", {}", RULES[key.rule].1) };
+                        let sql = format!("ADD {called}FOREIGN KEY ({columns})\n  REFERENCES {}{}", referred(&key.target), RULES[key.rule].2);
+                        (alter(&sql), format!("Point {over} to {}{rule}", key.target))
+                    }
                 };
-                keys.push(Statement::one(sql, DiffKind::Insert, words, here(1)));
+                keys.push(Statement::one(sql, DiffKind::Insert, words, here).also_at(twin));
             } else if let Some(old) = old.filter(|old| old.name != name) {
                 let sql = match key.kind {
                     Kind::Index => format!("ALTER INDEX public.{}\n  RENAME TO {};", named(&old.name), named(&name)),
                     _ => alter(&format!("RENAME CONSTRAINT {} TO {}", named(&old.name), named(&name))),
                 };
-                renames.push(Statement::one(sql, DiffKind::Edit, format!("Rename {} to {name}", old.name), here(2)));
+                renames.push(Statement::one(sql, DiffKind::Edit, format!("Rename {} to {name}", old.name), here));
             }
         }
 
@@ -497,10 +549,10 @@ impl Draft {
                 sql.push_str(if n == 0 { "\n  " } else { ",\n  " });
                 let start = sql.len();
                 sql.push_str(&clause);
-                does.push(Does { kind, words, at, clause: start..sql.len() });
+                does.push(Does { kind, words, at, twin: None, clause: start..sql.len() });
             }
             sql.push(';');
-            made.push(Statement { sql, does, warns: Vec::new(), refusal: None });
+            made.push(Statement { sql, does, warns: costs, refusal: None });
         }
         made.extend(keys);
         made.extend(comments);
@@ -508,7 +560,8 @@ impl Draft {
         for refusal in self.refusals(base) {
             // The one that makes the change, else the one that adds its line.
             let (here, name) = (refusal.at, at(Sheet::Columns, refusal.at.row, NAME));
-            let made_here = made.iter().position(|step| step.does.iter().any(|does| does.at == here));
+            let makes = |does: &Does| does.kind != DiffKind::Delete && (does.at == here || does.twin == Some(here) || refusal.twin.is_some_and(|twin| (does.at.sheet, does.at.row) == (twin.sheet, twin.row)));
+            let made_here = made.iter().position(|step| step.does.iter().any(makes));
             let adds = || made.iter().position(|step| step.does.iter().any(|does| does.at == name && does.kind == DiffKind::Insert));
             if let Some(step) = made_here.or_else(adds) {
                 made[step].refusal = Some(refusal);

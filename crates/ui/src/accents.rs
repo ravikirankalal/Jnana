@@ -43,6 +43,16 @@ pub enum Accent {
     /// and what is the agent's (`Tone::Agent` derives from it); used for
     /// nothing else.
     Agent,
+    /// What a column holds (phase 35, board `edit-schema`), always with the
+    /// family's glyph (`TypeFamily`): numbers, sky. Text is the page's own ink
+    /// and unknown types are muted, so these four are all the hues there are.
+    TypeNumber,
+    /// Dates and times: orchid, 24° from the agent's violet.
+    TypeTime,
+    /// True or false: pink.
+    TypeBool,
+    /// What programs read: JSON, bytes, UUIDs. Cyan, 21° from done's green.
+    TypeStructured,
 }
 
 impl Accent {
@@ -77,6 +87,14 @@ impl Accent {
             // If they must be told apart side by side, move Schema, not this.
             (Accent::Agent, true) => 0xA58CFF,
             (Accent::Agent, false) => 0x5B38C9,
+            (Accent::TypeNumber, true) => 0x7FBDEB,
+            (Accent::TypeNumber, false) => 0x1A5580,
+            (Accent::TypeTime, true) => 0xD2A3F0,
+            (Accent::TypeTime, false) => 0x74338F,
+            (Accent::TypeBool, true) => 0xF2A0D6,
+            (Accent::TypeBool, false) => 0x8C2070,
+            (Accent::TypeStructured, true) => 0x6FCBD0,
+            (Accent::TypeStructured, false) => 0x0B5F66,
         };
         gpui_kit::rgb(hex).into()
     }

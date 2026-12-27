@@ -77,7 +77,7 @@ impl RenderOnce for DraftTitle {
                     .aria_label(cell.said(["Name", "Comment"][at]))
                     .aria_selected(selected)
                     .relative()
-                    .h(rems(1.4667))
+                    .h(rems(2.1333))
                     .px_2()
                     .gap_1p5()
                     .items_center()
@@ -93,14 +93,15 @@ impl RenderOnce for DraftTitle {
                     .children(look.and_then(|look| look.wash(cx)))
                     .when(selected, |c| c.child(div().absolute().inset_0().bg(theme.tokens.table_active).border_1().border_color(theme.table_active_border)))
                     .when(quiet, |c| c.text_color(theme.muted_foreground))
-                    .when(at == 0, |c| c.font_weight(FontWeight::MEDIUM))
+                    // The page's title: nothing else on it is as big.
+                    .when(at == 0, |c| c.text_lg().font_weight(FontWeight::SEMIBOLD))
                     .child(div().min_w_0().truncate().when(field.is_some(), |v| v.invisible()).child(words(shown).id("value")))
                     .children(cell.is_changed().then(|| div().flex_none().text_color(theme.warning).child(Icon::new(AppIcon::Write).xsmall())))
                     .children(field.map(|field| div().absolute().inset_0().child(field)))
                     .into_any_element()
             })
             .collect();
-        h_flex().id(id.clone()).test_support().min_w_0().gap_1().items_center().text_xs().children(cells)
+        h_flex().id(id.clone()).test_support().min_w_0().gap_1().items_center().text_sm().children(cells)
     }
 }
 

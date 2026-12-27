@@ -1,11 +1,13 @@
 //! PickList: what an open cell can be filled with, under it as one types
 //! (board `edit-schema`, phase 35): types with what they hold, tables and
-//! columns a key can point to. In groups with a heading each; the one that
-//! Enter takes is lit, and a last line can say what else may be typed. It is
+//! columns a key can point to. In groups with a heading each: what fits first,
+//! and what won't do as things are last, muted, with its reason, still to be
+//! chosen. A data type has its family's look. The one that Enter takes is lit
+//! and kept in view, and a last line can say what else may be typed. It is
 //! drawn over everything, for a cell clips what it holds, under the element it
 //! is a child of and moving with it, or over that where there is more room.
 //! The keyboard stays in the field; a screen reader hears the lit entry, its
-//! place and how many there are, each time one of them changes.
+//! group, its place and how many there are, each time one of them changes.
 //!
 //! Not here: the rows themselves (`MenuRow`), the field typed into
 //! (`OpenCell`), which entries match (the screen), a menu opened by a button
@@ -15,11 +17,11 @@ use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, v_flex};
 use gpui_kit::{
-    Anchor, App, AvailableSpace, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    Anchor, App, AvailableSpace, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, anchored, canvas, deferred, div, point, px, rems, size,
 };
 
-use crate::system::{MenuRow, said_aloud, words};
+use crate::system::{MenuRow, TypeFamily, said_aloud, words};
 
 /// Kept clear between the list and its cell (rem), and the window's edge (px).
 const GAP: f32 = 0.2;
@@ -27,8 +29,15 @@ const EDGE: f32 = 8.;
 
 enum Entry {
     Heading(SharedString),
-    /// A label and what is said after it.
-    Item(SharedString, SharedString),
+    Item(Item),
+}
+
+struct Item {
+    label: SharedString,
+    /// What is said after it: what it holds, or why it won't do.
+    detail: SharedString,
+    family: Option<TypeFamily>,
+    fits: bool,
 }
 
 type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -56,8 +65,25 @@ impl PickList {
     }
 
     pub fn item(mut self, label: impl Into<SharedString>, detail: impl Into<SharedString>) -> Self {
-        self.entries.push(Entry::Item(label.into(), detail.into()));
+        self.entries.push(Entry::Item(Item { label: label.into(), detail: detail.into(), family: None, fits: true }));
         self
+    }
+
+    fn last(mut self, with: impl FnOnce(&mut Item)) -> Self {
+        if let Some(Entry::Item(item)) = self.entries.last_mut() {
+            with(item);
+        }
+        self
+    }
+
+    /// The item just added is a data type of this family.
+    pub fn data_type(self, family: TypeFamily) -> Self {
+        self.last(|item| item.family = Some(family))
+    }
+
+    /// The item just added won't do as things are; its detail says why.
+    pub fn unfit(self) -> Self {
+        self.last(|item| item.fits = false)
     }
 
     /// The item Enter takes; the first, unless said. `None` while Enter would
@@ -81,13 +107,33 @@ impl PickList {
 
 impl RenderOnce for PickList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let id = self.id;
-        let items: Vec<(&SharedString, &SharedString)> = self.entries.iter().filter_map(|entry| if let Entry::Item(label, detail) = entry { Some((label, detail)) } else { None }).collect();
+        let kept = window.use_keyed_state(SharedString::from(format!("{id}-lit")), cx, |_, _| (ScrollHandle::new(), None::<usize>));
+        let (scroll, went) = kept.read(cx).clone();
+        if went != self.lit {
+            // Its place among all the lines, headings too.
+            let places = self.entries.iter().enumerate().filter(|(_, entry)| matches!(entry, Entry::Item(_)));
+            if let Some((place, _)) = self.lit.and_then(|lit| places.map(|(place, _)| (place, ())).nth(lit)) {
+                scroll.scroll_to_item(place);
+            }
+            kept.update(cx, |kept, _| kept.1 = self.lit);
+        }
+        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        let mut heading = None;
+        let mut items: Vec<(&Item, Option<&SharedString>)> = Vec::new();
+        for entry in &self.entries {
+            match entry {
+                Entry::Heading(words) => heading = Some(words),
+                Entry::Item(item) => items.push((item, heading)),
+            }
+        }
         let count = items.len();
         let said = match self.lit.and_then(|lit| Some((lit, items.get(lit)?))) {
-            Some((lit, (label, detail))) if detail.is_empty() => format!("{label}, {} of {count}", lit + 1),
-            Some((lit, (label, detail))) => format!("{label}, {detail}, {} of {count}", lit + 1),
+            Some((lit, (item, heading))) => {
+                let parts = [Some(&item.label), Some(&item.detail).filter(|detail| !detail.is_empty()), *heading];
+                let parts: Vec<&str> = parts.into_iter().flatten().map(|part| &**part).collect();
+                format!("{}, {} of {count}", parts.join(", "), lit + 1)
+            }
             None if count == 1 => "1 choice".to_string(),
             None => format!("{count} choices"),
         };
@@ -96,19 +142,28 @@ impl RenderOnce for PickList {
         let mut rows = Vec::new();
         for (n, entry) in self.entries.into_iter().enumerate() {
             rows.push(match entry {
-                Entry::Heading(text) => small(format!("{id}-heading-{n}"), text).font_weight(FontWeight::MEDIUM).into_any_element(),
-                Entry::Item(label, detail) => {
+                Entry::Heading(text) => {
+                    let heading = small(format!("{id}-heading-{n}"), text).font_weight(FontWeight::MEDIUM);
+                    // Each group after the first is set apart.
+                    let heading = if n == 0 { heading } else { heading.mt_1().pt_1p5().border_t_1().border_color(border) };
+                    heading.into_any_element()
+                }
+                Entry::Item(Item { label, detail, family, fits }) => {
                     let (ix, on_pick) = (item, self.on_pick.clone());
                     item += 1;
-                    MenuRow::new(SharedString::from(format!("{id}-{ix}")), label)
-                        .hint(detail)
-                        .highlighted(self.lit == Some(ix))
-                        .on_click(move |_, window, cx| {
-                            if let Some(on_pick) = &on_pick {
-                                on_pick(ix, window, cx);
-                            }
-                        })
-                        .into_any_element()
+                    let mut row = MenuRow::new(SharedString::from(format!("{id}-{ix}")), label).hint(detail).highlighted(self.lit == Some(ix));
+                    if let Some(family) = family {
+                        row = row.data_type(family);
+                    }
+                    if !fits {
+                        row = row.quiet();
+                    }
+                    let row = row.on_click(move |_, window, cx| {
+                        if let Some(on_pick) = &on_pick {
+                            on_pick(ix, window, cx);
+                        }
+                    });
+                    row.into_any_element()
                 }
             });
         }
@@ -119,10 +174,11 @@ impl RenderOnce for PickList {
             .role(Role::Menu)
             .occlude()
             .min_w(rems(16.))
-            .max_w(rems(28.))
+            .max_w(rems(32.))
             // Never so tall that it fits neither under nor over its cell.
             .max_h(window.viewport_size().height * 0.45)
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .p(rems(0.25))
             .popover_style(cx)
             .children(rows)
@@ -181,8 +237,32 @@ mod tests {
         }
     }
 
-    /// The field keeps the focus, so the lit entry is said: which, its place
-    /// and how many.
+    /// What won't do is offered all the same, and says so and why, also aloud.
+    #[gpui_kit::test]
+    fn an_unfit_entry_says_why_and_can_be_picked(cx: &mut TestAppContext) {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let seen = picked.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            PickList::new("types")
+                .heading("Fits text")
+                .item("varchar", "any length")
+                .data_type(TypeFamily::Text)
+                .heading("Can't be converted")
+                .item("date", "needs a USING")
+                .data_type(TypeFamily::Time)
+                .unfit()
+                .lit(1)
+                .on_pick(move |n, _, _| seen.borrow_mut().push(n))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert_eq!(window.find("types-said").value(), Some("date, needs a USING, Can't be converted, 2 of 2")));
+        harness::act(cx, window, |window, cx| window.click("types-1-row", cx));
+        assert_eq!(*picked.borrow(), [1]);
+    }
+
+    /// The field keeps the focus, so the lit entry is said: which, its group,
+    /// its place and how many.
     #[gpui_kit::test]
     fn the_lit_entry_is_said_aloud(cx: &mut TestAppContext) {
         let lit = Rc::new(RefCell::new(None));
@@ -190,7 +270,7 @@ mod tests {
         let window = harness::mount(cx, move |_, _| {
             PickList::new("types").heading("Types").item("text", "any length").item("date", "").lit(*shown.borrow()).into_any_element()
         });
-        for (now, said) in [(None, "2 choices"), (Some(0), "text, any length, 1 of 2"), (Some(1), "date, 2 of 2")] {
+        for (now, said) in [(None, "2 choices"), (Some(0), "text, any length, Types, 1 of 2"), (Some(1), "date, Types, 2 of 2")] {
             *lit.borrow_mut() = now;
             harness::look(cx, window, |window, _| assert_eq!(window.find("types-said").value(), Some(said)));
         }

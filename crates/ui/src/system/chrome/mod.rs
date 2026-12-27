@@ -20,8 +20,9 @@
 //! question (`Answers`, `Question`, `YesOrNo`); and the tables a table tab
 //! went through by foreign key, each a way back (`Trail`); what an open cell
 //! can be filled with, under it (`PickList`); and a draft that runs all at once:
-//! the bar with the button that runs it (`ApplyBar`) and what its page says of
-//! it meanwhile (`DraftStatus`).
+//! the bar with the button that runs it (`ApplyBar`), what its page says of it
+//! meanwhile (`DraftStatus`), and that page's two parts (`DraftSplit`) and the
+//! tabs over the lower one's sheets (`SheetTabs`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -37,6 +38,7 @@ mod confirm_popover;
 mod dialog_words;
 mod disclosure;
 mod docked_panel;
+mod draft_split;
 mod draft_status;
 mod edge_jumps;
 mod edit_strip;
@@ -52,6 +54,7 @@ mod reveal_label;
 mod room;
 mod scan_strip;
 mod segmented_choice;
+mod sheet_tabs;
 mod tab_drop_mark;
 mod trail;
 
@@ -67,6 +70,7 @@ pub use confirm_popover::ConfirmPopover;
 pub use dialog_words::DialogWords;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
+pub use draft_split::{DraftShare, DraftSplit};
 pub use draft_status::DraftStatus;
 pub use edge_jumps::{Edge, EdgeJumps, EdgeTrack};
 pub use edit_strip::{CommitGuard, EditStrip, OpenLine};
@@ -82,5 +86,6 @@ pub(crate) use room::words_width;
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;
+pub use sheet_tabs::{SheetTab, SheetTabs};
 pub use tab_drop_mark::TabDropMark;
 pub use trail::{Trail, TrailStop};

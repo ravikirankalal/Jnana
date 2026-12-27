@@ -1,19 +1,37 @@
 # Phase 35: editing a table's schema
 
-Contract. **First design approved and built; the second waits for the user** (next section). The user saw the first board `edit-schema` (`crates/mocks/src/edit_schema.rs`) live on 27 Dec 2026: "these mocks are perfect, you did a great job. approved." The board now shows the second design. Its first state can be used in the Mocks window.
+Contract. **First design approved and built; the third waits for the user** (next section; the user's words on the second are in it). The user saw the first board `edit-schema` (`crates/mocks/src/edit_schema.rs`) live on 27 Dec 2026: "these mocks are perfect, you did a great job. approved." The board now shows the third design. Its first state can be used in the Mocks window.
 
 The user, 27 Dec 2026: "The next phase will focus on the Edit Schema tab. Give me the best design you can think of with the modern, with UX in mind. Following all the standards while keeping it simple to use at the same time. And we are dedicating the whole page just for editing schemas, so things should be as easy as possible. While seamlessly blending with the rest of the app features."
 
-## Second design: waits for the user
+## Third design: waits for the user
 
-The user used the built page and said, 27 Dec 2026: "Review the edit schema design and improve upon it", then "right panes should always be closed when in table schema edit tab" and "the table details panel can be replaced with what runs, panel". The board `edit-schema` shows the answer. **Nothing in this section is to be built before the user approves the board.** Where it differs from the sections below it takes their place; all else in them stands.
+The user, 27 Dec 2026, on the built page: "Review the edit schema design and improve upon it", "right panes should always be closed when in table schema edit tab", "the table details panel can be replaced with what runs, panel". On the second design:
 
-**The page is the table.** Untouched there is nothing else: no panel, no button that is off, no explanation.
-- **Path row:** it ends in the table's own name and comment, both edited in place, so the sheet with one line goes. From the first change it also says "4 changes", "1 will be refused" (a press goes to that cell), Discard and Review SQL. One count everywhere: the changes that will run.
-- **Two sheets, read as one.** Columns are as wide as what they hold, can be dragged (a double click fits them again), and past the edge both sheets scroll sideways together, following the selected cell. Lines are 22 px, as in the grid. Comment isn't shown while no column has one; a line's menu adds it.
-- **"Indexes and other keys"** is the lower sheet. A foreign key over one column is only in Points to, with its rule where that is more than refusing ("customers.id, delete too"). "Show 1 foreign key" under the sheet gives those keys their lines, with rule and name.
-- **Adding** is the last line of each sheet: New column; Index, Unique, Check, Foreign key over several columns.
-- **Dropping:** a button at the line's end while the pointer or the selection is on it, or the line's right-click menu (Index on this column, Drop, Undo changes, Copy name), or ⌘⌫.
+> "Deleting a column is not very easy, and I think the whole table is way too crammed for no reason. And just like primary keys, foreign key column should also have a key but a different color signifying it's a foreign key. Deleting a column is not very easy, it's not very apparent. Indexes, unique, checks, and foreign keys can have tabs below for editing them separately. They should have their own theme and style, just like the table. Somehow the columns in the column table are not looking like columns. It's not very apparent. How can we make sure that to show that they are columns and these are the names of this column?"
+>
+> "Also, the data types, they can be color coded."
+>
+> "Also, while setting the type of a column, the type option shown should be differentiated between the compatible ones and non-compatible ones."
+>
+> "The tabs for foreign key checks in the constraint should be below the columns because I want by default to show the columns. I want the upper part of the page to be dedicated to columns as much as possible. Rest around 25% of the below page can be dedicated to the foreign keys in constraints and the rest."
+
+The board `edit-schema` shows the answer. **Nothing in this section is to be built before the user approves the board.** Where it differs from the sections below it takes their place; all else in them stands.
+
+**The page.** From top to bottom: the path row (where it is; from the first change "4 changes", "1 will be refused", Discard, Review SQL; one count everywhere, the changes that will run); the table's name, the biggest thing on the page, and its comment, both edited in place; the columns; the tabs.
+- **Two parts.** Columns have three quarters of the height, always in view; the lower part has a quarter and stays at the foot, also under a table of five columns: it would move with every column added otherwise, and the user asked for the room to be the columns'. The edge between them is dragged, or moved with ↑ ↓, and remembered; a double click goes back to a quarter. Each part scrolls by itself. In a low window the lower one gives way first, down to its tabs.
+- **Air.** Lines and heads of 32 px, the app's text size, room round the page. At 900 px height about 14 columns are in view, and in the quarter below the tabs, a head and three lines; so the button that adds to a tab stands in the tabs' row, not in a line of its own.
+- **A table that looks like one.** A frame, a head on a ground of its own, a line between the columns and between the lines (the theme's rows have none), every value under its heading. An empty cell shows "—" and says under the pointer what is missing. Columns are as wide as what they hold and can be dragged.
+- **A line is a column of the table.** "Columns" and their count stand over it, "#" is its place, and its name is the strongest thing in it; the type follows in the code face, all else is plain.
+- **Dropping.** A bin at the end of every line, always there, red under the pointer; a dropped line stays, struck through, with the way back in the same place. Also in the line's menu (Index on this column, Drop, Undo changes, Copy name) and ⌘⌫. The bin is Lucide's trash; the minus stays the mark of what is deleted.
+- **Adding.** New column is the last line of the columns, always in view, and ↵ on the last one adds the next.
+- **Keys.** The first cell shows a key for the primary key and one for a foreign key, in the schema map's olive and apricot, with different heads; its tooltip and name say which and where it points.
+- **Tabs:** Foreign keys (columns, points to, on delete, name), Indexes (columns, method, name), Unique (columns, name), Checks (condition, name). Each has its count, a dot while something in it is changed and a triangle while something will be refused, in front or not. An empty one says so in one sentence. "Points to" in the columns is the quick way to a foreign key over one column; it is the same key, and both show it. A new foreign key goes from its columns to what it points to. A change pressed in What runs brings its tab forward.
+- The primary key has no tab: it is said at its columns. Its name can't be changed here.
+
+**Data types by colour** (`TypeFamily`, from `ValueKind`): numbers sky, dates and times orchid, true or false pink, what programs read (JSON, bytes, UUIDs) cyan; text is plain ink and the database's own or unknown types are muted. Six families for eight kinds, because no more hues are free beside amber, red, green, the two keys and the actors; JSON, bytes and UUIDs are one since people don't read them. Each has a glyph, so colour never stands alone, and 4.5:1 on every ground. The same in the list of types. A changed type has its new family's look and the dashed frame. Table details, the results' heads and the map can take it over later.
+
+**Types that fit.** For a column that has values the list has three groups: "Every value fits" (its type now first, then types used in this table, then the others), "Depends on the values" (with what may happen: "too large is refused", "rounded"), "Can't be converted as it is" (muted, with the reason: "needs a USING"). The last can still be chosen: the user may draft it and take the SQL elsewhere, and the cell, the tab and the statement then say that it will be refused. Typing lights the entry typed whole, else the first that matches, and those that fit come first. A new column has no values, so its list is plain. The same for Points to: columns of another type come last, with their type.
 
 **What runs is a panel of the app,** in the place of Table details: same head, edge and limits, ⌘I and the same button, which in this tab say "What runs". Table details is never shown here.
 - Its head has the title, the number of statements, Copy SQL and Close. At its foot stand what a failure leaves behind and Apply. **Apply is nowhere else, so nobody sends what isn't in sight.**
@@ -29,7 +47,7 @@ The user used the built page and said, 27 Dec 2026: "Review the edit schema desi
 - **Tab, decided once:** Tab and ⇧Tab open the next cell that is typed into, as in the grid, without its list and with its value selected. Not null isn't typed into, so there Tab selects the box: Space turns it, ↵ goes to the line below, and the next Tab opens the cell after it. The window's root has Tab for the next control, so the page sets `DRAFT_BOX_CONTEXT` while a box is selected and has the keyboard, and only then. From any other closed cell Tab leaves the sheet.
 - In a key's columns a comma takes the lit entry, a click adds one and the list stays, ↵ is the end. An index opens to be added to, not to be typed over.
 - A new column that points somewhere takes that column's type, unless the user chose one.
-- A list says how many more there are than it shows, and what a type holds.
+- A list shows all there is and scrolls, the lit entry in view, and says what a type holds.
 - "delete too (CASCADE)", "set to nothing (SET NULL)": both names are shown and taken.
 - Not null is a box and one click turns it. Key is selected by the first click and turned by the second, or by Space.
 
@@ -39,7 +57,7 @@ The user used the built page and said, 27 Dec 2026: "Review the edit schema desi
 - Who may not apply is told on opening, in the path row's place for the draft.
 - After Apply the sheets stay, locked, until the table is read again. The checks run again when the tab is shown, on Refresh and before Apply.
 
-New parts: `DraftStack`, `DraftTitle`, `DraftStatus`, `DraftWidths`; `DraftSheet`, `ChangePlan`, `ApplyBar` and `ConfirmPopover` have new builders. The app's right-hand place (`crates/app/src/workspace/path_bar.rs`) has to hold a panel given by the tab in front.
+New parts: `DraftSplit` (with `DraftShare`), `SheetTabs`, `DraftTitle`, `DraftStatus`, `DraftWidths`, `TypeFamily` and `TypeMark`; `DraftSheet` (`roomy`), `PickList`, `MenuRow`, `ChangePlan`, `ApplyBar` and `ConfirmPopover` have new builders. The app's right-hand place (`crates/app/src/workspace/path_bar.rs`) has to hold a panel given by the tab in front.
 
 ## The idea
 

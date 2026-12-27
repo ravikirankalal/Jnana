@@ -14,9 +14,9 @@
 //!
 //! Not here: what the changes run as (`ChangePlan`), the values offered under
 //! an open cell (`PickList`), the open field itself (given, in an `OpenCell`),
-//! several sheets with columns as wide as what they hold (`DraftStack`), the
-//! name over them (`DraftTitle`), rows of data (the query crate's grid), and
-//! what the keys do (the screen).
+//! a page's two parts (`DraftSplit`), the tabs over a sheet (`SheetTabs`), the
+//! name over all of it (`DraftTitle`), a type's look (`TypeFamily`), rows of
+//! data (the query crate's grid), and what the keys do (the screen).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,12 +26,12 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, EmptyView, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Point, Render, RenderOnce, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, UniformListDecoration, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rems, uniform_list,
+    AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, EmptyView, Entity, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, Point, Render, RenderOnce, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, UniformListDecoration, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px, rems, uniform_list,
 };
 
-use crate::system::{DiffKind, EditLook, IconButton, TabDropMark, words, words_width};
+use crate::system::{DiffKind, EditLook, IconButton, TabDropMark, Tone, TypeFamily, words, words_width};
 use crate::{Accent, AppIcon};
 
 /// A line's height (the grid's 22 px), the margin's width and a button's at a
@@ -44,6 +44,12 @@ const PADDING: f32 = 1.2;
 const BESIDE: f32 = 1.2;
 /// A letter of the code face at the sheet's size, in rem.
 const CODE_LETTER: f32 = 0.47;
+/// The same on a page made for it ([`DraftSheet::roomy`]): 32 px lines, the
+/// app's text size, and how much wider its words are than a sheet's.
+const ROOMY_ROW: f32 = 2.1333;
+const ROOMY_MARGIN: f32 = 3.4;
+const ROOMY_BUTTON: f32 = 2.;
+const ROOMY_WORDS: f32 = 1.26;
 /// What a heading can be dragged to, in rem.
 const NARROWEST: f32 = 3.;
 const WIDEST: f32 = 60.;
@@ -74,14 +80,15 @@ impl DraftWidth {
         }
     }
 
-    /// The least and the most it takes where it follows what it holds; `None`
-    /// for one that holds marks, which are all as wide.
-    fn limits(self) -> Option<(f32, f32)> {
+    /// The least and the most it takes where it follows what it holds, on a
+    /// page of its own.
+    fn limits(self) -> (f32, f32) {
         match self {
-            DraftWidth::Mark | DraftWidth::Short => None,
-            DraftWidth::Word => Some((6., 20.)),
-            DraftWidth::Phrase => Some((9., 26.)),
-            DraftWidth::Rest => Some((8., 30.)),
+            DraftWidth::Mark => (4., 4.),
+            DraftWidth::Short => (6., 6.),
+            DraftWidth::Word => (8., 22.),
+            DraftWidth::Phrase => (11., 28.),
+            DraftWidth::Rest => (10., 24.),
         }
     }
 }
@@ -107,6 +114,12 @@ impl DraftWidths {
 
 #[derive(Clone)]
 enum Value {
+    /// What the line is, before all else said of it.
+    Name(SharedString),
+    /// A data type, in the ink and with the glyph of its family.
+    Type(SharedString),
+    /// In the primary key, and what it points to as a foreign one.
+    Keys(bool, SharedString),
     Words(SharedString),
     /// An expression, in the code face.
     Code(SharedString),
@@ -127,11 +140,35 @@ pub struct DraftCell {
     refused: bool,
     wrong: Option<SharedString>,
     fails: Option<SharedString>,
+    if_empty: Option<SharedString>,
 }
 
 impl DraftCell {
     fn of(value: Value) -> Self {
-        Self { value, was: None, refused: false, wrong: None, fails: None }
+        Self { value, was: None, refused: false, wrong: None, fails: None, if_empty: None }
+    }
+
+    /// What the line is: the column's name, the columns of an index. The
+    /// strongest thing in it.
+    pub fn name(value: impl Into<SharedString>) -> Self {
+        Self::of(Value::Name(value.into()))
+    }
+
+    /// A data type as the server writes it; its family gives it its look.
+    pub fn data_type(value: impl Into<SharedString>) -> Self {
+        Self::of(Value::Type(value.into()))
+    }
+
+    /// Which keys the column is part of: the primary key, and the foreign key
+    /// that points to `points_to` ("" for none). One glyph for each.
+    pub fn keys(primary: bool, points_to: impl Into<SharedString>) -> Self {
+        Self::of(Value::Keys(primary, points_to.into()))
+    }
+
+    /// Empty, it shows a dash, and says this under the pointer ("No default").
+    pub fn if_empty(mut self, words: impl Into<SharedString>) -> Self {
+        self.if_empty = Some(words.into());
+        self
     }
 
     /// A name, a type, a comment.
@@ -203,21 +240,27 @@ impl DraftCell {
         matches!(self.value, Value::Quiet(_))
     }
 
-    /// What it takes to show it whole, in rem, without the marks' own width.
+    /// What it takes to show it whole, in rem, on a page of its own.
     fn needs(&self, window: &mut Window, cx: &App) -> f32 {
         let shown = self.shown();
         let words = match &self.value {
-            Value::Code(v) => v.chars().count() as f32 * CODE_LETTER,
+            Value::Code(v) | Value::Type(v) => v.chars().count() as f32 * CODE_LETTER,
             _ => words_width(&shown, window, cx) / window.rem_size(),
         };
-        let icon = if matches!(&self.value, Value::Target(v) if !v.is_empty()) { BESIDE } else { 0. };
+        let icon = if matches!(&self.value, Value::Target(v) | Value::Type(v) if !v.is_empty()) { BESIDE } else { 0. };
         let mark = if self.wrong.is_some() || self.fails.is_some() { BESIDE } else { 0. };
-        words + PADDING + icon + mark
+        words * ROOMY_WORDS + PADDING + icon + mark
     }
 
     pub(crate) fn shown(&self) -> SharedString {
         match &self.value {
-            Value::Words(v) | Value::Code(v) | Value::Quiet(v) | Value::Target(v) => v.clone(),
+            Value::Keys(primary, points_to) => match (*primary, &**points_to) {
+                (true, "") => "primary key".into(),
+                (true, to) => format!("primary key, and foreign key to {to}").into(),
+                (false, "") => "none".into(),
+                (false, to) => format!("foreign key to {to}").into(),
+            },
+            Value::Name(v) | Value::Type(v) | Value::Words(v) | Value::Code(v) | Value::Quiet(v) | Value::Target(v) => v.clone(),
             Value::Tick(true) | Value::Key(true) => "yes".into(),
             Value::Tick(false) | Value::Key(false) => "no".into(),
         }
@@ -301,6 +344,9 @@ struct View {
     selected: Option<(usize, usize)>,
     /// While a line is dragged: the line it would land before, or their count.
     gap: Option<usize>,
+    /// Sideways, on a page of its own, and the cell it last went to.
+    across: ScrollHandle,
+    went: Option<(usize, usize)>,
 }
 
 /// A line on its way to another place, and its ghost under the pointer.
@@ -347,6 +393,8 @@ struct Lines {
     on_drop_line: Option<OnRow>,
     on_move: Option<OnMove>,
     menu: Option<Menu>,
+    /// On a page of its own.
+    roomy: bool,
     /// Each column's width in rem, where they follow what they hold.
     fitted: Option<Rc<Vec<f32>>>,
 }
@@ -357,12 +405,12 @@ pub struct DraftSheet {
     widths: Option<DraftWidths>,
     adds: Vec<SharedString>,
     on_add: Option<OnRow>,
-    also: Option<(SharedString, crate::system::OnClick)>,
+    nothing: Option<SharedString>,
 }
 
 impl DraftSheet {
     /// Parts: `{id}-row-{n}`, `{id}-cell-{n}-{c}`, `{id}-undo-{n}`,
-    /// `{id}-drop-{n}`, `{id}-add-{n}`, `{id}-also`, `{id}-grip-{n}`,
+    /// `{id}-drop-{n}`, `{id}-add-{n}`, `{id}-nothing`, `{id}-grip-{n}`,
     /// `{id}-edge-{c}`.
     pub fn new(id: impl Into<SharedString>, headings: Vec<(&'static str, DraftWidth)>, rows: Vec<DraftRow>) -> Self {
         let headings = headings.into_iter().map(|(words, width)| (words.into(), width)).collect();
@@ -380,18 +428,34 @@ impl DraftSheet {
                 on_drop_line: None,
                 on_move: None,
                 menu: None,
+                roomy: false,
                 fitted: None,
             },
             widths: None,
             adds: Vec::new(),
             on_add: None,
-            also: None,
+            nothing: None,
         }
+    }
+
+    /// It is what its page is for, not one list among others: a table with a
+    /// frame, a head of its own ground, lines between its columns, air, and
+    /// columns as wide as what they hold. What can be done with a line stands
+    /// at its end all the time.
+    pub fn roomy(mut self) -> Self {
+        self.lines.roomy = true;
+        self
+    }
+
+    /// Said while it has no line ("No indexes yet."), in one sentence.
+    pub fn nothing(mut self, words: impl Into<SharedString>) -> Self {
+        self.nothing = Some(words.into());
+        self
     }
 
     /// The columns can be made wider and narrower by the edges of their
     /// headings, and `widths` remembers it; a double click goes back to what
-    /// they hold. In a `DraftStack` only.
+    /// they hold. In a [`Self::roomy`] one only.
     pub fn keeps(mut self, widths: &DraftWidths) -> Self {
         self.widths = Some(widths.clone());
         self
@@ -430,14 +494,9 @@ impl DraftSheet {
         self
     }
 
-    /// After those, something about the sheet itself ("Show 1 foreign key").
-    pub fn also(mut self, label: impl Into<SharedString>, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.also = Some((label.into(), Rc::new(handler)));
-        self
-    }
-
-    /// Marks a line to be dropped: a button at its end, while the pointer or
-    /// the selection is on it.
+    /// Marks a line to be dropped: a bin at its end, red under the pointer. On
+    /// a page of its own it is always there; elsewhere while the pointer or
+    /// the selection is on the line. A dropped line has its way back there.
     pub fn on_drop_line(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.lines.on_drop_line = Some(Rc::new(handler));
         self
@@ -490,32 +549,47 @@ impl DraftSheet {
         self
     }
 
-    /// Makes each column as wide as the user made it, or as what it holds;
-    /// gives the width of all of it, in rem.
-    pub(crate) fn fit(&mut self, window: &mut Window, cx: &App) -> f32 {
+    /// Makes each column as wide as the user made it, or as what it holds.
+    fn fit(&mut self, window: &mut Window, cx: &App) {
         let (rows, widths) = (self.lines.rows.clone(), self.widths.clone());
         let fitted = self.lines.headings.iter().enumerate().map(|(at, (heading, width))| {
             if let Some(kept) = widths.as_ref().and_then(|widths| widths.of(at)) {
                 return kept;
             }
-            let Some((least, most)) = width.limits() else { return width.rem() };
+            let (least, most) = width.limits();
+            if least == most {
+                return least;
+            }
             // The longest is measured, not all: two hundred lines stay cheap.
             let longest = rows.iter().filter_map(|row| row.cells.get(at)).max_by_key(|cell| cell.shown().chars().count());
-            let heading = words_width(heading, window, cx) / window.rem_size() + PADDING;
+            let heading = words_width(heading, window, cx) / window.rem_size() * ROOMY_WORDS + PADDING;
             longest.map_or(0., |cell| cell.needs(window, cx)).max(heading).clamp(least, most)
         });
-        self.lines.fitted = Some(Rc::new(fitted.collect()));
-        self.lines.width()
+        let fitted = fitted.collect();
+        self.lines.fitted = Some(Rc::new(fitted));
     }
 
-    /// Where the selected cell stands from the sheet's left edge, in rem, and
-    /// which it is. Once fitted.
-    pub(crate) fn selection(&self) -> Option<((usize, usize), f32, f32)> {
-        let (row, at) = self.lines.selected?;
-        let widths = self.lines.fitted.as_ref()?;
-        let left = MARGIN + widths.iter().take(at).sum::<f32>();
+    /// Brings the selected cell into view sideways when it is another one.
+    fn follow(&self, view: &Entity<View>, window: &Window, cx: &mut App) {
+        let (Some((row, at)), Some(widths)) = (self.lines.selected, self.lines.fitted.as_ref()) else { return };
+        let scroll = view.read(cx).across.clone();
+        let room = scroll.bounds().size.width;
+        if view.read(cx).went == Some((row, at)) || room <= px(0.) {
+            return;
+        }
+        let rem = window.rem_size();
+        let before = self.lines.margin_width() + widths.iter().take(at).sum::<f32>();
         // The first is shown with its margin.
-        Some(((row, at), if at == 0 { 0. } else { left }, left + widths.get(at)?))
+        let left = rems(if at == 0 { 0. } else { before }).to_pixels(rem);
+        let right = rems(before + widths.get(at).copied().unwrap_or_default()).to_pixels(rem);
+        let now = scroll.offset();
+        // A cell wider than the room shows its start.
+        if left < -now.x || right - left > room {
+            scroll.set_offset(point(-left, now.y));
+        } else if right > room - now.x {
+            scroll.set_offset(point(room - right, now.y));
+        }
+        view.update(cx, |view, _| view.went = Some((row, at)));
     }
 }
 
@@ -524,7 +598,28 @@ fn value(cell: &DraftCell, struck: bool, cx: &App) -> gpui_kit::Div {
     let text = |v: &SharedString| div().min_w_0().truncate().when(struck, |d| d.line_through()).child(words(v.clone()).id("value"));
     let mark = |on: bool, icon: AppIcon, ink| div().when(on, |d| d.text_color(ink).child(Icon::new(icon).xsmall()));
     let hue = |hue| if struck { theme.muted_foreground } else { hue };
+    if cell.if_empty.is_some() && cell.shown().is_empty() {
+        return div().text_color(theme.muted_foreground).child(words("—").id("value"));
+    }
     match &cell.value {
+        Value::Name(v) => text(v).font_weight(FontWeight::SEMIBOLD),
+        Value::Type(v) if v.is_empty() => div(),
+        Value::Type(v) => {
+            let family = TypeFamily::of(v);
+            h_flex()
+                .min_w_0()
+                .gap_1p5()
+                .items_center()
+                .text_color(hue(family.ink(cx)))
+                .child(div().flex_none().child(Icon::new(family.icon()).xsmall()))
+                .child(text(v).font_family(theme.mono_font_family.clone()))
+        }
+        // Two keys, two heads: they tell apart without their colours.
+        Value::Keys(primary, points_to) => h_flex()
+            .gap_1()
+            .items_center()
+            .children(primary.then(|| mark(true, AppIcon::PrimaryKey, hue(Accent::TabTable.color(cx)))))
+            .children((!points_to.is_empty()).then(|| mark(true, AppIcon::ForeignKey, hue(Accent::ForeignKey.color(cx))))),
         Value::Words(v) => text(v),
         Value::Code(v) => text(v).font_family(theme.mono_font_family.clone()),
         Value::Quiet(v) => text(v).text_color(theme.muted_foreground),
@@ -556,15 +651,27 @@ impl Lines {
         let cell = h_flex().relative().h_full().px_2().items_center();
         let class = self.headings[at].1;
         match &self.fitted {
+            // The last takes what is left, so what can be done with a line
+            // stands at the table's edge.
+            Some(widths) if at + 1 == widths.len() => cell.flex_1().min_w(rems(widths[at])),
             Some(widths) => cell.flex_none().w(rems(widths[at])),
             None if class == DraftWidth::Rest => cell.flex_1().min_w(rems(class.rem())),
             None => cell.flex_none().w(rems(class.rem())),
         }
     }
 
+    fn row_height(&self) -> f32 {
+        if self.roomy { ROOMY_ROW } else { ROW }
+    }
+
+    fn margin_width(&self) -> f32 {
+        if self.roomy { ROOMY_MARGIN } else { MARGIN }
+    }
+
     /// What the buttons at a line's end take.
     fn end(&self) -> f32 {
-        BUTTON * (usize::from(self.on_undo.is_some()) + usize::from(self.on_drop_line.is_some())) as f32
+        let button = if self.roomy { ROOMY_BUTTON } else { BUTTON };
+        button * (usize::from(self.on_undo.is_some()) + usize::from(self.on_drop_line.is_some())) as f32
     }
 
     /// The least a line takes.
@@ -573,7 +680,26 @@ impl Lines {
             Some(widths) => widths.iter().sum(),
             None => self.headings.iter().map(|(_, width)| width.rem()).sum(),
         };
-        MARGIN + cells + self.end()
+        self.margin_width() + cells + self.end()
+    }
+
+    /// On a page of its own: the bin is at the end of every line, and in its
+    /// place a dropped line has the way back; before it a changed line has its
+    /// undo.
+    fn roomy_buttons(&self, ix: usize, row: &DraftRow) -> AnyElement {
+        let name = self.name(row);
+        let button = |part: &str, icon: AppIcon, label: String, handler: OnRow| {
+            IconButton::row_end(SharedString::from(format!("{}-{part}-{ix}", self.id)), icon, label).on_click(move |_, window, cx| handler(ix, window, cx))
+        };
+        let undo = |label: String| self.on_undo.clone().map(|on_undo| button("undo", AppIcon::Reset, label, on_undo));
+        let (first, last) = match row.kind {
+            Some(DiffKind::Delete) => (None, undo(format!("Keep {name}"))),
+            kind => {
+                let drop = self.on_drop_line.clone().map(|on_drop| button("drop", AppIcon::Drop, format!("Drop {name}"), on_drop).tone(Tone::Danger));
+                (undo(format!("Undo the changes to {name}")).filter(|_| kind == Some(DiffKind::Edit)), drop)
+            }
+        };
+        h_flex().flex_none().w(rems(self.end())).h_full().px_1().gap_1().items_center().justify_end().children(first).children(last).into_any_element()
     }
 
     /// Undo for a line with a change, Drop for one that can still go. An added
@@ -582,13 +708,16 @@ impl Lines {
         if self.end() == 0. {
             return None;
         }
+        if self.roomy {
+            return Some(self.roomy_buttons(ix, row));
+        }
         let undo = self.on_undo.clone().filter(|_| row.kind.is_some()).map(|on_undo| {
             IconButton::new(SharedString::from(format!("{}-undo-{ix}", self.id)), AppIcon::Reset, "Undo this change")
                 .on_click(move |_, window, cx| on_undo(ix, window, cx))
         });
         let goes = matches!(row.kind, None | Some(DiffKind::Edit));
         let drop = self.on_drop_line.clone().filter(|_| goes).map(|on_drop| {
-            let button = IconButton::new(SharedString::from(format!("{}-drop-{ix}", self.id)), AppIcon::Delete, format!("Drop {}", self.name(row)))
+            let button = IconButton::new(SharedString::from(format!("{}-drop-{ix}", self.id)), AppIcon::Drop, format!("Drop {}", self.name(row)))
                 .on_click(move |_, window, cx| on_drop(ix, window, cx));
             // Beside the selection it stands still, for the eye to find.
             if self.selected.is_some_and(|(selected, _)| selected == ix) { button } else { button.reveal_on_hover(self.group(ix)) }
@@ -609,7 +738,10 @@ impl Lines {
             }
             None => mark.text_color(muted).children(self.numbered.then(|| (ix + 1).to_string())),
         };
-        let margin = h_flex().relative().flex_none().h_full().w(rems(MARGIN)).justify_center();
+        // With room the place in the table stays beside the mark.
+        let placed = self.roomy && self.numbered && (row.kind.is_some() || row.refused);
+        let mark = h_flex().gap_1().items_center().child(mark).children(placed.then(|| div().text_color(muted).child((ix + 1).to_string())));
+        let margin = h_flex().relative().flex_none().h_full().w(rems(self.margin_width())).justify_center();
         if !self.can_move(row) {
             return margin.child(mark).into_any_element();
         }
@@ -640,7 +772,7 @@ impl Lines {
 
     /// What a line is called: its first words.
     fn name(&self, row: &DraftRow) -> SharedString {
-        row.cells.iter().find(|cell| matches!(cell.value, Value::Words(_))).map(DraftCell::shown).unwrap_or_default()
+        row.cells.iter().find(|cell| matches!(cell.value, Value::Name(_) | Value::Words(_))).map(DraftCell::shown).unwrap_or_default()
     }
 
     /// Over a line, the place to drop another one: before it or after it, by
@@ -706,9 +838,12 @@ impl Lines {
         let why = cell.wrong.clone().or_else(|| cell.fails.clone());
         let (on_cell, has_why) = (self.on_cell.clone(), why.is_some());
         let on_menu = self.on_cell.clone().filter(|_| self.menu.is_some());
-        let tip = why.unwrap_or_else(|| cell.shown());
-        let has_tip = has_why || (!matches!(cell.value, Value::Tick(_) | Value::Key(_)) && !tip.is_empty());
+        let shown = cell.shown();
+        let tip = why.unwrap_or_else(|| if shown.is_empty() { cell.if_empty.clone().unwrap_or_default() } else { shown });
+        let marks = matches!(&cell.value, Value::Tick(_) | Value::Key(_)) || matches!(&cell.value, Value::Keys(false, to) if to.is_empty());
+        let has_tip = has_why || (!marks && !tip.is_empty());
         let theme = cx.theme();
+        let (roomy, rule) = (self.roomy, theme.border);
         let mark = match (&cell.wrong, &cell.fails) {
             (Some(_), _) => Some((AppIcon::Error, theme.danger)),
             (None, Some(_)) => Some((AppIcon::Warning, theme.warning)),
@@ -724,6 +859,7 @@ impl Lines {
             .aria_selected(selected)
             // The screen holds the keyboard; a screen reader is told the cell.
             .when(selected && open.is_none(), |c| c.aria_active_descendant())
+            .when(roomy, |c| c.border_l_1().border_color(rule))
             // Under the pointer each cell shows that it is one to press.
             .when_some(on_cell, |c, on_cell| {
                 c.cursor_pointer().hover(move |c| c.bg(hover)).on_click(move |event, window, cx| on_cell(ix, at, event.click_count(), window, cx))
@@ -762,11 +898,15 @@ impl Lines {
             .role(Role::Row)
             .aria_label(format!("{refused}{}{said}", verb.unwrap_or_default()))
             .relative()
-            // It ends with its last column, as the grid's lines do.
-            .map(|line| if self.fitted.is_some() { line.w(rems(self.width())) } else { line.w_full() })
-            .h(rems(ROW))
+            .w_full()
+            .h(rems(self.row_height()))
             .border_b_1()
-            .border_color(cx.theme().table_row_border)
+            .border_color(if self.roomy { cx.theme().border } else { cx.theme().table_row_border })
+            // The whole of it, up to its bin.
+            .when(self.roomy, |line| {
+                let hover = cx.theme().table_hover;
+                line.hover(move |line| line.bg(hover))
+            })
             .children(look.and_then(|look| look.wash(cx)))
             .when_some(look.and_then(|look| look.ink(cx)).filter(|_| !row.refused), |line, ink| line.text_color(ink))
             .group(self.group(ix))
@@ -781,9 +921,9 @@ impl Lines {
     }
 
     /// A heading, with its edge to drag where the widths are kept.
-    fn heading(&self, at: usize, widths: Option<&DraftWidths>) -> AnyElement {
+    fn heading(&self, at: usize, widths: Option<&DraftWidths>, rule: Option<gpui_kit::Hsla>) -> AnyElement {
         let id = &self.id;
-        let cell = self.boxed(at).child(div().min_w_0().truncate().child(words(self.headings[at].0.clone()).id(SharedString::from(format!("{id}-head-{at}")))));
+        let cell = self.boxed(at).when_some(rule, |cell, rule| cell.border_l_1().border_color(rule)).child(div().min_w_0().truncate().child(words(self.headings[at].0.clone()).id(SharedString::from(format!("{id}-head-{at}")))));
         let Some(widths) = widths else { return cell.into_any_element() };
         let (dragged, reset, sheet) = (widths.clone(), widths.clone(), id.clone());
         let edge = div()
@@ -842,7 +982,7 @@ impl UniformListDecoration for KeepsTheField {
             .top_0()
             .left(px(-10_000.))
             .w(rems(width))
-            .h(rems(ROW))
+            .h(rems(self.lines.row_height()))
             .capture_key_down(move |_, window, _| {
                 scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                 window.refresh();
@@ -854,12 +994,25 @@ impl UniformListDecoration for KeepsTheField {
 
 impl RenderOnce for DraftSheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let lines = self.lines;
-        let (id, count) = (lines.id.clone(), lines.rows.len());
+        let mut sheet = self;
+        let roomy = sheet.lines.roomy;
+        if roomy {
+            sheet.fit(window, cx);
+        }
+        let id = sheet.lines.id.clone();
+        let count = sheet.lines.rows.len();
         // A selection that moved comes into view; scrolling away from it is
         // the user's.
-        let view = window.use_keyed_state(SharedString::from(format!("{id}-view")), cx, |_, _| View { scroll: UniformListScrollHandle::new(), selected: None, gap: None });
-        let scroll = view.read(cx).scroll.clone();
+        let view = window.use_keyed_state(SharedString::from(format!("{id}-view")), cx, |_, _| View {
+            scroll: UniformListScrollHandle::new(),
+            selected: None,
+            gap: None,
+            across: ScrollHandle::new(),
+            went: None,
+        });
+        sheet.follow(&view, window, cx);
+        let lines = sheet.lines;
+        let (scroll, across) = (view.read(cx).scroll.clone(), view.read(cx).across.clone());
         if lines.selected != view.read(cx).selected {
             if let Some((row, _)) = lines.selected {
                 scroll.scroll_to_item(row, ScrollStrategy::Nearest);
@@ -867,40 +1020,45 @@ impl RenderOnce for DraftSheet {
             view.update(cx, |view, _| view.selected = lines.selected);
         }
         let theme = cx.theme();
-        let (least, stacked) = (lines.width(), lines.fitted.is_some());
+        let (least, height, margin) = (lines.width(), lines.row_height(), lines.margin_width());
         let header = h_flex()
             .flex_none()
             .w_full()
-            .h(rems(ROW))
-            .bg(theme.table_head)
+            .h(rems(height))
+            // On a page of its own the head has a ground nothing else there
+            // has, so it reads as a table's head.
+            .bg(if roomy { theme.muted } else { theme.table_head })
             .text_color(theme.table_head_foreground)
+            .when(roomy, |head| head.font_weight(FontWeight::MEDIUM))
             .border_b_1()
             .border_color(theme.border)
-            .child(div().flex_none().w(rems(MARGIN)))
-            .children((0..lines.headings.len()).map(|at| lines.heading(at, self.widths.as_ref().filter(|_| stacked))))
+            .child(h_flex().flex_none().w(rems(margin)).justify_center().when(roomy && lines.numbered, |place| place.text_color(theme.muted_foreground).child(words("#").id("place"))))
+            .children((0..lines.headings.len()).map(|at| lines.heading(at, sheet.widths.as_ref().filter(|_| roomy), roomy.then_some(theme.border))))
             .child(div().flex_none().w(rems(lines.end())));
-        let on_add = self.on_add;
-        let also = self.also.map(|(label, handler)| {
-            let button = Button::new(SharedString::from(format!("{id}-also"))).ghost().xsmall().text_color(theme.muted_foreground);
-            button.label(label).on_click(move |event, window, cx| handler(event, window, cx))
-        });
-        let adds = (!self.adds.is_empty()).then(|| {
+        let on_add = sheet.on_add;
+        let adds = (!sheet.adds.is_empty()).then(|| {
             h_flex()
                 .flex_none()
                 .w_full()
-                .h(rems(ROW))
+                .h(rems(height))
                 .items_center()
-                .child(h_flex().flex_none().w(rems(MARGIN)).justify_center().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Add).xsmall()))
-                .children(self.adds.into_iter().enumerate().map(|(n, label)| {
+                .child(h_flex().flex_none().w(rems(margin)).justify_center().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Add).xsmall()))
+                .children(sheet.adds.into_iter().enumerate().map(|(n, label)| {
                     let on_add = on_add.clone();
-                    Button::new(SharedString::from(format!("{id}-add-{n}"))).ghost().xsmall().label(label).on_click(move |_, window, cx| {
+                    let button = Button::new(SharedString::from(format!("{id}-add-{n}"))).ghost();
+                    let button = if roomy { button.small() } else { button.xsmall() };
+                    button.label(label).on_click(move |_, window, cx| {
                         if let Some(on_add) = &on_add {
                             on_add(n, window, cx);
                         }
                     })
                 }))
-                .children(also)
         });
+        let nothing = sheet.nothing.filter(|_| count == 0).map(|said| {
+            let said = words(said).id(SharedString::from(format!("{id}-nothing")));
+            h_flex().flex_none().w_full().h(rems(height * 1.5)).px_3().items_center().text_color(theme.muted_foreground).child(said)
+        });
+        let (background, border, radius) = (theme.background, theme.border, theme.radius);
         let keeps = KeepsTheField { lines: lines.clone(), scroll: scroll.clone() };
         let list = (count > 0).then(|| {
             uniform_list(SharedString::from(format!("{id}-rows")), count, move |range, window, cx| {
@@ -909,20 +1067,18 @@ impl RenderOnce for DraftSheet {
             .with_decoration(keeps)
             .track_scroll(&scroll)
             .w_full()
-            .h(rems(ROW * count as f32))
+            .h(rems(height * count as f32))
             .min_h_0()
         });
-        div()
-            .id(id)
-            .test_support()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_h_0()
-            // In a stack that is what scrolls sideways, all sheets as one.
-            .when(!stacked, |sheet| sheet.overflow_x_scroll())
-            .text_xs()
-            .child(v_flex().w_full().min_h_0().min_w(rems(least)).child(header).children(list).children(adds))
+        let body = v_flex().w_full().min_h_0().min_w(rems(least)).child(header).children(list);
+        let sheet = div().id(id.clone()).test_support().flex().flex_col().w_full().min_h_0();
+        if !roomy {
+            return sheet.overflow_x_scroll().text_xs().child(body.children(adds));
+        }
+        // What offers another line stays in sight, whichever way the rest is
+        // scrolled.
+        let table = div().id(SharedString::from(format!("{id}-across"))).flex().flex_col().w_full().min_h_0().overflow_x_scroll().track_scroll(&across).child(body);
+        sheet.text_sm().bg(background).border_1().border_color(border).rounded(radius).overflow_hidden().child(table).children(nothing).children(adds)
     }
 }
 
@@ -1022,6 +1178,95 @@ mod tests {
         harness::act(cx, window, |window, cx| window.scroll("cols-cell-3-1", ScrollDelta::Pixels(point(px(0.), px(-2_600.))), cx));
         let (count, first) = drawn(cx);
         assert!((11..=14).contains(&count) && (110..=120).contains(&first), "{count} lines from {first}");
+    }
+
+    fn on_a_page(id: &'static str, kind: &'static str) -> DraftSheet {
+        let headings = vec![("Key", DraftWidth::Mark), ("Name", DraftWidth::Word), ("Type", DraftWidth::Word), ("Points to", DraftWidth::Word), ("Comment", DraftWidth::Rest)];
+        let cells = |name: &'static str, target: &'static str| {
+            vec![DraftCell::keys(name == "id", target), DraftCell::name(name), DraftCell::data_type(kind), DraftCell::target(target).if_empty("Points to no table"), DraftCell::text("When the customer paid")]
+        };
+        let rows = vec![DraftRow::new(cells("id", "")), DraftRow::new(cells("placed_by", "customers.id")).changed(), DraftRow::new(cells("old", "")).dropped()];
+        DraftSheet::new(id, headings, rows).numbered().roomy()
+    }
+
+    /// On a page of its own every line has its bin, wherever the selection is;
+    /// a dropped line has the way back in the same place.
+    #[gpui_kit::test]
+    fn every_line_of_a_page_has_its_bin(cx: &mut TestAppContext) {
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let seen = told.clone();
+        let window = harness::mount_sized(cx, 1200., 400., move |_, _| {
+            let (drops, undos) = (seen.clone(), seen.clone());
+            on_a_page("cols", "bigint")
+                .on_drop_line(move |ix, _, _| drops.borrow_mut().push(("drop", ix)))
+                .on_undo(move |ix, _, _| undos.borrow_mut().push(("undo", ix)))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (bin, back) = (window.find("cols-drop-0"), window.find("cols-undo-2"));
+            assert_eq!((bin.label(), back.label()), (Some("Drop id"), Some("Keep old")));
+            assert_eq!(bin.bounds().left(), back.bounds().left());
+            assert!(window.try_find("cols-drop-1").is_some() && window.try_find("cols-undo-1").is_some());
+            assert!(window.try_find("cols-undo-0").is_none() && window.try_find("cols-drop-2").is_none());
+        });
+        for part in ["cols-drop-0", "cols-undo-2"] {
+            harness::act(cx, window, |window, cx| window.click(part, cx));
+        }
+        assert_eq!(*told.borrow(), [("drop", 0), ("undo", 2)]);
+    }
+
+    /// The keys a column is part of are said, not only coloured, and each
+    /// value stands under its heading.
+    #[gpui_kit::test]
+    fn a_page_says_its_keys_and_lines_up(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 1200., 400., |_, _| on_a_page("cols", "bigint").into_any_element());
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("cols-cell-0-0").label(), Some("Key: primary key"));
+            assert_eq!(window.find("cols-cell-1-0").label(), Some("Key: foreign key to customers.id"));
+            assert_eq!(window.find("cols-cell-2-3").label(), Some("Points to: empty"));
+            for at in 0..5 {
+                let (head, cell) = (window.find(SharedString::from(format!("cols-head-{at}"))).bounds(), window.find(SharedString::from(format!("cols-cell-1-{at}"))).bounds());
+                assert!(head.left() >= cell.left() && head.left() <= cell.left() + px(12.), "{at}: {head:?} over {cell:?}");
+            }
+        });
+    }
+
+    /// A column is as wide as its longest value; its edge, dragged, says
+    /// otherwise, and that is kept.
+    #[gpui_kit::test]
+    fn columns_are_as_wide_as_what_they_hold(cx: &mut TestAppContext) {
+        let widths = DraftWidths::default();
+        let window = harness::mount_sized(cx, 1400., 400., move |_, _| {
+            v_flex().size_full().child(on_a_page("long", "timestamp(6) with time zone").keeps(&widths)).child(on_a_page("short", "date")).into_any_element()
+        });
+        let wide = |cx: &mut TestAppContext, id: &'static str| harness::look(cx, window, |window, _| window.find(id).bounds().size.width);
+        let (long, short) = (wide(cx, "long-cell-0-2"), wide(cx, "short-cell-0-2"));
+        assert!(long > short + px(40.), "{long:?} and {short:?}");
+        let edge = harness::look(cx, window, |window, _| window.find("long-edge-2").bounds().center());
+        harness::act(cx, window, |window, cx| window.drag(edge, point(edge.x + px(60.), edge.y), cx));
+        let now = wide(cx, "long-cell-0-2");
+        assert!(now > long + px(50.) && now < long + px(70.), "from {long:?} to {now:?}");
+    }
+
+    /// Too wide for the page it scrolls sideways, and a cell the selection
+    /// goes to comes into view.
+    #[gpui_kit::test]
+    fn a_selected_cell_comes_into_view_sideways(cx: &mut TestAppContext) {
+        let at = Rc::new(RefCell::new(0));
+        let shown = at.clone();
+        let window = harness::mount_sized(cx, 400., 300., move |_, _| on_a_page("cols", "timestamp(6) with time zone").selected(0, *shown.borrow()).into_any_element());
+        let left = |cx: &mut TestAppContext| harness::look(cx, window, |window, _| window.find("cols-cell-0-0").bounds().left());
+        let first = left(cx);
+        *at.borrow_mut() = 4;
+        harness::look(cx, window, |_, _| {});
+        harness::look(cx, window, |window, _| {
+            let last = window.find("cols-cell-0-4").bounds();
+            assert!(last.left() >= px(0.) && last.right() <= px(401.), "{last:?}");
+        });
+        assert!(left(cx) < first);
+        *at.borrow_mut() = 0;
+        harness::look(cx, window, |_, _| {});
+        assert_eq!(left(cx), first);
     }
 
     /// The selected line offers to be dropped at its end, a dropped or an

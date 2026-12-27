@@ -12,7 +12,8 @@
 //! - `saved_mark`: a grid row committed in the open edit session;
 //! - `state_mark`: a statement's or transaction's state glyph;
 //! - `status_dot`: the one small round dot (tone, accent or environment);
-//! - `tag`: a small label naming a kind, a mode or an engine.
+//! - `tag`: a small label naming a kind, a mode or an engine;
+//! - `type_family`: what a column holds, by a glyph and an ink.
 //!
 //! Not here: marks that say who or what an agent is (`agent/`: `AgentMark`,
 //! `KindMark`, `RunMark`), or the one list of meanings a mark may be
@@ -30,6 +31,7 @@ mod saved_mark;
 mod state_mark;
 mod status_dot;
 mod tag;
+mod type_family;
 
 pub use change_counts::ChangeCounts;
 pub use count_badge::CountBadge;
@@ -43,3 +45,4 @@ pub use saved_mark::SavedMark;
 pub use state_mark::{MarkKind, MarkShape, StateMark, tabular_figures};
 pub use status_dot::StatusDot;
 pub use tag::Tag;
+pub use type_family::{TypeFamily, TypeMark};

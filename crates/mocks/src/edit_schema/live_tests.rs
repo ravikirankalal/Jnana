@@ -168,7 +168,7 @@ fn a_column_left_without_a_name_goes_and_an_old_one_keeps_its_name(cx: &mut Test
     page.open(NOTE, NAME);
     page.press("backspace");
     page.press("enter");
-    assert!(page.said(NOTE, NAME).starts_with("Column: note. A column needs a name"));
+    assert!(page.said(NOTE, NAME).starts_with("Name: note. A column needs a name"));
     assert!(page.sql().is_empty());
     // Naming a new column is one change with adding it.
     page.click("es-live-page-columns-add-0");
@@ -237,12 +237,14 @@ fn types_and_targets_are_chosen_from_a_list(cx: &mut TestAppContext) {
     page.leave();
     assert_eq!(page.sql(), [alter("ADD FOREIGN KEY (courier_id)\n  REFERENCES public.couriers (id)")]);
     page.secondary("z");
-    // The arrows choose without typing; the list starts with this table's own.
+    // The arrows choose without typing; the list starts with what it is, then
+    // what every value fits.
     page.open(NOTE, KIND);
+    page.press("down");
     page.press("down");
     page.press("enter");
     page.leave();
-    assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE bigint")]);
+    assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE varchar")]);
     // Tab does the same to the right.
     page.open(NOTE, KIND);
     page.input("dat");
@@ -319,7 +321,7 @@ fn what_runs_is_shown_before_it_is_sent(cx: &mut TestAppContext) {
     page.click("es-live-page-draft-review");
     page.secondary("enter");
     assert_eq!(page.look(|window| window.find("es-live-page-plan-step-0").label().map(str::to_string)), Some("Statement 1 of 1, done: Rename note to memo".into()));
-    assert_eq!(page.said(NOTE, NAME), "Column: memo");
+    assert_eq!(page.said(NOTE, NAME), "Name: memo");
     assert!(!page.is_there("es-live-page-draft"));
 }
 
@@ -352,13 +354,76 @@ fn a_lost_column_is_asked_about(cx: &mut TestAppContext) {
     assert!(!page.has_line(LAST), "one column fewer");
 }
 
+/// The bin is at every line's end, and in its place a dropped line has the way
+/// back.
+#[gpui_kit::test]
+fn a_dropped_column_is_kept_from_the_same_place(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    let at = |page: &mut Page, part: &str| {
+        let id = SharedString::from(format!("es-live-page-columns-{part}-{NOTE}"));
+        page.look(|window| window.find(id).bounds().center())
+    };
+    let bin = at(&mut page, "drop");
+    page.click(format!("es-live-page-columns-drop-{NOTE}"));
+    assert_eq!(at(&mut page, "undo"), bin);
+    page.click(format!("es-live-page-columns-undo-{NOTE}"));
+    assert!(page.sql().is_empty());
+}
+
+/// "Points to" and the tab show the same key: made in one it is in the other,
+/// and its statement leads to its tab from any other.
+#[gpui_kit::test]
+fn a_foreign_key_is_one_in_both_places(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    let point = alter("ADD FOREIGN KEY (courier_id)\n  REFERENCES public.couriers (id)");
+    page.open(COURIER, TARGET);
+    page.input("couriers");
+    page.press("enter");
+    page.leave();
+    assert!(page.is_there("es-live-page-foreign-row-1"));
+    assert_eq!(page.said(COURIER, KEY), "Key: foreign key to couriers.id");
+    page.click("es-live-page-kinds-tab-2");
+    assert!(page.is_there("es-live-page-unique-nothing"));
+    page.click("es-live-page-plan-does-0-0");
+    assert_eq!(page.look(|window| window.find("es-live-page-foreign-cell-1-0").selected()), Some(true));
+    // Dropped there, it points nowhere here.
+    page.click("es-live-page-foreign-drop-1");
+    assert!(page.sql().is_empty());
+    assert_eq!(page.said(COURIER, TARGET), "Points to: empty");
+    // Made there: its column, then what it points to.
+    page.click("es-live-page-kinds-add");
+    page.input("cour");
+    page.press("enter");
+    page.input("couriers");
+    page.press("enter");
+    page.leave();
+    assert_eq!(page.sql(), [point]);
+    assert_eq!(page.said(COURIER, TARGET), "Points to: couriers.id, was empty");
+}
+
+/// A type the values can't be turned into can be drafted, and is said to be
+/// refused; typing lights one that fits before it.
+#[gpui_kit::test]
+fn a_type_that_does_not_fit_is_said_to_be_refused(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    page.fill(COURIER, KIND, "uuid");
+    assert!(page.said(COURIER, KIND).contains("needs a USING"));
+    assert!(page.is_there("es-live-page-draft-refusal"));
+    page.secondary("z");
+    // "t": text fits a number, the times don't.
+    page.fill(COURIER, KIND, "t");
+    assert_eq!(page.sql(), [alter("ALTER COLUMN courier_id TYPE text")]);
+    assert!(!page.is_there("es-live-page-draft-refusal"));
+}
+
 /// In an index a comma takes what is lit and asks for the next; Enter is the
 /// end of it.
 #[gpui_kit::test]
 fn an_index_over_two_columns_is_typed_in_one_go(cx: &mut TestAppContext) {
     let mut page = page(cx);
     let index = "CREATE INDEX orders_customer_id_placed_at_idx\n  ON public.orders (customer_id, placed_at);";
-    page.click("es-live-page-keys-add-0");
+    page.click("es-live-page-kinds-tab-1");
+    page.click("es-live-page-kinds-add");
     for typed in ["cust", ",", "pla"] {
         page.input(typed);
     }
@@ -368,7 +433,7 @@ fn an_index_over_two_columns_is_typed_in_one_go(cx: &mut TestAppContext) {
     page.secondary("z");
     assert!(page.sql().is_empty(), "one change");
     // By the pointer: each press adds one, and the list stays.
-    page.click("es-live-page-keys-add-0");
+    page.click("es-live-page-kinds-add");
     page.click("es-live-list-1-row");
     page.input("pla");
     page.click("es-live-list-0-row");
