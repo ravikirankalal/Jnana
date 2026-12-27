@@ -1,6 +1,6 @@
 # Phase 34: a table's schema on an isometric grid (an experiment)
 
-Built. The user saw the third version of board `schema-map` (`crates/mocks/src/schema_map.rs`) live on 27 Dec 2026 and said "Build it."; then shaped it in the running app the same day (the endless grid, tying columns always tinted, one set of colours, five columns, stripes, no empty layer) and said "merge it". Open: whether every related table stands on the grid instead of five a side.
+Built. The user saw the third version of board `schema-map` (`crates/mocks/src/schema_map.rs`) live on 27 Dec 2026 and said "Build it."; then shaped it in the running app the same day (the endless grid, tying columns always tinted, one set of colours, five columns, stripes, no empty layer) and said "merge it". Then, asked whether every related table should stand on the grid instead of five a side: "add show all tables".
 
 Fixed by the user, 27 Dec 2026:
 - Isometric, on a planar grid; relations in the four directions. Professional: only the isometric idea is borrowed from video games, none of their looks.
@@ -28,7 +28,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 **The plane falls between two layers,** never through one, and a block has exactly as many layers as rows (the user, 27 Dec 2026: an empty one read as a missing column). With an odd number one layer more stands over the plane than hangs under it; a single row stands on the plane.
 
-**Related tables** are drawn by the same code as the middle one. They show up to six columns in the table's own order, the key columns always among them, or five and "4 more" (the user, 27 Dec 2026). The places stand far enough apart that no two of the tallest blocks touch, and each line has a way of its own between them. The columns that relate a table to the middle one are solid lapis rows always, chosen or not: the look of the row under the pointer, a step less bright (the user, 27 Dec 2026: a tint wasn't visible). They are the same over the plane and under it, where the grid doesn't cross them. Of a key with more columns than are shown the last line says what is left ("3 more", "1 in the key") and is such a row too. On top: the name, and the key ("customer_id → id").
+**Related tables** are drawn by the same code as the middle one. They show up to six columns in the table's own order, the key columns always among them, or five and "4 more" (the user, 27 Dec 2026). The places stand far enough apart that no two of the tallest blocks touch, and the lines run between them. The columns that relate a table to the middle one are solid lapis rows always, chosen or not: the look of the row under the pointer, a step less bright (the user, 27 Dec 2026: a tint wasn't visible). They are the same over the plane and under it, where the grid doesn't cross them. Of a key with more columns than are shown the last line says what is left ("3 more", "1 in the key") and is such a row too. On top: the name, and the key ("customer_id → id").
 
 **Directions mean something.** Tables this one points to stand on the right, tables that point to it on the left. Lines run along the grid from left to right.
 - **By a foreign key, out of this table:** apricot, with a solid arrow head.
@@ -39,7 +39,13 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 **Choosing and opening.** A click or Space chooses a related table: its outline turns lapis and thick, its top is tinted, its line is full and thicker, and in the middle table the columns of its key are solid rows too; with nothing chosen none are. A double click or ↵ opens that table's own schema tab, the open one if there is one. The keyboard's focus is an outline too, without the tinted top. The middle never changes, so there is no animation.
 
-**More than four.** Each side has five places, always filled in the same order. With more, the fifth says "37 more tables" and opens the list at that side. A table's place is given once and kept: the tables it points to in column order, the others with the table's own schema first, then by how often they are opened, then by name.
+**All related tables** stand on the grid, up to 40 (the user, 27 Dec 2026: "add show all tables"; before, five a side).
+- **Shares:** 20 places are each side's for certain. What one side doesn't need the other may take, up to 37. With more tables than places, a side's last place says "14 more tables" and opens the list there. When the other side grows past three tables while keys are still being read, the outermost tables of a side with more than 20 can go to that last place; the others stay.
+- **Places** are always filled in the same order: the first five near the middle table, each with a line of its own, then outward in rows, the nearest first, by turns above and below. One table more moves none of those that stand.
+- **Lines** further out share a trunk, one for the upper half of a side and one for the lower, with a branch for each table or for two or three on the same row. Lines that have parted never meet again and none crosses another, so each can be followed; the chosen one is drawn over the others, full and thicker from end to end.
+- **Why 40:** that many fit a pane of 1,150 by 700 at 35%, the furthest out. There only names are drawn, and those over about ten letters are cut; the corner says the whole name.
+
+A table's place is given once and kept: the tables it points to in column order, the others with the table's own schema first, then by how often they are opened, then by name.
 
 **Tall tables.** Up to 14 columns stand in full. With more, 12 are in sight and the rest scroll through; nothing else moves. The last two before an end with more behind it fade, a chosen key column never does. "94 more above" and "94 more below" name the key columns that are out of sight.
 - The wheel scrolls the columns only once the pointer has been moved onto them; the outline and the scroll mark then turn lapis. Elsewhere it moves the map.
@@ -56,7 +62,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 - Nothing glides, so reduced motion changes nothing.
 - **Fast by:** laying the map out once. What it shows (`MapTable`) never changes once made; the tab makes another only when columns, keys or neighbours are read again, and the plan is made again only for another table, other columns in sight or another choice. Moving and zooming place and paint: only the tables in sight, only the visible part of grid lines, the sloping words of one colour as one path, each letter read from the font once.
 
-**The list** shows the same content as rows: "Points to", "Pointed to by". It is what "37 more tables" opens. In the map a screen reader gets whole words: the columns in sight with their types, and each related table with its keys.
+**The list** shows the same content as rows: "Points to", "Pointed to by". It is what "14 more tables" opens. In the map a screen reader gets whole words: the columns in sight with their types, and each related table with its keys.
 
 ## Words on the faces
 
@@ -107,7 +113,7 @@ The whole schema at once; editing the schema; row counts; all columns of related
 The user's word is "Build it."; the rest are defaults they can still change.
 
 1. **The map is the first view,** as on the board they saw; the list is one click away. The designer would rather start with the list.
-2. **More than five tables on a side:** one place for the rest, which opens the list.
+2. **Every related table on the grid,** up to 40; past that one place a side for the rest, which opens the list. (Built with five a side; changed by the user, 27 Dec 2026.)
 3. **One click chooses, two open.**
 4. **A related table opens in its own schema tab.**
 5. **Column names stay left-aligned.** The user asked how right-aligned would look; both can be shown side by side.
@@ -142,6 +148,6 @@ impl SchemaTab {
 
 **Part B: the tab in the window,** `crates/app`, `crates/explorer`, `crates/ui/src/tab_line.rs`: `BarTab::Schema`, `TabKind::Schema`, one tab for each table and connection, every entry point of the board, no renaming, closing and reopening, back and forward, dragging, the tab list, restore (`SavedTab::Schema`), Close connection, `list_tabs` and the tools' refusals, `docs/AGENTS.md`.
 
-**Tests,** headless at screen level. A: each hard case; a failed read; more than five a side; the list and the map hold the same relations; choosing and opening; nothing read before the first draw. B: each entry point opens one tab and the second time the same one; Rename is off; restore; ⌘⇧T; an agent sees the tab and is refused with the table tab's name.
+**Tests,** headless at screen level. A: each hard case; a failed read; thirty tables on a side, and more than there are places for; the list and the map hold the same relations; choosing and opening; nothing read before the first draw. B: each entry point opens one tab and the second time the same one; Rename is off; restore; ⌘⇧T; an agent sees the tab and is refused with the table tab's name.
 
 **Then** the app on PostgreSQL, MariaDB and Oracle: both directions, another schema, a table that points to itself, a two-column key, 200 columns, a table dropped while its tab is open.

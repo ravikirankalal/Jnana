@@ -25,9 +25,6 @@ use jnana_ui::system::{
 use crate::arrange::{Related, Relations};
 use crate::tab::SchemaTab;
 
-/// The places a side of the map has: only the tables in them are drawn.
-const PLACES: usize = 5;
-
 /// What a `MapTable` was made from. None of it changes in place: whatever is
 /// read or arranged again is another `Arc` or `Rc`, and these are held.
 pub(crate) struct MadeFrom {
@@ -86,12 +83,12 @@ impl SchemaTab {
         let connection = self.connection();
         let keys = ForeignKeys::global(cx);
         let keys = keys.read(cx);
-        let neighbour = |related: &Related, at: usize| {
+        let neighbour = |related: &Related, drawn: bool| {
             let mut relation = MapRelation::new(related.words.clone()).id(related.id());
             let (schema, table) = (&related.table.0, &related.table.1);
             let columns = self.facts.neighbours.get(schema).and_then(|r| r.value.as_ref()).and_then(|tables| tables.get(table));
-            // Past the places drawn, a table is only counted.
-            if let Some(columns) = columns.filter(|_| at < PLACES) {
+            // Past the places of the map, a table is only counted.
+            if let Some(columns) = columns.filter(|_| drawn) {
                 let holding: Vec<String> = match keys.out_of(connection, schema, table) {
                     Known::Known(out) => out.iter().flat_map(|k| k.from_cols.clone()).collect(),
                     _ => Vec::new(),
@@ -110,11 +107,12 @@ impl SchemaTab {
             if c.foreign_key { column.foreign() } else { column }
         });
         let mut map = MapTable::new(self.name().clone()).columns(columns).relations_read(self.keys_read());
+        let (out, into) = MapTable::drawn_of(self.relations.out.len(), self.relations.into.len());
         for (at, related) in self.relations.out.iter().enumerate() {
-            map = map.points_to(neighbour(related, at));
+            map = map.points_to(neighbour(related, at < out));
         }
         for (at, related) in self.relations.into.iter().enumerate() {
-            map = map.pointed_to_by(neighbour(related, at));
+            map = map.pointed_to_by(neighbour(related, at < into));
         }
         for (from, to) in &self.relations.itself {
             map = map.points_to_itself(from.clone(), to.clone());

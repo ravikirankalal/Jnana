@@ -252,6 +252,21 @@ impl MapTable {
         }
     }
 
+    /// Of so many tables it points to and that point to it, how many of each
+    /// are drawn, the first ones; the rest are only counted, so their columns
+    /// needn't be given.
+    pub fn drawn_of(points_to: usize, pointed_to_by: usize) -> (usize, usize) {
+        (placed(points_to, pointed_to_by).0, placed(pointed_to_by, points_to).0)
+    }
+
+    /// How many tables of a side have a place, and how many share the last.
+    fn placed(&self, side: Side) -> (usize, usize) {
+        match side {
+            Side::Out => placed(self.out.len(), self.into.len()),
+            Side::In => placed(self.into.len(), self.out.len()),
+        }
+    }
+
     /// Whether `column` holds a foreign key.
     fn points_out(&self, column: &str) -> bool {
         self.out.iter().flat_map(|r| r.keys.iter()).chain(self.itself.iter()).any(|k| column_names(&k.from).any(|c| c == column))
@@ -269,8 +284,7 @@ impl MapTable {
     /// alone if that is known.
     fn place_of(&self, side: Option<Side>, id: &str) -> Option<(Side, usize)> {
         [Side::Out, Side::In].into_iter().filter(|s| side.is_none_or(|side| side == *s)).find_map(|side| {
-            let relations = self.side(side);
-            relations.iter().take(placed(relations.len()).0).position(|r| *r.id == *id).map(|ix| (side, ix))
+            self.side(side).iter().take(self.placed(side).0).position(|r| *r.id == *id).map(|ix| (side, ix))
         })
     }
 
@@ -988,7 +1002,7 @@ mod tests {
         for total in (0..=16).chain([1_000]) {
             count.set(total);
             harness::look(cx, window, |window, _| {
-                assert!(window.find("map-out-more").label().is_some_and(|l| l.starts_with("96 more tables")));
+                assert!(window.find("map-out-more").label().is_some_and(|l| l.starts_with("81 more tables")), "nineteen a side and the rest");
                 let said = stack_said(window);
                 let counted = if total == 1 { ", 1 column".to_string() } else { format!(", {total} columns") };
                 assert!(said.contains(&counted), "{total}");
@@ -1166,6 +1180,8 @@ mod tests {
         harness::act(cx, window, |window, cx| window.click("map-zoom-in", cx));
         harness::act(cx, window, |window, cx| window.press("left", cx));
         harness::act(cx, window, |window, cx| window.click("map-fit", cx));
+        // Among so many tables the columns are too small to scroll until near.
+        harness::act(cx, window, |window, cx| window.click("map-zoom", cx));
         assert_eq!(plans(cx), 1, "only placed and painted");
         harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-25.))), cx));
         assert_eq!(plans(cx), 2, "other columns");
@@ -1232,21 +1248,41 @@ mod tests {
         harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 95 to 106 in sight", "reviewer_id, the hundredth, is the last over the plane"));
     }
 
-    /// Five tables to a side have places; of more, four keep theirs and the
-    /// last place says how many are left and asks for the list.
+    /// Of forty tables each has a place, all in sight at ⌘0; of more on a side
+    /// than it has places for, the last one says how many are left and asks
+    /// for the list.
     #[gpui_kit::test]
-    fn past_five_tables_the_last_place_stands_for_the_rest(cx: &mut TestAppContext) {
+    fn every_table_has_a_place_and_the_last_stands_for_the_rest(cx: &mut TestAppContext) {
+        let many = |into: usize| {
+            let named = |n| MapRelation::new(format!("t{n}")).key("order_id", "id");
+            let points_to = |n| MapRelation::new(format!("o{n}")).key("customer_id", "id");
+            let table = (1..3).fold(orders_table(), |map, n| map.points_to(points_to(n)));
+            (1..into).fold(table, |map, n| map.pointed_to_by(named(n)))
+        };
+        let window = harness::mount_sized(cx, 1150., 700., move |_, _| SchemaMap::new("map", many(37)).into_any_element());
+        harness::act(cx, window, |window, cx| window.click("map-fit", cx));
+        harness::look(cx, window, |window, _| {
+            let grid = bounds(window, "map-grid");
+            let ids = (0..3).map(|n| format!("map-out-{n}")).chain((0..37).map(|n| format!("map-in-{n}")));
+            for id in ids {
+                let table = window.find(gpui_kit::ElementId::Name(id.clone().into())).bounds();
+                let inside = table.left() >= grid.left() && table.right() <= grid.right() && table.top() >= grid.top() && table.bottom() <= grid.bottom();
+                assert!(inside, "{id} {table:?} in {grid:?}");
+            }
+            assert!(window.try_find("map-in-more").is_none() && window.try_find("map-out-more").is_none());
+            assert!(zoom_said(window).starts_with("Zoom 35%"));
+        });
         let asked = Rc::new(RefCell::new(Vec::new()));
         let seen = asked.clone();
         let window = harness::mount_sized(cx, 1300., 700., move |_, _| {
             let seen = seen.clone();
-            let orders = (0..41).fold(orders_table(), |map, n| map.pointed_to_by(MapRelation::new(format!("t{n}")).key("order_id", "id")));
-            SchemaMap::new("map", orders).on_more(move |side, _, _| seen.borrow_mut().push(side)).into_any_element()
+            SchemaMap::new("map", many(50)).on_more(move |side, _, _| seen.borrow_mut().push(side)).into_any_element()
         });
+        harness::act(cx, window, |window, cx| window.click("map-fit", cx));
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("map-in-0").label(), Some("refunds: its order_id points to id"), "the first keeps its place");
-            assert!(window.try_find("map-in-3").is_some() && window.try_find("map-in-4").is_none());
-            assert_eq!(window.find("map-in-more").label(), Some("38 more tables that point to it: show the list"));
+            assert!(window.try_find("map-in-35").is_some() && window.try_find("map-in-36").is_none());
+            assert_eq!(window.find("map-in-more").label(), Some("14 more tables that point to it: show the list"));
         });
         harness::act(cx, window, |window, cx| window.click("map-in-more", cx));
         assert_eq!(*asked.borrow(), [Side::In]);

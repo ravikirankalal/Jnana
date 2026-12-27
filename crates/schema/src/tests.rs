@@ -312,14 +312,25 @@ fn two_keys_to_one_table_itself_and_another_schema(cx: &mut TestAppContext) {
     assert_eq!(t.events.borrow().last(), Some(&SchemaTabEvent::OpenSchema { schema: "audit".into(), name: "logins".into() }));
 }
 
+/// So many tables that point to orders.
+fn pointing(count: usize) -> Vec<ForeignKey> {
+    (0..count).map(|n| key(("public", format!("t{n}").as_str()), "order_id", ORDERS)).collect()
+}
+
 #[gpui_kit::test]
-fn past_five_tables_the_rest_are_in_the_list(cx: &mut TestAppContext) {
-    let tables = ["order_items", "refunds", "returns", "shipments", "notes", "events", "audits"];
-    let keys = tables.iter().map(|table| key(("public", table), "order_id", ORDERS)).collect();
-    let mut t = orders(cx, columns(), keys);
+fn every_related_table_is_on_the_map(cx: &mut TestAppContext) {
+    let mut t = orders(cx, columns(), pointing(30));
+    t.wait_for("schema-map-in-29");
+    assert!(!t.there("schema-map-in-more"));
+}
+
+#[gpui_kit::test]
+fn past_the_maps_places_the_rest_are_in_the_list(cx: &mut TestAppContext) {
+    let mut t = orders(cx, columns(), pointing(45));
     t.wait_for("schema-map-in-more");
+    t.click("schema-map-fit");
     t.click("schema-map-in-more");
-    t.wait_for("schema-in-6");
+    t.wait_for("schema-in-44");
 }
 
 #[gpui_kit::test]
