@@ -109,18 +109,19 @@ impl Workspace {
             })
             .child(
                 IconButton::in_bar_end("navigate-back", AppIcon::Back, "Back")
-                    .tooltip("Back to the previous tab")
+                    // A table tab's trail is stepped first: say which.
+                    .tooltip(self.trail_step(false, cx).map_or_else(|| "Back to the previous tab".to_string(), |(_, table)| format!("Back to {table} in this tab")))
                     .named("Back")
                     .shortcut(Box::new(NavigateBack), None)
-                    .when(!self.nav.can_go_back(), |b| b.disabled_because("nothing to go back to"))
+                    .when(!self.can_navigate(false, cx), |b| b.disabled_because("nothing to go back to"))
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
             .child(
                 IconButton::in_bar_end("navigate-forward", AppIcon::Forward, "Forward")
-                    .tooltip("Forward to the next tab")
+                    .tooltip(self.trail_step(true, cx).map_or_else(|| "Forward to the next tab".to_string(), |(_, table)| format!("Forward to {table} in this tab")))
                     .named("Forward")
                     .shortcut(Box::new(NavigateForward), None)
-                    .when(!self.nav.can_go_forward(), |b| b.disabled_because("nothing to go forward to"))
+                    .when(!self.can_navigate(true, cx), |b| b.disabled_because("nothing to go forward to"))
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
         // Phase 21 (decision 13): About Jnana moved to the rail; the
@@ -409,7 +410,7 @@ impl Workspace {
             .map(|(ix, tab)| {
                 let title = titles[ix].clone();
                 let label = labels.get(&tab.entity_id()).cloned().unwrap_or_else(|| title.clone());
-                let table = tab.read(cx).table_target().cloned();
+                let table = tab.read(cx).home_target().cloned();
                 let file = tab.read(cx).file_path().map(jnana_scripts::display_path);
                 let scratch = conn.is_scratch(tab);
                 let tip: SharedString = match (&table, file) {

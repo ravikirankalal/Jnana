@@ -373,6 +373,7 @@ impl QueryTab {
         } else {
             connection.start_streaming(&script, row_limit, req, tx)
         };
+        let stop = self.stop_id();
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.recv().await {
                 if this.update_in(cx, |this, window, cx| this.on_stream_event(event, row_limit, window, cx)).is_err() {
@@ -382,7 +383,7 @@ impl QueryTab {
             // A run that never started (its handle dropped while it waited)
             // ends like one that ran nothing.
             let gated = work.await.unwrap_or(Gated::Ran(()));
-            _ = this.update_in(cx, |this, window, cx| this.finish_gated(gated, relaunch, window, cx));
+            _ = this.update_in(cx, |this, window, cx| this.in_stop(stop, cx, |this, cx| this.finish_gated(gated, relaunch, window, cx)));
         });
         let ticker = cx.spawn(async move |this, cx| {
             loop {
@@ -405,6 +406,7 @@ impl QueryTab {
         self.running = Some(Running {
             engine: connection.engine(),
             handle: Some(handle),
+            stop,
             cancel_off,
             cancelling: false,
             lease,
@@ -426,6 +428,7 @@ impl QueryTab {
             return;
         }
         self.stmt_offset = 0;
+        self.came_back = false;
         // The last rows stay on screen if this run fails without rows of its
         // own (phase 23); `complete_run` decides.
         self.kept = self.outputs.iter().rposition(|o| matches!(o.body, OutputBody::Rows(_))).map(|ix| self.outputs.remove(ix)).or(self.kept.take());
@@ -503,11 +506,9 @@ impl QueryTab {
     }
 
     fn on_stream_event(&mut self, event: StreamEvent, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = match &self.running {
-            Some(r) => r.engine,
-            None => return,
-        };
-        self.apply_stream_event(engine, event, row_limit, window, cx);
+        let Some((engine, stop)) = self.running.as_ref().map(|r| (r.engine, r.stop)) else { return };
+        // A table tab may show another stop by now.
+        self.in_stop(stop, cx, |this, cx| this.apply_stream_event(engine, event, row_limit, window, cx));
     }
 
     /// Shows one streamed event of a run on `engine`.
@@ -885,6 +886,9 @@ impl QueryTab {
         // A table query that failed or was cancelled was not run: Run says so.
         if failed && self.run_kind == Some(RunKind::Table) {
             self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+            if let Some((engine, error)) = self.outputs.iter().find_map(|o| Some((o.engine, o.error.clone()?))) {
+                self.results_ui.update(cx, |c, cx| c.follow_failed(engine, &error, cx));
+            }
         }
         // The rows are in: a grid's open changes go to theirs.
         if self.run_kind == Some(RunKind::Table) {

@@ -129,9 +129,15 @@ impl ResultsControls {
     pub fn run_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sql) = self.table_sql() else { return };
         let tab = self.tab.clone();
+        let me = cx.entity_id();
         cx.notify();
         window.defer(cx, move |window, cx| {
             _ = tab.update(cx, |tab, cx| {
+                // The tab went to another table of its trail: this query is
+                // not the one to run there.
+                if tab.results_controls().entity_id() != me {
+                    return;
+                }
                 tab.set_table_query_sql(sql, cx);
                 tab.run_table_query(window, cx);
             });

@@ -856,6 +856,10 @@ fn the_column_menu_offers_the_pin_and_pins_its_own_column(cx: &mut TestAppContex
     assert_eq!(pinned(cx), Some(true), "the header's own column is pinned");
 }
 
+// --- Foreign keys over a table tab's rows (phase 33) -------------------------
+
+mod foreign_keys;
+
 // --- Suggestions in the editor (phase 13b): the key table -------------------
 
 mod suggestions {

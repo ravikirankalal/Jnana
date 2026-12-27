@@ -48,8 +48,21 @@ impl QueryTab {
                     let (row, col) = (*row, *col);
                     this.results_ui.update(cx, |c, cx| c.on_double_click(row, col, window, cx));
                 }
+                // Another cell or row chosen: an open cell left behind is
+                // settled, its field's own leaving or not.
+                TableEvent::SelectCell(..) | TableEvent::SelectRow(..) => {
+                    if ResultsGrid::left_open_cell(table.read(cx)) {
+                        this.results_ui.update(cx, |c, cx| c.close_cell(cx));
+                    }
+                    cx.notify();
+                }
                 // Esc in the grid clears the picked rows with the selection.
+                // It reaches the grid only when the open cell's field doesn't
+                // have the keyboard: that cell is settled too.
                 TableEvent::ClearSelection => {
+                    if table.read(cx).delegate().is_typing() {
+                        this.results_ui.update(cx, |c, cx| c.close_cell(cx));
+                    }
                     table.update(cx, |t, cx| {
                         t.delegate_mut().clear_picked();
                         cx.notify();
@@ -158,6 +171,8 @@ impl QueryTab {
                 t.set_selected_cell(row, col, cx);
             });
         }
+        // Where the cell's row leads (a table tab's own rows).
+        let follow_at = (!opened).then(|| table.read(cx).selected_cell()).flatten();
         let rows = selected_rows(table.read(cx), true).len().max(1);
         let rows_label = if rows == 1 { "row".to_string() } else { format!("{} rows", fmt::count(rows as u64)) };
         let remembered = self.copy_format;
@@ -165,6 +180,10 @@ impl QueryTab {
         let controls = self.results_ui.downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let copy_rows = this.clone();
+            let menu = match follow_at {
+                Some(at) => crate::table_query::ResultsControls::follow_cell_menu(controls.clone(), menu, at, cx),
+                None => menu,
+            };
             let mut menu = crate::table_query::ResultsControls::cell_menu(
                 controls.clone(),
                 menu.action_context(focus.clone()),

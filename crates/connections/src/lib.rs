@@ -1,8 +1,8 @@
-//! Connections, in four models (phase 4 step 7.1): [`ProfileStore`] (saved
+//! Connections, in five models (phase 4 step 7.1): [`ProfileStore`] (saved
 //! profiles), [`ConnectionRegistry`] (live connections, the projection of
 //! their sessions, attachments), [`SchemaCatalog`] (each connection's
-//! objects, versioned) and [`StatementLog`] (the statement ring, read by
-//! sequence number). Also owns the New / Edit / Duplicate connection dialog,
+//! objects, versioned), [`ForeignKeys`] (its foreign keys) and
+//! [`StatementLog`] (the statement ring, read by sequence number). Also owns the New / Edit / Duplicate connection dialog,
 //! the first-run start screen, the session list and the schema menu.
 
 mod core_api;
@@ -11,6 +11,7 @@ mod dialog;
 pub mod discovery;
 pub mod doors;
 pub mod groups_ui;
+pub mod keys;
 pub mod log;
 pub mod merge;
 mod model;
@@ -30,6 +31,7 @@ pub use places::open_where_jnana_looks;
 pub use start_view::StartView;
 pub use jnana_db::SchemaSnapshot;
 pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};
+pub use keys::{ForeignKeys, Known};
 pub use jnana_db::LogPage;
 pub use log::{LogEvent, StatementLog};
 pub use model::{ConnStatus, ConnectionRegistry, KEYCHAIN_WAIT, MetaSource, RegistryEvent, SessionView, borrower};

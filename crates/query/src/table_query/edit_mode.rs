@@ -30,6 +30,8 @@ pub(crate) enum Leaving {
     EditMode,
     Query,
     Tab,
+    /// For another table of the tab's trail.
+    Table,
 }
 
 impl Leaving {
@@ -38,6 +40,7 @@ impl Leaving {
             Leaving::EditMode => "leaving edit mode",
             Leaving::Query => "running your SQL",
             Leaving::Tab => "closing the tab",
+            Leaving::Table => "leaving this table",
         }
     }
 }

@@ -87,6 +87,7 @@ pub fn menus(theme: ThemeMode, full_screen: bool) -> Vec<Menu> {
             I::action("Maximize Results Panel", MaximizeOutput),
             I::action("Dock Results Right or Bottom", DockOutput),
             I::action("Raw Results", ToggleRawResults),
+            I::action("Follow Foreign Key", FollowForeignKey),
             I::action("Toggle Table Details", ToggleDetails),
             I::action("Toggle Word Wrap", ToggleWordWrap),
             I::separator(),

@@ -373,6 +373,32 @@ fn a_row_number_from_before_a_run_is_refused(cx: &mut TestAppContext) {
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// The user follows a key in the agent's tab: it is told the table on show
+/// and the trail, never the tab's own table as if it were still there, and
+/// its next call runs nothing.
+#[gpui_kit::test]
+fn a_step_along_the_trail_is_told_and_stops_the_next_call(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let read = call(&ui, cx, &tab, "table_read", json!({}));
+    assert_eq!(read["tab_state"]["table"], "public.users", "{read}");
+    assert!(read["tab_state"].get("trail").is_none(), "{read}");
+
+    let target = jnana_query::TableTarget::new("public", "customers");
+    let filter = jnana_db::sql::Filter::new("id", "int4", jnana_db::sql::FilterOp::Eq, "1");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.follow_to(target, vec![filter], "id = 1", window, cx)));
+
+    let out = call(&ui, cx, &tab, "table_mark", json!({ "rows": [] }));
+    assert_eq!(out["code"], "tab_changed", "{out}");
+    assert!(out.to_string().contains("another table"), "{out}");
+    let read = call(&ui, cx, &tab, "table_read", json!({}));
+    let state = &read["tab_state"];
+    assert_eq!(state["table"], "public.customers", "{read}");
+    assert_eq!(state["trail"], json!(["public.users", "public.customers"]), "{read}");
+    assert_eq!(state["trail_at"], 1, "{read}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
 /// A changed row the query no longer returns is told by its key, can't be
 /// named by it until shown, and is still the agent's to undo by id.
 #[gpui_kit::test]

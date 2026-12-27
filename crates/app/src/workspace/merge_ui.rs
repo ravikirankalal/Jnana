@@ -55,7 +55,7 @@ impl Workspace {
         let strip = |ws: &Self, id| ws.conns.get(id).map(|c| c.queries.clone()).unwrap_or_default();
         let same = |a: &Entity<QueryTab>, b: &Entity<QueryTab>| {
             let (a, b) = (a.read(cx), b.read(cx));
-            match (a.table_target(), b.table_target()) {
+            match (a.home_target(), b.home_target()) {
                 (Some(a), Some(b)) => a == b,
                 (None, None) => a.file_path().is_some() && a.file_path() == b.file_path(),
                 _ => false,

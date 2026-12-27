@@ -41,6 +41,13 @@ impl Field {
         }
     }
 
+    pub(super) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        match self {
+            Field::Line(input) => input.focus_handle(cx).is_focused(window),
+            Field::Lines(area) => area.focus_handle(cx).is_focused(window),
+        }
+    }
+
     pub(super) fn is_lines(&self) -> bool {
         matches!(self, Field::Lines(_))
     }

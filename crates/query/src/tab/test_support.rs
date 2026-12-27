@@ -84,6 +84,7 @@ impl QueryTab {
         self.running = Some(super::Running {
             engine: Engine::Postgres,
             handle: Some(handle),
+            stop: self.stop_id(),
             cancel_off,
             cancelling: false,
             lease: None,
@@ -97,9 +98,12 @@ impl QueryTab {
     /// which goes on: rows still arriving, or a statement ending.
     pub fn play_events(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
-        for event in events {
-            self.apply_stream_event(engine, event, row_limit, window, cx);
-        }
+        let stop = self.running.as_ref().map_or_else(|| self.stop_id(), |r| r.stop);
+        self.in_stop(stop, cx, |this, cx| {
+            for event in events {
+                this.apply_stream_event(engine, event, row_limit, window, cx);
+            }
+        });
     }
 
     /// Plays a finished run of `total` statements on `engine`, from its

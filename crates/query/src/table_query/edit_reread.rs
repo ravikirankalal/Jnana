@@ -56,6 +56,7 @@ impl ResultsControls {
         if !std::mem::take(&mut self.edits.reading) {
             return;
         }
+        self.want_keys(cx);
         // In flight now is only a Roll back: nothing will be left to carry.
         if !self.edits.busy {
             self.carry_changes(cx);

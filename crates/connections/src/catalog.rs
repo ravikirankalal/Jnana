@@ -271,8 +271,10 @@ impl SchemaCatalog {
         self.apply(CatalogInput::Ensure { id, priority }, cx);
     }
 
-    /// Refresh: reloads now even when Ready.
+    /// Refresh: reloads now even when Ready. The foreign keys read are
+    /// forgotten with it.
     pub fn reload(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        crate::keys::ForeignKeys::global(cx).update(cx, |k, cx| k.forget(id, cx));
         self.apply(CatalogInput::Reload { id }, cx);
     }
 

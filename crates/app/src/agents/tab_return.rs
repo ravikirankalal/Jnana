@@ -115,7 +115,7 @@ pub(super) fn remember(client: ClientId, file: &Entity<QueryTab>, cx: &mut App) 
     let mine = hub.read(cx).files(client).contains(file);
     let (connection, path, table) = {
         let tab = file.read(cx);
-        let table = tab.table_target().map(|t| (t.schema().to_string(), t.name().to_string()));
+        let table = tab.home_target().map(|t| (t.schema().to_string(), t.name().to_string()));
         (tab.connection(cx), tab.file_path().map(std::path::Path::to_path_buf), table)
     };
     let Some(connection) = connection else { return };
@@ -323,7 +323,7 @@ fn closed_tab(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut A
         let known = Known {
             connection: Uuid::nil(),
             path: tab.file_path().map(std::path::Path::to_path_buf),
-            table: tab.table_target().map(|t| (t.schema().to_string(), t.name().to_string())),
+            table: tab.home_target().map(|t| (t.schema().to_string(), t.name().to_string())),
             mine: false,
         };
         names(&key, f.entity_id(), &known, by_handle) || tab.title().as_ref() == key

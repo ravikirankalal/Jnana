@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Entity, EntityId, Global};
-use jnana_query::{PendingChange, PendingState, QueryTab};
+use jnana_query::{PendingChange, PendingState, QueryTab, TableTarget};
 use serde_json::{Value, json};
 
 use super::super::errors::{AgentError, Code, err};
@@ -48,6 +48,7 @@ fn snapshot(tab: &Entity<QueryTab>, cx: &App) -> Snapshot {
         // the same slot is a reconnect.
         server: tab.read(cx).session_key_or_primary(cx).and_then(|key| Some((format!("{key:?}"), jnana_query::txn::session_pid(key, cx)?))),
         grid: controls.agent_grid().map(|id| id.as_u64()),
+        stop: tab.read(cx).stop_id(),
     }
 }
 
@@ -57,7 +58,7 @@ fn observe(tab: &Entity<QueryTab>, by_gone: &Who, cx: &mut App) {
     let mut now = snapshot(tab, cx);
     let (versions, last) = cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default();
     // With no grid for a moment, the next one is still another.
-    now.grid = now.grid.or(last.grid);
+    now.grid = now.grid.or(last.grid.filter(|_| now.stop == last.stop));
     for (by, change) in tab_state::changed(last, &now, by_gone) {
         versions.record(by, change);
     }
@@ -68,6 +69,15 @@ fn observe(tab: &Entity<QueryTab>, by_gone: &Who, cx: &mut App) {
 pub(super) fn me_and_session(client: ClientId, cx: &App) -> (String, String) {
     let hub = Hub::global(cx).read(cx);
     (hub.agent_label(client).unwrap_or_else(|| "Agent".into()), hub.session_token(client).unwrap_or_default())
+}
+
+/// "public.orders", as `open_table` names it (the name alone without a
+/// schema).
+fn table_name(target: &TableTarget) -> String {
+    match target.schema().is_empty() {
+        true => target.name().to_string(),
+        false => format!("{}.{}", target.schema(), target.name()),
+    }
 }
 
 /// `tab_state` of `tab` as told to `client`, which has now seen it.
@@ -107,6 +117,10 @@ pub(in crate::agents) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx
     });
     let state = TabState {
         version: 0,
+        // The table on show, never just the tab's own.
+        table: f.table_target().map(table_name),
+        trail: f.stops().iter().map(|s| table_name(s.target())).collect(),
+        trail_at: f.stop_at(),
         held_by,
         production,
         edit_mode: controls.agent_editing(),
@@ -133,12 +147,12 @@ pub(super) fn absorb(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App) {
     let (name, session) = me_and_session(client, cx);
     let mut now = snapshot(tab, cx);
     let (versions, last) = cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default();
-    now.grid = now.grid.or(last.grid);
+    now.grid = now.grid.or(last.grid.filter(|_| now.stop == last.stop));
     let me = Who::Agent { session, name };
     for (who, change) in tab_state::changed(last, &now, &me) {
         // A run of the query may be the user's: it is never taken as known
         // for row numbers.
-        let who = if change == TabChange::Rerun { who } else { me.clone() };
+        let who = if matches!(change, TabChange::Rerun | TabChange::Table) { who } else { me.clone() };
         versions.record(who, change);
     }
     *last = now;

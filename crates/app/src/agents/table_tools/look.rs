@@ -71,6 +71,7 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
         return Ok(answer);
     }
     cx.update(|cx| unchanged(client, args, &tab, Call::Query, cx))?;
+    let stop = cx.update(|cx| tab.read(cx).stop_id());
     let (step, ix) = begin_step(client, &tab, &what, &reason, STRIP, AgentState::Working("Querying a table".into()), cx)?;
     if let Err(e) = ensure_rows(&tab, t, cx).await {
         finish(&tab, ix, Some("failed".into()), cx);
@@ -82,6 +83,11 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
     if let Err(e) = cell_left(&tab, cx).await {
         finish(&tab, ix, Some("not run".into()), cx);
         return Err(e);
+    }
+    // While the call waited the tab may have gone to another table.
+    if cx.update(|cx| tab.read(cx).stop_id()) != stop {
+        finish(&tab, ix, Some("not run".into()), cx);
+        return Err(err(Code::TabChanged, "The tab shows another table now: nothing was run.").hint("read it with table_read, then call again"));
     }
     let before = cx.update(|cx| controls.read(cx).agent_grid());
     let set = cx

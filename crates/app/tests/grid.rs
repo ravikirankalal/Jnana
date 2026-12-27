@@ -7,7 +7,7 @@
 
 use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{ElementId, TestAppContext};
+use gpui_kit::{ElementId, Focusable as _, TestAppContext};
 
 fn header(c: usize) -> ElementId {
     ElementId::from(("sort-header", c))
@@ -123,9 +123,9 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     // The lane was idle for t1, so one read of it runs; t2–t4 were passed:
     // each was replaced in its shared slot before it ran. The front tab's
     // two reads wait: its edit check and Table details, which a table tab
-    // opens.
+    // opens. The schema's foreign keys wait once, for all five tabs.
     assert_eq!(fake.started(), vec!["objects".to_string(), "public.t1".to_string()]);
-    assert_eq!(fake.queued(), 2, "the front tab's reads only");
+    assert_eq!(fake.queued(), 3, "the front tab's reads and the schema's keys only");
     for tab in &tabs[1..4] {
         assert_eq!(check(cx, tab), "superseded");
     }
@@ -135,7 +135,7 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     fake.release();
     for _ in 0..400 {
         cx.run_until_parked();
-        if check(cx, &tabs[4]) == "started" && fake.started().len() == 4 {
+        if check(cx, &tabs[4]) == "started" && fake.started().len() == 5 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -143,8 +143,8 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     assert_eq!(check(cx, &tabs[4]), "started");
     assert_eq!(
         fake.started(),
-        vec!["objects".to_string(), "public.t1".to_string(), "public.t5".to_string(), "public.t5".to_string()],
-        "nothing read for the tabs passed"
+        ["objects", "public.t1", "public.t5", "public.t5", "foreign keys of public"],
+        "nothing read for the tabs passed; the keys once, after everything in hand"
     );
 }
 
@@ -286,4 +286,51 @@ fn keys_do_nothing_behind_a_prompt_over_a_table_tab(cx: &mut TestAppContext) {
         assert!(shown(w, "leave-keep"), "the question is still open");
     });
     ui.click(cx, "leave-keep");
+}
+
+#[gpui_kit::test]
+fn f2_in_the_grid_edits_the_cell_in_edit_mode_and_renames_the_tab_otherwise(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&jnana_query::StandInEdits::default())));
+    ui.click(cx, "table-cell-0:2");
+    ui.press(cx, "f2");
+    ui.look(cx, |w, _| assert!(shown(w, "rename-ok"), "not edit mode: F2 renames the tab"));
+    ui.press(cx, "escape");
+
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    // Another cell, past the ticks: a second click on the selected one would
+    // pick its row.
+    ui.click(cx, "table-cell-1:3");
+    ui.press(cx, "f2");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "open-cell"), "F2 types into the cell");
+        assert!(!shown(w, "rename-ok"));
+    });
+}
+
+#[gpui_kit::test]
+fn edit_rows_from_the_palette_leaves_the_keyboard_in_the_grid(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&jnana_query::StandInEdits::default())));
+    // Edit mode once, so what the table can be edited by is known.
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.done(window, cx)));
+    ui.click(cx, "table-cell-0:2");
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, "Edit rows");
+    ui.press(cx, "enter");
+    assert!(controls.read_with(cx, |c, _| c.is_editing()), "edit mode is on");
+    let grid = tab.read_with(cx, |t, _| t.shown_results()).expect("a grid");
+    assert_eq!(grid.read_with(cx, |g, _| g.selected_cell()), Some((0, 3)), "the same cell, past the ticks");
+    assert!(ui.look(cx, |window, cx| grid.focus_handle(cx).is_focused(window)));
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| assert!(shown(w, "open-cell"), "Enter reaches the grid"));
 }

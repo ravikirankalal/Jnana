@@ -448,7 +448,14 @@ impl QueryTab {
                 div()
                     .id("results-grid")
                     .test_support()
-                    .key_context(RESULTS_CONTEXT)
+                    // A table tab's grid says it is one: its foreign keys'
+                    // keys are bound there alone.
+                    .key_context(if self.is_table_tab() {
+                        format!("{RESULTS_CONTEXT} {}", jnana_ui::actions::TABLE_GRID_CONTEXT)
+                    } else {
+                        RESULTS_CONTEXT.to_string()
+                    }
+                    .as_str())
                     .on_action(cx.listener(Self::copy_cell))
                     // The menu bar's Edit › Copy (phase 30).
                     .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_cell(&CopyCell, window, cx)))

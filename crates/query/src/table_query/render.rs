@@ -67,6 +67,7 @@ impl ResultsControls {
             .children(self.render_edits(cx))
             .children(self.render_bar(cx))
             .children(self.render_column_menu())
+            .children(self.render_follow_menu())
             .into_any_element()
     }
 
@@ -344,7 +345,9 @@ impl ResultsControls {
             let hint = join(hint, self.saved_words(cx).map(SharedString::from));
             let hint = join(hint, took);
             // Edit mode's words come first: they are about the keys in hand.
-            let (edit, edit_short) = self.edit_hint(cx).map(|(long, short)| (SharedString::from(long), SharedString::from(short))).unzip();
+            // Where the selected cell leads says them with its own.
+            let in_hand = self.follow_hint(cx).or_else(|| self.edit_hint(cx));
+            let (edit, edit_short) = in_hand.map(|(long, short)| (SharedString::from(long), SharedString::from(short))).unzip();
             let short_hint = edit_short.and_then(|short| join(Some(short), hint.clone()));
             let hint = join(edit, hint);
             let paging = match (loading, more) {

@@ -9,7 +9,8 @@
 use super::*;
 
 impl QueryTab {
-    /// A table tab on `connection`, tied to `target` for its whole life. Its
+    /// A table tab on `connection`, tied to `target` for its whole life
+    /// ([`Self::home_target`]; its trail can show others). Its
     /// table query runs at once (the grid's table query bar shows it). It has
     /// no editor (phase 22): the table's script, if any, stays in Scripts.
     pub fn new_table(connection: Uuid, target: TableTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -23,17 +24,23 @@ impl QueryTab {
     /// Runs the table query once the current update is done.
     pub(super) fn queue_table_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.table_run_queued = true;
-        cx.defer_in(window, |this, window, cx| {
+        let stop = self.stop_id();
+        cx.defer_in(window, move |this, window, cx| {
             this.table_run_queued = false;
+            // The table was left before it could run: it runs when shown.
+            if this.stop_id() != stop {
+                this.in_stop(stop, cx, |this, _| this.run_when_shown = true);
+                return;
+            }
             this.run_table_query(window, cx);
         });
     }
 
     /// A table tab's filters, sorts, limit and bar view, for the session to
-    /// keep (14l); `None` for a regular query tab.
+    /// keep (14l): the home table's ([`Self::home_target`]); `None` for a
+    /// regular query tab.
     pub fn table_state(&self, cx: &App) -> Option<crate::table_state::TableState> {
-        self.table.as_ref()?;
-        self.results_ui.read(cx).table_state()
+        self.home_table_state(cx)
     }
 
     /// Puts a kept [`crate::table_state::TableState`] back on a table tab and
@@ -53,7 +60,8 @@ impl QueryTab {
         }
     }
 
-    /// The table a table tab is tied to; `None` for a regular query tab.
+    /// The table a table tab shows: its own ([`Self::home_target`]), or the
+    /// one its trail is at. `None` for a regular query tab.
     pub fn table_target(&self) -> Option<&TableTarget> {
         self.table.as_ref().map(|t| &t.target)
     }
@@ -88,7 +96,7 @@ impl QueryTab {
     /// The table the tab is about: a table tab's own table (schema-qualified),
     /// else the first one its SQL names, as written (possibly quoted).
     pub fn table(&self, cx: &App) -> Option<String> {
-        if let Some(target) = self.table_target() {
+        if let Some(target) = self.home_target() {
             return Some(format!("{}.{}", target.schema(), target.name()));
         }
         crate::logic::first_table_name(&self.editor.read(cx).value())
@@ -99,6 +107,11 @@ impl QueryTab {
     pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.table.is_none() || self.run_when_shown {
             return;
+        }
+        // The user's read of this table takes the connection from one still
+        // loading on a table left behind (an agent's call waits for it).
+        if self.running.is_some() && !self.running_here() && self.agent_note.is_none() && self.agent_table_run.is_none() {
+            self.drop_table_run(CancelledBy::User, cx);
         }
         // Nothing runs behind an open question (⌘↵ and ⌘0 reach here in a
         // table tab): a gate's yes or no, a stopped run's Continue, an

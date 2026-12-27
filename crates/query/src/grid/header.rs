@@ -110,7 +110,13 @@ impl ResultsGrid {
             Some(true) => jnana_ui::SortMark::Desc,
         };
         let condition = marks.and_then(|m| m.filters.iter().find(|(f, _)| *f == c)).map(|(_, text)| SharedString::from(text.clone()));
-        jnana_ui::ColumnHeader::new(format!("th-{c}-{}", col.name), col.name.clone(), col.type_name.to_ascii_lowercase())
+        let header = jnana_ui::ColumnHeader::new(format!("th-{c}-{}", col.name), col.name.clone(), col.type_name.to_ascii_lowercase());
+        // A key's words stay while the grid scrolls.
+        let header = match self.leads(c) {
+            Some((target, said)) => header.points_to(target, said),
+            None => header,
+        };
+        header
             .pin(self.is_pinned(c), |_, _| {})
             .sort(sort, |_, _| {})
             .filter(condition, |_, _| {})
@@ -193,6 +199,11 @@ impl ResultsGrid {
             .revealed(revealed)
             .menu_open(menu_open)
             .plain(plain);
+        // A foreign key column says where it leads, on the type's line.
+        let header = match self.leads(c) {
+            Some((target, said)) => header.points_to(target, said),
+            None => header,
+        };
         let open_menu = self.header_menu.as_ref().filter(|m| m.column == c).map(|m| {
             gpui_kit::deferred(gpui_kit::anchored().position(m.at.bottom_left()).snap_to_window().child(m.menu.clone())).with_priority(1)
         });

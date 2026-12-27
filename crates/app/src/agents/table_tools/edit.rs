@@ -92,6 +92,10 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     };
     // Planned from the rows as they are at that moment, every time.
     let planned = |cx: &App| -> Result<PlannedEdit, AgentError> {
+        // While the call waited the tab may have gone to another table.
+        if *tab.read(cx).results_controls() != controls {
+            return Err(err(Code::TabChanged, "The tab shows another table now: nothing was run.").hint("read it with table_read, then call again"));
+        }
         let edit = asked_for.now(&tab, cx)?;
         tab.read(cx).results_controls().read(cx).agent_plan_edit(&edit, &session, cx).map_err(refused)
     };

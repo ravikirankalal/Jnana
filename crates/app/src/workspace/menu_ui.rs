@@ -71,8 +71,8 @@ impl Workspace {
         let root = command!(root, right, MoveTabRight, MoveTabRight);
         let root = command!(root, connections > 1, PrevConnectionTab, PrevConnectionTab);
         let root = command!(root, connections > 1, NextConnectionTab, NextConnectionTab);
-        let root = command!(root, self.nav.can_go_back(), NavigateBack, NavigateBack);
-        let root = command!(root, self.nav.can_go_forward(), NavigateForward, NavigateForward);
+        let root = command!(root, self.can_navigate(false, cx), NavigateBack, NavigateBack);
+        let root = command!(root, self.can_navigate(true, cx), NavigateForward, NavigateForward);
         let root = command!(root, true, CheckForUpdates, CheckForUpdates);
         let root = command!(root, true, ReportProblem, ReportProblem);
         root.on_action(cx.listener(|_, _: &ShowAbout, window, cx| crate::preferences::open_about(window, cx)))

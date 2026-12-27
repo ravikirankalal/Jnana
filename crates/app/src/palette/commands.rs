@@ -5,7 +5,7 @@
 use gpui_kit::component::input::Search;
 use gpui_kit::{Action, SharedString};
 use jnana_ui::actions::{
-    CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
+    CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FollowForeignKey, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenAsQuery, OpenPreferences,
     OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
     RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowHistory,
@@ -143,6 +143,10 @@ pub fn table_tab_commands(table_tab: bool) -> Vec<PaletteCommand> {
             keywords: "editor sql duplicate table",
             ..command("open-as-query", "Open as query", AppIcon::Query, Route::Dispatch, Some(Box::new(OpenAsQuery)))
         },
+        PaletteCommand {
+            keywords: "go to referenced row related",
+            ..command("follow-key", "Follow foreign key", AppIcon::Follow, Route::Tab, Some(Box::new(FollowForeignKey)))
+        },
     ]
 }
 
@@ -243,8 +247,15 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("move-tab-left", "Move tab left", AppIcon::Back, Route::Shell(C::MoveTabLeft), Some(Box::new(jnana_ui::actions::MoveTabLeft))),
         command("move-tab-right", "Move tab right", AppIcon::Forward, Route::Shell(C::MoveTabRight), Some(Box::new(jnana_ui::actions::MoveTabRight))),
         command("reopen-closed-tab", "Reopen closed tab", AppIcon::Query, Route::Shell(C::ReopenClosedTab), Some(Box::new(jnana_ui::actions::ReopenClosedTab))),
-        command("back", "Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
-        command("forward", "Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),
+        // A table tab's trail first, then the tabs visited.
+        PaletteCommand {
+            keywords: "previous table tab",
+            ..command("back", "Back", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack)))
+        },
+        PaletteCommand {
+            keywords: "next table tab",
+            ..command("forward", "Forward", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward)))
+        },
         // The terminal (phase 6): one on the connection in front; Clear and
         // history search act on the terminal that has focus.
         // "terminal set" finds it with the terminal settings commands.
@@ -412,7 +423,8 @@ mod tests {
     fn open_as_query_only_with_a_table_tab_in_front() {
         assert!(table_tab_commands(false).is_empty(), "never a command that does nothing");
         let cmds = table_tab_commands(true);
-        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds.len(), 3);
+        assert_eq!((cmds[2].id, cmds[2].label.as_ref()), ("follow-key", "Follow foreign key"));
         let run = &cmds[0];
         assert_eq!((run.id, run.label.as_ref()), ("run-table-query", "Run table"), "the tab's Run, by its Phase 22 name");
         assert!(matches!(run.route, Route::Tab));

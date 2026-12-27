@@ -5,7 +5,8 @@
 //! row, which the shell draws with [`QueryTab::render_path_actions`].
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, rems,
@@ -23,7 +24,7 @@ impl QueryTab {
     /// (`None` while it runs or waits, and once it loaded). Table tabs only.
     pub fn load_problem(&self) -> Option<LoadProblem> {
         let table = self.table.as_ref()?;
-        if self.running.is_some() || self.waiting.is_some() || self.pending.is_some() || self.awaiting_reconnect.is_some() {
+        if self.running_here() || self.waiting.is_some() || self.pending.is_some() || self.awaiting_reconnect.is_some() {
             return None;
         }
         // A stop that kept rows leaves the grid up: they are not the problem.
@@ -44,7 +45,7 @@ impl QueryTab {
     /// lost (then loads: a read, so it is safe), else runs the table query
     /// again as the bar says now.
     pub fn retry_table_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_none() || self.running.is_some() || self.awaiting_reconnect.is_some() {
+        if self.table.is_none() || self.running_here() || self.awaiting_reconnect.is_some() {
             return;
         }
         let lost = self.connection(cx).is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_lost(id));
@@ -144,9 +145,16 @@ impl QueryTab {
                 let grid = self.render_table_body(cx);
                 // An agent waiting on this tab's transaction is said on the strip.
                 let waiter = self.commit_waiter.as_ref().map(|(agent, _)| agent.clone());
+                // Rows gone back to say when they were read.
+                let from = self
+                    .results_ui
+                    .read(cx)
+                    .loaded_at(cx)
+                    .filter(|_| self.came_back)
+                    .map(|at| SharedString::from(format!("from {}", at.format("%H:%M"))));
                 let (above, below) = self.results_ui.update(cx, |c, cx| {
                     c.set_commit_waiter(waiter);
-                    (c.render_above(cx), c.render_below(None, None, cx))
+                    (c.render_above(cx), c.render_below(from, None, cx))
                 });
                 v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(grid)).child(below).into_any_element()
             }
@@ -160,6 +168,7 @@ impl QueryTab {
         let load_failed = self.load_problem().is_some();
         let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(load_failed, cx));
         let tabs = self.result_tabs(None, cx);
+        let trail = self.render_trail(cx);
         v_flex()
             .key_context(jnana_ui::actions::QUERY_CONTEXT)
             .size_full()
@@ -175,8 +184,22 @@ impl QueryTab {
                 // An opened tab is read only.
                 if this.opened_front().is_none() {
                     this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                    // Turned on from the palette or the View menu, the
+                    // keyboard is on the tab: the grid's keys need the grid.
+                    if this.results_ui.read(cx).is_edit_mode()
+                        && !this.activity_front
+                        && !this.raw
+                        && let Some(table) = this.selected_table()
+                    {
+                        table.focus_handle(cx).focus(window, cx);
+                    }
                 }
             }))
+            // Heard here, not on the grid: the palette and the View menu
+            // send these from the tab's focus. ⌥↵ and ⌥⇧↵ are bound in the
+            // grid alone.
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::FollowForeignKey, window, cx| this.follow_from_selection(false, window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::FollowForeignKeyInNewTab, window, cx| this.follow_from_selection(true, window, cx)))
             .on_action(cx.listener(Self::on_copy_results))
             .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
             .child(
@@ -205,6 +228,7 @@ impl QueryTab {
                     .children(self.render_agent_strip(cx))
                     .children(self.render_lost_strip(cx))
                     .children(self.render_commit_strip(cx))
+                    .children(trail)
                     .children(query_block)
                     .child(tabs)
                     .child(
@@ -229,6 +253,18 @@ impl QueryTab {
                 deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
             }))
             .into_any_element()
+    }
+
+    /// Follows the key of the selected cell of the table's own rows.
+    fn follow_from_selection(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Activity and the rows kept from it have nothing to follow.
+        if self.activity_front || self.opened_front().is_some() {
+            window.push_notification(Notification::info("Nothing to follow here."), cx);
+            return;
+        }
+        if !self.results_ui.update(cx, |c, cx| c.follow_selected(new_tab, window, cx)) {
+            cx.propagate();
+        }
     }
 
     /// The grid, or what the load ran into (TT12, TT13), or that it is

@@ -77,6 +77,8 @@ pub enum TabChange {
     Reconnected,
     /// The table query ran again: rows may have other numbers, keys hold.
     Rerun,
+    /// The tab's trail shows another table: nothing seen holds.
+    Table,
 }
 
 /// What a call depends on.
@@ -97,6 +99,10 @@ pub enum Call<'a> {
 impl Call<'_> {
     fn stopped_by(&self, change: &TabChange) -> bool {
         use TabChange::*;
+        // A key or a number would name a row of another table.
+        if matches!(change, Table) {
+            return !matches!(self, Call::Read);
+        }
         match *self {
             Call::Read => false,
             Call::Query => matches!(change, Query(_)),
@@ -104,6 +110,7 @@ impl Call<'_> {
             Call::Edit { keys, by_number } | Call::Mark { keys, by_number } => {
                 let edit = matches!(self, Call::Edit { .. });
                 match change {
+                    Table => true,
                     Cell { key, .. } | Row { key, .. } => keys.contains(key),
                     Query(_) | Rerun | Committed { deleted_rows: true } | Ended { deleted_rows: true, .. } | RowsRemoved | Done => by_number,
                     // What it believes is written isn't.
@@ -175,7 +182,13 @@ impl Versions {
         // though a later answer without rows told of the tab since.
         let by_number = matches!(call, Call::Edit { by_number: true, .. } | Call::Mark { by_number: true, .. });
         let numbered = self.numbered.get(session).copied().filter(|_| by_number && expect.is_none());
-        let since = |v: u64, change: &TabChange| v > seen || (matches!(change, TabChange::Rerun) && numbered.is_some_and(|n| v > n));
+        // Another table holds until its rows are read: a call sent again
+        // blind would name rows of it.
+        let rows_at = self.numbered.get(session).copied();
+        let unread = |v: u64| rows_at.is_none_or(|n| v > n);
+        let since = |v: u64, change: &TabChange| {
+            v > seen || (matches!(change, TabChange::Rerun) && numbered.is_some_and(|n| v > n)) || (matches!(change, TabChange::Table) && unread(v))
+        };
         let mut changed: Vec<String> = Vec::new();
         for (_, who, change) in self.log.iter().filter(|(v, who, change)| since(*v, change) && !matches!(who, Who::Agent { session: by, .. } if by == session)) {
             // The user's transaction ending says nothing of what an agent
@@ -192,8 +205,9 @@ impl Versions {
         if changed.is_empty() {
             return Ok(());
         }
-        // Told now: the same call passes next, as the refusal says what moved.
-        if numbered.is_some() {
+        // Told now: the same call passes next, as the refusal says what moved
+        // (another table: only once it is read).
+        if numbered.is_some() && !changed.contains(&words(&Who::User, session, &TabChange::Table)) {
             self.gave_rows(session);
         }
         Err(changed)
@@ -223,6 +237,7 @@ fn words(who: &Who, me: &str, change: &TabChange) -> String {
         TabChange::Done => "edit mode ended".into(),
         TabChange::Reconnected => "the tab reconnected".into(),
         TabChange::Rerun => "the table query ran again, so row numbers may have moved: read the rows, or name them by key".into(),
+        TabChange::Table => "the tab shows another table now: read it before naming any row".into(),
     }
 }
 
@@ -244,6 +259,9 @@ pub struct Snapshot {
     pub server: Option<(String, String)>,
     /// Which grid is on show: each run of the table query makes a new one.
     pub grid: Option<u64>,
+    /// Which stop of the tab's trail is on show (`QueryTab::stop_id`; 0
+    /// before the first look).
+    pub stop: u64,
 }
 
 /// What differs from `before` to `after`, and who did it. A change that is
@@ -257,6 +275,11 @@ pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, 
         let key = if c.0.new_row.is_some() { Vec::new() } else { c.0.key.clone() };
         (c.0.kind, key, c.0.new_row, c.1.clone())
     };
+    // Another table: its query, grid and edit mode are its own, not changes
+    // to the one seen.
+    if before.stop != 0 && before.stop != after.stop {
+        return vec![(Who::User, TabChange::Table)];
+    }
     if before.grid.zip(after.grid).is_some_and(|(a, b)| a != b) {
         out.push((Who::User, TabChange::Rerun));
     }
@@ -327,6 +350,12 @@ pub struct Waiting {
 #[derive(Debug, Default, Clone)]
 pub struct TabState {
     pub version: u64,
+    /// The table on show ("public.orders"), which rows and keys are of.
+    pub table: Option<String>,
+    /// The tables a tab went through by foreign key, its own first, and which
+    /// of them is on show; told once there is more than one.
+    pub trail: Vec<String>,
+    pub trail_at: usize,
     pub held_by: Option<Who>,
     pub production: bool,
     pub edit_mode: bool,
@@ -351,6 +380,13 @@ impl TabState {
     pub fn json(&self, me: &str) -> Value {
         let mut out = Map::new();
         out.insert("state_version".into(), json!(self.version.to_string()));
+        if let Some(table) = &self.table {
+            out.insert("table".into(), json!(table));
+        }
+        if self.trail.len() > 1 {
+            out.insert("trail".into(), json!(self.trail));
+            out.insert("trail_at".into(), json!(self.trail_at));
+        }
         if let Some(held) = &self.held_by {
             out.insert("held_by".into(), json!(held.told(me)));
         }
@@ -515,6 +551,25 @@ mod tests {
         let on = |slot: &str, pid: &str| Snapshot { server: Some((slot.into(), pid.into())), ..Default::default() };
         assert!(changed(&on("a", "1"), &on("a", "2"), &Who::User).iter().any(|(_, c)| *c == TabChange::Reconnected));
         assert!(changed(&on("a", "1"), &on("b", "2"), &Who::User).is_empty(), "another slot is no reconnect");
+    }
+
+    #[test]
+    fn another_table_stops_every_call_until_its_rows_are_read() {
+        let on = |stop| Snapshot { stop, grid: Some(stop), ..Default::default() };
+        assert_eq!(changed(&on(1), &on(2), &Who::User), vec![(Who::User, TabChange::Table)]);
+        let mut v = Versions::default();
+        v.told("s");
+        v.gave_rows("s");
+        v.record(Who::User, TabChange::Table);
+        let keys = [key("5")];
+        let edit = Call::Edit { keys: &keys, by_number: false };
+        assert!(v.check("s", edit, None).is_err());
+        assert!(v.check("s", edit, None).is_err(), "sent again blind, still refused");
+        assert!(v.check("s", Call::Query, None).is_err());
+        assert!(v.check("s", Call::End, None).is_err());
+        assert!(v.check("s", Call::Read, None).is_ok());
+        v.gave_rows("s");
+        assert!(v.check("s", edit, None).is_ok());
     }
 
     #[test]

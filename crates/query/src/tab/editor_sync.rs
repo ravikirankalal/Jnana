@@ -21,9 +21,10 @@ impl QueryTab {
         if let Some(title) = &self.custom_title {
             return title.clone();
         }
-        // A table tab is named after its table; the schema is in the path bar.
-        if let Some(target) = self.table_target() {
-            return target.name().clone();
+        // A table tab is named after its table (and the one its trail shows);
+        // the schema is in the path bar.
+        if let Some(title) = self.trail_title() {
+            return title;
         }
         // A query tab with one named statement takes its name (phase 12).
         if let Some(name) = self.title_from_name() {

@@ -87,6 +87,9 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     let tab_state = exact(
         &[("state_version", string.clone())],
         &[
+            ("table", string.clone()),
+            ("trail", strings.clone()),
+            ("trail_at", int.clone()),
             ("held_by", string.clone()),
             ("production", boolean.clone()),
             ("edit_mode", boolean.clone()),

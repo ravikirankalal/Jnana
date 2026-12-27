@@ -601,7 +601,8 @@ impl Workspace {
                 }
             };
             let q = &q;
-            let saved = if let Some(t) = q.read(cx).table_target() {
+            // The home table and its query: the trail isn't kept.
+            let saved = if let Some(t) = q.read(cx).home_target() {
                 let state = q.read(cx).table_state(cx).filter(|s| !s.is_default());
                 Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
             } else if let Some(path) = scripts::tab_file(q, cx) {
