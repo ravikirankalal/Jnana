@@ -814,6 +814,15 @@ fn each_type_of_the_list_says_how_it_suits_the_column() {
     assert_eq!(ora("NUMBER(10)", "NUMBER(5)"), TypeFit::DependsOnValues(Risk::HasValues));
     assert_eq!(ora("VARCHAR2(20)", "NUMBER"), TypeFit::WontConvert(Unfit::NeedsEmpty));
     assert_eq!(ora("VARCHAR2(20)", "VARCHAR2(10)"), TypeFit::DependsOnValues(Risk::Longer));
+    // Between the two character sets nothing is certain either way, and the
+    // plan's checks don't claim an empty column is needed.
+    assert_eq!(ora("VARCHAR2(20)", "NVARCHAR2(100)"), TypeFit::DependsOnValues(Risk::Parsed));
+    assert_eq!(ora("CHAR(1)", "NVARCHAR2(100)"), TypeFit::DependsOnValues(Risk::Parsed));
+    assert_eq!(ora("NVARCHAR2(20)", "VARCHAR2(10)"), TypeFit::DependsOnValues(Risk::Longer));
+    let mut crossing = Draft::of(orders(Engine::Oracle));
+    let note = id_of(&crossing, "note");
+    crossing.set_column_type(note, "NVARCHAR2(200)");
+    assert!(crossing.checks().iter().all(|c| !matches!(c.what, CheckWhat::TypeNeedsEmpty { .. })));
     let empty = FitContext { empty: true, ..Default::default() };
     assert_eq!(fit(Engine::Oracle, "VARCHAR2(20)", "NUMBER", &empty), TypeFit::Fits);
 

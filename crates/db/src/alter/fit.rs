@@ -6,7 +6,7 @@
 //! Not here: counting the values in the way (`check`), the refusals said on a
 //! plan's step (`engine/<name>/alter.rs`, `convert`).
 
-use super::convert::{oracle_needs_empty, postgres_base, postgres_name, postgres_wont_convert};
+use super::convert::{oracle_crosses_character_sets, oracle_needs_empty, postgres_base, postgres_name, postgres_wont_convert};
 use super::diff::digits;
 use super::draft::{Draft, LineId, same_type};
 use super::read::KeyTarget;
@@ -384,6 +384,11 @@ impl Draft {
             return TypeFit::Fits;
         }
         if engine == Engine::Oracle {
+            // National and database character types: neither certainty.
+            if oracle_crosses_character_sets(&was.type_sql, wanted) {
+                let shorter = size(wanted).zip(size(&was.type_sql)).is_some_and(|(new, old)| new < old);
+                return TypeFit::DependsOnValues(if shorter { Risk::Longer } else { Risk::Parsed });
+            }
             if oracle_needs_empty(&was.type_sql, wanted) {
                 return TypeFit::WontConvert(Unfit::NeedsEmpty);
             }

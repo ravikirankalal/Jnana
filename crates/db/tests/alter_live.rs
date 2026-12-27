@@ -637,6 +637,11 @@ fn sources(engine: Engine) -> &'static [(&'static str, &'static str)] {
             ("DATE", "SYSDATE"),
             ("TIMESTAMP(6)", "SYSTIMESTAMP"),
             ("CLOB", "'x'"),
+            // Between the national and the database character sets, with
+            // letters outside ASCII.
+            ("VARCHAR2(40)", "'éàüß'"),
+            ("NVARCHAR2(20)", "N'éàüß'"),
+            ("NCHAR(4)", "N'éàüß'"),
         ],
     }
 }
@@ -669,13 +674,22 @@ async fn matrix(engine: Engine) {
         let fresh = [create.as_str(), insert.as_str()];
         made(&session, drop, &fresh).await;
         let base = read(&conn, engine, "jnana_alter_m").await;
-        for to in offered(engine, &base.version) {
+        let mut targets = offered(engine, &base.version);
+        if engine == Engine::Oracle {
+            targets.extend(["NVARCHAR2(2)", "NCHAR(2)", "NCHAR(10)", "VARCHAR2(2)", "VARCHAR2(40)"]);
+        }
+        for to in targets {
             let mut d = Draft::of(base.clone());
             let v = line(&d, "v");
             let fit = d.type_fit(v, to, &jnana_db::FitContext::default());
+            // `None`: nothing is promised; what Oracle does between the two
+            // character sets is printed, to be read.
+            let is_national = |t: &str| t.starts_with("NV") || t.starts_with("NC");
+            let national = engine == Engine::Oracle && (is_national(from) || is_national(to));
             let expected = match fit {
-                jnana_db::TypeFit::Fits => true,
-                jnana_db::TypeFit::WontConvert(_) => false,
+                jnana_db::TypeFit::Fits => Some(true),
+                jnana_db::TypeFit::WontConvert(_) => Some(false),
+                jnana_db::TypeFit::DependsOnValues(_) if national => None,
                 _ => continue,
             };
             d.set_column_type(v, to);
@@ -698,8 +712,10 @@ async fn matrix(engine: Engine) {
             } else if taken {
                 made(&session, drop, &fresh).await;
             }
-            if taken != expected {
-                wrong.push(format!("{from} to {to}: {fit:?}, but {outcome:?}"));
+            match expected {
+                Some(expected) if taken != expected => wrong.push(format!("{from} to {to}: {fit:?}, but {outcome:?}")),
+                Some(_) => {}
+                None => eprintln!("{from} to {to}: {fit:?}, {outcome:?}"),
             }
         }
     }
