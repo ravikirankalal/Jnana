@@ -142,7 +142,8 @@ impl SchemaTab {
     /// Whether the objects last read say this is a view.
     fn is_view(&self, cx: &App) -> bool {
         SchemaCatalog::global(cx).read(cx).snapshot(self.connection()).is_some_and(|snapshot| {
-            let found = snapshot.objects.iter().find(|object| object.schema == self.schema().as_ref() && object.name == self.name().as_ref());
+            let (schema, name): (&str, &str) = (self.schema(), self.name());
+            let found = snapshot.objects.iter().find(|object| object.schema == schema && object.name == name);
             found.is_some_and(|object| object.kind != ObjectKind::Table)
         })
     }

@@ -21,11 +21,16 @@ struct Held {
 }
 
 #[derive(Default)]
-pub(super) struct Checks(HashMap<DraftCheck, Held>);
+pub(super) struct Checks {
+    /// Those the draft calls for, in its order.
+    wanted: Vec<DraftCheck>,
+    held: HashMap<DraftCheck, Held>,
+}
 
 impl Checks {
     pub(super) fn clear(&mut self) {
-        self.0.clear();
+        self.wanted.clear();
+        self.held.clear();
     }
 }
 
@@ -41,9 +46,10 @@ impl EditSchemaTab {
     pub(super) fn check(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = &self.draft else { return };
         let wanted = draft.checks();
-        self.checks.0.retain(|check, _| wanted.contains(check));
+        self.checks.held.retain(|check, _| wanted.contains(check));
+        self.checks.wanted = wanted.clone();
         for check in wanted {
-            if self.checks.0.contains_key(&check) {
+            if self.checks.held.contains_key(&check) {
                 continue;
             }
             let Some(asked) = self.server.check(self.connection, &check, cx) else { continue };
@@ -51,25 +57,26 @@ impl EditSchemaTab {
             let task = cx.spawn(async move |this, cx| {
                 let answer = asked.await;
                 _ = this.update(cx, |this, cx| {
-                    if let (Ok(answer), Some(held)) = (answer, this.checks.0.get_mut(&key)) {
+                    if let (Ok(answer), Some(held)) = (answer, this.checks.held.get_mut(&key)) {
                         held.answer = Some(answer);
                         cx.notify();
                     }
                 });
             });
-            self.checks.0.insert(check, Held { answer: None, _task: task });
+            self.checks.held.insert(check, Held { answer: None, _task: task });
         }
     }
 
     /// What the checks answered so far stands in the way.
     pub(super) fn found_in_the_way(&self) -> Vec<Found> {
         let Some(draft) = &self.draft else { return Vec::new() };
-        let mut found: Vec<Found> = draft
-            .checks()
-            .into_iter()
+        let mut found: Vec<Found> = self
+            .checks
+            .wanted
+            .iter()
             .filter_map(|check| {
-                let answer = self.checks.0.get(&check)?.answer.as_ref()?;
-                let words = words::check(draft, &check, answer)?;
+                let answer = self.checks.held.get(check)?.answer.as_ref()?;
+                let words = words::check(draft, check, answer)?;
                 Some(Found { line: check.line, words, filter: check.filter.clone() })
             })
             .collect();

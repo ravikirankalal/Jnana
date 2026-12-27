@@ -12,6 +12,7 @@ use jnana_db::Environment;
 use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, Change, Effect, NotStarted, StepState};
 use jnana_ui::system::{CommitGuard, Tone};
 
+use super::server::Running;
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
 
@@ -196,21 +197,20 @@ impl EditSchemaTab {
         self.cursor.close();
         self.applying.forget();
         let title = self.full_title();
-        let mut running = self.server.apply(self.connection, plan.clone(), cx.entity_id(), title, cx);
+        let Running { events: mut heard, report, stop } = self.server.apply(self.connection, plan.clone(), cx.entity_id(), title, cx);
         let events = cx.spawn(async move |this, cx| {
-            while let Some(event) = running.events.recv().await {
+            while let Some(event) = heard.recv().await {
                 if this.update(cx, |this, cx| this.heard_of_run(event, cx)).is_err() {
                     break;
                 }
             }
         });
-        let report = running.report;
         let done = cx.spawn(async move |this, cx| {
             let report = report.await;
             _ = this.update(cx, |this, cx| this.finish(report, cx));
         });
         let states = vec![StepState::NotRun; plan.steps.len()];
-        self.applying.run = Some(Run { plan, states, phase: Phase::Checking, stopping: false, stop: running.stop, _tasks: [events, done] });
+        self.applying.run = Some(Run { plan, states, phase: Phase::Checking, stopping: false, stop, _tasks: [events, done] });
         cx.notify();
     }
 

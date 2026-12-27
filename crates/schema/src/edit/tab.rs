@@ -6,12 +6,13 @@
 //! (`jnana_db::alter`), the tab bar, the closing dialog and the session file
 //! (`jnana`), reading, typing, applying and drawing (the sibling modules).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Window};
 use jnana_connections::{ConnectionRegistry, RegistryEvent};
-use jnana_db::alter::{AlterPlan, Draft, LineState, Problem};
+use jnana_db::alter::{AlterPlan, Draft, DraftLine, LineState, Problem};
 use jnana_ui::system::PanelFilter;
 use uuid::Uuid;
 
@@ -59,6 +60,8 @@ pub struct EditSchemaTab {
     pub(super) reading: Reading,
     pub(super) history: History,
     pub(super) cursor: Cursor,
+    /// Each line's state; `None` until the draft was worked out.
+    pub(super) states: Option<HashMap<DraftLine, LineState>>,
     /// The statements of the draft, or what stops them.
     pub(super) plan: Option<Result<AlterPlan, Vec<Problem>>>,
     pub(super) checks: Checks,
@@ -141,6 +144,7 @@ impl EditSchemaTab {
             reading: Reading::default(),
             history: History::default(),
             cursor: Cursor::default(),
+            states: None,
             plan: None,
             checks: Checks::default(),
             applying: Applying::default(),
@@ -161,6 +165,15 @@ impl EditSchemaTab {
         let unfinished = saved.strip_prefix(UNFINISHED);
         self.unfinished = unfinished.is_some();
         self.draft = Draft::from_saved(unfinished.unwrap_or(saved));
+        // Nothing worked out from another draft stands.
+        self.states = None;
+        self.plan = None;
+        self.history.clear();
+        // Already on the screen: it is compared now.
+        if self.drawn {
+            self.reading.done = false;
+            self.read(cx);
+        }
         cx.notify();
     }
 
@@ -209,10 +222,21 @@ impl EditSchemaTab {
     pub fn changes(&self) -> usize {
         let Some(draft) = &self.draft else { return 0 };
         let goes_with_a_column = |line| match line {
-            jnana_db::alter::DraftLine::Key(id) => draft.key(id).is_some_and(|key| key.dropped_with.is_some()),
+            DraftLine::Key(id) => draft.key(id).is_some_and(|key| key.dropped_with.is_some()),
             _ => false,
         };
-        draft.changed_lines().into_iter().filter(|line| !goes_with_a_column(*line) && draft.line_state(*line) != LineState::Unchanged).count()
+        let count = |lines: &mut dyn Iterator<Item = DraftLine>| lines.filter(|line| !goes_with_a_column(*line)).count();
+        match &self.states {
+            Some(states) => count(&mut states.iter().filter(|(_, state)| **state != LineState::Unchanged).map(|(line, _)| *line)),
+            None => count(&mut draft.changed_lines().into_iter()),
+        }
+    }
+
+    /// What will happen to `line`, as worked out at the draft's last change:
+    /// asking the draft again for each line of each frame is slow on a wide
+    /// table.
+    pub(super) fn state(&self, line: DraftLine) -> LineState {
+        self.states.as_ref().and_then(|states| states.get(&line)).copied().unwrap_or(LineState::Unchanged)
     }
 
     /// Statements are on their way: the tab is not closed meanwhile.
@@ -267,7 +291,8 @@ impl EditSchemaTab {
         if !self.reading.done {
             return;
         }
-        if let Some(row) = draft.columns().iter().position(|column| column.value.name == wanted.as_ref()) {
+        let wanted: &str = wanted;
+        if let Some(row) = draft.columns().iter().position(|column| column.value.name == wanted) {
             self.cursor.at = At { sheet: Sheet::Columns, row, cell: grid::NAME };
         }
         self.wanted_column = None;

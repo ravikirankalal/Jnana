@@ -158,6 +158,10 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer) -> 
                     let end = if engine == Engine::MySql { "." } else { refused };
                     format!("{values} longer than {limit}{end}")
                 }
+                CheckWhat::HasValues { column } => format!(
+                    "{} a value in {column}. Oracle refuses to narrow a number as soon as the column has values.",
+                    rows("has", "have")
+                ),
                 CheckWhat::Duplicates { columns } => {
                     let values = if *n == 1 { "1 value of".to_string() } else { format!("{} values of", number(*n as i64)) };
                     let occur = if *n == 1 { "occurs" } else { "occur" };
@@ -201,6 +205,7 @@ pub(super) fn problem(what: &ProblemWhat, line: DraftLine, conflict: Option<Conf
         ProblemWhat::ColumnCount => "It needs as many columns as it points to.".into(),
         ProblemWhat::NoColumnsInTable => "A table needs at least one column.".into(),
         ProblemWhat::Conflict => self::conflict(conflict).into(),
+        ProblemWhat::IdentityNotAdded => "Oracle can't make an existing column an identity column.".into(),
     }
 }
 

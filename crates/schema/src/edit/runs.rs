@@ -58,8 +58,9 @@ impl EditSchemaTab {
     fn pointing_at(&self, column: &str, cx: &App) -> Vec<String> {
         let keys = ForeignKeys::global(cx).read(cx);
         let Known::Known(into) = keys.into(self.connection, &self.schema, &self.name) else { return Vec::new() };
+        let name: &str = &self.name;
         let mut tables: Vec<String> =
-            into.iter().filter(|key| key.to_cols.iter().any(|c| c == column) && key.from.1 != self.name.as_ref()).map(|key| key.from.1.clone()).collect();
+            into.iter().filter(|key| key.to_cols.iter().any(|c| c == column) && key.from.1 != name).map(|key| key.from.1.clone()).collect();
         tables.dedup();
         tables
     }
@@ -75,7 +76,7 @@ impl EditSchemaTab {
     }
 
     /// One statement with its words, warnings and state.
-    fn step(&self, shown: &Shown, n: usize, step: &AlterStep, cx: &mut Context<Self>) -> PlanStep {
+    fn plan_step(&self, shown: &Shown, n: usize, step: &AlterStep, cx: &mut Context<Self>) -> PlanStep {
         let Some(draft) = &self.draft else { return PlanStep::new(format!("{};", step.sql)) };
         let mut drawn = PlanStep::new(format!("{};", step.sql));
         for change in &step.changes {
@@ -144,7 +145,7 @@ impl EditSchemaTab {
             (None, None) => current.map(|plan| Shown { plan, states: None, report: None, running: false }),
         };
         let steps: Vec<PlanStep> =
-            shown.as_ref().map(|shown| shown.plan.steps.iter().enumerate().map(|(n, step)| self.step(shown, n, step, cx)).collect()).unwrap_or_default();
+            shown.as_ref().map(|shown| shown.plan.steps.iter().enumerate().map(|(n, step)| self.plan_step(shown, n, step, cx)).collect()).unwrap_or_default();
         let places: Vec<Vec<At>> = shown
             .as_ref()
             .map(|shown| shown.plan.steps.iter().map(|step| step.changes.iter().map(|change| made_at(self, step, change)).collect()).collect())
@@ -185,7 +186,7 @@ impl EditSchemaTab {
         } else if self.runnable().is_none() {
             let problems = self.plan.as_ref().is_some_and(|plan| plan.is_err());
             // A draft that can't be planned can still be thrown away.
-            bar = if problems && !draft.is_some_and(|draft| draft.is_unchanged()) { bar.ready(false) } else { bar.nothing_yet() };
+            bar = if problems && self.changes() > 0 { bar.ready(false) } else { bar.nothing_yet() };
         } else {
             bar = bar.ready(self.blocked(cx).is_none());
             if let Some(question) = self.question(cx) {

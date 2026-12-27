@@ -55,7 +55,7 @@ impl EditSchemaTab {
             name => DraftCell::text(name.to_string()),
         };
         let mut comment = DraftCell::text(draft.comment().unwrap_or_default().to_string());
-        let changed = draft.line_state(DraftLine::Table) == LineState::Changed;
+        let changed = self.state(DraftLine::Table) == LineState::Changed;
         if changed {
             let base = draft.base();
             if draft.name() != base.name {
@@ -98,7 +98,7 @@ impl EditSchemaTab {
                     shown(grid::TARGET, DraftCell::target(text(grid::TARGET))),
                     shown(grid::COMMENT, DraftCell::text(text(grid::COMMENT))),
                 ]);
-                let line = match draft.line_state(DraftLine::Column(id)) {
+                let line = match self.state(DraftLine::Column(id)) {
                     LineState::Added => line.added(),
                     LineState::Dropped => line.dropped(),
                     LineState::Changed => line.changed(),
@@ -137,7 +137,7 @@ impl EditSchemaTab {
                     shown(grid::ON_DELETE, DraftCell::text(text(grid::ON_DELETE))),
                     shown(grid::KEY_NAME, DraftCell::text(text(grid::KEY_NAME))),
                 ]);
-                let line = match draft.line_state(DraftLine::Key(key.id)) {
+                let line = match self.state(DraftLine::Key(key.id)) {
                     LineState::Added => line.added(),
                     LineState::Dropped => line.dropped(),
                     LineState::Changed => line.changed(),
@@ -320,6 +320,7 @@ fn problem_cell(sheet: Sheet, what: &jnana_db::alter::ProblemWhat) -> usize {
     match (sheet, what) {
         (Sheet::Table, _) => grid::TABLE_NAME,
         (Sheet::Columns, What::TypeMissing) => grid::KIND,
+        (Sheet::Columns, What::IdentityNotAdded) => grid::DEFAULT,
         (Sheet::Columns, _) => grid::NAME,
         (Sheet::Keys, What::NameTaken | What::NameMissing) => grid::KEY_NAME,
         (Sheet::Keys, What::ColumnCount) => grid::KEY_TARGET,

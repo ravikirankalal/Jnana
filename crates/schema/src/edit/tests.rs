@@ -1,0 +1,297 @@
+//! Headless tests of the Edit schema tab, through the screen: typing and
+//! moving on, a new column, drop and undo, the closing question and the kept
+//! draft, the question on Production, a refused statement, and a table the
+//! user may not change.
+//!
+//! Not here: the statements themselves (`jnana_db::alter`), the parts' own
+//! look and keys (`jnana_ui::system`), the tab in the window (the app's
+//! tests).
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{App, AppContext as _, ElementId, Entity, EntityId, SharedString, TestAppContext, VisualTestContext, px, size};
+use jnana_connections::{ConnectionRegistry, ProfileStore};
+use jnana_db::alter::{
+    AlterPlan, ApplyOutcome, ApplyReport, CheckAnswer, DraftCheck, Identity, KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
+    StepState, TableSchema,
+};
+use jnana_db::{ConnectionProfile, Engine, Environment};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+use super::server::{Read, Running, Server};
+use super::tab::EditSchemaTab;
+
+const SECONDARY: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+
+/// A server that holds one table and takes what is applied to it.
+#[derive(Default)]
+struct Shop {
+    table: RefCell<Option<TableSchema>>,
+    reads: Cell<usize>,
+    applied: RefCell<Vec<String>>,
+    answer: RefCell<Option<oneshot::Sender<ApplyReport>>>,
+}
+
+fn ready<T: 'static>(value: T) -> Option<Read<T>> {
+    Some(Box::pin(std::future::ready(Ok(Arc::new(value)))))
+}
+
+impl Server for Shop {
+    fn connected(&self, _: Uuid, _: &App) -> bool {
+        true
+    }
+
+    fn table(&self, _: Uuid, _: &str, _: &str, _: &App) -> Option<Read<TableSchema>> {
+        self.reads.set(self.reads.get() + 1);
+        ready(self.table.borrow().clone()?)
+    }
+
+    fn new_table(&self, connection: Uuid, schema: &str, cx: &App) -> Option<Read<TableSchema>> {
+        self.table(connection, schema, "", cx)
+    }
+
+    fn key_targets(&self, _: Uuid, _: &App) -> Option<Read<Vec<KeyTarget>>> {
+        ready(Vec::new())
+    }
+
+    fn check(&self, _: Uuid, _: &DraftCheck, _: &App) -> Option<Read<CheckAnswer>> {
+        ready(CheckAnswer::Count(0))
+    }
+
+    fn apply(&self, _: Uuid, plan: AlterPlan, _: EntityId, _: SharedString, _: &mut App) -> Running {
+        self.applied.borrow_mut().push(plan.script());
+        let (_, events) = mpsc::unbounded_channel();
+        let (answer, report) = oneshot::channel();
+        *self.answer.borrow_mut() = Some(answer);
+        let steps = plan.steps.len();
+        let report = Box::pin(async move {
+            report.await.unwrap_or(ApplyReport { outcome: ApplyOutcome::Stopped, steps: vec![StepState::NotRun; steps], left_over: None })
+        });
+        Running { events, report, stop: Rc::new(|_| true) }
+    }
+}
+
+fn column(name: &str, kind: &str) -> SchemaColumn {
+    SchemaColumn { name: name.into(), type_sql: kind.into(), nullable: true, ..SchemaColumn::default() }
+}
+
+fn orders(rights: Rights) -> TableSchema {
+    let id = SchemaColumn { nullable: false, identity: Some(Identity::ByDefault), ..column("id", "bigint") };
+    TableSchema {
+        engine: Engine::Postgres,
+        version: "17.2".into(),
+        schema: "public".into(),
+        name: "orders".into(),
+        comment: None,
+        columns: vec![id, column("total", "numeric(10,2)"), column("note", "text")],
+        keys: vec![SchemaKey {
+            name: "orders_pkey".into(),
+            kind: KeyKind::Primary,
+            columns: vec![KeyColumn { name: "id".into(), descending: false }],
+            drop_only: None,
+        }],
+        row_estimate: Some(48_200),
+        size_bytes: None,
+        own_types: Vec::new(),
+        rights,
+        backslash_escapes: false,
+    }
+}
+
+struct Page {
+    tab: Entity<EditSchemaTab>,
+    shop: Rc<Shop>,
+    vcx: VisualTestContext,
+}
+
+fn setup(cx: &mut TestAppContext) {
+    static CONFIG: OnceLock<PathBuf> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("jnana-schema-tests-{}", std::process::id()));
+        // SAFETY: set once, before any App of this process reads them.
+        unsafe {
+            std::env::set_var("JNANA_CONFIG_DIR", &dir);
+            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            std::env::set_var("JNANA_NO_DISCOVERY", "1");
+        }
+        dir
+    });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        jnana_ui::init(cx);
+        jnana_connections::init(cx);
+    });
+}
+
+/// public.orders' Edit schema tab, drawn and read.
+fn page(cx: &mut TestAppContext, table: TableSchema, environment: Option<Environment>) -> Page {
+    setup(cx);
+    cx.executor().allow_parking();
+    let mut profile = ConnectionProfile::new(Engine::Postgres);
+    profile.environment = environment;
+    let id = profile.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, _| r.simulate_metadata(id)));
+    let shop = Rc::new(Shop::default());
+    *shop.table.borrow_mut() = Some(table);
+    let server = shop.clone();
+    let (handle, tab) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                cx.new(|cx| EditSchemaTab::with_server(id, "public".into(), "orders".into(), server, window, cx))
+            })
+        })
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_resize(size(px(1400.), px(900.)));
+    let mut page = Page { tab, shop, vcx };
+    page.frames();
+    page
+}
+
+impl Page {
+    fn frames(&mut self) {
+        for _ in 0..3 {
+            self.vcx.update(|window, cx| window.render_frame(cx));
+            self.vcx.run_until_parked();
+        }
+    }
+
+    fn there(&mut self, id: &str) -> bool {
+        let id = ElementId::Name(id.to_string().into());
+        self.vcx.update(|window, _| window.try_find(id).is_some())
+    }
+
+    fn said(&mut self, id: &str) -> String {
+        let id = ElementId::Name(id.to_string().into());
+        self.vcx.update(|window, _| window.find(id).label().unwrap_or_default().to_string())
+    }
+
+    fn click(&mut self, id: &str) {
+        let id = ElementId::Name(id.to_string().into());
+        self.vcx.update(|window, cx| window.click(id, cx));
+        self.frames();
+    }
+
+    fn double_click(&mut self, id: &str) {
+        let id = ElementId::Name(id.to_string().into());
+        self.vcx.update(|window, cx| window.double_click(id, cx));
+        self.frames();
+    }
+
+    fn press(&mut self, key: &str) {
+        self.vcx.update(|window, cx| window.press(key, cx));
+        self.frames();
+    }
+
+    fn input(&mut self, text: &str) {
+        self.vcx.update(|window, cx| window.input(text, cx));
+        self.frames();
+    }
+
+    /// The name of column line `row` typed over and kept.
+    fn rename(&mut self, row: usize, name: &str) {
+        self.double_click(&cell(row, 1));
+        self.input(name);
+        self.press("tab");
+        self.press("escape");
+        self.press("escape");
+    }
+
+    fn question(&mut self) -> Option<SharedString> {
+        self.tab.read_with(&self.vcx, |tab, _| tab.close_question())
+    }
+}
+
+fn cell(row: usize, at: usize) -> String {
+    format!("edit-schema-columns-cell-{row}-{at}")
+}
+
+#[gpui_kit::test]
+fn typing_drop_and_undo_change_the_draft_and_the_statements_follow(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    assert_eq!(p.question(), None);
+    p.rename(2, "customer_note");
+    assert_eq!(p.said(&cell(2, 1)), "Column: customer_note, was note");
+    assert!(p.said("edit-schema-plan-step-0").contains("Rename note to customer_note"));
+    assert_eq!(p.question().as_deref(), Some("Discard 1 change to orders?"));
+    p.click(&cell(1, 1));
+    p.press(&format!("{SECONDARY}-backspace"));
+    assert!(p.said("edit-schema-columns-row-1").starts_with("To be dropped. "));
+    p.press(&format!("{SECONDARY}-z"));
+    assert!(!p.said("edit-schema-columns-row-1").starts_with("To be dropped. "));
+    p.press(&format!("{SECONDARY}-shift-z"));
+    assert!(p.said("edit-schema-columns-row-1").starts_with("To be dropped. "));
+}
+
+#[gpui_kit::test]
+fn on_oracle_a_plain_typed_name_shows_as_the_draft_holds_it(cx: &mut TestAppContext) {
+    let table = TableSchema { engine: Engine::Oracle, version: "23.4".into(), ..orders(Rights::Allowed) };
+    let mut p = page(cx, table, None);
+    p.rename(2, "customer_note");
+    assert_eq!(p.said(&cell(2, 1)), "Column: CUSTOMER_NOTE, was note");
+}
+
+#[gpui_kit::test]
+fn enter_on_the_last_column_adds_one_which_goes_without_a_name(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(2, 1));
+    p.press("enter");
+    assert!(p.there("edit-schema-columns-row-3") && p.there("edit-schema-open"));
+    p.press("escape");
+    assert!(!p.there("edit-schema-columns-row-3"));
+    assert_eq!(p.question(), None, "nothing left to undo or discard");
+}
+
+#[gpui_kit::test]
+fn the_draft_is_kept_and_put_back(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.rename(2, "customer_note");
+    let saved = p.tab.read_with(&p.vcx, |tab, _| tab.draft_to_save()).expect("a draft to keep");
+    p.press(&format!("{SECONDARY}-z"));
+    assert_eq!(p.tab.read_with(&p.vcx, |tab, _| tab.draft_to_save()), None);
+    p.tab.update(&mut p.vcx, |tab, cx| tab.set_kept_draft(&saved, cx));
+    p.frames();
+    assert_eq!(p.said(&cell(2, 1)), "Column: customer_note, was note");
+}
+
+#[gpui_kit::test]
+fn production_is_asked_before_anything_runs(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), Some(Environment::Production));
+    p.rename(2, "customer_note");
+    p.click("edit-schema-bar-apply");
+    assert!(p.shop.applied.borrow().is_empty(), "asked first");
+    assert!(p.there("edit-schema-bar-guard"));
+}
+
+#[gpui_kit::test]
+fn a_refused_statement_says_the_server_words_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.rename(2, "customer_note");
+    p.click("edit-schema-bar-apply");
+    assert_eq!(p.shop.applied.borrow().len(), 1);
+    assert!(p.tab.read_with(&p.vcx, |tab, _| tab.is_applying()));
+    let answer = p.shop.answer.borrow_mut().take().expect("running");
+    let failed = StepState::Failed { message: "must be owner of table orders".into(), lock_timeout: false };
+    let outcome = ApplyOutcome::Failed { step: Some(0), message: "must be owner of table orders".into(), lock_timeout: false };
+    assert!(answer.send(ApplyReport { outcome, steps: vec![failed], left_over: None }).is_ok());
+    p.frames();
+    assert!(!p.tab.read_with(&p.vcx, |tab, _| tab.is_applying()));
+    assert!(p.said("edit-schema-plan-step-0").contains("failed"));
+    assert!(p.said("edit-schema-bar-says").starts_with("Nothing changed: the table is as it was."));
+    assert_eq!(p.question().as_deref(), Some("Discard 1 change to orders?"));
+}
+
+#[gpui_kit::test]
+fn who_may_not_change_the_table_can_still_draft(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::NotOwner { owner: "app_owner".into() }), None);
+    p.rename(2, "customer_note");
+    assert_eq!(p.said("edit-schema-bar-says"), "Only app_owner can change orders.");
+    p.click("edit-schema-bar-apply");
+    assert!(p.shop.applied.borrow().is_empty());
+}

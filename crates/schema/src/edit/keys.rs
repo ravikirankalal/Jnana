@@ -16,7 +16,7 @@ impl EditSchemaTab {
             return;
         }
         let stroke = &event.keystroke;
-        let secondary = stroke.modifiers.secondary();
+        let secondary = stroke.modifiers.secondary(cx);
         if secondary && stroke.key == "f" {
             self.open_find(window, cx);
             return cx.stop_propagation();

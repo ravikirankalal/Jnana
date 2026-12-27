@@ -217,6 +217,14 @@ impl EditSchemaTab {
         cx.notify();
     }
 
+    /// How many lines the selected sheet has.
+    fn lines_of_sheet(&self) -> usize {
+        match (&self.draft, &self.reading.offer) {
+            (Some(draft), Some(offer)) => grid::count(draft, offer, self.cursor.at.sheet),
+            _ => 0,
+        }
+    }
+
     /// The next line down (or up) of the sheet that can be typed into.
     pub(super) fn next_line(&self, down: bool) -> Option<usize> {
         let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return None };
@@ -240,12 +248,11 @@ impl EditSchemaTab {
     }
 
     fn step(&mut self, down: bool, adds: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let adding = self.cursor.pending.is_some();
+        let lines = self.lines_of_sheet();
         let kept = self.keep(cx);
         self.focus.focus(window, cx);
         // A new line that went again: the keyboard stays.
-        let went = adding && self.cursor.pending.is_none() && self.text_at(self.cursor.at).is_empty();
-        if !kept || went {
+        if !kept || self.lines_of_sheet() < lines {
             return;
         }
         let sheet = self.cursor.at.sheet;
@@ -278,11 +285,10 @@ impl EditSchemaTab {
         if let Some(lit) = self.lit() {
             self.take(lit, window, cx);
         }
-        let adding = self.cursor.pending.is_some();
+        let lines = self.lines_of_sheet();
         let kept = self.keep(cx);
         self.focus.focus(window, cx);
-        let went = adding && self.cursor.pending.is_none() && self.text_at(self.cursor.at).is_empty();
-        if !kept || went {
+        if !kept || self.lines_of_sheet() < lines {
             return;
         }
         let at = self.cursor.at;

@@ -70,6 +70,13 @@ impl EditSchemaTab {
     /// The statements and the checks of the draft as it is.
     pub(super) fn recompute(&mut self, cx: &mut Context<Self>) {
         self.plan = self.draft.as_ref().map(Draft::plan);
+        self.states = self.draft.as_ref().map(|draft| {
+            std::iter::once(DraftLine::Table)
+                .chain(draft.columns().iter().map(|column| DraftLine::Column(column.id)))
+                .chain(draft.keys().iter().map(|key| DraftLine::Key(key.id)))
+                .map(|line| (line, draft.line_state(line)))
+                .collect()
+        });
         self.check(cx);
     }
 
