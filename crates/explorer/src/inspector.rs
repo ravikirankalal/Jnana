@@ -38,7 +38,7 @@ use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, IconButton, LoadingRow, MetaLine};
+use jnana_ui::system::{Band, IconButton, LoadingRow, MetaLine, ObjectMark};
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -580,8 +580,6 @@ impl Inspector {
     // ---------------------------------------------------------------------
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
         let (name, meta): (SharedString, Vec<SharedString>) = match &self.object {
             Some((_, schema, name)) => (name.clone(), vec![schema.clone(), self.kind.label().into()]),
             None => ("Details".into(), Vec::new()),
@@ -593,7 +591,8 @@ impl Inspector {
                     .min_w_0()
                     .gap_2()
                     .when(self.object.is_some(), |this| {
-                        this.child(Icon::new(AppIcon::for_object(self.kind)).small().text_color(muted))
+                        // Full strength: it is what is shown.
+                        this.child(ObjectMark::table(self.kind).front(true))
                     })
                     .child(div().flex_none().max_w(relative(0.7)).truncate().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name))
                     .child(MetaLine::new("inspector-header-meta").items(meta).truncate()),

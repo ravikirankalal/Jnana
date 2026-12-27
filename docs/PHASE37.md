@@ -1,6 +1,6 @@
 # Phase 37: the left panels' icons
 
-Board `panel-marks` (`crates/mocks/src/panel_marks.rs`). **Approved 27 Dec 2026** with one change (the user: "mocks look good, but, views should be of different color."), which is in the board now.
+Board `panel-marks` (`crates/mocks/src/panel_marks.rs`). **Approved 27 Dec 2026** with one change (the user: "mocks look good, but, views should be of different color."), which is in the board now: views and materialized views have a hue of their own, in the panels and in their tabs (`TabKind::View`).
 
 The user, 27 Dec 2026:
 

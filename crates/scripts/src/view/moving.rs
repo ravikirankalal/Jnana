@@ -111,7 +111,7 @@ impl Render for DragGhost {
             .shadow_md()
             .text_sm()
             .text_color(theme.popover_foreground)
-            .child(Icon::new(AppIcon::Scripts).small().text_color(theme.muted_foreground))
+            .child(ObjectMark::file())
             .child(self.0.name.clone())
     }
 }

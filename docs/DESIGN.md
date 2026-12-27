@@ -177,8 +177,10 @@ Rules:
 * Icons supplement a label; only well-known symbols stand alone (add, close,
   preferences), and those carry a tooltip or an accessible name.
 * Structural icons are muted ink at the kit's icon sizes (`xsmall` in dense
-  status text, `small` in rows and buttons). Colour is spent only on status,
-  and status always has text beside it.
+  status text, `small` in rows and buttons). Colour is spent on status, and
+  status always has text beside it; and on what opens as a tab, whose line in
+  the left panels carries its tab's icon, size and hue (phase 37,
+  `ObjectMark`; schemas, folders and missing objects stay quiet).
 * A row whose neighbours have icons keeps an empty slot, so names share a spine.
 * Left as text on purpose: menus, output tabs, document tabs, column headers,
   the status bar's session segments, Preferences, and the engine (PG / MY / OR

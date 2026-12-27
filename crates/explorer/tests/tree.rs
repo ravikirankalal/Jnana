@@ -186,6 +186,21 @@ fn the_tree_lists_schemas_with_the_landing_one_first_and_open(cx: &mut TestAppCo
     assert_eq!(tree.rows(cx).last().map(String::as_str), Some("  orders_2024"), "a section opens on its caret");
 }
 
+/// Board "panel-marks": whatever its kind's mark, an object's name starts
+/// where the others' do.
+#[gpui_kit::test]
+fn a_tables_a_views_and_a_materialized_views_names_line_up(cx: &mut TestAppContext) {
+    let of = |name: &str, kind| DbObject { kind, ..table("public", name) };
+    let objects = vec![table("public", "orders"), of("order_totals", ObjectKind::View), of("revenue", ObjectKind::MaterializedView)];
+    let tree = boot(cx, Engine::Postgres, objects);
+    tree.act(cx, |window, _| {
+        let texts = gpui_kit::base::test_support::texts(window);
+        let left = |name: &str| texts.iter().find(|t| t.text() == name).unwrap_or_else(|| panic!("{name} is drawn")).bounds().left();
+        assert_eq!(left("order_totals"), left("orders"), "a view's name");
+        assert_eq!(left("revenue"), left("orders"), "a materialized view's name");
+    });
+}
+
 #[gpui_kit::test]
 fn mysql_opens_its_one_database(cx: &mut TestAppContext) {
     // MySQL: databases are the containers; with one, it opens.

@@ -43,8 +43,8 @@ use gpui_kit::{
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
 use gpui_kit::base::TestSupportExt as _;
-use jnana_ui::system::{IconButton, ListRow, LoadingRow, MarkColumn, Tone};
-use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
+use jnana_ui::system::{IconButton, ListRow, LoadingRow, MarkColumn, ObjectMark, Tone};
+use jnana_ui::{tab_icon, tab_icon_box, AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
 
@@ -1396,18 +1396,17 @@ fn render_row(
         ) => Some(meta.clone()),
         Some(Node::Absent { .. }) | None => None,
     };
-    // What the row is, at a glance.
-    let kind_icon = match &node {
-        Some(Node::Schema { .. }) if entry.is_expanded() => Some(AppIcon::SchemaOpen),
-        Some(Node::Schema { .. }) => Some(AppIcon::Schema),
-        Some(Node::Favorites { .. }) => Some(AppIcon::Favorited),
-        Some(Node::Object { kind, .. } | Node::Absent { kind, .. }) => Some(AppIcon::for_object(*kind)),
-        _ => None,
+    // What the row is, at a glance, in the 1 rem column every list's marks
+    // stand in (board "connections-rows"): names stay on one text line whether
+    // or not the row has an icon. A coloured mark opens as a tab with the same
+    // mark (board "panel-marks").
+    let kind_slot = match &node {
+        Some(Node::Object { kind, .. }) => ObjectMark::table(*kind).front(selected).into_any_element(),
+        Some(Node::Absent { kind, .. }) => ObjectMark::missing(*kind).into_any_element(),
+        Some(Node::Schema { .. }) => ObjectMark::folder(entry.is_expanded()).into_any_element(),
+        Some(Node::Favorites { .. }) => MarkColumn::new(tab_icon_box(tab_icon(AppIcon::Favorited).text_color(muted))).into_any_element(),
+        _ => MarkColumn::new(div()).into_any_element(),
     };
-    // The mark in the 1 rem column every list's marks stand in (board
-    // "connections-rows"): names stay on one text line whether or not the row
-    // has an icon.
-    let kind_slot = MarkColumn::new(div().when_some(kind_icon, |this, icon| this.child(Icon::new(icon).small().text_color(muted))));
     // Names are often cut off at sidebar width: the tooltip has the full name
     // and what the row's trailing text abbreviates.
     let label = item.label.clone();
