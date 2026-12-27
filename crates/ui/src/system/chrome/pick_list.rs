@@ -30,7 +30,7 @@ type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub struct PickList {
     id: SharedString,
     entries: Vec<Entry>,
-    lit: usize,
+    lit: Option<usize>,
     note: Option<SharedString>,
     on_pick: Option<OnPick>,
 }
@@ -38,7 +38,7 @@ pub struct PickList {
 impl PickList {
     /// Parts: `{id}-{n}` for each item, `{id}-heading-{n}`, `{id}-note`.
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), entries: Vec::new(), lit: 0, note: None, on_pick: None }
+        Self { id: id.into(), entries: Vec::new(), lit: Some(0), note: None, on_pick: None }
     }
 
     /// Names the items after it ("Same type as courier_id").
@@ -52,9 +52,10 @@ impl PickList {
         self
     }
 
-    /// The item Enter takes; the first, unless said.
-    pub fn lit(mut self, item: usize) -> Self {
-        self.lit = item;
+    /// The item Enter takes; the first, unless said. `None` while Enter would
+    /// keep what the cell holds (nothing typed or chosen yet).
+    pub fn lit(mut self, item: impl Into<Option<usize>>) -> Self {
+        self.lit = item.into();
         self
     }
 
@@ -85,7 +86,7 @@ impl RenderOnce for PickList {
                     item += 1;
                     MenuRow::new(SharedString::from(format!("{id}-{ix}")), label)
                         .hint(detail)
-                        .highlighted(ix == self.lit)
+                        .highlighted(self.lit == Some(ix))
                         .on_click(move |_, window, cx| {
                             if let Some(on_pick) = &on_pick {
                                 on_pick(ix, window, cx);

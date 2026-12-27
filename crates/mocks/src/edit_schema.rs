@@ -27,6 +27,8 @@
 //! and the path row are the app's, drawn here.
 
 mod live;
+#[cfg(test)]
+mod live_tests;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
@@ -47,7 +49,7 @@ pub const EDIT_SCHEMA: Board = Board {
     id: "edit-schema",
     phase: "35",
     title: "Editing a table's schema on a page of its own",
-    note: "The first state can be used: click a cell twice or type to edit, Tab and Enter move on, a click on Not null turns it, the button at a line's end takes a change back, and New column adds one. The SQL follows. Everything else is a picture; nothing is ever sent.",
+    note: "The first state can be used: click a cell twice or type to edit, types and targets are chosen from a list, Tab and Enter move on, a click on Not null turns it, the button at a line's end takes a change back, and New column adds one. The SQL follows. Everything else is a picture; nothing is ever sent.",
     entry_points: &[
         EntryPoint { place: "a table's right-click menu in the Database panel: \"Edit schema\", under \"Open schema\"", opens: "the table's Edit schema tab, the open one if there is one", new: true },
         EntryPoint { place: "a schema's right-click menu in the Database panel: \"New table…\"", opens: "the same page, empty, its name to be typed", new: true },
@@ -426,7 +428,7 @@ fn failed(cx: &App) -> AnyElement {
             .does(DiffKind::Edit, "Change total from decimal(10,2) to decimal(12,2)")
             .does(DiffKind::Insert, "Add courier_id")
             .state(MarkKind::Committed),
-        PlanStep::new("ALTER TABLE shop.orders\n  ADD CONSTRAINT orders_customer_id_fk\n  FOREIGN KEY (customer_id) REFERENCES customers (id);")
+        PlanStep::new("ALTER TABLE shop.orders\n  ADD CONSTRAINT orders_customer_id_fk\n  FOREIGN KEY (customer_id) REFERENCES shop.customers (id);")
             .does(DiffKind::Insert, "Point customer_id to customers.id")
             .refused("Cannot add or update a child row: a foreign key constraint fails (1452)", "3 orders have a customer_id that no customer has.")
             .fix("Show those rows", |_, _, _| {}),

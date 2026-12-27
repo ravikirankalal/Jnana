@@ -186,13 +186,29 @@ mod tests {
         }
     }
 
-    /// Every board draws without a panic, dark and light, in a headless
-    /// test window: no GPU, no PNG (the PNGs are rendered only when asked
-    /// for, by `tests/boards.rs`). A few frames, as the renderer draws them:
-    /// some components place things from the previous frame's layout.
-    #[gpui_kit::test]
-    fn every_board_draws_in_both_themes(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::component::{Theme, ThemeMode};
+    /// A test app that never reads the user's settings.
+    pub(crate) fn setup(cx: &mut gpui_kit::TestAppContext) {
+        static SETTINGS: std::sync::Once = std::sync::Once::new();
+        SETTINGS.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("jnana-mocks-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("create the settings folder");
+            // SAFETY: set once, before any app of this process reads them.
+            unsafe {
+                std::env::set_var("JNANA_CONFIG_DIR", &dir);
+                std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            }
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            jnana_ui::init(cx);
+            cx.set_reduce_motion(true);
+        });
+    }
+
+    /// A window of the board's size showing it, drawn a few times: some
+    /// components place things from the previous frame's layout.
+    pub(crate) fn open(board: &'static Board, cx: &mut gpui_kit::TestAppContext) -> gpui_kit::AnyWindowHandle {
+        use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, Bounds, Context, Render, WindowBounds, WindowOptions, size};
 
         struct Host(&'static Board);
@@ -202,40 +218,36 @@ mod tests {
             }
         }
 
-        // Never the user's settings.
-        let dir = std::env::temp_dir().join(format!("jnana-mocks-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create the settings folder");
-        // SAFETY: set before the app below reads them; this crate's only test that does.
-        unsafe {
-            std::env::set_var("JNANA_CONFIG_DIR", &dir);
-            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+        let (w, h) = board.size;
+        let (window, _host) = cx
+            .update(|cx| {
+                let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(w), px(h))))), ..Default::default() };
+                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Host(board)))
+            })
+            .unwrap_or_else(|e| panic!("{}: open the window: {e:#}", board.id));
+        let window: gpui_kit::AnyWindowHandle = window.into();
+        for _ in 0..3 {
+            cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap_or_else(|e| panic!("{}: draw: {e:#}", board.id));
+            cx.run_until_parked();
         }
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            jnana_ui::init(cx);
-            cx.set_reduce_motion(true);
-        });
+        window
+    }
+
+    /// Every board draws without a panic, dark and light, in a headless
+    /// test window: no GPU, no PNG (the PNGs are rendered only when asked
+    /// for, by `tests/boards.rs`).
+    #[gpui_kit::test]
+    fn every_board_draws_in_both_themes(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::{Theme, ThemeMode};
+
+        setup(cx);
         let mut faults: Vec<String> = Vec::new();
         let mut texts = 0;
         for board in boards() {
             for theme in [ThemeMode::Dark, ThemeMode::Light] {
                 cx.update(|cx| Theme::change(theme, None, cx));
-                let (w, h) = board.size;
-                let (window, _host) = cx
-                    .update(|cx| {
-                        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(w), px(h))))), ..Default::default() };
-                        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Host(board)))
-                    })
-                    .unwrap_or_else(|e| panic!("{}: open the window: {e:#}", board.id));
-                let window: gpui_kit::AnyWindowHandle = window.into();
-                for _ in 0..3 {
-                    cx.update_window(window, |_, window, cx| {
-                        use gpui_kit::test::TestWindowExt as _;
-                        window.render_frame(cx)
-                    })
-                    .unwrap_or_else(|e| panic!("{}: draw: {e:#}", board.id));
-                    cx.run_until_parked();
-                }
+                let window = open(board, cx);
                 cx.update_window(window, |_, window, cx| {
                     use gpui_kit::test::TestWindowExt as _;
                     window.render_frame(cx);

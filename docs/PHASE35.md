@@ -1,6 +1,6 @@
 # Phase 35: editing a table's schema
 
-Contract. **Not built.** Board `edit-schema` (`crates/mocks/src/edit_schema.rs`) waits for the user; its first state can be used in the Mocks window.
+Contract. **Approved, being built.** The user saw board `edit-schema` (`crates/mocks/src/edit_schema.rs`) live on 27 Dec 2026: "these mocks are perfect, you did a great job. approved." Its first state can be used in the Mocks window.
 
 The user, 27 Dec 2026: "The next phase will focus on the Edit Schema tab. Give me the best design you can think of with the modern, with UX in mind. Following all the standards while keeping it simple to use at the same time. And we are dedicating the whole page just for editing schemas, so things should be as easy as possible. While seamlessly blending with the rest of the app features."
 
@@ -48,11 +48,17 @@ Yes: "Edit schema" is its own tab kind, one for each table and connection, besid
 
 A name for a new key or index is made as the engine would (`orders_courier_id_fkey`) and can be typed over.
 
+**The list under a cell** opens with it, nothing lit: ↵ then keeps the value and goes on, so going over cells never changes one. Typing filters and lights the best match; ↑ ↓ choose. ↵ takes the lit entry and stays in the cell; the next ↵ goes on. Tab takes it and goes on. Esc closes the list, so a type that only begins like a listed one can be typed; the next Esc drops what was typed.
+
+**What can't be kept** goes back to what it was, and the cell and the line under the sheets say why: a name or type emptied, a target that isn't a key or unique column. The keyboard stays on that cell.
+
+**A new line** exists once it has a name: left without one it goes, and leaves nothing to undo. Adding and naming it are one change.
+
 ## What runs
 
 **A draft, applied at once.** PHASE32's rule for rows ("runs at once, Commit ends it") can't be kept here: MySQL, MariaDB and Oracle commit at every DDL statement, and on PostgreSQL a table altered and left open blocks everyone until the user comes back.
 
-**On PostgreSQL Apply ends with COMMIT,** written in the plan as its last line. This is the one place where the rule "every edit needs its own COMMIT" gives way. Waiting for a second click would hold a lock that stops all reads of the table. **The user must agree.**
+**On PostgreSQL Apply ends with COMMIT,** written in the plan as its last line. This is the one place where the rule "every edit needs its own COMMIT" gives way. Waiting for a second click would hold a lock that stops all reads of the table.
 
 **Order,** so that a failure in the middle costs least:
 1. Drop checks, indexes and foreign keys that must go first.
@@ -61,6 +67,8 @@ A name for a new key or index is made as the engine would (`orders_courier_id_fk
 4. New keys, indexes and checks, each alone: these fail on the data, so what failed is clear.
 5. Comments, where they are statements of their own.
 6. **What deletes values comes last.**
+
+**Names:** every table is written with its schema, in every statement, and each name is quoted only where the engine needs it, reserved words included. After its rename a column has its new name in the statements that follow. **A dropped column is dropped by the name the server has;** whatever else was changed in it leaves the draft (undo brings it back).
 
 | | PostgreSQL | MySQL, MariaDB | Oracle |
 |---|---|---|---|
@@ -88,6 +96,7 @@ At the statement and, for the selected cell, on the line under the sheets. Only 
 | Change | Said |
 |---|---|
 | Drop a column or table part with values | "Deletes its values in about 48,200 rows. After COMMIT they can't be brought back." |
+| Drop a primary key's column | "The primary key goes with it. Without one, rows of this table can't be edited in Jnana." Keys and indexes that go with a column are struck through in their sheet too. Tables that point to it are named: they refuse the drop |
 | Not null, with empty values | "212 rows have no note, so this will be refused." Show those rows |
 | Shorter or narrower type | "17 values are longer than 20." Whether they are refused or cut is the engine's: say which |
 | A type change that rewrites | "Rewrites the table (about 2 GB); nobody can read or write it meanwhile", with the size and only on engines and types known to do so |
@@ -128,7 +137,7 @@ A change restates only what it must; MySQL's MODIFY restates the whole column, s
 
 ## Keyboard and screen reader
 
-- Arrows move over all three sheets, down from one into the next. ↵, F2 or a character opens a cell; Tab and ⇧Tab go right and left; ↵ goes down, and on the last column adds the next; Esc drops what was typed. While a list is open ↑ ↓ choose in it and ↵ takes the lit one.
+- Arrows move over all three sheets, down from one into the next. ↵, F2 or a character opens a cell; Tab and ⇧Tab go right and left, over a line's end to the next line, and close at the sheet's end; ↵ opens the cell below with its value selected, and on the last column adds the next; Esc drops what was typed. All as in the table tab's grid, dropped lines passed over. In a list ↑ ↓ and ↵ are the list's ("Typing").
 - ⌘⌫ drops a line, ⌘Z and ⇧⌘Z undo and redo (the draft only), ⌥↑ ⌥↓ go between changes, ⌘F finds a column, ⌘↵ applies. All mean the same elsewhere; none is new but ⌥⇧↑ ⌥⇧↓, on engines that reorder.
 - Each line says what will happen to it, each cell its heading, value and what it was; each statement its number, state and changes. Progress and failures are announced.
 - **Narrow:** below about 1,000 px the page shows the table or "What runs (3)", chosen above, with Apply and the most serious warning over both. Never cut off, never two scrollbars across.
@@ -145,14 +154,16 @@ Triggers, partitions, storage options, collations, grants, generated columns (sh
 
 New in `jnana_ui::system`, each with headless tests: `DraftSheet` (`DraftRow`, `DraftCell`), `ChangePlan` (`PlanStep`), `PickList`, `ApplyBar`. `DiffKind` gives its mark to all of them, so a change looks the same everywhere.
 
-To build: in `crates/db` the full description of a table, the draft, the diff and each engine's statements (`Dialect`), pure and tested without a server; in `crates/schema` the tab; in `crates/app` and `crates/explorer` the tab kind, entry points, close, restore. The board's SQL (`edit_schema/live.rs`) is only enough for the mock.
+To build: in `crates/db` the full description of a table, the draft, the diff and each engine's statements (`Dialect`), pure and tested without a server; in `crates/schema` the tab; in `crates/app` and `crates/explorer` the tab kind, entry points, close, restore. The board's SQL (`edit_schema/live.rs`) is only enough for the mock. `quote_ident_standard` (`crates/db/src/sql.rs`) quotes by the editor's keyword list, which lacks about 30 of PostgreSQL's reserved words (`collate`, `placing`, `verbose`, `similar`, `both`…): complete it for quoting before these statements rely on it.
 
 **Tests.** Pure: each change on each engine gives this SQL; the order; what deletes comes last; a draft put on a changed table. Screen: typing, Tab, ↵ on the last column, drop, undo; a refused statement; Production asks; closing asks; restore. Live, on all three: every change of the page made and read back; a failure in the middle; a lock held by another session; MySQL's MODIFY loses nothing; views after a rename.
 
 **To verify before building on it:** the 10 s lock limit on each engine and that it is put back; which type changes rewrite on which versions; combined ALTER TABLE clauses on MariaDB and Oracle; how each engine reports missing rights beforehand.
 
-## For the user to decide
+## Settled
 
-1. **Apply commits by itself on PostgreSQL** (its COMMIT is in the plan). Recommended: yes; waiting would block everyone else on that table.
-2. **A draft survives quitting,** like an untitled query. Recommended: yes.
-3. **New table on the same page in the first version.** Recommended: yes; it is the same page and little more work.
+As recommended, with the approval of 27 Dec 2026; the user may still change them.
+
+1. **Apply commits by itself on PostgreSQL** (its COMMIT is in the plan): waiting would block everyone else on that table.
+2. **A draft survives quitting,** like an untitled query.
+3. **New table is in the first version:** it is the same page and little more work.

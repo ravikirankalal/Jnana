@@ -18,8 +18,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, relative, rems, uniform_list,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, relative, rems,
+    uniform_list,
 };
 
 use crate::system::{DiffKind, EditLook, IconButton, words};
@@ -77,11 +78,12 @@ pub struct DraftCell {
     value: Value,
     was: Option<SharedString>,
     refused: bool,
+    wrong: Option<SharedString>,
 }
 
 impl DraftCell {
     fn of(value: Value) -> Self {
-        Self { value, was: None, refused: false }
+        Self { value, was: None, refused: false, wrong: None }
     }
 
     /// A name, a type, a comment.
@@ -129,6 +131,12 @@ impl DraftCell {
         self
     }
 
+    /// What was typed here can't be kept, and why ("A column needs a name").
+    pub fn wrong(mut self, why: impl Into<SharedString>) -> Self {
+        self.wrong = Some(why.into());
+        self
+    }
+
     fn shown(&self) -> SharedString {
         match &self.value {
             Value::Words(v) | Value::Code(v) | Value::Quiet(v) | Value::Target(v) => v.clone(),
@@ -146,6 +154,9 @@ impl DraftCell {
         }
         if self.refused {
             said.push_str(", refused by the server");
+        }
+        if let Some(why) = &self.wrong {
+            said.push_str(&format!(". {why}"));
         }
         said
     }
@@ -344,20 +355,24 @@ impl Lines {
             // An added or a dropped line has its look as a whole.
             (cell.was.is_some() && row.kind == Some(DiffKind::Edit)).then_some(EditLook::NotRun)
         };
-        let (on_cell, tip) = (self.on_cell.clone(), cell.shown());
-        let is_text = !matches!(cell.value, Value::Tick(_) | Value::Key(_)) && !tip.is_empty();
+        let (on_cell, tip) = (self.on_cell.clone(), cell.wrong.clone().unwrap_or_else(|| cell.shown()));
+        let has_tip = cell.wrong.is_some() || (!matches!(cell.value, Value::Tick(_) | Value::Key(_)) && !tip.is_empty());
         let theme = cx.theme();
+        let wrong = cell.wrong.is_some().then(|| div().flex_none().ml_auto().pl_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()));
         boxed(*width)
             .id(SharedString::from(format!("{}-cell-{ix}-{at}", self.id)))
             .test_support()
             .role(Role::Cell)
             .aria_label(cell.said(heading))
             .aria_selected(selected)
+            // The screen holds the keyboard; a screen reader is told the cell.
+            .when(selected && open.is_none(), |c| c.aria_active_descendant())
             .when_some(on_cell, |c, on_cell| c.cursor_pointer().on_click(move |event, window, cx| on_cell(ix, at, event.click_count(), window, cx)))
-            .when(is_text && open.is_none(), |c| c.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+            .when(has_tip && open.is_none(),|c| c.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
             .children(look.and_then(|look| look.wash(cx)))
             .when(selected, |c| c.child(div().absolute().inset_0().bg(theme.tokens.table_active).border_1().border_color(theme.table_active_border)))
             .child(value(cell, struck, cx).when(open.is_some(), |v| v.invisible()))
+            .children(wrong)
             .children(open.map(|field| div().absolute().inset_0().child(field)))
             .children(beneath.map(|list| div().absolute().left_0().top(relative(1.)).child(list)))
             .into_any_element()
@@ -407,10 +422,20 @@ impl Lines {
 }
 
 impl RenderOnce for DraftSheet {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let lines = self.lines;
         let (id, count, undoes) = (lines.id.clone(), lines.rows.len(), lines.on_undo.is_some());
+        // A selection that moved comes into view; scrolling away from it is
+        // the user's.
+        let view = window.use_keyed_state(SharedString::from(format!("{id}-view")), cx, |_, _| (UniformListScrollHandle::new(), None));
+        let (scroll, was) = view.read(cx).clone();
+        if lines.selected != was {
+            if let Some((row, _)) = lines.selected {
+                scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            }
+            view.update(cx, |view, _| view.1 = lines.selected);
+        }
+        let theme = cx.theme();
         let least = MARGIN + lines.headings.iter().map(|(_, width)| width.rem()).sum::<f32>() + if undoes { UNDO } else { 0. };
         let header = h_flex()
             .flex_none()
@@ -446,6 +471,7 @@ impl RenderOnce for DraftSheet {
             uniform_list(SharedString::from(format!("{id}-rows")), count, move |range, window, cx| {
                 range.map(|ix| lines.line(ix, window, cx)).collect::<Vec<_>>()
             })
+            .track_scroll(&scroll)
             .w_full()
             .h(rems(ROW * count as f32))
             .min_h_0()
@@ -533,6 +559,23 @@ mod tests {
         harness::act(cx, window, |window, cx| window.click("cols-cell-3-1", cx));
         harness::act(cx, window, |window, cx| window.click("cols-add-0", cx));
         assert_eq!(*pressed.borrow(), [(3, 1), (999, 0)]);
+    }
+
+    /// A selection that moves out of view is brought back into it, and a cell
+    /// says what is wrong with it.
+    #[gpui_kit::test]
+    fn the_selected_line_comes_into_view(cx: &mut TestAppContext) {
+        let at = Rc::new(RefCell::new(0));
+        let shown = at.clone();
+        let window = harness::mount_sized(cx, 700., 300., move |_, _| {
+            let rows = (0..200).map(|n| DraftRow::new(vec![DraftCell::text(format!("c{n}")).wrong("In use"), DraftCell::text("text"), DraftCell::tick(false), DraftCell::empty()]));
+            let sheet = DraftSheet::new("cols", headings(), rows.collect()).selected(*shown.borrow(), 0);
+            v_flex().size_full().child(sheet).into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert_eq!(window.find("cols-cell-0-0").label(), Some("Column: c0. In use")));
+        *at.borrow_mut() = 150;
+        harness::look(cx, window, |_, _| {});
+        harness::look(cx, window, |window, _| assert!(window.try_find("cols-row-150").is_some() && window.try_find("cols-row-0").is_none()));
     }
 
     /// The open cell is where the cell was, and what it offers is under it.
