@@ -6,19 +6,19 @@
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. Three shades of the background tell the faces apart;
 //!   the accent is for what is chosen, and nothing has to be read by colour.
-//! - Type: the interface face for names, the code face for types, upright and
-//!   at the grid's own sizes.
+//! - Type: the interface face for names, the code face for types, at the grid's
+//!   own sizes; on the side faces it follows the face, on the top it is level.
 //! - Layout: the table in the middle, what it points to on the right, what
-//!   points to it on the left.
-//! - One idea: the block's near corner is cut off, so a face is turned straight
-//!   to the reader. Columns read as a plain list, and the block is still
-//!   drawn true.
+//!   points to it on the left. Three faces, three jobs: name and summary on
+//!   top, column names left, types right.
+//! - One idea (the user's): the grid is a plane through the middle of every
+//!   table, not a floor under them. Columns move through it, and a relation's
+//!   column meets its line there.
 //!
 //! Reviewed against the defaults it could fall into: boxes joined by curves on
 //! a tilted canvas say nothing the flat ones don't, so direction has a meaning
-//! here; labels set beside a slanted face need leader lines, so the face is
-//! turned instead; a colour for each relation has to be looked up, so each
-//! related table says its key in words.
+//! here; a colour for each relation has to be looked up, so each related table
+//! says its key in words.
 //!
 //! Not here: the map (`jnana_ui::system::SchemaMap`); the tab bar and the path
 //! row are the app's, drawn here.
@@ -39,7 +39,7 @@ pub const SCHEMA_MAP: Board = Board {
     id: "schema-map",
     phase: "34",
     title: "A table's schema, drawn on an isometric grid (an experiment)",
-    note: "Works here: a click on a related table (its line and key columns stand out, and its column comes into sight), the pointer over one, and the wheel, trackpad or keys over the 200 columns. Only drawn: the tabs, the buttons, the lists' rows, opening a table, finding a column and moving the view.",
+    note: "Works here: a click on a related table (its line and key columns stand out; in the 200 columns its column moves to the grid's plane), the pointer over one, and the wheel, trackpad or keys over the 200 columns. Only drawn: the tabs, the buttons, the lists' rows, opening a table, finding a column and moving the view.",
     entry_points: &[
         EntryPoint { place: "a table's right-click menu in the Database panel: \"Open schema\" (proposal)", opens: "the table's schema tab, the open one if there is one", new: true },
         EntryPoint { place: "a table tab's path row and right-click menu: \"Show schema\" (proposal)", opens: "the same", new: true },
@@ -48,12 +48,12 @@ pub const SCHEMA_MAP: Board = Board {
         EntryPoint { place: "a click or Space on a related table (proposal)", opens: "nothing: it is chosen", new: true },
         EntryPoint { place: "a double click or ↵ on a related table, its row in the list (proposal)", opens: "that table's own schema tab", new: true },
         EntryPoint { place: "\"37 more tables\" (proposal)", opens: "the list, at that side's tables", new: true },
-        EntryPoint { place: "the wheel over the columns; ↑ ↓, Page Up and Down, Home, End with the keyboard on them (proposal)", opens: "nothing: scrolls the columns of a table with more than 16", new: true },
+        EntryPoint { place: "the wheel over the columns; ↑ ↓, Page Up and Down, Home, End with the keyboard on them (proposal)", opens: "nothing: scrolls the columns of a table with more than 15", new: true },
         EntryPoint { place: "⌘F, or typing with the keyboard on the columns (proposal)", opens: "find a column", new: true },
         EntryPoint { place: "⌘[ and ⌘]", opens: "unchanged: the tabs visited", new: false },
         EntryPoint { place: "F2 and Rename in menus and the palette", opens: "off, as for a table tab", new: false },
     ],
-    size: (1150., 3680.),
+    size: (1150., 3640.),
     root: "schema-map",
     render,
 };
@@ -133,11 +133,11 @@ const CUSTOMERS: Table = Table {
         ("name", "text"),
         ("email", "text"),
         ("region_id", "integer"),
-        ("account_manager", "integer"),
+        ("manager_id", "integer"),
         ("created_at", "timestamptz"),
         ("closed_at", "timestamptz"),
     ],
-    out: &[("regions", &[("region_id", "id")]), ("employees", &[("account_manager", "id")])],
+    out: &[("regions", &[("region_id", "id")]), ("employees", &[("manager_id", "id")])],
     into: &[
         ("orders", &[("customer_id", "id"), ("billed_to", "id")]),
         ("invoices", &[("customer_id", "id")]),
@@ -193,6 +193,21 @@ const EMPLOYEES: Table = Table {
 
 const CURRENCIES: Table = Table { name: "currencies", columns: &[("code", "char(3)"), ("name", "text"), ("decimals", "smallint")], out: &[], into: &[] };
 
+/// Names and types of every length, for how words are set.
+const SUPPLIERS: Table = Table {
+    name: "suppliers",
+    columns: &[
+        ("id", "bigint"),
+        ("legal_name", "text"),
+        ("payment_terms", "smallint"),
+        ("credit_limit", "numeric(12,2)"),
+        ("is_active", "boolean"),
+        ("created_at", "timestamptz"),
+    ],
+    out: &[],
+    into: &[],
+};
+
 /// What `budget_lines` holds for each month.
 static MONTHLY: [&str; 16] = [
     "budget", "actual", "forecast", "variance", "committed", "accrued", "invoiced", "paid", "tax", "freight", "credit", "rebate", "headcount", "hours", "rate", "adjusted",
@@ -206,8 +221,13 @@ fn part(id: &str, what: &str) -> SharedString {
     SharedString::from(format!("{id}-{what}"))
 }
 
-fn relation((table, keys): &Rel) -> MapRelation {
-    keys.iter().fold(MapRelation::new(*table), |relation, (from, to)| relation.key(*from, *to))
+/// A related table; `here` is the column of a key that is in `table`, whose
+/// type the other one has too.
+fn relation(table: &Table, (name, keys): &Rel, here: fn(&(&'static str, &'static str)) -> &'static str) -> MapRelation {
+    keys.iter().fold(MapRelation::new(*name), |relation, key| {
+        let type_name = table.columns.iter().find(|(column, _)| *column == here(key)).map_or("", |(_, type_name)| *type_name);
+        relation.key(key.0, key.1, type_name)
+    })
 }
 
 fn map(id: &'static str, table: &Table) -> SchemaMap {
@@ -216,8 +236,8 @@ fn map(id: &'static str, table: &Table) -> SchemaMap {
         if n == 0 { column.primary() } else { column }
     });
     let map = SchemaMap::new(id, table.name).columns(columns);
-    let map = table.out.iter().fold(map, |map, r| map.points_to(relation(r)));
-    table.into.iter().fold(map, |map, r| map.pointed_to_by(relation(r)))
+    let map = table.out.iter().fold(map, |map, r| map.points_to(relation(table, r, |key| key.0)));
+    table.into.iter().fold(map, |map, r| map.pointed_to_by(relation(table, r, |key| key.1)))
 }
 
 /// `budget_lines`: exactly 200 columns, its two foreign keys far apart.
@@ -233,9 +253,9 @@ fn budget_lines(id: &'static str) -> SchemaMap {
         .columns([MapColumn::new("reviewer_id", "integer")])
         .columns(months(7, 12))
         .columns(last.map(|(name, type_name)| MapColumn::new(name, type_name)))
-        .points_to(MapRelation::new("cost_centres").key("cost_centre_id", "id"))
-        .points_to(MapRelation::new("employees").key("reviewer_id", "id"))
-        .pointed_to_by(MapRelation::new("budget_notes").key("budget_line_id", "id"))
+        .points_to(MapRelation::new("cost_centres").key("cost_centre_id", "id", "bigint"))
+        .points_to(MapRelation::new("employees").key("reviewer_id", "id", "integer"))
+        .pointed_to_by(MapRelation::new("budget_notes").key("line_id", "id", "bigint"))
 }
 
 /// The related tables of one side, as rows.
@@ -347,7 +367,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .border_color(cx.theme().border)
         .child(head(cx))
         .child(row([map("sm-orders", &ORDERS).into_any_element(), list("sm-orders-list", &ORDERS)]));
-    let many = div().id("sm-many-list").w_full().h(rems(32.)).overflow_y_scroll().child(list("sm-customers-list", &CUSTOMERS));
+    let many = div().id("sm-many-list").w_full().h(rems(30.)).overflow_y_scroll().child(list("sm-customers-list", &CUSTOMERS));
     v_flex()
         .id(SCHEMA_MAP.root)
         .w_full()
@@ -367,11 +387,15 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             section("sm-s5", "No relations", "", boxed(map("sm-currencies", &CURRENCIES).into_any_element(), cx)),
         ]))
         .child(row([
+            section("sm-s10", "Words that follow the faces", "as on this board", boxed(map("sm-sloping", &SUPPLIERS).into_any_element(), cx)),
+            section("sm-s11", "The same, with level words", "", boxed(map("sm-level", &SUPPLIERS).level_words().into_any_element(), cx)),
+        ]))
+        .child(row([
             section(
                 "sm-s6",
                 "200 columns, in the middle",
-                "reviewer_id in sight, cost_centre_id not",
-                boxed(budget_lines("sm-budget").starts_at(93).into_any_element(), cx),
+                "employees is chosen, its column at the plane",
+                boxed(budget_lines("sm-budget").starts_at(93).choosing("employees").into_any_element(), cx),
             ),
             div().flex_1().min_w_0().child(section("sm-s7", "The 43 as a list", "", many.into_any_element())).into_any_element(),
         ]))

@@ -226,7 +226,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Trail::new", &["stop"]),
     ("TrailStop::new", &["rows"]),
     // Board "schema-map".
-    ("SchemaMap::new", &["columns", "points_to", "pointed_to_by", "points_to_itself", "starts_at", "choosing", "on_open", "on_more"]),
+    ("SchemaMap::new", &["columns", "points_to", "pointed_to_by", "points_to_itself", "starts_at", "choosing", "level_words", "on_open", "on_more"]),
     ("MapColumn::new", &["primary"]),
     ("MapRelation::new", &["key"]),
 ];

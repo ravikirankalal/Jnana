@@ -37,6 +37,16 @@ const FONTS: [&[u8]; 9] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
 ];
 
+/// The file of an embedded family's medium weight, for what draws its letters
+/// from their outlines; `None` for a family that is not embedded.
+pub(crate) fn medium_font(family: &str) -> Option<&'static [u8]> {
+    match family {
+        "Inter" => Some(FONTS[2]),
+        "JetBrains Mono" => Some(FONTS[7]),
+        _ => None,
+    }
+}
+
 /// The SQL grammar's (tree-sitter-sequel) highlight captures for data types
 /// (`@type.builtin`: integer, numeric, varchar…) and type qualifiers
 /// (`@type.qualifier`: stats, check, local…). The kit's syntax theme has a
