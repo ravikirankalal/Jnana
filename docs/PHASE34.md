@@ -15,6 +15,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 ## The look
 
 - **Surfaces:** the app's own card and panel colours on the three faces, lightest on top. Every table has the same colours, the one in the middle too (the user, 27 Dec 2026); its place and size tell it.
+- **Stripes:** every other row is a quiet neutral shade of the faces, on every table and round both sides (the user, 27 Dec 2026). The lapis tint of a column that ties takes the stripe's place, and the row under the pointer goes over both. In a table that scrolls a stripe belongs to the column's number, so it moves with its column. The lines that count ("4 more", "94 more above") and a bare foot have none.
 - **Form:** round corners in the grid's own projection; between two layers a seam as in the icon, lighter than the faces by day and darker by night. One outline round the whole block, and a quiet edge where the plane cuts it.
 - **Colour has three meanings:** olive is a primary key, apricot a foreign key, lapis what the user points at or has chosen. A lapis tint on a column says that it ties two tables.
 - **Type:** Inter throughout, 12.5 px names and 11.5 px types in medium, on the app's 22 px compact row. The code face is not used: sheared, it looked like italics beside the names.
@@ -27,7 +28,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 **The plane falls between two layers,** never through one: a block has an even number of layers, and an odd one gets a bare layer as its foot.
 
-**Related tables** are drawn by the same code as the middle one. They show up to four columns in the table's own order, the key columns always among them, or three and "4 more". The columns that relate a table to the middle one are tinted always, chosen or not (the user, 27 Dec 2026). Of a key with more than three columns the last line says what is left ("3 more", "1 in the key") and is tinted too. On top: the name, and the key ("customer_id → id").
+**Related tables** are drawn by the same code as the middle one. They show up to six columns in the table's own order, the key columns always among them, or five and "4 more" (the user, 27 Dec 2026). The places stand far enough apart that no two of the tallest blocks touch, and each line has a way of its own between them. The columns that relate a table to the middle one are tinted always, chosen or not (the user, 27 Dec 2026). Of a key with more columns than are shown the last line says what is left ("3 more", "1 in the key") and is tinted too. On top: the name, and the key ("customer_id → id").
 
 **Directions mean something.** Tables this one points to stand on the right, tables that point to it on the left. Lines run along the grid from left to right.
 - **By a foreign key, out of this table:** apricot, with a solid arrow head.

@@ -64,6 +64,8 @@ struct Ink {
     grid: Hsla,
     seam: Hsla,
     faces: Faces,
+    /// How much of the text's colour is in every other row.
+    stripe: f32,
     edge: Hsla,
     text: Hsla,
     types: Hsla,
@@ -99,6 +101,8 @@ impl Ink {
             // Lighter than the faces by day, darker by night.
             seam: if dark { theme.background } else { theme.popover },
             faces,
+            // Lighter by night, darker by day.
+            stripe: if dark { 0.07 } else { 0.085 },
             edge: with(theme.input, theme.foreground, 0.06),
             text: theme.foreground,
             types: with(theme.muted_foreground, theme.foreground, 0.3),
@@ -125,6 +129,17 @@ impl Ink {
     /// the small letters sink into the tint.
     fn on_tied(&self, hue: Hsla) -> Hsla {
         with(hue, self.text, 0.45)
+    }
+
+    /// The side faces of every other row: a quiet shade of the faces, well
+    /// under the tint of a column that ties.
+    fn striped(&self, faces: Faces) -> Faces {
+        Faces { top: faces.top, left: with(faces.left, self.text, self.stripe), right: with(faces.right, self.text, self.stripe) }
+    }
+
+    /// "PK" and "FK" on such a row.
+    fn on_striped(&self, hue: Hsla) -> Hsla {
+        with(hue, self.text, 0.25)
     }
 }
 
@@ -486,10 +501,11 @@ fn faces(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink) {
     let reach = shown.reach();
     let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
     walls(pen, shown, low, high, faces.left, faces.right);
-    for (ix, _) in shown.layers.iter().enumerate().filter(|(ix, l)| l.lit && holds(shown, half, *ix)) {
+    for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, l)| (l.lit || l.striped) && holds(shown, half, *ix)) {
         let top = shown.top_of(ix);
-        let tied = ink.tied(faces);
-        walls(pen, shown, top - LAYER, top, tied.left, tied.right);
+        // A tie takes the stripe's place: one tint wherever it falls.
+        let row = if layer.lit { ink.tied(faces) } else { ink.striped(faces) };
+        walls(pen, shown, top - LAYER, top, row.left, row.right);
     }
     // Seams, but not where the plane is, which has an edge of its own, and not
     // over a bare foot, which would look like a column without a name.
@@ -570,7 +586,11 @@ fn layer_words(pen: &mut Pen, shown: &Block, ix: usize, layer: &Layer, strong: f
             Mark::Primary => ("PK", ink.primary_key),
             Mark::Foreign => ("FK", ink.foreign_key),
         };
-        let hue = if layer.lit { ink.on_tied(hue) } else { hue };
+        let hue = match layer {
+            Layer { lit: true, .. } => ink.on_tied(hue),
+            Layer { striped: true, .. } => ink.on_striped(hue),
+            _ => hue,
+        };
         pen.along(&mark.into(), 8.5, color(hue), on_left(9.), LEAN, 20., cx);
     }
     // Words that stand for columns of a key are as plain as those.
@@ -637,14 +657,21 @@ mod tests {
                 // What stands on a tinted row: a mark only on the left face.
                 let on_left = [("names", ink.text), ("PK", ink.on_tied(ink.primary_key)), ("FK", ink.on_tied(ink.foreign_key))];
                 let on_right = [("types", ink.types)];
-                let (faces, tied) = (ink.faces, ink.tied(ink.faces));
+                let striped_left = [("words", ink.muted), ("PK", ink.on_striped(ink.primary_key)), ("FK", ink.on_striped(ink.foreign_key))];
+                let (faces, tied, striped) = (ink.faces, ink.tied(ink.faces), ink.striped(ink.faces));
+                // A stripe is there to be seen, and quieter than a tie.
+                for (face, stripe, tie) in [(faces.left, striped.left, tied.left), (faces.right, striped.right, tied.right)] {
+                    let (stripe, tie) = (contrast(face, stripe), contrast(face, tie));
+                    assert!(stripe >= 1.15 && tie > stripe * 1.1, "{called}: a stripe has {stripe}, a tie {tie}");
+                }
                 for (table, top) in [("a table", faces.top), ("the chosen one", tied.top)] {
                     let note = contrast(ink.note, top);
                     assert!(note >= 4.5, "{called} {table}: the note has {note}");
                 }
                 let rows = [("left", faces.left, &plain[..]), ("right", faces.right, &plain[..])];
                 let tinted = [("tinted left", tied.left, &on_left[..]), ("tinted right", tied.right, &on_right[..])];
-                for (side, face, words) in rows.into_iter().chain(tinted) {
+                let stripes = [("striped left", striped.left, &striped_left[..]), ("striped right", striped.right, &on_right[..])];
+                for (side, face, words) in rows.into_iter().chain(tinted).chain(stripes) {
                     let under = with(face, ink.ground, WASH);
                     for (what, color) in words.iter().copied() {
                         let (over, under) = (contrast(color, face), contrast(with(under, color, UNDER), under));

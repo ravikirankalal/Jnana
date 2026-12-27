@@ -35,8 +35,10 @@ pub(super) const ALL_COLUMNS: usize = 14;
 /// The columns in sight of a table that scrolls; with the words over and
 /// under them, as many layers as the tallest table that doesn't.
 pub(super) const WINDOW: usize = 12;
-/// The columns in sight of a related table that has more than four.
-const SOME_COLUMNS: usize = 3;
+/// The columns in sight of a related table that has more than one over this;
+/// with the line that counts the rest, six layers. The places in [`RIGHT`]
+/// have room for no more.
+const SOME_COLUMNS: usize = 5;
 /// The related tables there is a place for on each side.
 const PLACES: usize = 5;
 
@@ -90,9 +92,16 @@ pub(super) struct Layer {
     /// A column that ties two tables: in a related table always, in the
     /// middle one those of the relation chosen.
     pub lit: bool,
+    /// Every other one: rows are followed from a name to its type by it.
+    pub striped: bool,
 }
 
 impl Layer {
+    /// The `n`th of its table's columns, or of the rows shown of it.
+    fn nth(self, n: usize) -> Self {
+        Self { striped: n % 2 == 1, ..self }
+    }
+
     fn column(column: &MapColumn, foreign: bool, lit: bool) -> Self {
         let mark = if column.primary {
             Some(Mark::Primary)
@@ -101,7 +110,7 @@ impl Layer {
         } else {
             None
         };
-        Self { mark, left: column.name.clone(), right: column.type_name.clone(), words: false, ink: 1., lit }
+        Self { mark, left: column.name.clone(), right: column.type_name.clone(), words: false, ink: 1., lit, striped: false }
     }
 
     /// The foot of a block with an odd number of columns.
@@ -280,14 +289,15 @@ struct Place {
 }
 
 /// In the order they are taken: up, down, across, then further up and down.
-/// The way across arrives one cell beside the middle: there its last stretch
-/// is long enough for a bend and an arrow head.
+/// Far enough apart that no two of the tallest blocks touch, with a way
+/// between them for each line. The way across arrives two cells beside the
+/// middle, where its last stretch has room for a bend and an arrow head.
 const RIGHT: [Place; PLACES] = [
     Place { at: (0, -17), way: &[(0, 0), (0, -17)] },
     Place { at: (17, 0), way: &[(0, 0), (17, 0)] },
-    Place { at: (14, -14), way: &[(0, 0), (9, 0), (9, -7), (13, -7), (13, -14)] },
-    Place { at: (-1, -28), way: &[(0, 0), (0, -9), (7, -9), (7, -28), (-1, -28)] },
-    Place { at: (28, 1), way: &[(0, 0), (9, 0), (9, -7), (28, -7), (28, 1)] },
+    Place { at: (16, -16), way: &[(0, 0), (9, 0), (9, -8), (14, -8), (14, -16)] },
+    Place { at: (0, -30), way: &[(0, 0), (0, -9), (8, -9), (8, -30), (0, -30)] },
+    Place { at: (30, 0), way: &[(0, 0), (9, 0), (9, -8), (30, -8), (30, 0)] },
 ];
 
 /// Behind the table, from its right side to its left one; beside the lines to
@@ -430,7 +440,8 @@ fn main_block(map: &MapTable, top: usize, lit: &[&str]) -> Block {
         rows.push(Layer::words(words, keys_among(&map.columns[..first], &used)));
     }
     for (n, column) in map.columns.iter().enumerate().skip(first).take(shown) {
-        let mut layer = Layer::column(column, map.points_out(&column.name), lit.contains(&&*column.name));
+        // By its number in the table, so a stripe scrolls with its column.
+        let mut layer = Layer::column(column, map.points_out(&column.name), lit.contains(&&*column.name)).nth(n);
         let (from_top, from_bottom) = (n - first, first + shown - 1 - n);
         // Only the last two before an end with more behind it, never the
         // columns of the relation chosen.
@@ -465,7 +476,7 @@ fn keys_among(columns: &[MapColumn], used: &HashSet<&str>) -> SharedString {
 
 /// A related table: its columns in its own order, the key columns always
 /// among them and lit, chosen or not, and how many more there are. A block
-/// grown for a key of more than three columns would cover its neighbour's
+/// grown for a key of more columns than it shows would cover its neighbour's
 /// words, so the last line says how many of those are left, and is lit.
 fn other_block(relation: &MapRelation, side: Side) -> Block {
     let keys: Vec<&str> = relation.keys.iter().flat_map(|k| column_names(side.there(k))).collect();
@@ -492,9 +503,10 @@ fn other_block(relation: &MapRelation, side: Side) -> Block {
     shown.sort_unstable();
     let mut rows: Vec<Layer> = shown
         .iter()
-        .map(|ix| {
+        .enumerate()
+        .map(|(row, ix)| {
             let key = is_key(&columns[*ix].name);
-            Layer::column(&columns[*ix], key && side == Side::In, key)
+            Layer::column(&columns[*ix], key && side == Side::In, key).nth(row)
         })
         .collect();
     if total > shown.len() {
@@ -512,7 +524,7 @@ fn other_block(relation: &MapRelation, side: Side) -> Block {
 /// name.
 fn rest_block(rest: &[MapRelation]) -> Block {
     let shown = if rest.len() <= SOME_COLUMNS + 1 { rest.len() } else { SOME_COLUMNS };
-    let mut rows: Vec<Layer> = rest.iter().take(shown).map(|r| Layer::words(r.table.clone(), "")).collect();
+    let mut rows: Vec<Layer> = rest.iter().take(shown).enumerate().map(|(row, r)| Layer::words(r.table.clone(), "").nth(row)).collect();
     if rest.len() > shown {
         rows.push(Layer::words(format!("{} more", rest.len() - shown), ""));
     }
@@ -570,15 +582,72 @@ mod tests {
             .points_to(MapRelation::new("customers").columns(named(&["name", "email", "city", "zip", "id"])).key("customer_id", "id"))
             .pointed_to_by(MapRelation::new("lines").columns(named(&["sku", "order_id", "price", "tax", "order_no"])).key("order_id, order_no", "id, no"))
             .pointed_to_by(MapRelation::new("swaps").columns(named(&["id", "given", "note", "at", "taken"])).key("given", "id").key("taken", "id"))
-            .pointed_to_by(MapRelation::new("wide").columns(named(&["a", "b", "c", "d", "e", "f"])).key("a, b, c, d", "id, no, note, parent_id"));
+            .pointed_to_by(MapRelation::new("wide").columns(named(&["a", "b", "c", "d", "e", "f", "g", "h"])).key("a, b, c, d, e, f", "id, no"));
         let lit = |block: &Block| block.layers.iter().filter(|l| l.lit).map(|l| l.left.to_string()).collect::<Vec<_>>();
         for (chosen, middle) in [(None, vec![]), (Some((Side::Out, 0)), vec!["customer_id"]), (Some((Side::In, 0)), vec!["id", "no"])] {
             let plan = Plan::new(&map, 0, chosen);
             assert_eq!(lit(&plan.main), middle);
             let others: Vec<_> = plan.others.iter().map(|other| lit(&other.block)).collect();
-            assert_eq!(others, [vec!["id"], vec!["order_id", "order_no"], vec!["given", "taken"], vec!["a", "b", "c", "3 more"]]);
+            assert_eq!(others, [vec!["id"], vec!["order_id", "order_no"], vec!["given", "taken"], vec!["a", "b", "c", "d", "e", "3 more"]]);
         }
         let plan = Plan::new(&map, 0, None);
-        assert_eq!(&*plan.others[3].block.layers[3].right, "1 in the key");
+        assert_eq!(&*plan.others[3].block.layers[5].right, "1 in the key");
+    }
+
+    /// `other` tables a side, each of `columns`.
+    fn surrounded(middle: usize, other: usize, columns: impl Fn(usize) -> usize) -> MapTable {
+        let named = |count: usize| (0..count).map(|n| MapColumn::new(format!("c{n}"), "text"));
+        (0..other).fold(MapTable::new("t").columns(named(middle)), |map, n| {
+            let other = MapRelation::new(format!("o{n}")).columns(named(columns(n))).key("c0", "c0");
+            map.points_to(other.clone()).pointed_to_by(other)
+        })
+    }
+
+    /// Whatever their heights, no two blocks touch as they are drawn, and no
+    /// line runs under a table it doesn't belong to.
+    #[test]
+    fn blocks_and_lines_keep_clear_of_each_other() {
+        for middle in [1, 14, 200] {
+            for (what, columns) in [("tall", [9, 9, 9, 9, 9]), ("mixed", [2, 9, 4, 6, 1]), ("mixed", [9, 1, 9, 3, 7])] {
+                let plan = Plan::new(&surrounded(middle, 5, |n| columns[n]), 0, None);
+                let blocks = plan.blocks();
+                for (at, (_, one)) in blocks.iter().enumerate() {
+                    assert!(one.is_main() || one.layers.len() <= 6, "{}: {} layers", one.name, one.layers.len());
+                    for (_, other) in &blocks[at + 1..] {
+                        let ((x1, y1), (x2, y2)) = (one.middle(), other.middle());
+                        let (l1, _, r1, _) = one.frame();
+                        let (l2, _, r2, _) = other.frame();
+                        for x in l1.max(l2) as i32..=r1.min(r2) as i32 {
+                            let half = |block: &Block, middle: f32| block.face().1 + block.reach() - (x as f32 - middle).abs() * LEAN;
+                            assert!((y1 - y2).abs() >= half(one, x1) + half(other, x2), "{what}: {:?} and {:?} touch", one.at, other.at);
+                        }
+                    }
+                }
+                for line in &plan.lines {
+                    for (_, block) in blocks.iter().filter(|(whose, _)| whose.is_some() && *whose != line.of) {
+                        for stretch in line.path.windows(2) {
+                            let on = |share: f32| (stretch[0].0 + (stretch[1].0 - stretch[0].0) * share, stretch[0].1 + (stretch[1].1 - stretch[0].1) * share);
+                            assert!((0..=100).all(|n| !block.covers(on(n as f32 / 100.))), "{what}: a line under {:?}", block.at);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Up to six columns are shown whole, of more five and how many are left.
+    /// Every other row is striped; in a table that scrolls by the column's
+    /// number, so that a stripe goes with its column.
+    #[test]
+    fn five_columns_are_shown_and_every_other_row_is_striped() {
+        let striped = |block: &Block| block.layers.iter().filter(|l| l.striped).map(|l| l.left.to_string()).collect::<Vec<_>>();
+        let map = surrounded(200, 2, |n| 6 + n);
+        let plan = Plan::new(&map, 0, None);
+        let left = |at: usize| plan.others[at].block.layers.iter().map(|l| l.left.to_string()).collect::<Vec<_>>();
+        assert_eq!(left(0), ["c0", "c1", "c2", "c3", "c4", "c5"]);
+        assert_eq!(left(1), ["c0", "c1", "c2", "c3", "c4", "2 more"]);
+        assert_eq!(striped(&plan.others[1].block), ["c1", "c3"], "the count is no column");
+        assert_eq!(striped(&plan.main), ["c1", "c3", "c5", "c7", "c9", "c11"]);
+        assert_eq!(striped(&Plan::new(&map, 1, None).main), ["c1", "c3", "c5", "c7", "c9", "c11"], "scrolled by one, the same columns");
     }
 }
