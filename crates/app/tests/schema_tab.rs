@@ -12,7 +12,7 @@ use std::rc::Rc;
 use crate::common::*;
 use gpui_kit::{EntityId, TestAppContext};
 #[allow(unused_imports)]
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use jnana::ShellCommand;
 use jnana::restore::{SavedTab, SessionFile};
 use jnana_ui::intent::Intent;
