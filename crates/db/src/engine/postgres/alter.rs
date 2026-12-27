@@ -2,6 +2,7 @@
 //!
 //! Not here: what changed (`alter::diff`), reading the table (`table`).
 
+use crate::alter::convert::postgres_wont_convert;
 use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, digits, step, text_length};
 use crate::alter::{AlterStep, Change, DraftLine, Effect, Identity, KeyKind, KeyRole, SchemaColumn};
 
@@ -225,6 +226,13 @@ fn change(d: &Diff) -> Vec<AlterStep> {
         lines.push(DraftLine::Column(c.line));
         reads |= c.was.is_some_and(|w| w.nullable && !c.now.nullable);
         rewrite |= rewrites(c);
+        if let Some(was) = c.was
+            && was.type_sql != c.now.type_sql
+            && postgres_wont_convert(&was.type_sql, &c.now.type_sql, &d.draft.base().limits)
+        {
+            let (from, to) = (was.type_sql.clone(), c.now.type_sql.clone());
+            effects.push(Effect::WontConvert { column: c.name(), from, to });
+        }
     }
     if !parts.is_empty() {
         if rewrite {

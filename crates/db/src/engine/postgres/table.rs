@@ -79,6 +79,29 @@ ORDER BY 1",
     Ok(rows.iter().map(|r| cell(r, 0)).collect())
 }
 
+/// The database's domains and enums, and the casts added to it that happen
+/// when a value is stored.
+async fn conversions(m: &PgMeta, limits: &mut Limits, tracer: &Tracer) -> Result<()> {
+    let types = m
+        .meta_query(
+            "SELECT format_type(t.oid, NULL), CASE WHEN t.typtype = 'd' THEN format_type(t.typbasetype, NULL) ELSE '' END
+FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+WHERE t.typtype IN ('d', 'e') AND n.nspname NOT IN ('pg_catalog', 'information_schema')",
+            tracer,
+        )
+        .await?;
+    limits.type_bases = types.iter().map(|r| (cell(r, 0), cell(r, 1))).collect();
+    let casts = m
+        .meta_query(
+            "SELECT format_type(castsource, NULL), format_type(casttarget, NULL) FROM pg_cast
+WHERE oid >= 16384 AND castcontext IN ('a', 'i')",
+            tracer,
+        )
+        .await?;
+    limits.casts = casts.iter().map(|r| (cell(r, 0), cell(r, 1))).collect();
+    Ok(())
+}
+
 /// Tables the user can't point a foreign key at.
 async fn no_references(m: &PgMeta, tracer: &Tracer) -> Result<Vec<(String, String)>> {
     let rows = m
@@ -212,6 +235,7 @@ WHERE n.nspname = {s} AND c.relname = {t}"
     }
 
     table.limits.dependents = dependents(m, oid, tracer).await?;
+    conversions(m, &mut table.limits, tracer).await?;
 
     let columns = m
         .meta_query(

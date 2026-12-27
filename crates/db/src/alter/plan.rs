@@ -124,6 +124,9 @@ pub enum Effect {
     BlocksWrites,
     /// The server will refuse to drop `column`: this depends on it.
     WillBeRefused { column: String, kind: DependentKind, name: String },
+    /// The server will refuse the new type: PostgreSQL can't turn `from` into
+    /// `to` by itself; it needs a `USING`, which Jnana doesn't write.
+    WontConvert { column: String, from: String, to: String },
 }
 
 /// Why no plan can be made: said at the line.

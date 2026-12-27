@@ -428,6 +428,23 @@ async fn identity_and_width(engine: Engine) {
 }
 
 #[test]
+fn live_postgres_a_type_it_cannot_convert_is_said_and_refused() {
+    each(only(Engine::Postgres), wont_convert);
+}
+
+async fn wont_convert(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    table(&session, engine, "jnana_alter_o").await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_o").await);
+    let name = line(&d, "name");
+    d.set_column_type(name, "integer");
+    let effects = d.plan().expect("a plan").steps.remove(0).effects;
+    assert!(effects.iter().any(|e| matches!(e, jnana_db::Effect::WontConvert { .. })), "{effects:?}");
+    let report = apply(&conn, &session, &d).await;
+    assert!(matches!(&report.outcome, ApplyOutcome::Failed { message, .. } if message.contains("integer")), "{report:?}");
+}
+
+#[test]
 fn live_oracle_identity_kind_and_number_digits() {
     each(only(Engine::Oracle), identity_kind_and_digits);
 }

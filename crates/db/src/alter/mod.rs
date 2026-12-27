@@ -12,6 +12,7 @@
 //!   (`engine/<name>/alter.rs`).
 //! - `check`: the reads that tell beforehand what would be refused or broken
 //!   ([`DraftCheck`]).
+//! - `convert`: the changes of type a server can't make as the column stands.
 //! - `read`: the connection's metadata reads for all of the above.
 //! - `apply`: running a plan on a session of its own ([`ApplyReport`]).
 //!
@@ -20,6 +21,7 @@
 
 mod apply;
 mod check;
+pub(crate) mod convert;
 pub(crate) mod diff;
 mod draft;
 mod offer;

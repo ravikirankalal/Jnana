@@ -74,6 +74,14 @@ pub struct Limits {
     /// What else hangs on a column (PostgreSQL; elsewhere keys say it all).
     #[serde(default)]
     pub dependents: Vec<Dependent>,
+    /// PostgreSQL: the database's domains with their base type, and its enums
+    /// with an empty one.
+    #[serde(default)]
+    pub type_bases: Vec<(String, String)>,
+    /// PostgreSQL: the casts added to the server that happen by themselves
+    /// when a value is stored, `(from, to)`.
+    #[serde(default)]
+    pub casts: Vec<(String, String)>,
 }
 
 /// Something that depends on a column, so that dropping the column drops it

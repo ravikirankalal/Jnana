@@ -657,6 +657,50 @@ fn a_foreign_key_needs_references_on_its_target() {
 }
 
 #[test]
+fn a_type_the_server_cannot_convert_is_said_beforehand() {
+    let refused = |from: &str, to: &str| {
+        let mut base = orders(Engine::Postgres);
+        base.columns[3].type_sql = from.into();
+        base.limits.type_bases = vec![("amount".into(), "numeric".into()), ("mood".into(), String::new())];
+        let mut d = Draft::of(base);
+        let note = id_of(&d, "note");
+        d.set_column_type(note, to);
+        let effects = d.plan().unwrap().steps.remove(0).effects;
+        effects.iter().any(|e| matches!(e, Effect::WontConvert { .. }))
+    };
+    for (from, to) in [
+        ("text", "integer"),
+        ("text", "mood"),
+        ("integer", "boolean"),
+        ("json", "jsonb"),
+        ("integer", "integer[]"),
+        ("mood", "amount"),
+    ] {
+        assert!(refused(from, to), "{from} to {to}");
+    }
+    for (from, to) in [
+        ("text", "varchar(20)"),
+        ("integer", "text"),
+        ("integer", "amount"),
+        ("amount", "bigint"),
+        ("date", "timestamptz"),
+        ("integer[]", "bigint[]"),
+        // Not a type Jnana knows: nothing is said.
+        ("text", "citext"),
+        ("money", "integer"),
+    ] {
+        assert!(!refused(from, to), "{from} to {to}");
+    }
+
+    let mut d = Draft::of(orders(Engine::Oracle));
+    let note = id_of(&d, "note");
+    d.set_column_type(note, "NUMBER");
+    let what =
+        CheckWhat::TypeNeedsEmpty { column: "NOTE".into(), from: "VARCHAR2(200)".into(), to: "NUMBER".into() };
+    assert!(d.checks().iter().any(|c| c.what == what), "{:?}", d.checks());
+}
+
+#[test]
 fn a_read_only_oracle_table_keeps_its_columns() {
     let mut base = orders(Engine::Oracle);
     base.limits.read_only_table = true;

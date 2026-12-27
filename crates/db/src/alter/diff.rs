@@ -271,11 +271,17 @@ impl<'a> Diff<'a> {
                 || bytes.is_some_and(|b| b >= LARGE_BYTES))
     }
 
-    /// The costs to say: none for a small table (deleted values are said
-    /// whatever the size).
+    /// What of `effects` to say: the costs of time only for a large table,
+    /// what is lost or refused whatever the size.
     pub fn costs(&self, effects: impl IntoIterator<Item = Effect>) -> Vec<Effect> {
         let large = self.large();
-        effects.into_iter().filter(|e| large || matches!(e, Effect::DeletesValues { .. })).collect()
+        let cost = |e: &Effect| {
+            matches!(
+                e,
+                Effect::RewritesTable { .. } | Effect::CopiesTable { .. } | Effect::ReadsTable { .. } | Effect::BlocksWrites
+            )
+        };
+        effects.into_iter().filter(|e| large || !cost(e)).collect()
     }
 
     pub fn size(&self) -> Option<i64> {

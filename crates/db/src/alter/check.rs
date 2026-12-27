@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use super::convert::oracle_needs_empty;
 use super::diff::{Diff, digits, text_length};
 use super::draft::{Draft, DraftKey, DraftLine};
 use super::table::{KeyKind, SchemaColumn};
@@ -36,6 +37,9 @@ pub enum CheckWhat {
     /// Oracle: rows with a value in a number column that is to get less
     /// precision or scale. Any such row refuses the change (ORA-01440).
     HasValues { column: String },
+    /// Oracle: rows with a value in a column that is to get another kind of
+    /// type. Any such row refuses the change (ORA-01439).
+    TypeNeedsEmpty { column: String, from: String, to: String },
     /// Values that occur more than once, for a new unique or primary key.
     Duplicates { columns: Vec<String> },
     /// Rows that don't meet a new check.
@@ -129,6 +133,15 @@ impl Draft {
                 };
                 let filter = format!("{function}({column}) > {limit}");
                 add(&mut out, line, CheckWhat::TooLong { column: was.name.clone(), limit }, count(&filter), Some(filter));
+            }
+            if engine == Engine::Oracle && oracle_needs_empty(&was.type_sql, &c.now.type_sql) {
+                let filter = format!("{} IS NOT NULL", d.ident(&was.name));
+                let what = CheckWhat::TypeNeedsEmpty {
+                    column: was.name.clone(),
+                    from: was.type_sql.clone(),
+                    to: c.now.type_sql.clone(),
+                };
+                add(&mut out, line, what, count(&filter), Some(filter));
             }
             if engine == Engine::Oracle && narrower(&was.type_sql, &c.now.type_sql) {
                 let filter = format!("{} IS NOT NULL", d.ident(&was.name));
