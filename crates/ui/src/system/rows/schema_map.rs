@@ -3,7 +3,7 @@
 //! experiment). Its name and a summary are on the top face, a layer for each
 //! column goes round the two side faces, the name on the left one and the type
 //! on the right one. Related tables are blocks of the same make with a few of
-//! their columns. The grid's plane cuts every block at half its height, and
+//! their columns. The grid's plane cuts every block through its middle, and
 //! the lines between tables lie in that plane. Tables it points to stand on
 //! the right, tables that point to it on the left, so every line runs from left
 //! to right; a line has the colour of the key this table has in it.
@@ -1179,12 +1179,14 @@ mod tests {
     /// read at first; a small one shows a part of it.
     #[gpui_kit::test]
     fn the_first_sight_is_readable_in_any_pane(cx: &mut TestAppContext) {
-        for (wide, tall, zoom) in [(1400., 900., "100%"), (700., 500., "89%"), (260., 220., "75%")] {
+        // Two of its three layers stand over the plane: its box is half a
+        // layer higher than its middle.
+        for (wide, tall, zoom, higher) in [(1400., 900., "100%", 11.), (700., 500., "89%", 9.8), (260., 220., "75%", 8.25)] {
             let window = harness::mount_sized(cx, wide, tall, |_, _| orders("map").into_any_element());
             harness::look(cx, window, |window, _| {
                 let (grid, stack) = (bounds(window, "map-grid"), bounds(window, "map-columns"));
                 assert_eq!((grid.size.width, grid.size.height), (px(wide), px(tall)));
-                assert!(moved(grid, stack, (0., 0.)));
+                assert!(moved(grid, stack, (0., -higher)));
                 assert_eq!(zoom_said(window), format!("Zoom {zoom}: back to 100%"));
             });
         }

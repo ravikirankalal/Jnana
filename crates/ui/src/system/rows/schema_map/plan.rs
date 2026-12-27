@@ -6,12 +6,11 @@
 //! [`Cell`] is a pair of whole numbers, so nothing else can be written down.
 //! `a` runs to the lower right, `b` to the lower left, two pixels across for
 //! one down. Heights go straight up from the grid's plane, which cuts every
-//! block at half its height, always between two layers.
+//! block between two layers, in the middle or half a layer under it.
 //!
 //! Tables this one points to stand on the right, tables that point to it on
-//! the left; the left half is the right one with `a` and `b` exchanged. Every
-//! block, the table in the middle and the related ones alike, is made by
-//! [`layers`]. A line ends where it reaches a block's outline, so it never
+//! the left; the left half is the right one with `a` and `b` exchanged. The
+//! table in the middle and the related ones are the same [`Block`]. A line ends where it reaches a block's outline, so it never
 //! runs over its words.
 //!
 //! Not here: colours, text and strokes (`paint`), what is chosen and how far
@@ -113,29 +112,14 @@ impl Layer {
         Self { mark, left: column.name.clone(), right: column.type_name.clone(), words: false, ink: 1., lit, striped: false }
     }
 
-    /// The foot of a block with an odd number of columns.
-    pub fn is_bare(&self) -> bool {
-        self.left.is_empty() && self.right.is_empty()
-    }
-
     fn words(left: impl Into<SharedString>, right: impl Into<SharedString>) -> Self {
         Self { left: left.into(), right: right.into(), words: true, ink: 1., ..Default::default() }
     }
 }
 
-/// The layers of a block: an even number, so that the plane falls between two
-/// of them; an odd one gets a bare layer as its foot.
-fn layers(mut layers: Vec<Layer>) -> Vec<Layer> {
-    if layers.len() % 2 == 1 || layers.is_empty() {
-        layers.push(Layer::default());
-    }
-    if layers.len() == 1 {
-        layers.push(Layer::default());
-    }
-    layers
-}
-
-/// A block of layers, half of it over the plane.
+/// A block with a layer for each row it shows and no other. The plane falls
+/// between two of them, in the middle or, with an odd number, half a layer
+/// under it: the odd one stands over the plane. A single one stands on it.
 pub(super) struct Block {
     pub at: Cell,
     /// Half its footprint's side, in cells.
@@ -153,17 +137,22 @@ impl Block {
     }
 
     fn is_column(&self, ix: usize) -> bool {
-        self.layers.get(ix).is_some_and(|layer| !layer.words && !layer.is_bare())
+        self.layers.get(ix).is_some_and(|layer| !layer.words && !layer.left.is_empty())
     }
 
-    /// How far it stands over the plane, and hangs under it.
-    pub fn reach(&self) -> f32 {
-        self.layers.len() as f32 * LAYER / 2.
+    /// How far it stands over the plane.
+    pub fn over(&self) -> f32 {
+        self.layers.len().div_ceil(2) as f32 * LAYER
+    }
+
+    /// How far it hangs under the plane: as much, or a layer less.
+    pub fn under(&self) -> f32 {
+        (self.layers.len() / 2) as f32 * LAYER
     }
 
     /// The top of layer `ix`, from the plane.
     pub fn top_of(&self, ix: usize) -> f32 {
-        self.reach() - ix as f32 * LAYER
+        self.over() - ix as f32 * LAYER
     }
 
     pub fn middle(&self) -> (f32, f32) {
@@ -178,30 +167,39 @@ impl Block {
 
     /// The box around it: left, top, right, bottom.
     pub fn frame(&self) -> (f32, f32, f32, f32) {
-        let ((x, y), (wide, down), reach) = (self.middle(), self.face(), self.reach());
-        (x - wide, y - down - reach, x + wide, y + down + reach)
+        let ((x, y), (wide, down)) = (self.middle(), self.face());
+        (x - wide, y - down - self.over(), x + wide, y + down + self.under())
+    }
+
+    /// The top and the bottom of its outline as drawn, `across` from its
+    /// middle to either side.
+    fn span(&self, across: f32) -> (f32, f32) {
+        let ((_, y), (_, down)) = (self.middle(), self.face());
+        let half = down - across * LEAN;
+        (y - half - self.over(), y + half + self.under())
     }
 
     /// What of it is drawn at a point: `None` beside it, else the layer whose
     /// faces are there (none on the top face).
     fn hit(&self, (px, py): (f32, f32)) -> Option<Option<usize>> {
-        let ((x, y), (wide, down), reach) = (self.middle(), self.face(), self.reach());
-        let across = (px - x).abs();
-        if across >= wide || (py - y).abs() >= down + reach - across * LEAN {
+        let across = (px - self.middle().0).abs();
+        let (top, bottom) = self.span(across);
+        if across >= self.face().0 || py <= top || py >= bottom {
             return None;
         }
-        // The height of the side faces under this point.
-        let up = y + down - across * LEAN - py;
-        Some((up < reach).then(|| (((reach - up) / LAYER) as usize).min(self.layers.len() - 1)))
+        // From the top face's front edge down.
+        let faces = bottom - self.over() - self.under();
+        Some((py > faces).then(|| (((py - faces) / LAYER) as usize).min(self.layers.len() - 1)))
     }
 
     /// Whether this point of the plane lies inside its outline as drawn, with
     /// a little air around it.
     fn covers(&self, spot: Spot) -> bool {
         const AIR: f32 = 2.;
-        let ((x, y), (px, py), (wide, down)) = (self.middle(), flat(spot), self.face());
-        let across = (px - x).abs();
-        across < wide + AIR && (py - y).abs() < down + self.reach() + AIR - across * LEAN
+        let (px, py) = flat(spot);
+        let across = (px - self.middle().0).abs();
+        let (top, bottom) = self.span(across);
+        across < self.face().0 + AIR && py > top - AIR && py < bottom + AIR
     }
 }
 
@@ -458,10 +456,10 @@ fn main_block(map: &MapTable, top: usize, lit: &[&str]) -> Block {
         rows.push(Layer::words(words, keys_among(&map.columns[first + shown..], &used)));
     }
     if rows.is_empty() {
-        // Reading and failing are said on the top face.
+        // Reading and failing are said on the top face, over a plain body.
         rows.push(if map.columns_read == MapRead::Done { Layer::words("no columns", "") } else { Layer::default() });
     }
-    Block { at: (0, 0), half: HALF, name: map.table.clone(), note: summary(map), layers: layers(rows) }
+    Block { at: (0, 0), half: HALF, name: map.table.clone(), note: summary(map), layers: rows }
 }
 
 /// Those of `columns` that a relation uses: "reviewer_id +2".
@@ -517,7 +515,7 @@ fn other_block(relation: &MapRelation, side: Side) -> Block {
         [one] => format!("{} → {}", one.from, one.to),
         keys => format!("{} keys", keys.len()),
     };
-    Block { at: (0, 0), half: OTHER_HALF, name: relation.table.clone(), note: note.into(), layers: layers(rows) }
+    Block { at: (0, 0), half: OTHER_HALF, name: relation.table.clone(), note: note.into(), layers: rows }
 }
 
 /// The place that stands for the tables without one: the first of them by
@@ -528,7 +526,7 @@ fn rest_block(rest: &[MapRelation]) -> Block {
     if rest.len() > shown {
         rows.push(Layer::words(format!("{} more", rest.len() - shown), ""));
     }
-    Block { at: (0, 0), half: OTHER_HALF, name: format!("{} more tables", rest.len()).into(), note: "show the list".into(), layers: layers(rows) }
+    Block { at: (0, 0), half: OTHER_HALF, name: format!("{} more tables", rest.len()).into(), note: "show the list".into(), layers: rows }
 }
 
 #[cfg(test)]
@@ -550,7 +548,10 @@ mod tests {
             let plan = Plan::new(&map, 0, None);
             assert_eq!((plan.others.len(), plan.lines.len()), (2 * PLACES, 2 * PLACES + 1));
             for (_, block) in plan.blocks() {
-                assert_eq!(block.layers.len() % 2, 0, "{}: the plane falls between two layers", block.name);
+                let (over, under) = (block.over() / LAYER, block.under() / LAYER);
+                assert!(over.fract() == 0. && under.fract() == 0., "{}: the plane falls between two layers", block.name);
+                assert_eq!((over + under) as usize, block.layers.len(), "{}: no layer without a row", block.name);
+                assert!(over - under == 0. || over - under == 1., "{}: {over} over the plane, {under} under it", block.name);
                 let (x, y) = block.middle();
                 for (dx, dy) in [(0., 0.), (block.face().0, 0.), (0., block.face().1)] {
                     let (across, down) = ((x + dx) / CELL, (y + dy) / (CELL * LEAN));
@@ -614,12 +615,12 @@ mod tests {
                 for (at, (_, one)) in blocks.iter().enumerate() {
                     assert!(one.is_main() || one.layers.len() <= 6, "{}: {} layers", one.name, one.layers.len());
                     for (_, other) in &blocks[at + 1..] {
-                        let ((x1, y1), (x2, y2)) = (one.middle(), other.middle());
                         let (l1, _, r1, _) = one.frame();
                         let (l2, _, r2, _) = other.frame();
                         for x in l1.max(l2) as i32..=r1.min(r2) as i32 {
-                            let half = |block: &Block, middle: f32| block.face().1 + block.reach() - (x as f32 - middle).abs() * LEAN;
-                            assert!((y1 - y2).abs() >= half(one, x1) + half(other, x2), "{what}: {:?} and {:?} touch", one.at, other.at);
+                            let span = |block: &Block| block.span((x as f32 - block.middle().0).abs());
+                            let ((top1, bottom1), (top2, bottom2)) = (span(one), span(other));
+                            assert!(bottom1 <= top2 || bottom2 <= top1, "{what}: {:?} and {:?} touch", one.at, other.at);
                         }
                     }
                 }
@@ -633,6 +634,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A block has a layer for each of its rows and none for nothing: every
+    /// row is found where it is drawn, the top face over the first and the
+    /// grid right under the last.
+    #[test]
+    fn a_block_ends_with_its_last_row() {
+        for rows in 1..=7 {
+            let plan = Plan::new(&surrounded(rows, 0, |_| 0), 0, None);
+            assert_eq!(plan.main.layers.len(), rows);
+            // Down the left face, a little beside the front edge.
+            let (x, edge) = (-10., 64. - 5. - rows.div_ceil(2) as f32 * 22.);
+            let at = |down: f32| plan.at((x, edge + down)).map(|pointed| pointed.column);
+            assert_eq!(at(-3.), Some(None), "{rows} rows: the top face");
+            for row in 0..rows {
+                assert_eq!(at(row as f32 * 22. + 11.), Some(Some(row)), "{rows} rows");
+            }
+            let end = rows as f32 * 22.;
+            assert_eq!((at(end - 2.), at(end + 2.)), (Some(Some(rows - 1)), None), "{rows} rows: nothing under the last");
+            let (_, top, _, bottom) = plan.main.frame();
+            assert_eq!(bottom - top, 128. + end);
+        }
+        // Scrolling, a table is as tall at its ends as between them.
+        let map = surrounded(200, 0, |_| 0);
+        assert!([0, 1, 90, 188].into_iter().all(|top| Plan::new(&map, top, None).main.layers.len() == ALL_COLUMNS));
     }
 
     /// Up to six columns are shown whole, of more five and how many are left.

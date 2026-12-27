@@ -493,13 +493,21 @@ fn holds(shown: &Block, half: Half, ix: usize) -> bool {
     (shown.top_of(ix) > 0.) == (half == Half::Over)
 }
 
+/// Where this half begins and ends, from the plane; `None` for the lower half
+/// of a block that stands on it.
+fn extent(shown: &Block, half: Half) -> Option<(f32, f32)> {
+    match half {
+        Half::Over => Some((0., shown.over())),
+        Half::Under => (shown.under() > 0.).then(|| (-shown.under(), 0.)),
+    }
+}
+
 /// The faces of a block on one side of the plane, with their seams. Columns
 /// that tie two tables are tinted in every related table, so what tells the
 /// `chosen` one is its top face, its outline and its line.
 fn faces(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink) {
     let faces = ink.faces;
-    let reach = shown.reach();
-    let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
+    let Some((low, high)) = extent(shown, half) else { return };
     walls(pen, shown, low, high, faces.left, faces.right);
     for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, l)| (l.lit || l.striped) && holds(shown, half, *ix)) {
         let top = shown.top_of(ix);
@@ -507,25 +515,23 @@ fn faces(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink) {
         let row = if layer.lit { ink.tied(faces) } else { ink.striped(faces) };
         walls(pen, shown, top - LAYER, top, row.left, row.right);
     }
-    // Seams, but not where the plane is, which has an edge of its own, and not
-    // over a bare foot, which would look like a column without a name.
+    // Seams, but not where the plane is, which has an edge of its own.
     let mut seams = PathBuilder::stroke(px(SEAM * pen.scale));
-    for ix in (1..shown.layers.len()).filter(|ix| shown.top_of(*ix) != 0. && holds(shown, half, *ix) && !shown.layers[*ix].is_bare()) {
+    for ix in (1..shown.layers.len()).filter(|ix| shown.top_of(*ix) != 0. && holds(shown, half, *ix)) {
         Rim::of(pen, shown, shown.top_of(ix)).along(&mut seams);
     }
     pen.fill(seams, ink.seam);
     if half == Half::Over {
-        let path = lid(pen, shown, reach, PathBuilder::fill());
+        let path = lid(pen, shown, high, PathBuilder::fill());
         pen.fill(path, if chosen { ink.tied(faces).top } else { faces.top });
     }
 }
 
 /// The outline of a block on one side of the plane.
 fn edges(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), ink: &Ink) {
-    let reach = shown.reach();
-    let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
+    let Some((low, high)) = extent(shown, half) else { return };
     if half == Half::Over {
-        let path = lid(pen, shown, reach, PathBuilder::stroke(px(width)));
+        let path = lid(pen, shown, high, PathBuilder::stroke(px(width)));
         pen.fill(path, edge);
     }
     let mut around = PathBuilder::stroke(px(width));
@@ -534,7 +540,7 @@ fn edges(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), i
     around.line_to(bottom.left[0]);
     around.move_to(top.right[2]);
     around.line_to(bottom.right[2]);
-    if half == Half::Over {
+    if half == Half::Over && shown.under() > 0. {
         // Where the plane cuts the block: quiet, whatever its outline says.
         let mut cut = PathBuilder::stroke(px(1.));
         bottom.along(&mut cut);
@@ -553,7 +559,7 @@ fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
         if half == Half::Over {
             let ((x, y), (wide, _)) = (shown.middle(), shown.face());
             let size = if shown.is_main() { 13. } else { 11.5 } / pen.zoom;
-            pen.level(&shown.name, size, true, ink.text, (x, y - shown.reach()), 2. * wide - 8., cx);
+            pen.level(&shown.name, size, true, ink.text, (x, y - shown.over()), 2. * wide - 8., cx);
         }
         return;
     }
@@ -562,14 +568,14 @@ fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
     for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, _)| holds(shown, half, *ix)) {
         layer_words(pen, shown, ix, layer, strong * layer.ink, None, ink, cx);
     }
-    let reach = shown.reach();
+    let over = shown.over();
     if half == Half::Over {
         let ((x, y), (wide, down)) = (shown.middle(), shown.face());
         // The top face is a rhombus: a line has less room the further it is
         // from the middle.
         let room = 2. * wide * (1. - 17. / down) - 16.;
-        pen.level(&shown.name, if shown.is_main() { 14.5 } else { 13. }, true, ink.text, (x, y - reach - 9.), room, cx);
-        pen.level(&shown.note, 11.5, false, ink.note, (x, y - reach + 9.), room, cx);
+        pen.level(&shown.name, if shown.is_main() { 14.5 } else { 13. }, true, ink.text, (x, y - over - 9.), room, cx);
+        pen.level(&shown.note, 11.5, false, ink.note, (x, y - over + 9.), room, cx);
     }
 }
 
@@ -619,8 +625,8 @@ fn lit_row(pen: &mut Pen, shown: &Block, ix: usize, ink: &Ink, cx: &mut App) {
 fn scroll_thumb(pen: &mut Pen, main: &Block, (from, to): (f32, f32), hot: bool, ink: &Ink) {
     let ((x, y), (wide, down)) = (main.middle(), main.face());
     // Between the words over the columns and the words under them.
-    let top = main.reach() - LAYER;
-    let tall = 2. * top;
+    let top = main.over() - LAYER;
+    let tall = top + main.under() - LAYER;
     let long = (tall * (to - from)).max(18.);
     let start = if to - from < 1. { (tall - long) * from / (1. - (to - from)) } else { 0. };
     // Inside the round corner.
