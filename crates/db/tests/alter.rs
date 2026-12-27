@@ -1,0 +1,452 @@
+//! Schema changes without a server: each engine's statements, their order,
+//! quoting, a draft put on a changed table, and the saved form.
+//!
+//! Not here: what the servers do with them (`alter_live.rs`).
+
+use jnana_db::{
+    Change, CheckWhat, ConflictWhy, Draft, DraftLine, Effect, Engine, ForeignRef, Identity, KeyColumn, KeyKind, LineId, LineState,
+    Locked, NewKey, Offer, OnDelete, ProblemWhat, RebaseNote, Rights, SchemaColumn, SchemaKey, TableSchema,
+};
+
+const ENGINES: [Engine; 3] = [Engine::Postgres, Engine::MySql, Engine::Oracle];
+
+/// The engine's spelling of a name in these tests.
+fn n(engine: Engine, name: &str) -> String {
+    if engine == Engine::Oracle { name.to_ascii_uppercase() } else { name.to_string() }
+}
+
+fn column(engine: Engine, name: &str, type_sql: &str, nullable: bool) -> SchemaColumn {
+    SchemaColumn { name: n(engine, name), type_sql: type_sql.into(), nullable, ..Default::default() }
+}
+
+fn types(engine: Engine) -> (&'static str, &'static str, &'static str) {
+    match engine {
+        Engine::Postgres => ("bigint", "text", "character varying(100)"),
+        Engine::MySql => ("bigint", "varchar(200)", "varchar(100)"),
+        Engine::Oracle => ("NUMBER(19)", "VARCHAR2(200)", "VARCHAR2(100)"),
+    }
+}
+
+/// `orders(id, customer_id, status, note)` with a primary key and an index on
+/// `status`.
+fn orders(engine: Engine) -> TableSchema {
+    let (whole, text, _) = types(engine);
+    let identity = if engine == Engine::MySql { Identity::AutoIncrement } else { Identity::ByDefault };
+    let key_column = |name: &str| KeyColumn { name: n(engine, name), descending: false };
+    TableSchema {
+        engine,
+        version: match engine {
+            Engine::Postgres => "17.2",
+            Engine::MySql => "8.4.0",
+            Engine::Oracle => "Oracle 23.4.0.0.0",
+        }
+        .into(),
+        schema: match engine {
+            Engine::Postgres => "public",
+            Engine::MySql => "shop",
+            Engine::Oracle => "JNANA",
+        }
+        .into(),
+        name: n(engine, "orders"),
+        comment: None,
+        columns: vec![
+            SchemaColumn { identity: Some(identity), ..column(engine, "id", whole, false) },
+            column(engine, "customer_id", whole, false),
+            SchemaColumn { default: Some("'new'".into()), ..column(engine, "status", text, false) },
+            column(engine, "note", text, true),
+        ],
+        keys: vec![
+            SchemaKey {
+                name: if engine == Engine::MySql { "PRIMARY".into() } else { n(engine, "orders_pkey") },
+                kind: KeyKind::Primary,
+                columns: vec![key_column("id")],
+                drop_only: None,
+            },
+            SchemaKey {
+                name: n(engine, "orders_status_idx"),
+                kind: KeyKind::Index { unique: false, method: None },
+                columns: vec![key_column("status")],
+                drop_only: None,
+            },
+        ],
+        row_estimate: Some(48_200),
+        size_bytes: Some(2_000_000_000),
+        own_types: Vec::new(),
+        rights: Rights::Allowed,
+        backslash_escapes: engine == Engine::MySql,
+    }
+}
+
+fn id_of(d: &Draft, name: &str) -> LineId {
+    d.columns().iter().find(|c| c.value.name.eq_ignore_ascii_case(name)).expect("the column").id
+}
+
+fn sql(d: &Draft) -> Vec<String> {
+    d.plan().expect("a plan").steps.into_iter().map(|s| s.sql).collect()
+}
+
+/// Rename a column, shorten another, drop a third.
+fn mixed(engine: Engine) -> Draft {
+    let mut d = Draft::of(orders(engine));
+    let (status, note, customer) = (id_of(&d, "status"), id_of(&d, "note"), id_of(&d, "customer_id"));
+    d.set_column_name(status, &n(engine, "state"));
+    d.set_column_type(note, types(engine).2);
+    d.drop_column(customer);
+    d
+}
+
+#[test]
+fn rename_type_change_and_drop_on_each_engine() {
+    assert_eq!(
+        sql(&mixed(Engine::Postgres)),
+        [
+            "ALTER TABLE public.orders RENAME COLUMN status TO state",
+            "ALTER TABLE public.orders\n  ALTER COLUMN note TYPE character varying(100)",
+            "ALTER TABLE public.orders\n  DROP COLUMN customer_id",
+        ]
+    );
+    assert_eq!(
+        sql(&mixed(Engine::MySql)),
+        [
+            "ALTER TABLE shop.orders\n  RENAME COLUMN status TO state,\n  MODIFY COLUMN note varchar(100) NULL",
+            "ALTER TABLE shop.orders\n  DROP COLUMN customer_id",
+        ]
+    );
+    assert_eq!(
+        sql(&mixed(Engine::Oracle)),
+        [
+            "ALTER TABLE JNANA.ORDERS RENAME COLUMN STATUS TO STATE",
+            "ALTER TABLE JNANA.ORDERS\n  MODIFY (\n    NOTE VARCHAR2(100)\n  )",
+            "ALTER TABLE JNANA.ORDERS DROP (CUSTOMER_ID)",
+        ]
+    );
+}
+
+#[test]
+fn what_is_copied_is_what_runs_lock_limit_included() {
+    let pg = mixed(Engine::Postgres).plan().unwrap();
+    assert_eq!(pg.before, ["BEGIN", "SET LOCAL lock_timeout = '10s'"]);
+    assert_eq!(pg.after, ["COMMIT"]);
+    assert!(pg.all_or_nothing);
+    assert!(pg.script().starts_with("BEGIN;\nSET LOCAL lock_timeout = '10s';\nALTER TABLE"));
+    assert!(pg.script().ends_with("DROP COLUMN customer_id;\nCOMMIT;"));
+
+    let my = mixed(Engine::MySql).plan().unwrap();
+    assert_eq!(my.before, ["SET @jnana_lock_wait = @@SESSION.lock_wait_timeout", "SET SESSION lock_wait_timeout = 10"]);
+    assert_eq!(my.after, ["SET SESSION lock_wait_timeout = @jnana_lock_wait"]);
+    assert!(!my.all_or_nothing);
+
+    let ora = mixed(Engine::Oracle).plan().unwrap();
+    assert_eq!(ora.before, ["ALTER SESSION SET DDL_LOCK_TIMEOUT = 10"]);
+    assert!(ora.after.is_empty(), "the session ends instead");
+}
+
+#[test]
+fn a_dropped_column_says_what_it_deletes() {
+    for engine in ENGINES {
+        let plan = mixed(engine).plan().unwrap();
+        assert!(plan.deletes_values());
+        let last = plan.steps.last().unwrap();
+        assert_eq!(last.effects, [Effect::DeletesValues { column: n(engine, "customer_id"), rows: Some(48_200) }]);
+        assert_eq!(last.changes, [Change::DropColumn { column: n(engine, "customer_id") }]);
+    }
+}
+
+#[test]
+fn an_unchanged_draft_sends_nothing() {
+    for engine in ENGINES {
+        let mut d = Draft::of(orders(engine));
+        assert!(d.is_unchanged());
+        assert!(d.plan().unwrap().script().is_empty());
+        // A change taken back is no change.
+        let status = id_of(&d, "status");
+        d.set_column_name(status, "something");
+        assert_eq!(d.line_state(DraftLine::Column(status)), LineState::Changed);
+        d.take_back(DraftLine::Column(status));
+        assert!(d.is_unchanged());
+    }
+}
+
+#[test]
+fn keys_go_first_new_ones_alone_and_deletions_last() {
+    let engine = Engine::Postgres;
+    let mut d = Draft::of(orders(engine));
+    let index = d.keys()[1].id;
+    d.drop_key(index);
+    let customer = id_of(&d, "customer_id");
+    let target = ForeignRef {
+        schema: "public".into(),
+        table: "customers".into(),
+        columns: vec!["id".into()],
+        on_delete: OnDelete::Cascade,
+        on_update: OnDelete::NoAction,
+    };
+    d.set_points_to(customer, Some(target));
+    let check = d.add_key(NewKey::Check);
+    d.set_check(check, "id > 0");
+    let note = id_of(&d, "note");
+    d.drop_column(note);
+    assert_eq!(
+        sql(&d),
+        [
+            "DROP INDEX public.orders_status_idx",
+            "ALTER TABLE public.orders ADD CONSTRAINT orders_check CHECK (id > 0)",
+            "ALTER TABLE public.orders ADD CONSTRAINT orders_customer_id_fkey FOREIGN KEY (customer_id) \
+             REFERENCES public.customers (id) ON DELETE CASCADE",
+            "ALTER TABLE public.orders\n  DROP COLUMN note",
+        ]
+    );
+}
+
+#[test]
+fn a_dropped_column_takes_its_index_along_and_gives_it_back() {
+    let mut d = Draft::of(orders(Engine::Postgres));
+    let status = id_of(&d, "status");
+    d.drop_column(status);
+    assert_eq!(d.line_state(DraftLine::Key(d.keys()[1].id)), LineState::Dropped);
+    assert_eq!(sql(&d), ["DROP INDEX public.orders_status_idx", "ALTER TABLE public.orders\n  DROP COLUMN status"]);
+    d.take_back(DraftLine::Column(status));
+    assert!(d.is_unchanged());
+
+    // MySQL drops the index with the column; the step says so.
+    let mut d = Draft::of(orders(Engine::MySql));
+    let status = id_of(&d, "status");
+    d.drop_column(status);
+    let plan = d.plan().unwrap();
+    assert_eq!(plan.steps.len(), 1);
+    assert!(plan.steps[0].changes.iter().any(|c| matches!(c, Change::DropKey { name, .. } if name == "orders_status_idx")));
+}
+
+#[test]
+fn mysql_restates_the_whole_column() {
+    let mut base = orders(Engine::MySql);
+    base.columns[3] = SchemaColumn {
+        collation: Some("utf8mb4_bin".into()),
+        comment: Some("Driver's note".into()),
+        default: Some("'none'".into()),
+        ..column(Engine::MySql, "note", "varchar(200)", true)
+    };
+    base.columns.push(SchemaColumn {
+        default: Some("CURRENT_TIMESTAMP(6)".into()),
+        on_update: Some("CURRENT_TIMESTAMP(6)".into()),
+        ..column(Engine::MySql, "seen_at", "timestamp(6)", false)
+    });
+    let mut d = Draft::of(base);
+    let (note, seen) = (id_of(&d, "note"), id_of(&d, "seen_at"));
+    d.set_column_type(note, "varchar(300)");
+    d.set_column_name(seen, "last_seen_at");
+    d.set_nullable(seen, true);
+    assert_eq!(
+        sql(&d),
+        ["ALTER TABLE shop.orders\n  MODIFY COLUMN note varchar(300) COLLATE utf8mb4_bin NULL DEFAULT 'none' COMMENT 'Driver''s note',\n  \
+          CHANGE COLUMN seen_at last_seen_at timestamp(6) NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)"]
+    );
+}
+
+#[test]
+fn a_locked_column_is_only_dropped() {
+    let mut base = orders(Engine::MySql);
+    base.columns[3].locked = Some(Locked::Generated);
+    let mut d = Draft::of(base);
+    let note = id_of(&d, "note");
+    d.set_column_name(note, "remark");
+    d.set_column_type(note, "text");
+    assert!(d.is_unchanged());
+    d.drop_column(note);
+    assert_eq!(sql(&d), ["ALTER TABLE shop.orders\n  DROP COLUMN note"]);
+}
+
+#[test]
+fn a_new_table_is_one_create_then_its_index_and_comment() {
+    let mut context = orders(Engine::Postgres);
+    context.name = String::new();
+    let mut d = Draft::new_table(context);
+    d.set_name("invoices");
+    let total = d.add_column();
+    d.set_column_name(total, "total");
+    d.set_column_type(total, "numeric(10,2)");
+    d.set_nullable(total, false);
+    d.set_default(total, jnana_db::ColumnDefault::Expression("0".into()));
+    d.set_column_comment(total, "After tax");
+    let index = d.add_key(NewKey::Index);
+    d.set_key_columns(index, &[(total, false)]);
+    assert_eq!(d.line_state(DraftLine::Column(total)), LineState::Unchanged, "nothing is marked in a new table");
+    assert_eq!(
+        sql(&d),
+        [
+            "CREATE TABLE public.invoices (\n  id bigint GENERATED BY DEFAULT AS IDENTITY NOT NULL,\n  \
+             total numeric(10,2) DEFAULT 0 NOT NULL,\n  CONSTRAINT invoices_pkey PRIMARY KEY (id)\n)",
+            "CREATE INDEX invoices_total_idx ON public.invoices (total)",
+            "COMMENT ON COLUMN public.invoices.total IS 'After tax'",
+        ]
+    );
+}
+
+#[test]
+fn names_are_quoted_only_where_needed() {
+    let renamed = |engine: Engine, to: &str| {
+        let mut d = Draft::of(orders(engine));
+        let status = id_of(&d, "status");
+        d.set_column_name(status, to);
+        sql(&d).remove(0)
+    };
+    assert_eq!(renamed(Engine::Postgres, "order"), "ALTER TABLE public.orders RENAME COLUMN status TO \"order\"");
+    assert_eq!(renamed(Engine::Postgres, "Total"), "ALTER TABLE public.orders RENAME COLUMN status TO \"Total\"");
+    assert_eq!(renamed(Engine::MySql, "order"), "ALTER TABLE shop.orders\n  RENAME COLUMN status TO `order`");
+    assert_eq!(renamed(Engine::Oracle, "ORDER"), "ALTER TABLE JNANA.ORDERS RENAME COLUMN STATUS TO \"ORDER\"");
+}
+
+#[test]
+fn every_reserved_word_is_quoted_by_its_engine() {
+    let ident = |e: Engine, w: &str| e.dialect().completion_ident(w);
+    for w in ["collate", "verbose", "similar", "freeze", "authorization", "tablesample", "overlaps"] {
+        assert_eq!(ident(Engine::Postgres, w), format!("\"{w}\""));
+    }
+    for w in ["rank", "system", "lateral", "window", "optimize", "master_ssl_verify_server_cert"] {
+        assert_eq!(ident(Engine::MySql, w), format!("`{w}`"));
+    }
+    for w in ["SIZE", "MODE", "ACCESS", "FILE", "COMMENT", "UID"] {
+        assert_eq!(ident(Engine::Oracle, w), format!("\"{w}\""));
+    }
+    for engine in ENGINES {
+        for w in ["name", "status", "total"] {
+            let w = n(engine, w);
+            assert_eq!(ident(engine, &w), w);
+        }
+    }
+}
+
+#[test]
+fn problems_are_said_at_their_line() {
+    let mut d = Draft::of(orders(Engine::Oracle));
+    let (status, note) = (id_of(&d, "status"), id_of(&d, "note"));
+    d.set_column_name(note, "STATUS");
+    d.set_default(status, jnana_db::ColumnDefault::Identity(Identity::ByDefault));
+    let added = d.add_column();
+    let problems = d.plan().unwrap_err();
+    let has = |line, what| problems.iter().any(|p| p.line == line && p.what == what);
+    assert!(has(DraftLine::Column(note), ProblemWhat::NameTaken));
+    assert!(has(DraftLine::Column(status), ProblemWhat::IdentityNotAdded));
+    assert!(has(DraftLine::Column(added), ProblemWhat::NameMissing));
+    assert!(has(DraftLine::Column(added), ProblemWhat::TypeMissing));
+}
+
+#[test]
+fn a_draft_put_on_a_changed_table_keeps_marks_and_forgets() {
+    let engine = Engine::Postgres;
+    let mut d = Draft::of(orders(engine));
+    let (status, note) = (id_of(&d, "status"), id_of(&d, "note"));
+    d.set_column_name(status, "state");
+    d.set_column_type(note, "character varying(100)");
+
+    // Someone made the same rename, changed `note` and added a column.
+    let mut now = orders(engine);
+    now.columns[2].name = "state".into();
+    now.keys[1].columns[0].name = "state".into();
+    now.columns[3].type_sql = "character varying(50)".into();
+    now.columns.push(column(engine, "courier_id", "bigint", true));
+
+    let rebased = d.onto(now);
+    let mut d = rebased.draft;
+    assert!(rebased.notes.contains(&RebaseNote::AlreadyThere(DraftLine::Column(status))));
+    assert!(rebased.notes.contains(&RebaseNote::ColumnAdded("courier_id".into())));
+    assert!(rebased.notes.contains(&RebaseNote::ColumnChanged("note".into())));
+    assert_eq!(d.line_state(DraftLine::Column(status)), LineState::Unchanged);
+    assert_eq!(d.conflicts().len(), 1);
+    assert_eq!((d.conflicts()[0].line, d.conflicts()[0].why), (DraftLine::Column(note), ConflictWhy::Changed));
+    assert!(d.plan().unwrap_err().iter().any(|p| p.what == ProblemWhat::Conflict));
+
+    d.take_back(DraftLine::Column(note));
+    assert!(d.conflicts().is_empty() && d.is_unchanged());
+}
+
+#[test]
+fn what_ran_is_known_again_in_the_servers_words() {
+    let mut d = Draft::of(orders(Engine::Postgres));
+    let status = id_of(&d, "status");
+    d.set_column_type(status, "varchar(20)");
+    d.set_default(status, jnana_db::ColumnDefault::Expression("'open'".into()));
+    let added = d.add_column();
+    d.set_column_name(added, "code");
+    d.set_column_type(added, "int");
+    let check = d.add_key(NewKey::Check);
+    d.set_check(check, "id > 0");
+
+    let mut now = orders(Engine::Postgres);
+    now.columns[2].type_sql = "character varying(20)".into();
+    now.columns[2].default = Some("'open'::character varying".into());
+    now.columns.push(column(Engine::Postgres, "code", "integer", true));
+    now.keys.push(SchemaKey {
+        name: "orders_check".into(),
+        kind: KeyKind::Check("(id > 0)".into()),
+        columns: vec![KeyColumn { name: "id".into(), descending: false }],
+        drop_only: None,
+    });
+    // The server names a check's column; the typed one had none.
+    now.keys.last_mut().unwrap().columns.clear();
+
+    let rebased = d.onto(now);
+    assert!(rebased.draft.conflicts().is_empty(), "{:?}", rebased.draft.conflicts());
+    assert!(rebased.draft.is_unchanged(), "{:?}", rebased.draft.changed_lines());
+}
+
+#[test]
+fn a_change_to_a_column_that_is_gone_is_marked_until_taken_back() {
+    let mut d = Draft::of(orders(Engine::MySql));
+    let note = id_of(&d, "note");
+    d.set_column_type(note, "text");
+    let mut now = orders(Engine::MySql);
+    now.columns.pop();
+    let mut d = d.onto(now).draft;
+    assert_eq!(d.conflicts()[0].why, ConflictWhy::Gone);
+    assert_eq!(d.line_state(DraftLine::Column(note)), LineState::Changed);
+    d.take_back(DraftLine::Column(note));
+    assert!(d.is_unchanged() && d.column(note).is_none());
+}
+
+#[test]
+fn a_saved_draft_reads_back_the_same() {
+    for engine in ENGINES {
+        let d = mixed(engine);
+        let text = d.to_saved();
+        assert!(!text.contains('\n') && !text.contains('\t'), "one line");
+        assert_eq!(Draft::from_saved(&text), Some(d.clone()));
+        // Unknown parts are ignored; another version is no draft.
+        let more = text.replacen("\"v\":1,", "\"v\":1,\"later\":true,", 1);
+        assert_eq!(Draft::from_saved(&more), Some(d));
+        assert_eq!(Draft::from_saved(&text.replacen("\"v\":1,", "\"v\":2,", 1)), None);
+    }
+    assert_eq!(Draft::from_saved("not json"), None);
+}
+
+#[test]
+fn checks_are_reads_on_the_table_as_it_is() {
+    let mut d = Draft::of(orders(Engine::Postgres));
+    let (status, note, customer) = (id_of(&d, "status"), id_of(&d, "note"), id_of(&d, "customer_id"));
+    d.set_nullable(note, false);
+    d.set_column_type(status, "character varying(20)");
+    d.drop_column(customer);
+    let checks = d.checks();
+    let find = |what: CheckWhat| checks.iter().find(|c| c.what == what).unwrap_or_else(|| panic!("{what:?} in {checks:?}"));
+    let nulls = find(CheckWhat::Nulls { column: "note".into() });
+    assert_eq!(nulls.sql, "SELECT COUNT(*) FROM public.orders WHERE note IS NULL");
+    assert_eq!(nulls.filter.as_deref(), Some("note IS NULL"));
+    let long = find(CheckWhat::TooLong { column: "status".into(), limit: 20 });
+    assert_eq!(long.filter.as_deref(), Some("char_length(status) > 20"));
+    let views = find(CheckWhat::ViewsUsing { column: Some("customer_id".into()) });
+    assert!(views.sql.contains("pg_depend") && views.sql.contains("'customer_id'"));
+}
+
+#[test]
+fn each_engine_offers_only_what_it_has() {
+    let pg = Offer::of(Engine::Postgres, "17.2");
+    let my = Offer::of(Engine::MySql, "8.4.0");
+    let ora = Offer::of(Engine::Oracle, "Oracle 23.4.0.0.0");
+    assert_eq!((pg.reorder, my.reorder, ora.reorder), (false, true, false));
+    assert!(pg.on_delete.contains(&OnDelete::SetDefault));
+    assert!(!my.on_delete.contains(&OnDelete::SetDefault) && !ora.on_delete.contains(&OnDelete::SetDefault));
+    assert_eq!(my.identity.1, "auto_increment");
+    assert!(my.checks && !Offer::of(Engine::MySql, "8.0.15").checks);
+    assert!(Offer::of(Engine::MySql, "10.11.6-MariaDB").checks);
+    assert!(pg.all_or_nothing && !my.all_or_nothing && !ora.all_or_nothing);
+}

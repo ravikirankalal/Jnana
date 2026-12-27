@@ -199,7 +199,11 @@ impl Dialect for MyDialect {
     /// Ordinary names need no backticks; reserved words (`order`, `key`,
     /// `group`, any case) do.
     fn completion_ident(&self, name: &str) -> String {
-        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !crate::sql::is_keyword(name);
+        // A name of digits only reads as a number.
+        let plain = name.chars().any(|c| !c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !crate::sql::is_keyword(name)
+            && !crate::reserved::is_reserved(Engine::MySql, name);
         if plain { name.to_string() } else { self.quote_ident(name) }
     }
 

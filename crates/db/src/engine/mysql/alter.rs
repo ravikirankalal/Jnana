@@ -1,0 +1,199 @@
+//! MySQL's and MariaDB's statements for a schema change. A column is always
+//! restated in full (a `MODIFY` or `CHANGE` drops what it doesn't say).
+//!
+//! Not here: what changed (`alter::diff`), reading the table (`table`).
+
+use crate::alter::diff::{ColumnDiff, Diff, KeyDiff, Script, step};
+use crate::alter::{AlterStep, Change, DraftLine, Identity, KeyKind, KeyRole, SchemaColumn};
+
+pub(crate) fn script(d: &Diff) -> Script {
+    let steps = if d.draft.is_new_table() { create(d) } else { change(d) };
+    Script {
+        before: vec![
+            "SET @jnana_lock_wait = @@SESSION.lock_wait_timeout".into(),
+            "SET SESSION lock_wait_timeout = 10".into(),
+        ],
+        steps,
+        after: vec!["SET SESSION lock_wait_timeout = @jnana_lock_wait".into()],
+    }
+}
+
+fn mariadb(d: &Diff) -> bool {
+    d.draft.base().version.to_ascii_lowercase().contains("mariadb")
+}
+
+/// `RENAME COLUMN` came with MySQL 8.0 and MariaDB 10.5.2.
+fn has_rename_column(version: &str) -> bool {
+    let mut numbers = version.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u32>().ok());
+    let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    if mariadb_text(version.0) { version >= (10, 5) } else { version >= (8, 0) }
+}
+
+fn mariadb_text(major: u32) -> bool {
+    major >= 10
+}
+
+/// Whether a column of this type takes a collation.
+fn textual(type_sql: &str) -> bool {
+    let t = type_sql.to_ascii_lowercase();
+    ["char", "text", "enum", "set("].iter().any(|k| t.contains(k)) && !t.contains("binary")
+}
+
+fn definition(d: &Diff, c: &SchemaColumn) -> String {
+    let mut s = format!("{} {}", d.ident(&c.name), c.type_sql);
+    if let Some(collation) = c.collation.as_ref().filter(|_| textual(&c.type_sql)) {
+        s.push_str(&format!(" COLLATE {collation}"));
+    }
+    // Said either way: a TIMESTAMP without it is not null on older servers.
+    s.push_str(if c.nullable { " NULL" } else { " NOT NULL" });
+    if let Some(default) = &c.default {
+        s.push_str(&format!(" DEFAULT {default}"));
+    }
+    if c.identity == Some(Identity::AutoIncrement) {
+        s.push_str(" AUTO_INCREMENT");
+    }
+    if let Some(on_update) = &c.on_update {
+        s.push_str(&format!(" ON UPDATE {on_update}"));
+    }
+    if let Some(comment) = &c.comment {
+        s.push_str(&format!(" COMMENT {}", d.literal(comment)));
+    }
+    s
+}
+
+fn place(d: &Diff, c: &ColumnDiff) -> String {
+    match &c.after {
+        Some(name) => format!(" AFTER {}", d.ident(name)),
+        None => " FIRST".into(),
+    }
+}
+
+fn index_statement(d: &Diff, k: &KeyDiff, table: &str) -> String {
+    let KeyKind::Index { unique, method } = &k.kind else { return String::new() };
+    let unique = if *unique { "UNIQUE " } else { "" };
+    let using = method.as_ref().map(|m| format!(" USING {m}")).unwrap_or_default();
+    format!("CREATE {unique}INDEX {} ON {table} ({}){using}", d.ident(&k.name), d.list(&k.columns))
+}
+
+fn named_constraint(d: &Diff, k: &KeyDiff, body: &str) -> String {
+    match k.role {
+        KeyRole::Primary => body.to_string(),
+        _ => format!("CONSTRAINT {} {body}", d.ident(&k.name)),
+    }
+}
+
+fn create(d: &Diff) -> Vec<AlterStep> {
+    let mut parts: Vec<String> = d.columns.iter().map(|c| definition(d, c.now)).collect();
+    let mut lines = vec![DraftLine::Table];
+    lines.extend(d.columns.iter().map(|c| DraftLine::Column(c.line)));
+    for k in &d.key_adds {
+        if let Some(body) = d.constraint_body(k) {
+            parts.push(named_constraint(d, k, &body));
+            lines.push(DraftLine::Key(k.line));
+        }
+    }
+    let comment = d.table_comment().flatten().map(|c| format!(" COMMENT = {}", d.literal(c))).unwrap_or_default();
+    let mut steps = vec![step(
+        format!("CREATE TABLE {} (\n  {}\n){comment}", d.table(), parts.join(",\n  ")),
+        vec![Change::CreateTable { name: d.draft.name().to_string() }],
+        lines,
+        vec![],
+    )];
+    for k in d.key_adds.iter().filter(|k| k.role == KeyRole::Index) {
+        steps.push(step(index_statement(d, k, &d.table()), vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], vec![]));
+    }
+    steps
+}
+
+fn change(d: &Diff) -> Vec<AlterStep> {
+    let mut steps = Vec::new();
+    let old = d.old_table();
+    let table = d.table();
+    // An index or unique whose every column goes, goes with them: dropped
+    // first, MySQL could refuse (an auto_increment column must stay a key).
+    let with_columns = |k: &KeyDiff| k.gone_with_columns && matches!(k.role, KeyRole::Primary | KeyRole::Unique | KeyRole::Index);
+    for k in d.key_drops.iter().filter(|k| !with_columns(k)) {
+        let name = d.ident(&k.name);
+        let clause = match k.role {
+            KeyRole::Primary => "DROP PRIMARY KEY".to_string(),
+            KeyRole::Unique | KeyRole::Index => format!("DROP INDEX {name}"),
+            KeyRole::Foreign => format!("DROP FOREIGN KEY {name}"),
+            KeyRole::Check if mariadb(d) => format!("DROP CONSTRAINT {name}"),
+            KeyRole::Check => format!("DROP CHECK {name}"),
+        };
+        steps.push(step(format!("ALTER TABLE {old} {clause}"), vec![d.drop_key_change(k)], vec![DraftLine::Key(k.line)], vec![]));
+    }
+    if let Some((from, to)) = d.renamed_table() {
+        steps.push(step(
+            format!("ALTER TABLE {old} RENAME TO {table}"),
+            vec![Change::RenameTable { from: from.to_string(), to: to.to_string() }],
+            vec![DraftLine::Table],
+            vec![],
+        ));
+    }
+
+    let renames = has_rename_column(&d.draft.base().version);
+    let (mut parts, mut changes, mut lines) = (Vec::new(), Vec::new(), Vec::new());
+    for c in &d.columns {
+        // verify: AFTER naming a column renamed or added in the same statement.
+        match c.was {
+            None => {
+                let place = if c.last { String::new() } else { place(d, c) };
+                parts.push(format!("ADD COLUMN {}{place}", definition(d, c.now)));
+            }
+            Some(was) => {
+                let place = if c.moved { place(d, c) } else { String::new() };
+                if c.renamed() && !c.redefined() && !c.moved && renames {
+                    parts.push(format!("RENAME COLUMN {} TO {}", d.ident(&was.name), d.ident(&c.now.name)));
+                } else if c.renamed() {
+                    parts.push(format!("CHANGE COLUMN {} {}{place}", d.ident(&was.name), definition(d, c.now)));
+                } else {
+                    parts.push(format!("MODIFY COLUMN {}{place}", definition(d, c.now)));
+                }
+            }
+        }
+        changes.extend(d.column_changes(c));
+        lines.push(DraftLine::Column(c.line));
+    }
+    if let Some(comment) = d.table_comment() {
+        parts.push(format!("COMMENT = {}", d.literal(comment.unwrap_or_default())));
+        changes.push(Change::TableComment { now: comment.map(str::to_string) });
+        lines.push(DraftLine::Table);
+    }
+    for k in &d.key_renames {
+        let from = k.from.clone().unwrap_or_default();
+        parts.push(format!("RENAME INDEX {} TO {}", d.ident(&from), d.ident(&k.name)));
+        changes.push(Change::RenameKey { from, to: k.name.clone() });
+        lines.push(DraftLine::Key(k.line));
+    }
+    // Which changes rewrite or block depends on the algorithm the server
+    // picks: nothing is said until it is measured.
+    if !parts.is_empty() {
+        steps.push(step(format!("ALTER TABLE {table}\n  {}", parts.join(",\n  ")), changes, lines, vec![]));
+    }
+
+    for k in &d.key_adds {
+        let sql = match d.constraint_body(k) {
+            Some(body) => format!("ALTER TABLE {table} ADD {}", named_constraint(d, k, &body)),
+            None => index_statement(d, k, &table),
+        };
+        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], vec![]));
+    }
+
+    if !d.dropped.is_empty() {
+        let parts: Vec<String> = d.dropped.iter().map(|c| format!("DROP COLUMN {}", d.ident(&c.name()))).collect();
+        let mut changes: Vec<Change> = d.dropped.iter().map(|c| Change::DropColumn { column: c.name() }).collect();
+        let mut lines: Vec<DraftLine> = d.dropped.iter().map(|c| DraftLine::Column(c.line)).collect();
+        for k in d.key_drops.iter().filter(|k| with_columns(k)) {
+            changes.push(d.drop_key_change(k));
+            lines.push(DraftLine::Key(k.line));
+        }
+        steps.push(step(
+            format!("ALTER TABLE {table}\n  {}", parts.join(",\n  ")),
+            changes,
+            lines,
+            d.dropped.iter().map(|c| d.drop_effect(c)).collect(),
+        ));
+    }
+    steps
+}

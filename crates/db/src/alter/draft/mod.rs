@@ -4,10 +4,12 @@
 //! - `edit`: every edit the page makes.
 //! - `rebase`: putting a draft on a newly read table.
 //! - `saved`: the form kept over a restart.
+//! - `alike`: whether the server's words say what the draft asks for.
 //!
 //! Not here: the statements (`super::plan`), undo history (the draft is
 //! `Clone`; the page keeps its own stack).
 
+mod alike;
 mod edit;
 mod rebase;
 mod saved;
@@ -218,9 +220,11 @@ impl Draft {
                 match self.column_was(id) {
                     None if l.from.is_none() => LineState::Added,
                     _ if l.dropped => LineState::Dropped,
+                    // No longer on the server: a change to redo or take back.
+                    None => LineState::Changed,
                     Some(was) if *was != l.value => LineState::Changed,
-                    _ if self.moved(id) => LineState::Changed,
-                    _ => LineState::Unchanged,
+                    Some(_) if self.moved(id) => LineState::Changed,
+                    Some(_) => LineState::Unchanged,
                 }
             }
             DraftLine::Key(id) => {
@@ -228,8 +232,9 @@ impl Draft {
                 match self.key_was(id) {
                     None if l.from.is_none() => LineState::Added,
                     _ if l.dropped => LineState::Dropped,
+                    None => LineState::Changed,
                     Some(was) if self.draft_key(was) != l.value => LineState::Changed,
-                    _ => LineState::Unchanged,
+                    Some(_) => LineState::Unchanged,
                 }
             }
         }

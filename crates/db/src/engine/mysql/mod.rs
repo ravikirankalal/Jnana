@@ -1,9 +1,11 @@
 //! MySQL and MariaDB: dialect, catalog, session driver and capabilities.
 
+pub(crate) mod alter;
 pub(crate) mod catalog;
 pub(crate) mod dialect;
 pub(crate) mod driver;
 pub(crate) mod plan;
+pub(crate) mod table;
 
 use super::{BindStyle, Catalog, CatalogShape, DdlSource, EngineCapabilities, ObjectChildren, SCHEMA_LEVEL};
 use crate::{Engine, ObjectKind, ServerInfo};

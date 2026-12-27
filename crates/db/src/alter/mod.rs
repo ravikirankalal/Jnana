@@ -7,6 +7,9 @@
 //! - `offer`: what each engine has, so a choice is shown or not ([`Offer`]).
 //! - `plan`: the ordered statements ([`AlterPlan`]) with what each changes,
 //!   costs and loses.
+//! - `diff`: what differs between draft and table, what stops a plan, and new
+//!   keys' names; each engine writes its statements from it
+//!   (`engine/<name>/alter.rs`).
 //! - `check`: the reads that tell beforehand what would be refused or broken
 //!   ([`DraftCheck`]).
 //! - `read`: the connection's metadata reads for all of the above.
@@ -17,6 +20,7 @@
 
 mod apply;
 mod check;
+pub(crate) mod diff;
 mod draft;
 mod offer;
 mod plan;

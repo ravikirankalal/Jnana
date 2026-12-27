@@ -73,7 +73,9 @@ A name for a new key or index is made as the engine would (`orders_courier_id_fk
 | | PostgreSQL | MySQL, MariaDB | Oracle |
 |---|---|---|---|
 | Said above the plan | "All or nothing: it runs in one transaction. If a statement fails, the table stays as it was." | "MySQL can't undo a statement that has run. If one fails, those before it stay." | The same, for Oracle |
-| Sent before it | `BEGIN; SET LOCAL lock_timeout = '10s'` | `SET SESSION lock_wait_timeout = 10`, put back after | `ALTER SESSION SET DDL_LOCK_TIMEOUT = 10`, put back after |
+| Sent before it | `BEGIN; SET LOCAL lock_timeout = '10s'` | `SET SESSION lock_wait_timeout = 10`, put back after | `ALTER SESSION SET DDL_LOCK_TIMEOUT = 10`; not put back, the session ends after Apply |
+
+Oracle doesn't obey this limit for every statement and the old value can't be read, so Jnana also cancels a statement it sees waiting on another session for 10 s, and where the user can't see the wait (no access to `V$SESSION`) it says the statement is still running and leaves Stop to the user.
 
 With one statement the MySQL and Oracle line is not shown: there is nothing in the middle. All of this SQL is in the plan. It goes to Activity and History as the user's own.
 

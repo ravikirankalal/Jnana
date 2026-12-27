@@ -91,7 +91,8 @@ impl Dialect for OraDialect {
     fn quote_ident(&self, ident: &str) -> String {
         let upper_simple = ident.chars().next().is_some_and(|c| c.is_ascii_uppercase())
             && ident.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '$' || c == '#')
-            && !sql::is_keyword(ident);
+            && !sql::is_keyword(ident)
+            && !crate::reserved::is_reserved(Engine::Oracle, ident);
         if upper_simple { ident.to_string() } else { double_quoted(ident) }
     }
 

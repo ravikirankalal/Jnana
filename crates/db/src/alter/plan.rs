@@ -2,9 +2,11 @@
 //! order docs/PHASE35.md fixes, each with what it changes and what it costs
 //! or loses, as data. What is shown and copied is what runs.
 //!
-//! Not here: each engine's SQL (`engine/<name>/`), running it (`apply`),
-//! the words the page says.
+//! Not here: what differs between draft and table (`diff`), each engine's
+//! SQL (`engine/<name>/alter.rs`), running it (`apply`), the words the page
+//! says.
 
+use super::diff::Diff;
 use super::draft::{Draft, DraftLine};
 use super::table::TableSchema;
 use crate::Engine;
@@ -133,24 +135,34 @@ pub enum ProblemWhat {
     NoColumnsInTable,
     /// The line no longer fits the table (`Draft::conflicts`).
     Conflict,
+    /// Oracle: a column that exists can't become an identity column.
+    IdentityNotAdded,
 }
 
 impl Draft {
-    /// Everything that stops a plan.
-    pub fn problems(&self) -> Vec<Problem> {
-        todo!("step 2")
-    }
-
-    /// The name a key line has or will get: typed, else as the engine would
-    /// make it (`orders_courier_id_fkey`).
-    pub fn key_name(&self, id: super::LineId) -> String {
-        let _ = id;
-        todo!("step 2")
-    }
-
     /// The statements, or what stops them. An unchanged draft gives an empty
     /// plan.
     pub fn plan(&self) -> Result<AlterPlan, Vec<Problem>> {
-        todo!("step 2")
+        let problems = self.problems();
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let diff = Diff::of(self);
+        let engine = self.base.engine;
+        let script = match engine {
+            Engine::Postgres => crate::engine::postgres::alter::script(&diff),
+            Engine::MySql => crate::engine::mysql::alter::script(&diff),
+            Engine::Oracle => crate::engine::oracle::alter::script(&diff),
+        };
+        let empty = script.steps.is_empty();
+        Ok(AlterPlan {
+            base: self.base.clone(),
+            engine,
+            table: self.name.clone(),
+            all_or_nothing: engine.capabilities().transactional_ddl,
+            before: if empty { Vec::new() } else { script.before },
+            steps: script.steps,
+            after: if empty { Vec::new() } else { script.after },
+        })
     }
 }

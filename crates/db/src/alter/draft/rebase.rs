@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::table::TableSchema;
-use super::{Draft, DraftLine};
+use super::{ColumnLine, Draft, DraftLine, KeyLine, alike};
 
 /// A change that no longer fits the table. Taking the line back, or editing
 /// it again, clears it.
@@ -49,9 +49,214 @@ pub struct Rebased {
 }
 
 impl Draft {
-    /// The same changes on `now`. Lines keep their ids.
+    /// The same changes on `now`. Lines keep their ids. A line already in
+    /// conflict stays so.
     pub fn onto(&self, now: TableSchema) -> Rebased {
-        let _ = now;
-        todo!("step 2")
+        let mut draft = self.clone();
+        let mut notes = Vec::new();
+        draft.base = now;
+        if !self.new_table {
+            rebase_table(self, &mut draft, &mut notes);
+            rebase_columns(self, &mut draft, &mut notes);
+            rebase_keys(self, &mut draft, &mut notes);
+        }
+        let lines: Vec<DraftLine> = draft
+            .columns
+            .iter()
+            .map(|c| DraftLine::Column(c.id))
+            .chain(draft.keys.iter().map(|k| DraftLine::Key(k.id)))
+            .chain([DraftLine::Table])
+            .collect();
+        draft.conflicts.retain(|c| lines.contains(&c.line));
+        Rebased { draft, notes }
     }
+}
+
+fn conflict(draft: &mut Draft, line: DraftLine, why: ConflictWhy) {
+    draft.conflicts.retain(|c| c.line != line);
+    draft.conflicts.push(Conflict { line, why });
+}
+
+/// The line's change is on the server: it is no longer a change.
+fn there(draft: &mut Draft, notes: &mut Vec<RebaseNote>, line: DraftLine) {
+    draft.conflicts.retain(|c| c.line != line);
+    notes.push(RebaseNote::AlreadyThere(line));
+}
+
+fn rebase_table(old: &Draft, draft: &mut Draft, notes: &mut Vec<RebaseNote>) {
+    let now = draft.base.clone();
+    if old.name == old.base.name {
+        draft.name = now.name.clone();
+    } else if old.name == now.name {
+        there(draft, notes, DraftLine::Table);
+    }
+    if old.comment == old.base.comment {
+        if now.comment != old.base.comment {
+            notes.push(RebaseNote::TableCommentChanged);
+        }
+        draft.comment = now.comment;
+    } else if old.comment == now.comment {
+        there(draft, notes, DraftLine::Table);
+    } else if now.comment != old.base.comment {
+        conflict(draft, DraftLine::Table, ConflictWhy::Changed);
+    }
+}
+
+fn rebase_columns(old: &Draft, draft: &mut Draft, notes: &mut Vec<RebaseNote>) {
+    let now = draft.base.clone();
+    let mut lines: Vec<ColumnLine> = Vec::new();
+    for line in &old.columns {
+        let id = line.id;
+        let mut l = line.clone();
+        let Some(from) = line.from.as_deref() else {
+            lines.push(l);
+            continue;
+        };
+        let was = old.base.column(from);
+        let mine = line.dropped || was != Some(&line.value) || old.moved(id);
+        match (was, now.column(from)) {
+            (was, Some(current)) => {
+                if was == Some(current) {
+                    lines.push(l);
+                    continue;
+                }
+                if !line.dropped && mine && alike::column(draft.base.engine, &line.value, current) {
+                    l.value = current.clone();
+                    there(draft, notes, DraftLine::Column(id));
+                } else {
+                    notes.push(RebaseNote::ColumnChanged(from.to_string()));
+                    if !mine {
+                        l.value = current.clone();
+                    } else {
+                        if line.dropped {
+                            l.value = current.clone();
+                        }
+                        conflict(draft, DraftLine::Column(id), ConflictWhy::Changed);
+                    }
+                }
+                lines.push(l);
+            }
+            // Dropped by someone else too.
+            (_, None) if line.dropped => there(draft, notes, DraftLine::Column(id)),
+            (_, None) => {
+                if let Some(renamed) = now.column(&line.value.name).filter(|c| alike::column(now.engine, &line.value, c)) {
+                    l.from = Some(renamed.name.clone());
+                    l.value = renamed.clone();
+                    there(draft, notes, DraftLine::Column(id));
+                    lines.push(l);
+                } else {
+                    notes.push(RebaseNote::ColumnRemoved(from.to_string()));
+                    if mine {
+                        conflict(draft, DraftLine::Column(id), ConflictWhy::Gone);
+                        lines.push(l);
+                    }
+                }
+            }
+        }
+    }
+    // What the server has that no line stands for.
+    for (position, column) in now.columns.iter().enumerate() {
+        if lines.iter().any(|l| l.from.as_deref() == Some(column.name.as_str())) {
+            continue;
+        }
+        if let Some(new) = lines.iter_mut().find(|l| l.from.is_none() && l.value.name == column.name) {
+            let id = new.id;
+            if alike::column(now.engine, &new.value, column) {
+                new.from = Some(column.name.clone());
+                new.value = column.clone();
+                there(draft, notes, DraftLine::Column(id));
+                continue;
+            }
+            conflict(draft, DraftLine::Column(id), ConflictWhy::NameTaken);
+        }
+        // After the line of the column before it on the server.
+        let before = now.columns[..position].iter().rev().find_map(|c| lines.iter().position(|l| l.from.as_deref() == Some(c.name.as_str())));
+        let at = before.map_or(0, |i| i + 1);
+        let id = draft.new_id();
+        lines.insert(at, ColumnLine { id, from: Some(column.name.clone()), dropped: false, value: column.clone() });
+        notes.push(RebaseNote::ColumnAdded(column.name.clone()));
+    }
+    draft.columns = lines;
+}
+
+fn rebase_keys(old: &Draft, draft: &mut Draft, notes: &mut Vec<RebaseNote>) {
+    let now = draft.base.clone();
+    let mut lines: Vec<KeyLine> = Vec::new();
+    for line in &old.keys {
+        let id = line.id;
+        let mut l = line.clone();
+        let Some(from) = line.from.as_deref() else {
+            let name = old.key_name(id);
+            match now.key(&name) {
+                Some(current) if alike::key(&line.value, &draft.draft_key(current)) => {
+                    l.from = Some(name);
+                    l.value = draft.draft_key(current);
+                    there(draft, notes, DraftLine::Key(id));
+                }
+                Some(_) => conflict(draft, DraftLine::Key(id), ConflictWhy::NameTaken),
+                None => {}
+            }
+            lines.push(l);
+            continue;
+        };
+        let was = old.base.key(from);
+        let mine = line.dropped || was.map(|w| old.draft_key(w)).as_ref() != Some(&line.value);
+        match now.key(from) {
+            Some(current) => {
+                if was != Some(current) {
+                    let current = draft.draft_key(current);
+                    if !line.dropped && line.value == current {
+                        // Unchanged here: the key only followed a rename.
+                        if mine {
+                            there(draft, notes, DraftLine::Key(id));
+                        }
+                    } else if !line.dropped && mine && line.value.name == current.name && alike::key(&line.value, &current) {
+                        l.value = current;
+                        there(draft, notes, DraftLine::Key(id));
+                    } else {
+                        notes.push(RebaseNote::KeyChanged(from.to_string()));
+                        if !mine {
+                            l.value = current;
+                        } else {
+                            conflict(draft, DraftLine::Key(id), ConflictWhy::Changed);
+                        }
+                    }
+                }
+                lines.push(l);
+            }
+            None if line.dropped => there(draft, notes, DraftLine::Key(id)),
+            None => {
+                let renamed = (line.value.name != from)
+                    .then(|| now.key(&line.value.name))
+                    .flatten()
+                    .filter(|k| alike::key(&line.value, &draft.draft_key(k)));
+                if let Some(renamed) = renamed {
+                    l.from = Some(renamed.name.clone());
+                    l.value = draft.draft_key(renamed);
+                    there(draft, notes, DraftLine::Key(id));
+                    lines.push(l);
+                } else {
+                    notes.push(RebaseNote::KeyRemoved(from.to_string()));
+                    if mine {
+                        conflict(draft, DraftLine::Key(id), ConflictWhy::Gone);
+                        lines.push(l);
+                    }
+                }
+            }
+        }
+    }
+    for key in &now.keys {
+        if lines.iter().any(|l| l.from.as_deref() == Some(key.name.as_str())) {
+            continue;
+        }
+        let value = draft.draft_key(key);
+        let id = draft.new_id();
+        lines.push(KeyLine { id, from: Some(key.name.clone()), dropped: false, dropped_with: None, value });
+        notes.push(RebaseNote::KeyAdded(key.name.clone()));
+    }
+    // A column line that left the draft leaves its keys' column lists.
+    for l in &mut lines {
+        l.value.columns.retain(|c| draft.columns.iter().any(|line| line.id == c.column));
+    }
+    draft.keys = lines;
 }

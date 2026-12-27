@@ -49,6 +49,7 @@ mod activity;
 mod connection;
 mod link_probe;
 mod profile;
+mod reserved;
 mod results;
 mod run;
 mod sessions;

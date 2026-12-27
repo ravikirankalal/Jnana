@@ -327,7 +327,26 @@ impl Draft {
         }
     }
 
+    /// An edited line is no longer in conflict. One whose column or key is
+    /// gone from the server is new from here on.
     fn settled(&mut self, line: DraftLine) {
         self.conflicts.retain(|c| c.line != line);
+        match line {
+            DraftLine::Table => {}
+            DraftLine::Column(id) => {
+                if let Some(l) = self.columns.iter_mut().find(|c| c.id == id)
+                    && l.from.as_deref().is_some_and(|n| self.base.column(n).is_none())
+                {
+                    l.from = None;
+                }
+            }
+            DraftLine::Key(id) => {
+                if let Some(l) = self.keys.iter_mut().find(|k| k.id == id)
+                    && l.from.as_deref().is_some_and(|n| self.base.key(n).is_none())
+                {
+                    l.from = None;
+                }
+            }
+        }
     }
 }
