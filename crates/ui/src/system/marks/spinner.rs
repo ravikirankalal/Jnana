@@ -119,7 +119,6 @@ pub fn busy(button: Button, words: Option<SharedString>, size: Size, off: bool) 
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::v_flex;
-    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyElement, TestAppContext};
 
     use super::*;

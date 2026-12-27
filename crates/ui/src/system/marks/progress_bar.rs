@@ -55,7 +55,7 @@ impl RenderOnce for ProgressBar {
 fn sliding(id: SharedString, label: SharedString, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let bg: Background = theme.tokens.progress_bar.into();
-    let radius = if theme.radius.is_zero() { px(0.) } else { px(2.) };
+    let radius = if theme.radius == px(0.) { px(0.) } else { px(2.) };
     let indicator = ProgressIndicator::new().absolute().top_0().left_0().h_full().bg(bg).rounded(radius);
     let indicator = if cx.reduce_motion() {
         indicator.left(relative(0.325)).right(relative(0.325)).into_any_element()
@@ -84,7 +84,7 @@ fn sliding(id: SharedString, label: SharedString, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{ParentElement as _, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     use super::*;
     use crate::system::harness;
