@@ -15,7 +15,8 @@ use gpui_kit::{Entity, TestAppContext};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use jnana::ShellCommand;
 use jnana::restore::{SavedTab, SessionFile};
-use jnana_schema::EditSchemaTab;
+use jnana_query::QueryTab;
+use jnana_schema::{EditSchemaEvent, EditSchemaTab};
 use jnana_ui::intent::Intent;
 use serde_json::{Value, json};
 
@@ -52,14 +53,50 @@ fn has_the_keyboard(ui: &Ui, cx: &mut TestAppContext) -> bool {
     ui.look(cx, |window, cx| tab.focus_handle(cx).contains_focused(window, cx))
 }
 
-/// The test connection over a fake session listing the table `orders` and the
-/// view `totals`.
-fn shop(ui: &Ui, cx: &mut TestAppContext) {
+fn object(name: &str, kind: jnana_db::ObjectKind) -> jnana_db::DbObject {
+    jnana_db::DbObject { schema: "public".into(), name: name.into(), kind, row_estimate: None, size_bytes: None }
+}
+
+/// `orders.{table}_id` points to `table`.
+fn points_to(table: &str) -> jnana_db::ForeignKey {
+    jnana_db::ForeignKey {
+        name: format!("orders_{table}"),
+        from: ("public".into(), "orders".into()),
+        from_cols: vec![format!("{table}_id")],
+        to: ("public".into(), table.into()),
+        to_cols: vec!["id".into()],
+        on_delete: None,
+    }
+}
+
+/// The test connection over a fake session listing the table `orders`, which
+/// points to `customers`, and the view `totals`.
+fn shop(ui: &Ui, cx: &mut TestAppContext) -> std::sync::Arc<jnana_db::FakeMeta> {
     ui.settle_connection(cx);
     let id = profile().id;
     let fake = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
-    let object = |name: &str, kind| jnana_db::DbObject { schema: "public".into(), name: name.into(), kind, row_estimate: None, size_bytes: None };
     fake.set_objects(vec![object("orders", jnana_db::ObjectKind::Table), object("totals", jnana_db::ObjectKind::View)]);
+    let column = |table: &str, name: &str| -> jnana_db::CatalogColumn {
+        let column = jnana_db::ColumnInfo {
+            name: name.into(),
+            data_type: "bigint".into(),
+            nullable: false,
+            primary_key: name == "id",
+            foreign_key: false,
+            default: None,
+            bind_type: None,
+            generated: false,
+        };
+        ("public".into(), table.into(), column)
+    };
+    fake.set_columns(vec![
+        column("orders", "id"),
+        column("orders", "customers_id"),
+        column("orders", "riders_id"),
+        column("customers", "id"),
+        column("riders", "id"),
+    ]);
+    fake.set_foreign_keys(vec![points_to("customers")]);
     fake.ungate_objects();
     cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
     let catalog = cx.update(|cx| jnana_connections::SchemaCatalog::global(cx));
@@ -71,6 +108,20 @@ fn shop(ui: &Ui, cx: &mut TestAppContext) {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    fake
+}
+
+/// Answers the fake's reads until `done`.
+fn answer_until(ui: &Ui, cx: &mut TestAppContext, fake: &jnana_db::FakeMeta, what: &str, mut done: impl FnMut(&Ui, &mut TestAppContext) -> bool) {
+    for _ in 0..600 {
+        fake.release();
+        cx.run_until_parked();
+        if done(ui, cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("{what}: never");
 }
 
 /// Right-clicks the row `name` in the Database panel.
@@ -124,7 +175,21 @@ fn the_table_tabs_menu_the_palette_and_table_details_open_it(cx: &mut TestAppCon
     let ui = boot(cx);
     let orders = ui.open_table(cx, "public", "orders");
     ui.click(cx, gpui_kit::ElementId::from(("tab-menu", orders.entity_id().as_u64())));
-    ui.click_label(cx, "Edit schema");
+    // The menu's item, not Table details' button of the same name.
+    ui.act(cx, |window, cx| {
+        window.render_frame(cx);
+        let button = window.try_find("inspector-edit-schema").map(|b| b.bounds());
+        let item = window
+            .find_all_by_label("Edit schema")
+            .into_iter()
+            .filter(|e| e.visible())
+            .map(|e| e.bounds().center())
+            .find(|at| !button.is_some_and(|b| b.contains(at)))
+            .expect("the menu offers Edit schema");
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
     assert_eq!(said(&ui, cx).as_deref(), Some("orders, edit schema"));
     let tab = front(&ui, cx).expect("front");
 
@@ -230,28 +295,6 @@ fn quitting_names_a_run_in_flight_and_waits_no_longer_than_its_limit(cx: &mut Te
     assert!(cx.update(|cx| jnana::quit_requested(cx)));
 }
 
-/// A new table with a name typed: a draft, with no server to read a table
-/// from.
-fn drafted() -> String {
-    let mut draft = jnana_db::alter::Draft::new_table(jnana_db::alter::TableSchema {
-        engine: jnana_db::Engine::Postgres,
-        version: "17".into(),
-        schema: "public".into(),
-        name: String::new(),
-        comment: None,
-        columns: Vec::new(),
-        keys: Vec::new(),
-        row_estimate: None,
-        size_bytes: None,
-        own_types: Vec::new(),
-        rights: Default::default(),
-        backslash_escapes: false,
-        limits: Default::default(),
-    });
-    draft.set_name("couriers");
-    draft.to_saved()
-}
-
 #[gpui_kit::test]
 fn closing_a_draft_asks_and_the_draft_is_saved_with_the_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -304,6 +347,215 @@ fn closing_the_connection_keeps_the_tab_and_opening_brings_it_back(cx: &mut Test
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
     assert_eq!(tabs(&ui, cx), ["orders"]);
     assert_eq!(said(&ui, cx).as_deref(), Some("orders, edit schema"));
+}
+
+/// What the tab says to the window, as after a run or from its page.
+fn says(cx: &mut TestAppContext, tab: &Entity<EditSchemaTab>, event: EditSchemaEvent) {
+    cx.update(|cx| tab.update(cx, |_, cx| cx.emit(event)));
+    cx.run_until_parked();
+}
+
+fn changed(cx: &mut TestAppContext, tab: &Entity<EditSchemaTab>, was: &str) {
+    says(cx, tab, EditSchemaEvent::TableChanged { was: was.to_string().into() });
+}
+
+/// The table tab of `orders` with a finished run of one row.
+fn orders_rows(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    let orders = rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false);
+    ui.replay(cx, &tab, 1, orders);
+    tab
+}
+
+/// Brings the table tab of `name` forward and draws it; its runs so far.
+fn shown_runs(ui: &Ui, cx: &mut TestAppContext, name: &str, tab: &Entity<QueryTab>) -> usize {
+    let name = name.to_string();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_table_tab(profile().id, "public".into(), name.into(), window, cx)));
+    ui.look(cx, |_, _| {});
+    ui.settle_connection(cx);
+    ui.run_requests(cx, tab).len()
+}
+
+#[gpui_kit::test]
+fn after_a_change_the_table_tab_runs_again_unless_it_holds_edits(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let orders = orders_rows(&ui, cx);
+    let before = ui.run_requests(cx, &orders).len();
+    edit(&ui, cx, "orders");
+    let tab = front(&ui, cx).expect("front");
+    changed(cx, &tab, "orders");
+    assert_eq!(front(&ui, cx), Some(tab.clone()), "what is in front stays");
+    let after = shown_runs(&ui, cx, "orders", &orders);
+    assert_eq!(after, before + 1, "it ran again when shown");
+
+    // Finished again, then a value changed and not committed.
+    ui.replay(cx, &orders, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    let controls = orders.read_with(cx, |t, _| t.results_controls().clone());
+    let c = controls.clone();
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&jnana_query::StandInEdits::default());
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    let before = ui.run_requests(cx, &orders).len();
+    changed(cx, &tab, "orders");
+    assert_eq!(shown_runs(&ui, cx, "orders", &orders), before, "not run over the edits");
+    assert!(orders.read_with(cx, |t, cx| t.has_unapplied_edits(cx)));
+
+    // Nor is it renamed under them: `orders` became `sales`.
+    edit(&ui, cx, "sales");
+    let sales = front(&ui, cx).expect("front");
+    changed(cx, &sales, "orders");
+    assert!(ui.tabs(cx).contains(&orders));
+    assert_eq!(ui.title(cx, &orders), "orders");
+    assert!(orders.read_with(cx, |t, cx| t.has_unapplied_edits(cx)));
+}
+
+#[gpui_kit::test]
+fn after_a_rename_the_titles_follow_and_there_is_one_tab_of_each(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let schema_tab = |ui: &Ui, cx: &mut TestAppContext, name: &str| {
+        let intent = Intent::OpenSchema { connection: profile().id, schema: "public".into(), name: name.to_string().into() };
+        handle(ui, cx, intent);
+    };
+    let titles = |ui: &Ui, cx: &mut TestAppContext| {
+        let schemas: Vec<String> = ui.workspace.read_with(cx, |ws, cx| ws.schema_tabs().iter().map(|t| t.read(cx).title().to_string()).collect());
+        let mut tables: Vec<String> = ui.tabs(cx).iter().map(|t| ui.title(cx, t)).filter(|t| t == "orders" || t == "old_orders").collect();
+        tables.sort();
+        (schemas, tables)
+    };
+    let one = (vec!["orders".to_string()], vec!["orders".to_string()]);
+
+    schema_tab(&ui, cx, "old_orders");
+    ui.open_table(cx, "public", "old_orders");
+    ui.settle_connection(cx);
+    // The tab as it is once its table has the new name.
+    edit(&ui, cx, "orders");
+    let tab = front(&ui, cx).expect("front");
+    changed(cx, &tab, "old_orders");
+    assert_eq!(titles(&ui, cx), one);
+    assert_eq!(front(&ui, cx), Some(tab.clone()));
+
+    // With tabs under both names, one of each stays.
+    schema_tab(&ui, cx, "old_orders");
+    ui.open_table(cx, "public", "old_orders");
+    ui.settle_connection(cx);
+    changed(cx, &tab, "old_orders");
+    assert_eq!(titles(&ui, cx), one);
+}
+
+/// Whether one of `ids` is drawn: a relation is on the map, or in the list
+/// where the tab is too narrow for it.
+fn drawn(ids: [&'static str; 2]) -> impl FnMut(&Ui, &mut TestAppContext) -> bool {
+    move |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| ids.into_iter().any(|id| w.try_find(id).is_some()))
+}
+
+/// The panel's tree, Table details and the schema tab all show what the
+/// server has after a change.
+#[gpui_kit::test]
+fn after_a_change_the_panel_table_details_and_schema_tab_read_again(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let fake = shop(&ui, cx);
+    let open = Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() };
+    handle(&ui, cx, open.clone());
+    answer_until(&ui, cx, &fake, "the first relation", drawn(["schema-map-out-0", "schema-out-0"]));
+    edit(&ui, cx, "orders");
+    let tab = front(&ui, cx).expect("front");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_table_tab(id, "public".into(), "orders".into(), window, cx)));
+    // Whatever Table details asked for on its own has answered.
+    let mut rounds = 20;
+    answer_until(&ui, cx, &fake, "settled", move |ui, cx| {
+        ui.look(cx, |_, _| {});
+        rounds -= 1;
+        rounds == 0
+    });
+    let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
+    cx.update(|cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
+    cx.run_until_parked();
+    assert!(ui.look(cx, |w, _| shown(w, "inspector-col-id")));
+
+    // The server now has one more table and relation, and (as the fake
+    // answers details) no columns.
+    fake.set_objects(vec![object("orders", jnana_db::ObjectKind::Table), object("couriers", jnana_db::ObjectKind::Table)]);
+    fake.set_foreign_keys(vec![points_to("customers"), points_to("riders")]);
+    changed(cx, &tab, "orders");
+    answer_until(&ui, cx, &fake, "the panel and Table details", |ui, cx| {
+        let listed = ui.workspace.read_with(cx, |ws, cx| ws.explorer().read(cx).node_of("couriers", cx).is_some());
+        listed && !ui.look(cx, |w, _| shown(w, "inspector-col-id"))
+    });
+    handle(&ui, cx, open);
+    answer_until(&ui, cx, &fake, "the new relation", drawn(["schema-map-out-1", "schema-out-1"]));
+}
+
+#[gpui_kit::test]
+fn show_those_rows_runs_a_query_with_the_condition(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    edit(&ui, cx, "orders");
+    let tab = front(&ui, cx).expect("front");
+    says(cx, &tab, EditSchemaEvent::ShowRows { filter: Some("note IS NULL".into()) });
+    ui.look(cx, |_, _| {});
+    cx.run_until_parked();
+    let query = ui.front(cx);
+    let sql = query.read_with(cx, |t, cx| t.editor().read(cx).value().to_string());
+    assert!(sql.starts_with("SELECT *\nFROM ") && sql.contains("orders") && sql.ends_with("WHERE note IS NULL"), "{sql}");
+    assert!(!ui.run_requests(cx, &query).is_empty(), "it was run");
+}
+
+#[gpui_kit::test]
+fn a_merge_takes_the_drafts_along_and_undo_gives_each_copy_its_own(cx: &mut TestAppContext) {
+    use jnana_connections::ProfileStore;
+    use jnana_connections::merge::{MergeChoice, MergePlan, PasswordPick};
+
+    let ui = boot(cx);
+    let kept = profile().id;
+    let mut twin = profile().clone();
+    twin.id = uuid::Uuid::new_v4();
+    twin.name = "Shop twin".into();
+    let dropped = twin.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(twin, cx)));
+    edit(&ui, cx, "orders");
+    handle(&ui, cx, Intent::EditSchema { connection: dropped, schema: "public".into(), name: "orders".into(), column: None });
+    handle(&ui, cx, Intent::NewTable { connection: dropped, schema: Some("public".into()) });
+    let new = front(&ui, cx).expect("front");
+    cx.update(|cx| new.update(cx, |t, cx| t.set_kept_draft(&drafted(), cx)));
+    cx.run_until_parked();
+
+    // (connection, title, whether a draft about couriers is in it)
+    let where_they_are = |ui: &Ui, cx: &mut TestAppContext| {
+        let mut all: Vec<(uuid::Uuid, String, bool)> = ui.workspace.read_with(cx, |ws, cx| {
+            ws.edit_tabs()
+                .iter()
+                .map(|t| {
+                    let t = t.read(cx);
+                    (t.connection(), t.title().to_string(), t.draft_to_save().is_some_and(|d| d.contains("couriers")))
+                })
+                .collect()
+        });
+        all.sort();
+        all
+    };
+    let sorted = |mut all: Vec<(uuid::Uuid, String, bool)>| {
+        all.sort();
+        all
+    };
+    let orders = |connection| (connection, "orders".to_string(), false);
+    let couriers = |connection| (connection, "couriers".to_string(), true);
+
+    ui.act(cx, |_, cx| {
+        let plan = MergePlan::Ask { keep: kept, drop: dropped, differences: Vec::new(), password: PasswordPick::Kept };
+        ProfileStore::global(cx).update(cx, |s, cx| s.merge(&plan, MergeChoice::Stricter { password: PasswordPick::Kept }, false, cx));
+    });
+    assert_eq!(where_they_are(&ui, cx), sorted(vec![orders(kept), couriers(kept)]));
+
+    ui.act(cx, |_, cx| assert!(ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(kept, cx))));
+    assert_eq!(where_they_are(&ui, cx), sorted(vec![orders(kept), orders(dropped), couriers(dropped)]));
+
+    // Leave the shared list as it was.
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(dropped, cx)));
 }
 
 /// An agent's call, answered or refused.

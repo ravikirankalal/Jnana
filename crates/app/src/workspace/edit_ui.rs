@@ -36,6 +36,14 @@ use super::{Workspace, tab_close};
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const STOP_STEP: Duration = Duration::from_millis(50);
 
+/// What a merge did to the Edit schema tabs, for its Undo.
+pub(super) struct MovedEdits {
+    /// The tabs that moved, by their ids on the kept connection.
+    moved: Vec<EntityId>,
+    /// Tabs without a draft that went: whether the kept one's, and the table.
+    went: Vec<(bool, SharedString, SharedString)>,
+}
+
 impl Workspace {
     /// Every Edit schema tab, on any connection, in the order they opened.
     pub fn edit_tabs(&self) -> Vec<Entity<EditSchemaTab>> {
@@ -339,9 +347,10 @@ impl Workspace {
 
     /// A merge (phase 15c): `from`'s Edit schema tabs go to `to`. Where both
     /// have a table's tab, one without a draft goes; two drafts both stay.
-    /// The new id of each tab, by its old one.
-    pub(super) fn merge_edits(&mut self, from: Uuid, to: Uuid, window: &mut Window, cx: &mut Context<Self>) -> HashMap<EntityId, EntityId> {
+    /// What Undo needs, and the new id of each tab by its old one.
+    pub(super) fn merge_edits(&mut self, from: Uuid, to: Uuid, window: &mut Window, cx: &mut Context<Self>) -> (MovedEdits, HashMap<EntityId, EntityId>) {
         let mut ids = HashMap::new();
+        let mut went = Vec::new();
         for tab in self.edits_of(from) {
             let (schema, name, has_draft) = {
                 let t = tab.read(cx);
@@ -355,22 +364,34 @@ impl Workspace {
                     if front {
                         self.conns.set_other_front(to, there.entity_id().as_u64());
                     }
+                    went.push((false, schema, name));
                     continue;
                 }
-                Some(there) if there.read(cx).draft_to_save().is_none() => self.forget_edit(there.entity_id()),
+                Some(there) if there.read(cx).draft_to_save().is_none() => {
+                    self.forget_edit(there.entity_id());
+                    went.push((true, schema, name));
+                }
                 _ => {}
             }
             ids.insert(old, self.rehome_edit(&tab, to, window, cx));
         }
-        ids
+        (MovedEdits { moved: ids.values().copied().collect(), went }, ids)
     }
 
-    /// Undo of a merge: the tabs that moved and are still open go back.
-    pub(super) fn unmerge_edits(&mut self, moved: &[EntityId], dropped: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Vec<EntityId> {
+    /// Undo of a merge: the tabs that moved and are still open go back, and
+    /// those that went open again. The ids of `dropped`'s tabs.
+    pub(super) fn unmerge_edits(&mut self, edits: &MovedEdits, kept: Uuid, dropped: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Vec<EntityId> {
         let mut back = Vec::new();
-        for id in moved {
+        for id in &edits.moved {
             if let Some(tab) = self.edits.iter().find(|(_, t)| t.entity_id() == *id).map(|(_, t)| t.clone()) {
                 back.push(self.rehome_edit(&tab, dropped, window, cx));
+            }
+        }
+        for (was_kept, schema, name) in &edits.went {
+            let connection = if *was_kept { kept } else { dropped };
+            if self.find_edit_tab(connection, schema, name, cx).is_none() {
+                let tab = self.make_edit_tab(connection, schema.clone(), Some(name.clone()), window, cx);
+                self.add_edit_tab(connection, tab, false, window, cx);
             }
         }
         back

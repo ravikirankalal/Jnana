@@ -344,6 +344,28 @@ impl Ui {
     }
 }
 
+/// The kept draft of a new table with the name `couriers` typed: a draft
+/// with no server to read a table from.
+pub fn drafted() -> String {
+    let mut draft = jnana_db::alter::Draft::new_table(jnana_db::alter::TableSchema {
+        engine: Engine::Postgres,
+        version: "17".into(),
+        schema: "public".into(),
+        name: String::new(),
+        comment: None,
+        columns: Vec::new(),
+        keys: Vec::new(),
+        row_estimate: None,
+        size_bytes: None,
+        own_types: Vec::new(),
+        rights: Default::default(),
+        backslash_escapes: false,
+        limits: Default::default(),
+    });
+    draft.set_name("couriers");
+    draft.to_saved()
+}
+
 /// Details of `public.orders` as the inspector would load them.
 pub fn orders_details() -> jnana_db::TableDetails {
     let column = |name: &str, data_type: &str, primary_key: bool| jnana_db::ColumnInfo {

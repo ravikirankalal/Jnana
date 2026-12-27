@@ -28,8 +28,8 @@ pub(crate) struct MovedOpen {
     terminals: Vec<Entity<jnana_terminal::TerminalTab>>,
     /// The merged-away copy's schema tabs.
     schemas: Vec<super::schema_ui::MovedSchema>,
-    /// Its Edit schema tabs, by their ids on the kept connection.
-    edits: Vec<gpui_kit::EntityId>,
+    /// What happened to the two copies' Edit schema tabs.
+    edits: super::edit_ui::MovedEdits,
     folders: Vec<PathBuf>,
     /// The pins that moved (Undo puts back only those).
     pins: jnana_query::pins::PinsMove,
@@ -158,10 +158,9 @@ impl Workspace {
         self.renumber_clashes(kept, cx);
         // Schema tabs, one for each table still.
         let (schemas, schema_ids) = self.merge_schemas(dropped, kept, window, cx);
-        let edit_ids = self.merge_edits(dropped, kept, window, cx);
+        let (edits, edit_ids) = self.merge_edits(dropped, kept, window, cx);
         let dropped_order: Vec<gpui_kit::EntityId> =
             dropped_order.iter().map(|id| *schema_ids.get(id).or_else(|| edit_ids.get(id)).unwrap_or(id)).collect();
-        let edits: Vec<gpui_kit::EntityId> = edit_ids.values().copied().collect();
         // In the kept bar: its scratch (now a tab) first, then the rest in
         // their own order.
         for id in scratch.iter().map(|s| s.entity_id()).chain(dropped_order) {
@@ -273,7 +272,7 @@ impl Workspace {
         }
         self.renumber_clashes(dropped, cx);
         let schemas = self.unmerge_schemas(&moved.schemas, kept, dropped, window, cx);
-        let edits = self.unmerge_edits(&moved.edits, dropped, window, cx);
+        let edits = self.unmerge_edits(&moved.edits, kept, dropped, window, cx);
         // Back in its own bar, in the order they had.
         let gone: Vec<gpui_kit::EntityId> = moved
             .queries
