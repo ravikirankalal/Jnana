@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, ClickEvent, FocusHandle, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, rems};
 
 use crate::system::{IconButton, OnClick, words};
-use crate::AppIcon;
+use crate::{AppIcon, PopupTrigger as _};
 
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -22,6 +22,8 @@ type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 enum Trigger {
     Icon(IconButton),
     Button(Button),
+    /// Unseen, only a place: nothing to press.
+    Nothing(Button),
 }
 
 #[derive(IntoElement)]
@@ -54,7 +56,7 @@ impl ConfirmPopover {
     pub fn anchored(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
         let id: SharedString = id.into();
         let anchor = Button::new(SharedString::from(format!("{id}-anchor"))).ghost().xsmall().w_0().h_0().p_0().border_0().invisible();
-        Self::with_button(id, title, anchor)
+        Self { trigger: Trigger::Nothing(anchor), ..Self::new(id, title, IconButton::new("unused", AppIcon::Warning, "")) }
     }
 
     /// A consequence, in plain words.
@@ -128,7 +130,8 @@ impl RenderOnce for ConfirmPopover {
         let popover = Popover::new(self.id).anchor(gpui_kit::Anchor::TopRight).open(self.open).track_focus(&cancel_focus);
         let popover = match self.trigger {
             Trigger::Icon(icon) => popover.trigger(icon),
-            Trigger::Button(button) => popover.trigger(button),
+            Trigger::Button(button) => popover.trigger(button.opens_a_popup()),
+            Trigger::Nothing(anchor) => popover.trigger(anchor),
         };
         let popover = popover
             .content(move |_, _, cx| {

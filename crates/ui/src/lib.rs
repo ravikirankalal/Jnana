@@ -21,6 +21,8 @@ mod open_menus;
 pub use open_menus::{menu_open_tracker, open_menu, set_menu_open};
 mod open_questions;
 pub use open_questions::{ask_question, question_open};
+mod popup_trigger;
+pub use popup_trigger::PopupTrigger;
 mod prefs;
 mod query_row;
 mod renamed;

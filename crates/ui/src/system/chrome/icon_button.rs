@@ -59,7 +59,7 @@ use gpui_kit::{
 };
 
 use crate::system::{CountBadge, OnClick, ProgressBar, RevealLabel, Tone, words};
-use crate::{AppIcon, BrandMark};
+use crate::{AppIcon, BrandMark, PopupTrigger as _};
 
 /// Where the button sits; each fixes its variant and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +145,8 @@ pub struct IconButton {
     mark: Option<BrandMark>,
     /// A board's fixed hover or focus state.
     reached: Option<Reach>,
+    /// It opens a menu or a popover.
+    opens: bool,
 }
 
 impl IconButton {
@@ -182,6 +184,7 @@ impl IconButton {
             fixed: false,
             mark: None,
             reached: None,
+            opens: false,
         }
     }
 
@@ -264,6 +267,7 @@ impl IconButton {
         items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> Self {
         self.menu = Some((anchor.into(), Rc::new(items)));
+        self.opens = true;
         self
     }
 
@@ -432,6 +436,22 @@ impl gpui_kit::component::Selectable for IconButton {
     fn is_selected(&self) -> bool {
         self.pressed
     }
+
+    /// Only a popover calls this, on its trigger, open or not.
+    fn open(mut self, open: bool) -> Self {
+        self.opens = true;
+        self.selected(open)
+    }
+}
+
+/// The kit's button with this one's click; one that only opens something has
+/// none of its own, and still can be pressed by a screen reader.
+fn clicked(button: Button, on_click: Option<OnClick>, opens: bool) -> Button {
+    match on_click {
+        Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
+        None if opens => button.opens_a_popup(),
+        None => button,
+    }
 }
 
 impl IconButton {
@@ -527,10 +547,7 @@ impl IconButton {
             }
             window.refresh();
         };
-        let button = match self.on_click {
-            Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
-            None => button,
-        };
+        let button = clicked(button, self.on_click, self.opens);
         let button = match self.menu {
             Some((anchor, items)) => {
                 let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
@@ -594,10 +611,7 @@ impl IconButton {
             .accessibility_label(self.label.clone())
             .tooltip(self.label.clone())
             .track_focus(&focus);
-        let button = match self.on_click {
-            Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
-            None => button,
-        };
+        let button = clicked(button, self.on_click, self.opens);
         div()
             .id(SharedString::from(format!("{id}-over")))
             .relative()
@@ -691,10 +705,9 @@ impl RenderOnce for IconButton {
             (Some(tip), _) => button.tooltip(tip),
             (None, _) => button,
         };
-        let button = button
+        let button = clicked(button, self.on_click, self.opens)
             .when_some(self.focus, |b, focus| b.track_focus(&focus))
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
-            .when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
             .when_some(self.reveal.filter(|_| !pressed), |b, group| b.opacity(0.).group_hover(group, |s| s.opacity(1.)));
         let button = match self.badge {
             Some(text) => {

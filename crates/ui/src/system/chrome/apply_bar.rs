@@ -239,4 +239,28 @@ mod tests {
             harness::look(cx, window, |window, _| assert_eq!(window.try_find("bar-discard").is_some(), !running));
         }
     }
+
+    /// The whole way by presses at the middle of each button, as a screen
+    /// reader's press arrives: the question opens, its buttons answer it.
+    #[gpui_kit::test]
+    fn the_question_is_opened_and_answered_by_presses(cx: &mut TestAppContext) {
+        let open = Rc::new(RefCell::new(false));
+        let applied = Rc::new(RefCell::new(0));
+        let (shown, seen) = (open.clone(), applied.clone());
+        let window = harness::mount_sized(cx, 500., 400., move |_, _| {
+            let (set, seen) = (shown.clone(), seen.clone());
+            ApplyBar::new("bar", "Apply 2 changes")
+                .guard(CommitGuard { question: "Drop legacy_ref?".into(), strong: None, also: None, open: *shown.borrow() })
+                .on_guard(move |open, _, _| *set.borrow_mut() = open)
+                .on_apply(move |_, _, _| *seen.borrow_mut() += 1)
+                .into_any_element()
+        });
+        for (button, applies) in [("bar-guard-cancel", 0), ("bar-guard-confirm", 1)] {
+            *open.borrow_mut() = false;
+            harness::act(cx, window, |window, cx| window.click("bar-apply", cx));
+            assert!(*open.borrow(), "the question opens");
+            harness::act(cx, window, |window, cx| window.click(button, cx));
+            assert_eq!(*applied.borrow(), applies, "{button}");
+        }
+    }
 }

@@ -13,7 +13,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{App, ClickEvent, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, rems};
 
 use crate::system::{OnClick, Tone, words};
-use crate::AppIcon;
+use crate::{AppIcon, PopupTrigger as _};
 
 type OnToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -88,6 +88,7 @@ impl RenderOnce for AllowChip {
             .child(Icon::new(AppIcon::Allowed).xsmall().text_color(agent))
             .child(words(text).min_w_0().truncate().text_xs().text_color(agent))
             .child(Icon::new(AppIcon::Expanded).xsmall().text_color(agent))
+            .opens_a_popup()
             .dropdown_menu(move |mut menu, window, _| {
                 // The canvas's menu width: a long detail wraps under its kind.
                 menu = menu.max_w(rems(21.).to_pixels(window.rem_size()));

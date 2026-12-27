@@ -32,7 +32,7 @@ use gpui_kit::{
 
 use crate::actions::{QUERY_CONTEXT, RunTableQuery, TABLE_CONTEXT};
 use crate::system::{Chip, IconButton, OnClick, sql_type, words};
-use crate::{AppIcon, Shortcut};
+use crate::{AppIcon, PopupTrigger as _, Shortcut};
 
 /// The limit's words when there is none.
 const NO_LIMIT: &str = "No limit";
@@ -230,6 +230,7 @@ impl RenderOnce for QueryBar {
                         .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(shown))
                         .child(Icon::new(IconName::ChevronDown).xsmall()),
                 )
+                .opens_a_popup()
                 .dropdown_menu(move |mut menu: PopupMenu, _, _| {
                     for (ix, choice) in choices.iter().enumerate() {
                         let on_pick = on_pick.clone();

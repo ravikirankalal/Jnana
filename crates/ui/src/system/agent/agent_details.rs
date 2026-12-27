@@ -20,6 +20,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, prelude::FluentBuilder as _, rems,
 };
 
+use crate::PopupTrigger as _;
 use crate::system::{AgentMark, FactList, Tone, words};
 
 type OnRenaming = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -214,6 +215,7 @@ impl RenderOnce for Trigger {
         let name = matches!(self.kind, AgentTrigger::Name | AgentTrigger::MarkAndName)
             .then(|| words(self.name.clone()).id(SharedString::from(format!("{}-name", self.id))).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(Tone::Agent.fg(cx)));
         gpui_kit::base::Button::new(self.id.clone())
+            .opens_a_popup()
             .accessibility_label(format!("About {}", self.name))
             .selected(self.open)
             .flex()

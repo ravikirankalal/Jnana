@@ -29,6 +29,8 @@ use gpui_kit::{
     ScrollHandle, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
+use crate::PopupTrigger as _;
+
 /// The kit's `TabVariant::Tab` height at the large size (and so the tab
 /// bar's row): fixed pixels in the kit, not rems. Phase 21 (decision 9):
 /// large tabs in a 38 px title bar.
@@ -195,7 +197,7 @@ pub fn tab_overflow_menu(
     on_pick: Rc<dyn Fn(usize, &mut Window, &mut App)>,
 ) -> impl IntoElement {
     let entries = Rc::new(entries);
-    Button::new(id).xsmall().ghost().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+    Button::new(id).xsmall().ghost().dropdown_caret(true).opens_a_popup().dropdown_menu(move |mut menu, _, _| {
         menu = menu.scrollable(true);
         for (ix, entry) in entries.iter().enumerate() {
             let scroll = scroll.clone();

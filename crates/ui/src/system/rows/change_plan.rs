@@ -34,6 +34,8 @@ pub struct PlanStep {
     state: Option<MarkKind>,
     /// What holds it up, or why its end isn't known.
     meanwhile: Option<SharedString>,
+    /// What the server remarked while it ran.
+    remarks: Vec<SharedString>,
     refused: Option<(SharedString, SharedString)>,
     fix: Option<(SharedString, OnClick)>,
 }
@@ -41,7 +43,7 @@ pub struct PlanStep {
 impl PlanStep {
     /// `sql`: exactly what is sent.
     pub fn new(sql: impl Into<SharedString>) -> Self {
-        Self { sql: sql.into(), does: Vec::new(), warns: Vec::new(), state: None, meanwhile: None, refused: None, fix: None }
+        Self { sql: sql.into(), does: Vec::new(), warns: Vec::new(), state: None, meanwhile: None, remarks: Vec::new(), refused: None, fix: None }
     }
 
     /// A change of the draft it makes ("Rename note to customer_note").
@@ -63,6 +65,14 @@ impl PlanStep {
     /// [`Self::unknown`].
     pub fn state(mut self, state: MarkKind) -> Self {
         self.state = Some(state);
+        self
+    }
+
+    /// What the server remarked while it ran, in its own words ("NOTICE: …",
+    /// "Note 1071: …"): neither a warning of Jnana's nor a refusal. One call
+    /// for each remark.
+    pub fn said(mut self, words: impl Into<SharedString>) -> Self {
+        self.remarks.push(words.into());
         self
     }
 
@@ -174,7 +184,7 @@ fn state_words(state: MarkKind) -> &'static str {
 
 impl PlanStep {
     /// "Statement 2 of 3, failed: Drop legacy_ref".
-    fn said(&self, n: usize, count: usize) -> String {
+    fn named(&self, n: usize, count: usize) -> String {
         let does = self.does.iter().map(|(_, words)| words.to_string()).collect::<Vec<_>>().join(", ");
         match self.state {
             Some(state) => format!("Statement {} of {count}, {}: {does}", n + 1, state_words(state)),
@@ -211,18 +221,18 @@ fn news(steps: &[PlanStep]) -> Option<String> {
     if let Some(n) = in_question(steps) {
         let step = &steps[n];
         let more = step.refused.as_ref().map(|(said, means)| followed(said, means)).or_else(|| step.meanwhile.as_ref().map(|words| words.to_string()));
-        return Some(more.map_or_else(|| step.said(n, count), |more| format!("{}. {more}", step.said(n, count))));
+        return Some(more.map_or_else(|| step.named(n, count), |more| format!("{}. {more}", step.named(n, count))));
     }
     let last = steps.iter().rposition(|step| step.state.is_some())?;
     let words = state_words(steps[last].state?);
     let all = steps.iter().all(|step| step.state.is_some_and(|state| state_words(state) == words));
-    Some(if all { format!("All statements: {words}.") } else { steps[last].said(last, count) })
+    Some(if all { format!("All statements: {words}.") } else { steps[last].named(last, count) })
 }
 
 fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Option<OnGo>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let part = |part: &str| SharedString::from(format!("{id}-{part}-{n}"));
-    let said = step.said(n, count);
+    let said = step.named(n, count);
     let margin = h_flex().flex_none().w(rems(MARGIN)).h(rems(1.2)).justify_center().text_color(theme.muted_foreground);
     let margin = match step.state {
         Some(state) => margin.child(StateMark::new(state).tight()),
@@ -248,6 +258,17 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
             .child(div().flex_none().pt(rems(0.1)).child(Icon::new(AppIcon::Warning).xsmall()))
             .child(div().min_w_0().child(words(text).id(SharedString::from(part))))
     };
+    let remarks = step.remarks.into_iter().enumerate().map(|(m, text)| {
+        div()
+            .id(SharedString::from(format!("{id}-said-{n}-{m}")))
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("The server says: {text}"))
+            .w_full()
+            .min_w_0()
+            .text_color(theme.muted_foreground)
+            .child(text)
+    });
     let meanwhile = step.meanwhile.map(|text| warning(format!("{id}-meanwhile-{n}"), Tone::Warning, text));
     let warns = step.warns.into_iter().enumerate().map(|(m, (tone, text))| warning(format!("{id}-warns-{n}-{m}"), tone, text));
     // One way out: at the refusal where there is one, else under the warnings.
@@ -282,6 +303,7 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
                 .gap_1p5()
                 .child(v_flex().gap_1().children(does))
                 .child(code(part("sql"), step.sql, false, cx))
+                .children(remarks)
                 .children(meanwhile)
                 .children(warns)
                 .children(refused)
@@ -374,6 +396,23 @@ mod tests {
             assert_eq!(said(1), "Statement 2 of 3, failed: Add a key");
             assert_eq!(said(2), "Statement 3 of 3, not run: Add i");
             assert!(harness::labels(window).iter().any(|label| label == "Cannot add foreign key constraint"));
+        });
+    }
+
+    /// The server's remarks stand under their statement in its words, told
+    /// apart from Jnana's own warnings, and are read out as the server's.
+    #[gpui_kit::test]
+    fn what_the_server_remarked_is_read_as_its_own(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 400., 600., |_, _| {
+            let step = PlanStep::new("DROP INDEX a;").does(DiffKind::Delete, "Drop a").state(MarkKind::Committed);
+            let step = step.said("NOTICE: index \"a\" does not exist, skipping").said("NOTICE: done");
+            ChangePlan::new("plan", vec![step]).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("plan-said-0-0").label(), Some("The server says: NOTICE: index \"a\" does not exist, skipping"));
+            assert_eq!(window.find("plan-said-0-1").label(), Some("The server says: NOTICE: done"));
+            assert!(window.find("plan-said-0-0").bounds().top() >= window.find("plan-sql-0").bounds().bottom());
+            assert!(window.try_find("plan-warns-0-0").is_none(), "no warning");
         });
     }
 

@@ -242,7 +242,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("DraftCell::target", &["was", "refused", "wrong"]),
     ("DraftCell::empty", &["was", "refused", "wrong"]),
     ("ChangePlan::new", &["within", "nothing", "on_go"]),
-    ("PlanStep::new", &["does", "warns", "state", "waits", "unknown", "refused", "fix"]),
+    ("PlanStep::new", &["does", "warns", "state", "said", "waits", "unknown", "refused", "fix"]),
     ("PickList::new", &["heading", "item", "lit", "note", "on_pick"]),
     ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];
