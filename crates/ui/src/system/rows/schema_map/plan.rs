@@ -30,10 +30,12 @@ pub(super) const LEAN: f32 = 0.5;
 pub(super) const LAYER: f32 = 22.;
 
 /// Tables with more columns than this scroll.
-pub(super) const ALL_COLUMNS: usize = 14;
-/// The columns in sight of a table that scrolls; with the words over and
-/// under them, as many layers as the tallest table that doesn't.
-pub(super) const WINDOW: usize = 12;
+pub(super) const ALL_COLUMNS: usize = 20;
+/// The columns in sight of a table that scrolls: never fewer than of one that
+/// doesn't. With the words over and under them it has two layers more,
+/// wherever it is scrolled to. The places leave room for any height: none is
+/// over or under the middle table.
+pub(super) const WINDOW: usize = ALL_COLUMNS;
 /// The columns in sight of a related table that has more than one over this;
 /// with the line that counts the rest, six layers. The places ([`places`])
 /// have room for no more.
@@ -600,7 +602,7 @@ mod tests {
     /// lines follow the grid, and the plane never cuts a layer.
     #[test]
     fn everything_stands_on_the_grids_crossings() {
-        for columns in [1, 2, 8, 14, 200] {
+        for columns in [1, 2, 8, 19, 20, 21, 200] {
             let names = (0..columns).map(|n| MapColumn::new(format!("c{n}"), "text"));
             let map = MapTable::new("t").columns(names).points_to_itself("c0", "c0");
             let map = (0..PLACES_OF_A_SIDE + 1).fold(map, |map, n| {
@@ -729,7 +731,7 @@ mod tests {
     fn all_places_are_in_sight_at_once() {
         use super::super::sight::{Pane, Wanted};
         for sides in [(20, 20), (37, 3), (3, 37)] {
-            let plan = Plan::new(&surrounded(14, sides, |_| 9), 0, None);
+            let plan = Plan::new(&surrounded(200, sides, |_| 9), 0, None);
             let pane = Pane { wide: 1150., tall: 700., base: 1. };
             let sight = Wanted::All.sight(plan.half, pane);
             let (left, top, right, bottom) = sight.frame(pane);
@@ -739,13 +741,38 @@ mod tests {
         }
     }
 
+    /// However many columns the middle table has, the others stand where they
+    /// stood, beside it with their lines, and it is whole and readable at
+    /// first in a pane of 1,150 by 700.
+    #[test]
+    fn a_taller_middle_moves_nothing_and_covers_nothing() {
+        use super::super::sight::{Pane, Wanted};
+        let standing = |plan: &Plan| plan.others.iter().map(|o| o.block.at).collect::<Vec<_>>();
+        let first = standing(&Plan::new(&surrounded(0, (20, 20), |_| 9), 0, None));
+        for columns in (1..=ALL_COLUMNS + 1).chain([200]) {
+            let plan = Plan::new(&surrounded(columns, (20, 20), |_| 9), 0, None);
+            assert_eq!(plan.main.layers.len(), if columns > ALL_COLUMNS { WINDOW + 2 } else { columns });
+            assert_eq!(standing(&plan), first, "{columns} columns");
+            let (left, top, right, bottom) = plan.main.frame();
+            for (l, _, r, _) in plan.others.iter().map(|o| o.block.frame()) {
+                assert!(r + 30. < left || l > right + 30., "{columns} columns: a block over or under the table");
+            }
+            for bend in plan.lines.iter().flat_map(|l| &l.path[1..l.path.len() - 1]) {
+                assert!(flat(*bend).0.abs() > right + 14., "{columns} columns: a line behind the table");
+            }
+            let seen = Wanted::First.sight(plan.half, Pane { wide: 1150., tall: 700., base: 1. });
+            let sight = seen.frame(Pane { wide: 1150., tall: 700., base: 1. });
+            assert!(seen.zoom >= 0.75 && left > sight.0 && top > sight.1 && right < sight.2 && bottom < sight.3, "{columns} columns at {}", seen.zoom);
+        }
+    }
+
     /// Whatever their number and heights, no two blocks touch as they are
     /// drawn, no line runs under a table it doesn't belong to, and each
     /// arrives with room for its bend and its arrow head. Fewer tables stand
     /// in the first of the same places, so the full map stands for them.
     #[test]
     fn blocks_and_lines_keep_clear_of_each_other() {
-        for (middle, sides) in [(1, (37, 3)), (14, (20, 20)), (200, (3, 37))] {
+        for (middle, sides) in [(1, (37, 3)), (20, (20, 20)), (200, (3, 37))] {
             for (what, columns) in [("tall", [9, 9, 9, 9, 9]), ("mixed", [2, 9, 4, 6, 1]), ("mixed", [9, 1, 9, 3, 7])] {
                 let plan = Plan::new(&surrounded(middle, sides, |n| columns[n % 5]), 0, None);
                 assert_eq!(plan.others.len(), PLACES);
@@ -803,7 +830,22 @@ mod tests {
         }
         // Scrolling, a table is as tall at its ends as between them.
         let map = surrounded(200, (0, 0), |_| 0);
-        assert!([0, 1, 90, 188].into_iter().all(|top| Plan::new(&map, top, None).main.layers.len() == ALL_COLUMNS));
+        assert!([0, 1, 90, 180].into_iter().all(|top| Plan::new(&map, top, None).main.layers.len() == WINDOW + 2));
+    }
+
+    /// Twenty columns stand in full. Of one more, twenty are in sight, between
+    /// the lines that count the rest.
+    #[test]
+    fn twenty_columns_stand_before_any_is_hidden() {
+        let rows = |columns: usize, top: usize| {
+            let plan = Plan::new(&surrounded(columns, (0, 0), |_| 0), top, None);
+            (plan.scrolls, plan.main.layers.iter().map(|l| l.left.to_string()).collect::<Vec<_>>())
+        };
+        let named = |from: usize, to: usize| (from..to).map(|n| format!("c{n}")).collect::<Vec<_>>();
+        assert_eq!(rows(20, 0), (false, named(0, 20)));
+        for (top, above, below) in [(0, "from the first", "1 more below"), (1, "1 more above", "to the last")] {
+            assert_eq!(rows(21, top), (true, [vec![above.to_string()], named(top, top + 20), vec![below.to_string()]].concat()));
+        }
     }
 
     /// Up to six columns are shown whole, of more five and how many are left.
@@ -818,7 +860,8 @@ mod tests {
         assert_eq!(left(0), ["c0", "c1", "c2", "c3", "c4", "c5"]);
         assert_eq!(left(1), ["c0", "c1", "c2", "c3", "c4", "2 more"]);
         assert_eq!(striped(&plan.others[1].block), ["c1", "c3"], "the count is no column");
-        assert_eq!(striped(&plan.main), ["c1", "c3", "c5", "c7", "c9", "c11"]);
-        assert_eq!(striped(&Plan::new(&map, 1, None).main), ["c1", "c3", "c5", "c7", "c9", "c11"], "scrolled by one, the same columns");
+        let odd: Vec<String> = (1..20).step_by(2).map(|n| format!("c{n}")).collect();
+        assert_eq!(striped(&plan.main), odd);
+        assert_eq!(striped(&Plan::new(&map, 1, None).main), odd, "scrolled by one, the same columns");
     }
 }

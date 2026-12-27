@@ -54,7 +54,7 @@ pub const SCHEMA_MAP: Board = Board {
         EntryPoint { place: "a click or Space on a related table (proposal)", opens: "nothing: it is chosen", new: true },
         EntryPoint { place: "a double click or ↵ on a related table, its row in the list (proposal)", opens: "that table's own schema tab", new: true },
         EntryPoint { place: "\"4 more tables\" (proposal)", opens: "the list, at that side's tables", new: true },
-        EntryPoint { place: "the wheel over the columns; ↑ ↓, Page Up and Down, Home, End with the keyboard on them (proposal)", opens: "nothing: scrolls the columns of a table with more than 14", new: true },
+        EntryPoint { place: "the wheel over the columns; ↑ ↓, Page Up and Down, Home, End with the keyboard on them (proposal)", opens: "nothing: scrolls the columns of a table with more than 20", new: true },
         EntryPoint { place: "⌘F, or typing with the keyboard on the columns (proposal)", opens: "find a column", new: true },
         EntryPoint { place: "⌘[ and ⌘]", opens: "unchanged: the tabs visited", new: false },
         EntryPoint { place: "F2 and Rename in menus and the palette", opens: "off, as for a table tab", new: false },

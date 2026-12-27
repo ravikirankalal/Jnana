@@ -47,7 +47,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 A table's place is given once and kept: the tables it points to in column order, the others with the table's own schema first, then by how often they are opened, then by name.
 
-**Tall tables.** Up to 14 columns stand in full. With more, 12 are in sight and the rest scroll through; nothing else moves. The last two before an end with more behind it fade, a chosen key column never does. "94 more above" and "94 more below" name the key columns that are out of sight.
+**Tall tables.** Up to 20 columns stand in full (the user, 27 Dec 2026; before, 14). With more, 20 are in sight between two lines that count the rest, 22 layers wherever it is scrolled to, and the rest scroll through; nothing else moves. The other tables stand beside the middle one, never over or under it, so their places are the same for every height and none moves while columns are read. The last two before an end with more behind it fade, a chosen key column never does. "94 more above" and "94 more below" name the key columns that are out of sight.
 - The wheel scrolls the columns only once the pointer has been moved onto them; the outline and the scroll mark then turn lapis. Elsewhere it moves the map.
 - A turn of the wheel stays with what it began on. Columns that reach their end stop there; the next turn, begun at the end, moves the map.
 - With the keyboard on the columns ↑ ↓, Page Up and Down, Home and End scroll them; ⌘F or typing finds a column and brings its row into sight. The position is kept while the tab is open.

@@ -948,15 +948,17 @@ mod tests {
             None => tall("map").into_any_element(),
         });
         finding.set(Some("nothing_like_it"));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 12 in sight"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 20 in sight"));
         finding.set(Some("c150"));
         harness::look(cx, window, |window, _| {
-            assert_eq!(stack_said(window), "budget, 200 columns, 146 to 157 in sight");
+            assert_eq!(stack_said(window), "budget, 200 columns, 142 to 161 in sight");
             assert_eq!(harness::labels(window), ["budget.c150 numeric"]);
         });
         harness::act(cx, window, |window, cx| window.click("map-columns", cx));
         harness::act(cx, window, |window, cx| window.press("home", cx));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 12 in sight"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 20 in sight"));
+        harness::act(cx, window, |window, cx| window.press("pagedown", cx));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 19 to 38 in sight", "two are still there"));
     }
 
     /// A place its owner keeps is still there after the map was out of sight.
@@ -976,7 +978,7 @@ mod tests {
             harness::look(cx, window, |window, _| assert_eq!(window.try_find("map-columns").is_some(), now));
         }
         harness::look(cx, window, |window, _| {
-            assert_eq!(stack_said(window), "budget, 200 columns, 95 to 106 in sight");
+            assert_eq!(stack_said(window), "budget, 200 columns, 91 to 110 in sight");
             assert_eq!(harness::labels(window), ["budget.reviewer_id → staff.id"]);
         });
     }
@@ -999,7 +1001,7 @@ mod tests {
             });
             SchemaMap::new("map", table).starts_at(40).into_any_element()
         });
-        for total in (0..=16).chain([1_000]) {
+        for total in (0..=22).chain([1_000]) {
             count.set(total);
             harness::look(cx, window, |window, _| {
                 assert!(window.find("map-out-more").label().is_some_and(|l| l.starts_with("81 more tables")), "nineteen a side and the rest");
@@ -1049,13 +1051,13 @@ mod tests {
     /// moves the map.
     #[gpui_kit::test]
     fn the_wheel_moves_the_map_or_the_columns_never_both(cx: &mut TestAppContext) {
-        let window = harness::mount_sized(cx, 900., 700., |_, _| tall("map").starts_at(186).into_any_element());
+        let window = harness::mount_sized(cx, 900., 700., |_, _| tall("map").starts_at(178).into_any_element());
         let before = harness::look(cx, window, |window, _| bounds(window, "map-columns"));
         let down = ScrollDelta::Pixels(point(px(0.), px(-70.)));
         for _ in 0..2 {
             harness::act(cx, window, |window, cx| window.scroll("map-columns", down, cx));
             harness::look(cx, window, |window, _| {
-                assert_eq!(stack_said(window), "budget, 200 columns, 189 to 200 in sight");
+                assert_eq!(stack_said(window), "budget, 200 columns, 181 to 200 in sight");
                 assert_eq!(bounds(window, "map-columns"), before, "one turn is for the columns alone");
             });
         }
@@ -1065,7 +1067,7 @@ mod tests {
         harness::act(cx, window, |window, cx| window.scroll("map-out-0", ScrollDelta::Pixels(point(px(30.), px(70.))), cx));
         harness::look(cx, window, |window, _| {
             assert!(moved(before, bounds(window, "map-columns"), (30., 0.)));
-            assert_eq!(stack_said(window), "budget, 200 columns, 189 to 200 in sight");
+            assert_eq!(stack_said(window), "budget, 200 columns, 181 to 200 in sight");
         });
     }
 
@@ -1213,18 +1215,18 @@ mod tests {
     #[gpui_kit::test]
     fn the_column_under_the_pointer_is_said_in_full(cx: &mut TestAppContext) {
         let window = harness::mount_sized(cx, 900., 700., |_, _| tall("map").starts_at(3).into_any_element());
-        // The middle of the block's box: the fifth layer, under the words over
+        // The middle of the block's box: the ninth layer, under the words over
         // the columns.
         harness::act(cx, window, |window, cx| window.hover("map-columns", cx));
-        harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["budget.c6 numeric"]));
+        harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["budget.c10 numeric"]));
         harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-25.))), cx));
-        harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["budget.c7 numeric"], "the row stays under the pointer, the columns move"));
+        harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["budget.c11 numeric"], "the row stays under the pointer, the columns move"));
         // A related table's middle is on its top face.
         harness::act(cx, window, |window, cx| window.hover("map-out-0", cx));
         harness::look(cx, window, |window, _| assert!(harness::labels(window).is_empty()));
     }
 
-    /// A tall table shows twelve columns at a time: the wheel over it scrolls
+    /// A tall table shows twenty columns at a time: the wheel over it scrolls
     /// them and stops at the ends, nothing else moves, and choosing a table
     /// brings its key column to stand on the plane, or as near as the ends
     /// allow.
@@ -1232,20 +1234,20 @@ mod tests {
     fn a_tall_tables_columns_scroll_in_place(cx: &mut TestAppContext) {
         let window = harness::mount_sized(cx, 900., 700., |_, _| tall("map").starts_at(94).into_any_element());
         let before = harness::look(cx, window, |window, _| {
-            assert_eq!(stack_said(window), "budget, 200 columns, 95 to 106 in sight");
+            assert_eq!(stack_said(window), "budget, 200 columns, 95 to 114 in sight");
             (window.find("map-columns").bounds(), window.find("map-out-0").bounds())
         });
         harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-70.))), cx));
         harness::look(cx, window, |window, _| {
-            assert_eq!(stack_said(window), "budget, 200 columns, 98 to 109 in sight");
+            assert_eq!(stack_said(window), "budget, 200 columns, 98 to 117 in sight");
             assert_eq!((window.find("map-columns").bounds(), window.find("map-out-0").bounds()), before, "only the columns moved");
         });
         harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-90_000.))), cx));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 189 to 200 in sight"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 181 to 200 in sight"));
         harness::act(cx, window, |window, cx| window.click("map-out-0", cx));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 12 in sight", "centre_id is the second column"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 20 in sight", "centre_id is the second column"));
         harness::act(cx, window, |window, cx| window.click("map-out-1", cx));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 95 to 106 in sight", "reviewer_id, the hundredth, is the last over the plane"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 91 to 110 in sight", "reviewer_id, the hundredth, is the last over the plane"));
     }
 
     /// Of forty tables each has a place, all in sight at ⌘0; of more on a side
