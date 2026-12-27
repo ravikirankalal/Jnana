@@ -654,9 +654,8 @@ impl Workspace {
             .child(div().flex_none().ml(rems(-4. / 15.)).child(self.new_tab_menu_button(cx)));
         // Always the bar's suffix, never inside the scrolling list: the strip
         // is as wide as its tabs, so with room the buttons still follow the
-        // last tab, and with none they stay in sight. Inside the list the
-        // scroll clipped them, so the "+"'s label (which slides out on
-        // hover) was cut off at the strip's edge and never showed.
+        // last tab, and with none they stay in sight (inside the list the
+        // scroll clipped them).
         let commands = h_flex().flex_none().child(new_buttons);
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             // Large tabs: 36px in the 38px bar (decision 9).

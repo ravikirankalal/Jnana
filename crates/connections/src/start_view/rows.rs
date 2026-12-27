@@ -370,7 +370,7 @@ pub(super) fn row(row: &Row, lit: bool, tag: bool, menu_open: bool, cx: &mut Con
     };
     let more = lit.then(|| {
         let (view, opened) = (view.clone(), view.clone());
-        IconButton::in_bar_end(key(&row_id, "more"), AppIcon::More, format!("More for {name}"))
+        IconButton::in_bar(key(&row_id, "more"), AppIcon::More, format!("More for {name}"))
             .pressed(menu_open)
             .expanded(menu_open)
             .on_menu_open_change(move |open, _, cx| {

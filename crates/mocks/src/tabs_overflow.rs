@@ -167,9 +167,9 @@ fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
         let icon = if side == "left" { AppIcon::Back } else { AppIcon::Forward };
         let key = SharedString::from(format!("{id}-{side}-arrow"));
         if n > 0 {
-            IconButton::in_bar_end(key, icon, more(n, side)).on_click(|_, _, _| {}).into_any_element()
+            IconButton::in_bar(key, icon, more(n, side)).on_click(|_, _, _| {}).into_any_element()
         } else {
-            IconButton::in_bar_end(key, icon, format!("Scroll tabs {side}")).disabled_because(format!("no tabs hidden on the {side}")).into_any_element()
+            IconButton::in_bar(key, icon, format!("Scroll tabs {side}")).disabled_because(format!("no tabs hidden on the {side}")).into_any_element()
         }
     };
     h_flex()
@@ -199,8 +199,8 @@ fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
             Indicator::Count => right_edge,
             Indicator::Fade => None,
         })
-        .child(IconButton::in_bar_end(SharedString::from(format!("{id}-new")), AppIcon::Add, "New query tab"))
-        .child(IconButton::in_bar_end(SharedString::from(format!("{id}-list")), AppIcon::TabList, "Tab list"))
+        .child(IconButton::in_bar(SharedString::from(format!("{id}-new")), AppIcon::Add, "New query tab"))
+        .child(IconButton::in_bar(SharedString::from(format!("{id}-list")), AppIcon::TabList, "Tab list"))
         .into_any_element()
 }
 

@@ -469,7 +469,7 @@ fn log(p: &str, end: End, steps: StepLog, cx: &App) -> AnyElement {
             .gap_1()
             .items_center()
             .child(small(key(p, "copy-details"), "Copy details"))
-            .child(IconButton::in_bar_end(key(p, "hide"), AppIcon::Expanded, "Hide steps"))
+            .child(IconButton::in_bar(key(p, "hide"), AppIcon::Expanded, "Hide steps"))
     };
     let head = match end {
         // The time is said from the first second on.
@@ -591,8 +591,8 @@ fn header(p: &str, foot: &Foot, cx: &App) -> AnyElement {
         band = band.child(h_flex().gap_1p5().items_center().child(dot).child(Label::new(words).id(key(p, "open")).text_xs().text_color(cx.theme().muted_foreground)));
     }
     band.child(div().flex_1())
-        .child(IconButton::in_bar_end(key(p, "more"), AppIcon::More, "More"))
-        .child(IconButton::in_bar_end(key(p, "close"), AppIcon::Close, "Close"))
+        .child(IconButton::in_bar(key(p, "more"), AppIcon::More, "More"))
+        .child(IconButton::in_bar(key(p, "close"), AppIcon::Close, "Close"))
         .into_any_element()
 }
 

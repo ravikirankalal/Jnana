@@ -181,10 +181,10 @@ fn panel(id: &'static str, open: Vec<AnyElement>, open_meta: &'static str, all: 
     };
     let bar = ListRow::new(ids[0], "Connections")
         .heading()
-        .trailing(IconButton::in_bar_end(format!("{id}-filter"), AppIcon::Filter, "Filter"))
-        .trailing(IconButton::in_bar_end(format!("{id}-new"), AppIcon::Add, "New connection"))
-        .trailing(IconButton::in_bar_end(format!("{id}-group"), AppIcon::NewGroup, "New group"))
-        .trailing(IconButton::in_bar_end(format!("{id}-look"), AppIcon::Refresh, "Look for databases"));
+        .trailing(IconButton::in_bar(format!("{id}-filter"), AppIcon::Filter, "Filter"))
+        .trailing(IconButton::in_bar(format!("{id}-new"), AppIcon::Add, "New connection"))
+        .trailing(IconButton::in_bar(format!("{id}-group"), AppIcon::NewGroup, "New group"))
+        .trailing(IconButton::in_bar(format!("{id}-look"), AppIcon::Refresh, "Look for databases"));
     let has_open = !open.is_empty();
     v_flex()
         .id(id)

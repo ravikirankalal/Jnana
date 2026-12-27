@@ -351,14 +351,14 @@ impl QueryTab {
                 h_flex()
                     .gap_1()
                     .child(
-                        IconButton::in_bar_end("table-retry", AppIcon::Refresh, "Retry")
+                        IconButton::in_bar("table-retry", AppIcon::Refresh, "Retry")
                             .primary()
                             .tooltip(retry_tip)
                             .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.retry_table_load(window, cx))),
                     )
                     .child(
-                        IconButton::in_bar_end("table-copy-error", AppIcon::Copy, "Copy error")
+                        IconButton::in_bar("table-copy-error", AppIcon::Copy, "Copy error")
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                     ),
             )

@@ -112,9 +112,9 @@ fn path(id: &'static str, table: &'static str, cx: &App) -> AnyElement {
         .border_color(theme.border)
         .child(Label::new(format!("shop / public / {table}")).id(part(id, "path")).text_sm().text_color(theme.muted_foreground))
         .child(div().flex_1())
-        .child(IconButton::in_bar_end(part(id, "schema"), AppIcon::SchemaMap, "Show schema").on_click(|_, _, _| {}))
+        .child(IconButton::in_bar(part(id, "schema"), AppIcon::SchemaMap, "Show schema").on_click(|_, _, _| {}))
         .child(
-            IconButton::in_bar_end(part(id, "as-query"), AppIcon::Query, "Open as query")
+            IconButton::in_bar(part(id, "as-query"), AppIcon::Query, "Open as query")
                 .hue(Accent::TabQuery)
                 .tooltip("Open as query · the table query in a new query tab, not run")
                 .on_click(|_, _, _| {}),
@@ -143,7 +143,7 @@ fn commands(id: &'static str, edit: Edit, copied: Option<&'static str>) -> AnyEl
 /// The commands, or without `all` the two that stay longest where the bar is
 /// narrow: Edit and Copy.
 fn command_row(id: &'static str, edit: Edit, copied: Option<&'static str>, all: bool) -> AnyElement {
-    let button = || IconButton::in_bar_end(part(id, "edit"), AppIcon::Write, "Edit").shortcut(Box::new(ToggleEditMode), Some(QUERY_CONTEXT)).on_click(|_, _, _| {});
+    let button = || IconButton::in_bar(part(id, "edit"), AppIcon::Write, "Edit").shortcut(Box::new(ToggleEditMode), Some(QUERY_CONTEXT)).on_click(|_, _, _| {});
     let edit = match edit {
         Edit::Off => Some(button().tooltip("Edit rows").pressed(false)),
         Edit::On => Some(button().tooltip("Leave edit mode").pressed(true)),
@@ -151,15 +151,15 @@ fn command_row(id: &'static str, edit: Edit, copied: Option<&'static str>, all: 
         Edit::None => None,
     };
     let copy = match copied {
-        Some(what) => IconButton::in_bar_end(part(id, "copy"), AppIcon::Copied, what).tone(Tone::Success).on_click(|_, _, _| {}),
-        None => IconButton::in_bar_end(part(id, "copy"), AppIcon::Copy, "Copy").shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT)).on_click(|_, _, _| {}),
+        Some(what) => IconButton::in_bar(part(id, "copy"), AppIcon::Copied, what).tone(Tone::Success).on_click(|_, _, _| {}),
+        None => IconButton::in_bar(part(id, "copy"), AppIcon::Copy, "Copy").shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT)).on_click(|_, _, _| {}),
     };
     h_flex()
         .gap_1()
         .items_center()
         .children(edit)
         .children(all.then(|| {
-            IconButton::in_bar_end(part(id, "raw"), AppIcon::RawText, "Raw")
+            IconButton::in_bar(part(id, "raw"), AppIcon::RawText, "Raw")
                 .tooltip("Show raw results")
                 .pressed(false)
                 .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
@@ -170,7 +170,7 @@ fn command_row(id: &'static str, edit: Edit, copied: Option<&'static str>, all: 
             menu.label("Copy as").item(PopupMenuItem::new("TSV")).item(PopupMenuItem::new("CSV").checked(true)).item(PopupMenuItem::new("JSON"))
         }))
         .children(all.then(|| {
-            IconButton::in_bar_end(part(id, "export"), AppIcon::Export, "Export…")
+            IconButton::in_bar(part(id, "export"), AppIcon::Export, "Export…")
                 .dropdown_menu(|menu, _, _| menu.item(PopupMenuItem::new("CSV file")).item(PopupMenuItem::new("JSON file")))
         }))
         .into_any_element()
@@ -189,7 +189,7 @@ fn query(id: &'static str, sql: &'static str, open: bool, window: &mut Window, c
                 cx.notify();
             });
         })
-        .views(IconButton::in_bar_end(part(id, "views"), AppIcon::History, "Views"))
+        .views(IconButton::in_bar(part(id, "views"), AppIcon::History, "Views"))
         .add(IconButton::labelled(part(id, "add"), AppIcon::Add, "Filter"))
         .limit(Some("500".into()), choices, |_, _, _| {})
         .run(false, |_, _, _| {})

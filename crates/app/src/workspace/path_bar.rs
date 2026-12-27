@@ -129,11 +129,11 @@ impl Workspace {
                 .gap_1()
                 .items_center()
                 .child(
-                    IconButton::in_bar_end("show-schema", AppIcon::SchemaMap, "Show schema")
+                    IconButton::in_bar("show-schema", AppIcon::SchemaMap, "Show schema")
                         .on_click(self.listener_for(ShellCommand::ShowSchema, cx)),
                 )
                 .child(
-                    IconButton::in_bar_end("open-as-query", AppIcon::Query, "Open as query")
+                    IconButton::in_bar("open-as-query", AppIcon::Query, "Open as query")
                         .hue(jnana_ui::Accent::TabQuery)
                         .tooltip("Open as query · the table query in a new query tab, not run")
                         .on_click(cx.listener(|this, _, window, cx| this.open_as_query(window, cx))),

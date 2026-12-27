@@ -477,8 +477,8 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 ## Table tab parts (phase 22, board DS22)
 
-- Where the commands stand (phase 36, board `table-result-bar`, replacing TT3's path row): Edit, Raw, Copy with ▾ and Export… at the right end of the result's tabs; run time, find and what was copied on the line under the rows; Show schema and Open as query in the path row. A table tab's buttons are `IconButton::in_bar_end`: no label slides out, and Copy turns into a green tick.
-- Bar buttons (`IconButton::in_bar`) are 24 px squares, icon only. The label slides out (`RevealLabel`) on hover or focus: 120 ms hover intent, 150 ms ease-out, 100 ms back; with reduced motion it shows without sliding. Name and shortcut sit in the tooltip; a disabled button gives its reason there.
+- Where the commands stand (phase 36, board `table-result-bar`, replacing TT3's path row): Edit, Raw, Copy with ▾ and Export… at the right end of the result's tabs; run time, find and what was copied on the line under the rows; Show schema and Open as query in the path row. Copy turns into a green tick.
+- Bar buttons (`IconButton::in_bar`, every bar and panel head) are 24 px squares, icon only, and never change size: no label slides out. Name and shortcut sit in the tooltip (the kit's usual delay); a disabled button gives its reason there.
 - Foreign keys (board `foreign-keys`): a key column's header says where it leads after its type; cells at rest carry nothing, and the pointed and the selected one show an arrow at the left end (⌄ where rows point to the value). Once a key is followed, a trail over the query names each table on the way.
 - The docked Activity panel is gone (phase 29, below).
 - The query block (`QueryBar`, board `table-query-bar`) sits above the tab row: the table query read-only in SQL colours, with no label, box or caret, over its controls; one hairline under the block. Run's dot is the one "not yet run" mark.

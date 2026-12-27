@@ -44,7 +44,7 @@ fn end(id: &'static str, shown: Shown, edit: Edit, folded: bool, cx: &App) -> An
         Shown::EditAndCopy => Some(command_row(id, edit, None, false)),
         Shown::InMenu | Shown::Nothing => None,
     };
-    let more = IconButton::in_bar_end(part(id, "options"), AppIcon::More, "Panel options").dropdown_menu(move |menu, _, _| {
+    let more = IconButton::in_bar(part(id, "options"), AppIcon::More, "Panel options").dropdown_menu(move |menu, _, _| {
         let menu = if shown == Shown::InMenu { menu.item(PopupMenuItem::new("Edit rows")).item(PopupMenuItem::new("Copy")) } else { menu };
         let menu = match shown {
             Shown::EditAndCopy | Shown::InMenu => menu.item(PopupMenuItem::new("Show raw results")).item(PopupMenuItem::new("Export…")).separator(),
@@ -64,8 +64,8 @@ fn end(id: &'static str, shown: Shown, edit: Edit, folded: bool, cx: &App) -> An
         .children(commands)
         .children(hairline)
         .child(more)
-        .child(IconButton::in_bar_end(part(id, "size"), AppIcon::Maximize, "Maximize panel").shortcut(Box::new(MaximizeOutput), None).on_click(|_, _, _| {}))
-        .child(IconButton::in_bar_end(part(id, "fold"), icon, label).shortcut(Box::new(ToggleOutput), None).on_click(|_, _, _| {}))
+        .child(IconButton::in_bar(part(id, "size"), AppIcon::Maximize, "Maximize panel").shortcut(Box::new(MaximizeOutput), None).on_click(|_, _, _| {}))
+        .child(IconButton::in_bar(part(id, "fold"), icon, label).shortcut(Box::new(ToggleOutput), None).on_click(|_, _, _| {}))
         .into_any_element()
 }
 

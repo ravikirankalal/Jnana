@@ -79,11 +79,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "named", "loading", "on_menu_open_change"],
-    ),
-    (
-        "IconButton::in_bar_end",
-        &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change", "hue", "tone", "primary", "dot", "dot_says"],
+        &["primary", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "tone", "named", "loading", "on_menu_open_change"],
     ),
     (
         "IconButton::in_title_bar",
@@ -102,7 +98,6 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("IconButton::brand_in_rail", &["pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("CountBadge::new", &["in_row"]),
-    ("RevealLabel::new", &["out", "strong", "hue"]),
     ("ColumnHeader::new", &["points_to", "pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
     ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
     ("docked_split", &["panel"]),

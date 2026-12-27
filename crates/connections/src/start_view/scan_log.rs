@@ -94,7 +94,7 @@ fn buttons(running: bool) -> AnyElement {
 
 fn fold(open: bool, cx: &mut Context<StartView>) -> IconButton {
     let (icon, label) = if open { (AppIcon::Expanded, "Hide places") } else { (AppIcon::Collapsed, "Show places") };
-    IconButton::in_bar_end("start-fold", icon, label).expanded(open).on_click(cx.listener(move |this, _, _, cx| this.fold_log(!open, cx)))
+    IconButton::in_bar("start-fold", icon, label).expanded(open).on_click(cx.listener(move |this, _, _, cx| this.fold_log(!open, cx)))
 }
 
 fn promise() -> Caption {

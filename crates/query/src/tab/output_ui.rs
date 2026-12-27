@@ -241,17 +241,17 @@ impl QueryTab {
         // Copies as last chosen; just after, a tick (the words stand under
         // the rows).
         let copy = match &self.copied {
-            Some((said, _)) => jnana_ui::system::IconButton::in_bar_end("copy-results", AppIcon::Copied, said.clone())
+            Some((said, _)) => jnana_ui::system::IconButton::in_bar("copy-results", AppIcon::Copied, said.clone())
                 .tone(jnana_ui::Tone::Success)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.copied = None;
                     cx.notify();
                 })),
-            None => jnana_ui::system::IconButton::in_bar_end("copy-results", AppIcon::Copy, "Copy")
+            None => jnana_ui::system::IconButton::in_bar("copy-results", AppIcon::Copy, "Copy")
                 .shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, window, cx| this.copy_results(None, CopyScope::Remembered, window, cx))),
         };
-        let export = jnana_ui::system::IconButton::in_bar_end("export", AppIcon::Export, "Export…");
+        let export = jnana_ui::system::IconButton::in_bar("export", AppIcon::Export, "Export…");
         let export = if self.exporting { export.disabled_because("exporting") } else { export };
         let entity = cx.entity().downgrade();
         let export = export.dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
@@ -271,7 +271,7 @@ impl QueryTab {
             .items_center()
             .children(edit)
             .child(
-                jnana_ui::system::IconButton::in_bar_end("raw-results", AppIcon::RawText, "Raw")
+                jnana_ui::system::IconButton::in_bar("raw-results", AppIcon::RawText, "Raw")
                     .pressed(raw)
                     .tooltip(if raw { "Show the grid" } else { "Show raw results" })
                     .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))

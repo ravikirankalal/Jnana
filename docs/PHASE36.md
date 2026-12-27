@@ -2,9 +2,9 @@
 
 Board `table-result-bar` (`crates/mocks/src/table_result_bar.rs`). **Approved 27 Dec 2026** (the user: "Looks right").
 
-**Built** in the table tab: the commands on the result's tabs (`QueryTab::result_commands`, one builder that a query tab can use too), the line under the rows, and the table tab's buttons at a fixed size.
+**Built** in the table tab: the commands on the result's tabs (`QueryTab::result_commands`, one builder that a query tab can use too) and the line under the rows.
 
-The user then said yes to both open questions: a query tab's commands move up too ([next section](#the-query-tab-waits-for-the-look), **waits for the look**), and no label slides anywhere (being taken out).
+The user then said yes to both open questions. **Built:** one fixed-size bar button everywhere (the list below), so no label slides out anywhere. A query tab's commands move up too ([next section](#the-query-tab-waits-for-the-look), **waits for the look**).
 
 The user, 27 Dec 2026:
 

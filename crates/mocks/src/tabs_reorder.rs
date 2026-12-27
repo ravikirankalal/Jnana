@@ -231,7 +231,7 @@ fn strip(scope: &str, choice: Choice, spot: Spot, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let titles: &[&'static str] = if spot.scrolling { &LONG } else { &TITLES };
     let row = tabs_row(scope, choice, spot, titles, cx);
-    let plus = IconButton::in_bar_end(SharedString::from(format!("{scope}-new")), AppIcon::Add, "New query tab");
+    let plus = IconButton::in_bar(SharedString::from(format!("{scope}-new")), AppIcon::Add, "New query tab");
     let body = if spot.scrolling {
         let offset = 1.5;
         let (left, right) = hidden(offset, titles.len());
