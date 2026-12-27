@@ -5,8 +5,10 @@
 //! sent, so it has the grid's look for "typed and not run": a changed cell and
 //! an added line are dashed, a dropped line stays, struck through, and each
 //! says in its margin what will happen to it. Only the lines in view are
-//! built. It takes the height its lines need, scrolls when there is less, and
-//! its last line offers more.
+//! built, and the one typed into: its field lives on out of view, and typing
+//! brings it back. It takes the height its lines need, scrolls when there is
+//! less, and its last line offers more. Where the order can be changed, lines
+//! are dragged by their margin, which shows so under the pointer.
 //!
 //! Not here: what the changes run as (`ChangePlan`), the values offered under
 //! an open cell (`PickList`), the open field itself (given, in an `OpenCell`),
@@ -18,12 +20,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, relative, rems,
-    uniform_list,
+    AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
+    Point, Render, RenderOnce, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListDecoration,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rems, uniform_list,
 };
 
-use crate::system::{DiffKind, EditLook, IconButton, words};
+use crate::system::{DiffKind, EditLook, IconButton, TabDropMark, words};
 use crate::{Accent, AppIcon};
 
 /// A line's height and the margins' widths, in rem.
@@ -204,6 +206,44 @@ impl DraftRow {
 type Draws = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type OnCell = Rc<dyn Fn(usize, usize, usize, &mut Window, &mut App)>;
 type OnRow = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type OnMove = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
+
+/// Where a sheet is scrolled to and what it was last shown with.
+struct View {
+    scroll: UniformListScrollHandle,
+    selected: Option<(usize, usize)>,
+    /// While a line is dragged: the line it would land before, or their count.
+    gap: Option<usize>,
+}
+
+/// A line on its way to another place, and its ghost under the pointer.
+#[derive(Clone)]
+struct Dragged {
+    sheet: SharedString,
+    from: usize,
+    name: SharedString,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("draft-drag-ghost")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("Moving {}", self.name))
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_md()
+            .text_xs()
+            .text_color(theme.popover_foreground)
+            .child(self.name.clone())
+    }
+}
 
 /// What a drawn line needs of its sheet.
 #[derive(Clone)]
@@ -217,6 +257,7 @@ struct Lines {
     beneath: Option<Draws>,
     on_cell: Option<OnCell>,
     on_undo: Option<OnRow>,
+    on_move: Option<OnMove>,
 }
 
 #[derive(IntoElement)]
@@ -228,7 +269,7 @@ pub struct DraftSheet {
 
 impl DraftSheet {
     /// Parts: `{id}-row-{n}`, `{id}-cell-{n}-{c}`, `{id}-undo-{n}`,
-    /// `{id}-add-{n}`.
+    /// `{id}-add-{n}`, `{id}-grip-{n}`.
     pub fn new(id: impl Into<SharedString>, headings: Vec<(&'static str, DraftWidth)>, rows: Vec<DraftRow>) -> Self {
         let headings = headings.into_iter().map(|(words, width)| (words.into(), width)).collect();
         Self {
@@ -242,6 +283,7 @@ impl DraftSheet {
                 beneath: None,
                 on_cell: None,
                 on_undo: None,
+                on_move: None,
             },
             adds: Vec::new(),
             on_add: None,
@@ -260,13 +302,15 @@ impl DraftSheet {
         self
     }
 
-    /// The cell being typed into, drawn by `field` (an `OpenCell`).
+    /// The cell being typed into, drawn by `field` (an `OpenCell`). It stays
+    /// open, with the keyboard in it, while its line is scrolled out of view.
     pub fn open(mut self, row: usize, cell: usize, field: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
         self.lines.open = Some((row, cell, Rc::new(field)));
         self
     }
 
-    /// What is offered under the open cell (a `PickList`).
+    /// What is offered at the open cell (a `PickList`, which places itself),
+    /// while that is in view.
     pub fn beneath(mut self, list: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
         self.lines.beneath = Some(Rc::new(list));
         self
@@ -289,6 +333,27 @@ impl DraftSheet {
     pub fn on_undo(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.lines.on_undo = Some(Rc::new(handler));
         self
+    }
+
+    /// The lines can change places, by dragging one by its margin. Told the
+    /// line and the place it has afterwards. A line to be dropped stays put.
+    /// The screen has the keyboard, so it asks [`Self::moves`] of its keys.
+    pub fn on_move(mut self, handler: impl Fn(usize, usize, &mut Window, &mut App) + 'static) -> Self {
+        self.lines.on_move = Some(Rc::new(handler));
+        self
+    }
+
+    /// Which way a key moves the selected line: ⌥⇧↑ up (`-1`), ⌥⇧↓ down (`1`).
+    pub fn moves(event: &KeyDownEvent) -> Option<isize> {
+        let (key, with) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        if !with.alt || !with.shift || with.control || with.platform {
+            return None;
+        }
+        match key {
+            "up" => Some(-1),
+            "down" => Some(1),
+            _ => None,
+        }
     }
 
     /// One of the [`Self::add`]s was pressed, told its place among them.
@@ -329,17 +394,98 @@ fn value(cell: &DraftCell, struck: bool, cx: &App) -> gpui_kit::Div {
 }
 
 impl Lines {
-    /// The line's margin: what will happen to it, else its number.
-    fn margin(&self, ix: usize, row: &DraftRow, cx: &App) -> gpui_kit::Div {
-        let margin = h_flex().flex_none().w(rems(MARGIN)).justify_center();
-        match row.kind {
-            _ if row.refused => margin.text_color(cx.theme().danger).child(Icon::new(AppIcon::Error).xsmall()),
+    /// The line's margin: what will happen to it, else its number; under the
+    /// pointer, that it can be moved.
+    fn margin(&self, ix: usize, row: &DraftRow, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let mark = div();
+        let mark = match row.kind {
+            _ if row.refused => mark.text_color(cx.theme().danger).child(Icon::new(AppIcon::Error).xsmall()),
             Some(kind) => {
                 let (icon, tone, _) = kind.mark();
-                margin.text_color(tone.fg(cx)).child(Icon::new(icon).xsmall())
+                mark.text_color(tone.fg(cx)).child(Icon::new(icon).xsmall())
             }
-            None => margin.text_color(cx.theme().muted_foreground).children(self.numbered.then(|| (ix + 1).to_string())),
+            None => mark.text_color(muted).children(self.numbered.then(|| (ix + 1).to_string())),
+        };
+        let margin = h_flex().relative().flex_none().h_full().w(rems(MARGIN)).justify_center();
+        if !self.can_move(row) {
+            return margin.child(mark).into_any_element();
         }
+        let group = self.group(ix);
+        let name = self.name(row);
+        let keys = if cfg!(target_os = "macos") { "⌥⇧↑ ⌥⇧↓" } else { "Alt+Shift+Up, Alt+Shift+Down" };
+        let grip = div().absolute().inset_0().flex().items_center().justify_center().text_color(muted).child(Icon::new(AppIcon::SortIdle).xsmall());
+        margin
+            .id(SharedString::from(format!("{}-grip-{ix}", self.id)))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(format!("Move {name}"))
+            .cursor_grab()
+            .tooltip(move |window, cx| Tooltip::new(format!("Drag to move, or {keys}")).build(window, cx))
+            .on_drag(Dragged { sheet: self.id.clone(), from: ix, name }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .child(mark.group_hover(group.clone(), |mark| mark.invisible()))
+            .child(grip.invisible().group_hover(group, |grip| grip.visible()))
+            .into_any_element()
+    }
+
+    fn can_move(&self, row: &DraftRow) -> bool {
+        self.on_move.is_some() && row.kind != Some(DiffKind::Delete)
+    }
+
+    fn group(&self, ix: usize) -> SharedString {
+        format!("{}-line-{ix}", self.id).into()
+    }
+
+    /// What a line is called: its first words.
+    fn name(&self, row: &DraftRow) -> SharedString {
+        row.cells.iter().find(|cell| matches!(cell.value, Value::Words(_))).map(DraftCell::shown).unwrap_or_default()
+    }
+
+    /// Over a line, the place to drop another one: before it or after it, by
+    /// the half the pointer is in.
+    fn drop_place(&self, ix: usize, view: &Entity<View>, cx: &App) -> Option<AnyElement> {
+        let on_move = self.on_move.clone()?;
+        let (count, id) = (self.rows.len(), self.id.clone());
+        let (over, dropped) = (view.clone(), view.clone());
+        let gap = view.read(cx).gap.filter(|_| cx.has_active_drag());
+        // One line for a gap: over the line after it, or under the last.
+        let above = match gap {
+            Some(gap) if gap == ix => Some(true),
+            Some(gap) if gap == count && ix + 1 == count => Some(false),
+            _ => None,
+        };
+        let mark = above.map(|above| {
+            let label = format!("Drop here, {} {}", if above { "before" } else { "after" }, self.name(&self.rows[ix]));
+            TabDropMark::between_rows(format!("{id}-drop"), label, above)
+        });
+        let sheet = id.clone();
+        let place = div().absolute().inset_0().on_drag_move(move |event: &DragMoveEvent<Dragged>, _, cx| {
+            let (at, line) = (event.event.position, event.bounds);
+            if !line.contains(&at) || event.drag(cx).sheet != id {
+                return;
+            }
+            let gap = if at.y < line.center().y { ix } else { ix + 1 };
+            over.update(cx, |view, cx| {
+                // The next one comes into view, so a drag can go on past it.
+                let next = if gap > ix { (ix + 1).min(count - 1) } else { ix.saturating_sub(1) };
+                view.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                view.gap = Some(gap);
+                cx.notify();
+            });
+        })
+        .on_drop(move |dragged: &Dragged, window, cx| {
+            let gap = dropped.update(cx, |view, cx| {
+                cx.notify();
+                view.gap.take()
+            });
+            let Some(gap) = gap.filter(|_| dragged.sheet == sheet) else { return };
+            // Taken out first, it leaves the places after it one lower.
+            let to = if gap > dragged.from { gap - 1 } else { gap };
+            if to != dragged.from {
+                on_move(dragged.from, to, window, cx);
+            }
+        });
+        Some(place.children(mark).into_any_element())
     }
 
     fn cell(&self, ix: usize, at: usize, row: &DraftRow, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -374,11 +520,11 @@ impl Lines {
             .child(value(cell, struck, cx).when(open.is_some(), |v| v.invisible()))
             .children(wrong)
             .children(open.map(|field| div().absolute().inset_0().child(field)))
-            .children(beneath.map(|list| div().absolute().left_0().top(relative(1.)).child(list)))
+            .children(beneath)
             .into_any_element()
     }
 
-    fn line(&self, ix: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn line(&self, ix: usize, view: &Entity<View>, window: &mut Window, cx: &mut App) -> AnyElement {
         let row = &self.rows[ix];
         let verb = row.kind.map(|kind| match kind {
             DiffKind::Insert => "To be added. ",
@@ -414,10 +560,49 @@ impl Lines {
             .border_color(cx.theme().table_row_border)
             .children(look.and_then(|look| look.wash(cx)))
             .when_some(look.and_then(|look| look.ink(cx)).filter(|_| !row.refused), |line, ink| line.text_color(ink))
+            .group(self.group(ix))
             .child(self.margin(ix, row, cx))
             .children(cells)
             .children(undo)
+            .children(self.drop_place(ix, view, cx))
             .into_any_element()
+    }
+}
+
+/// Draws the open field while its line is out of view, away from the window:
+/// what isn't drawn loses the keyboard, and with it what was being typed. A
+/// key brings the line back.
+struct KeepsTheField {
+    lines: Lines,
+    scroll: UniformListScrollHandle,
+}
+
+impl UniformListDecoration for KeepsTheField {
+    fn compute(
+        &self,
+        visible: std::ops::Range<usize>,
+        _: Bounds<Pixels>,
+        _: Point<Pixels>,
+        _: Pixels,
+        _: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let Some((row, at, field)) = self.lines.open.as_ref().filter(|(row, ..)| !visible.contains(row)) else { return div().into_any_element() };
+        let (row, scroll) = (*row, self.scroll.clone());
+        let width = self.lines.headings.get(*at).map_or(DraftWidth::Word, |(_, width)| *width).rem();
+        let away = div()
+            .absolute()
+            .top_0()
+            .left(px(-10_000.))
+            .w(rems(width))
+            .h(rems(ROW))
+            .capture_key_down(move |_, window, _| {
+                scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                window.refresh();
+            })
+            .child(field(window, cx));
+        div().relative().size_full().child(away).into_any_element()
     }
 }
 
@@ -427,13 +612,13 @@ impl RenderOnce for DraftSheet {
         let (id, count, undoes) = (lines.id.clone(), lines.rows.len(), lines.on_undo.is_some());
         // A selection that moved comes into view; scrolling away from it is
         // the user's.
-        let view = window.use_keyed_state(SharedString::from(format!("{id}-view")), cx, |_, _| (UniformListScrollHandle::new(), None));
-        let (scroll, was) = view.read(cx).clone();
-        if lines.selected != was {
+        let view = window.use_keyed_state(SharedString::from(format!("{id}-view")), cx, |_, _| View { scroll: UniformListScrollHandle::new(), selected: None, gap: None });
+        let scroll = view.read(cx).scroll.clone();
+        if lines.selected != view.read(cx).selected {
             if let Some((row, _)) = lines.selected {
                 scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             }
-            view.update(cx, |view, _| view.1 = lines.selected);
+            view.update(cx, |view, _| view.selected = lines.selected);
         }
         let theme = cx.theme();
         let least = MARGIN + lines.headings.iter().map(|(_, width)| width.rem()).sum::<f32>() + if undoes { UNDO } else { 0. };
@@ -467,10 +652,12 @@ impl RenderOnce for DraftSheet {
                     })
                 }))
         });
+        let keeps = KeepsTheField { lines: lines.clone(), scroll: scroll.clone() };
         let list = (count > 0).then(|| {
             uniform_list(SharedString::from(format!("{id}-rows")), count, move |range, window, cx| {
-                range.map(|ix| lines.line(ix, window, cx)).collect::<Vec<_>>()
+                range.map(|ix| lines.line(ix, &view, window, cx)).collect::<Vec<_>>()
             })
+            .with_decoration(keeps)
             .track_scroll(&scroll)
             .w_full()
             .h(rems(ROW * count as f32))
@@ -493,8 +680,9 @@ impl RenderOnce for DraftSheet {
 mod tests {
     use std::cell::RefCell;
 
+    use gpui_kit::component::input::{Input, InputState};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, px};
+    use gpui_kit::{Focusable as _, Keystroke, ScrollDelta, TestAppContext, point, px};
 
     use super::*;
     use crate::system::{OpenCell, PickList, harness};
@@ -559,6 +747,92 @@ mod tests {
         harness::act(cx, window, |window, cx| window.click("cols-cell-3-1", cx));
         harness::act(cx, window, |window, cx| window.click("cols-add-0", cx));
         assert_eq!(*pressed.borrow(), [(3, 1), (999, 0)]);
+    }
+
+    fn long(count: usize) -> Vec<DraftRow> {
+        (0..count).map(|n| DraftRow::new(vec![DraftCell::text(format!("c{n}")), DraftCell::text("text"), DraftCell::tick(false), DraftCell::empty()])).collect()
+    }
+
+    /// Of two hundred lines only the ones in view are drawn, wherever the
+    /// sheet is scrolled to.
+    #[gpui_kit::test]
+    fn only_the_lines_in_view_are_drawn(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 700., 300., |_, _| {
+            v_flex().size_full().child(DraftSheet::new("cols", headings(), long(200)).add("New column")).into_any_element()
+        });
+        let drawn = |cx: &mut TestAppContext| {
+            harness::look(cx, window, |window, _| {
+                let lines: Vec<usize> = (0..200).filter(|n| window.try_find(SharedString::from(format!("cols-row-{n}"))).is_some()).collect();
+                (lines.len(), lines[0])
+            })
+        };
+        let (count, first) = drawn(cx);
+        // 300 px less the heading and the last line, at 26 px each.
+        assert!((8..=11).contains(&count) && first == 0, "{count} lines from {first}");
+        harness::act(cx, window, |window, cx| window.scroll("cols-cell-3-1", ScrollDelta::Pixels(point(px(0.), px(-2_600.))), cx));
+        let (count, first) = drawn(cx);
+        assert!((8..=11).contains(&count) && (90..=101).contains(&first), "{count} lines from {first}");
+    }
+
+    /// A field goes on taking what is typed when its line is scrolled away,
+    /// and typing brings the line back.
+    #[gpui_kit::test]
+    fn the_open_field_outlives_its_line_on_screen(cx: &mut TestAppContext) {
+        let kept = Rc::new(RefCell::new(None::<Entity<InputState>>));
+        let made = kept.clone();
+        let window = harness::mount_sized(cx, 700., 300., move |window, cx| {
+            let input = window.use_keyed_state("typed", cx, InputState::new);
+            *made.borrow_mut() = Some(input.clone());
+            let field = move |_: &mut Window, _: &mut App| OpenCell::new("open", Input::new(&input).appearance(false)).into_any_element();
+            v_flex().size_full().child(DraftSheet::new("cols", headings(), long(200)).selected(2, 1).open(2, 1, field)).into_any_element()
+        });
+        let input = kept.borrow().clone().expect("the field is drawn");
+        let value = |cx: &mut TestAppContext| input.read_with(cx, |input, _| input.value().to_string());
+        harness::act(cx, window, |window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+        harness::act(cx, window, |window, cx| window.input("num", cx));
+        harness::act(cx, window, |window, cx| window.scroll("cols-cell-5-1", ScrollDelta::Pixels(point(px(0.), px(-2_600.))), cx));
+        harness::look(cx, window, |window, cx| {
+            assert!(window.try_find("cols-row-2").is_none(), "scrolled away");
+            assert!(input.read(cx).focus_handle(cx).is_focused(window), "the keyboard is still in it");
+        });
+        assert_eq!(value(cx), "num");
+        harness::act(cx, window, |window, cx| window.input("eric", cx));
+        assert_eq!(value(cx), "numeric");
+        harness::look(cx, window, |window, _| assert!(window.try_find("cols-row-2").is_some(), "and back in view"));
+    }
+
+    /// A line dragged by its margin tells where it was and where it is then;
+    /// without leave there is nothing to take hold of.
+    #[gpui_kit::test]
+    fn a_line_is_dragged_to_another_place(cx: &mut TestAppContext) {
+        let moved = Rc::new(RefCell::new(Vec::new()));
+        let seen = moved.clone();
+        let window = harness::mount_sized(cx, 700., 400., move |_, _| {
+            let seen = seen.clone();
+            let mut rows = long(4);
+            rows[3] = rows[3].clone().dropped();
+            let fixed = DraftSheet::new("fixed", headings(), long(2)).numbered();
+            let sheet = DraftSheet::new("cols", headings(), rows).numbered().on_move(move |from, to, _, _| seen.borrow_mut().push((from, to)));
+            v_flex().size_full().child(sheet).child(fixed).into_any_element()
+        });
+        let middle = |cx: &mut TestAppContext, id: &'static str| harness::look(cx, window, |window, _| window.find(id).bounds().center());
+        let (first, third) = (middle(cx, "cols-grip-0"), middle(cx, "cols-row-2"));
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("fixed-grip-0").is_none(), "it wasn't told it may");
+            assert!(window.try_find("cols-grip-3").is_none(), "a line to be dropped stays put");
+        });
+        // The lower half of the third: after it. The upper: before it.
+        harness::act(cx, window, |window, cx| window.drag(first, point(first.x, third.y + px(6.)), cx));
+        harness::act(cx, window, |window, cx| window.drag(first, point(first.x, third.y - px(6.)), cx));
+        harness::act(cx, window, |window, cx| window.drag(first, point(first.x, first.y + px(6.)), cx));
+        assert_eq!(*moved.borrow(), [(0, 2), (0, 1)], "and to its own place is no move");
+    }
+
+    #[test]
+    fn alt_shift_and_an_arrow_move_a_line() {
+        let way = |keys: &str| DraftSheet::moves(&KeyDownEvent { keystroke: Keystroke::parse(keys).expect("a key"), is_held: false, prefer_character_input: false });
+        assert_eq!((way("alt-shift-up"), way("alt-shift-down")), (Some(-1), Some(1)));
+        assert_eq!((way("alt-up"), way("shift-down"), way("alt-shift-left"), way("ctrl-alt-shift-up")), (None, None, None, None));
     }
 
     /// A selection that moves out of view is brought back into it, and a cell

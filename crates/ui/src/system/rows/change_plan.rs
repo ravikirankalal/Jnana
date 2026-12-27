@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use crate::AppIcon;
-use crate::system::{DiffKind, EmptyState, ErrorNote, MarkKind, OnClick, StateMark, Tone, words};
+use crate::system::{DiffKind, EmptyState, ErrorNote, MarkKind, OnClick, StateMark, Tone, said_aloud, words};
 
 /// The margin that holds a statement's number or state, in rem.
 const MARGIN: f32 = 1.9;
@@ -30,6 +30,8 @@ pub struct PlanStep {
     does: Vec<(DiffKind, SharedString)>,
     warns: Vec<(Tone, SharedString)>,
     state: Option<MarkKind>,
+    /// What holds it up, or why its end isn't known.
+    meanwhile: Option<SharedString>,
     refused: Option<(SharedString, SharedString)>,
     fix: Option<(SharedString, OnClick)>,
 }
@@ -37,7 +39,7 @@ pub struct PlanStep {
 impl PlanStep {
     /// `sql`: exactly what is sent.
     pub fn new(sql: impl Into<SharedString>) -> Self {
-        Self { sql: sql.into(), does: Vec::new(), warns: Vec::new(), state: None, refused: None, fix: None }
+        Self { sql: sql.into(), does: Vec::new(), warns: Vec::new(), state: None, meanwhile: None, refused: None, fix: None }
     }
 
     /// A change of the draft it makes ("Rename note to customer_note").
@@ -53,9 +55,28 @@ impl PlanStep {
         self
     }
 
-    /// How far it got: running, run and not committed, final, not run.
+    /// How far it got: `Running`, `Uncommitted` (run, and still undone by a
+    /// failure after it), `Committed`, `RolledBack`, `NotRun`. The others have
+    /// words of their own: [`Self::waits`], [`Self::refused`],
+    /// [`Self::unknown`].
     pub fn state(mut self, state: MarkKind) -> Self {
         self.state = Some(state);
+        self
+    }
+
+    /// Sent, and held up: by what, and what that means for others ("Waiting
+    /// for another session's lock on orders. New queries on it wait too.").
+    pub fn waits(mut self, words: impl Into<SharedString>) -> Self {
+        self.state = Some(MarkKind::Waiting);
+        self.meanwhile = Some(words.into());
+        self
+    }
+
+    /// Sent, and no answer came: why, and what happens now ("The connection
+    /// dropped. It may or may not have run; orders is read again to see.").
+    pub fn unknown(mut self, words: impl Into<SharedString>) -> Self {
+        self.state = Some(MarkKind::Filler);
+        self.meanwhile = Some(words.into());
         self
     }
 
@@ -141,18 +162,44 @@ fn state_words(state: MarkKind) -> &'static str {
         MarkKind::NotRun => "not run",
         MarkKind::RolledBack => "undone",
         MarkKind::Uncommitted | MarkKind::InTransaction => "run, not final yet",
+        MarkKind::Waiting => "waiting",
+        MarkKind::Filler => "not known whether it ran",
         _ => "done",
     }
+}
+
+impl PlanStep {
+    /// "Statement 2 of 3, failed: Drop legacy_ref".
+    fn said(&self, n: usize, count: usize) -> String {
+        let does = self.does.iter().map(|(_, words)| words.to_string()).collect::<Vec<_>>().join(", ");
+        match self.state {
+            Some(state) => format!("Statement {} of {count}, {}: {does}", n + 1, state_words(state)),
+            None => format!("Statement {} of {count}: {does}", n + 1),
+        }
+    }
+}
+
+/// The one thing worth saying aloud about how far the statements got; `None`
+/// while they are only a plan.
+fn news(steps: &[PlanStep]) -> Option<String> {
+    let count = steps.len();
+    let first = |state: MarkKind| steps.iter().position(|step| step.state == Some(state));
+    // What the user must know first; a statement running is the least of it.
+    if let Some(n) = [MarkKind::Failed, MarkKind::Filler, MarkKind::Waiting, MarkKind::Running].into_iter().find_map(first) {
+        let step = &steps[n];
+        let more = step.refused.as_ref().map(|(said, means)| format!("{said}. {means}")).or_else(|| step.meanwhile.as_ref().map(|words| words.to_string()));
+        return Some(more.map_or_else(|| step.said(n, count), |more| format!("{}. {more}", step.said(n, count))));
+    }
+    let last = steps.iter().rposition(|step| step.state.is_some())?;
+    let words = state_words(steps[last].state?);
+    let all = steps.iter().all(|step| step.state.is_some_and(|state| state_words(state) == words));
+    Some(if all { format!("All statements: {words}.") } else { steps[last].said(last, count) })
 }
 
 fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Option<OnGo>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let part = |part: &str| SharedString::from(format!("{id}-{part}-{n}"));
-    let done = step.does.iter().map(|(_, words)| words.to_string()).collect::<Vec<_>>().join(", ");
-    let said = match step.state {
-        Some(state) => format!("Statement {} of {count}, {}: {done}", n + 1, state_words(state)),
-        None => format!("Statement {} of {count}: {done}", n + 1),
-    };
+    let said = step.said(n, count);
     let margin = h_flex().flex_none().w(rems(MARGIN)).h(rems(1.2)).justify_center().text_color(theme.muted_foreground);
     let margin = match step.state {
         Some(state) => margin.child(StateMark::new(state).tight()),
@@ -170,14 +217,16 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
             .child(div().flex_none().text_color(tone.fg(cx)).child(Icon::new(icon).xsmall()))
             .child(div().min_w_0().child(words(text).id("words")))
     });
-    let warns = step.warns.into_iter().enumerate().map(|(m, (tone, text))| {
+    let warning = |part: String, tone: Tone, text: SharedString| {
         h_flex()
             .gap_1p5()
             .items_start()
             .text_color(tone.fg(cx))
             .child(div().flex_none().pt(rems(0.1)).child(Icon::new(AppIcon::Warning).xsmall()))
-            .child(div().min_w_0().child(words(text).id(SharedString::from(format!("{id}-warns-{n}-{m}")))))
-    });
+            .child(div().min_w_0().child(words(text).id(SharedString::from(part))))
+    };
+    let meanwhile = step.meanwhile.map(|text| warning(format!("{id}-meanwhile-{n}"), Tone::Warning, text));
+    let warns = step.warns.into_iter().enumerate().map(|(m, (tone, text))| warning(format!("{id}-warns-{n}-{m}"), tone, text));
     let fix = step.fix;
     let refused = step.refused.map(|(title, body)| {
         let note = ErrorNote::new(part("refused"), title).body(body);
@@ -205,6 +254,7 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
                 .gap_1p5()
                 .child(v_flex().gap_1().children(does))
                 .child(code(part("sql"), step.sql, false, cx))
+                .children(meanwhile)
                 .children(warns)
                 .children(refused),
         )
@@ -223,13 +273,14 @@ impl RenderOnce for ChangePlan {
             return body.items_center().justify_center().p_4().child(state);
         }
         let count = self.steps.len();
+        let news = news(&self.steps).map(|news| said_aloud(format!("{id}-news"), news));
         let around = |part: &str, sql: SharedString| {
             div().w_full().py_1p5().pl(rems(MARGIN)).pr_3().border_b_1().border_color(border).child(code(SharedString::from(format!("{id}-{part}")), sql, true, cx))
         };
         let before = self.before.map(|sql| around("before", sql));
         let after = self.after.map(|sql| around("after", sql));
         let steps: Vec<AnyElement> = self.steps.into_iter().enumerate().map(|(n, step)| draw(&id, n, count, step, &self.on_go, cx)).collect();
-        body.children(before).children(steps).children(after)
+        body.relative().children(news).children(before).children(steps).children(after)
     }
 }
 
@@ -285,6 +336,47 @@ mod tests {
             assert_eq!(said(2), "Statement 3 of 3, not run: Add i");
             assert!(harness::labels(window).iter().any(|label| label == "Cannot add foreign key constraint"));
         });
+    }
+
+    /// A plan says nothing by itself; once it runs, each change of state is
+    /// said once: the words stay the same until the next.
+    #[gpui_kit::test]
+    fn each_change_of_state_is_said_aloud(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        let at = Rc::new(Cell::new(0));
+        let shown = at.clone();
+        let window = harness::mount_sized(cx, 400., 600., move |_, _| {
+            let first = PlanStep::new("ALTER TABLE a;").does(DiffKind::Insert, "Add b");
+            let second = PlanStep::new("ALTER TABLE a;").does(DiffKind::Delete, "Drop c");
+            let steps = match shown.get() {
+                0 => vec![first, second],
+                1 => vec![first.state(MarkKind::Running), second],
+                2 => vec![first.waits("Waiting for another session's lock."), second],
+                3 => vec![first.state(MarkKind::Uncommitted), second.state(MarkKind::Running)],
+                4 => vec![first.state(MarkKind::Uncommitted), second.unknown("The connection dropped.")],
+                5 => vec![first.state(MarkKind::RolledBack), second.refused("It is used", "A view reads it.")],
+                _ => vec![first.state(MarkKind::Committed), second.state(MarkKind::Committed)],
+            };
+            ChangePlan::new("plan", steps).into_any_element()
+        });
+        for (n, said) in [
+            None,
+            Some("Statement 1 of 2, running: Add b"),
+            Some("Statement 1 of 2, waiting: Add b. Waiting for another session's lock."),
+            Some("Statement 2 of 2, running: Drop c"),
+            Some("Statement 2 of 2, not known whether it ran: Drop c. The connection dropped."),
+            Some("Statement 2 of 2, failed: Drop c. It is used. A view reads it."),
+            Some("All statements: done."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            at.set(n);
+            harness::look(cx, window, |window, _| {
+                assert_eq!(window.try_find("plan-news").and_then(|news| news.value().map(str::to_string)).as_deref(), said);
+                assert_eq!(window.try_find("plan-meanwhile-0").is_some(), n == 2, "a wait is seen as well");
+            });
+        }
     }
 
     #[gpui_kit::test]

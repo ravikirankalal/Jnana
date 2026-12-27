@@ -155,6 +155,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label", "spoken"]),
     ("HiddenTabsChip::new", &["on_click"]),
     ("TabDropMark::line", &[]),
+    ("TabDropMark::between_rows", &[]),
     ("TabDropMark::target", &[]),
     ("TabDropMark::gap", &[]),
     ("TabDropMark::refused", &[]),
@@ -231,7 +232,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MapColumn::new", &["primary", "foreign"]),
     ("MapRelation::new", &["id", "columns", "key"]),
     // Board "edit-schema".
-    ("DraftSheet::new", &["numbered", "selected", "open", "beneath", "add", "on_cell", "on_undo", "on_add"]),
+    ("DraftSheet::new", &["numbered", "selected", "open", "beneath", "add", "on_cell", "on_undo", "on_add", "on_move"]),
     ("DraftRow::new", &["added", "changed", "dropped", "refused"]),
     ("DraftCell::text", &["was", "refused", "wrong"]),
     ("DraftCell::code", &["was", "refused", "wrong"]),
@@ -241,7 +242,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("DraftCell::target", &["was", "refused", "wrong"]),
     ("DraftCell::empty", &["was", "refused", "wrong"]),
     ("ChangePlan::new", &["within", "nothing", "on_go"]),
-    ("PlanStep::new", &["does", "warns", "state", "refused", "fix"]),
+    ("PlanStep::new", &["does", "warns", "state", "waits", "unknown", "refused", "fix"]),
     ("PickList::new", &["heading", "item", "lit", "note", "on_pick"]),
     ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];

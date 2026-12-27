@@ -86,6 +86,27 @@ pub(crate) fn words(text: impl Into<SharedString>) -> gpui_kit::component::label
     gpui_kit::component::label::Label::new(text)
 }
 
+/// Words a screen reader says by itself when they first appear and each time
+/// they change, wherever its focus is; nothing is seen. For news of a control
+/// whose focus is elsewhere (the lit entry of a list under a field, a
+/// statement that failed). Its parent is a positioned element; the words are
+/// its value.
+pub(crate) fn said_aloud(id: impl Into<SharedString>, words: impl Into<SharedString>) -> gpui_kit::AnyElement {
+    use gpui_kit::accesskit::Live;
+    use gpui_kit::{InteractiveElement as _, IntoElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px};
+    div()
+        .id(id.into())
+        .test_support()
+        .role(Role::Status)
+        .aria_value(words)
+        .a11y_synthetic_children(|node| node.parent_node().set_live(Live::Polite))
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(px(1.))
+        .into_any_element()
+}
+
 /// A headless window to mount components in, for their tests.
 #[cfg(test)]
 pub(crate) mod harness {
