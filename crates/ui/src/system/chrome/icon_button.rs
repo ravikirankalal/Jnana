@@ -47,7 +47,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, v_flex};
@@ -99,6 +99,8 @@ pub struct IconButton {
     on_click: Option<OnClick>,
     focus: Option<gpui_kit::FocusHandle>,
     primary: bool,
+    /// The kind a bar's second primary action acts on.
+    primary_on: Option<crate::Accent>,
     dot: bool,
     dot_says: Option<SharedString>,
     shortcut: Option<(Box<dyn Action>, Option<&'static str>)>,
@@ -143,6 +145,7 @@ impl IconButton {
             on_click: None,
             focus: None,
             primary: false,
+            primary_on: None,
             dot: false,
             dot_says: None,
             shortcut: None,
@@ -260,6 +263,13 @@ impl IconButton {
     /// The bar's primary action (Run): the accent fill.
     pub fn primary(mut self) -> Self {
         self.primary = true;
+        self
+    }
+
+    /// A bar's second primary action, filled in the hue of the kind it acts
+    /// on (Run file beside Run: a file's), so that the two tell apart.
+    pub fn primary_on(mut self, kind: crate::Accent) -> Self {
+        self.primary_on = Some(kind);
         self
     }
 
@@ -483,7 +493,19 @@ impl IconButton {
             .disabled(!enabled)
             .when(self.count.is_some() || (self.toggle && self.menu.is_none() && self.expanded.is_none()), |b| b.toggled(self.pressed))
             .when_some(self.expanded, |b, open| b.aria_expanded(open));
-        let button = if self.primary { button.primary() } else { button.ghost() };
+        let button = match self.primary_on {
+            Some(kind) => {
+                let theme = cx.theme();
+                let fill = kind.color(cx);
+                // The dark theme's hues are light, so their ink is dark.
+                let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
+                let look = ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.9)).active(fill.opacity(0.8));
+                // The kit rests a custom look at a tint, which reads as off.
+                button.custom(look).when(enabled, |b| b.bg(fill))
+            }
+            None if self.primary => button.primary(),
+            None => button.ghost(),
+        };
         let button = match self.shortcut {
             Some((action, context)) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
             _ => button.tooltip(tip),
@@ -820,6 +842,7 @@ mod tests {
             gpui_kit::div()
                 .child(IconButton::in_bar("raw", AppIcon::RawText, "Raw").on_click(move |_, _, _| seen.set(seen.get() + 1)))
                 .child(IconButton::in_bar("run", AppIcon::Run, "Run").primary().dot(true))
+                .child(IconButton::in_bar("run-file", AppIcon::RunScript, "Run file").primary_on(crate::Accent::TabQuery))
                 .child(IconButton::in_bar("edit", AppIcon::Write, "Edit").disabled_because("a view can't be edited"))
                 .child(IconButton::in_bar("activity", AppIcon::Activity, "Activity").tooltip("Activity for this tab · 3 rows").count(3).pressed(true))
                 .into_any_element()
@@ -830,6 +853,7 @@ mod tests {
             assert_eq!(raw.bounds().size.height, gpui_kit::px(24.));
             assert_eq!(raw.label(), Some("Raw"));
             assert_eq!(window.find("run").label(), Some("Run, not yet run"));
+            assert_eq!(window.find("run-file").bounds().size, raw.bounds().size, "the second primary action too");
             assert_eq!(window.find("edit").label(), Some("Edit, a view can't be edited"));
             assert_eq!(window.find("activity").label(), Some("Activity for this tab, 3 rows"));
         });
