@@ -147,7 +147,7 @@ fn page(cx: &mut TestAppContext, table: TableSchema, environment: Option<Environ
             })
         })
         .expect("open the test window");
-    let mut vcx = VisualTestContext::from_window(handle, cx);
+    let vcx = VisualTestContext::from_window(handle, cx);
     vcx.simulate_resize(size(px(1400.), px(900.)));
     let mut page = Page { tab, shop, vcx };
     page.frames();

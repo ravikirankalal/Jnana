@@ -106,6 +106,7 @@ impl EditSchemaTab {
             return;
         }
         if !self.server.connected(self.connection, cx) {
+            self.give_up_waiting(cx);
             // What was read may be out of date when it is back.
             self.reading.done = false;
             self.reading.task = None;

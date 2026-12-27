@@ -6,8 +6,7 @@
 
 use jnana_db::Engine;
 use jnana_db::alter::{
-    Change, CheckAnswer, CheckWhat, ConflictWhy, Draft, DraftCheck, DraftLine, Effect, KeyKind, KeyRole, LineState, OnDelete, ProblemWhat, RebaseNote,
-    Rights,
+    Change, CheckAnswer, CheckWhat, ConflictWhy, Draft, DraftCheck, DraftLine, Effect, KeyKind, KeyRole, OnDelete, ProblemWhat, RebaseNote, Rights,
 };
 use jnana_ui::system::{DiffKind, Tone};
 
@@ -136,9 +135,9 @@ pub(super) fn refused_drop(tables: &[String]) -> String {
     format!("{} {points} to it, so the drop will be refused.", tables.join(", "))
 }
 
-/// What a check found, `None` where nothing stands in the way. The table is
-/// `name`.
-pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer) -> Option<String> {
+/// What a check found, `None` where nothing stands in the way. `dropped`:
+/// its line is to be dropped.
+pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dropped: bool) -> Option<String> {
     let engine = draft.base().engine;
     // MySQL may cut or refuse, by a mode Jnana doesn't read.
     let refused = ", so this will be refused.";
@@ -172,14 +171,14 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer) -> 
                     format!("{}{refused}", rows(&format!("doesn't {meet}"), &format!("don't {meet}")))
                 }
                 CheckWhat::Orphans { columns, table } => {
-                    let columns = columns.join(", ");
-                    format!("{} that nothing in {table} has.", rows(&format!("has a {columns}"), &format!("have a {columns}")))
+                    let (name, columns) = (&draft.base().name, columns.join(", "));
+                    let rows = if *n == 1 { format!("1 row of {name} has") } else { format!("{} rows of {name} have", number(*n as i64)) };
+                    format!("{rows} a {columns} that {table} doesn't have.")
                 }
                 CheckWhat::ViewsUsing { .. } => return None,
             })
         }
         (CheckAnswer::Names(names), _) => {
-            let dropped = matches!(draft.line_state(check.line), LineState::Dropped);
             let then = match (engine, dropped) {
                 (Engine::Postgres, true) => "PostgreSQL will refuse the drop.",
                 (Engine::Postgres, false) => "PostgreSQL renames it in them too.",

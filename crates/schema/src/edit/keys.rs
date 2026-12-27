@@ -98,7 +98,7 @@ impl EditSchemaTab {
     /// ⌥↓ and ⌥↑.
     fn next_change(&mut self, down: bool, cx: &mut Context<Self>) {
         let (Some(draft), Some(offer)) = (&self.draft, &self.reading.offer) else { return };
-        let places = grid::changed_places(draft, offer);
+        let places = grid::changed_places(draft, offer, |line| self.state(line));
         let here = (self.cursor.at.sheet, self.cursor.at.row);
         let next = match down {
             true => places.iter().find(|at| (at.sheet, at.row) > here).or(places.first()),

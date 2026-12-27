@@ -11,7 +11,7 @@ use jnana_db::alter::DraftLine;
 use super::commit;
 use super::grid::{self, At, Sheet, Takes};
 use super::offers::{self, Choice};
-use super::tab::{EditSchemaEvent, EditSchemaTab};
+use super::tab::EditSchemaTab;
 
 /// The cell being typed into.
 pub(super) struct Field {
@@ -197,8 +197,6 @@ impl EditSchemaTab {
         }
         if *draft != before {
             self.history.push(before);
-            // The new name shows in the tab and the path.
-            cx.emit(EditSchemaEvent::DraftChanged);
             self.moved_on(cx);
         }
         true

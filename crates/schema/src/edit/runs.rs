@@ -8,7 +8,7 @@
 use gpui_kit::{AnyElement, App, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use jnana_connections::{ForeignKeys, Known};
-use jnana_db::alter::{AlterPlan, AlterStep, ApplyOutcome, ApplyReport, Change, DraftLine, Effect, KeyKind, StepState};
+use jnana_db::alter::{AlterPlan, AlterStep, ApplyOutcome, ApplyReport, Change, DraftLine, Effect, KeyKind, LineState, StepState};
 use jnana_ui::system::{ApplyBar, ChangePlan, MarkKind, PlanStep, SectionHeader, Tone};
 
 use super::apply::Phase;
@@ -71,6 +71,49 @@ impl EditSchemaTab {
         draft.base().keys.iter().any(|key| key.kind == KeyKind::Primary && key.columns.iter().any(|c| c.name == column))
     }
 
+    /// What dropping the column takes with it, beyond its values.
+    fn goes_with(&self, column: &str, cx: &App) -> Vec<(Tone, String)> {
+        let mut warnings = Vec::new();
+        if self.was_primary(column) {
+            warnings.push((Tone::Danger, words::PRIMARY_GOES.to_string()));
+        }
+        let tables = self.pointing_at(column, cx);
+        if !tables.is_empty() {
+            warnings.push((Tone::Warning, words::refused_drop(&tables)));
+        }
+        warnings
+    }
+
+    /// The most serious thing to know about a line: what goes with a dropped
+    /// column, what it deletes, what a check found, then what its statement
+    /// costs when the statement is this line's alone.
+    pub(super) fn worst_of(&self, line: DraftLine, cx: &App) -> Option<String> {
+        let plan = self.plan.as_ref()?.as_ref().ok();
+        let dropped = match (line, &self.draft) {
+            (DraftLine::Column(id), Some(draft)) if self.state(line) == LineState::Dropped => draft.column_was(id).map(|was| was.name.clone()),
+            _ => None,
+        };
+        if let Some(column) = &dropped {
+            if let Some((_, words)) = self.goes_with(column, cx).into_iter().next() {
+                return Some(words);
+            }
+            let deletes = plan.and_then(|plan| {
+                let effects = plan.steps.iter().flat_map(|step| &step.effects);
+                let found = effects.into_iter().find(|effect| matches!(effect, Effect::DeletesValues { column: c, .. } if c == column))?;
+                Some(words::effect(found, plan.all_or_nothing).1)
+            });
+            if deletes.is_some() {
+                return deletes;
+            }
+        }
+        if let Some(found) = self.found_in_the_way().into_iter().find(|found| found.line == line) {
+            return Some(found.words);
+        }
+        let plan = plan?;
+        let own = plan.steps.iter().find(|step| step.lines == [line])?;
+        own.effects.first().map(|effect| words::effect(effect, plan.all_or_nothing).1)
+    }
+
     fn waiting_words(&self) -> String {
         format!("Waiting for another session's lock on {}. New queries on it wait too.", self.title())
     }
@@ -87,12 +130,8 @@ impl EditSchemaTab {
             let (tone, words) = words::effect(effect, shown.plan.all_or_nothing);
             drawn = drawn.warns(tone, words);
             if let Effect::DeletesValues { column, .. } = effect {
-                if self.was_primary(column) {
-                    drawn = drawn.warns(Tone::Danger, words::PRIMARY_GOES);
-                }
-                let tables = self.pointing_at(column, cx);
-                if !tables.is_empty() {
-                    drawn = drawn.warns(Tone::Warning, words::refused_drop(&tables));
+                for (tone, words) in self.goes_with(column, cx) {
+                    drawn = drawn.warns(tone, words);
                 }
             }
         }
@@ -246,12 +285,20 @@ impl EditSchemaTab {
             let words = match run.phase {
                 _ if run.stopping => "Stopping…".to_string(),
                 _ if waiting => return Some((Tone::Warning, self.waiting_words())),
+                Phase::Queued => format!("Waiting for a free connection to {}…", self.connection_name(cx)),
                 Phase::Connecting => format!("Connecting to {} first…", self.connection_name(cx)),
                 Phase::Checking => format!("Reading {} again…", self.title()),
                 Phase::Running => {
                     let at = run.states.iter().position(|state| matches!(state, StepState::Running)).map_or(run.states.len(), |at| at + 1);
                     format!("Running {at} of {}…", run.states.len())
                 }
+            };
+            return Some((Tone::Muted, words));
+        }
+        if self.applying.is_waiting_for_connection() {
+            let words = match self.server.connected(self.connection, cx) {
+                true => format!("Reading {} before applying…", self.title()),
+                false => format!("Connecting to {} first…", self.connection_name(cx)),
             };
             return Some((Tone::Muted, words));
         }

@@ -312,19 +312,19 @@ pub(super) fn rules(offer: &Offer) -> Vec<(OnDelete, &'static str)> {
 
 /// The lines the user changed, in the page's order, for ⌥↓ and ⌥↑. A key
 /// that goes with its column is told by the column.
-pub(super) fn changed_places(draft: &Draft, offer: &Offer) -> Vec<At> {
+pub(super) fn changed_places(draft: &Draft, offer: &Offer, state_of: impl Fn(DraftLine) -> LineState) -> Vec<At> {
     let mut places = Vec::new();
-    if draft.line_state(DraftLine::Table) != LineState::Unchanged {
+    if state_of(DraftLine::Table) != LineState::Unchanged {
         places.push(at(Sheet::Table, 0, TABLE_NAME));
     }
     for (row, column) in draft.columns().iter().enumerate() {
-        let state = draft.line_state(DraftLine::Column(column.id));
+        let state = state_of(DraftLine::Column(column.id));
         if state != LineState::Unchanged || column_differs(draft, offer, column.id) {
             places.push(at(Sheet::Columns, row, NAME));
         }
     }
     for (row, key) in keys(draft, offer).iter().enumerate() {
-        if draft.line_state(DraftLine::Key(key.id)) != LineState::Unchanged && key.dropped_with.is_none() {
+        if state_of(DraftLine::Key(key.id)) != LineState::Unchanged && key.dropped_with.is_none() {
             places.push(at(Sheet::Keys, row, OVER));
         }
     }

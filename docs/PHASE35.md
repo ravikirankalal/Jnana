@@ -107,7 +107,7 @@ At the statement and, for the selected cell, on the line under the sheets. Only 
 | Not null, a check or a key on a large table | "Reads the whole table; writes wait meanwhile" |
 | An index on a large table | "Writes to the table wait until it is built" (PostgreSQL) |
 | Rename or drop used by views | The views named. PostgreSQL follows a rename and refuses the drop; MySQL and Oracle leave them broken |
-| Foreign key with rows that point nowhere | "3 orders have a customer_id that no customer has." Show those rows |
+| Foreign key with rows that point nowhere | "3 rows of orders have a customer_id that customers doesn't have." Show those rows |
 
 The counts are reads on the user's table. They run when the change is made, on the metadata session, with a 3 s limit; past it: "Not checked: the table is large." They are listed in Activity like Jnana's other reads. If a rule's truth isn't known for a server version, nothing is said.
 

@@ -181,7 +181,7 @@ impl EditSchemaTab {
     /// to keep. One taken while a run was unfinished says so, and is read and
     /// compared with the table before anything else.
     pub fn draft_to_save(&self) -> Option<String> {
-        let saved = self.draft.as_ref().filter(|draft| worth_keeping(draft)).map(Draft::to_saved)?;
+        let saved = self.draft.as_ref().filter(|_| self.worth_keeping()).map(Draft::to_saved)?;
         Some(if self.unfinished || self.applying.run.is_some() { format!("{UNFINISHED}{saved}") } else { saved })
     }
 
@@ -236,7 +236,17 @@ impl EditSchemaTab {
     /// asking the draft again for each line of each frame is slow on a wide
     /// table.
     pub(super) fn state(&self, line: DraftLine) -> LineState {
-        self.states.as_ref().and_then(|states| states.get(&line)).copied().unwrap_or(LineState::Unchanged)
+        // A line not named yet was worked out by no change; a new one is
+        // cheap to ask about.
+        let worked_out = self.states.as_ref().and_then(|states| states.get(&line)).copied();
+        worked_out.or_else(|| self.draft.as_ref().map(|draft| draft.line_state(line))).unwrap_or(LineState::Unchanged)
+    }
+
+    /// Whether the draft holds something the user did.
+    fn worth_keeping(&self) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            if draft.is_new_table() { *draft != Draft::new_table(draft.base().clone()) } else { self.changes() > 0 }
+        })
     }
 
     /// Statements are on their way: the tab is not closed meanwhile.
@@ -255,7 +265,7 @@ impl EditSchemaTab {
 
     /// What to ask before closing the tab; `None` when it closes at once.
     pub fn close_question(&self) -> Option<SharedString> {
-        let draft = self.draft.as_ref().filter(|draft| worth_keeping(draft))?;
+        let draft = self.draft.as_ref().filter(|_| self.worth_keeping())?;
         if draft.is_new_table() {
             return Some("Discard the new table?".into());
         }
@@ -313,9 +323,4 @@ impl EditSchemaTab {
         cx.emit(EditSchemaEvent::DraftChanged);
         cx.notify();
     }
-}
-
-/// Whether the draft holds something the user did.
-fn worth_keeping(draft: &Draft) -> bool {
-    if draft.is_new_table() { *draft != Draft::new_table(draft.base().clone()) } else { !draft.is_unchanged() }
 }

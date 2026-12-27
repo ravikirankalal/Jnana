@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::{Context, Task};
-use jnana_db::alter::{CheckAnswer, DraftCheck, DraftLine};
+use jnana_db::alter::{CheckAnswer, DraftCheck, DraftLine, LineState};
 
 use super::tab::EditSchemaTab;
 use super::words;
@@ -76,7 +76,7 @@ impl EditSchemaTab {
             .iter()
             .filter_map(|check| {
                 let answer = self.checks.held.get(check)?.answer.as_ref()?;
-                let words = words::check(draft, check, answer)?;
+                let words = words::check(draft, check, answer, self.state(check.line) == LineState::Dropped)?;
                 Some(Found { line: check.line, words, filter: check.filter.clone() })
             })
             .collect();

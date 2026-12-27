@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{App, Context, SharedString, Task};
-use jnana_connections::ConnectionRegistry;
+use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_db::Environment;
 use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, Change, Effect, NotStarted, StepState};
 use jnana_ui::system::{CommitGuard, Tone};
@@ -18,6 +18,8 @@ use super::words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
+    /// Nothing heard yet: a query connection of its own is being waited for.
+    Queued,
     Connecting,
     Checking,
     Running,
@@ -171,12 +173,22 @@ impl EditSchemaTab {
         }
         if !self.server.connected(self.connection, cx) {
             self.applying.waiting = true;
-            self.applying.said = Some((Tone::Muted, format!("Connecting to {} first…", self.connection_name(cx)).into()));
+            self.applying.said = None;
             let connection = self.connection;
             ConnectionRegistry::global(cx).update(cx, |registry, cx| registry.connect(connection, cx));
             return cx.notify();
         }
         self.start(cx);
+    }
+
+    /// The connection Apply waits for couldn't be made: nothing ran.
+    pub(super) fn give_up_waiting(&mut self, cx: &mut Context<Self>) {
+        let failed = matches!(ConnectionRegistry::global(cx).read(cx).status(self.connection), ConnStatus::Failed(_));
+        if self.applying.waiting && failed {
+            self.applying.waiting = false;
+            let words = format!("Couldn't connect to {}: nothing ran.", self.connection_name(cx));
+            self.applying.said = Some((Tone::Danger, words.into()));
+        }
     }
 
     /// The table has been read for the Apply that waited for a session.
@@ -210,7 +222,7 @@ impl EditSchemaTab {
             _ = this.update(cx, |this, cx| this.finish(report, cx));
         });
         let states = vec![StepState::NotRun; plan.steps.len()];
-        self.applying.run = Some(Run { plan, states, phase: Phase::Checking, stopping: false, stop, _tasks: [events, done] });
+        self.applying.run = Some(Run { plan, states, phase: Phase::Queued, stopping: false, stop, _tasks: [events, done] });
         cx.notify();
     }
 

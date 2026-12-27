@@ -199,8 +199,8 @@ impl EditSchemaTab {
         if let Some((_, why)) = wrong.iter().find(|(marked, _)| *marked == at) {
             return why.clone();
         }
-        if let Some(found) = grid::line(draft, offer, at).and_then(|line| self.found_in_the_way().into_iter().find(|found| found.line == line)) {
-            return found.words;
+        if let Some(warning) = grid::line(draft, offer, at).and_then(|line| self.worst_of(line, cx)) {
+            return warning;
         }
         if let (Some(query), Some(rows)) = (self.query(cx), self.matches(cx))
             && rows.is_empty()
