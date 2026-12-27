@@ -17,6 +17,9 @@ uuid.workspace = true
 chrono.workspace = true
 # The edit that `SyntaxHighlighter::update` takes (the kit's own version).
 tree-sitter = "0.26"
+# Letter outlines of the embedded fonts, for words on a sloping face
+# (`SchemaMap`, an experiment); gpui builds the same version already.
+ttf-parser = "0.25"
 
 [dev-dependencies]
 # Headless key-binding tests (#[gpui_kit::test]), as in jnana-connections.

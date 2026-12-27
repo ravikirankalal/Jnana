@@ -150,6 +150,14 @@ pub fn table_tab_commands(table_tab: bool) -> Vec<PaletteCommand> {
     ]
 }
 
+/// "Schema of orders" (phase 34), only while a table tab is in front.
+pub fn schema_of_table(table: &str) -> PaletteCommand {
+    PaletteCommand {
+        keywords: "open show schema map relations foreign keys columns",
+        ..command("schema-of-table", format!("Schema of {table}"), AppIcon::SchemaMap, Route::Shell(ShellCommand::ShowSchema), None)
+    }
+}
+
 /// Import from DBeaver…, only while the last scan could not read DBeaver.
 pub fn import_commands(dbeaver_unread: bool) -> Vec<PaletteCommand> {
     if !dbeaver_unread {

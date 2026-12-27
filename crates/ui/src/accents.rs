@@ -33,6 +33,9 @@ pub enum Accent {
     TabQuery,
     /// Table and view tabs: olive.
     TabTable,
+    /// "FK" on a schema map (phase 34, an experiment): apricot, beside a
+    /// primary key's "PK" in the table's own olive.
+    ForeignKey,
     /// Identity (phase 25, board `identity-colors`): you, the person. Emerald.
     /// Reserved for the person's mark and what is yours; used for nothing else.
     You,
@@ -65,6 +68,8 @@ impl Accent {
             (Accent::TabQuery, false) => 0x962C84,
             (Accent::TabTable, true) => 0xC3D17A,
             (Accent::TabTable, false) => 0x4B570D,
+            (Accent::ForeignKey, true) => 0xF0A37E,
+            (Accent::ForeignKey, false) => 0x9A431B,
             (Accent::You, true) => 0x5BD68B,
             (Accent::You, false) => 0x166B38,
             // Known pairing (the user's pick, 20 Dec 2026): in the dark theme

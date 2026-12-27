@@ -173,6 +173,8 @@ pub struct Explorer {
     /// When each connection's connect failed this run (the last few), for
     /// "Connection refused, tried 10:07 and 10:08".
     tries: HashMap<Uuid, Vec<std::time::SystemTime>>,
+    #[cfg(any(test, feature = "test-support"))]
+    renders: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -231,8 +233,21 @@ impl Explorer {
                 }
             }),
             favorites::observe(cx),
-            cx.observe(&tree, |this, _, cx| this.follow_selection(cx)),
+            // The window keeps this panel's last drawing until the panel
+            // notifies (`cached`): whatever its render reads elsewhere is
+            // watched. The tree's selection and open rows:
+            cx.observe(&tree, |this, _, cx| {
+                this.follow_selection(cx);
+                cx.notify();
+            }),
+            // and the connections: which is in front, their state and profile.
+            cx.observe(&connections, |_, _, cx| cx.notify()),
         ];
+        let mut subscriptions = subscriptions;
+        // What the last check of a connection that can't be reached said.
+        if let Some(discovery) = jnana_connections::Discovery::try_global(cx) {
+            subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
+        }
         let mut this = Self {
             connections,
             filter,
@@ -253,11 +268,19 @@ impl Explorer {
             frequent: HashMap::new(),
             frequent_task: None,
             tries: HashMap::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            renders: 0,
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
         this.rebuild(cx);
         this
+    }
+
+    /// How often the panel has been drawn (headless tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn renders(&self) -> usize {
+        self.renders
     }
 
     /// The container level the active connection's catalog declares (the
@@ -807,6 +830,12 @@ impl Explorer {
         cx.emit(Intent::OpenTable { connection, schema: obj.schema.into(), name: obj.name.into() });
     }
 
+    /// Opens the table's schema tab (or brings it forward).
+    fn open_schema(&mut self, node: &SharedString, cx: &mut Context<Self>) {
+        let Some((connection, obj)) = self.object(node, cx) else { return };
+        cx.emit(Intent::OpenSchema { connection, schema: obj.schema.into(), name: obj.name.into() });
+    }
+
     fn copy(&self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
         let text = match self.nodes.get(node) {
             Some(Node::Object { .. } | Node::Absent { .. }) => {
@@ -1129,6 +1158,10 @@ impl Render for Explorer {
     /// Refresh; the connection header names the connection), then the
     /// schema tree of the active connection.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.renders += 1;
+        }
         let active = self.active(cx);
         let body = self.render_body(cx);
         // Lost, or reconnecting after being lost, until the session is back.
@@ -1498,6 +1531,7 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
                 .disabled(absent),
         )
         .item(item(format!("New query on {name}").into(), |this, node, cx| this.new_query_on(node, cx)).disabled(absent))
+        .item(item("Open schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))
         .separator()
         .item(item("Copy name".into(), |this, node, cx| this.copy(node, false, cx)).action(Box::new(CopyName)))
         .item(item("Copy qualified name".into(), |this, node, cx| this.copy(node, true, cx)).action(Box::new(CopyQualifiedName)))

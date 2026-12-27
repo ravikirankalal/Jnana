@@ -40,6 +40,7 @@ fn acts_on_the_tab(command: ShellCommand) -> bool {
             | C::RenameTab
             | C::DuplicateTab
             | C::OpenAsQuery
+            | C::ShowSchema
             | C::CopySql
             | C::CloseOtherTabs
             | C::CloseConnection

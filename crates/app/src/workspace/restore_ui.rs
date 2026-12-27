@@ -314,6 +314,14 @@ impl Workspace {
                     self.add_terminal(id, tab.clone(), false, window, cx);
                     Some(Made::Other(tab.entity_id().as_u64()))
                 }
+                // It reads only once it is shown; one for each table.
+                SavedTab::Schema { schema, name } => {
+                    let tab = match self.find_schema_tab(id, schema, name, cx) {
+                        Some(tab) => tab,
+                        None => self.add_schema_tab(id, schema.clone().into(), name.clone().into(), false, window, cx),
+                    };
+                    Some(Made::Other(tab.entity_id().as_u64()))
+                }
                 SavedTab::Table { schema, name, state } => {
                     // QA pass 2: a tab kept with no schema (an open_table
                     // before names resolved) comes back in the connection's
@@ -597,6 +605,14 @@ impl Workspace {
                     // Still open, or rolled back by Close connection's question.
                     let open_writes = terminal.open_writes(cx).or_else(|| self.rolled_back_on_close.get(&terminal.id()).copied());
                     tabs.push(SavedTab::Terminal { id: terminal.id(), last_agent: terminal.last_agent(), open_writes });
+                    continue;
+                }
+                BarTab::Schema(t) => {
+                    if conn.other_front == Some(t.entity_id().as_u64()) {
+                        front = Some(tabs.len());
+                    }
+                    let schema = t.read(cx);
+                    tabs.push(SavedTab::Schema { schema: schema.schema().to_string(), name: schema.name().to_string() });
                     continue;
                 }
             };

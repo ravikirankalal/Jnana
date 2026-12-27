@@ -4505,6 +4505,7 @@ dependencies = [
  "jnana-mocks",
  "jnana-query",
  "jnana-report",
+ "jnana-schema",
  "jnana-scripts",
  "jnana-terminal",
  "jnana-ui",
@@ -4645,6 +4646,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jnana-schema"
+version = "0.1.0-alpha.24"
+dependencies = [
+ "gpui-kit",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
 name = "jnana-scripts"
 version = "0.1.0-alpha.24"
 dependencies = [
@@ -4712,6 +4724,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tree-sitter",
+ "ttf-parser",
  "uuid",
 ]
 

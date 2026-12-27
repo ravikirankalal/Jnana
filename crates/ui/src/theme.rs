@@ -37,6 +37,9 @@ const FONTS: [&[u8]; 9] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
 ];
 
+/// Inter Medium's file, for what draws its letters from their outlines.
+pub(crate) const INTER_MEDIUM: &[u8] = FONTS[2];
+
 /// The SQL grammar's (tree-sitter-sequel) highlight captures for data types
 /// (`@type.builtin`: integer, numeric, varchar…) and type qualifiers
 /// (`@type.qualifier`: stats, check, local…). The kit's syntax theme has a
@@ -214,7 +217,7 @@ mod tests {
             ];
             text.extend(["comment", "keyword", "string", "type"].map(|n| (n.to_string(), syntax(n))));
             use crate::Accent::*;
-            text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
+            text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, ForeignKey, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
             for (name, colour) in text {
                 let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
                 assert!(worst >= 4.5, "{name}: {worst}");

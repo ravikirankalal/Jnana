@@ -160,6 +160,11 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     let table_tab = front_table_tab(&workspace, cx);
     let mut commands =
         commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx), agent_activity, table_tab);
+    // "Schema of orders", beside the table tab's other commands.
+    if let Some(table) = workspace.upgrade().and_then(|ws| ws.read(cx).front_query()).and_then(|tab| tab.read(cx).table_target().map(|t| t.name().clone())) {
+        let at = commands.iter().position(|c| c.id == "open-as-query").map_or(commands.len(), |ix| ix + 1);
+        commands.insert(at, commands::schema_of_table(&table));
+    }
     // Not offered for a tab that can't be renamed (scratch, table).
     if workspace.upgrade().is_some_and(|ws| !ws.read(cx).front_can_rename(cx)) {
         commands.retain(|c| c.id != "rename-tab");

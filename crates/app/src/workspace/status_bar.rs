@@ -278,6 +278,7 @@ impl Workspace {
                     .when_some(
                         self.active_tab()
                             .and_then(|t| t.read(cx).table_target().map(|t| t.schema().clone()))
+                            .or_else(|| self.front_schema().map(|t| t.read(cx).schema().clone()))
                             .or_else(|| connections.current_schema(key))
                             .filter(|s| s.as_ref() != info.current_database && !s.trim().is_empty()),
                         |bar, schema| bar.left(segment(schema).text_color(muted)),

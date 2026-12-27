@@ -432,6 +432,8 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 }
             }
         }
+        // Schema tabs: what they are and whose table, nothing more.
+        files.extend(super::schema_tabs::listed(client, ws.as_ref(), cx));
         // Board AN: every tab is listed (no agent mode hides any).
         let mut out = json!({ "terminals": tabs, "files": files, "session": Hub::global(cx).read(cx).session_token(client) });
         // 14j: sessions of yours that no socket holds, to resume.
@@ -922,7 +924,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Every terminal: yours (opened_by you) and the user's own (opened_by the user). You may read, annotate and run in any of them (can_run) under the same rules: reads run at once, each write waits on the write card unless the user always allows your writes, and a read-only connection refuses your writes. Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands. A table tab (files, kind table) also has tab_state, uncommitted (a count of its changes) and their transaction.",
+            "description": "Every terminal: yours (opened_by you) and the user's own (opened_by the user). You may read, annotate and run in any of them (can_run) under the same rules: reads run at once, each write waits on the write card unless the user always allows your writes, and a read-only connection refuses your writes. Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands. A table tab (files, kind table) also has tab_state, uncommitted (a count of its changes) and their transaction. A schema tab (files, kind schema) shows the user one table's columns and keys: it has only its handle, id, title, table and connection, and no tool works in it (use the table tab, describe or relations).",
             "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({

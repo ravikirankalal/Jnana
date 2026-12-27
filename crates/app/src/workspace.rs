@@ -48,6 +48,7 @@ mod merge_ui;
 mod pool_ui;
 mod reopen_ui;
 mod restore_ui;
+mod schema_ui;
 mod scratch_ui;
 mod start_page;
 mod terminal_ui;
@@ -158,6 +159,8 @@ pub enum ShellCommand {
     MoveTabRight,
     /// Phase 21: reopens the tab closed last on the current connection (⌘⇧T).
     ReopenClosedTab,
+    /// Phase 34: the schema tab of the table the table tab in front shows.
+    ShowSchema,
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
@@ -471,6 +474,10 @@ pub struct Workspace {
     /// the bar shows them in `bar_order`, among the other tabs.
     terminals: Vec<(Uuid, Entity<jnana_terminal::TerminalTab>)>,
     terminal_subscriptions: HashMap<EntityId, Subscription>,
+    /// Schema tabs (phase 34), each with its connection, in the order they
+    /// opened; the bar shows them in `bar_order`, among the other tabs.
+    schemas: Vec<(Uuid, Entity<jnana_schema::SchemaTab>)>,
+    schema_subscriptions: HashMap<EntityId, Subscription>,
     rail_mark: rail::RailMark,
     /// Each terminal's number on its connection ("Terminal 3"), given when
     /// it opens and kept for its whole life: closing another never renames it.
@@ -492,6 +499,7 @@ impl Workspace {
         match intent {
             Intent::OpenTable { connection, schema, name } => self.open_table(*connection, schema.clone(), name.clone(), window, cx),
             Intent::OpenSql { connection, sql, run } => self.open_sql_on(*connection, sql.clone(), *run, window, cx),
+            Intent::OpenSchema { connection, schema, name } => self.open_schema_tab(*connection, schema.clone(), name.clone(), window, cx),
             Intent::OpenFile { path, connection } => {
                 if let Some(connection) = connection.or(self.conns.active_id()) {
                     self.open_script(connection, path, window, cx);
@@ -672,6 +680,7 @@ impl Workspace {
                         crate::agents::closing::connection_gone(tab.id, crate::agents::closing::Gone::Deleted, &terminals, &tab.strip(), window, cx);
                         this.drop_disconnected(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
+                        this.drop_schemas(tab.id);
                         this.recheck_holds(tab.id, cx);
                     }
                     this.sync_active(window, cx);
@@ -835,6 +844,8 @@ impl Workspace {
             query_subscriptions: HashMap::new(),
             terminals: Vec::new(),
             terminal_subscriptions: HashMap::new(),
+            schemas: Vec::new(),
+            schema_subscriptions: HashMap::new(),
             rail_mark: Default::default(),
             terminal_numbers: HashMap::new(),
             bar_order: HashMap::new(),
@@ -1062,6 +1073,7 @@ impl Workspace {
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_disconnected(&tab.strip(), cx);
         self.drop_terminals(id, true, cx);
+        self.drop_schemas(id);
         self.recheck_holds(id, cx);
         self.held.remove(&id);
         self.applied.remove(&id);
@@ -1249,9 +1261,14 @@ impl Workspace {
     /// front: a table tab's own table, else (a regular tab) the table of the
     /// last table tab used on the connection, which the inspector names.
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
+        // A schema tab in front is about its table, as a table tab is.
+        let schema_front = self.front_schema().map(|t| {
+            let t = t.read(cx);
+            TableTarget::new(t.schema().clone(), t.name().clone())
+        });
         // A table tab has no editor: Table details offers no Insert, and a
-        // double-click on a column does nothing (TT15).
-        let can_insert = !self.active_tab().is_some_and(|tab| tab.read(cx).is_table_tab());
+        // double-click on a column does nothing (TT15). Nor has a schema tab.
+        let can_insert = schema_front.is_none() && !self.active_tab().is_some_and(|tab| tab.read(cx).is_table_tab());
         self.inspector.update(cx, |inspector, cx| inspector.set_can_insert(can_insert, cx));
         let Some(connection) = self.conns.active_id() else {
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
@@ -1261,6 +1278,7 @@ impl Workspace {
         let front = self.active_tab().cloned();
         let own = front.as_ref().and_then(|tab| tab.read(cx).table_target().cloned().map(|t| (tab.entity_id(), t)));
         let (target, from_tab) = match own {
+            _ if schema_front.is_some() => (schema_front, None),
             Some((id, target)) => {
                 self.last_table_tab.insert(connection, id);
                 (Some(target), None)
@@ -1382,6 +1400,10 @@ impl Workspace {
             SidebarView::Scripts => self.scripts_view.update(cx, |view, cx| view.refresh(cx)),
             SidebarView::Connections => self.connections_page.update(cx, |page, cx| page.refresh(cx)),
             SidebarView::Agent => cx.notify(),
+        }
+        // A schema tab in front is read again too.
+        if let Some(tab) = self.front_schema() {
+            tab.update(cx, |tab, cx| tab.refresh(cx));
         }
     }
 
@@ -1610,6 +1632,17 @@ impl Workspace {
             self.user_came(cx);
             return;
         }
+        // A schema tab takes the keyboard, so finding a column works.
+        if let Some(schema) = self.front_schema() {
+            self.cursor = (1, 1);
+            self.nav.visit(schema.entity_id());
+            if !behind {
+                schema.focus_handle(cx).focus(window, cx);
+            }
+            self.sync_table_context(cx);
+            self.user_came(cx);
+            return;
+        }
         match self.active_tab().cloned() {
             Some(tab) => {
                 // The bar's render reveals it, in the scroll list's own
@@ -1680,10 +1713,13 @@ impl Workspace {
             }
             ShellCommand::OpenSwitcher => self.open_switcher(window, cx),
             ShellCommand::ReopenClosedTab => self.reopen_closed_tab(window, cx),
+            ShellCommand::ShowSchema => self.show_schema_of_front(window, cx),
             ShellCommand::CloseTab => {
                 log::info!("tab close asked: \u{2318}W / Close tab command (front tab)");
                 if let Some(terminal) = self.front_terminal() {
                     self.request_close_terminal(&terminal, window, cx);
+                } else if let Some(schema) = self.front_schema() {
+                    self.close_schema(&schema, window, cx);
                 } else if let Some(tab) = self.active_tab().cloned() {
                     // Phase 21: the scratch tab closes only with its
                     // connection; ⌘W says so instead of doing nothing.
@@ -1881,8 +1917,8 @@ impl Workspace {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };
             self.leave_start_page(cx);
-            // A terminal visited comes back as well.
-            if self.show_terminal(id, window, cx) {
+            // A terminal or schema tab visited comes back as well.
+            if self.show_terminal(id, window, cx) || self.show_schema(id, window, cx) {
                 return;
             }
             let Some(tab) = self.find_query(id) else { continue };
@@ -2192,9 +2228,18 @@ impl Workspace {
         for q in &others {
             self.note_closed(q, cx);
         }
+        // Schema tabs are other tabs too.
+        let schemas = self.conns.locate(tab).map(|(connection, _)| self.schemas_of(connection)).unwrap_or_default();
+        for schema in &schemas {
+            self.note_closed_schema(schema, cx);
+        }
         let removed = self.conns.remove_others(tab);
-        if removed.is_empty() {
+        if removed.is_empty() && schemas.is_empty() {
             return;
+        }
+        for schema in &schemas {
+            log::info!("tab closed: schema tab \u{201C}{}\u{201D} (Close other tabs)", schema.read(cx).title());
+            self.forget_schema(schema.entity_id());
         }
         for q in &removed {
             log::info!("tab closed: query tab \u{201C}{}\u{201D} (Close other tabs)", q.read(cx).title());
@@ -2375,6 +2420,14 @@ impl Render for Workspace {
             cx.defer_in(window, move |_, window, cx| {
                 if !overlay_open(window, cx) {
                     tab.focus_handle(cx).focus(window, cx);
+                }
+            });
+        } else if lost
+            && let Some(schema) = self.front_schema()
+        {
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    schema.focus_handle(cx).focus(window, cx);
                 }
             });
         } else if lost

@@ -131,6 +131,10 @@ impl Workspace {
                 // 1px: the hairline between the tab's actions and Open as query.
                 .when(has_actions, |row| row.child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border)))
                 .child(
+                    IconButton::in_bar("show-schema", AppIcon::SchemaMap, "Show schema")
+                        .on_click(self.listener_for(ShellCommand::ShowSchema, cx)),
+                )
+                .child(
                     IconButton::in_bar("open-as-query", AppIcon::Query, "Open as query")
                         .hue(jnana_ui::Accent::TabQuery)
                         .tooltip("Open as query · the table query in a new query tab, not run")
@@ -213,6 +217,7 @@ impl Workspace {
 
     pub(super) fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let terminal = self.front_terminal();
+        let schema = self.front_schema();
         // "New connection…" from the palette: the start view over the tabs,
         // none of their bars (`start_page.rs`).
         if self.start_page_open() {
@@ -223,6 +228,8 @@ impl Workspace {
             (None, _) => div().id("no-connection").test_support().size_full().child(self.start_view.clone()).into_any_element(),
             // A terminal draws its own status header: no path bar above it.
             (Some(_), None) if terminal.is_some() => div().size_full().children(terminal).into_any_element(),
+            // So does a schema tab, its path row included.
+            (Some(_), None) if schema.is_some() => div().size_full().children(schema).into_any_element(),
             (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
             (Some(_), None) => v_flex()
                 .size_full()
@@ -265,6 +272,13 @@ impl Workspace {
         let inspector_min = rems(17.5).to_pixels(rem);
         let inspector_max = rems(37.5).to_pixels(rem);
         let restore_card = self.render_restore_card(window, cx);
+        // Table details' last drawing is kept until it changes. Not while the
+        // accessibility tree is read: gpui leaves a reused view's nodes out.
+        let inspector = if window.is_a11y_active() {
+            self.inspector.clone().into_any_element()
+        } else {
+            self.inspector.clone().cached(gpui_kit::StyleRefinement::default().size_full()).into_any_element()
+        };
         let main = v_flex()
             .relative()
             .size_full()
@@ -300,7 +314,7 @@ impl Workspace {
                                         .size_full()
                                         .bg(theme.sidebar)
                                         .text_color(theme.sidebar_foreground)
-                                        .child(self.inspector.clone()),
+                                        .child(inspector),
                                 ),
                         ),
                 ),

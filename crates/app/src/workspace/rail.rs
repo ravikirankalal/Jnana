@@ -183,11 +183,18 @@ impl Workspace {
         // Phase 21b: the explorer draws its own PanelBar ("Database", Filter,
         // Group and sort, Refresh); the connection header above names the
         // connection and its state.
+        // Its last drawing is kept until it changes, as the Connections
+        // page's: a frame for something else in the window lays out no row.
+        let explorer = if window.is_a11y_active() {
+            self.explorer.clone().into_any_element()
+        } else {
+            self.explorer.clone().cached(gpui_kit::StyleRefinement::default().size_full()).into_any_element()
+        };
         v_flex()
             .size_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(div().flex_1().min_h_0().child(self.explorer.clone()))
+            .child(div().flex_1().min_h_0().child(explorer))
             .into_any_element()
     }
 }

@@ -311,7 +311,7 @@ impl Workspace {
             .iter()
             .filter_map(|t| {
                 let profile = registry.profile(t.id)?;
-                let others = self.terminals_of(t.id).len();
+                let others = self.terminals_of(t.id).len() + self.schemas_of(t.id).len();
                 Some(SwitcherRow {
                     id: t.id,
                     name: profile.display_name(),

@@ -133,7 +133,12 @@ pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut
         let mine = Hub::global(cx).read(cx).files(client);
         tabs.retain(|q| !mine.contains(q));
         tabs.extend(mine);
-        let file = pick(client, tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no open file by that id, path or title (see list_tabs; the user may have closed it)"))?;
+        // No file by that name: its schema tab is said for what it is (phase
+        // 34), also to a call that needs the file before its own run.
+        let file = pick(client, tabs, args, cx).ok_or_else(|| {
+            super::schema_tabs::refusal(client, args, true, t, cx)
+                .unwrap_or_else(|| err(Code::NoFile, "no open file by that id, path or title (see list_tabs; the user may have closed it)"))
+        })?;
         // To open it again, should it be closed.
         super::tab_return::remember(client, &file, cx);
         Ok(file)

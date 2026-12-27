@@ -29,6 +29,8 @@ pub enum RowAction {
     /// Rename query… on its comment, where the query lives (phase 12).
     RenameQuery,
     ShowDetails,
+    /// A table's schema tab (phase 34).
+    OpenSchema,
     /// Connections: Edit connection… opened at the password (no password
     /// that works).
     EnterPassword,
@@ -151,6 +153,7 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
             entry(A::Secondary, "Query in current tab", AppIcon::Run, run),
             entry(A::Copy, "Copy name", AppIcon::Copy, copy),
             entry(A::ShowDetails, "Show table details", AppIcon::Inspector, None),
+            entry(A::OpenSchema, "Open schema", AppIcon::SchemaMap, None),
         ],
         Kind::File => vec![
             entry(A::Primary, "Open file", AppIcon::Scripts, enter),
@@ -286,6 +289,10 @@ pub fn perform(
         }
         (RowAction::ShowDetails, Target::Table { connection, schema, name, .. }) => {
             let i = Intent::ShowDetails { connection: *connection, schema: schema.clone(), name: name.clone() };
+            intent(&ws, i, window, cx);
+        }
+        (RowAction::OpenSchema, Target::Table { connection, schema, name, .. }) => {
+            let i = Intent::OpenSchema { connection: *connection, schema: schema.clone(), name: name.clone() };
             intent(&ws, i, window, cx);
         }
         (RowAction::Primary, Target::Command(ix)) => run_command(&ws, &commands[*ix], window, cx),

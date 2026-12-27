@@ -62,6 +62,7 @@ pub(crate) enum Kind {
     Table,
     Query,
     Terminal,
+    Schema,
 }
 
 /// The panels a change opens.
@@ -80,6 +81,8 @@ fn panels(who: Who, kind: Kind) -> Panels {
         (Who::User, Kind::Table) => (Some(SidebarView::Database), true),
         (Who::User, Kind::Query) => (Some(SidebarView::Scripts), false),
         (Who::User, Kind::Terminal) => (None, false),
+        // Its table in the tree; Table details would take the map's width.
+        (Who::User, Kind::Schema) => (Some(SidebarView::Database), false),
     };
     Panels { sidebar, inspector }
 }
@@ -277,6 +280,9 @@ impl Workspace {
         let connection = self.conns.active_id()?;
         if let Some(terminal) = self.front_terminal() {
             return Some((Kind::Terminal, terminal.entity_id(), connection));
+        }
+        if let Some(schema) = self.front_schema() {
+            return Some((Kind::Schema, schema.entity_id(), connection));
         }
         let tab = self.conns.front_query()?;
         let kind = if tab.read(cx).is_table_tab() { Kind::Table } else { Kind::Query };
