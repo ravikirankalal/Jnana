@@ -14,7 +14,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy, SharedString,
-    Styled as _, Task, UniformListScrollHandle, Window, div, rems,
+    Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window, div, rems,
 };
 use jnana_connections::SchemaCatalog;
 use jnana_db::{MetaPriority, ObjectKind};
@@ -257,9 +257,22 @@ impl Inspector {
         div().absolute().top(jnana_ui::BAR_HEIGHT).left(rems(0.375)).right(rems(0.375)).max_w(rems(26.)).child(list).into_any_element()
     }
 
-    /// The panel with the list open over it: its keys are the list's.
+    /// The panel with the list open over it: its keys are the list's, and a
+    /// press anywhere but the list closes it (on the name, the name's own).
     pub(super) fn with_chooser(&self, panel: gpui_kit::Stateful<gpui_kit::Div>, list: AnyElement, cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let beside = div()
+            .id("inspector-list-beside")
+            .test_support()
+            .absolute()
+            .top(jnana_ui::BAR_HEIGHT)
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .occlude()
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| this.close_chooser(window, cx)));
         panel
+            // Before what was pressed takes the keyboard for itself.
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_chooser(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 cx.stop_propagation();
                 this.step(true, cx);
@@ -276,6 +289,7 @@ impl Inspector {
                 cx.stop_propagation();
                 this.close_chooser(window, cx);
             }))
+            .child(beside)
             .child(list)
     }
 }

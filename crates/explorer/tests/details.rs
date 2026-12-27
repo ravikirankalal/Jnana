@@ -203,6 +203,13 @@ fn the_list_is_walked_with_the_arrows_and_enter_chooses(cx: &mut TestAppContext)
     pane.click(cx, "inspector-header-choose");
     pane.press(cx, "escape");
     assert!(!pane.there(cx, "inspector-list"));
+    // A press beside the list, or on the name again, closes it too.
+    for beside in ["inspector-list-beside", "inspector-header-choose"] {
+        pane.click(cx, "inspector-header-choose");
+        assert!(pane.there(cx, "inspector-list"));
+        pane.click(cx, beside);
+        assert!(!pane.there(cx, "inspector-list"), "{beside}");
+    }
 }
 
 #[gpui_kit::test]
