@@ -1,71 +1,100 @@
-//! Drawing a `SchemaMap`'s plan in three passes: what hangs under the grid's
+//! Drawing a `SchemaMap`'s plan, in passes: what hangs under the grid's
 //! plane; the plane itself, a thin wash with the grid and the lines on it, so
-//! that the lower halves are seen through it; what stands over the plane, from
-//! the far blocks to the near ones. A layer the plane cuts has its words drawn
-//! last, whole.
+//! that the lower halves are seen through it; and what stands over the plane.
+//! The column under the pointer is a solid row round both faces with a seam
+//! over and under it, as the app's own icon has one row lit.
 //!
-//! Colours come from the theme: three shades of a face are the background
-//! with a little ink over it, more or less by the way the face is turned.
+//! One family of surfaces: a face is a card's or a panel's own colour, the
+//! table in the middle with a little of the table tabs' olive in it; corners
+//! are round in the grid's own projection; layers are parted by seams in the
+//! ground's colour, not by lines. One typeface, Inter.
 //!
 //! Not here: where anything stands (`plan`), how letters follow a slope
 //! (`lettering`), what a click or the wheel does (`schema_map`).
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    App, Bounds, ContentMask, Font, FontWeight, Hsla, PathBuilder, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun, TruncateFrom, Window, fill, font,
-    point, px, size,
+    App, Bounds, ContentMask, FontWeight, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, TruncateFrom, Window, fill, font,
+    linear_color_stop, linear_gradient, point, px, size,
 };
 
 use super::Side;
-use super::lettering::Letters;
-use super::plan::{Block, Kind, LEAN, Layer, Line, Plan, TILE, Tile, flat};
+use super::lettering;
+use super::plan::{Block, CELL, LAYER, LEAN, Layer, Line, Mark, Plan, Pointed, Spot, Whose, flat};
+use crate::Accent;
 
-/// What stands out in a frame, and how words are set.
+/// The radius of a block's corners and of a line's bends, in cells.
+const ROUND: f32 = 0.8;
+/// The seam between two layers, in design pixels.
+const SEAM: f32 = 1.5;
+
+/// What stands out in a frame.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Marked {
     pub chosen: Option<(Side, usize)>,
-    pub pointed: Option<(Side, Option<usize>)>,
+    pub pointed: Option<Pointed>,
+    /// The related table the keyboard is on.
+    pub focused: Option<(Side, Option<usize>)>,
     /// The wheel scrolls the columns: the pointer or the keyboard is on them.
     pub hot: bool,
     /// Where the columns in sight begin and end, as shares of all of them.
     pub thumb: Option<(f32, f32)>,
-    /// Words on the side faces are level instead of following the face.
-    pub level: bool,
+}
+
+/// The three faces' colours.
+#[derive(Clone, Copy)]
+struct Faces {
+    top: Hsla,
+    left: Hsla,
+    right: Hsla,
 }
 
 struct Ink {
     ground: Hsla,
     grid: Hsla,
-    top: Hsla,
-    left: Hsla,
-    right: Hsla,
+    own: Faces,
+    other: Faces,
     edge: Hsla,
-    layer: Hsla,
     text: Hsla,
-    quiet: Hsla,
+    types: Hsla,
     muted: Hsla,
     accent: Hsla,
+    on_accent: Hsla,
+    primary_key: Hsla,
+    foreign_key: Hsla,
+    ring: Hsla,
+}
+
+/// `color` with a share of `more` in it.
+fn with(color: Hsla, more: Hsla, share: f32) -> Hsla {
+    color.blend(more.opacity(share))
 }
 
 impl Ink {
     fn new(theme: &Theme) -> Self {
-        let over = |strength: f32| theme.background.blend(theme.foreground.opacity(strength));
-        // Light from above and the left: in the dark theme more ink is
-        // lighter, in the light one darker.
-        let (top, left, right) = if theme.is_dark() { (0.20, 0.12, 0.06) } else { (0.02, 0.06, 0.12) };
+        let dark = theme.is_dark();
+        let table = Accent::TabTable.hex(dark);
+        // Light from above and the left.
+        let other = if dark {
+            Faces { top: theme.secondary, left: with(theme.popover, theme.secondary, 0.35), right: theme.group_box }
+        } else {
+            Faces { top: theme.popover, left: with(theme.popover, theme.group_box, 0.2), right: with(theme.group_box, theme.popover, 0.3) }
+        };
+        let tint = |face: Hsla, share: f32| with(face, table, share);
         Self {
             ground: theme.background,
-            grid: theme.border.opacity(0.55),
-            top: over(top),
-            left: over(left),
-            right: over(right),
-            edge: over(0.40),
-            layer: over(0.20),
+            grid: theme.border.opacity(0.6),
+            own: Faces { top: tint(other.top, 0.13), left: tint(other.left, 0.08), right: tint(other.right, 0.07) },
+            other,
+            edge: with(theme.input, theme.foreground, 0.06),
             text: theme.foreground,
-            // Types: a step under the names, and still clear through the plane.
-            quiet: theme.foreground.opacity(0.8),
+            types: with(theme.muted_foreground, theme.foreground, 0.3),
             muted: theme.muted_foreground,
             accent: theme.primary,
+            on_accent: theme.primary_foreground,
+            primary_key: table,
+            foreign_key: Accent::ForeignKey.hex(dark),
+            ring: theme.ring,
         }
     }
 }
@@ -77,20 +106,6 @@ enum Half {
     Over,
 }
 
-struct Set<'a> {
-    font: &'a Font,
-    size: f32,
-    color: Hsla,
-}
-
-/// The faces words are set in.
-struct Fonts {
-    names: Letters,
-    types: Letters,
-    title: Font,
-    plain: Font,
-}
-
 struct Pen<'a> {
     origin: Point<Pixels>,
     scale: f32,
@@ -98,8 +113,8 @@ struct Pen<'a> {
 }
 
 impl Pen<'_> {
-    fn at(&self, tile: Tile, up: f32) -> Point<Pixels> {
-        let (x, y) = flat(tile);
+    fn at(&self, spot: Spot, up: f32) -> Point<Pixels> {
+        let (x, y) = flat(spot);
         self.place(x, y - up)
     }
 
@@ -107,104 +122,166 @@ impl Pen<'_> {
         point(self.origin.x + px(x * self.scale), self.origin.y + px(y * self.scale))
     }
 
-    fn face(&mut self, corners: &[Point<Pixels>], color: Hsla) {
-        let mut path = PathBuilder::fill();
-        path.add_polygon(corners, true);
+    fn fill(&mut self, path: PathBuilder, color: impl Into<gpui_kit::Background>) {
         if let Ok(path) = path.build() {
             self.window.paint_path(path, color);
         }
     }
 
-    fn strokes(&mut self, runs: &[Vec<Point<Pixels>>], width: f32, color: Hsla) {
-        let mut path = PathBuilder::stroke(px(width));
-        for run in runs.iter().filter(|run| run.len() > 1) {
-            path.add_polygon(run, false);
-        }
-        if let Ok(path) = path.build() {
-            self.window.paint_path(path, color);
-        }
-    }
-
-    /// `text` on one line, cut with "…" where it is wider than `room`.
-    fn shaped(&self, text: &SharedString, set: &Set, room: f32, cx: &App) -> ShapedLine {
-        let (size, max) = (px(set.size * self.scale), px(room.max(0.) * self.scale));
-        let run = TextRun { len: text.len(), font: set.font.clone(), color: set.color, ..Default::default() };
-        let line = self.window.text_system().shape_line(text.clone(), size, std::slice::from_ref(&run), None);
-        if line.width() <= max {
-            return line;
-        }
-        let mut wrapper = cx.text_system().line_wrapper(set.font.clone(), size);
-        let (short, runs) = wrapper.truncate_line(text.clone(), max, "…", std::slice::from_ref(&run), TruncateFrom::End);
-        self.window.text_system().shape_line(short, size, &runs, None)
-    }
-
-    /// Level words, their middle at `(x, y)`.
-    fn centred(&mut self, text: &SharedString, set: &Set, (x, y): (f32, f32), room: f32, cx: &mut App) {
+    /// Level words, their middle at `(x, y)`, cut with "…" at `room`.
+    #[allow(clippy::too_many_arguments)]
+    fn level(&mut self, text: &SharedString, size: f32, strong: bool, color: Hsla, (x, y): (f32, f32), room: f32, cx: &mut App) {
         if text.is_empty() {
             return;
         }
-        let line = self.shaped(text, set, room, cx);
+        let mut face = font(cx.theme().font_family.clone());
+        if strong {
+            face.weight = FontWeight::SEMIBOLD;
+        }
+        let (size, max) = (px(size * self.scale), px(room.max(0.) * self.scale));
+        let run = TextRun { len: text.len(), font: face.clone(), color, ..Default::default() };
+        let mut line = self.window.text_system().shape_line(text.clone(), size, std::slice::from_ref(&run), None);
+        if line.width() > max {
+            let mut wrapper = cx.text_system().line_wrapper(face, size);
+            let (short, runs) = wrapper.truncate_line(text.clone(), max, "…", std::slice::from_ref(&run), TruncateFrom::End);
+            line = self.window.text_system().shape_line(short, size, &runs, None);
+        }
         let (wide, tall) = (f32::from(line.width()) / self.scale, 18.);
         let at = self.place(x - wide / 2., y - tall / 2.);
         _ = line.paint(at, px(tall * self.scale), TextAlign::Left, None, self.window, cx);
     }
 
-    /// Words along a face: `(x, y)` is the middle of the line's left end, and
-    /// the line goes down by `lean` for each pixel to the right.
+    /// Words along a face from `(x, y)`, the middle of their left end, going
+    /// down by `lean` for each pixel to the right.
     #[allow(clippy::too_many_arguments)]
-    fn sloping(&mut self, text: &SharedString, letters: &Letters, size: f32, color: Hsla, (x, y): (f32, f32), lean: f32, room: f32, cx: &mut App) {
+    fn along(&mut self, text: &SharedString, size: f32, color: Hsla, (x, y): (f32, f32), lean: f32, room: f32, cx: &mut App) {
         if text.is_empty() {
             return;
         }
-        let line = self.shaped(text, &Set { font: &letters.font, size, color }, room, cx);
-        // Where a level line of its own height would put the baseline.
-        let down = (f32::from(line.ascent) - f32::from(line.descent)) / 2.;
-        let mut start = self.place(x, y);
-        start.y += px(down);
-        letters.paint_along(&line, start, lean, color, self.window);
+        if !lettering::can_draw(text) {
+            // Letters Inter lacks: level, their middle on the slope.
+            return self.level(text, size, false, color, (x + room / 2., y + room / 2. * lean), room, cx);
+        }
+        let start = self.place(x, y);
+        lettering::draw(&lettering::cut(text, size, room), size * self.scale, start, lean, color, self.window);
     }
 }
 
-/// Draws `plan` with its middle at `origin`.
-pub(super) fn paint(plan: &Plan, marked: Marked, origin: Point<Pixels>, scale: f32, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let ink = Ink::new(cx.theme());
-    let (ui, mono) = (cx.theme().font_family.clone(), cx.theme().mono_font_family.clone());
-    let mut title = font(ui.clone());
-    title.weight = FontWeight::SEMIBOLD;
-    let fonts = Fonts { names: Letters::of(&ui), types: Letters::of(&mono), title, plain: font(ui) };
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let mut pen = Pen { origin, scale, window };
-        // From the far blocks to the near ones.
-        let mut blocks: Vec<(&Block, u8)> = plan
-            .others
-            .iter()
-            .map(|o| {
-                let chosen = o.which.is_some_and(|ix| marked.chosen == Some((o.side, ix)));
-                (&o.block, if chosen { 2 } else { u8::from(marked.pointed == Some((o.side, o.which))) })
-            })
-            .collect();
-        blocks.push((&plan.main, if plan.scrolls && marked.hot { 2 } else { 0 }));
-        blocks.sort_by(|x, y| (x.0.at.0 + x.0.at.1).total_cmp(&(y.0.at.0 + y.0.at.1)));
+/// A block's rim at one height: the points of its round corners.
+struct Rim {
+    /// The outer end of the left face, its corner's control and end.
+    left: [Point<Pixels>; 3],
+    /// The front corner: where it begins, its first control, its middle, its
+    /// second control and its end; and the sharp corner it rounds.
+    front: [Point<Pixels>; 5],
+    sharp: Point<Pixels>,
+    /// The right face's corner's start and control, and the outer end.
+    right: [Point<Pixels>; 3],
+}
 
-        for (shown, strength) in &blocks {
-            half(&mut pen, shown, Half::Under, *strength, marked.level, &ink, &fonts, cx);
+impl Rim {
+    fn of(pen: &Pen, block: &Block, up: f32) -> Self {
+        let ((a, b), h, r) = ((block.at.0 as f32, block.at.1 as f32), block.half as f32, ROUND);
+        let at = |da: f32, db: f32| pen.at((a + da, b + db), up);
+        Self {
+            left: [at(-h + r / 4., h - r / 4.), at(-h + r / 2., h), at(-h + r, h)],
+            front: [at(h - r, h), at(h - r / 2., h), at(h - r / 4., h - r / 4.), at(h, h - r / 2.), at(h, h - r)],
+            sharp: at(h, h),
+            right: [at(h, -h + r), at(h, -h + r / 2.), at(h - r / 4., -h + r / 4.)],
         }
-        pen.window.paint_quad(fill(bounds, ink.ground.opacity(0.28)));
+    }
+
+    /// Along the front, from the left end to the right one.
+    fn along(&self, path: &mut PathBuilder) {
+        path.move_to(self.left[0]);
+        path.curve_to(self.left[2], self.left[1]);
+        path.line_to(self.front[0]);
+        path.curve_to(self.front[2], self.front[1]);
+        path.curve_to(self.front[4], self.front[3]);
+        path.line_to(self.right[0]);
+        path.curve_to(self.right[2], self.right[1]);
+    }
+}
+
+/// The two side faces between two heights, running into each other at the
+/// round front edge.
+fn walls(pen: &mut Pen, block: &Block, low: f32, high: f32, left: Hsla, right: Hsla) {
+    let (top, bottom) = (Rim::of(pen, block, high), Rim::of(pen, block, low));
+    let mut path = PathBuilder::fill();
+    path.move_to(top.left[0]);
+    path.curve_to(top.left[2], top.left[1]);
+    path.line_to(top.front[0]);
+    path.curve_to(top.front[2], top.front[1]);
+    path.line_to(bottom.front[2]);
+    path.curve_to(bottom.front[0], bottom.front[1]);
+    path.line_to(bottom.left[2]);
+    path.curve_to(bottom.left[0], bottom.left[1]);
+    path.close();
+    pen.fill(path, left);
+    let mut path = PathBuilder::fill();
+    path.move_to(top.front[2]);
+    path.curve_to(top.front[4], top.front[3]);
+    path.line_to(top.right[0]);
+    path.curve_to(top.right[2], top.right[1]);
+    path.line_to(bottom.right[2]);
+    path.curve_to(bottom.right[0], bottom.right[1]);
+    path.line_to(bottom.front[4]);
+    path.curve_to(bottom.front[2], bottom.front[3]);
+    path.close();
+    pen.fill(path, right);
+    let mut path = PathBuilder::fill();
+    path.move_to(top.front[0]);
+    path.curve_to(top.front[4], top.sharp);
+    path.line_to(bottom.front[4]);
+    path.curve_to(bottom.front[0], bottom.sharp);
+    path.close();
+    pen.fill(path, linear_gradient(90., linear_color_stop(left, 0.), linear_color_stop(right, 1.)));
+}
+
+/// The top face's outline.
+fn lid(pen: &Pen, block: &Block, up: f32, mut path: PathBuilder) -> PathBuilder {
+    let ((a, b), h, r) = ((block.at.0 as f32, block.at.1 as f32), block.half as f32, ROUND);
+    let at = |da: f32, db: f32| pen.at((a + da, b + db), up);
+    path.move_to(at(-h + r, -h));
+    for (line, turn, end) in
+        [((h - r, -h), (h, -h), (h, -h + r)), ((h, h - r), (h, h), (h - r, h)), ((-h + r, h), (-h, h), (-h, h - r)), ((-h, -h + r), (-h, -h), (-h + r, -h))]
+    {
+        path.line_to(at(line.0, line.1));
+        path.curve_to(at(end.0, end.1), at(turn.0, turn.1));
+    }
+    path.close();
+    path
+}
+
+/// Draws `plan` with its middle in the middle of `bounds`.
+pub(super) fn paint(plan: &Plan, marked: Marked, scale: f32, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let ink = Ink::new(cx.theme());
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let mut pen = Pen { origin: bounds.center(), scale, window };
+        let blocks = plan.blocks();
+        for (whose, shown) in &blocks {
+            half(&mut pen, shown, Half::Under, outline(*whose, &marked, plan, &ink), &ink, cx);
+        }
+        pen.window.paint_quad(fill(bounds, ink.ground.opacity(0.25)));
         grid(&mut pen, plan, &ink);
+        fade(&mut pen, bounds, &ink);
         // The line that stands out goes over the others.
         let mut lines: Vec<(&Line, u8)> = plan.lines.iter().map(|l| (l, strength(l, &marked))).collect();
         lines.sort_by_key(|(_, strength)| *strength);
-        for (line, strength) in &lines {
-            on_the_plane(&mut pen, line, *strength, &ink);
+        for (line, strength) in lines {
+            relation(&mut pen, line, strength, &ink);
         }
-        for (shown, strength) in &blocks {
-            half(&mut pen, shown, Half::Over, *strength, marked.level, &ink, &fonts, cx);
+        for (whose, shown) in &blocks {
+            half(&mut pen, shown, Half::Over, outline(*whose, &marked, plan, &ink), &ink, cx);
+            if let Some(Pointed { block, column: Some(ix) }) = marked.pointed
+                && block == *whose
+                && ix < shown.layers.len()
+            {
+                lit_row(&mut pen, shown, ix, &ink, cx);
+            }
         }
-        if let Some((side, heights)) = &plan.trace {
-            trace(&mut pen, &plan.main, *side, heights, &ink);
-        }
-        for (at, text) in &plan.notes {
-            pen.centred(text, &Set { font: &fonts.plain, size: 12., color: ink.muted }, *at, 200., cx);
+        for ((x, y), text) in &plan.notes {
+            pen.level(text, 11.5, false, ink.muted, (*x, *y), 240., cx);
         }
         if let Some(thumb) = marked.thumb {
             scroll_thumb(&mut pen, &plan.main, thumb, marked.hot, &ink);
@@ -212,164 +289,190 @@ pub(super) fn paint(plan: &Plan, marked: Marked, origin: Point<Pixels>, scale: f
     });
 }
 
+/// A block's outline: its width and colour.
+fn outline(whose: Whose, marked: &Marked, plan: &Plan, ink: &Ink) -> (f32, Hsla) {
+    let chosen = matches!((whose, marked.chosen), (Some((side, Some(ix))), Some(chosen)) if chosen == (side, ix));
+    if chosen {
+        (1.5, ink.accent)
+    } else if whose.is_some() && whose == marked.focused {
+        (2., ink.ring)
+    } else if whose.is_none() && plan.scrolls && marked.hot {
+        (1.25, ink.accent)
+    } else if marked.pointed.is_some_and(|p| p.block == whose) {
+        (1., ink.muted)
+    } else {
+        (1., ink.edge)
+    }
+}
+
 /// 0 at rest, 1 under the pointer, 2 chosen.
 fn strength(line: &Line, marked: &Marked) -> u8 {
     match line.of {
         Some((side, Some(ix))) if marked.chosen == Some((side, ix)) => 2,
-        Some(of) if marked.pointed == Some(of) => 1,
+        Some(of) if marked.pointed.is_some_and(|p| p.block == Some(of)) => 1,
         _ => 0,
     }
 }
 
 fn grid(pen: &mut Pen, plan: &Plan, ink: &Ink) {
-    let (l, t, r, b) = plan.frame;
-    // Every grid line that crosses the frame.
-    let of = |x: f32, y: f32| (x / TILE, y / (TILE * LEAN));
-    let ((left, top), (right, bottom)) = (of(l, t), of(r, b));
-    let (a_low, a_high) = ((left + top) / 2., (right + bottom) / 2.);
-    let (b_low, b_high) = ((top - right) / 2., (bottom - left) / 2.);
-    let mut runs = Vec::new();
-    for a in a_low.floor() as i32..=a_high.ceil() as i32 {
-        runs.push(vec![pen.at((a as f32, b_low), 0.), pen.at((a as f32, b_high), 0.)]);
+    let (wide, tall) = plan.half;
+    // Every grid line that crosses the map.
+    let far = (wide / CELL + tall / (CELL * LEAN)) / 2.;
+    let mut path = PathBuilder::stroke(px(1.));
+    for n in -far.ceil() as i32..=far.ceil() as i32 {
+        let n = n as f32;
+        for (from, to) in [((n, -far), (n, far)), ((-far, n), (far, n))] {
+            path.move_to(pen.at(from, 0.));
+            path.line_to(pen.at(to, 0.));
+        }
     }
-    for b in b_low.floor() as i32..=b_high.ceil() as i32 {
-        runs.push(vec![pen.at((a_low, b as f32), 0.), pen.at((a_high, b as f32), 0.)]);
-    }
-    pen.strokes(&runs, 1., ink.grid);
+    pen.fill(path, ink.grid);
 }
 
-/// A relation's line, with its arrow.
-fn on_the_plane(pen: &mut Pen, line: &Line, strength: u8, ink: &Ink) {
+/// The grid ends softly at the map's edges.
+fn fade(pen: &mut Pen, bounds: Bounds<Pixels>, ink: &Ink) {
+    let deep = px(40. * pen.scale);
+    let (ground, clear) = (linear_color_stop(ink.ground, 0.), linear_color_stop(ink.ground.opacity(0.), 1.));
+    let (wide, tall) = (bounds.size.width, bounds.size.height);
+    let edges = [
+        (90., bounds.origin, size(deep, tall)),
+        (270., point(bounds.right() - deep, bounds.top()), size(deep, tall)),
+        (180., bounds.origin, size(wide, deep)),
+        (0., point(bounds.left(), bounds.bottom() - deep), size(wide, deep)),
+    ];
+    for (angle, at, size) in edges {
+        pen.window.paint_quad(fill(Bounds::new(at, size), linear_gradient(angle, ground, clear)));
+    }
+}
+
+/// A relation's line, round at its bends, with its arrow. It has the colour
+/// of the key the table in the middle has in it, and a head of its own: solid
+/// where a foreign key leaves, open where the table's own key is pointed to.
+fn relation(pen: &mut Pen, line: &Line, strength: u8, ink: &Ink) {
+    let arrives = matches!(line.of, Some((Side::In, _)));
+    let hue = if arrives { ink.primary_key } else { ink.foreign_key };
     let (width, color) = match strength {
-        2 => (2., ink.accent),
-        1 => (1.75, ink.text),
-        _ => (1.25, ink.muted),
+        2 => (2.25, hue),
+        1 => (1.75, hue),
+        _ => (1.5, with(ink.ground, hue, 0.72)),
     };
-    let run = line.path.iter().map(|p| pen.at(*p, 0.)).collect();
-    pen.strokes(&[run], width, color);
-    let ((a, b), (da, db)) = line.tip;
-    let back = (a - da * 0.7, b - db * 0.7);
-    let head = [(a, b), (back.0 - db * 0.3, back.1 + da * 0.3), (back.0 + db * 0.3, back.1 - da * 0.3)].map(|p| pen.at(p, 0.));
-    pen.face(&head, color);
+    let ([first, ..], [.., from, tip]) = (line.path.as_slice(), line.path.as_slice()) else { return };
+    // A point `ROUND` cells from `corner` toward `to`, or half way.
+    let near = |corner: Spot, to: Spot| {
+        let (a, b) = (to.0 - corner.0, to.1 - corner.1);
+        let long = a.hypot(b).max(0.001);
+        let share = ROUND.min(long / 2.) / long;
+        (corner.0 + a * share, corner.1 + b * share)
+    };
+    let mut path = PathBuilder::stroke(px(width));
+    path.move_to(pen.at(*first, 0.));
+    for bend in line.path.windows(3) {
+        path.line_to(pen.at(near(bend[1], bend[0]), 0.));
+        path.curve_to(pen.at(near(bend[1], bend[2]), 0.), pen.at(bend[1], 0.));
+    }
+    path.line_to(pen.at(*tip, 0.));
+    pen.fill(path, color);
+    arrow(pen, *from, *tip, color, if arrives { ink.ground } else { color });
+}
+
+/// An arrow's head, lying in the plane: its outline and what fills it.
+fn arrow(pen: &mut Pen, from: Spot, tip: Spot, color: Hsla, inside: Hsla) {
+    let (a, b) = (tip.0 - from.0, tip.1 - from.1);
+    let long = a.hypot(b).max(0.001);
+    let (a, b) = (a / long, b / long);
+    let back = (tip.0 - a * 0.85, tip.1 - b * 0.85);
+    let corners = [tip, (back.0 - b * 0.38, back.1 + a * 0.38), (back.0 + b * 0.38, back.1 - a * 0.38)].map(|spot| pen.at(spot, 0.));
+    for (mut path, color) in [(PathBuilder::fill(), inside), (PathBuilder::stroke(px(1.5)), color)] {
+        path.add_polygon(&corners, true);
+        pen.fill(path, color);
+    }
 }
 
 /// What of a block is on one side of the plane.
-#[allow(clippy::too_many_arguments)]
-fn half(pen: &mut Pen, shown: &Block, half: Half, strength: u8, level: bool, ink: &Ink, fonts: &Fonts, cx: &mut App) {
-    let [far, right, front, left] = shown.corners();
+fn half(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), ink: &Ink, cx: &mut App) {
+    let faces = if shown.is_main() { ink.own } else { ink.other };
     let reach = shown.reach();
     let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
-    let side = |pen: &Pen, from: Tile, to: Tile, low: f32, high: f32| [pen.at(from, low), pen.at(to, low), pen.at(to, high), pen.at(from, high)];
-    let faces = [(side(pen, left, front, low, high), ink.left), (side(pen, front, right, low, high), ink.right)];
-    for (corners, color) in faces {
-        pen.face(&corners, color);
+    walls(pen, shown, low, high, faces.left, faces.right);
+    let here = |ix: usize| (shown.top_of(ix) > 0.) == (half == Half::Over);
+    for (ix, _) in shown.layers.iter().enumerate().filter(|(ix, l)| l.lit && here(*ix)) {
+        let top = shown.top_of(ix);
+        walls(pen, shown, top - LAYER, top, with(faces.left, ink.accent, 0.24), with(faces.right, ink.accent, 0.20));
+    }
+    // Seams, but not where the plane is: there the block has an outline.
+    let mut seams = PathBuilder::stroke(px(SEAM * pen.scale));
+    for ix in (1..shown.layers.len()).filter(|ix| shown.top_of(*ix) != 0. && here(*ix)) {
+        Rim::of(pen, shown, shown.top_of(ix)).along(&mut seams);
+    }
+    pen.fill(seams, ink.ground);
+    if half == Half::Over {
+        let path = lid(pen, shown, reach, PathBuilder::fill());
+        pen.fill(path, faces.top);
+        let path = lid(pen, shown, reach, PathBuilder::stroke(px(width)));
+        pen.fill(path, edge);
+    }
+    let mut around = PathBuilder::stroke(px(width));
+    let (top, bottom) = (Rim::of(pen, shown, high), Rim::of(pen, shown, low));
+    around.move_to(top.left[0]);
+    around.line_to(bottom.left[0]);
+    around.move_to(top.right[2]);
+    around.line_to(bottom.right[2]);
+    bottom.along(&mut around);
+    pen.fill(around, edge);
+    for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, _)| here(*ix)) {
+        layer_words(pen, shown, ix, layer, None, ink, cx);
     }
     if half == Half::Over {
-        let top = [far, right, front, left].map(|p| pen.at(p, reach));
-        pen.face(&top, ink.top);
-    }
-    let mut between = Vec::new();
-    for (ix, layer) in shown.layers.iter().enumerate() {
-        let (from, to) = shown.span(ix);
-        let (from_here, to_here) = (from.max(low), to.min(high));
-        if layer.lit && to_here > from_here {
-            for (from, to) in [(left, front), (front, right)] {
-                let band = side(pen, from, to, from_here, to_here);
-                pen.face(&band, ink.accent.opacity(0.2));
-            }
-        }
-        // One line round both faces between two layers.
-        if ix > 0 && to > low && to < high {
-            between.push([left, front, right].map(|p| pen.at(p, to)).to_vec());
-        }
-    }
-    pen.strokes(&between, 1., ink.layer);
-    let (width, color) = match strength {
-        2 => (1.5, ink.accent),
-        1 => (1.25, ink.text),
-        _ => (1., ink.edge),
-    };
-    let mut edges: Vec<Vec<Point<Pixels>>> = [left, front, right].map(|p| vec![pen.at(p, low), pen.at(p, high)]).to_vec();
-    // Round the bottom, or round the block where the plane cuts it.
-    edges.push([left, front, right].map(|p| pen.at(p, low)).to_vec());
-    if half == Half::Over {
-        edges.push([left, far, right, front, left].map(|p| pen.at(p, reach)).to_vec());
-    }
-    pen.strokes(&edges, width, color);
-    for (ix, layer) in shown.layers.iter().enumerate().filter(|(_, l)| l.kind != Kind::Bare) {
-        let (from, to) = shown.span(ix);
-        let middle = (from + to) / 2.;
-        // A layer in the plane counts as over it: nothing crosses its words.
-        if (middle > -1.) == (half == Half::Over) {
-            layer_words(pen, shown, layer, middle, level, ink, fonts, cx);
-        }
-    }
-    if half == Half::Over {
-        let (x, y) = flat(shown.at);
-        let (wide, down) = shown.face();
+        let ((x, y), (wide, down)) = (shown.middle(), shown.face());
         // The top face is a rhombus: a line has less room the further it is
         // from the middle.
-        let room = |off: f32| 2. * wide * (1. - off / down) - 12.;
-        let big = shown.half > 2.5;
-        pen.centred(&shown.name, &Set { font: &fonts.title, size: if big { 14. } else { 13. }, color: ink.text }, (x, y - reach - 9.), room(17.), cx);
-        pen.centred(&shown.note, &Set { font: &fonts.plain, size: 11.5, color: ink.muted }, (x, y - reach + 9.), room(17.), cx);
+        let room = 2. * wide * (1. - 17. / down) - 16.;
+        pen.level(&shown.name, if shown.is_main() { 14.5 } else { 13. }, true, ink.text, (x, y - reach - 9.), room, cx);
+        pen.level(&shown.note, 11.5, false, ink.muted, (x, y - reach + 9.), room, cx);
     }
 }
 
-/// A layer's name on the left face and its type on the right one.
-#[allow(clippy::too_many_arguments)]
-fn layer_words(pen: &mut Pen, shown: &Block, layer: &Layer, middle: f32, level: bool, ink: &Ink, fonts: &Fonts, cx: &mut App) {
-    let (x, y) = flat(shown.at);
-    let (wide, down) = shown.face();
-    let words = layer.kind == Kind::Words;
-    let (name, quiet) = if words { (ink.muted, ink.muted) } else { (ink.text, ink.quiet) };
-    let (name, quiet) = (name.opacity(layer.ink), quiet.opacity(layer.ink));
-    let mark = SharedString::from(layer.mark);
-    let types = if words { &fonts.names } else { &fonts.types };
-    let pad = 8.;
-    if level {
-        // The middles of the two faces are at one height, so a layer's name
-        // and type stand on one level line.
-        let y = y + down / 2. - middle;
-        let set = Set { font: &fonts.names.font, size: 12., color: name };
-        pen.centred(&layer.left, &set, (x - wide / 2. + if layer.mark.is_empty() { 0. } else { 9. }, y), wide - pad * 2. - 12., cx);
-        if !layer.mark.is_empty() {
-            let half = f32::from(pen.shaped(&layer.left, &set, wide - pad * 2. - 12., cx).width()) / pen.scale / 2.;
-            pen.centred(&mark, &Set { font: &fonts.title, size: 9., color: quiet }, (x - wide / 2. - half - 1., y), 20., cx);
-        }
-        pen.centred(&layer.right, &Set { font: &types.font, size: 11., color: quiet }, (x + wide / 2., y), wide - pad * 2., cx);
-        return;
-    }
-    // Along the left face, from its outer edge down to the front one.
+/// A layer's name on the left face and its type on the right one; all in
+/// `solid` on the lit row.
+fn layer_words(pen: &mut Pen, shown: &Block, ix: usize, layer: &Layer, solid: Option<Hsla>, ink: &Ink, cx: &mut App) {
+    let ((x, y), (wide, down)) = (shown.middle(), shown.face());
+    let middle = shown.top_of(ix) - LAYER / 2.;
+    let strong = if solid.is_some() { 1. } else { layer.ink };
+    let color = |at_rest: Hsla| solid.unwrap_or(at_rest).opacity(strong);
     let on_left = |along: f32| (x - wide + along, y + along * LEAN - middle);
-    pen.sloping(&mark, &fonts.names, 9., quiet, on_left(pad), LEAN, 20., cx);
-    // Only the table's own block marks its keys: its names share one start.
-    let start = if shown.half > 2.5 && !words { pad + 17. } else { pad };
-    pen.sloping(&layer.left, &fonts.names, 12., name, on_left(start), LEAN, wide - start - 4., cx);
-    // Along the right face, from the front edge up to its outer one.
-    pen.sloping(&layer.right, types, 11., quiet, (x + pad, y + down - pad * LEAN - middle), -LEAN, wide - pad * 2., cx);
+    if let Some(mark) = layer.mark {
+        let (mark, hue) = match mark {
+            Mark::Primary => ("PK", ink.primary_key),
+            Mark::Foreign => ("FK", ink.foreign_key),
+        };
+        pen.along(&mark.into(), 9., color(hue), on_left(10.), LEAN, 20., cx);
+    }
+    let name = if layer.words { ink.muted } else { ink.text };
+    pen.along(&layer.left, 12.5, color(name), on_left(29.), LEAN, wide - 29. - 6., cx);
+    // From the front edge up to the outer one.
+    let types = if layer.words { ink.muted } else { ink.types };
+    pen.along(&layer.right, 11.5, color(types), (x + 12., y + down - 12. * LEAN - middle), -LEAN, wide - 12. - 8., cx);
 }
 
-/// From where the chosen line meets the table, along the plane to the front
-/// edge, then up or down that edge to the layers of its columns.
-fn trace(pen: &mut Pen, main: &Block, side: Side, heights: &[f32], ink: &Ink) {
-    let [_, right, front, left] = main.corners();
-    let outer = if side == Side::Out { right } else { left };
-    let mut runs = vec![vec![pen.at(outer, 0.), pen.at(front, 0.)]];
-    runs.extend(heights.iter().map(|up| vec![pen.at(front, 0.), pen.at(front, *up)]));
-    pen.strokes(&runs, 2., ink.accent);
+/// The column under the pointer: solid, over everything, a seam round it.
+fn lit_row(pen: &mut Pen, shown: &Block, ix: usize, ink: &Ink, cx: &mut App) {
+    let top = shown.top_of(ix);
+    walls(pen, shown, top - LAYER, top, ink.ground, ink.ground);
+    walls(pen, shown, top - LAYER + SEAM, top - SEAM, ink.accent, with(ink.accent, ink.ground, 0.14));
+    layer_words(pen, shown, ix, &shown.layers[ix], Some(ink.on_accent), ink, cx);
 }
 
 /// How far the columns are scrolled, at the right face's outer edge.
 fn scroll_thumb(pen: &mut Pen, main: &Block, (from, to): (f32, f32), hot: bool, ink: &Ink) {
-    let ((x, y), (wide, down)) = (flat(main.at), main.face());
+    let ((x, y), (wide, down)) = (main.middle(), main.face());
     // Between the words over the columns and the words under them.
-    let (top, bottom) = (main.span(0).0, main.span(main.layers.len() - 1).1);
-    let tall = top - bottom;
-    let long = (tall * (to - from)).max(16.);
+    let top = main.reach() - LAYER;
+    let tall = 2. * top;
+    let long = (tall * (to - from)).max(18.);
     let start = if to - from < 1. { (tall - long) * from / (1. - (to - from)) } else { 0. };
-    let across = wide - 5.;
+    let across = wide - 7.;
     let at = pen.place(x + across, y + down - across * LEAN - top + start);
     let size = size(px(3. * pen.scale), px(long * pen.scale));
-    pen.window.paint_quad(fill(Bounds::new(at, size), if hot { ink.accent } else { ink.muted }));
+    let color = if hot { ink.accent } else { ink.muted.opacity(0.6) };
+    pen.window.paint_quad(fill(Bounds::new(at, size), color).corner_radii(px(1.5 * pen.scale)));
 }

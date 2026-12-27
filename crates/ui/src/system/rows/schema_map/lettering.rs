@@ -1,64 +1,72 @@
-//! A line of words on a sloping face, truly sheared: upright strokes stay
-//! upright and the line follows the face. GPUI paints letters straight only,
-//! so the outlines of Jnana's embedded fonts are painted as one path for each
-//! line. A letter those fonts lack is painted straight, at its place on the
-//! slope.
+//! Words on a sloping face, truly sheared: upright strokes stay upright and
+//! the line follows the face. The text system paints letters straight only, so
+//! these are laid out and drawn from the outlines of Jnana's own Inter, and
+//! the text system has no part in it: no font lookup, no glyph ids of a
+//! platform, the same letters everywhere.
 //!
-//! Not here: how wide a line may be and where it goes (`paint`).
+//! Not here: where a line goes and how wide it may be, and words this font
+//! has no letters for, which are painted level (`paint`).
 
 use std::sync::OnceLock;
 
-use gpui_kit::{FillOptions, FillRule, Font, FontWeight, Hsla, PathBuilder, PathStyle, Pixels, Point, ShapedLine, Window, font, point, px};
-use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use gpui_kit::{FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Window, point, px};
+use ttf_parser::{Face, OutlineBuilder};
 
-/// One embedded font, with its outlines when it has them.
-pub(super) struct Letters {
-    pub font: Font,
-    face: Option<&'static Face<'static>>,
+/// From a line's middle down to its baseline, as a share of its size: half
+/// the height of Inter's capitals.
+const TO_BASELINE: f32 = 0.364;
+
+/// Inter Medium: outlines come out a little lighter than the text system's
+/// letters, so this stands beside its regular weight.
+fn face() -> Option<&'static Face<'static>> {
+    static FACE: OnceLock<Option<Face<'static>>> = OnceLock::new();
+    FACE.get_or_init(|| Face::parse(crate::theme::INTER_MEDIUM, 0).ok()).as_ref()
 }
 
-impl Letters {
-    /// The medium weight of `family`: outlines come out a little lighter than
-    /// the system draws the same letters.
-    pub fn of(family: &str) -> Self {
-        static FACES: OnceLock<[Option<Face<'static>>; 2]> = OnceLock::new();
-        let faces = FACES.get_or_init(|| ["Inter", "JetBrains Mono"].map(|name| crate::theme::medium_font(name).and_then(|bytes| Face::parse(bytes, 0).ok())));
-        let face = match family {
-            "Inter" => faces[0].as_ref(),
-            "JetBrains Mono" => faces[1].as_ref(),
-            _ => None,
-        };
-        let mut font = font(family.to_string());
-        font.weight = FontWeight::MEDIUM;
-        Self { font, face }
-    }
+/// Whether every letter of `text` can be drawn here.
+pub(super) fn can_draw(text: &str) -> bool {
+    face().is_some_and(|face| text.chars().all(|c| face.glyph_index(c).is_some()))
+}
 
-    /// Paints `line`, shaped with this font, its first letter's baseline at
-    /// `start`, going down by `lean` for each pixel to the right.
-    pub fn paint_along(&self, line: &ShapedLine, start: Point<Pixels>, lean: f32, color: Hsla, window: &mut Window) {
-        let own = window.text_system().resolve_font(&self.font);
-        let size = line.font_size;
-        let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
-        for run in &line.runs {
-            let face = self.face.filter(|_| run.font_id == own);
-            for glyph in &run.glyphs {
-                let along = f32::from(glyph.position.x);
-                if let Some(face) = face {
-                    let scale = f32::from(size) / f32::from(face.units_per_em());
-                    // A space has no outline: nothing is drawn.
-                    _ = face.outline_glyph(GlyphId(glyph.id.0 as u16), &mut Sheared { path: &mut path, start, along, scale, lean });
-                } else {
-                    let at = point(start.x + px(along), start.y + px(along * lean));
-                    _ = match glyph.is_emoji {
-                        true => window.paint_emoji(at, run.font_id, glyph.id, size),
-                        false => window.paint_glyph(at, run.font_id, glyph.id, size, color),
-                    };
-                }
-            }
+fn advance(face: &Face, c: char, size: f32) -> f32 {
+    let units = face.glyph_index(c).and_then(|glyph| face.glyph_hor_advance(glyph)).unwrap_or(0);
+    f32::from(units) * size / f32::from(face.units_per_em())
+}
+
+/// `text`, or its beginning and "…" where the whole is wider than `room`.
+pub(super) fn cut(text: &str, size: f32, room: f32) -> String {
+    let Some(face) = face() else { return text.to_string() };
+    let wide = |text: &str| text.chars().map(|c| advance(face, c, size)).sum::<f32>();
+    if wide(text) <= room {
+        return text.to_string();
+    }
+    let mut left = room - wide("…");
+    let kept: String = text
+        .chars()
+        .take_while(|c| {
+            left -= advance(face, *c, size);
+            left >= 0.
+        })
+        .collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// Draws `text`, the middle of its left end at `start`, going down by `lean`
+/// for each pixel to the right. One path for the whole line.
+pub(super) fn draw(text: &str, size: f32, start: Point<Pixels>, lean: f32, color: Hsla, window: &mut Window) {
+    let Some(face) = face() else { return };
+    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
+    let scale = size / f32::from(face.units_per_em());
+    let mut along = 0.;
+    for c in text.chars() {
+        if let Some(glyph) = face.glyph_index(c) {
+            // A space has no outline.
+            _ = face.outline_glyph(glyph, &mut Sheared { path: &mut path, start, along, scale, lean, down: size * TO_BASELINE });
         }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
+        along += advance(face, c, size);
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -69,12 +77,13 @@ struct Sheared<'a> {
     along: f32,
     scale: f32,
     lean: f32,
+    down: f32,
 }
 
 impl Sheared<'_> {
     fn at(&self, x: f32, y: f32) -> Point<Pixels> {
         let x = self.along + x * self.scale;
-        point(self.start.x + px(x), self.start.y + px(x * self.lean - y * self.scale))
+        point(self.start.x + px(x), self.start.y + px(self.down + x * self.lean - y * self.scale))
     }
 }
 

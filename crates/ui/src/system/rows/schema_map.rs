@@ -2,12 +2,14 @@
 //! tables it is related to around it (board `schema-map`, phase 34, an
 //! experiment). Its name and a summary are on the top face, a layer for each
 //! column goes round the two side faces, the name on the left one and the type
-//! on the right one. The grid's plane cuts every block at half its height, and
+//! on the right one. Related tables are blocks of the same make with a few of
+//! their columns. The grid's plane cuts every block at half its height, and
 //! the lines between tables lie in that plane. Tables it points to stand on
 //! the right, tables that point to it on the left, so every line runs from left
-//! to right.
+//! to right; a line has the colour of the key this table has in it.
 //!
-//! What it does by itself: a click or Space chooses a related table, whose
+//! What it does by itself: the pointer on a column lights its row and says it
+//! in full under the map; a click or Space chooses a related table, whose
 //! line and key columns then stand out (a double click or Enter opens it, by
 //! the owner's `on_open`); the columns of a tall table move through the plane
 //! by wheel or keys, and choosing a relation brings its key column to it. Both
@@ -32,15 +34,15 @@ mod plan;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, point, prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, ClickEvent, Context, FocusHandle, HitboxBehavior, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::system::words;
 use paint::Marked;
-use plan::{ALL_COLUMNS, COLUMN, Plan, WINDOW, placed, window_of};
+use plan::{ALL_COLUMNS, LAYER, Plan, Pointed, WINDOW, placed, window_of};
 
 /// Which way a relation points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +61,14 @@ impl Side {
             Side::In => &key.to,
         }
     }
+
+    /// The key's column in the related table.
+    fn there(self, key: &MapKey) -> &SharedString {
+        match self {
+            Side::Out => &key.to,
+            Side::In => &key.from,
+        }
+    }
 }
 
 /// A foreign key.
@@ -68,21 +78,27 @@ struct MapKey {
     from: SharedString,
     /// The column it points to.
     to: SharedString,
-    /// The type of the related table's column of the two.
-    type_name: SharedString,
 }
 
-/// One column of the table on show.
+/// One column of a table.
 #[derive(Clone)]
 pub struct MapColumn {
     name: SharedString,
     type_name: SharedString,
     primary: bool,
+    foreign: bool,
 }
 
 impl MapColumn {
     pub fn new(name: impl Into<SharedString>, type_name: impl Into<SharedString>) -> Self {
-        Self { name: name.into(), type_name: type_name.into(), primary: false }
+        Self { name: name.into(), type_name: type_name.into(), primary: false, foreign: false }
+    }
+
+    /// Holds a foreign key. Only needed for one to a table that is not on the
+    /// map; the map knows its own relations.
+    pub fn foreign(mut self) -> Self {
+        self.foreign = true;
+        self
     }
 
     /// Part of the primary key.
@@ -96,19 +112,26 @@ impl MapColumn {
 #[derive(Clone)]
 pub struct MapRelation {
     table: SharedString,
+    columns: Vec<MapColumn>,
     keys: Vec<MapKey>,
 }
 
 impl MapRelation {
     pub fn new(table: impl Into<SharedString>) -> Self {
-        Self { table: table.into(), keys: Vec::new() }
+        Self { table: table.into(), columns: Vec::new(), keys: Vec::new() }
     }
 
-    /// A foreign key: the column that holds it, the column it points to, and
-    /// the type of the related table's column of the two. A key of several
-    /// columns names them all: "order_id, line_no".
-    pub fn key(mut self, from: impl Into<SharedString>, to: impl Into<SharedString>, type_name: impl Into<SharedString>) -> Self {
-        self.keys.push(MapKey { from: from.into(), to: to.into(), type_name: type_name.into() });
+    /// All its columns, in its order: the map shows the keys and the first of
+    /// the others, and says how many more there are.
+    pub fn columns(mut self, columns: impl IntoIterator<Item = MapColumn>) -> Self {
+        self.columns.extend(columns);
+        self
+    }
+
+    /// A foreign key: the column that holds it and the column it points to. A
+    /// key of several columns names them all: "order_id, line_no".
+    pub fn key(mut self, from: impl Into<SharedString>, to: impl Into<SharedString>) -> Self {
+        self.keys.push(MapKey { from: from.into(), to: to.into() });
         self
     }
 }
@@ -128,7 +151,7 @@ struct Held {
     /// The part of a layer the wheel has turned and not yet scrolled.
     rest: f32,
     chosen: Option<(Side, usize)>,
-    pointed: Option<(Side, Option<usize>)>,
+    pointed: Option<Pointed>,
     /// The pointer moved onto the stack and is still there.
     over: bool,
     focus: FocusHandle,
@@ -165,7 +188,6 @@ pub struct SchemaMap {
     itself: Vec<MapKey>,
     first: usize,
     chosen: Option<SharedString>,
-    level: bool,
     on_open: Option<OnOpen>,
     on_more: Option<OnMore>,
 }
@@ -173,7 +195,8 @@ pub struct SchemaMap {
 impl SchemaMap {
     /// `id` is unique per map: the stack is `{id}-columns`, a related table
     /// `{id}-out-{n}` or `{id}-in-{n}`, the rest of a side `{id}-out-more` or
-    /// `{id}-in-more`, the line under the map `{id}-said`.
+    /// `{id}-in-more`; under the map, `{id}-said` is the relation chosen and
+    /// `{id}-pointed` the column under the pointer.
     pub fn new(id: impl Into<SharedString>, table: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -184,7 +207,6 @@ impl SchemaMap {
             itself: Vec::new(),
             first: 0,
             chosen: None,
-            level: false,
             on_open: None,
             on_more: None,
         }
@@ -211,14 +233,7 @@ impl SchemaMap {
 
     /// A key that points to the table itself.
     pub fn points_to_itself(mut self, from: impl Into<SharedString>, to: impl Into<SharedString>) -> Self {
-        self.itself.push(MapKey { from: from.into(), to: to.into(), type_name: SharedString::default() });
-        self
-    }
-
-    /// Names and types are level instead of following their face. For the
-    /// board only, until the user has chosen one; then this goes.
-    pub fn level_words(mut self) -> Self {
-        self.level = true;
+        self.itself.push(MapKey { from: from.into(), to: to.into() });
         self
     }
 
@@ -271,14 +286,14 @@ impl SchemaMap {
         })
     }
 
-    /// The first column in sight that brings the key column of `chosen` to the
-    /// plane, or as near as the ends allow; `top` for a table that fits.
+    /// The first column in sight that brings the key column of `chosen` to stand
+    /// on the plane, or as near as the ends allow; `top` for a table that fits.
     fn bring_to_the_plane(&self, chosen: (Side, usize), top: usize) -> usize {
         let total = self.columns.len();
         let key = self.side(chosen.0).get(chosen.1).and_then(|r| r.keys.first());
         let name = key.and_then(|k| column_names(chosen.0.here(k)).next());
         let Some(at) = name.and_then(|name| self.columns.iter().position(|c| *c.name == *name)) else { return top };
-        if total <= ALL_COLUMNS { top } else { at.saturating_sub(WINDOW / 2).min(total - WINDOW) }
+        if total <= ALL_COLUMNS { top } else { at.saturating_sub(WINDOW / 2 - 1).min(total - WINDOW) }
     }
 
     /// A related table in words: "customers: customer_id points to its id".
@@ -287,7 +302,7 @@ impl SchemaMap {
         let keys: Vec<String> = relation
             .keys
             .iter()
-            .map(|MapKey { from, to, .. }| match side {
+            .map(|MapKey { from, to }| match side {
                 Side::Out => format!("{from} points to its {to}"),
                 Side::In => format!("its {from} points to {to}"),
             })
@@ -320,14 +335,15 @@ impl RenderOnce for SchemaMap {
         };
         let plan = Plan::new(&self, top, chosen);
         let (in_first, in_shown) = window_of(total, top);
-        let marked = Marked {
+        let mut marked = Marked {
             chosen,
             pointed,
+            focused: None,
             hot: over || focus.is_focused(window),
             thumb: plan.scrolls.then(|| (in_first as f32 / total as f32, (in_first + in_shown) as f32 / total as f32)),
-            level: self.level,
         };
-        let (left, up, right, down) = plan.frame;
+        // The table is in the middle of the map.
+        let (across, down) = plan.half;
         // Design pixels at the 15 px base, so the map grows with the text.
         let dp = |v: f32| rems(v / 15.);
 
@@ -346,7 +362,10 @@ impl RenderOnce for SchemaMap {
             };
             let is_chosen = which.is_some_and(|ix| chosen == Some((side, ix)));
             let own_focus = window.use_keyed_state(part(&format!("{name}-focus")), cx, |_, cx| cx.focus_handle()).read(cx).clone();
-            let (for_click, for_hover, for_key) = (held.clone(), held.clone(), self.on_open.clone());
+            if own_focus.is_focused(window) {
+                marked.focused = Some((side, which));
+            }
+            let (for_click, for_key) = (held.clone(), self.on_open.clone());
             let to_the_plane = which.map(|ix| self.bring_to_the_plane((side, ix), top));
             let table = which.map(|ix| self.side(side)[ix].table.clone());
             let (on_open, on_more, key_table) = (self.on_open.clone(), self.on_more.clone(), table.clone());
@@ -359,23 +378,13 @@ impl RenderOnce for SchemaMap {
                     .aria_selected(is_chosen)
                     .absolute()
                     // The side corners belong to no one: near ones would overlap.
-                    .left(dp(l + 20. - left))
-                    .top(dp(t - up))
+                    .left(dp(l + 20. + across))
+                    .top(dp(t + down))
                     .w(dp(r - l - 40.))
                     .h(dp(b - t))
-                    .rounded(cx.theme().radius)
+                    // The block's own outline shows the focus.
                     .track_focus(&own_focus)
                     .tab_stop(true)
-                    .when(own_focus.is_focused(window), |d| d.border_1().border_color(cx.theme().ring))
-                    .on_hover(move |on, _, cx| {
-                        let now = on.then_some((side, which));
-                        for_hover.update(cx, |held, cx| {
-                            if *on || held.pointed == Some((side, which)) {
-                                held.pointed = now;
-                                cx.notify();
-                            }
-                        });
-                    })
                     .on_click(move |event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         match (which, &table) {
@@ -421,8 +430,8 @@ impl RenderOnce for SchemaMap {
             .aria_label(format!("{}, {total} columns{place}", self.table))
             .aria_description(self.columns_said(top))
             .absolute()
-            .left(dp(l - left))
-            .top(dp(t - up))
+            .left(dp(l + across))
+            .top(dp(t + down))
             .w(dp(r - l))
             .h(dp(b - t))
             .when(scrolls, |d| {
@@ -450,7 +459,7 @@ impl RenderOnce for SchemaMap {
                             return;
                         }
                         cx.stop_propagation();
-                        let by = event.delta.pixel_delta(window.line_height()).y / rems(COLUMN / 15.).to_pixels(window.rem_size());
+                        let by = event.delta.pixel_delta(window.line_height()).y / rems(LAYER / 15.).to_pixels(window.rem_size());
                         for_wheel.update(cx, |held, cx| held.turn(by, total, cx));
                     })
                     .on_click(move |_, window, cx| {
@@ -479,20 +488,35 @@ impl RenderOnce for SchemaMap {
             let keys: Vec<String> = relation
                 .keys
                 .iter()
-                .map(|MapKey { from, to, .. }| match side {
+                .map(|MapKey { from, to }| match side {
                     Side::Out => format!("{}.{from} → {}.{to}", self.table, relation.table),
                     Side::In => format!("{}.{from} → {}.{to}", relation.table, self.table),
                 })
                 .collect();
             words(keys.join("   ")).id(part("said")).truncate()
         });
-        let clear = held.clone();
+        // The column under the pointer in full: the drawing may cut it.
+        let pointed_said = pointed.and_then(|pointed| plan.said(pointed)).map(|said| words(said).id(part("pointed")).truncate());
+        let (clear, for_pointer) = (held.clone(), held.clone());
         let drawing = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, cx| {
                 let scale = f32::from(window.rem_size()) / 15.;
-                let origin = point(bounds.origin.x - px(left * scale), bounds.origin.y - px(up * scale));
-                paint::paint(&plan, marked, origin, scale, bounds, window, cx);
+                paint::paint(&plan, marked, scale, bounds, window, cx);
+                let middle = bounds.center();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    let point = (f32::from(event.position.x - middle.x) / scale, f32::from(event.position.y - middle.y) / scale);
+                    let now = if hitbox.is_hovered(window) { plan.at(point) } else { None };
+                    if for_pointer.read(cx).pointed != now {
+                        for_pointer.update(cx, |held, cx| {
+                            held.pointed = now;
+                            cx.notify();
+                        });
+                    }
+                });
             },
         )
         .absolute()
@@ -502,14 +526,14 @@ impl RenderOnce for SchemaMap {
             .id(id.clone())
             .test_support()
             .flex_none()
-            .w(dp(right - left))
+            .w(dp(2. * across))
             .child(
                 div()
                     .id(part("grid"))
                     .test_support()
                     .relative()
                     .w_full()
-                    .h(dp(down - up))
+                    .h(dp(2. * down))
                     // A click beside everything lets the choice go.
                     .on_click(move |_, _, cx| {
                         clear.update(cx, |held, cx| {
@@ -521,7 +545,17 @@ impl RenderOnce for SchemaMap {
                     .child(stack)
                     .children(reached),
             )
-            .child(div().w_full().h(rems(1.6)).px_2().text_xs().text_color(muted).children(said))
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(rems(1.6))
+                    .px_3()
+                    .gap_3()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(div().flex_1().min_w_0().children(said))
+                    .child(div().min_w_0().children(pointed_said)),
+            )
     }
 }
 
@@ -530,7 +564,7 @@ mod tests {
     use std::cell::RefCell;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{ScrollDelta, TestAppContext};
+    use gpui_kit::{ScrollDelta, TestAppContext, point, px};
 
     use super::*;
     use crate::system::harness;
@@ -538,8 +572,8 @@ mod tests {
     fn orders(id: &'static str) -> SchemaMap {
         SchemaMap::new(id, "orders")
             .columns([MapColumn::new("id", "bigint").primary(), MapColumn::new("customer_id", "bigint"), MapColumn::new("status", "text")])
-            .points_to(MapRelation::new("customers").key("customer_id", "id", "bigint"))
-            .pointed_to_by(MapRelation::new("refunds").key("order_id", "id", "bigint"))
+            .points_to(MapRelation::new("customers").columns([MapColumn::new("id", "bigint").primary(), MapColumn::new("name", "text")]).key("customer_id", "id"))
+            .pointed_to_by(MapRelation::new("refunds").key("order_id", "id"))
     }
 
     /// 200 columns, two of them keys: the second and the hundredth.
@@ -551,8 +585,8 @@ mod tests {
         });
         SchemaMap::new(id, "budget")
             .columns(columns)
-            .points_to(MapRelation::new("centres").key("centre_id", "id", "bigint"))
-            .points_to(MapRelation::new("staff").key("reviewer_id", "id", "bigint"))
+            .points_to(MapRelation::new("centres").key("centre_id", "id"))
+            .points_to(MapRelation::new("staff").key("reviewer_id", "id"))
     }
 
     fn stack_said(window: &Window) -> String {
@@ -586,27 +620,44 @@ mod tests {
         harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["orders.customer_id → customers.id"]));
     }
 
-    /// A tall table shows thirteen columns at a time: the wheel over it scrolls
+    /// The pointer on a column says it in full under the map; on a top face or
+    /// on "3 more above" there is no column to say.
+    #[gpui_kit::test]
+    fn the_column_under_the_pointer_is_said_in_full(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 900., 700., |_, _| tall("map").starts_at(3).into_any_element());
+        // The middle of the block's box: the fifth layer, under the words over
+        // the columns.
+        harness::act(cx, window, |window, cx| window.hover("map-columns", cx));
+        harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["budget.c6 numeric"]));
+        harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-25.))), cx));
+        harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["budget.c7 numeric"], "the row stays under the pointer, the columns move"));
+        // A related table's middle is on its top face.
+        harness::act(cx, window, |window, cx| window.hover("map-out-0", cx));
+        harness::look(cx, window, |window, _| assert!(harness::labels(window).is_empty()));
+    }
+
+    /// A tall table shows twelve columns at a time: the wheel over it scrolls
     /// them and stops at the ends, nothing else moves, and choosing a table
-    /// brings its key column to the middle one, or as near as the ends allow.
+    /// brings its key column to stand on the plane, or as near as the ends
+    /// allow.
     #[gpui_kit::test]
     fn a_tall_tables_columns_scroll_in_place(cx: &mut TestAppContext) {
         let window = harness::mount_sized(cx, 900., 700., |_, _| tall("map").starts_at(94).into_any_element());
         let before = harness::look(cx, window, |window, _| {
-            assert_eq!(stack_said(window), "budget, 200 columns, 95 to 107 in sight");
+            assert_eq!(stack_said(window), "budget, 200 columns, 95 to 106 in sight");
             (window.find("map-columns").bounds(), window.find("map-out-0").bounds())
         });
-        harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-60.))), cx));
+        harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-70.))), cx));
         harness::look(cx, window, |window, _| {
-            assert_eq!(stack_said(window), "budget, 200 columns, 98 to 110 in sight");
+            assert_eq!(stack_said(window), "budget, 200 columns, 98 to 109 in sight");
             assert_eq!((window.find("map-columns").bounds(), window.find("map-out-0").bounds()), before, "only the columns moved");
         });
         harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-90_000.))), cx));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 188 to 200 in sight"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 189 to 200 in sight"));
         harness::act(cx, window, |window, cx| window.click("map-out-0", cx));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 13 in sight", "centre_id is the second column"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 1 to 12 in sight", "centre_id is the second column"));
         harness::act(cx, window, |window, cx| window.click("map-out-1", cx));
-        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 94 to 106 in sight", "reviewer_id, the hundredth, is the middle one"));
+        harness::look(cx, window, |window, _| assert_eq!(stack_said(window), "budget, 200 columns, 95 to 106 in sight", "reviewer_id, the hundredth, is the last over the plane"));
     }
 
     /// Five tables to a side have places; of more, four keep theirs and the
@@ -617,7 +668,7 @@ mod tests {
         let seen = asked.clone();
         let window = harness::mount_sized(cx, 1300., 700., move |_, _| {
             let seen = seen.clone();
-            let map = (0..41).fold(orders("map"), |map, n| map.pointed_to_by(MapRelation::new(format!("t{n}")).key("order_id", "id", "bigint")));
+            let map = (0..41).fold(orders("map"), |map, n| map.pointed_to_by(MapRelation::new(format!("t{n}")).key("order_id", "id")));
             map.on_more(move |side, _, _| seen.borrow_mut().push(side)).into_any_element()
         });
         harness::look(cx, window, |window, _| {

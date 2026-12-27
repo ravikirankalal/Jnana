@@ -1,48 +1,57 @@
-//! Where everything on a `SchemaMap` stands: the table's block and its
-//! layers, the related tables, the lines between them, and the size of the
-//! whole. Numbers only, in tiles and design pixels.
+//! Where everything on a `SchemaMap` stands: the blocks and their layers, the
+//! lines between them, and the size of the whole. Numbers only.
 //!
-//! Tile coordinates: `a` runs to the lower right, `b` to the lower left, two
-//! pixels across for one down. Heights go straight up from the grid's plane,
-//! which cuts every block at half its height: above it is positive, below it
-//! negative.
+//! The one rule: everything stands on the grid's crossings. The middle and the
+//! corners of every block, and every bend of every line, are whole cells; a
+//! [`Cell`] is a pair of whole numbers, so nothing else can be written down.
+//! `a` runs to the lower right, `b` to the lower left, two pixels across for
+//! one down. Heights go straight up from the grid's plane, which cuts every
+//! block at half its height, always between two layers.
 //!
 //! Tables this one points to stand on the right, tables that point to it on
-//! the left; the left half is the right one with `a` and `b` exchanged. Lines
-//! lie in the plane, run along the grid only, and leave and reach every block
-//! at the middle of a side. The places were chosen by numbers: no block
-//! covers another's words or a line that is not its own.
+//! the left; the left half is the right one with `a` and `b` exchanged. Every
+//! block, the table in the middle and the related ones alike, is made by
+//! [`layers`]. A line ends where it reaches a block's outline, so it never
+//! runs over its words.
 //!
 //! Not here: colours, text and strokes (`paint`), what is chosen and how far
 //! the columns are scrolled (`schema_map`).
 
 use gpui_kit::SharedString;
 
-use super::{MapKey, MapRelation, SchemaMap, Side, column_names};
+use super::{MapColumn, MapRelation, SchemaMap, Side, column_names};
 
-/// Half a tile's width: a tile is 40 by 20 design pixels.
-pub(super) const TILE: f32 = 20.;
+/// Half a cell's width in design pixels: a cell is 32 by 16.
+pub(super) const CELL: f32 = 16.;
 /// How far a grid line goes down for each pixel across.
 pub(super) const LEAN: f32 = 0.5;
+/// One layer's height: the app's compact row.
+pub(super) const LAYER: f32 = 22.;
 
 /// Tables with more columns than this scroll.
-pub(super) const ALL_COLUMNS: usize = 15;
-/// The columns in sight of a table that scrolls: an odd number, so that one
-/// of them lies in the plane.
-pub(super) const WINDOW: usize = 13;
+pub(super) const ALL_COLUMNS: usize = 14;
+/// The columns in sight of a table that scrolls; with the words over and
+/// under them, as many layers as the tallest table that doesn't.
+pub(super) const WINDOW: usize = 12;
+/// The columns in sight of a related table that has more than four.
+const SOME_COLUMNS: usize = 3;
 /// The related tables there is a place for on each side.
 const PLACES: usize = 5;
 
-const HALF: f32 = 3.;
-const OTHER_HALF: f32 = 2.5;
-pub(super) const COLUMN: f32 = 20.;
-/// The bare layers over and under a related table's key columns.
-const BARE: f32 = 8.;
+/// Half a footprint's side, in cells.
+const HALF: i32 = 4;
+const OTHER_HALF: i32 = 3;
 /// Kept clear around the drawing.
-const MARGIN: f32 = 16.;
+const MARGIN: f32 = 24.;
 
-/// A point of the plane.
-pub(super) type Tile = (f32, f32);
+/// A crossing of the grid.
+pub(super) type Cell = (i32, i32);
+/// Any point of the plane, in cells.
+pub(super) type Spot = (f32, f32);
+
+fn spot((a, b): Cell) -> Spot {
+    (a as f32, b as f32)
+}
 
 /// The columns in sight: the first, and how many.
 pub(super) fn window_of(columns: usize, top: usize) -> (usize, usize) {
@@ -56,27 +65,24 @@ pub(super) fn placed(tables: usize) -> (usize, usize) {
 }
 
 /// A point of the plane in design pixels from the middle of the map.
-pub(super) fn flat((a, b): Tile) -> (f32, f32) {
-    ((a - b) * TILE, (a + b) * TILE * LEAN)
+pub(super) fn flat((a, b): Spot) -> (f32, f32) {
+    ((a - b) * CELL, (a + b) * CELL * LEAN)
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Kind {
-    /// A name on the left face, its type on the right.
-    Column,
-    /// Words about what is not in sight.
-    Words,
-    /// Nothing on it.
-    Bare,
+pub(super) enum Mark {
+    Primary,
+    Foreign,
 }
 
+/// One layer: a name on the left face, a type or a few words on the right one.
+#[derive(Clone, Default)]
 pub(super) struct Layer {
-    pub kind: Kind,
-    pub height: f32,
-    /// "PK" or "FK", before the name.
-    pub mark: &'static str,
+    pub mark: Option<Mark>,
     pub left: SharedString,
     pub right: SharedString,
+    /// Words about what is not in sight, not a column.
+    pub words: bool,
     /// How strong the words are: 1 in full.
     pub ink: f32,
     /// A column of the relation chosen.
@@ -84,15 +90,39 @@ pub(super) struct Layer {
 }
 
 impl Layer {
-    fn new(kind: Kind, height: f32, left: impl Into<SharedString>, right: impl Into<SharedString>) -> Self {
-        Self { kind, height, mark: "", left: left.into(), right: right.into(), ink: 1., lit: false }
+    fn column(column: &MapColumn, foreign: bool, lit: bool) -> Self {
+        let mark = if column.primary {
+            Some(Mark::Primary)
+        } else if foreign || column.foreign {
+            Some(Mark::Foreign)
+        } else {
+            None
+        };
+        Self { mark, left: column.name.clone(), right: column.type_name.clone(), words: false, ink: 1., lit }
+    }
+
+    fn words(left: impl Into<SharedString>, right: impl Into<SharedString>) -> Self {
+        Self { left: left.into(), right: right.into(), words: true, ink: 1., ..Default::default() }
     }
 }
 
-/// A block of layers on a square, half of it over the plane.
+/// The layers of a block: an even number, so that the plane falls between two
+/// of them; an odd one gets a bare layer as its foot.
+fn layers(mut layers: Vec<Layer>) -> Vec<Layer> {
+    if layers.len() % 2 == 1 || layers.is_empty() {
+        layers.push(Layer::default());
+    }
+    if layers.len() == 1 {
+        layers.push(Layer::default());
+    }
+    layers
+}
+
+/// A block of layers, half of it over the plane.
 pub(super) struct Block {
-    pub at: Tile,
-    pub half: f32,
+    pub at: Cell,
+    /// Half its footprint's side, in cells.
+    pub half: i32,
     /// On the top face: the table's name, and a few words under it.
     pub name: SharedString,
     pub note: SharedString,
@@ -101,42 +131,56 @@ pub(super) struct Block {
 }
 
 impl Block {
+    pub fn is_main(&self) -> bool {
+        self.half == HALF
+    }
+
     /// How far it stands over the plane, and hangs under it.
     pub fn reach(&self) -> f32 {
-        self.layers.iter().map(|l| l.height).sum::<f32>() / 2.
+        self.layers.len() as f32 * LAYER / 2.
     }
 
-    /// The bottom and the top of layer `ix`, from the plane.
-    pub fn span(&self, ix: usize) -> (f32, f32) {
-        let above: f32 = self.layers[..ix].iter().map(|l| l.height).sum();
-        let top = self.reach() - above;
-        (top - self.layers[ix].height, top)
+    /// The top of layer `ix`, from the plane.
+    pub fn top_of(&self, ix: usize) -> f32 {
+        self.reach() - ix as f32 * LAYER
     }
 
-    /// Its corners in the plane: far, right, front, left.
-    pub fn corners(&self) -> [Tile; 4] {
-        let ((a, b), h) = (self.at, self.half);
-        [(a - h, b - h), (a + h, b - h), (a + h, b + h), (a - h, b + h)]
+    pub fn middle(&self) -> (f32, f32) {
+        flat(spot(self.at))
     }
 
     /// One face's width in design pixels, and how far it goes down over it.
     pub fn face(&self) -> (f32, f32) {
-        let wide = 2. * self.half * TILE;
+        let wide = 2. * self.half as f32 * CELL;
         (wide, wide * LEAN)
     }
 
     /// The box around it: left, top, right, bottom.
     pub fn frame(&self) -> (f32, f32, f32, f32) {
-        let ((x, y), (wide, down), reach) = (flat(self.at), self.face(), self.reach());
+        let ((x, y), (wide, down), reach) = (self.middle(), self.face(), self.reach());
         (x - wide, y - down - reach, x + wide, y + down + reach)
     }
 
-    /// Whether what stands over the plane hides this point of it.
-    fn hides(&self, tile: Tile) -> bool {
-        let ((x, y), (px, py), (wide, down)) = (flat(self.at), flat(tile), self.face());
+    /// What of it is drawn at a point: `None` beside it, else the layer whose
+    /// faces are there (none on the top face).
+    fn hit(&self, (px, py): (f32, f32)) -> Option<Option<usize>> {
+        let ((x, y), (wide, down), reach) = (self.middle(), self.face(), self.reach());
         let across = (px - x).abs();
-        // From the front edges on the plane up to the top face's far edges.
-        across < wide && py < y + down - across * LEAN && py > y - self.reach() - down + across * LEAN
+        if across >= wide || (py - y).abs() >= down + reach - across * LEAN {
+            return None;
+        }
+        // The height of the side faces under this point.
+        let up = y + down - across * LEAN - py;
+        Some((up < reach).then(|| (((reach - up) / LAYER) as usize).min(self.layers.len() - 1)))
+    }
+
+    /// Whether this point of the plane lies inside its outline as drawn, with
+    /// a little air around it.
+    fn covers(&self, spot: Spot) -> bool {
+        const AIR: f32 = 5.;
+        let ((x, y), (px, py), (wide, down)) = (self.middle(), flat(spot), self.face());
+        let across = (px - x).abs();
+        across < wide + AIR && (py - y).abs() < down + self.reach() + AIR - across * LEAN
     }
 }
 
@@ -152,25 +196,40 @@ pub(super) struct Line {
     /// The related table it belongs to; `None` for the table itself.
     pub of: Option<(Side, Option<usize>)>,
     /// In the plane, from the table that holds the key to the one it points
-    /// to.
-    pub path: Vec<Tile>,
-    /// The arrow's tip and its direction: at the block it reaches, or where
-    /// the line goes out of sight behind that block.
-    pub tip: (Tile, Tile),
+    /// to, between their outlines.
+    pub path: Vec<Spot>,
 }
 
 impl Line {
-    fn new(of: Option<(Side, Option<usize>)>, path: Vec<Tile>, reached: &Block) -> Self {
-        let (from, to) = (path[path.len() - 2], path[path.len() - 1]);
-        let (a, b) = (to.0 - from.0, to.1 - from.1);
-        let long = a.hypot(b).max(0.001);
-        let way = (a / long, b / long);
-        let (mut tip, mut back) = (to, 0.);
-        while back < long && reached.hides(tip) {
-            back += 0.05;
-            tip = (to.0 - way.0 * back, to.1 - way.1 * back);
+    fn new(of: Option<(Side, Option<usize>)>, way: &[Cell], from: &Block, to: &Block) -> Self {
+        let mut path: Vec<Spot> = way.iter().copied().map(spot).collect();
+        trim(&mut path, to);
+        path.reverse();
+        trim(&mut path, from);
+        path.reverse();
+        Self { of, path }
+    }
+}
+
+/// Takes from the end of `path` what lies inside `block`'s outline.
+fn trim(path: &mut Vec<Spot>, block: &Block) {
+    while let [.., from, to] = path.as_slice() {
+        let (from, to) = (*from, *to);
+        let steps = 200;
+        let at = |n: i32| {
+            let share = n as f32 / steps as f32;
+            (to.0 + (from.0 - to.0) * share, to.1 + (from.1 - to.1) * share)
+        };
+        path.pop();
+        if let Some(end) = (0..steps).map(at).find(|p| !block.covers(*p)) {
+            path.push(end);
+            return;
         }
-        Self { of, path, tip: (tip, way) }
+        if path.len() < 2 {
+            // Two blocks that touch: a stroke of nothing.
+            path.push(from);
+            return;
+        }
     }
 }
 
@@ -181,88 +240,125 @@ pub(super) struct Plan {
     /// Keys that point to the table itself, in words over it: the middle of
     /// each line, in design pixels.
     pub notes: Vec<((f32, f32), SharedString)>,
-    /// The side the chosen relation's line is on, and the heights of its key
-    /// columns.
-    pub trace: Option<(Side, Vec<f32>)>,
     pub scrolls: bool,
-    /// Left, top, right, bottom, from the middle.
-    pub frame: (f32, f32, f32, f32),
+    /// Half the map's width and height: the table is always in the middle.
+    pub half: (f32, f32),
+}
+
+/// Whose block it is: the table's own (`None`), or a related one's.
+pub(super) type Whose = Option<(Side, Option<usize>)>;
+
+/// What the pointer is on.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Pointed {
+    pub block: Whose,
+    /// The layer, while it is a column's.
+    pub column: Option<usize>,
 }
 
 /// A place on the right side: its middle, and the way to it from the table.
 struct Place {
-    at: Tile,
-    path: &'static [Tile],
+    at: Cell,
+    way: &'static [Cell],
 }
 
-/// In the order they are taken.
+/// In the order they are taken: up, down, across, then further up and down.
 const RIGHT: [Place; PLACES] = [
-    Place { at: (0., -12.5), path: &[(0., -3.), (0., -10.)] },
-    Place { at: (12.5, 0.), path: &[(3., 0.), (10., 0.)] },
-    Place { at: (11., -11.), path: &[(0., -3.), (0., -7.), (11., -7.), (11., -8.5)] },
-    Place { at: (2., -20.), path: &[(0., -3.), (0., -7.), (6., -7.), (6., -20.), (4.5, -20.)] },
-    Place { at: (20., -2.), path: &[(3., 0.), (8.5, 0.), (8.5, 3.5), (20., 3.5), (20., 0.5)] },
+    Place { at: (0, -17), way: &[(0, 0), (0, -17)] },
+    Place { at: (17, 0), way: &[(0, 0), (17, 0)] },
+    Place { at: (14, -14), way: &[(0, 0), (9, 0), (9, -7), (14, -7), (14, -14)] },
+    Place { at: (-1, -28), way: &[(0, 0), (0, -9), (7, -9), (7, -28), (-1, -28)] },
+    Place { at: (28, 1), way: &[(0, 0), (9, 0), (9, -7), (28, -7), (28, 1)] },
 ];
 
 /// Behind the table, from its right side to its left one.
-const ROUND: [Tile; 5] = [(0., -3.), (0., -7.), (-7., -7.), (-7., 0.), (-3., 0.)];
+const ROUND: [Cell; 5] = [(0, 0), (0, -10), (-10, -10), (-10, 0), (0, 0)];
 
 impl Plan {
     pub fn new(map: &SchemaMap, top: usize, chosen: Option<(Side, usize)>) -> Self {
         let relation = chosen.and_then(|(side, ix)| Some((side, map.side(side).get(ix)?)));
         let lit: Vec<&str> = relation.iter().flat_map(|(side, r)| r.keys.iter().flat_map(move |k| column_names(side.here(k)))).collect();
-        let (main, scrolls) = main_block(map, top, &lit);
-        let trace = relation.map(|(side, _)| (side, lit.iter().filter_map(|name| height_of(map, &main, name, top)).collect()));
-        let mut plan = Self { main, others: Vec::new(), lines: Vec::new(), notes: Vec::new(), trace, scrolls, frame: (0., 0., 0., 0.) };
+        let main = main_block(map, top, &lit);
+        let mut plan = Self { main, others: Vec::new(), lines: Vec::new(), notes: Vec::new(), scrolls: map.columns.len() > ALL_COLUMNS, half: (0., 0.) };
         for side in [Side::Out, Side::In] {
-            plan.add_side(map, side);
+            plan.add_side(map, side, chosen);
         }
         if !map.itself.is_empty() {
-            plan.lines.push(Line::new(None, ROUND.to_vec(), &plan.main));
-            let over = plan.main.frame().1.min(flat(ROUND[2]).1) - 14.;
+            plan.lines.push(Line::new(None, &ROUND, &plan.main, &plan.main));
+            let over = plan.main.frame().1.min(flat(spot(ROUND[2])).1) - 14.;
             let count = map.itself.len();
             plan.notes.extend(map.itself.iter().enumerate().map(|(n, key)| {
                 let up = (count - 1 - n) as f32 * 16.;
                 ((0., over - up), SharedString::from(format!("{} → {}", key.from, key.to)))
             }));
         }
-        plan.frame = plan.around();
+        plan.half = plan.around();
         plan
     }
 
-    fn add_side(&mut self, map: &SchemaMap, side: Side) {
+    /// Every block, from the far ones to the near ones, as they are drawn.
+    pub fn blocks(&self) -> Vec<(Whose, &Block)> {
+        let mut all: Vec<(Whose, &Block)> = self.others.iter().map(|o| (Some((o.side, o.which)), &o.block)).collect();
+        all.push((None, &self.main));
+        all.sort_by_key(|(_, b)| b.at.0 + b.at.1);
+        all
+    }
+
+    /// What is drawn at a point, in design pixels from the middle.
+    pub fn at(&self, point: (f32, f32)) -> Option<Pointed> {
+        self.blocks().into_iter().rev().find_map(|(whose, block)| {
+            let layer = block.hit(point)?;
+            let column = layer.filter(|ix| !block.layers[*ix].words && !block.layers[*ix].left.is_empty());
+            Some(Pointed { block: whose, column })
+        })
+    }
+
+    /// The column pointed at in words, in full where the drawing cuts it:
+    /// "orders.total numeric(10,2)".
+    pub fn said(&self, pointed: Pointed) -> Option<String> {
+        let (_, block) = self.blocks().into_iter().find(|(whose, _)| *whose == pointed.block)?;
+        let layer = block.layers.get(pointed.column?)?;
+        Some(format!("{}.{} {}", block.name, layer.left, layer.right).trim_end().to_string())
+    }
+
+    fn add_side(&mut self, map: &SchemaMap, side: Side, chosen: Option<(Side, usize)>) {
         let relations = map.side(side);
         let (shown, more) = placed(relations.len());
-        let mut blocks: Vec<(Option<usize>, Block)> = relations.iter().take(shown).enumerate().map(|(ix, r)| (Some(ix), other_block(r, side))).collect();
+        let mut blocks: Vec<(Option<usize>, Block)> =
+            relations.iter().take(shown).enumerate().map(|(ix, r)| (Some(ix), other_block(r, side, chosen == Some((side, ix))))).collect();
         if more > 0 {
-            let layers = (0..3).map(|_| Layer::new(Kind::Bare, 12., "", "")).collect();
-            blocks.push((None, Block { at: (0., 0.), half: OTHER_HALF, name: format!("{more} more tables").into(), note: "show the list".into(), layers }));
+            blocks.push((None, rest_block(&relations[shown..])));
         }
         for ((which, mut block), place) in blocks.into_iter().zip(&RIGHT) {
-            let mut path = place.path.to_vec();
+            let mut way = place.way.to_vec();
             block.at = place.at;
             if side == Side::In {
                 block.at = (place.at.1, place.at.0);
                 // The key is on the other table: the line starts there.
-                path = path.into_iter().rev().map(|(a, b)| (b, a)).collect();
+                way = way.into_iter().rev().map(|(a, b)| (b, a)).collect();
             }
-            let reached = if side == Side::Out { &block } else { &self.main };
-            self.lines.push(Line::new(Some((side, which)), path, reached));
+            let (from, to) = if side == Side::Out { (&self.main, &block) } else { (&block, &self.main) };
+            self.lines.push(Line::new(Some((side, which)), &way, from, to));
             self.others.push(Other { side, which, block });
         }
     }
 
-    fn around(&self) -> (f32, f32, f32, f32) {
-        let mut frame = self.main.frame();
-        // Room for the grid to be seen as one, with nothing on it.
-        frame = (frame.0.min(-200.), frame.1.min(-110.), frame.2.max(200.), frame.3.max(110.));
+    fn around(&self) -> (f32, f32) {
+        let (_, _, wide, tall) = self.main.frame();
+        let (mut wide, mut tall) = (wide, tall);
         for (l, t, r, b) in self.others.iter().map(|o| o.block.frame()) {
-            frame = (frame.0.min(l), frame.1.min(t), frame.2.max(r), frame.3.max(b));
+            wide = wide.max(-l).max(r);
+            tall = tall.max(-t).max(b);
+        }
+        for (x, y) in self.lines.iter().flat_map(|l| &l.path).map(|p| flat(*p)) {
+            // Lines need less air than blocks.
+            wide = wide.max(x.abs() - MARGIN / 2.);
+            tall = tall.max(y.abs() - MARGIN / 2.);
         }
         for ((_, y), _) in &self.notes {
-            frame.1 = frame.1.min(y - 10.);
+            tall = tall.max(10. - y);
         }
-        (frame.0 - MARGIN, frame.1 - MARGIN, frame.2 + MARGIN, frame.3 + MARGIN)
+        (wide + MARGIN, tall + MARGIN)
     }
 }
 
@@ -274,58 +370,39 @@ fn summary(map: &SchemaMap) -> SharedString {
     format!("{}, {relations}", said(map.columns.len(), "column")).into()
 }
 
-/// The table's own block: a layer for each column in sight; a table with many
-/// has words over and under them.
-fn main_block(map: &SchemaMap, top: usize, lit: &[&str]) -> (Block, bool) {
+/// The table's own block; a table with many columns has words over and under
+/// the ones in sight.
+fn main_block(map: &SchemaMap, top: usize, lit: &[&str]) -> Block {
     let total = map.columns.len();
     let (first, shown) = window_of(total, top);
     let scrolls = total > ALL_COLUMNS;
     let below = total - first - shown;
-    let mut layers = Vec::new();
+    let mut rows = Vec::new();
     if scrolls {
         let words = if first == 0 { "from the first".to_string() } else { format!("{first} more above") };
-        layers.push(Layer::new(Kind::Words, COLUMN, words, keys_among(map, 0, first)));
+        rows.push(Layer::words(words, keys_among(map, 0, first)));
     }
     for (n, column) in map.columns.iter().enumerate().skip(first).take(shown) {
-        let mut layer = Layer::new(Kind::Column, COLUMN, column.name.clone(), column.type_name.clone());
-        layer.mark = if column.primary {
-            "PK"
-        } else if map.points_out(&column.name) {
-            "FK"
-        } else {
-            ""
-        };
-        layer.lit = lit.contains(&&*column.name);
+        let mut layer = Layer::column(column, map.points_out(&column.name), lit.contains(&&*column.name));
         let (from_top, from_bottom) = (n - first, first + shown - 1 - n);
         // Only the last two before an end with more behind it, never the
         // columns of the relation chosen.
         let edge = [(first > 0).then_some(from_top), (below > 0).then_some(from_bottom)].into_iter().flatten().min();
         layer.ink = match edge {
-            Some(0) if !layer.lit => 0.4,
-            Some(1) if !layer.lit => 0.7,
+            Some(0) if !layer.lit => 0.45,
+            Some(1) if !layer.lit => 0.75,
             _ => 1.,
         };
-        layers.push(layer);
+        rows.push(layer);
     }
     if scrolls {
         let words = if below == 0 { "to the last".to_string() } else { format!("{below} more below") };
-        layers.push(Layer::new(Kind::Words, COLUMN, words, keys_among(map, first + shown, total)));
+        rows.push(Layer::words(words, keys_among(map, first + shown, total)));
     }
-    if layers.is_empty() {
-        layers.push(Layer::new(Kind::Words, COLUMN, "no columns", ""));
+    if rows.is_empty() {
+        rows.push(Layer::words("no columns", ""));
     }
-    (Block { at: (0., 0.), half: HALF, name: map.table.clone(), note: summary(map), layers }, scrolls)
-}
-
-/// The height of a column's layer, or of the words that name it while it is
-/// scrolled out of sight.
-fn height_of(map: &SchemaMap, main: &Block, column: &str, top: usize) -> Option<f32> {
-    let at = map.columns.iter().position(|c| *c.name == *column)?;
-    let (first, shown) = window_of(map.columns.len(), top);
-    let above = usize::from(map.columns.len() > ALL_COLUMNS);
-    let layer = if at < first { 0 } else { (at - first).min(shown) + above };
-    let (low, high) = main.span(layer);
-    Some((low + high) / 2.)
+    Block { at: (0, 0), half: HALF, name: map.table.clone(), note: summary(map), layers: layers(rows) }
 }
 
 /// The columns from `from` to `to` that a relation uses: "reviewer_id +2".
@@ -338,27 +415,93 @@ fn keys_among(map: &SchemaMap, from: usize, to: usize) -> SharedString {
     }
 }
 
-/// A related table: its key columns between two bare layers, so that they lie
-/// at the plane.
-fn other_block(relation: &MapRelation, side: Side) -> Block {
-    let column = |key: &MapKey| {
-        let there = if side == Side::Out { &key.to } else { &key.from };
-        Layer::new(Kind::Column, COLUMN, there.clone(), key.type_name.clone())
-    };
-    let mut layers = vec![Layer::new(Kind::Bare, BARE, "", "")];
-    match relation.keys.as_slice() {
-        [first, _, _, ..] => {
-            layers.push(column(first));
-            layers.push(Layer::new(Kind::Words, COLUMN, format!("{} more keys", relation.keys.len() - 1), ""));
+/// A related table: its columns in its own order, the key columns always
+/// among them, and how many more there are.
+fn other_block(relation: &MapRelation, side: Side, chosen: bool) -> Block {
+    let keys: Vec<&str> = relation.keys.iter().flat_map(|k| column_names(side.there(k))).collect();
+    let is_key = |name: &str| keys.contains(&name);
+    // Known by its keys alone: those are its columns.
+    let mut named: Vec<&str> = Vec::new();
+    for key in &keys {
+        if !named.contains(key) {
+            named.push(key);
         }
-        // Two keys to one column: that column once.
-        [first, second] if side == Side::Out && first.to == second.to => layers.push(column(first)),
-        keys => layers.extend(keys.iter().map(column)),
     }
-    layers.push(Layer::new(Kind::Bare, BARE, "", ""));
+    let by_keys: Vec<MapColumn> = named.iter().map(|name| MapColumn::new(name.to_string(), "")).collect();
+    let columns: &[MapColumn] = if relation.columns.is_empty() { &by_keys } else { &relation.columns };
+    let total = columns.len();
+    let mut shown: Vec<usize> = (0..total).filter(|ix| is_key(&columns[*ix].name)).take(SOME_COLUMNS).collect();
+    let room = if total <= SOME_COLUMNS + 1 { total } else { SOME_COLUMNS };
+    for ix in 0..total {
+        if shown.len() < room && !shown.contains(&ix) {
+            shown.push(ix);
+        }
+    }
+    shown.sort_unstable();
+    let mut rows: Vec<Layer> = shown
+        .iter()
+        .map(|ix| {
+            let key = is_key(&columns[*ix].name);
+            Layer::column(&columns[*ix], key && side == Side::In, key && chosen)
+        })
+        .collect();
+    if total > shown.len() {
+        rows.push(Layer::words(format!("{} more", total - shown.len()), ""));
+    }
     let note = match relation.keys.as_slice() {
         [one] => format!("{} → {}", one.from, one.to),
         keys => format!("{} keys", keys.len()),
     };
-    Block { at: (0., 0.), half: OTHER_HALF, name: relation.table.clone(), note: note.into(), layers }
+    Block { at: (0, 0), half: OTHER_HALF, name: relation.table.clone(), note: note.into(), layers: layers(rows) }
+}
+
+/// The place that stands for the tables without one: the first of them by
+/// name.
+fn rest_block(rest: &[MapRelation]) -> Block {
+    let shown = if rest.len() <= SOME_COLUMNS + 1 { rest.len() } else { SOME_COLUMNS };
+    let mut rows: Vec<Layer> = rest.iter().take(shown).map(|r| Layer::words(r.table.clone(), "")).collect();
+    if rest.len() > shown {
+        rows.push(Layer::words(format!("{} more", rest.len() - shown), ""));
+    }
+    Block { at: (0, 0), half: OTHER_HALF, name: format!("{} more tables", rest.len()).into(), note: "show the list".into(), layers: layers(rows) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule of the drawing, for every place on both sides and the line of
+    /// a table that points to itself: blocks and bends stand on crossings,
+    /// lines follow the grid, and the plane never cuts a layer.
+    #[test]
+    fn everything_stands_on_the_grids_crossings() {
+        for columns in [1, 2, 8, 14, 200] {
+            let names = (0..columns).map(|n| MapColumn::new(format!("c{n}"), "text"));
+            let map = SchemaMap::new("map", "t").columns(names).points_to_itself("c0", "c0");
+            let map = (0..7).fold(map, |map, n| {
+                let other = MapRelation::new(format!("o{n}")).columns((0..n).map(|c| MapColumn::new(format!("c{c}"), "text"))).key("c0", "c0");
+                map.points_to(other.clone()).pointed_to_by(other)
+            });
+            let plan = Plan::new(&map, 0, None);
+            assert_eq!((plan.others.len(), plan.lines.len()), (2 * PLACES, 2 * PLACES + 1));
+            for (_, block) in plan.blocks() {
+                assert_eq!(block.layers.len() % 2, 0, "{}: the plane falls between two layers", block.name);
+                let (x, y) = block.middle();
+                for (dx, dy) in [(0., 0.), (block.face().0, 0.), (0., block.face().1)] {
+                    let (across, down) = ((x + dx) / CELL, (y + dy) / (CELL * LEAN));
+                    // A crossing: both whole, and even or odd together.
+                    assert!(across.fract() == 0. && down.fract() == 0. && (across + down) % 2. == 0., "{}: {across}, {down}", block.name);
+                }
+            }
+            for line in &plan.lines {
+                for bend in &line.path[1..line.path.len() - 1] {
+                    assert!(bend.0.fract() == 0. && bend.1.fract() == 0., "a bend at {bend:?}");
+                }
+                for stretch in line.path.windows(2) {
+                    let (from, to) = (stretch[0], stretch[1]);
+                    assert!((from.0 - to.0).abs() < 1e-4 || (from.1 - to.1).abs() < 1e-4, "from {from:?} to {to:?}");
+                }
+            }
+        }
+    }
 }

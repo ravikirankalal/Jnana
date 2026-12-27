@@ -1,24 +1,30 @@
 //! Board `schema-map` (an experiment): one table's columns and its related
 //! tables on an isometric grid, in a tab of its own (docs/PHASE34.md). The
 //! user decides by handling it in the Mocks window whether it is built, so
-//! choosing a table and scrolling a tall table's columns work here.
+//! pointing at a column, choosing a table and scrolling a tall table's columns
+//! work here.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Three shades of the background tell the faces apart;
-//!   the accent is for what is chosen, and nothing has to be read by colour.
-//! - Type: the interface face for names, the code face for types, at the grid's
-//!   own sizes; on the side faces it follows the face, on the top it is level.
+//! - Colour: a block's faces are the app's own card and panel colours, the
+//!   table in the middle with a little of the table tabs' olive. Two hues with
+//!   one meaning each: olive for a primary key and the lines that arrive at
+//!   it, apricot for a foreign key and the lines that leave by it. Lapis only
+//!   for what the user points at or has chosen.
+//! - Type: Inter throughout, at the app's table sizes; on the side faces it
+//!   follows the face, on the top it is level.
+//! - Form: round corners, seams instead of outlines between the layers, one
+//!   make for every block. Everything stands on whole crossings of the grid.
 //! - Layout: the table in the middle, what it points to on the right, what
-//!   points to it on the left. Three faces, three jobs: name and summary on
-//!   top, column names left, types right.
-//! - One idea (the user's): the grid is a plane through the middle of every
-//!   table, not a floor under them. Columns move through it, and a relation's
-//!   column meets its line there.
+//!   points to it on the left. Name and summary on top, column names left,
+//!   types right.
+//! - One idea: Jnana's own icon is a block of rows with one row lit. The
+//!   column under the pointer is that row.
 //!
 //! Reviewed against the defaults it could fall into: boxes joined by curves on
 //! a tilted canvas say nothing the flat ones don't, so direction has a meaning
-//! here; a colour for each relation has to be looked up, so each related table
-//! says its key in words.
+//! here; a colour for each relation has to be looked up, so there are two,
+//! each with its letters or its arrow head, and each related table says its
+//! key in words.
 //!
 //! Not here: the map (`jnana_ui::system::SchemaMap`); the tab bar and the path
 //! row are the app's, drawn here.
@@ -39,7 +45,7 @@ pub const SCHEMA_MAP: Board = Board {
     id: "schema-map",
     phase: "34",
     title: "A table's schema, drawn on an isometric grid (an experiment)",
-    note: "Works here: a click on a related table (its line and key columns stand out; in the 200 columns its column moves to the grid's plane), the pointer over one, and the wheel, trackpad or keys over the 200 columns. Only drawn: the tabs, the buttons, the lists' rows, opening a table, finding a column and moving the view.",
+    note: "Works here: the pointer on a column (its row lights up), a click on a related table (its line and key columns stand out; in the 200 columns its column moves to the grid's plane), and the wheel, trackpad or keys over the 200 columns. Only drawn: the tabs, the buttons, the lists' rows, opening a table and finding a column.",
     entry_points: &[
         EntryPoint { place: "a table's right-click menu in the Database panel: \"Open schema\" (proposal)", opens: "the table's schema tab, the open one if there is one", new: true },
         EntryPoint { place: "a table tab's path row and right-click menu: \"Show schema\" (proposal)", opens: "the same", new: true },
@@ -47,13 +53,13 @@ pub const SCHEMA_MAP: Board = Board {
         EntryPoint { place: "the schema tab's path row: \"Show rows\" (proposal)", opens: "the table's own table tab", new: true },
         EntryPoint { place: "a click or Space on a related table (proposal)", opens: "nothing: it is chosen", new: true },
         EntryPoint { place: "a double click or ↵ on a related table, its row in the list (proposal)", opens: "that table's own schema tab", new: true },
-        EntryPoint { place: "\"37 more tables\" (proposal)", opens: "the list, at that side's tables", new: true },
-        EntryPoint { place: "the wheel over the columns; ↑ ↓, Page Up and Down, Home, End with the keyboard on them (proposal)", opens: "nothing: scrolls the columns of a table with more than 15", new: true },
+        EntryPoint { place: "\"4 more tables\" (proposal)", opens: "the list, at that side's tables", new: true },
+        EntryPoint { place: "the wheel over the columns; ↑ ↓, Page Up and Down, Home, End with the keyboard on them (proposal)", opens: "nothing: scrolls the columns of a table with more than 14", new: true },
         EntryPoint { place: "⌘F, or typing with the keyboard on the columns (proposal)", opens: "find a column", new: true },
         EntryPoint { place: "⌘[ and ⌘]", opens: "unchanged: the tabs visited", new: false },
         EntryPoint { place: "F2 and Rename in menus and the palette", opens: "off, as for a table tab", new: false },
     ],
-    size: (1150., 3640.),
+    size: (1180., 2920.),
     root: "schema-map",
     render,
 };
@@ -62,8 +68,16 @@ pub const SCHEMA_MAP: Board = Board {
 // The tables
 // ---------------------------------------------------------------------------
 
-/// A column and its type; the first is the primary key.
-type Col = (&'static str, &'static str);
+#[derive(Clone, Copy)]
+enum Key {
+    No,
+    Primary,
+    Foreign,
+}
+use Key::{Foreign as FK, No, Primary as PK};
+
+/// A column: its key, name and type.
+type Col = (Key, &'static str, &'static str);
 /// A related table and its keys: from column, to column.
 type Rel = (&'static str, &'static [(&'static str, &'static str)]);
 
@@ -79,14 +93,14 @@ struct Table {
 const ORDERS: Table = Table {
     name: "orders",
     columns: &[
-        ("id", "bigint"),
-        ("customer_id", "bigint"),
-        ("sold_by", "integer"),
-        ("status", "text"),
-        ("total", "numeric(10,2)"),
-        ("placed_at", "timestamptz"),
-        ("shipped_at", "timestamptz"),
-        ("note", "text"),
+        (PK, "id", "bigint"),
+        (No, "customer_id", "bigint"),
+        (No, "sold_by", "integer"),
+        (No, "status", "text"),
+        (No, "total", "numeric(10,2)"),
+        (No, "placed_at", "timestamptz"),
+        (No, "shipped_at", "timestamptz"),
+        (No, "note", "text"),
     ],
     out: &[("customers", &[("customer_id", "id")]), ("employees", &[("sold_by", "id")])],
     into: &[("order_items", &[("order_id", "id")]), ("refunds", &[("order_id", "id")]), ("shipments", &[("order_id", "id")])],
@@ -96,16 +110,16 @@ const ORDERS: Table = Table {
 const PRODUCTS: Table = Table {
     name: "products",
     columns: &[
-        ("id", "bigint"),
-        ("name", "text"),
-        ("category_id", "integer"),
-        ("brand_id", "integer"),
-        ("supplier_id", "bigint"),
-        ("tax_class", "text"),
-        ("price", "numeric(10,2)"),
-        ("weight_g", "integer"),
-        ("is_active", "boolean"),
-        ("created_at", "timestamptz"),
+        (PK, "id", "bigint"),
+        (No, "name", "text"),
+        (No, "category_id", "integer"),
+        (No, "brand_id", "integer"),
+        (No, "supplier_id", "bigint"),
+        (No, "tax_class", "text"),
+        (No, "price", "numeric(10,2)"),
+        (No, "weight_g", "integer"),
+        (No, "is_active", "boolean"),
+        (No, "created_at", "timestamptz"),
     ],
     out: &[
         ("categories", &[("category_id", "id")]),
@@ -125,18 +139,10 @@ const PRODUCTS: Table = Table {
     ],
 };
 
-/// Two out, forty-one in.
+/// Two out, forty-one in: shown as the list.
 const CUSTOMERS: Table = Table {
     name: "customers",
-    columns: &[
-        ("id", "bigint"),
-        ("name", "text"),
-        ("email", "text"),
-        ("region_id", "integer"),
-        ("manager_id", "integer"),
-        ("created_at", "timestamptz"),
-        ("closed_at", "timestamptz"),
-    ],
+    columns: &[],
     out: &[("regions", &[("region_id", "id")]), ("employees", &[("manager_id", "id")])],
     into: &[
         ("orders", &[("customer_id", "id"), ("billed_to", "id")]),
@@ -186,27 +192,32 @@ const CUSTOMERS: Table = Table {
 /// A key to itself, and a table that points to it twice.
 const EMPLOYEES: Table = Table {
     name: "employees",
-    columns: &[("id", "integer"), ("name", "text"), ("manager_id", "integer"), ("title", "text"), ("hired_on", "date")],
+    columns: &[(PK, "id", "integer"), (No, "name", "text"), (No, "manager_id", "integer"), (No, "title", "text"), (No, "hired_on", "date")],
     out: &[],
     into: &[("shift_swaps", &[("given_by", "id"), ("taken_by", "id")])],
 };
 
-const CURRENCIES: Table = Table { name: "currencies", columns: &[("code", "char(3)"), ("name", "text"), ("decimals", "smallint")], out: &[], into: &[] };
+const CURRENCIES: Table =
+    Table { name: "currencies", columns: &[(PK, "code", "char(3)"), (No, "name", "text"), (No, "decimals", "smallint")], out: &[], into: &[] };
 
-/// Names and types of every length, for how words are set.
-const SUPPLIERS: Table = Table {
-    name: "suppliers",
-    columns: &[
-        ("id", "bigint"),
-        ("legal_name", "text"),
-        ("payment_terms", "smallint"),
-        ("credit_limit", "numeric(12,2)"),
-        ("is_active", "boolean"),
-        ("created_at", "timestamptz"),
-    ],
-    out: &[],
-    into: &[],
-};
+/// The related tables' own columns.
+const RELATED: &[(&str, &[Col])] = &[
+    ("customers", &[(PK, "id", "bigint"), (No, "name", "text"), (No, "email", "text"), (FK, "region_id", "integer"), (FK, "manager_id", "integer"), (No, "created_at", "timestamptz"), (No, "closed_at", "timestamptz")]),
+    ("employees", &[(PK, "id", "integer"), (No, "name", "text"), (FK, "manager_id", "integer"), (No, "title", "text"), (No, "hired_on", "date")]),
+    ("order_items", &[(PK, "id", "bigint"), (FK, "order_id", "bigint"), (FK, "product_id", "bigint"), (No, "quantity", "integer"), (No, "unit_price", "numeric(10,2)"), (No, "discount", "numeric(4,2)")]),
+    ("refunds", &[(PK, "id", "bigint"), (FK, "order_id", "bigint"), (No, "amount", "numeric(8,2)"), (No, "reason", "text"), (No, "paid_at", "timestamptz")]),
+    ("shipments", &[(PK, "id", "bigint"), (FK, "order_id", "bigint"), (No, "carrier", "text"), (No, "tracking", "text"), (No, "sent_at", "timestamptz"), (No, "arrived_at", "timestamptz")]),
+    ("categories", &[(PK, "id", "integer"), (No, "name", "text"), (FK, "parent_id", "integer"), (No, "position", "smallint")]),
+    ("brands", &[(PK, "id", "integer"), (No, "name", "text"), (No, "website", "text")]),
+    ("suppliers", &[(PK, "id", "bigint"), (No, "legal_name", "text"), (No, "terms_days", "smallint"), (No, "credit_limit", "numeric(12,2)"), (No, "is_active", "boolean"), (No, "created_at", "timestamptz")]),
+    ("tax_classes", &[(PK, "code", "text"), (No, "rate", "numeric(4,2)")]),
+    ("cart_lines", &[(PK, "id", "bigint"), (FK, "cart_id", "bigint"), (FK, "product_id", "bigint"), (No, "quantity", "integer")]),
+    ("stock_levels", &[(PK, "product_id", "bigint"), (PK, "warehouse", "text"), (No, "on_hand", "integer"), (No, "reserved", "integer"), (No, "counted_at", "timestamptz")]),
+    ("reviews", &[(PK, "id", "bigint"), (FK, "product_id", "bigint"), (FK, "customer_id", "bigint"), (No, "stars", "smallint"), (No, "body", "text"), (No, "written_at", "timestamptz")]),
+    ("shift_swaps", &[(PK, "id", "bigint"), (FK, "given_by", "integer"), (FK, "taken_by", "integer"), (No, "shift_on", "date"), (No, "approved", "boolean")]),
+    ("cost_centres", &[(PK, "id", "bigint"), (No, "name", "text"), (FK, "owner_id", "integer"), (No, "opened_on", "date"), (No, "closed_on", "date")]),
+    ("budget_notes", &[(PK, "id", "bigint"), (FK, "line_id", "bigint"), (No, "body", "text"), (No, "written_at", "timestamptz")]),
+];
 
 /// What `budget_lines` holds for each month.
 static MONTHLY: [&str; 16] = [
@@ -221,23 +232,24 @@ fn part(id: &str, what: &str) -> SharedString {
     SharedString::from(format!("{id}-{what}"))
 }
 
-/// A related table; `here` is the column of a key that is in `table`, whose
-/// type the other one has too.
-fn relation(table: &Table, (name, keys): &Rel, here: fn(&(&'static str, &'static str)) -> &'static str) -> MapRelation {
-    keys.iter().fold(MapRelation::new(*name), |relation, key| {
-        let type_name = table.columns.iter().find(|(column, _)| *column == here(key)).map_or("", |(_, type_name)| *type_name);
-        relation.key(key.0, key.1, type_name)
-    })
+fn column((key, name, type_name): &Col) -> MapColumn {
+    let column = MapColumn::new(*name, *type_name);
+    match key {
+        PK => column.primary(),
+        FK => column.foreign(),
+        No => column,
+    }
+}
+
+fn relation((name, keys): Rel) -> MapRelation {
+    let columns = RELATED.iter().find(|(table, _)| *table == name).map_or(&[][..], |(_, columns)| *columns);
+    keys.iter().fold(MapRelation::new(name).columns(columns.iter().map(column)), |relation, (from, to)| relation.key(*from, *to))
 }
 
 fn map(id: &'static str, table: &Table) -> SchemaMap {
-    let columns = table.columns.iter().enumerate().map(|(n, (name, type_name))| {
-        let column = MapColumn::new(*name, *type_name);
-        if n == 0 { column.primary() } else { column }
-    });
-    let map = SchemaMap::new(id, table.name).columns(columns);
-    let map = table.out.iter().fold(map, |map, r| map.points_to(relation(table, r, |key| key.0)));
-    table.into.iter().fold(map, |map, r| map.pointed_to_by(relation(table, r, |key| key.1)))
+    let map = SchemaMap::new(id, table.name).columns(table.columns.iter().map(column));
+    let map = table.out.iter().fold(map, |map, r| map.points_to(relation(*r)));
+    table.into.iter().fold(map, |map, r| map.pointed_to_by(relation(*r)))
 }
 
 /// `budget_lines`: exactly 200 columns, its two foreign keys far apart.
@@ -253,9 +265,9 @@ fn budget_lines(id: &'static str) -> SchemaMap {
         .columns([MapColumn::new("reviewer_id", "integer")])
         .columns(months(7, 12))
         .columns(last.map(|(name, type_name)| MapColumn::new(name, type_name)))
-        .points_to(MapRelation::new("cost_centres").key("cost_centre_id", "id", "bigint"))
-        .points_to(MapRelation::new("employees").key("reviewer_id", "id", "integer"))
-        .pointed_to_by(MapRelation::new("budget_notes").key("line_id", "id", "bigint"))
+        .points_to(relation(("cost_centres", &[("cost_centre_id", "id")])))
+        .points_to(relation(("employees", &[("reviewer_id", "id")])))
+        .pointed_to_by(relation(("budget_notes", &[("line_id", "id")])))
 }
 
 /// The related tables of one side, as rows.
@@ -334,7 +346,7 @@ fn head(cx: &App) -> AnyElement {
         .child(Label::new("orders").id("sm-path-table"))
         .child(div().flex_1())
         .child(IconButton::in_bar("sm-find", AppIcon::Search, "Find a column"))
-        .child(IconButton::in_bar("sm-list", AppIcon::TabList, "Show as a list").pressed(true))
+        .child(IconButton::in_bar("sm-list", AppIcon::TabList, "Show as a list"))
         .child(IconButton::in_bar("sm-rows", AppIcon::Table, "Show rows"));
     v_flex().w_full().child(bar).child(path).into_any_element()
 }
@@ -348,61 +360,44 @@ fn row(parts: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     h_flex().w_full().items_start().gap_3().children(parts).into_any_element()
 }
 
-fn boxed(content: AnyElement, cx: &App) -> AnyElement {
-    div().flex_none().border_1().border_color(cx.theme().border).child(content).into_any_element()
+/// The map in the middle of what holds it.
+fn centred(map: SchemaMap) -> AnyElement {
+    h_flex().w_full().justify_center().child(map).into_any_element()
 }
 
 /// The table went while its tab was open.
-fn dropped(cx: &App) -> AnyElement {
+fn dropped() -> AnyElement {
     let state = EmptyState::new("sm-dropped", AppIcon::SchemaMap, "orders is no longer in shop.public")
         .description("It was dropped or renamed. The tab stays bound to orders and shows it again if it comes back.")
         .action("sm-dropped-look", "Look again", |_, _, _| {});
-    boxed(v_flex().w_full().h(rems(14.)).items_center().justify_center().child(state).into_any_element(), cx)
+    v_flex().w_full().h(rems(14.)).items_center().justify_center().child(state).into_any_element()
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
-    let orders = v_flex()
-        .w_full()
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(head(cx))
-        .child(row([map("sm-orders", &ORDERS).into_any_element(), list("sm-orders-list", &ORDERS)]));
-    let many = div().id("sm-many-list").w_full().h(rems(30.)).overflow_y_scroll().child(list("sm-customers-list", &CUSTOMERS));
+    let orders = v_flex().w_full().border_1().border_color(cx.theme().border).child(head(cx)).child(centred(map("sm-orders", &ORDERS)));
+    let many = div().id("sm-many-list").w_full().h(rems(35.)).overflow_y_scroll().child(list("sm-customers-list", &CUSTOMERS));
     v_flex()
         .id(SCHEMA_MAP.root)
         .w_full()
         .px_2()
         .pb_3()
-        .gap_2()
-        .child(section("sm-s1", "In its tab, beside the table's rows", "the same content as a list at the right", orders.into_any_element()))
-        .child(section("sm-s2", "12 related tables", "products: 4 out, 8 in", boxed(map("sm-products", &PRODUCTS).into_any_element(), cx)))
-        .child(section(
-            "sm-s3",
-            "43 related tables",
-            "customers: 2 out, 41 in; orders is chosen",
-            boxed(map("sm-customers", &CUSTOMERS).choosing("orders").into_any_element(), cx),
-        ))
-        .child(row([
-            section("sm-s4", "Points to itself, and two keys of one table", "", boxed(map("sm-employees", &EMPLOYEES).points_to_itself("manager_id", "id").into_any_element(), cx)),
-            section("sm-s5", "No relations", "", boxed(map("sm-currencies", &CURRENCIES).into_any_element(), cx)),
-        ]))
-        .child(row([
-            section("sm-s10", "Words that follow the faces", "as on this board", boxed(map("sm-sloping", &SUPPLIERS).into_any_element(), cx)),
-            section("sm-s11", "The same, with level words", "", boxed(map("sm-level", &SUPPLIERS).level_words().into_any_element(), cx)),
-        ]))
+        .gap_4()
+        .child(section("sm-s1", "In its tab, beside the table's rows", "", orders.into_any_element()))
+        .child(section("sm-s2", "12 related tables", "suppliers is chosen", centred(map("sm-products", &PRODUCTS).choosing("suppliers"))))
         .child(row([
             section(
-                "sm-s6",
-                "200 columns, in the middle",
-                "employees is chosen, its column at the plane",
-                boxed(budget_lines("sm-budget").starts_at(93).choosing("employees").into_any_element(), cx),
+                "sm-s3",
+                "200 columns",
+                "employees is chosen, its column stands on the plane",
+                budget_lines("sm-budget").starts_at(94).choosing("employees").into_any_element(),
             ),
-            div().flex_1().min_w_0().child(section("sm-s7", "The 43 as a list", "", many.into_any_element())).into_any_element(),
+            div().flex_1().min_w_0().child(section("sm-s4", "43 related tables, as the list", "", many.into_any_element())).into_any_element(),
         ]))
         .child(row([
-            section("sm-s8", "200 columns, at the top", "", boxed(budget_lines("sm-budget-top").into_any_element(), cx)),
-            div().flex_1().min_w_0().child(section("sm-s9", "The table was dropped", "", dropped(cx))).into_any_element(),
+            section("sm-s5", "Points to itself, and two keys of one table", "", map("sm-employees", &EMPLOYEES).points_to_itself("manager_id", "id").into_any_element()),
+            section("sm-s6", "No relations", "", map("sm-currencies", &CURRENCIES).into_any_element()),
         ]))
+        .child(section("sm-s7", "The table was dropped", "", dropped()))
         .child(Caption::new("sm-foot", "A click beside the tables lets the choice go."))
         .test_support()
         .into_any_element()
