@@ -121,7 +121,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // The UI refactor (19 Dec 2026): the dialog's labelled field and the
     // tabs' Running bar.
     ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child", "was", "menu", "quiet"]),
-    ("ErrorNote::new", &["body", "fix", "quiet_action", "clamped"]),
+    ("ErrorNote::new", &["body", "fix", "quiet_action", "clamped", "tone"]),
     // Board "connection-form".
     // With board "start-view": a connect's steps and a scan's places.
     ("StepLog::chain", &["step", "heading"]),

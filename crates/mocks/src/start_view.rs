@@ -46,7 +46,12 @@
 //!
 //! Not here: the components (`jnana_ui::system`), the live page
 //! (`jnana_connections::StartView`), the live panel (`jnana_explorer`), and
-//! the dialogs the buttons open.
+//! the dialogs the buttons open. What the page says when saved connections
+//! couldn't be read or saved is a board of its own (`unread`).
+
+mod unread;
+
+pub use unread::UNREAD_CONNECTIONS;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
@@ -632,13 +637,14 @@ fn panel(p: &str, conns: &[Conn], lines: &[Line], meta: &'static str, cx: &App) 
 
 fn rail(p: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let about = jnana_ui::BrandMark::new(key(p, "rail-mark"), gpui_kit::px(28.)).lines(jnana_ui::MarkLines::Even).shade(jnana_ui::MarkShade::Soft);
     v_flex()
         .flex_none()
         .w(jnana_ui::RAIL_WIDTH)
         .h_full()
         .items_center()
         .gap_1()
-        .pt(rems(0.375))
+        .py(rems(0.375))
         .bg(theme.sidebar)
         .border_r_1()
         .border_color(theme.border)
@@ -646,6 +652,8 @@ fn rail(p: &str, cx: &App) -> AnyElement {
         .child(IconButton::in_rail(key(p, "rail-database"), AppIcon::Database, "Database"))
         .child(IconButton::in_rail(key(p, "rail-scripts"), AppIcon::Scripts, "Scripts"))
         .child(IconButton::in_rail(key(p, "rail-agent"), AppIcon::Agent, "Agent"))
+        .child(div().flex_1())
+        .child(IconButton::brand_in_rail(key(p, "rail-about"), "About Jnana", about))
         .into_any_element()
 }
 

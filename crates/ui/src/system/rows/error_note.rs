@@ -4,7 +4,9 @@
 //! (the one button that corrects it and retries) and `quiet_action`s
 //! ("Copy details", then "Copied"). A `FormField` draws its error with it;
 //! an error that belongs to no field (the connection dialog's checklist) is
-//! this on its own.
+//! this on its own. What is wrong but loses nothing (a saved connection that
+//! couldn't be read and is kept, board "unread-connections") has its title in
+//! the warning tone.
 //!
 //! Not here: the label and control above a field's error (`FormField`), a
 //! status that is not a failure (`Caption`, `StateMark`), the failure itself
@@ -25,13 +27,20 @@ pub struct ErrorNote {
     fix: Option<(SharedString, OnClick)>,
     quiet: Vec<(SharedString, OnClick)>,
     clamped: bool,
+    tone: Tone,
 }
 
 impl ErrorNote {
     /// `key` prefixes the ids: "{key}-error", "{key}-error-body",
     /// "{key}-fix", "{key}-action-{n}".
     pub fn new(key: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { key: key.into(), title: title.into(), body: SharedString::default(), fix: None, quiet: Vec::new(), clamped: false }
+        Self { key: key.into(), title: title.into(), body: SharedString::default(), fix: None, quiet: Vec::new(), clamped: false, tone: Tone::Danger }
+    }
+
+    /// How bad it is: danger unless said; warning where nothing is lost.
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
     }
 
     /// For a band of a fixed height (board "connection-form"): two lines, the
@@ -77,7 +86,7 @@ impl RenderOnce for ErrorNote {
             button.when(clamped, |b| b.h(rems(1.6)))
         });
         let body = self.body;
-        let title = words(self.title).id(part("error")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM).text_color(Tone::Danger.fg(cx));
+        let title = words(self.title).id(part("error")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM).text_color(self.tone.fg(cx));
         let text = v_flex()
             .min_w_0()
             .gap(rems(2. / 15.))
@@ -127,6 +136,31 @@ mod tests {
             let (words, fix) = (window.find("b-error-body").bounds(), window.find("b-fix").bounds());
             assert!(fix.left() >= words.right() && fix.top() < words.bottom(), "the fix is at the right of the words");
         });
+    }
+
+    /// A warning without a fix stands where an error would, and its quiet
+    /// actions are there.
+    #[gpui_kit::test]
+    fn a_warning_can_have_quiet_actions_alone(cx: &mut TestAppContext) {
+        let hidden = Rc::new(Cell::new(false));
+        let window = harness::mount(cx, {
+            let hidden = hidden.clone();
+            move |_, _| {
+                let hide = hidden.clone();
+                ErrorNote::new("kept", "Billing couldn’t be read")
+                    .tone(Tone::Warning)
+                    .body("It is kept.")
+                    .quiet_action("Reveal in Finder", |_, _, _| {})
+                    .quiet_action("Hide", move |_, _, _| hide.set(true))
+                    .into_any_element()
+            }
+        });
+        harness::act(cx, window, |window, cx| {
+            assert_eq!(harness::labels(window)[..2], ["Billing couldn’t be read", "It is kept."]);
+            assert!(window.try_find("kept-fix").is_none());
+            window.click("kept-action-1", cx);
+        });
+        assert!(hidden.get());
     }
 
     /// Words first, then the actions; a click on either reaches the owner;
