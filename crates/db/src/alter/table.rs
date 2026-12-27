@@ -61,6 +61,10 @@ pub struct Limits {
     /// MySQL: the bytes a character of the table's character set can take.
     #[serde(default)]
     pub char_bytes: Option<u8>,
+    /// MariaDB: the longest key of one column in an index; a longer value is
+    /// indexed by its beginning only, with no more than a warning.
+    #[serde(default)]
+    pub index_key_bytes: Option<u32>,
     #[serde(default)]
     pub no_index: Option<String>,
     #[serde(default)]

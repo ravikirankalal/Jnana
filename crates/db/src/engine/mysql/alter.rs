@@ -58,6 +58,24 @@ fn char_bytes(d: &Diff, c: &SchemaColumn) -> Option<u32> {
     from_collation.or_else(|| d.draft.base().limits.char_bytes.map(u32::from))
 }
 
+/// MariaDB makes an index that isn't unique on the beginning of a value too
+/// long for a key, with only a warning.
+fn prefix(d: &Diff, k: &KeyDiff) -> Option<Effect> {
+    let limit = d.draft.base().limits.index_key_bytes?;
+    if !matches!(k.kind, KeyKind::Index { unique: false, .. }) {
+        return None;
+    }
+    let [(column, _)] = k.columns.as_slice() else { return None };
+    let c = d.draft.columns().iter().find(|c| !c.dropped && c.value.name == *column)?;
+    let t = c.value.type_sql.to_ascii_lowercase();
+    let (length, width) = if t.starts_with("varbinary") || t.starts_with("binary") {
+        (t.split_once('(')?.1.split(')').next()?.parse().ok()?, 1)
+    } else {
+        (text_length(&t)?, char_bytes(d, &c.value)?)
+    };
+    (length * width > limit).then(|| Effect::IndexesPrefix { column: column.clone(), chars: limit / width })
+}
+
 /// Whether the change of type makes the server copy the table, as measured on
 /// MariaDB and as MySQL's documentation states.
 fn copies(d: &Diff, c: &ColumnDiff) -> bool {
@@ -248,7 +266,9 @@ fn change(d: &Diff) -> Vec<AlterStep> {
         };
         // A foreign key is checked by copying; so is a check on MariaDB.
         let copying = k.role == KeyRole::Foreign || (k.role == KeyRole::Check && mariadb(d));
-        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], copy_effects(d, copying)));
+        let mut effects = copy_effects(d, copying);
+        effects.extend(prefix(d, k));
+        steps.push(step(sql, vec![d.add_key_change(k)], vec![DraftLine::Key(k.line)], effects));
     }
 
     if !d.dropped.is_empty() {

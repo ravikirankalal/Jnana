@@ -269,11 +269,11 @@ async fn created_once(engine: Engine) {
     let v = d.add_column();
     d.set_column_name(v, "v");
     d.set_column_comment(v, "kept");
-    // The second index is refused: too long a key on MariaDB (error 1071),
-    // the same columns twice on Oracle (ORA-01408).
+    // The second index is refused: on text without a length on MariaDB (error
+    // 1170), the same columns twice on Oracle (ORA-01408).
     let (type_sql, first) = match engine {
         Engine::Oracle => ("VARCHAR2(100)", v),
-        _ => ("varchar(2000)", id),
+        _ => ("text", id),
     };
     d.set_column_type(v, type_sql);
     let mut indexes = Vec::new();
@@ -582,6 +582,33 @@ async fn refuses_rather_than_changes(engine: Engine) {
     // The session's own mode is put back.
     let mode = sql(&session, "SELECT @@SESSION.sql_mode").await;
     assert!(matches!(&mode, Outcome::Rows(r) if r.cell(0, 0) == Some("")), "{mode:?}");
+}
+
+#[test]
+fn live_mariadb_says_an_index_on_a_prefix() {
+    each(mysql(), prefix_index);
+}
+
+async fn prefix_index(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    made(
+        &session,
+        "DROP TABLE IF EXISTS jnana_alter_p",
+        &["CREATE TABLE jnana_alter_p (id int PRIMARY KEY, v varchar(2000)) CHARACTER SET utf8mb4"],
+    )
+    .await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_p").await);
+    let v = line(&d, "v");
+    let index = d.add_key(NewKey::Index);
+    d.set_key_columns(index, &[(v, false)]);
+    let plan = d.plan().expect("a plan");
+    let said = jnana_db::Effect::IndexesPrefix { column: "v".into(), chars: 768 };
+    assert!(plan.steps[0].effects.contains(&said), "{:?}", plan.steps[0].effects);
+    let report = apply(&conn, &session, &d).await;
+    assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
+    let rebased = d.onto_after(read(&conn, engine, "jnana_alter_p").await, &report.done_lines(&plan));
+    assert!(rebased.draft.is_unchanged(), "{}", left(&rebased.draft));
+    assert!(rebased.notes.iter().any(|n| matches!(n, jnana_db::RebaseNote::Differs { .. })), "{:?}", rebased.notes);
 }
 
 #[test]

@@ -127,6 +127,9 @@ pub enum Effect {
     /// The server will refuse the new type: PostgreSQL can't turn `from` into
     /// `to` by itself; it needs a `USING`, which Jnana doesn't write.
     WontConvert { column: String, from: String, to: String },
+    /// The index will hold only the first `chars` characters (bytes of a
+    /// binary column) of `column`'s values.
+    IndexesPrefix { column: String, chars: u32 },
 }
 
 /// Why no plan can be made: said at the line.

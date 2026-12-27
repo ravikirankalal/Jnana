@@ -63,6 +63,9 @@ pub enum ApplyEvent {
     /// Reading the table again to compare.
     Checking,
     Step { index: usize, state: StepState },
+    /// What the server said about a statement it took (its warnings and
+    /// notices, in its words). Sent before that step's `Done`.
+    Said { index: usize, messages: Vec<String> },
 }
 
 /// Why nothing was sent.
@@ -174,9 +177,11 @@ fn failure(r: &Executed) -> Option<(String, bool)> {
     }
 }
 
-async fn send(s: &Arc<UserSession>, sql: &str) -> Executed {
+/// What became of a statement, and what the server said about it.
+async fn send(s: &Arc<UserSession>, sql: &str) -> (Executed, Vec<String>) {
     let mut sink = stream::Sink::collect(0);
-    Box::pin(s.exec(Stmt::from(sql), &mut sink, Origin::User, Source::Generated, Purpose::Statement)).await
+    let r = Box::pin(s.exec(Stmt::from(sql), &mut sink, Origin::User, Source::Generated, Purpose::Statement)).await;
+    (r, sink.take_notices().into_iter().map(|n| n.message).collect())
 }
 
 /// One step, watched: says when it waits for a lock, and on Oracle cancels it
@@ -189,7 +194,12 @@ async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events:
     let mut gave_up = false;
     loop {
         tokio::select! {
-            r = &mut work => return (r, gave_up),
+            (r, messages) = &mut work => {
+                if !messages.is_empty() {
+                    let _ = events.send(ApplyEvent::Said { index, messages });
+                }
+                return (r, gave_up);
+            }
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
         if started.elapsed() < SAY_WAITING || gave_up {
@@ -248,7 +258,7 @@ async fn apply(
         match engine {
             Engine::Postgres => {
                 if report.outcome != ApplyOutcome::Applied && alive && s.snapshot().txn.is_some() {
-                    if let Some((e, _)) = failure(&send(&s, "ROLLBACK").await) {
+                    if let Some((e, _)) = failure(&send(&s, "ROLLBACK").await.0) {
                         report.left_over = Some(e);
                     }
                 }
@@ -257,7 +267,7 @@ async fn apply(
                 // The first saved the old limit; without it there is nothing to put back.
                 if prepared > 0 && alive {
                     for sql in &plan.after {
-                        if let Some((e, _)) = failure(&send(&s, sql).await) {
+                        if let Some((e, _)) = failure(&send(&s, sql).await.0) {
                             report.left_over = Some(e);
                         }
                     }
@@ -336,7 +346,7 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
     };
     let mut prepared = 0;
     for sql in &plan.before {
-        if let Some((message, _)) = failure(&send(s, sql).await) {
+        if let Some((message, _)) = failure(&send(s, sql).await.0) {
             report.outcome = if stopped() {
                 ApplyOutcome::Stopped
             } else {
@@ -381,7 +391,7 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
             return prepared;
         }
         for sql in &plan.after {
-            if let Some((message, unknown)) = failure(&send(s, sql).await) {
+            if let Some((message, unknown)) = failure(&send(s, sql).await.0) {
                 if unknown {
                     for index in 0..report.steps.len() {
                         set(report, index, StepState::Unknown);

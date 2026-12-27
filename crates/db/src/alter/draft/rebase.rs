@@ -8,8 +8,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::table::TableSchema;
-use super::{ColumnLine, Draft, DraftLine, KeyLine, alike};
+use super::super::table::{KeyKind, SchemaColumn, TableSchema};
+use super::{ColumnLine, Draft, DraftKey, DraftLine, KeyLine, alike};
+use crate::Engine;
 
 /// A change that no longer fits the table. Taking the line back, or editing
 /// it again, clears it.
@@ -41,6 +42,38 @@ pub enum RebaseNote {
     TableCommentChanged,
     /// A change of the draft the server already has: it left the draft.
     AlreadyThere(DraftLine),
+    /// A statement was taken and made something else than was asked (an index
+    /// on a prefix, a rewritten condition). `there`: what the server has, as
+    /// SQL. The line shows the server's, with nothing left to apply.
+    Differs { line: DraftLine, name: String, there: String },
+}
+
+/// The note for a key the server made otherwise, if it did.
+fn key_differs(draft: &Draft, line: DraftLine, wanted: &DraftKey, there: &DraftKey) -> Option<RebaseNote> {
+    let cut = there.drop_only.is_some() && wanted.drop_only.is_none();
+    (cut || !alike::key(wanted, there)).then(|| {
+        let columns: Vec<&str> = there.columns.iter().filter_map(|c| Some(draft.column(c.column)?.value.name.as_str())).collect();
+        let shown = match (&there.drop_only, &there.kind) {
+            (Some(definition), _) => definition.clone(),
+            (None, KeyKind::Check(condition)) => condition.clone(),
+            _ => columns.join(", "),
+        };
+        RebaseNote::Differs { line, name: there.name.clone(), there: shown }
+    })
+}
+
+/// The note for a column the server made otherwise, if it did.
+fn column_differs(engine: Engine, line: DraftLine, wanted: &SchemaColumn, there: &SchemaColumn) -> Option<RebaseNote> {
+    (!alike::column(engine, wanted, there)).then(|| {
+        let mut shown = there.type_sql.clone();
+        if !there.nullable {
+            shown.push_str(" NOT NULL");
+        }
+        if let Some(default) = &there.default {
+            shown.push_str(&format!(" DEFAULT {default}"));
+        }
+        RebaseNote::Differs { line, name: there.name.clone(), there: shown }
+    })
 }
 
 /// A draft put on the table as it is now.
@@ -59,7 +92,7 @@ impl Draft {
     /// (keys, indexes, comments) is its changes.
     pub fn onto(&self, now: TableSchema) -> Rebased {
         if self.new_table && !now.name.is_empty() {
-            return Rebased { draft: self.created(now), notes: Vec::new() };
+            return self.created(now);
         }
         let mut draft = self.clone();
         let mut notes = Vec::new();
@@ -83,7 +116,9 @@ impl Draft {
 
     /// The draft of the table a new table's draft created, lines keeping
     /// their ids.
-    fn created(&self, now: TableSchema) -> Draft {
+    fn created(&self, now: TableSchema) -> Rebased {
+        let engine = now.engine;
+        let mut notes = Vec::new();
         let mut draft = Draft::of(now);
         let server_columns = std::mem::take(&mut draft.columns);
         let server_keys = std::mem::take(&mut draft.keys);
@@ -97,6 +132,15 @@ impl Draft {
             let id = wanted.map_or_else(|| draft.new_id(), |w| w.id);
             renumbered.insert(line.id, id);
             line.id = id;
+            if let Some(wanted) = wanted {
+                // Its comment may still be to come.
+                let wanted = SchemaColumn {
+                    name: line.value.name.clone(),
+                    comment: line.value.comment.clone(),
+                    ..wanted.value.clone()
+                };
+                notes.extend(column_differs(engine, DraftLine::Column(id), &wanted, &line.value));
+            }
             if line.value.comment.is_none() {
                 line.value.comment = wanted.and_then(|w| w.value.comment.clone());
             }
@@ -128,6 +172,7 @@ impl Draft {
                 Some(found) => {
                     found.0.id = wanted.id;
                     found.1 = true;
+                    notes.extend(key_differs(&draft, DraftLine::Key(wanted.id), &wanted.value, &found.0.value));
                 }
                 None => missing.push(KeyLine { from: None, ..wanted.clone() }),
             }
@@ -143,7 +188,7 @@ impl Draft {
             draft.comment = self.comment.clone();
         }
         draft.reorder();
-        draft
+        Rebased { draft, notes }
     }
 
     /// [`Draft::onto`] after a run: `ran` are the lines whose statements are
@@ -163,6 +208,7 @@ impl Draft {
                     let Some(old) = self.column(id).filter(|c| !c.dropped) else { continue };
                     let Some(server) = now.column(&old.value.name) else { continue };
                     draft.columns.retain(|c| c.id == id || c.from.as_deref() != Some(server.name.as_str()));
+                    notes.extend(column_differs(now.engine, line, &old.value, server));
                     let Some(l) = draft.columns.iter_mut().find(|c| c.id == id) else { continue };
                     l.from = Some(server.name.clone());
                     l.value = server.clone();
@@ -172,6 +218,9 @@ impl Draft {
                     let Some(server) = now.key(&self.key_name(old.id)) else { continue };
                     let value = draft.draft_key(server);
                     draft.keys.retain(|k| k.id == id || k.from.as_deref() != Some(server.name.as_str()));
+                    // `onto` may have said so already.
+                    notes.retain(|n| !matches!(n, RebaseNote::Differs { line: said, .. } if *said == line));
+                    notes.extend(key_differs(&draft, line, &old.value, &value));
                     let Some(l) = draft.keys.iter_mut().find(|k| k.id == id) else { continue };
                     l.from = Some(server.name.clone());
                     l.value = value;
@@ -308,6 +357,7 @@ fn rebase_keys(old: &Draft, draft: &mut Draft, notes: &mut Vec<RebaseNote>) {
                 Some(current) if alike::key(&line.value, &draft.draft_key(current)) => {
                     l.from = Some(name);
                     l.value = draft.draft_key(current);
+                    notes.extend(key_differs(draft, DraftLine::Key(id), &line.value, &l.value));
                     there(draft, notes, DraftLine::Key(id));
                 }
                 Some(_) => conflict(draft, DraftLine::Key(id), ConflictWhy::NameTaken),

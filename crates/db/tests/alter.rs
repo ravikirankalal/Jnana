@@ -701,6 +701,32 @@ fn a_type_the_server_cannot_convert_is_said_beforehand() {
 }
 
 #[test]
+fn an_index_made_on_a_prefix_is_said_before_and_after() {
+    let mut base = orders(Engine::MySql);
+    base.version = "10.11.14-MariaDB".into();
+    (base.limits.char_bytes, base.limits.index_key_bytes) = (Some(4), Some(3072));
+    base.columns[3].type_sql = "varchar(2000)".into();
+    let mut d = Draft::of(base.clone());
+    let note = id_of(&d, "note");
+    let index = d.add_key(NewKey::Index);
+    d.set_key_name(index, "note_idx");
+    d.set_key_columns(index, &[(note, false)]);
+    let step = d.plan().unwrap().steps.remove(0);
+    assert!(step.effects.contains(&Effect::IndexesPrefix { column: "note".into(), chars: 768 }), "{:?}", step.effects);
+
+    base.keys.push(SchemaKey {
+        name: "note_idx".into(),
+        kind: KeyKind::Index { unique: false, method: None },
+        columns: vec![KeyColumn { name: "note".into(), descending: false }],
+        drop_only: Some("note(768)".into()),
+    });
+    let rebased = d.onto_after(base, &step.lines);
+    assert!(rebased.draft.is_unchanged(), "{:?}", rebased.draft.changed_lines());
+    let said = RebaseNote::Differs { line: DraftLine::Key(index), name: "note_idx".into(), there: "note(768)".into() };
+    assert_eq!(rebased.notes.iter().filter(|n| **n == said).count(), 1, "{:?}", rebased.notes);
+}
+
+#[test]
 fn a_read_only_oracle_table_keeps_its_columns() {
     let mut base = orders(Engine::Oracle);
     base.limits.read_only_table = true;

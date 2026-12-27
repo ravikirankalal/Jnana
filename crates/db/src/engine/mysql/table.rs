@@ -174,7 +174,7 @@ pub(crate) async fn read(
     let rel = m
         .meta_query(
             &format!(
-                "SELECT TABLE_TYPE, TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH, TABLE_COMMENT, TABLE_COLLATION
+                "SELECT TABLE_TYPE, TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH, TABLE_COMMENT, TABLE_COLLATION, ENGINE, ROW_FORMAT
 FROM information_schema.TABLES WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
             ),
             tracer,
@@ -190,6 +190,10 @@ FROM information_schema.TABLES WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
     let collation = opt(&rel, 4);
     (table.rights, table.limits) = rights(m, mariadb, schema, Some(name), tracer).await;
     table.limits.char_bytes = collation.as_deref().and_then(char_bytes);
+    // InnoDB's limit for one column in these row formats.
+    if mariadb && cell(&rel, 5) == "InnoDB" && matches!(cell(&rel, 6).as_str(), "Dynamic" | "Compressed") {
+        table.limits.index_key_bytes = Some(3072);
+    }
 
     // SRS_ID is MySQL 8's alone.
     let srs = if mariadb || version.starts_with('5') { "NULL" } else { "SRS_ID" };
