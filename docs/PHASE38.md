@@ -1,0 +1,87 @@
+# Phase 38: Table details
+
+Board `table-details` (`crates/mocks/src/table_details.rs`). **Waits for the user.** Every state on it can be used; nothing is read from a server.
+
+The user, 27 Dec 2026:
+
+> "New task, i want to add a frequenty used section in right side panel, in column details panel."
+>
+> "we should be able to switch the table in right side pane any time it is open."
+>
+> "frequently used columns of the table being shown"
+>
+> "while you are at it, also review the design of the table details right side panel and improve upon it."
+
+## What was there
+
+**Works, and stays:** one line per column, only the lines in sight built; a part is read when it is first shown and kept 5 minutes; Copy and Insert at the cursor; the size at the foot; the panel follows the tabs.
+
+**Doesn't work:**
+
+- The panel can't be asked for another table. It shows what the tabs or the tree happen to say.
+- "FK" says that a key leads somewhere, not where. That is two tabs away, as words that can't be pressed.
+- "null" or "not null" on every line: the same two words 40 times, louder than the types.
+- All 200 columns must be scrolled through to find one.
+- Defaults are only in a tooltip, the row's commands only under the pointer. Nobody finds them.
+- Amber letters for keys and grey types: another language than the Edit schema tab, the schema map and the tab bar.
+- Four tabs, and what belongs together is split: a unique key is under Indexes and under Constraints; who points here is nowhere.
+- A failed read gives no way on. "Not connected" has no Connect.
+
+## The design
+
+One idea: **the panel can be walked.** A foreign key shows where it leads and goes there, inside the panel, while the work beside it stays.
+
+| Place | What it has |
+|---|---|
+| Head | The table's icon and name, which is the button that changes it; schema; Open rows (only while its table isn't the tab in front), Edit schema, Refresh, Close |
+| Why this table | A line only when it isn't plain: "From tab orders …", or "Stays on customers. The tab in front is orders." with **Follow tabs** |
+| Columns | Filter, Copy all names; Frequently used; the list |
+| Keys & indexes | Leads to, Points here, Indexes, Checks. Two lines each: the columns, then the name and rule |
+| DDL | As before |
+| Foot | The chosen column whole; then rows and size |
+
+**A column's line:** key (olive or apricot, two shapes), name, where its key leads, type in its family's icon and colour, "null" only where it can be. Pressing the line chooses it: its commands stay in sight, and the foot tells its whole type, default, key, indexes and comment. Double-click inserts the name, or opens Edit schema, as today.
+
+**Narrow** (262 px): where a key leads is cut first, then the type, the name last. **Wide** (562 px): the same, with nothing cut.
+
+**Dropped:** "not null", the PK and FK letters, the fourth tab, "table" and "view" as words (the icon says it), the word on Copy all names, "References …" at the foot (now lines that can be pressed).
+
+## Switching the table
+
+- The name opens a list with the keyboard in its field: five **Frequently opened** tables (the Database panel's list, numbers and words), then every table and view by schema, the session's first. Typing makes one list: names that begin so, then those that contain it, most opened first. ↑ ↓ ↵ Esc. A dot marks what is open in a tab. The list is virtual.
+- No "recent" group: the dots and Frequently opened already say it.
+- **⌘⇧I** (free today) opens the panel with the list; so does the palette, "Choose a table for the details".
+- **A choice stays** while tabs change, until Follow tabs, or until the front tab's own table is chosen, or the panel is closed. Comparing is why one chooses; a choice that vanished with the next tab would have to be made again each time.
+- **It can't mislead:** while it stays, the line under the head says so and names the table tab in front.
+- Going along a foreign key, and "Table details" in a table's ⋯ menu, are choices too. A click in the tree is not: it moves the panel only while it follows.
+- Insert at cursor works with the chosen table while a query tab is in front.
+- A choice belongs to its connection and comes back with it. It is not kept over a restart.
+- Dropped or renamed since: said, with Follow tabs. Tables not read yet: the list says "Reading the tables…".
+- An Edit schema tab keeps What runs in this place, unchanged. An agent's step never moves the panel or ends a choice; the automation driver's read of the panel gets "kept".
+
+## Frequently used
+
+- The columns of the shown table used most in the last 30 days: five at most, most used first, then in the table's order. Heading "Frequently used", "uses, last 30 days"; the count stands where "null" stands below.
+- **In the list, on top, and it scrolls away with it:** at 200 columns it would otherwise take six lines from every page.
+- The list below stays complete, as with Favorites. A second heading, "All columns", parts them.
+- **From 12 columns** on, as the filter: a table of six is read at a glance. Nothing counted: no section. Folding is remembered, once for all tables.
+- A column that was renamed or dropped is left out: only the table's columns now are asked for.
+- **What is counted:** `History::frequent_columns`: runs whose query names the column, and uses in a table tab. A table tab records, by name only, the columns of each new filter or sort (user or agent) and of the cells a commit wrote; restored tabs, landings, pages, re-runs and newly added rows count nothing (`History::record_column_use`). `SELECT *` names no column.
+- **The same name in two schemas:** the old count (`often_used_columns`, which completion uses) mixes them. The new one takes the schema; a query that names none counts for the table the session's schema means, as in Frequently opened.
+
+## What it costs to read
+
+- Everything but two things is read already. PostgreSQL and MySQL bring all parts at once; Oracle reads part by part, so "Keys & indexes" asks for two there, and where its keys lead comes with the constraints (the arrow appears a moment after the column).
+- **Points here:** from the connection's foreign keys (`ForeignKeys`, shared with the schema tab), read once, when Keys & indexes is first shown.
+- **Comments** are not read today. PostgreSQL and MySQL give them in the queries already made, no extra trip; Oracle needs one more join and one small query. The Edit schema tab reads them already.
+
+## Library
+
+- New: `ColumnRow`, `ColumnsHeading`, `LeadsTo` (`rows/column_row.rs`); `ObjectHead` (`chrome/object_head.rs`); `FindList` (`chrome/find_list.rs`), since `PickList` belongs to a cell, has no field and builds every line.
+- Used as they are: `Band`, `FactList`, `ListRow`, `ObjectMark`, `EmptyState`, `ErrorNote`, `ExactText`.
+
+## To build, once approved
+
+- `inspector.rs` in parts: head and list of tables, columns, keys, DDL; the shell's `sync_table_context` keeps a choice per connection.
+- ⌘⇧I, the palette's command, the shortcut list in `CLAUDE.md`; the fold in `PaneLayout`; comments in the three reads.
+- `docs/DESIGN.md`, `docs/HLD.html`.

@@ -1,0 +1,141 @@
+//! ObjectHead: the head of a panel about one table (board `details-switch`):
+//! its mark and name, which are the button that chooses another, quiet words
+//! about it, and the panel's commands. Where it gets narrow the words give way
+//! first, then the name is cut; the commands stay whole.
+//!
+//! Not here: the list it opens (`FindList`, in the owner's popover), what the
+//! panel follows (a `Band` under the head), a page's own title (`DraftTitle`).
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::{Action, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _};
+use jnana_db::ObjectKind;
+
+use crate::AppIcon;
+use crate::system::{Band, IconButton, MetaLine, ObjectMark, OnClick, words};
+
+#[derive(IntoElement)]
+pub struct ObjectHead {
+    id: SharedString,
+    kind: ObjectKind,
+    name: SharedString,
+    meta: Vec<SharedString>,
+    choosing: bool,
+    shortcut: Option<Box<dyn Action>>,
+    commands: Vec<IconButton>,
+    on_choose: OnClick,
+}
+
+impl ObjectHead {
+    /// `on_choose` opens or closes the list. Parts: `{id}-choose`, `{id}-name`,
+    /// `{id}-meta`.
+    pub fn new(id: impl Into<SharedString>, kind: ObjectKind, name: impl Into<SharedString>, on_choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { id: id.into(), kind, name: name.into(), meta: Vec::new(), choosing: false, shortcut: None, commands: Vec::new(), on_choose: std::rc::Rc::new(on_choose) }
+    }
+
+    /// Quiet words after the name (its schema, what it is).
+    pub fn meta<S: Into<SharedString>>(mut self, parts: impl IntoIterator<Item = S>) -> Self {
+        self.meta = parts.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Its list is open.
+    pub fn choosing(mut self, open: bool) -> Self {
+        self.choosing = open;
+        self
+    }
+
+    /// The key that opens the list, said in the tooltip.
+    pub fn shortcut(mut self, action: Box<dyn Action>) -> Self {
+        self.shortcut = Some(action);
+        self
+    }
+
+    /// A command at the head's end, in order.
+    pub fn command(mut self, button: IconButton) -> Self {
+        self.commands.push(button);
+        self
+    }
+}
+
+impl RenderOnce for ObjectHead {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let part = |what: &str| SharedString::from(format!("{}-{what}", self.id));
+        let on_choose = self.on_choose;
+        let name = h_flex()
+            .min_w_0()
+            .gap_1p5()
+            .child(ObjectMark::table(self.kind).front(true))
+            .child(words(self.name.clone()).id(part("name")).min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD))
+            .child(Icon::new(AppIcon::Expanded).xsmall().text_color(muted));
+        // Its mark stands where the rows' keys do: the button's own padding
+        // lies outside that line.
+        let choose = Button::new(part("choose"))
+            .ghost()
+            .small()
+            .px_1()
+            .max_w_full()
+            .min_w_0()
+            .accessibility_label(format!("{}, choose another table", self.name))
+            .map(|button| match &self.shortcut {
+                Some(action) => button.tooltip_with_action("Choose another table", action.as_ref(), None),
+                None => button.tooltip("Choose another table"),
+            })
+            .selected(self.choosing)
+            .aria_expanded(self.choosing)
+            .on_click(move |e, window, cx| on_choose(e, window, cx))
+            .child(name);
+        Band::header(self.id.clone())
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .overflow_hidden()
+                    .child(div().flex().flex_initial().min_w_0().child(choose))
+                    // Gives way long before the name does.
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(MetaLine::new(part("meta")).items(self.meta).truncate())),
+            )
+            .child(h_flex().flex_none().children(self.commands))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::*;
+    use crate::system::harness;
+
+    /// The name is the button; in the narrowest panel a long one is cut and
+    /// the commands stay inside.
+    #[gpui_kit::test]
+    fn the_name_chooses_and_the_commands_stay(cx: &mut TestAppContext) {
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        let window = harness::mount_sized(cx, 262., 100., move |_, _| {
+            let seen = seen.clone();
+            ObjectHead::new("head", ObjectKind::View, "customer_reference_notes_by_carrier", move |_, _, _| seen.set(seen.get() + 1))
+                .meta(["public", "view"])
+                .choosing(true)
+                .command(IconButton::new("rows", AppIcon::Table, "Open rows"))
+                .command(IconButton::new("close", AppIcon::Close, "Close details"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let button = window.find("head-choose");
+            assert_eq!(button.label(), Some("customer_reference_notes_by_carrier, choose another table"));
+            assert_eq!(button.expanded(), Some(true));
+            let (rows, close) = (window.find("rows").bounds(), window.find("close").bounds());
+            assert!(button.bounds().right() <= rows.left(), "{:?} before {rows:?}", button.bounds());
+            assert!(close.right() <= gpui_kit::px(262.));
+        });
+        harness::act(cx, window, |window, cx| window.click("head-choose", cx));
+        assert_eq!(asked.get(), 1);
+    }
+}

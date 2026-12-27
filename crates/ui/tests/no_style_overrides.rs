@@ -259,6 +259,12 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ChangePlan::new", &["within", "folded", "nothing", "on_go"]),
     ("PlanStep::new", &["does", "warns", "state", "said", "waits", "unknown", "refused", "fix", "lit"]),
     ("PickList::new", &["heading", "item", "data_type", "unfit", "lit", "note", "on_pick"]),
+    // Phase 38: Table details' columns, its head and the list that opens.
+    ("ColumnRow::new", &["key", "leads_to", "nullable", "uses", "action", "selected", "on_click"]),
+    ("ColumnsHeading::new", &["meta", "foldable"]),
+    ("LeadsTo::new", &[]),
+    ("ObjectHead::new", &["meta", "choosing", "shortcut", "command"]),
+    ("FindList::new", &["empty", "said", "scroll"]),
     ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "foot", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];
 
