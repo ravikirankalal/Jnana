@@ -424,7 +424,7 @@ impl RenderOnce for SchemaMap {
                             });
                         }
                     })
-                    .on_scroll_wheel(move |event, window, cx| {
+                    .on_scroll(move |event, window, cx| {
                         if !for_wheel.read(cx).over {
                             return;
                         }
