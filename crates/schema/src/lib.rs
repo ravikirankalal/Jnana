@@ -1,0 +1,23 @@
+//! A table's schema tab (docs/PHASE34.md): one table's columns and the tables
+//! its foreign keys tie it to, as the isometric map or as a list.
+//!
+//! - tab: [`SchemaTab`], what the window holds and hears from
+//! - read: what is read of the table, its keys and its neighbours, and again
+//!   when they may have changed
+//! - arrange: the related tables, their keys and their places
+//! - view: the path row, what is said, and the map
+//! - list: the same relations as rows
+//!
+//! Not here: the tab in the window (`jnana`), how the map is drawn
+//! (`jnana_ui::system::SchemaMap`), reading and keeping keys
+//! (`jnana_connections::keys`).
+
+mod arrange;
+mod list;
+mod read;
+mod tab;
+#[cfg(test)]
+mod tests;
+mod view;
+
+pub use tab::{SchemaTab, SchemaTabEvent};

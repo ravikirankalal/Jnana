@@ -4645,6 +4645,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jnana-schema"
+version = "0.1.0-alpha.24"
+dependencies = [
+ "gpui-kit",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
 name = "jnana-scripts"
 version = "0.1.0-alpha.24"
 dependencies = [

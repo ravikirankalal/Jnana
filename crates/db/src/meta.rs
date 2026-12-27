@@ -801,6 +801,10 @@ pub struct FakeMeta {
     keys: Mutex<Vec<crate::catalog::ForeignKey>>,
     /// Foreign key reads fail with this message.
     keys_error: Arc<Mutex<Option<String>>>,
+    /// What the column reads answer once set ([`FakeMeta::set_columns`]).
+    columns: Mutex<Option<Vec<crate::catalog::CatalogColumn>>>,
+    /// Column reads fail with this message.
+    columns_error: Arc<Mutex<Option<String>>>,
 }
 
 /// What a read on a lost [`FakeMeta`] session answers: the message a real
@@ -842,7 +846,21 @@ impl FakeMeta {
             lose_next: Arc::default(),
             keys: Mutex::default(),
             keys_error: Arc::default(),
+            columns: Mutex::default(),
+            columns_error: Arc::default(),
         }
+    }
+
+    /// The columns from now on: [`FakeMeta::list_columns`] answers its
+    /// table's and [`FakeMeta::all_columns`] its schema's.
+    pub fn set_columns(&self, columns: Vec<crate::catalog::CatalogColumn>) {
+        *self.columns.lock() = Some(columns);
+    }
+
+    /// Column reads fail with `error` from now on (`None`: they answer
+    /// again).
+    pub fn fail_columns(&self, error: Option<&str>) {
+        *self.columns_error.lock() = error.map(str::to_string);
     }
 
     /// The foreign keys from now on; a read answers those of its schema.
@@ -915,7 +933,11 @@ impl FakeMeta {
         let started = self.started.clone();
         let rx = self.release.subscribe();
         let objects = matches!(key, MetaKey::Objects);
-        let keys_error = matches!(key, MetaKey::ForeignKeys(_)).then(|| self.keys_error.clone());
+        let keys_error = match key {
+            MetaKey::ForeignKeys(_) => Some(self.keys_error.clone()),
+            MetaKey::Columns(..) | MetaKey::AllColumns(_) => Some(self.columns_error.clone()),
+            _ => None,
+        };
         let (objects_error, lose_next, shared) = (self.objects_error.clone(), self.lose_next.clone(), self.scheduler.shared.clone());
         let work: JobFn = Arc::new(move |_| {
             let (started, label, out, mut rx) = (started.clone(), label.clone(), out.clone(), rx.clone());
@@ -962,7 +984,8 @@ impl FakeMeta {
         })
     }
 
-    /// Like `Connection::list_columns`: one primary-key column `id`.
+    /// Like `Connection::list_columns`: one primary-key column `id`, or the
+    /// table's of [`FakeMeta::set_columns`].
     pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
         let id = ColumnInfo {
             name: "id".into(),
@@ -974,7 +997,11 @@ impl FakeMeta {
             bind_type: None,
             generated: false,
         };
-        let out = MetaOutput::Columns(Arc::new(vec![id]));
+        let columns = match &*self.columns.lock() {
+            Some(all) => all.iter().filter(|(s, t, _)| s == schema && t == table).map(|(_, _, c)| c.clone()).collect(),
+            None => vec![id],
+        };
+        let out = MetaOutput::Columns(Arc::new(columns));
         let key = MetaKey::Columns(schema.into(), table.into());
         self.gated(key, format!("{schema}.{table}"), r, out, |o| match o {
             MetaOutput::Columns(c) => Some(c),
@@ -982,10 +1009,11 @@ impl FakeMeta {
         })
     }
 
-    /// Like `Connection::all_columns`: none.
+    /// Like `Connection::all_columns`: none until [`FakeMeta::set_columns`].
     pub fn all_columns(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<crate::catalog::CatalogColumn>>> {
         let key = MetaKey::AllColumns(schema.map(str::to_string));
-        self.gated(key, format!("columns of {}", schema.unwrap_or("*")), r, MetaOutput::AllColumns(Arc::default()), |o| match o {
+        let held = self.columns.lock().iter().flatten().filter(|(s, ..)| schema.is_none_or(|want| s == want)).cloned().collect();
+        self.gated(key, format!("columns of {}", schema.unwrap_or("*")), r, MetaOutput::AllColumns(Arc::new(held)), |o| match o {
             MetaOutput::AllColumns(c) => Some(c),
             _ => None,
         })
