@@ -195,7 +195,9 @@ mod tests {
         harness::look(cx, window, |window, _| {
             let pad = rems(0.25).to_pixels(window.rem_size());
             let edge = window.find("kept-error").bounds().left();
-            assert_eq!(window.find("kept-action-0").bounds().left(), edge - pad);
+            // The window lays out on whole device pixels (2x): half a pixel off is the same place.
+            let button = window.find("kept-action-0").bounds().left();
+            assert!((button - (edge - pad)).abs() <= gpui_kit::px(0.5), "{button:?}, the title at {edge:?}");
             assert_eq!(window.find("full-fix").bounds().left(), edge, "the fix is on the edge as before");
             assert!(window.find("full-action-0").bounds().left() > window.find("full-fix").bounds().right());
         });
