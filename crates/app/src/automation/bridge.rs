@@ -145,7 +145,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "app_state",
-            "description": "The window now: saved connections (id, name, engine, environment, status), the active connection, and each open connection's tabs (id, kind, title, front).",
+            "description": "The window now: saved connections (id, name, engine, environment, status), the active connection, and each open connection's tabs (id, kind: query, terminal, schema or edit_schema, title, front; an edit_schema tab also its changes waiting and applying).",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({

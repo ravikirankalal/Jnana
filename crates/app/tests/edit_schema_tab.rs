@@ -558,6 +558,26 @@ fn a_merge_takes_the_drafts_along_and_undo_gives_each_copy_its_own(cx: &mut Test
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(dropped, cx)));
 }
 
+/// The automation driver's `app_state` lists both schema tabs and says which
+/// is in front.
+#[gpui_kit::test]
+fn the_drivers_app_state_lists_it_and_says_it_is_in_front(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    handle(&ui, cx, Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() });
+    edit(&ui, cx, "orders");
+    let state = cx.update(|cx| jnana::automation::app_state_for_test(&ui.workspace, cx));
+    let tabs = state["open"][0]["tabs"].as_array().unwrap_or_else(|| panic!("{state}"));
+    let of = |kind: &str| tabs.iter().find(|t| t["kind"] == kind).unwrap_or_else(|| panic!("{kind}: {state}"));
+    assert_eq!((of("schema")["table"].as_str(), of("schema")["front"].as_bool()), (Some("public.orders"), Some(false)));
+    let edited = of("edit_schema");
+    assert_eq!(
+        (edited["table"].as_str(), edited["changes"].as_u64(), edited["applying"].as_bool(), edited["front"].as_bool()),
+        (Some("public.orders"), Some(0), Some(false), Some(true)),
+        "{edited}"
+    );
+}
+
 /// An agent's call, answered or refused.
 fn tool(ui: &Ui, cx: &mut TestAppContext, name: &str, args: Value) -> Value {
     let (window, workspace) = (ui.window, ui.workspace.clone());

@@ -10,7 +10,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use super::Target;
-use super::tools::{Res, in_window, keystroke, parse_keys, required, resolve_connection, sleep, str_arg, workspace};
+use super::tools::{Res, edit_json, in_window, keystroke, parse_keys, required, resolve_connection, schema_json, sleep, str_arg, workspace};
 use super::ui;
 use crate::Workspace;
 use crate::palette::Scope;
@@ -297,6 +297,8 @@ pub(super) async fn palette_pick(args: &Value, t: &Target, cx: &mut AsyncApp) ->
         w.front_query()
             .map(|q| json!({ "kind": "query", "id": q.entity_id().as_u64(), "title": q.read(cx).title().to_string() }))
             .or_else(|| w.front_terminal().map(|q| json!({ "kind": "terminal", "id": q.entity_id().as_u64(), "title": q.read(cx).title().to_string() })))
+            .or_else(|| w.front_schema().map(|tab| schema_json(&tab, cx)))
+            .or_else(|| w.front_edit().map(|tab| edit_json(&tab, cx)))
     });
     Ok(json!({ "picked": picked, "palette": palette_now(cx), "front_tab": front }))
 }

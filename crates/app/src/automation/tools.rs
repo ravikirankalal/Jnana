@@ -11,6 +11,7 @@ use gpui_kit::{App, AppContext as _, AsyncApp, Entity, KeyUpEvent, Keystroke, Op
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
 use jnana_db::console::{SettingInfo, SettingValue};
 use jnana_db::{ConnectionProfile, Engine, Environment};
+use jnana_schema::{EditSchemaTab, SchemaTab};
 use jnana_terminal::{Block, TerminalTab};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -360,59 +361,94 @@ fn read_terminal_fields(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App)
 
 fn app_state(t: &Target, cx: &mut AsyncApp) -> Res {
     let ws = workspace(t, cx)?;
-    Ok(cx.update(|cx| {
-        let registry = ConnectionRegistry::global(cx).read(cx);
-        let w = ws.read(cx);
-        let front_terminal = w.front_terminal().map(|t| t.entity_id().as_u64());
-        let front_query = w.front_query().map(|q| q.entity_id().as_u64());
-        let front_id = front_terminal.or(front_query);
-        let connections: Vec<Value> = registry
-            .profiles()
-            .iter()
-            .map(|p| {
-                let (status, error) = status_word(&registry.status(p.id));
-                json!({
-                    "id": p.id.to_string(),
-                    "name": p.name,
-                    // QA D-H: what the UI shows (an unnamed one, as a merge's
-                    // Undo restores it, is "postgres@localhost").
-                    "display_name": p.display_name(),
-                    "engine": engine_word(p.engine),
-                    "environment": p.environment.map(|e| e.label()),
-                    "status": status,
-                    "error": error,
-                })
+    Ok(cx.update(|cx| state_of(&ws, cx)))
+}
+
+/// What `app_state` answers about `ws`.
+pub(super) fn state_of(ws: &Entity<Workspace>, cx: &App) -> Value {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let w = ws.read(cx);
+    let front_id = w
+        .front_terminal()
+        .map(|t| t.entity_id().as_u64())
+        .or_else(|| w.front_query().map(|q| q.entity_id().as_u64()))
+        .or_else(|| w.front_schema().map(|t| t.entity_id().as_u64()))
+        .or_else(|| w.front_edit().map(|t| t.entity_id().as_u64()));
+    let connections: Vec<Value> = registry
+        .profiles()
+        .iter()
+        .map(|p| {
+            let (status, error) = status_word(&registry.status(p.id));
+            json!({
+                "id": p.id.to_string(),
+                "name": p.name,
+                // QA D-H: what the UI shows (an unnamed one, as a merge's
+                // Undo restores it, is "postgres@localhost").
+                "display_name": p.display_name(),
+                "engine": engine_word(p.engine),
+                "environment": p.environment.map(|e| e.label()),
+                "status": status,
+                "error": error,
             })
-            .collect();
-        let queries = w.all_query_tabs();
-        let open: Vec<Value> = w
-            .open_connections()
-            .into_iter()
-            .map(|id| {
-                let mut tabs: Vec<Value> = queries
-                    .iter()
-                    .filter(|q| q.read(cx).connection(cx) == Some(id))
-                    .map(|q| {
-                        let n = q.entity_id().as_u64();
-                        json!({ "id": n, "kind": "query", "title": q.read(cx).title().to_string(), "front": front_id == Some(n) })
-                    })
-                    .collect();
-                tabs.extend(w.terminals_of(id).into_iter().map(|tab| {
-                    let n = tab.entity_id().as_u64();
-                    let mut out = json!({ "id": n, "kind": "terminal", "title": tab.read(cx).title().to_string(), "front": front_id == Some(n) });
-                    // Its real link (lost, failed…), never "has a session".
-                    with_link(&mut out, &tab, cx);
-                    out
-                }));
-                json!({ "connection": id.to_string(), "tabs": tabs, "agent_status": agent_status_json(&ws, id, cx) })
-            })
-            .collect();
-        json!({
-            "connections": connections,
-            "active": w.front_connection().map(|id| id.to_string()),
-            "open": open,
         })
-    }))
+        .collect();
+    let queries = w.all_query_tabs();
+    let open: Vec<Value> = w
+        .open_connections()
+        .into_iter()
+        .map(|id| {
+            let mut tabs: Vec<Value> = queries
+                .iter()
+                .filter(|q| q.read(cx).connection(cx) == Some(id))
+                .map(|q| {
+                    let n = q.entity_id().as_u64();
+                    json!({ "id": n, "kind": "query", "title": q.read(cx).title().to_string(), "front": front_id == Some(n) })
+                })
+                .collect();
+            tabs.extend(w.terminals_of(id).into_iter().map(|tab| {
+                let n = tab.entity_id().as_u64();
+                let mut out = json!({ "id": n, "kind": "terminal", "title": tab.read(cx).title().to_string(), "front": front_id == Some(n) });
+                // Its real link (lost, failed…), never "has a session".
+                with_link(&mut out, &tab, cx);
+                out
+            }));
+            let pages = w.schemas_of(id).into_iter().map(|tab| schema_json(&tab, cx));
+            let pages = pages.chain(w.edits_of(id).into_iter().map(|tab| edit_json(&tab, cx)));
+            tabs.extend(pages.map(|mut page| {
+                page["front"] = json!(page["id"].as_u64() == front_id);
+                page
+            }));
+            json!({ "connection": id.to_string(), "tabs": tabs, "agent_status": agent_status_json(ws, id, cx) })
+        })
+        .collect();
+    json!({
+        "connections": connections,
+        "active": w.front_connection().map(|id| id.to_string()),
+        "open": open,
+    })
+}
+
+/// A schema tab, as the driver names it.
+pub(super) fn schema_json(tab: &Entity<SchemaTab>, cx: &App) -> Value {
+    let t = tab.read(cx);
+    json!({ "id": tab.entity_id().as_u64(), "kind": "schema", "title": t.title().to_string(), "table": format!("{}.{}", t.schema(), t.name()) })
+}
+
+/// An Edit schema tab: how many changes wait and whether they are being
+/// applied. No `table` before a new one has been created.
+pub(super) fn edit_json(tab: &Entity<EditSchemaTab>, cx: &App) -> Value {
+    let t = tab.read(cx);
+    let mut out = json!({
+        "id": tab.entity_id().as_u64(),
+        "kind": "edit_schema",
+        "title": t.title().to_string(),
+        "changes": t.changes(),
+        "applying": t.is_applying(),
+    });
+    if !t.name().is_empty() {
+        out["table"] = json!(format!("{}.{}", t.schema(), t.name()));
+    }
+    out
 }
 
 fn add_connection(args: &Value, cx: &mut AsyncApp) -> Res {

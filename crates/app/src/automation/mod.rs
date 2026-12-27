@@ -39,6 +39,12 @@ pub fn terminal_read_for_test(tab: &Entity<jnana_terminal::TerminalTab>, cx: &Ap
     tools::read_terminal_for_test(tab, cx)
 }
 
+/// For the headless tests: what `app_state` answers about the window.
+#[doc(hidden)]
+pub fn app_state_for_test(workspace: &Entity<crate::Workspace>, cx: &App) -> Value {
+    tools::state_of(workspace, cx)
+}
+
 /// The environment switch that turns the driver on.
 pub const ENV: &str = "JNANA_AUTOMATION";
 
