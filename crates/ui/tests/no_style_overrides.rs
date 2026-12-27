@@ -226,9 +226,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Trail::new", &["stop"]),
     ("TrailStop::new", &["rows"]),
     // Board "schema-map".
-    ("SchemaMap::new", &["columns", "points_to", "pointed_to_by", "points_to_itself", "starts_at", "choosing", "on_open", "on_more"]),
+    ("SchemaMap::new", &["columns", "points_to", "pointed_to_by", "points_to_itself", "starts_at", "choosing", "finding", "kept_in", "columns_read", "relations_read", "width", "on_open", "on_more"]),
     ("MapColumn::new", &["primary", "foreign"]),
-    ("MapRelation::new", &["columns", "key"]),
+    ("MapRelation::new", &["id", "columns", "key"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

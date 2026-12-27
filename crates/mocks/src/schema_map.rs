@@ -36,7 +36,7 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::system::{Caption, EmptyState, IconButton, ListRow, MapColumn, MapRelation, SchemaMap, SectionHeader};
+use jnana_ui::system::{Caption, EmptyState, IconButton, ListRow, MapColumn, MapRead, MapRelation, SchemaMap, SectionHeader};
 use jnana_ui::{ACTIVE_TAB_LINE, AppIcon, TAB_HEIGHT, TabKind, tab_close_button, tab_kind_icon, tab_label, tab_prefix};
 
 use crate::{Board, EntryPoint};
@@ -59,7 +59,7 @@ pub const SCHEMA_MAP: Board = Board {
         EntryPoint { place: "⌘[ and ⌘]", opens: "unchanged: the tabs visited", new: false },
         EntryPoint { place: "F2 and Rename in menus and the palette", opens: "off, as for a table tab", new: false },
     ],
-    size: (1150., 2860.),
+    size: (1150., 2960.),
     root: "schema-map",
     render,
 };
@@ -395,7 +395,12 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         ]))
         .child(row([
             section("sm-s5", "Points to itself, and two keys of one table", "", map("sm-employees", &EMPLOYEES).points_to_itself("manager_id", "id").into_any_element()),
-            section("sm-s6", "No relations", "", map("sm-currencies", &CURRENCIES).into_any_element()),
+            v_flex()
+                .flex_none()
+                .gap_4()
+                .child(section("sm-s6", "No relations", "", map("sm-currencies", &CURRENCIES).into_any_element()))
+                .child(section("sm-s8", "Keys still being read", "", map("sm-reading", &CURRENCIES).relations_read(MapRead::Reading).into_any_element()))
+                .into_any_element(),
         ]))
         .child(section("sm-s7", "The table was dropped", "", dropped()))
         .child(Caption::new("sm-foot", "A click beside the tables lets the choice go."))

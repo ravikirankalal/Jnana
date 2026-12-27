@@ -17,9 +17,11 @@
 //! Not here: colours, text and strokes (`paint`), what is chosen and how far
 //! the columns are scrolled (`schema_map`).
 
+use std::collections::HashSet;
+
 use gpui_kit::SharedString;
 
-use super::{MapColumn, MapRelation, SchemaMap, Side, column_names};
+use super::{MapColumn, MapRead, MapRelation, SchemaMap, Side, column_names};
 
 /// Half a cell's width in design pixels: a cell is 32 by 16.
 pub(super) const CELL: f32 = 16.;
@@ -138,6 +140,10 @@ pub(super) struct Block {
 impl Block {
     pub fn is_main(&self) -> bool {
         self.half == HALF
+    }
+
+    fn is_column(&self, ix: usize) -> bool {
+        self.layers.get(ix).is_some_and(|layer| !layer.words && !layer.is_bare())
     }
 
     /// How far it stands over the plane, and hangs under it.
@@ -316,9 +322,14 @@ impl Plan {
     pub fn at(&self, point: (f32, f32)) -> Option<Pointed> {
         self.blocks().into_iter().rev().find_map(|(whose, block)| {
             let layer = block.hit(point)?;
-            let column = layer.filter(|ix| !block.layers[*ix].words && !block.layers[*ix].left.is_empty());
-            Some(Pointed { block: whose, column })
+            Some(Pointed { block: whose, column: layer.filter(|ix| block.is_column(*ix)) })
         })
+    }
+
+    /// What of `pointed`, found on an earlier plan, is on this one.
+    pub fn still(&self, pointed: Pointed) -> Option<Pointed> {
+        let (_, block) = self.blocks().into_iter().find(|(whose, _)| *whose == pointed.block)?;
+        Some(Pointed { column: pointed.column.filter(|ix| block.is_column(*ix)), ..pointed })
     }
 
     /// The column pointed at in words, in full where the drawing cuts it:
@@ -373,9 +384,13 @@ impl Plan {
 /// "8 columns, 5 relations".
 fn summary(map: &SchemaMap) -> SharedString {
     let relations = map.out.iter().chain(&map.into).map(|r| r.keys.len()).sum::<usize>() + map.itself.len();
-    let said = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
-    let relations = if relations == 0 { "no relations".to_string() } else { said(relations, "relation") };
-    format!("{}, {relations}", said(map.columns.len(), "column")).into()
+    let relations = match (map.relations_unread(), relations) {
+        (Some(why), _) => why.to_string(),
+        (None, 0) => "no relations".into(),
+        (None, 1) => "1 relation".into(),
+        (None, n) => format!("{n} relations"),
+    };
+    format!("{}, {relations}", map.columns_counted()).into()
 }
 
 /// The table's own block; a table with many columns has words over and under
@@ -385,10 +400,11 @@ fn main_block(map: &SchemaMap, top: usize, lit: &[&str]) -> Block {
     let (first, shown) = window_of(total, top);
     let scrolls = total > ALL_COLUMNS;
     let below = total - first - shown;
+    let used = if scrolls { map.key_columns() } else { HashSet::new() };
     let mut rows = Vec::new();
     if scrolls {
         let words = if first == 0 { "from the first".to_string() } else { format!("{first} more above") };
-        rows.push(Layer::words(words, keys_among(map, 0, first)));
+        rows.push(Layer::words(words, keys_among(&map.columns[..first], &used)));
     }
     for (n, column) in map.columns.iter().enumerate().skip(first).take(shown) {
         let mut layer = Layer::column(column, map.points_out(&column.name), lit.contains(&&*column.name));
@@ -405,20 +421,21 @@ fn main_block(map: &SchemaMap, top: usize, lit: &[&str]) -> Block {
     }
     if scrolls {
         let words = if below == 0 { "to the last".to_string() } else { format!("{below} more below") };
-        rows.push(Layer::words(words, keys_among(map, first + shown, total)));
+        rows.push(Layer::words(words, keys_among(&map.columns[first + shown..], &used)));
     }
     if rows.is_empty() {
-        rows.push(Layer::words("no columns", ""));
+        // Reading and failing are said on the top face.
+        rows.push(if map.columns_read == MapRead::Done { Layer::words("no columns", "") } else { Layer::default() });
     }
     Block { at: (0, 0), half: HALF, name: map.table.clone(), note: summary(map), layers: layers(rows) }
 }
 
-/// The columns from `from` to `to` that a relation uses: "reviewer_id +2".
-fn keys_among(map: &SchemaMap, from: usize, to: usize) -> SharedString {
-    let mut names = map.columns[from..to].iter().filter(|c| map.is_key(&c.name)).map(|c| c.name.clone());
-    let Some(first) = names.next() else { return SharedString::default() };
-    match names.count() {
-        0 => first,
+/// Those of `columns` that a relation uses: "reviewer_id +2".
+fn keys_among(columns: &[MapColumn], used: &HashSet<&str>) -> SharedString {
+    let mut keys = columns.iter().filter(|c| used.contains(&*c.name)).map(|c| &c.name);
+    let Some(first) = keys.next() else { return SharedString::default() };
+    match keys.count() {
+        0 => first.clone(),
         more => format!("{first} +{more}").into(),
     }
 }

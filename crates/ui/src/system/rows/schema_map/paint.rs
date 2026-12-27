@@ -27,6 +27,10 @@ use crate::Accent;
 const ROUND: f32 = 0.8;
 /// The seam between two layers, in design pixels.
 const SEAM: f32 = 1.5;
+/// How much of the ground the plane lays over what hangs under it.
+const WASH: f32 = 0.25;
+/// How strong the words under the plane are.
+const UNDER: f32 = 0.92;
 
 /// What stands out in a frame.
 #[derive(Clone, Copy, Default)]
@@ -58,6 +62,8 @@ struct Ink {
     edge: Hsla,
     text: Hsla,
     types: Hsla,
+    /// The words under a table's name.
+    note: Hsla,
     muted: Hsla,
     accent: Hsla,
     on_accent: Hsla,
@@ -94,6 +100,8 @@ impl Ink {
             edge: with(theme.input, theme.foreground, 0.06),
             text: theme.foreground,
             types: with(theme.muted_foreground, theme.foreground, 0.3),
+            // The top faces are the brightest by night.
+            note: if dark { with(theme.muted_foreground, theme.foreground, 0.5) } else { theme.muted_foreground },
             muted: theme.muted_foreground,
             accent: theme.primary,
             on_accent: theme.primary_foreground,
@@ -139,6 +147,8 @@ impl Pen<'_> {
         if text.is_empty() {
             return;
         }
+        // A quoted name may hold a line break, which a line must not.
+        let text = &if text.contains(char::is_control) { SharedString::from(text.replace(char::is_control, " ")) } else { text.clone() };
         let mut face = font(cx.theme().font_family.clone());
         if strong {
             face.weight = FontWeight::SEMIBOLD;
@@ -268,7 +278,7 @@ pub(super) fn paint(plan: &Plan, marked: Marked, scale: f32, bounds: Bounds<Pixe
         for (_, shown) in &blocks {
             faces(&mut pen, shown, Half::Under, &ink);
         }
-        pen.window.paint_quad(fill(bounds, ink.ground.opacity(0.25)));
+        pen.window.paint_quad(fill(bounds, ink.ground.opacity(WASH)));
         grid(&mut pen, plan, &ink);
         fade(&mut pen, bounds, &ink);
         // The line that stands out goes over the others.
@@ -460,7 +470,7 @@ fn edges(pen: &mut Pen, shown: &Block, half: Half, (width, edge): (f32, Hsla), i
 /// fainter, as the faces are.
 fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
     // Not fainter: small words need 4.5 to 1 on both themes' darker face.
-    let strong = if half == Half::Over { 1. } else { 0.92 };
+    let strong = if half == Half::Over { 1. } else { UNDER };
     for (ix, layer) in shown.layers.iter().enumerate().filter(|(ix, _)| holds(shown, half, *ix)) {
         layer_words(pen, shown, ix, layer, strong * layer.ink, None, ink, cx);
     }
@@ -471,7 +481,7 @@ fn words(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink, cx: &mut App) {
         // from the middle.
         let room = 2. * wide * (1. - 17. / down) - 16.;
         pen.level(&shown.name, if shown.is_main() { 14.5 } else { 13. }, true, ink.text, (x, y - reach - 9.), room, cx);
-        pen.level(&shown.note, 11.5, false, ink.muted, (x, y - reach + 9.), room, cx);
+        pen.level(&shown.note, 11.5, false, ink.note, (x, y - reach + 9.), room, cx);
     }
 }
 
@@ -521,4 +531,42 @@ fn scroll_thumb(pen: &mut Pen, main: &Block, (from, to): (f32, f32), hot: bool, 
     let size = size(px(3. * pen.scale), px(long * pen.scale));
     let color = if hot { ink.accent } else { ink.muted.opacity(0.6) };
     pen.window.paint_quad(fill(Bounds::new(at, size), color).corner_radii(px(1.5 * pen.scale)));
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::ThemeMode;
+
+    use super::*;
+
+    /// The small words reach 4.5 to 1 on the face they are on, over the plane
+    /// and under it, in both themes.
+    #[gpui_kit::test]
+    fn small_words_read_on_every_face(cx: &mut TestAppContext) {
+        fn luminance(c: Hsla) -> f32 {
+            let c = c.to_rgb();
+            let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let contrast = |a: Hsla, b: Hsla| (luminance(a).max(luminance(b)) + 0.05) / (luminance(a).min(luminance(b)) + 0.05);
+        crate::system::harness::setup(cx);
+        cx.update(|cx| {
+            for (mode, called) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+                Theme::change(mode, None, cx);
+                let ink = Ink::new(cx.theme());
+                for (block, faces) in [("own", ink.own), ("other", ink.other)] {
+                    let note = contrast(ink.note, faces.top);
+                    assert!(note >= 4.5, "{called} {block}: the note has {note}");
+                    for (side, face) in [("left", faces.left), ("right", faces.right)] {
+                        let under = with(face, ink.ground, WASH);
+                        for (what, color) in [("types", ink.types), ("words", ink.muted)] {
+                            let (over, under) = (contrast(color, face), contrast(with(under, color, UNDER), under));
+                            assert!(over >= 4.5 && under >= 4.5, "{called} {block} {side}: {what} have {over} over the plane, {under} under it");
+                        }
+                    }
+                }
+            }
+        });
+    }
 }
