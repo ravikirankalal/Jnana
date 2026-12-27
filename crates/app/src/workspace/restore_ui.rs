@@ -63,6 +63,8 @@ fn typed_only(saved: &SavedConnection, cx: &App) -> SavedConnection {
     let mut kept = saved.clone();
     kept.tabs.retain(|t| match t {
         SavedTab::Draft(_) => true,
+        // A schema draft is typed and nowhere else.
+        SavedTab::EditSchema { draft, .. } => draft.is_some(),
         SavedTab::Terminal { id, .. } => jnana_terminal::store::has_input(*id, cx),
         _ => false,
     });
@@ -319,6 +321,21 @@ impl Workspace {
                     let tab = match self.find_schema_tab(id, schema, name, cx) {
                         Some(tab) => tab,
                         None => self.add_schema_tab(id, schema.clone().into(), name.clone().into(), false, window, cx),
+                    };
+                    Some(Made::Other(tab.entity_id().as_u64()))
+                }
+                // The draft is compared with the table when the tab is shown.
+                SavedTab::EditSchema { schema, name, draft } => {
+                    let tab = match self.find_edit_tab(id, schema, name, cx) {
+                        Some(tab) => tab,
+                        None => {
+                            let tab = self.make_edit_tab(id, schema.clone().into(), Some(name.clone().into()), window, cx);
+                            if let Some(draft) = draft {
+                                tab.update(cx, |t, cx| t.set_kept_draft(draft, cx));
+                            }
+                            self.add_edit_tab(id, tab.clone(), false, window, cx);
+                            tab
+                        }
                     };
                     Some(Made::Other(tab.entity_id().as_u64()))
                 }
@@ -613,6 +630,14 @@ impl Workspace {
                     }
                     let schema = t.read(cx);
                     tabs.push(SavedTab::Schema { schema: schema.schema().to_string(), name: schema.name().to_string() });
+                    continue;
+                }
+                BarTab::Edit(t) => {
+                    if conn.other_front == Some(t.entity_id().as_u64()) {
+                        front = Some(tabs.len());
+                    }
+                    let edit = t.read(cx);
+                    tabs.push(SavedTab::EditSchema { schema: edit.schema().to_string(), name: edit.name().to_string(), draft: edit.draft_to_save() });
                     continue;
                 }
             };

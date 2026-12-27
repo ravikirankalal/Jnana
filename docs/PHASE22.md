@@ -13,7 +13,7 @@ A table tab exists to look at a table's data. Its SQL editor duplicated the quer
 | # | Decision | Frames |
 |---|---|---|
 | 1 | **No editor in table tabs.** The SQL editor, its splitter, Format SQL, Word wrap, Find in SQL, Explain, Run file, ⌘1–9, Statements ⌘E, Ln/Col, panel Hide/Maximize/Dock and auto-loading `<table>.sql` go. Duplicate in the tab menu is replaced by **Open as query** (opens a query tab with the table query, not run; no shortcut). | TT2, TT3, TT10 |
-| 2 | **No output tab bar.** The Results | Activity row is removed. The run time, Edit, Raw, Copy ▾ and Export move to the right end of the path row, then a divider, then Open as query. | TT3 |
+| 2 | **No output tab bar.** The Results | Activity row is removed. The run time, Edit, Raw, Copy ▾ and Export move to the right end of the path row, then a divider, then Open as query. **Replaced by phase 36** (docs/PHASE36.md): the commands stand on the result's tabs. | TT3 |
 | 3 | **Messages goes from table tabs** (query tabs keep it). Row count stays in the paging line; errors, "Couldn't connect", a lost session, a refused run and a cancel show in place of the grid with Retry and Copy error; server notices go to this tab's Activity. | TT12, TT13 |
 | 4 | **Activity** is an icon toggle with a count badge at the right end of the paging line; it docks this tab's Activity over the lower grid (resizable, Esc when focused, ×). ⌘J stays the global Activity. | TT11 |
 | 5 | **Path row** shows the table's own location: "Shop / shop / lab / cart_lines" (built already in d31e8be). | TT3 |

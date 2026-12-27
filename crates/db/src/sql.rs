@@ -593,7 +593,8 @@ pub fn quote_ident(ident: &str, engine: Engine) -> String {
 pub fn quote_ident_standard(ident: &str) -> String {
     let simple = ident.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
         && ident.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && !is_keyword(ident);
+        && !is_keyword(ident)
+        && !crate::reserved::is_reserved(Engine::Postgres, ident);
     if simple { ident.to_string() } else { crate::engine::double_quoted(ident) }
 }
 

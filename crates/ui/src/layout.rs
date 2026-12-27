@@ -52,6 +52,13 @@ pub struct PaneLayout {
     /// The height of a table tab's docked Activity over its grid, shared
     /// by every table tab.
     docked_height: Option<f32>,
+    /// The panel a tab brings in the inspector's place (an Edit schema tab's
+    /// "What runs"): its own setting, one for all such tabs.
+    page_panel_visible: bool,
+    page_panel_width: Option<f32>,
+    /// The share of an Edit schema tab's height its lower part has, one for
+    /// all; `None`: the default.
+    draft_split: Option<f32>,
 }
 
 impl Default for PaneLayout {
@@ -65,6 +72,9 @@ impl Default for PaneLayout {
             editor_height: None,
             output_width: None,
             docked_height: None,
+            page_panel_visible: false,
+            page_panel_width: None,
+            draft_split: None,
         }
     }
 }
@@ -168,6 +178,32 @@ impl PaneLayout {
         if let Some(w) = keep(width) {
             self.inspector_width = Some(w);
         }
+    }
+
+    pub fn is_page_panel_visible(&self) -> bool {
+        self.page_panel_visible
+    }
+
+    pub fn set_page_panel_visible(&mut self, visible: bool) {
+        self.page_panel_visible = visible;
+    }
+
+    pub fn page_panel_width(&self) -> Option<Pixels> {
+        size(self.page_panel_width)
+    }
+
+    pub fn set_page_panel_width(&mut self, width: Pixels) {
+        if let Some(w) = keep(width) {
+            self.page_panel_width = Some(w);
+        }
+    }
+
+    pub fn draft_split(&self) -> Option<f32> {
+        self.draft_split
+    }
+
+    pub fn set_draft_split(&mut self, share: Option<f32>) {
+        self.draft_split = share;
     }
 
     pub fn output_dock(&self) -> OutputDock {

@@ -65,6 +65,13 @@ impl ResultsGrid {
             if r >= rows {
                 continue;
             }
+            // What the server wrote back may be longer than what was there.
+            for (c, value) in row.server.iter().flatten().enumerate() {
+                grid.note_temporal(c, value.as_deref());
+            }
+            for (c, value) in &row.typed {
+                grid.note_temporal(*c, value.as_deref());
+            }
             if let Some(edit) = grid.edit.as_mut() {
                 edit.before.entry(r).or_insert_with(|| grid.cells[r * n..(r + 1) * n].to_vec());
             }

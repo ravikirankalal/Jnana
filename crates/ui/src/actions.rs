@@ -222,6 +222,12 @@ pub const VIEW_KEYS: &str = if cfg!(target_os = "macos") { "alt-cmd" } else { "a
 /// (``cmd-shift-f`` is the editor's Replace on macOS; Format SQL wins).
 const EDITOR_IN_QUERY: &str = "QueryTab > Input";
 
+/// Key context of a draft's sheet while a box in it is selected and has the
+/// keyboard (board `edit-schema`): there Tab goes on to the next cell, as it
+/// does from a cell typed into. Without it the window takes Tab for the next
+/// control. The page sets it only then, so nothing else in it loses Tab.
+pub const DRAFT_BOX_CONTEXT: &str = "DraftBox";
+
 /// Key context of the Agent panel (phase 21b: its ⌘F opens the list filter).
 pub const AGENT_PANEL_CONTEXT: &str = "AgentPanel";
 /// The left panels whose ⌘F opens their filter (phase 21b): Connections
@@ -295,6 +301,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Esc closes a docked panel only from inside it (DS22 decision 4);
         // in the grid it still cancels the running query.
         key_binding("escape", Box::new(CloseDockedPanel), Some(crate::DOCKED_CONTEXT), cx),
+        // The same two actions a field has for Tab, so a page hears one.
+        key_binding("tab", Box::new(gpui_kit::component::input::IndentInline), Some(DRAFT_BOX_CONTEXT), cx),
+        key_binding("shift-tab", Box::new(gpui_kit::component::input::OutdentInline), Some(DRAFT_BOX_CONTEXT), cx),
         // ⌘E is the Statements dialog and ⌘⇧E the Scripts view (phase 2), so
         // Explain moved to ⌥⌘E and Explain analyze to ⌥⌘⇧E.
         key_binding("secondary-e", Box::new(OpenStatements), Some(QUERY_CONTEXT), cx),

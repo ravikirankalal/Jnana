@@ -80,6 +80,7 @@ impl ResultsGrid {
         let first = self.cells.len() / n;
         let cells = self.claim_off(cells);
         let cells = self.without_held(cells);
+        self.note_temporal_rows(&cells);
         Arc::make_mut(&mut self.cells).extend(cells);
         let last = self.cells.len() / n;
         if self.compact.is_none() && last > 0 {
@@ -128,6 +129,7 @@ impl ResultsGrid {
         self.fetch = Fetch::Whole;
         self.saved = Default::default();
         self.added = Default::default();
+        self.note_temporal_rows(&cells);
         self.cells = Arc::new(cells);
         self.truncated = truncated;
         self.picked.clear();

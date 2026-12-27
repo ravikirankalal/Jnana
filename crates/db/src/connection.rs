@@ -767,7 +767,7 @@ impl Connection {
     // Metadata, through the scheduler
     // -----------------------------------------------------------------------
 
-    fn submit<T>(
+    pub(crate) fn submit<T>(
         &self,
         key: meta::MetaKey,
         r: MetaRequest,

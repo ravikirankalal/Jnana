@@ -24,7 +24,7 @@ impl Workspace {
         // saves in a tab the user can't see. ⌘W closes the page.
         let covered = self.start_page_open();
         let terminal = !covered && self.front_terminal().is_some();
-        let schema = !covered && self.front_schema().is_some();
+        let schema = !covered && (self.front_schema().is_some() || self.front_edit().is_some());
         let query = !covered && !terminal && self.front_query().is_some();
         let scratch = query && self.front_query().is_some_and(|t| self.is_scratch_tab(&t));
         let renames = !covered && self.front_can_rename(cx);
@@ -48,7 +48,7 @@ impl Workspace {
             el.on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| this.run_command(ShellCommand::NewTerminal, window, cx)))
         });
         let root = command!(root, connected && !covered, RefreshSidebar, RefreshSidebar);
-        let root = command!(root, connected && !covered, ToggleDetails, ToggleDetails);
+        let root = command!(root, connected && !covered && self.has_side_panel(cx), ToggleDetails, ToggleDetails);
         let root = command!(root, query, ToggleActivity, ToggleActivity);
         // The switcher lists saved connections: it is a way in with none open.
         let root = command!(root, true, OpenSwitcher, OpenSwitcher);

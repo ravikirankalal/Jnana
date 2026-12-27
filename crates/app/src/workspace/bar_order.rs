@@ -22,6 +22,7 @@ pub(crate) enum BarTab {
     Query(Entity<QueryTab>),
     Terminal(Entity<jnana_terminal::TerminalTab>),
     Schema(Entity<jnana_schema::SchemaTab>),
+    Edit(Entity<jnana_schema::EditSchemaTab>),
 }
 
 impl BarTab {
@@ -30,6 +31,7 @@ impl BarTab {
             BarTab::Query(t) => t.entity_id(),
             BarTab::Terminal(t) => t.entity_id(),
             BarTab::Schema(t) => t.entity_id(),
+            BarTab::Edit(t) => t.entity_id(),
         }
     }
 }
@@ -171,6 +173,7 @@ impl Workspace {
         }
         items.extend(self.terminals_of(connection).into_iter().map(|t| (t.entity_id(), BarTab::Terminal(t))));
         items.extend(self.schemas_of(connection).into_iter().map(|t| (t.entity_id(), BarTab::Schema(t))));
+        items.extend(self.edits_of(connection).into_iter().map(|t| (t.entity_id(), BarTab::Edit(t))));
         let order = self.bar_order.get(&connection).map(Vec::as_slice).unwrap_or_default();
         in_order(items, order)
     }
@@ -235,6 +238,11 @@ impl Workspace {
             BarTab::Schema(t) => {
                 let t = t.clone();
                 self.select_schema(&t, window, cx);
+                self.user_acted(cx);
+            }
+            BarTab::Edit(t) => {
+                let t = t.clone();
+                self.select_edit(&t, window, cx);
                 self.user_acted(cx);
             }
         }

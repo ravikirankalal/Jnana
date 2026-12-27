@@ -400,6 +400,17 @@ impl Inspector {
         cx.emit(Intent::InsertText(text));
     }
 
+    /// The shown table's Edit schema tab; `column`: the line to select. None
+    /// for a view.
+    fn edit_schema(&mut self, column: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.kind != ObjectKind::Table {
+            return;
+        }
+        if let Some((connection, schema, name)) = self.object.clone() {
+            cx.emit(Intent::EditSchema { connection, schema, name, column });
+        }
+    }
+
     fn on_connections_event(&mut self, _: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
         let Some((id, _, _)) = self.object.clone() else { return };
         match event {
@@ -590,6 +601,13 @@ impl Inspector {
             .child(
                 h_flex()
                     .flex_none()
+                    // Tables only: a view is a query.
+                    .when(self.object.is_some() && self.kind == ObjectKind::Table, |this| {
+                        this.child(
+                            IconButton::new("inspector-edit-schema", AppIcon::Write, "Edit schema")
+                                .on_click(cx.listener(|this, _, _, cx| this.edit_schema(None, cx))),
+                        )
+                    })
                     .when(self.object.is_some(), |this| {
                         let reading = self.entry().is_some_and(|e| e.loading[self.tab.part().index()].is_some());
                         this.child(
@@ -794,10 +812,17 @@ impl Inspector {
                     .text_sm()
                     .hover(|style| style.bg(theme.list_hover))
                     // Double-clicking a column puts its name in the editor;
-                    // nothing in a table tab, which has none (phase 22).
+                    // where there is none (a table tab, phase 22), it opens
+                    // Edit schema on that column (phase 35).
                     .on_click(move |event, _, cx| {
-                        if can_insert && event.click_count() == 2 {
-                            _ = click_entity.update(cx, |this, cx| this.insert_name(&click_name, cx));
+                        if event.click_count() == 2 {
+                            _ = click_entity.update(cx, |this, cx| {
+                                if can_insert {
+                                    this.insert_name(&click_name, cx)
+                                } else {
+                                    this.edit_schema(Some(click_name.clone().into()), cx)
+                                }
+                            });
                         }
                     })
                     .child(

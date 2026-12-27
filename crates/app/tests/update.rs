@@ -15,9 +15,11 @@ use std::time::Duration;
 use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, TestAppContext};
+use jnana::restore::SavedTab;
 use jnana::update::{self, Setup};
 use jnana::workspace::Workspace;
 use jnana::ShellCommand;
+use jnana_ui::intent::Intent;
 use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_db::{Link, RunHandle, SessionEvent, SessionId, SessionSnapshot, TxnId, TxnInfo, TxnOrigin, Writes};
 use jnana_query::txn::{RunWrites, Transactions};
@@ -245,6 +247,55 @@ fn restarting_names_a_running_statement_and_cancel_changes_nothing(cx: &mut Test
     ui.click(cx, "update-restart-quiet");
     assert_eq!((rig.installed().as_str(), rig.opened().len(), probe.cancels()), (OLD, 0, 0));
     assert!(there(&ui, cx, "status-update"), "still ready");
+}
+
+/// Opens the Edit schema tab `intent` asks for and gives it.
+fn edit_schema(ui: &Ui, cx: &mut TestAppContext, intent: Intent) -> gpui_kit::Entity<jnana_schema::EditSchemaTab> {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx)));
+    ui.workspace.read_with(cx, |ws, _| ws.front_edit()).expect("an Edit schema tab in front")
+}
+
+#[gpui_kit::test]
+fn a_schema_draft_is_kept_over_the_restart_without_a_question(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let tab = edit_schema(&ui, cx, Intent::NewTable { connection: id, schema: Some("public".into()) });
+    cx.update(|cx| tab.update(cx, |t, cx| t.set_kept_draft(&drafted(), cx)));
+    cx.run_until_parked();
+    let rig = Rig::new(true);
+    rig.launch(&ui, cx, rig.setup());
+    restart(&ui, cx);
+    assert!(!there(&ui, cx, "update-restart"), "nothing is lost: no question");
+    assert_eq!(rig.installed(), NEW);
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    assert!(
+        saved.tabs.iter().any(|t| matches!(t, SavedTab::EditSchema { draft: Some(d), .. } if d.contains("couriers"))),
+        "{saved:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn restarting_names_a_schema_change_in_flight_and_stops_it_first(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let intent = Intent::EditSchema { connection: id, schema: "public".into(), name: "orders".into(), column: None };
+    let tab = edit_schema(&ui, cx, intent);
+    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_applying(cx)));
+    let rig = Rig::new(true);
+    rig.launch(&ui, cx, rig.setup());
+    restart(&ui, cx);
+    assert!(says(&ui, cx, "orders is being changed"));
+    ui.click(cx, "update-restart-quiet");
+    assert!(tab.read_with(cx, |t, _| t.is_applying()), "Cancel keeps it running");
+    assert_eq!(rig.installed(), OLD);
+
+    restart(&ui, cx);
+    ui.click(cx, "update-restart-primary");
+    assert_eq!(rig.installed(), OLD, "it waits for the run to say what is left");
+    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_report(cx)));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(rig.installed(), NEW);
 }
 
 /// The test connection, simulated, holding one uncommitted UPDATE made by

@@ -59,7 +59,7 @@ impl Render for DragGhost {
             .shadow_md()
             .text_sm()
             .text_color(theme.popover_foreground)
-            .child(icon)
+            .child(jnana_ui::tab_icon_box(icon))
             .child(self.0.title.clone())
     }
 }
@@ -101,6 +101,7 @@ impl Workspace {
         match tab {
             BarTab::Terminal(_) => (AppIcon::Terminal, TabKind::Terminal),
             BarTab::Schema(_) => (AppIcon::SchemaMap, TabKind::Schema),
+            BarTab::Edit(_) => (AppIcon::Write, TabKind::Schema),
             BarTab::Query(q) => {
                 let q = q.read(cx);
                 if q.is_table_tab() {

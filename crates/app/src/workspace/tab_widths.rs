@@ -8,8 +8,10 @@
 //!   generous cap, against absurd names).
 //! - The others share what is left, down to a minimum width; a short one
 //!   keeps its name and leaves its unused room to the longer ones.
-//! - A tab behind the front one counts no room for its close button: the
-//!   button lies over its end while it is hovered, so names use the room.
+//! - A tab behind the front one counts only the little room its close button
+//!   needs beyond the dead room after the title (the caller's `chrome`): the
+//!   button covers neither the title nor its mark, and the tab is as wide
+//!   hovered as not.
 //! - When even the minimums do not fit, the row scrolls.
 //!
 //! Not here: measuring text (the caller passes `measure`), the room itself

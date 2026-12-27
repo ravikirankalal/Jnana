@@ -86,6 +86,7 @@ jnana-query = { path = "../query", features = ["test-support"] }
 jnana-explorer = { path = "../explorer", features = ["test-support"] }
 jnana-connections = { path = "../connections", features = ["test-support"] }
 jnana-terminal = { path = "../terminal", features = ["test-support"] }
+jnana-schema = { path = "../schema", features = ["test-support"] }
 jnana-db = { workspace = true, features = ["test-support"] }
 # tests/update.rs signs its fake releases with a test key, as
 # crates/update's own tests do.

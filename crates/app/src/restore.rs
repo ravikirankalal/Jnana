@@ -92,6 +92,10 @@ pub enum SavedTab {
     /// A table's schema tab (phase 34). A Jnana that doesn't know it skips
     /// its line.
     Schema { schema: String, name: String },
+    /// A table's Edit schema tab (phase 35), or a new table's (`name`
+    /// empty), with its draft as the tab writes it (one line). A draft this
+    /// build can't read is dropped by the tab, not the line.
+    EditSchema { schema: String, name: String, draft: Option<String> },
 }
 
 impl SavedTab {
@@ -221,6 +225,9 @@ pub(crate) fn same_tab(a: &SavedTab, b: &SavedTab) -> bool {
     match (a, b) {
         (SavedTab::Table { schema, name, .. }, SavedTab::Table { schema: s, name: n, .. }) => schema == s && name == n,
         (SavedTab::Terminal { id, .. }, SavedTab::Terminal { id: other, .. }) => id == other,
+        (SavedTab::EditSchema { schema, name, .. }, SavedTab::EditSchema { schema: s, name: n, .. }) if !name.is_empty() => {
+            schema == s && name == n
+        }
         _ => a == b,
     }
 }
@@ -299,6 +306,15 @@ fn tab_lines(out: &mut String, c: &SavedConnection) {
             SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
             SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path.display())),
             SavedTab::Schema { schema, name } => out.push_str(&format!("schema {} {schema}\t{name}\n", c.id)),
+            // The draft is the rest of the line, verbatim.
+            SavedTab::EditSchema { schema, name, draft } => {
+                out.push_str(&format!("edit {} {schema}\t{name}", c.id));
+                if let Some(draft) = draft {
+                    out.push('\t');
+                    out.push_str(draft);
+                }
+                out.push('\n');
+            }
             SavedTab::Table { schema, name, state } => {
                 out.push_str(&format!("table {} {schema}\t{name}", c.id));
                 // The state line has tabs of its own: the rest of the line, verbatim.
@@ -430,7 +446,7 @@ impl SessionFile {
                         r.front = shift(r.front, r.saved.tabs.len());
                     }
                 }
-                "file" | "draft" | "table" | "terminal" | "schema" => {
+                "file" | "draft" | "table" | "terminal" | "schema" | "edit" => {
                     let Some((id, value)) = rest.split_once(' ') else { continue };
                     let Ok(id) = id.parse::<Uuid>() else { continue };
                     let Some(tab) = parse_tab(kind, value) else { continue };
@@ -535,6 +551,15 @@ fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
         "schema" => {
             let (schema, name) = value.split_once('\t').filter(|(s, n)| !s.is_empty() && !n.is_empty())?;
             SavedTab::Schema { schema: schema.into(), name: name.into() }
+        }
+        "edit" => {
+            let mut parts = value.splitn(3, '\t');
+            let (schema, name) = (parts.next()?, parts.next()?);
+            if schema.is_empty() {
+                return None;
+            }
+            let draft = parts.next().filter(|d| !d.is_empty()).map(str::to_string);
+            SavedTab::EditSchema { schema: schema.into(), name: name.into(), draft }
         }
         "terminal" => {
             let mut fields = value.split('\t');

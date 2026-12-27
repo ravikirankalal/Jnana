@@ -42,7 +42,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("AgentMark::new", &["xsmall", "small", "muted"]),
     ("YouMark::new", &["xsmall", "small"]),
     ("StepRail::new", &["label", "hot", "picked", "on_pick", "run"]),
-    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "cancel", "open", "on_open_change", "on_confirm"]),
+    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "cancel", "over", "open", "on_open_change", "on_confirm"]),
     ("HoldLine::new", &["release"]),
     ("AllowChip::new", &["item", "on_preferences", "on_revoke"]),
     ("Legend::new", &[]),
@@ -83,6 +83,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     (
         "IconButton::in_bar_end",
+        &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change", "hue", "tone", "primary", "dot", "dot_says"],
+    ),
+    (
+        "IconButton::in_title_bar",
         &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change"],
     ),
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
@@ -145,16 +149,24 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
     // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.
     ("MarkColumn::new", &[]),
+    // Board "panel-marks": a left panel's line marked as its tab is.
+    ("ObjectMark::table", &["front"]),
+    ("ObjectMark::missing", &[]),
+    ("ObjectMark::file", &["front"]),
+    ("ObjectMark::folder", &[]),
+    ("ObjectMark::failed", &[]),
+    ("ObjectMark::engine", &[]),
     ("GroupRow::new", &["count", "meta", "folded", "depth", "selected", "quiet_selection", "editing", "tooltip", "trailing"]),
     ("MetaLine::new", &["item", "items", "truncate"]),
     // Board "menu-rows-scan-strip": the menu item the kit cannot draw, and
     // the scan's progress strip.
-    ("MenuRow::new", &["danger", "icon", "checked", "disabled", "hint", "keys", "note", "highlighted", "on_click", "into_item"]),
+    ("MenuRow::new", &["danger", "icon", "checked", "disabled", "hint", "keys", "note", "highlighted", "data_type", "quiet", "on_click", "into_item"]),
     ("ScanStrip::new", &["detail", "count", "progress", "compact", "on_stop"]),
     // Board "chips-facts-headings": the removable condition pill.
     ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label", "spoken"]),
     ("HiddenTabsChip::new", &["on_click"]),
     ("TabDropMark::line", &[]),
+    ("TabDropMark::between_rows", &[]),
     ("TabDropMark::target", &[]),
     ("TabDropMark::gap", &[]),
     ("TabDropMark::refused", &[]),
@@ -204,7 +216,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of", "closable"]),
     ("ResultItem::view", &["rows"]),
     // Board "table-query-bar".
-    ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "elsewhere"]),
+    ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "last_run", "elsewhere"]),
     // Board "saved-rows".
     ("SavedMark::bar", &[]),
     ("SavedMark::cell", &["numeric"]),
@@ -230,6 +242,29 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MapTable::new", &["columns", "points_to", "pointed_to_by", "points_to_itself", "columns_read", "relations_read"]),
     ("MapColumn::new", &["primary", "foreign"]),
     ("MapRelation::new", &["id", "columns", "key"]),
+    // Board "edit-schema".
+    ("DraftSheet::new", &["numbered", "roomy", "nothing", "keeps", "selected", "open", "beneath", "add", "menu", "on_cell", "on_undo", "on_drop_line", "on_add", "on_move"]),
+    ("DraftSplit::new", &[]),
+    ("SheetTabs::new", &["tab", "add"]),
+    ("SheetTab::new", &["hue", "changed", "refused"]),
+    ("TypeMark::new", &[]),
+    ("DraftCell::name", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::data_type", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::keys", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftTitle::new", &["selected", "open", "on_cell"]),
+    ("DraftStatus::new", &["refusal", "review", "on_discard", "on_stop"]),
+    ("DraftRow::new", &["added", "changed", "dropped", "refused"]),
+    ("DraftCell::text", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::code", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::quiet", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::tick", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::key", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::target", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("DraftCell::empty", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
+    ("ChangePlan::new", &["within", "folded", "nothing", "on_go"]),
+    ("PlanStep::new", &["does", "warns", "state", "said", "waits", "unknown", "refused", "fix", "lit"]),
+    ("PickList::new", &["heading", "item", "data_type", "unfit", "lit", "note", "on_pick"]),
+    ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "foot", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

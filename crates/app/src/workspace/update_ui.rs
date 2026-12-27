@@ -137,7 +137,8 @@ impl Workspace {
         // download lands meanwhile.
         let Some(staged) = state.ready().map(|r| r.staged.clone()) else { return };
         let version = staged.version.clone();
-        let ends = self.restart_would_end(cx);
+        let mut ends = self.applying_ends(cx);
+        ends.extend(self.restart_would_end(cx));
         if ends.is_empty() {
             self.leave_and_install(staged, window, cx);
             return;
@@ -160,7 +161,10 @@ impl Workspace {
                 .on_primary(move |_, window, cx| {
                     window.close_dialog(cx);
                     let staged = staged.clone();
-                    _ = me.update(cx, |this, cx| this.leave_and_install(staged, window, cx));
+                    _ = me.update(cx, |this, cx| {
+                        let applying = this.applying_edits(None, cx);
+                        this.stop_applying_then(applying, window, cx, move |this, window, cx| this.leave_and_install(staged, window, cx));
+                    });
                 });
             // The card is its own frame.
             dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)

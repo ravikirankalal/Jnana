@@ -139,6 +139,7 @@ impl ResultsGrid {
             return;
         }
         new.given.insert(col);
+        self.note_temporal(col, value.as_deref());
         if let Some(cell) = Arc::make_mut(&mut self.cells).get_mut(row * n + col) {
             *cell = value.map(Box::from);
         }

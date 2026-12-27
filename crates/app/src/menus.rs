@@ -9,14 +9,21 @@
 //! (`jnana_ui::actions`).
 
 use gpui_kit::component::input;
-use gpui_kit::{App, Context, Global, Menu, MenuItem, OsAction, SystemMenuType, Window};
+use gpui_kit::{App, Context, Global, Menu, MenuItem, OsAction, SharedString, SystemMenuType, Window};
 use jnana_db::ThemeMode;
 use jnana_ui::actions::*;
 
 /// The six menus, in order; `theme` is the appearance that carries the check,
 /// `full_screen` whether the window is in full screen.
 pub fn menus(theme: ThemeMode, full_screen: bool) -> Vec<Menu> {
+    menus_naming(theme, full_screen, None)
+}
+
+/// [`menus`] while the tab in front has its own panel at the right: View's
+/// item carries that panel's name in place of Table details.
+pub fn menus_naming(theme: ThemeMode, full_screen: bool, panel: Option<SharedString>) -> Vec<Menu> {
     use MenuItem as I;
+    let details = panel.unwrap_or_else(|| "Toggle Table Details".into());
     let full_screen = if full_screen { "Exit Full Screen" } else { "Enter Full Screen" };
     let appearance = [("System", ThemeMode::System), ("Light", ThemeMode::Light), ("Dark", ThemeMode::Dark)]
         .map(|(name, mode)| I::action(name, SetAppearance(mode_key(mode))).checked(mode == theme));
@@ -88,7 +95,7 @@ pub fn menus(theme: ThemeMode, full_screen: bool) -> Vec<Menu> {
             I::action("Dock Results Right or Bottom", DockOutput),
             I::action("Raw Results", ToggleRawResults),
             I::action("Follow Foreign Key", FollowForeignKey),
-            I::action("Toggle Table Details", ToggleDetails),
+            I::action(details, ToggleDetails),
             I::action("Toggle Word Wrap", ToggleWordWrap),
             I::separator(),
             I::action("Clear Terminal", jnana_terminal::ClearBlocks),
@@ -155,7 +162,7 @@ pub fn init(cx: &mut App) {
     });
     if cfg!(target_os = "macos") {
         let theme = jnana_ui::AppPrefs::global(cx).prefs().theme;
-        cx.set_global(Drawn { theme, full_screen: false });
+        cx.set_global(Drawn { theme, full_screen: false, panel: None });
         draw(cx);
         // The check follows the appearance, wherever it is changed.
         cx.observe_global::<jnana_ui::AppPrefs>(|cx| {
@@ -173,14 +180,23 @@ pub fn init(cx: &mut App) {
 struct Drawn {
     theme: ThemeMode,
     full_screen: bool,
+    panel: Option<SharedString>,
 }
 
 impl Global for Drawn {}
 
 fn draw(cx: &mut App) {
     let drawn = cx.global::<Drawn>();
-    let menus = menus(drawn.theme, drawn.full_screen);
+    let menus = menus_naming(drawn.theme, drawn.full_screen, drawn.panel.clone());
     cx.set_menus(menus);
+}
+
+/// Has View's item name the front tab's own panel, or Table details again.
+pub fn name_details(panel: Option<SharedString>, cx: &mut App) {
+    if cx.try_global::<Drawn>().is_some_and(|d| d.panel != panel) {
+        cx.global_mut::<Drawn>().panel = panel;
+        draw(cx);
+    }
 }
 
 /// Keeps View's item reading "Enter" or "Exit Full Screen" for this window.

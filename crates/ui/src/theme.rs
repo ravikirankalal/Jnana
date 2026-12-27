@@ -218,6 +218,7 @@ mod tests {
             text.extend(["comment", "keyword", "string", "type"].map(|n| (n.to_string(), syntax(n))));
             use crate::Accent::*;
             text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, ForeignKey, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
+            text.extend([TypeNumber, TypeTime, TypeBool, TypeStructured].map(|a| (format!("{a:?}"), a.hex(false))));
             for (name, colour) in text {
                 let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
                 assert!(worst >= 4.5, "{name}: {worst}");

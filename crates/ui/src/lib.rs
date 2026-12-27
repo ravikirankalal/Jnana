@@ -21,6 +21,8 @@ mod open_menus;
 pub use open_menus::{menu_open_tracker, open_menu, set_menu_open};
 mod open_questions;
 pub use open_questions::{ask_question, question_open};
+mod popup_trigger;
+pub use popup_trigger::PopupTrigger;
 mod prefs;
 mod query_row;
 mod renamed;
@@ -61,8 +63,8 @@ pub use suggest::{
     GhostColors, GhostKey, HintLabel, HintMark, ROW_INSET as SUGGESTION_ROW_INSET, SuggestKey, SuggestionFooter, SuggestionList,
     SuggestionRow, SuggestionRule, ghost_colors,
 };
-pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, BAR_CHEVRON, BAR_ICON, TAB_CLOSE_ICON, TAB_HEIGHT, TITLE_BAR_HEIGHT, TAB_ICON, TAB_INSET, TAB_LABEL_SIZE, TAB_STATE_SLOT, TabKind, TabMenuEntry,
-    active_tab_line_color, bar_chevron_button, bar_icon_button, tab_close_button, tab_kind_icon, tab_label, tab_line_env_color, tab_overflow_menu, tab_prefix, tab_state_slot, tab_suffix, tab_title_mark,
+pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, BAR_CHEVRON, BAR_ICON, TAB_CLOSE_ICON, TAB_HEIGHT, TITLE_BAR_HEIGHT, TAB_ICON, TAB_INSET, TAB_LABEL_SIZE, TAB_STATE_SLOT, TAB_BORDER, TAB_CLOSE_ROOM, TAB_CLOSE_ROOM_MARKED, TAB_ICON_EXTENT, TabKind, TabMenuEntry,
+    active_tab_line_color, bar_chevron_button, bar_icon_button, tab_close_button, tab_icon, tab_icon_box, tab_icon_size, bar_glyph_size, tab_kind_icon, tab_label, tab_line_env_color, tab_overflow_menu, tab_prefix, tab_state_slot, tab_suffix, tab_title_mark,
 };
 pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode, environment_color};
 
@@ -77,9 +79,10 @@ pub const BAR_HEIGHT: gpui_kit::Pixels = gpui_kit::px(32.);
 /// its icons on one centre line at x = 22.
 pub const RAIL_WIDTH: gpui_kit::Pixels = gpui_kit::px(44.);
 
-/// The rail's buttons (decision 12): 36px squares holding 18px icons.
+/// The rail's buttons (decision 12): 36px squares holding 20px icons, larger
+/// than the tab bar's (the user, 27 Dec 2026; 18px before, drawn at 15).
 pub const RAIL_BUTTON: gpui_kit::Pixels = gpui_kit::px(36.);
-pub const RAIL_ICON: gpui_kit::Pixels = gpui_kit::px(18.);
+pub const RAIL_ICON: gpui_kit::Pixels = gpui_kit::px(20.);
 
 /// Initializes the themes, preferences and key bindings. Call after `gpui_kit::init`.
 pub fn init(cx: &mut App) {

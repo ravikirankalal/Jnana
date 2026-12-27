@@ -4,7 +4,7 @@
 //! will land, a refusal on a tab that is not a drop target (the pinned
 //! scratch tab), and a hint at the strip's edge that dragging there scrolls
 //! it. Every mark is named for a screen reader ("Drop here, after
-//! order_items").
+//! order_items"). `DraftSheet` draws the same line between its rows.
 //!
 //! The line, the highlight, the refusal and the edge hint lie over the tab or
 //! strip they are a child of, which is the positioned parent, and take no
@@ -28,6 +28,7 @@ use crate::system::{MarkKind, StateMark, StripSide};
 #[derive(Clone, Copy)]
 enum Kind {
     Line(StripSide),
+    Between(bool),
     Target,
     Gap(Pixels),
     Refused,
@@ -45,6 +46,12 @@ impl TabDropMark {
     /// A line on `edge` of the tab it is a child of: the drop lands there.
     pub fn line(id: impl Into<SharedString>, label: impl Into<SharedString>, edge: StripSide) -> Self {
         Self { id: id.into(), label: label.into(), kind: Kind::Line(edge) }
+    }
+
+    /// The same line over (`above`) or under the row it is a child of, in a
+    /// list whose rows are dragged up and down.
+    pub fn between_rows(id: impl Into<SharedString>, label: impl Into<SharedString>, above: bool) -> Self {
+        Self { id: id.into(), label: label.into(), kind: Kind::Between(above) }
     }
 
     /// The tab under the pointer, which the dragged tab will swap with.
@@ -84,6 +91,10 @@ impl RenderOnce for TabDropMark {
                     StripSide::Right => line.right(rems(-1. / 15.)),
                 }
                 .into_any_element()
+            }
+            Kind::Between(above) => {
+                let line = named.absolute().left_0().right_0().h(rems(2. / 15.)).bg(ring);
+                if above { line.top(rems(-1. / 15.)) } else { line.bottom(rems(-1. / 15.)) }.into_any_element()
             }
             Kind::Target => named.absolute().top_0().bottom_0().left_0().right_0().rounded(radius).bg(tint).border_1().border_color(ring).into_any_element(),
             Kind::Gap(width) => named.flex_none().w(width).h(rems(2.)).rounded(radius).bg(tint).border_1().border_dashed().border_color(ring).into_any_element(),

@@ -10,9 +10,10 @@
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
 //! | [`IconButton::in_bar`] | a table tab's bars (phase 22, DS22 part 1) | ghost or primary, 24 px; the label slides out on hover or focus |
-//! | [`IconButton::in_bar_end`] | the title bar's right end (tab list, ⋯, Table details, Preferences, "+") | as `in_bar`, never slides its label out |
+//! | [`IconButton::in_bar_end`] | the table tab's bars | as `in_bar`, never slides its label out |
+//! | [`IconButton::in_title_bar`] | the title bar's row (sidebar, back and forward, "+", tab list, ⋯, Table details, Preferences) | as `in_bar_end`, at the row's optical size |
 //! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
-//! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 18 px icon |
+//! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 20 px icon |
 //!
 //! Every role takes the same meanings: `tone`, `pressed` (selected or
 //! toggled), `disabled_because`, `tooltip`, `shortcut`, a menu with
@@ -59,7 +60,7 @@ use gpui_kit::{
 };
 
 use crate::system::{CountBadge, OnClick, ProgressBar, RevealLabel, Tone, words};
-use crate::{AppIcon, BrandMark};
+use crate::{AppIcon, BrandMark, PopupTrigger as _};
 
 /// Where the button sits; each fixes its variant and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +122,7 @@ pub struct IconButton {
     focus: Option<gpui_kit::FocusHandle>,
     primary: bool,
     dot: bool,
+    dot_says: Option<SharedString>,
     shortcut: Option<(Box<dyn Action>, Option<&'static str>)>,
     disabled: Option<SharedString>,
     count: Option<usize>,
@@ -141,10 +143,14 @@ pub struct IconButton {
     toggle: bool,
     /// The bar-end role: never slides its label out.
     fixed: bool,
+    /// In the title bar's row, beside the tabs' kind icons.
+    title_bar: bool,
     /// Drawn in place of the icon (the rail only).
     mark: Option<BrandMark>,
     /// A board's fixed hover or focus state.
     reached: Option<Reach>,
+    /// It opens a menu or a popover.
+    opens: bool,
 }
 
 impl IconButton {
@@ -163,6 +169,7 @@ impl IconButton {
             focus: None,
             primary: false,
             dot: false,
+            dot_says: None,
             shortcut: None,
             disabled: None,
             count: None,
@@ -180,8 +187,10 @@ impl IconButton {
             under_way: None,
             toggle: false,
             fixed: false,
+            title_bar: false,
             mark: None,
             reached: None,
+            opens: false,
         }
     }
 
@@ -264,6 +273,7 @@ impl IconButton {
         items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> Self {
         self.menu = Some((anchor.into(), Rc::new(items)));
+        self.opens = true;
         self
     }
 
@@ -274,12 +284,20 @@ impl IconButton {
         Self { role: Role::Bar, ..Self::new(id, icon, label) }
     }
 
-    /// A command at the title bar's right end (tab list, ⋯, Table details,
-    /// Preferences, "+"): the same 24 px ghost square, but fixed in size: its
-    /// label is its tooltip and accessible name only, and never slides out on
-    /// hover or focus.
+    /// A bar command that never moves its neighbours: the title bar's right
+    /// end (tab list, ⋯, Table details, Preferences, "+") and the table tab's
+    /// bars (board `table-result-bar`). The same 24 px ghost square, but
+    /// fixed in size: its label is its tooltip and accessible name only, and
+    /// never slides out on hover or focus. A tone is the icon's ink (Copy
+    /// just after it copied).
     pub fn in_bar_end(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
         Self { fixed: true, ..Self::in_bar(id, icon, label) }
+    }
+
+    /// A command in the title bar's row: as [`Self::in_bar_end`], its glyph
+    /// at the optical size the tabs' kind icons have beside it.
+    pub fn in_title_bar(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { title_bar: true, ..Self::in_bar_end(id, icon, label) }
     }
 
     /// The bar's primary action (Run): the accent fill.
@@ -292,6 +310,13 @@ impl IconButton {
     /// grid shows. Its accessible name says so.
     pub fn dot(mut self, dot: bool) -> Self {
         self.dot = dot;
+        self
+    }
+
+    /// What the dot says where "not yet run" would not be true ("the last
+    /// run failed").
+    pub fn dot_says(mut self, said: impl Into<SharedString>) -> Self {
+        self.dot_says = Some(said.into());
         self
     }
 
@@ -432,6 +457,22 @@ impl gpui_kit::component::Selectable for IconButton {
     fn is_selected(&self) -> bool {
         self.pressed
     }
+
+    /// Only a popover calls this, on its trigger, open or not.
+    fn open(mut self, open: bool) -> Self {
+        self.opens = true;
+        self.selected(open)
+    }
+}
+
+/// The kit's button with this one's click; one that only opens something has
+/// none of its own, and still can be pressed by a screen reader.
+fn clicked(button: Button, on_click: Option<OnClick>, opens: bool) -> Button {
+    match on_click {
+        Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
+        None if opens => button.opens_a_popup(),
+        None => button,
+    }
 }
 
 impl IconButton {
@@ -459,7 +500,7 @@ impl IconButton {
         };
         let name: SharedString = {
             let base = self.named.as_ref().map_or_else(|| tip.replace(" · ", ", "), |n| n.to_string());
-            if self.dot { format!("{base}, not yet run").into() } else { base.into() }
+            if self.dot { format!("{base}, {}", self.dot_says.as_deref().unwrap_or("not yet run")).into() } else { base.into() }
         };
         let part = self.role == Role::MenuPart;
         // Sizes in rems of Jnana's 15 px: 24 px tall, 24 px square at rest.
@@ -478,6 +519,19 @@ impl IconButton {
                 // Working: the kit's spinner takes the icon's place, the
                 // button is dimmed and ignores clicks; no label slides out.
                 button.min_w(rems(24. / 15.)).loading(true)
+            } else if self.fixed {
+                // The icon and nothing else, in the same square whatever
+                // happens to it: a tone (just copied) or a hue is its ink. In
+                // the title bar it has the size of the tabs' icons.
+                let glyph = if self.title_bar { crate::bar_glyph_size(self.icon) } else { rems(14. / 15.).to_pixels(window.rem_size()) };
+                let icon = Icon::new(self.icon).with_size(glyph);
+                let icon = match (self.tone, self.hue) {
+                    (Tone::Normal, Some(hue)) => icon.text_color(hue.color(cx)),
+                    (Tone::Normal, None) => icon,
+                    (tone, _) => icon.text_color(tone.fg(cx)),
+                };
+                let icon = div().id(SharedString::from(format!("{id}-glyph"))).test_support().flex_none().child(icon);
+                button.w(rems(24. / 15.)).min_w(rems(24. / 15.)).child(icon)
             } else {
                 let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
                 button.min_w(rems(24. / 15.)).child(reveal)
@@ -527,10 +581,7 @@ impl IconButton {
             }
             window.refresh();
         };
-        let button = match self.on_click {
-            Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
-            None => button,
-        };
+        let button = clicked(button, self.on_click, self.opens);
         let button = match self.menu {
             Some((anchor, items)) => {
                 let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
@@ -583,7 +634,8 @@ impl IconButton {
         let full = reach.is_some() || *over.read(cx) || focus.is_focused(window);
         let theme = cx.theme();
         let (radius, hover, ring) = (theme.radius, theme.secondary_hover, theme.ring);
-        let ink = if full { theme.foreground } else { theme.muted_foreground };
+        // A tone (a bin's danger) shows once it is reached, not in every row.
+        let ink = if full { self.tone.fg(cx) } else { theme.muted_foreground };
         let button = Button::new(id.clone())
             .ghost()
             .small()
@@ -594,10 +646,7 @@ impl IconButton {
             .accessibility_label(self.label.clone())
             .tooltip(self.label.clone())
             .track_focus(&focus);
-        let button = match self.on_click {
-            Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
-            None => button,
-        };
+        let button = clicked(button, self.on_click, self.opens);
         div()
             .id(SharedString::from(format!("{id}-over")))
             .relative()
@@ -652,12 +701,18 @@ impl RenderOnce for IconButton {
         // Inline and header keep the tone on the icon always; the others
         // only when it means something (the kit's own ink otherwise).
         let tinted = matches!(role, Role::Inline | Role::Header) || self.tone != Tone::Normal;
-        let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx))).when(role == Role::Rail, |i| i.size(crate::RAIL_ICON));
+        let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx)));
         let button = Button::new(id.clone());
         let button = match self.mark {
             // Without the padding the kit gives a button with children: it
             // clips what doesn't fit, so a mark wider than the rest lost its sides.
             Some(mark) => button.px_0().child(mark),
+            // A child too: the kit resizes a button's own icon to the
+            // button's size (15 px here), whatever size it was given.
+            None if role == Role::Rail => {
+                let glyph = div().id(SharedString::from(format!("{id}-glyph"))).test_support().flex_none();
+                button.px_0().child(glyph.child(icon.with_size(crate::RAIL_ICON)))
+            }
             None => button.icon(icon),
         };
         let button = button
@@ -691,10 +746,9 @@ impl RenderOnce for IconButton {
             (Some(tip), _) => button.tooltip(tip),
             (None, _) => button,
         };
-        let button = button
+        let button = clicked(button, self.on_click, self.opens)
             .when_some(self.focus, |b, focus| b.track_focus(&focus))
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
-            .when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
             .when_some(self.reveal.filter(|_| !pressed), |b, group| b.opacity(0.).group_hover(group, |s| s.opacity(1.)));
         let button = match self.badge {
             Some(text) => {
@@ -767,6 +821,35 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(400));
         let after = harness::look(cx, window, |window, _| window.find("prefs").bounds());
         assert_eq!(rest.size.width, after.size.width, "no label slides out");
+    }
+
+    /// As drawn, not as asked for: the title bar's pictures reach as far as
+    /// the tabs' icons beside them, in the same 24 px square.
+    #[gpui_kit::test]
+    fn the_title_bars_icons_are_drawn_at_the_tabs_size(cx: &mut TestAppContext) {
+        let icons = [
+            ("sidebar", AppIcon::Sidebar),
+            ("details", AppIcon::Inspector),
+            ("list", AppIcon::TabList),
+            ("prefs", AppIcon::Preferences),
+            ("back", AppIcon::Back),
+            ("forward", AppIcon::Forward),
+        ];
+        let window = harness::mount(cx, move |_, _| {
+            gpui_kit::div().children(icons.map(|(id, icon)| IconButton::in_title_bar(id, icon, id))).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for (id, icon) in icons {
+                let glyph = window.find(SharedString::from(format!("{id}-glyph"))).bounds().size.width;
+                // Layout rounds a box to whole pixels.
+                assert!((f32::from(glyph) - f32::from(crate::bar_glyph_size(icon))).abs() <= 0.5, "{id} is drawn at {glyph}");
+                if !icon.is_sign() {
+                    let extent = f32::from(glyph) * icon.ink() / 24.;
+                    assert!((extent - f32::from(crate::TAB_ICON_EXTENT)).abs() < 0.5, "{id} reaches {extent}");
+                }
+                assert_eq!(window.find(id).bounds().size.width, rems(24. / 15.).to_pixels(window.rem_size()), "{id}'s square");
+            }
+        });
     }
 
     #[gpui_kit::test]
@@ -906,6 +989,9 @@ mod tests {
             assert_eq!(window.find("add-row").label(), Some("Add row, a view can't be edited"));
             let rail = window.find("rail-query").bounds().size;
             assert_eq!((rail.width, rail.height), (gpui_kit::px(36.), gpui_kit::px(36.)));
+            let (glyph, button) = (window.find("rail-query-glyph").bounds(), window.find("rail-query").bounds());
+            assert_eq!(glyph.size.width, crate::RAIL_ICON, "as drawn: the kit would make it 15 px");
+            assert!((f32::from(glyph.center().x) - f32::from(button.center().x)).abs() < 0.6, "centred");
             // The kit's Button draws its words as plain text inside the button, not as a Label node; they are the button's name, and they make it wider than a square icon button.
             assert_eq!(window.find("copy-all").label(), Some("Copy all"), "its words are its name");
             assert!(window.find("copy-all").bounds().size.width > gpui_kit::px(24.), "its words are drawn beside the icon");

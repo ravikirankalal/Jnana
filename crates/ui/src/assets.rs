@@ -33,7 +33,10 @@ gpui_kit::assets::icon_assets!(
      // embedded by the kit, so they drew nothing. Drop the ones not chosen.
      Sparkles, BrainCircuit, Orbit, WandSparkles, Atom, CircuitBoard, Workflow,
      // Crash and bug reports (board crash-reports, phase 27).
-     Bug, Laptop, FingerprintPattern, Send]
+     Bug, Laptop, FingerprintPattern, Send,
+     // Editing a schema (board edit-schema, phase 35): the bin, a foreign
+     // key, the kinds of keys and what a column holds.
+     Trash, KeySquare, ListOrdered, EqualNot, ListChecks, Type, Hash, ToggleLeft, Calendar, Binary, Shapes]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

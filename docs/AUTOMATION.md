@@ -30,7 +30,7 @@ Wherever a `terminal` argument is optional, the front terminal is used.
 
 | Tool | Args | Does | Returns |
 |---|---|---|---|
-| `app_state` | — | Reads the window | Connections (id, name, engine, environment, status), the active connection, and each connection's tabs (id, kind, title, front; a terminal tab also carries the link fields listed below the table). Each open connection has `agent_status` (see the link fields) |
+| `app_state` | — | Reads the window | Connections (id, name, engine, environment, status), the active connection, and each connection's tabs (id, kind, title, front; `kind` is `query`, `terminal`, `schema` or `edit_schema`; a terminal tab also carries the link fields listed below the table; a schema tab its `table`, an Edit schema tab its `table` (none for a table not created yet), `changes` waiting and `applying`). Each open connection has `agent_status` (see the link fields) |
 | `add_connection` | name, engine (`postgres`/`mysql`/`oracle`), host, port, database or service, user, password, environment | Saves a profile as the connection dialog would (password to the keychain) | Its id |
 | `connect` | connection | Makes it active and connects; waits until Connected or Failed (timeout 30 s) | Its status |
 | `new_terminal` | connection? | The same as ⌃` on that connection; waits for the session to open | Terminal id, title, prompt, and the link fields below (`connected`, `link_state`, …) |

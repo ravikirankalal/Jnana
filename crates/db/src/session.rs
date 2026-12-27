@@ -250,6 +250,16 @@ impl SessionCore {
         self.state_pin.get_or_insert(reason);
     }
 
+    /// Forgets `sent` as settings of the user's (a schema change's lock limit,
+    /// which Jnana puts back or ends itself): a reconnect doesn't list them.
+    /// `unpin`: nothing of them is left on the server session.
+    pub fn forget_settings(&mut self, sent: &[String], unpin: bool) {
+        self.settings.retain(|s| !sent.contains(s));
+        if unpin {
+            self.state_pin = None;
+        }
+    }
+
     /// The session as the gate sees it.
     pub fn gate_state(&self) -> GateState {
         GateState {

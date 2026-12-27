@@ -74,8 +74,8 @@ impl Workspace {
         // mark under Jnana's, its state dot overlapping (decision 15); a
         // click opens the header as a popover.
         let connection_mark = if visible { None } else { self.render_rail_connection(cx) };
-        // Phase 21 (decision 12): 18px icons in 36px buttons, on the rail's
-        // centre line.
+        // Phase 21 (decision 12): icons (`RAIL_ICON`) in 36px buttons, on the
+        // rail's centre line.
         let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
             let selected = visible && shown == view;
             IconButton::in_rail(id, icon, label)

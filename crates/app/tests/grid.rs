@@ -361,3 +361,33 @@ fn edit_rows_from_the_palette_leaves_the_keyboard_in_the_grid(cx: &mut TestAppCo
     ui.press(cx, "enter");
     ui.look(cx, |w, _| assert!(shown(w, "open-cell"), "Enter reaches the grid"));
 }
+
+/// Phase 36: the result's commands stand under the path row, on the result's
+/// tabs, and stay whole in a narrow window; a copy turns the button into a
+/// tick without growing it, and the words stand under the rows.
+#[gpui_kit::test]
+fn a_table_tabs_commands_stand_on_the_results_tabs_and_do_not_grow(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    for width in [1440., 800.] {
+        cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(width), gpui_kit::px(900.)));
+        cx.run_until_parked();
+        ui.look(cx, |w, _| {
+            let path = w.find("show-schema").bounds();
+            for id in ["edit-mode", "raw-results", "copy-results", "export"] {
+                let button = w.find(id).bounds();
+                assert!(button.top() >= path.bottom(), "{id} at {width}: under the path row");
+                assert!(button.right() <= gpui_kit::px(width), "{id} at {width}: in the window");
+            }
+        });
+    }
+    let rest = ui.look(cx, |w, _| w.find("copy-results").bounds());
+    ui.press(cx, "secondary-shift-c");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("copy-results").label(), Some("Copied 3 rows as TSV"));
+        assert_eq!(w.find("copy-results").bounds().size, rest.size, "it keeps its size");
+        assert!(shown(w, "copy-said"), "the words are under the rows");
+    });
+}

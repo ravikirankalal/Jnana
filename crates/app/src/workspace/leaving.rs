@@ -106,7 +106,9 @@ impl Workspace {
         }
         let asking = Rc::new(());
         cx.set_global(Asking(Rc::downgrade(&asking)));
-        let mut lost = self.save_for_leaving(cx);
+        // A schema change being applied is the first line.
+        let mut lost = self.applying_ends(cx);
+        lost.extend(self.save_for_leaving(cx));
         lost.extend(self.running_now(cx));
         lost.extend(self.unapplied_edits(cx));
         if lost.is_empty() {
@@ -127,7 +129,11 @@ impl Workspace {
                 .on_primary(move |_, window, cx| {
                     window.close_dialog(cx);
                     let asking = asking.clone();
-                    _ = me.update(cx, |this, cx| this.leave(asking, window, cx));
+                    _ = me.update(cx, |this, cx| {
+                        // Stopped first, so the draft kept is what is left.
+                        let applying = this.applying_edits(None, cx);
+                        this.stop_applying_then(applying, window, cx, move |this, window, cx| this.leave(asking, window, cx));
+                    });
                 });
             // The card is its own frame.
             dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)
@@ -182,6 +188,11 @@ impl Workspace {
             terminal.update(cx, |t, cx| t.write_saved(true, cx));
         }
         failed
+    }
+
+    /// Schema changes being applied now, and what stopping each means.
+    pub(super) fn applying_ends(&self, cx: &App) -> Vec<Ends> {
+        self.applying_edits(None, cx).iter().map(|tab| Self::applying_words(tab, cx)).collect()
     }
 
     /// Statements and code running now.

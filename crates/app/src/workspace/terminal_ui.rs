@@ -19,7 +19,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, h_flex};
 use std::collections::HashMap;
 
 use gpui_kit::{
@@ -699,7 +699,7 @@ impl Workspace {
                     // so it reads apart from the user's own.
                     .prefix(
                         jnana_ui::tab_prefix(jnana_ui::tab_kind_icon(AppIcon::Terminal, jnana_ui::TabKind::Terminal, is_front, cx)).when(is_agent, |this| {
-                            this.child(div().ml_1().child(Icon::new(AppIcon::Agent).size(jnana_ui::TAB_ICON).text_color(jnana_ui::Tone::Agent.fg(cx))))
+                            this.child(div().ml_1().child(jnana_ui::tab_icon_box(jnana_ui::tab_icon(AppIcon::Agent).text_color(jnana_ui::Tone::Agent.fg(cx)))))
                         }),
                     )
                     .suffix(jnana_ui::tab_suffix(
@@ -720,6 +720,7 @@ impl Workspace {
                             .child(tab_close(
                                 group,
                                 is_front,
+                                running || txn,
                                 theme.title_bar,
                                 Button::new(("close-terminal", tab.entity_id().as_u64()))
                                     .accessibility_label("Close terminal")

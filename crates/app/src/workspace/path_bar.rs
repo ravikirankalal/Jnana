@@ -5,6 +5,9 @@
 //! Not here: the title bar and the tab row (tab_chrome.rs), the tab's own
 //! editor and output (jnana-query), the inspector's content (jnana-explorer).
 
+use gpui_kit::base::ElementExt as _;
+
+use super::side_panel::SidePanel;
 use super::*;
 
 impl Workspace {
@@ -13,7 +16,7 @@ impl Workspace {
     /// part brightest; the schema opens a menu that switches the session's
     /// schema. The editor's tools (Format SQL, Word wrap, Find), then
     /// Cancel, Explain and Run sit at the row's right end.
-    fn render_location(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.active_tab()?.clone();
         let id = tab.read(cx).connection(cx)?;
         let connections = ConnectionRegistry::global(cx).read(cx);
@@ -118,24 +121,19 @@ impl Workspace {
             (tab.is_word_wrap(), tab.is_find_open(cx))
         };
         // Phase 22 (TT3): a table tab has no editor, so no editor tools or
-        // Run file; its row ends with the tab's own actions (run time, Edit,
-        // Raw, Copy ▾, Export…), a divider, then Open as query.
+        // Run file. Its row ends with what is about the table (phase 36): the
+        // result's own commands stand on the result's tabs.
         let tools = if tab.read(cx).is_table_tab() {
-            let actions = tab.update(cx, |tab, cx| tab.render_path_actions(window, cx));
-            let has_actions = actions.is_some();
             h_flex()
                 .flex_none()
                 .gap_1()
                 .items_center()
-                .children(actions)
-                // 1px: the hairline between the tab's actions and Open as query.
-                .when(has_actions, |row| row.child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border)))
                 .child(
-                    IconButton::in_bar("show-schema", AppIcon::SchemaMap, "Show schema")
+                    IconButton::in_bar_end("show-schema", AppIcon::SchemaMap, "Show schema")
                         .on_click(self.listener_for(ShellCommand::ShowSchema, cx)),
                 )
                 .child(
-                    IconButton::in_bar("open-as-query", AppIcon::Query, "Open as query")
+                    IconButton::in_bar_end("open-as-query", AppIcon::Query, "Open as query")
                         .hue(jnana_ui::Accent::TabQuery)
                         .tooltip("Open as query · the table query in a new query tab, not run")
                         .on_click(cx.listener(|this, _, window, cx| this.open_as_query(window, cx))),
@@ -217,7 +215,8 @@ impl Workspace {
 
     pub(super) fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let terminal = self.front_terminal();
-        let schema = self.front_schema();
+        // A schema or Edit schema tab draws itself, its path row included.
+        let schema = self.front_schema().map(gpui_kit::AnyView::from).or_else(|| self.front_edit().map(gpui_kit::AnyView::from));
         // "New connection…" from the palette: the start view over the tabs,
         // none of their bars (`start_page.rs`).
         if self.start_page_open() {
@@ -267,10 +266,29 @@ impl Workspace {
         // (its header in line with the path bar).
         let theme = cx.theme().clone();
         let rem = window.rem_size();
+        // A tab's own content has its own width, under the same drag limits.
+        let side_panel = self.side_panel(cx);
+        let own = matches!(side_panel, SidePanel::Page(Some(_)));
         let layout = PaneLayout::global(cx);
-        let inspector_width = layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem));
+        let panel_width = if own {
+            layout.page_panel_width().unwrap_or(rems(26.).to_pixels(rem))
+        } else {
+            layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem))
+        };
         let inspector_min = rems(17.5).to_pixels(rem);
-        let inspector_max = rems(37.5).to_pixels(rem);
+        let mut inspector_max = rems(37.5).to_pixels(rem);
+        // A tab's own panel leaves the tab its room (about 500 pt): it gives
+        // way down to its least width, and where both don't fit it lies over
+        // the tab until closed.
+        let keep = rems(33.).to_pixels(rem);
+        let covers = own && self.documents_width.is_some_and(|width| width < keep + inspector_min);
+        if own && !covers {
+            if let Some(width) = self.documents_width {
+                inspector_max = inspector_max.min(width - keep);
+            }
+        }
+        let panel_width = panel_width.min(inspector_max);
+        let open = self.side_panel_open(cx);
         let restore_card = self.render_restore_card(window, cx);
         // Table details' last drawing is kept until it changes. Not while the
         // accessibility tree is read: gpui leaves a reused view's nodes out.
@@ -279,45 +297,84 @@ impl Workspace {
         } else {
             self.inspector.clone().cached(gpui_kit::StyleRefinement::default().size_full()).into_any_element()
         };
+        // At the right edge: Table details, or what the tab brings instead.
+        let side = match side_panel {
+            SidePanel::Details => Some(inspector),
+            SidePanel::Page(page) => page.map(|page| self.render_page_panel(page, cx)),
+        };
+        let side = side.map(|side| v_flex().size_full().bg(theme.sidebar).text_color(theme.sidebar_foreground).child(side));
+        let (beside, over) = if covers { (None, side.filter(|_| open)) } else { (side, None) };
+        let over = over.map(|side| {
+            let width = self.documents_width.map_or(panel_width, |room| panel_width.min(room));
+            div().absolute().top_0().right_0().bottom_0().w(width).border_l_1().border_color(theme.border).occlude().child(side)
+        });
+        let me = cx.entity();
         let main = v_flex()
             .relative()
             .size_full()
             .min_w_0()
             // A click in the tab is the user acting in it (the panels follow,
             // once the click has done its own work: nothing moves under it).
-            .capture_any_mouse_up(cx.listener(|_, _, window, cx| cx.defer_in(window, |this, _, cx| this.user_acted(cx))))
-            .children(self.render_location(window, cx))
+            .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |this, _, cx| {
+                    this.user_acted(cx);
+                    this.save_split(cx);
+                })
+            }))
+            // The split's edge is moved with the keys too.
+            .on_key_up(cx.listener(|this, _, _, cx| this.save_split(cx)))
+            .children(self.render_location(cx))
             .children(self.render_apply_notice(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(restore_card);
         v_flex()
             .size_full()
             .min_w_0()
+            // Esc closes a panel that lies over the tab, once the tab has no
+            // use of its own for it.
+            .on_key_down(cx.listener(move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                if covers && open && event.keystroke.key == "escape" {
+                    this.toggle_page_panel(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_prepaint(move |bounds, _, cx| {
+                let width = bounds.size.width;
+                me.update(cx, |this, cx| {
+                    if this.documents_width != Some(width) {
+                        this.documents_width = Some(width);
+                        cx.notify();
+                    }
+                });
+            })
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("tab-split")
-                        // Remember the width the user gives the inspector.
-                        .on_resize(|state, _, cx| {
+                div().relative().flex_1().min_h_0().child(
+                    // A split of its own, so neither content takes the
+                    // other's width.
+                    h_resizable(if own { "tab-split-page" } else { "tab-split" })
+                        // Remember the width the user gives the panel.
+                        .on_resize(move |state, _, cx| {
                             if let Some(width) = state.read(cx).sizes().get(1).copied() {
-                                PaneLayout::update(cx, |layout| layout.set_inspector_width(width));
+                                PaneLayout::update(cx, |layout| {
+                                    if own {
+                                        layout.set_page_panel_width(width)
+                                    } else {
+                                        layout.set_inspector_width(width)
+                                    }
+                                });
                             }
                         })
                         .child(resizable_panel().child(main))
                         .child(
                             resizable_panel()
-                                .visible(self.show_inspector)
-                                .size(inspector_width)
-                                .size_range(inspector_min..inspector_max)
+                                .visible(open && !covers)
+                                .size(panel_width)
+                                .size_range(inspector_min..inspector_max.max(inspector_min))
                                 .fixed()
-                                .child(
-                                    v_flex()
-                                        .size_full()
-                                        .bg(theme.sidebar)
-                                        .text_color(theme.sidebar_foreground)
-                                        .child(inspector),
-                                ),
+                                .children(beside),
                         ),
-                ),
+                )
+                .children(over),
             )
             .into_any_element()
     }

@@ -108,6 +108,14 @@ pub(crate) enum MetaKey {
     /// Every foreign key of a schema (`None`: of every user schema).
     ForeignKeys(Option<String>),
     Part(String, String, ObjectKind, DetailsPart),
+    /// A table's full description (`None`: what a new one starts from).
+    TableSchema(String, Option<String>),
+    /// Primary keys and uniques of a schema (`None`: of every user schema).
+    KeyTargets(Option<String>),
+    /// A schema change's check, by its query.
+    Check(String),
+    /// Whether a schema already has an object of a table's name.
+    NameTaken(String, String),
     Databases,
     Schemas(String),
     /// Unique: never shared.
@@ -425,6 +433,10 @@ pub(crate) enum MetaOutput {
     AllColumns(Arc<Vec<crate::catalog::CatalogColumn>>),
     ForeignKeys(Arc<Vec<crate::catalog::ForeignKey>>),
     Part(Arc<PartialDetails>),
+    TableSchema(Arc<crate::alter::TableSchema>),
+    KeyTargets(Arc<Vec<crate::alter::KeyTarget>>),
+    Check(Arc<crate::alter::CheckAnswer>),
+    NameTaken(bool),
     Databases(Arc<Vec<DatabaseInfo>>),
     Schemas(Arc<Vec<SchemaInfo>>),
     Plan(Arc<Plan>),

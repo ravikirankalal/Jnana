@@ -44,6 +44,17 @@ pub enum DiffKind {
     Delete,
 }
 
+impl DiffKind {
+    /// Its mark, its colour and its verb: the same wherever a change is told.
+    pub(crate) fn mark(self) -> (AppIcon, Tone, &'static str) {
+        match self {
+            DiffKind::Edit => (AppIcon::Write, Tone::Warning, "Edit"),
+            DiffKind::Insert => (AppIcon::Add, Tone::Success, "Insert"),
+            DiffKind::Delete => (AppIcon::Delete, Tone::Danger, "Delete"),
+        }
+    }
+}
+
 /// A cell of a changing row. `None` is NULL.
 #[derive(Clone)]
 pub enum DiffCell {
@@ -172,11 +183,7 @@ fn draw(id: &SharedString, ix: usize, row: &DiffRow, columns: &[SharedString], (
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let deleted = row.kind == DiffKind::Delete;
-    let (icon, tone, verb) = match row.kind {
-        DiffKind::Edit => (AppIcon::Write, Tone::Warning, "Edit"),
-        DiffKind::Insert => (AppIcon::Add, Tone::Success, "Insert"),
-        DiffKind::Delete => (AppIcon::Delete, Tone::Danger, "Delete"),
-    };
+    let (icon, tone, verb) = row.kind.mark();
     let (icon, tone) = if row.failed { (AppIcon::Error, Tone::Danger) } else { (icon, tone) };
     let spoken = columns.iter().zip(&row.cells).map(|(name, cell)| format!("{name} {}", full(cell))).collect::<Vec<_>>().join(", ");
     let mut line = h_flex()

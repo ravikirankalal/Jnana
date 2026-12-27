@@ -32,6 +32,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, phi, rems,
 };
 
+use crate::PopupTrigger as _;
 use crate::system::{ErrorNote, OnClick, StatusDot, Tone, words};
 
 type Items = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
@@ -166,6 +167,7 @@ impl RenderOnce for FormField {
                         .label(self.label.clone())
                         .accessibility_label(self.label)
                         .dropdown_caret(true)
+                        .opens_a_popup()
                         .dropdown_menu(move |menu, window, cx| items(menu, window, cx)),
                 )
                 .into_any_element(),

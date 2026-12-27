@@ -159,6 +159,8 @@ pub struct Explorer {
     open_tables: HashSet<String>,
     /// The row whose "⋯" menu is open, so its button stays visible.
     menu_open: Option<SharedString>,
+    /// The window has no Table details now: a row's menu greys them.
+    details_off: bool,
     /// The table or view last handed to the inspector, so a selection is
     /// followed once.
     followed: Option<SharedString>,
@@ -261,6 +263,7 @@ impl Explorer {
             lost: HashSet::new(),
             open_tables: HashSet::new(),
             menu_open: None,
+            details_off: false,
             followed: None,
             revealed: None,
             reveal_pending: false,
@@ -306,6 +309,12 @@ impl Explorer {
         let node = self.selected_node(cx)?;
         let (id, obj) = self.any_object(&node, cx)?;
         Some((id, obj.schema.into(), obj.name.into()))
+    }
+
+    /// Whether a row's "Table details" is greyed: the window's to say, read
+    /// when the menu opens.
+    pub fn set_details_off(&mut self, off: bool) {
+        self.details_off = off;
     }
 
     /// Selects `object` in the tree and scrolls it into view, opening its
@@ -834,6 +843,20 @@ impl Explorer {
     fn open_schema(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let Some((connection, obj)) = self.object(node, cx) else { return };
         cx.emit(Intent::OpenSchema { connection, schema: obj.schema.into(), name: obj.name.into() });
+    }
+
+    /// Opens the table's Edit schema tab (or brings it forward).
+    fn edit_schema(&mut self, node: &SharedString, cx: &mut Context<Self>) {
+        let Some((connection, obj)) = self.object(node, cx) else { return };
+        cx.emit(Intent::EditSchema { connection, schema: obj.schema.into(), name: obj.name.into(), column: None });
+    }
+
+    /// The Edit schema page for a new table in `schema`, or in the
+    /// connection's own.
+    fn new_table(&mut self, schema: Option<SharedString>, cx: &mut Context<Self>) {
+        if let Some(connection) = self.active(cx) {
+            cx.emit(Intent::NewTable { connection, schema });
+        }
     }
 
     fn copy(&self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
@@ -1516,6 +1539,7 @@ fn row_more_button(explorer: &WeakEntity<Explorer>, node: &SharedString, group: 
 fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx: &App) -> PopupMenu {
     let explorer = this.read(cx);
     let absent = matches!(explorer.nodes.get(node), Some(Node::Absent { .. }));
+    let table = matches!(explorer.nodes.get(node), Some(Node::Object { kind: ObjectKind::Table, .. }));
     let name = explorer.any_object(node, cx).map(|(_, o)| o.name).unwrap_or_default();
     let item = |label: SharedString, f: fn(&mut Explorer, &SharedString, &mut Context<Explorer>)| {
         let this = this.downgrade();
@@ -1528,10 +1552,12 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
         .item(
             item("Table details".into(), |this, node, cx| this.show_details(node, cx))
                 .action(Box::new(ToggleDetails))
-                .disabled(absent),
+                .disabled(absent || explorer.details_off),
         )
         .item(item(format!("New query on {name}").into(), |this, node, cx| this.new_query_on(node, cx)).disabled(absent))
         .item(item("Open schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))
+        // Tables only: a view is a query, and a missing one has no table.
+        .when(table, |menu| menu.item(item("Edit schema".into(), |this, node, cx| this.edit_schema(node, cx))))
         .separator()
         .item(item("Copy name".into(), |this, node, cx| this.copy(node, false, cx)).action(Box::new(CopyName)))
         .item(item("Copy qualified name".into(), |this, node, cx| this.copy(node, true, cx)).action(Box::new(CopyQualifiedName)))
@@ -1582,12 +1608,18 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
     };
     match kind {
         Some(Node::Object { .. } | Node::Absent { .. }) => object_menu(&this, &node, menu, cx),
+        // Grouped by object type: the Tables group, in the connection's own
+        // schema.
+        Some(Node::KindGroup { .. }) if entry.item().label.as_ref() == "Tables" => menu
+            .item(item("New table\u{2026}", |this, _, cx| this.new_table(None, cx)))
+            .item(item("Refresh", |this, _, cx| this.refresh(cx))),
         Some(Node::Favorites { .. } | Node::KindGroup { .. } | Node::Frequent { .. }) => {
             menu.item(item("Refresh", |this, _, cx| this.refresh(cx)))
         }
         Some(Node::Schema { .. }) => {
             let menu = menu
                 .item(item("New query", |this, _, cx| this.new_query(cx)))
+                .item(item("New table\u{2026}", |this, node, cx| this.new_table(node_label(node).map(Into::into), cx)))
                 .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
                 .separator()
                 .item(item("Refresh", |this, _, cx| this.refresh(cx)));

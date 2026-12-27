@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 
 use crate::AppIcon;
-use crate::system::{Keycap, OnClick, Tone, words};
+use crate::system::{Keycap, OnClick, Tone, TypeFamily, words};
 
 /// The kit's menu item height at the default text size.
 const HEIGHT: gpui_kit::Rems = gpui_kit::Rems(1.625);
@@ -49,6 +49,9 @@ pub struct MenuRow {
     checked: bool,
     disabled: bool,
     highlighted: bool,
+    /// The label is a data type of this family.
+    family: Option<TypeFamily>,
+    quiet: bool,
     /// Drawn inside a kit popup item, which gets no name of its own.
     in_popup: bool,
     on_click: Option<OnClick>,
@@ -70,6 +73,8 @@ impl MenuRow {
             checked: false,
             disabled: false,
             highlighted: false,
+            family: None,
+            quiet: false,
             in_popup: false,
             on_click: None,
         }
@@ -133,6 +138,19 @@ impl MenuRow {
         self
     }
 
+    /// The label is a data type: it has its family's glyph and ink.
+    pub fn data_type(mut self, family: TypeFamily) -> Self {
+        self.family = Some(family);
+        self
+    }
+
+    /// It can be chosen, and won't do as things are: muted, with the reason
+    /// as its hint.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
     /// The row was chosen. In a popup the kit also closes the menu.
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut gpui_kit::Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
@@ -167,7 +185,12 @@ impl MenuRow {
     /// The words, hint and note: what both forms share.
     fn content(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let (muted, ink) = (theme.muted_foreground, if self.disabled { theme.muted_foreground } else { self.tone.fg(cx) });
+        let muted = theme.muted_foreground;
+        let ink = match self.family {
+            _ if self.disabled || self.quiet => muted,
+            Some(family) => family.ink(cx),
+            None => self.tone.fg(cx),
+        };
         let label = words(self.label.clone()).id(SharedString::from(format!("{}-label", self.id))).min_w_0().text_color(ink);
         let has_end = self.hint.is_some() || self.keys.is_some();
         let main: AnyElement = match &self.note {
@@ -217,6 +240,9 @@ impl RenderOnce for MenuRow {
             (None, false) => None,
         };
         let slot = slot.map(|i| if self.tone == Tone::Danger { i.text_color(self.tone.fg(cx)) } else { i });
+        // The family's glyph keeps its ink on a quiet row: what it is stays
+        // plain, that it won't do is said by the words.
+        let slot = slot.or_else(|| self.family.map(|family| Icon::new(family.icon()).xsmall().text_color(family.ink(cx))));
         let content = self.content(cx);
         h_flex()
             .id(SharedString::from(format!("{}-row", self.id)))

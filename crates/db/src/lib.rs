@@ -22,6 +22,7 @@
 //! (`engine/`).
 
 pub mod agents;
+pub mod alter;
 mod bare_read;
 pub mod bind;
 pub mod catalog;
@@ -48,6 +49,7 @@ mod activity;
 mod connection;
 mod link_probe;
 mod profile;
+mod reserved;
 mod results;
 mod run;
 mod sessions;
@@ -78,6 +80,13 @@ pub use agents::{
     AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CodeLimit, CodeRunLimits,
 };
 pub use agents::code_runs::{CodeRefs, CodeSha, CodeStepRef, CodeStore, RunId as CodeRunId};
+pub use alter::{
+    AlterPlan, AlterStep, ApplyEvent, ApplyOutcome, ApplyReport, CHECK_LIMIT, Change, CheckAnswer, CheckWhat, ColumnDefault,
+    ColumnLine, Conflict, ConflictWhy, DRAFT_VERSION, Dependent, DependentKind, Draft, DraftCheck, DraftKey, DraftKeyColumn, DraftLine, Effect, ForeignRef,
+    Identity, KeyColumn, KeyKind, KeyLine, KeyRole, KeyTarget, Limits, LineId, LineState, Locked, NewKey, NotStarted, Offer, OnDelete,
+    FitContext, Problem, ProblemWhat, RebaseNote, Rebased, Rights, Risk, SchemaColumn, SchemaKey, StepState, TableSchema,
+    TypeChoice, TypeFit, Unfit,
+};
 pub use catalog::{CatalogColumn, ForeignKey};
 pub use error::{DbError, error_excerpt};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};

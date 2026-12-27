@@ -339,6 +339,11 @@ impl Session {
         self.inner.lock().core.pin_state(reason);
     }
 
+    /// See [`SessionCore::forget_settings`].
+    pub(crate) fn forget_settings(&self, sent: &[String], unpin: bool) {
+        self.inner.lock().core.forget_settings(sent, unpin);
+    }
+
     pub(crate) fn usable(&self) -> bool {
         self.inner.lock().core.usable()
     }

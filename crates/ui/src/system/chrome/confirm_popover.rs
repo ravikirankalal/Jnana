@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, ClickEvent, FocusHandle, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, rems};
 
 use crate::system::{IconButton, OnClick, words};
-use crate::AppIcon;
+use crate::{AppIcon, PopupTrigger as _};
 
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -22,6 +22,8 @@ type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 enum Trigger {
     Icon(IconButton),
     Button(Button),
+    /// Unseen, only a place: nothing to press.
+    Nothing(Button),
 }
 
 #[derive(IntoElement)]
@@ -32,6 +34,7 @@ pub struct ConfirmPopover {
     lines: Vec<(SharedString, bool)>,
     confirm: (SharedString, AppIcon),
     cancel: SharedString,
+    over: bool,
     open: bool,
     on_open_change: Option<OnOpenChange>,
     on_confirm: Option<OnClick>,
@@ -40,7 +43,7 @@ pub struct ConfirmPopover {
 impl ConfirmPopover {
     /// `title` names the object and the verb, with a question mark.
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, trigger: IconButton) -> Self {
-        Self { id: id.into(), title: title.into(), trigger: Trigger::Icon(trigger), lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), cancel: "Cancel".into(), open: false, on_open_change: None, on_confirm: None }
+        Self { id: id.into(), title: title.into(), trigger: Trigger::Icon(trigger), lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), cancel: "Cancel".into(), over: false, open: false, on_open_change: None, on_confirm: None }
     }
 
     /// The same confirmation opened by a worded button ("Release…").
@@ -54,7 +57,7 @@ impl ConfirmPopover {
     pub fn anchored(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
         let id: SharedString = id.into();
         let anchor = Button::new(SharedString::from(format!("{id}-anchor"))).ghost().xsmall().w_0().h_0().p_0().border_0().invisible();
-        Self::with_button(id, title, anchor)
+        Self { trigger: Trigger::Nothing(anchor), ..Self::new(id, title, IconButton::new("unused", AppIcon::Warning, "")) }
     }
 
     /// A consequence, in plain words.
@@ -79,6 +82,12 @@ impl ConfirmPopover {
     /// still holds the focus.
     pub fn cancel(mut self, label: impl Into<SharedString>) -> Self {
         self.cancel = label.into();
+        self
+    }
+
+    /// It opens over its button, which stands at the foot of a panel.
+    pub fn over(mut self) -> Self {
+        self.over = true;
         self
     }
 
@@ -125,10 +134,12 @@ impl RenderOnce for ConfirmPopover {
         let cancel_label = self.cancel;
         let close = self.on_open_change.clone();
         let focus = cancel_focus.clone();
-        let popover = Popover::new(self.id).anchor(gpui_kit::Anchor::TopRight).open(self.open).track_focus(&cancel_focus);
+        let anchor = if self.over { gpui_kit::Anchor::BottomRight } else { gpui_kit::Anchor::TopRight };
+        let popover = Popover::new(self.id).anchor(anchor).open(self.open).track_focus(&cancel_focus);
         let popover = match self.trigger {
             Trigger::Icon(icon) => popover.trigger(icon),
-            Trigger::Button(button) => popover.trigger(button),
+            Trigger::Button(button) => popover.trigger(button.opens_a_popup()),
+            Trigger::Nothing(anchor) => popover.trigger(anchor),
         };
         let popover = popover
             .content(move |_, _, cx| {

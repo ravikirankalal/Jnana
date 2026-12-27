@@ -221,8 +221,14 @@ fn a_failed_table_load_shows_in_place_of_the_grid_with_retry(cx: &mut TestAppCon
     assert_eq!(problem.title, "Couldn’t load orders");
     assert_eq!(problem.error.as_deref(), Some("ERROR: permission denied for table orders"));
     assert!(tab.read_with(cx, |t, cx| t.table_run_pending(cx)), "Run carries its dot");
-    // Nothing for the path row while no rows are shown.
-    assert!(cx.update(|window, cx| tab.update(cx, |t, cx| t.render_path_actions(window, cx).is_none())));
+    // No commands while no rows are shown: there is nothing to act on.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("table-result-commands").is_none() && window.try_find("raw-results").is_none());
+        // It ran and failed: Run says so, and the server's words are read out.
+        assert_eq!(window.find("table-query-bar-run").label(), Some("Run, the last run failed"));
+        assert_eq!(window.find("table-load-error").value(), Some("ERROR: permission denied for table orders"));
+    });
     // Retry runs the table query again.
     let before = tab.read_with(cx, |t, _| t.run_requests().len());
     cx.update(|window, cx| tab.update(cx, |t, cx| t.retry_table_load(window, cx)));
@@ -2290,14 +2296,14 @@ mod table_tab_states {
         assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "and Activity stays in front");
     }
 
-    /// A query the gate refuses keeps Run's "not yet run" dot.
+    /// A query the gate refuses keeps Run's dot, which says so.
     #[gpui_kit::test]
     fn run_keeps_its_dot_after_a_refusal(cx: &mut TestAppContext) {
         let answer: super::super::test_support::SimulatedRuns = std::rc::Rc::new(|script: &str, _, _| {
             Some(Gated::Refused(Refusal { reason: RefuseReason::ReadOnly, statement: script.to_string(), message: REFUSED.to_string() }))
         });
         let (_tab, _, mut vcx) = table_tab(cx, answer);
-        assert_eq!(query_block(&mut vcx).1, "Run, not yet run");
+        assert_eq!(query_block(&mut vcx).1, "Run, the last run was refused");
     }
 
     /// A change the tab doesn't send (rows loading, an open question, a run
@@ -2359,10 +2365,34 @@ mod table_tab_states {
         vcx.run_until_parked();
         // (`is_find_open` is the editor's Find in SQL; this is the results'.)
         assert!(tab.read_with(&vcx, |t, cx| t.results_controls().read(cx).find_bar().read(cx).is_open()), "find in results is open");
-        // The shell draws the path row; here the tab's own actions are drawn
-        // to check the field is among them.
-        let actions = tab.update_in(&mut vcx, |t, window, cx| t.render_path_actions(window, cx).is_some());
-        assert!(actions, "the path row's actions, with the find field, show with rows");
+        // Phase 36: the field opens on the line under the rows, and the
+        // commands stand with the result's tabs.
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("table-result-commands").is_some());
+        });
+    }
+
+    /// Phase 36: the commands are those of what is in front.
+    #[gpui_kit::test]
+    fn the_commands_stand_with_the_result_and_go_with_activity(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, two_rows());
+        let events = rows(0, "SELECT * FROM public.users LIMIT 100;", &[("id", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
+        vcx.run_until_parked();
+        let there = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                ["edit-mode", "raw-results", "copy-results", "export"].map(|id| window.try_find(id).is_some())
+            })
+        };
+        assert_eq!(there(&mut vcx), [true; 4]);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        vcx.run_until_parked();
+        assert_eq!(there(&mut vcx), [false; 4], "nothing to act on");
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(there(&mut vcx), [true; 4]);
     }
 
 }
@@ -2972,6 +3002,27 @@ mod query_results {
             assert!(window.try_find("output-kind-after").is_some(), "now the last are");
             assert!(window.try_find("output-kind-before").is_none());
         });
+    }
+
+    /// A pane made narrower keeps the tab in front in what room is left.
+    #[gpui_kit::test]
+    fn a_narrower_pane_keeps_the_chosen_result_in_view(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let many: Vec<_> = (0..40).flat_map(|n| rows(n, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false)).collect();
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 40, many, window, cx));
+        settle(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(20, window, cx));
+        settle(&tab, &mut vcx);
+        for width in [900., 620.] {
+            vcx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.)));
+            settle(&tab, &mut vcx);
+            vcx.update(|window, _| {
+                let chosen = window.find("output-kind-tab-19").bounds();
+                let before = window.find("output-kind-before").bounds();
+                let after = window.find("output-kind-after").bounds();
+                assert!(chosen.left() >= before.right() && chosen.left() < after.left(), "at {width}: {chosen:?} between {before:?} and {after:?}");
+            });
+        }
     }
 
     /// What lands in Activity while a result is in front is counted as new on
@@ -5490,5 +5541,115 @@ mod still_grid {
         press(&mut vcx, middle(&still, "col-header:3"), MouseButton::Right);
         let items = menu_items(&mut vcx);
         assert!(items.iter().any(|i| i == "Sort ascending"), "a right press opens the column menu: {items:?}");
+    }
+}
+
+/// A temporal column shows its whole value, however late a longer one comes.
+mod temporal_widths {
+    use gpui_kit::component::table::TableState;
+    use gpui_kit::{AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window, point, px};
+
+    use super::*;
+    use crate::grid::ResultsGrid;
+    use crate::grid_view::CachedGrid;
+
+    const SHORT: &str = "2026-12-27 10:00:00";
+    const LONG: &str = "2026-12-27 10:00:00.123456+05:30";
+
+    struct Drawn(Entity<TableState<ResultsGrid>>);
+
+    impl Render for Drawn {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::div().size_full().child(CachedGrid::tab(&self.0))
+        }
+    }
+
+    /// `(id, at)` rows, `at` as given.
+    fn cells(values: &[&str]) -> Vec<Option<Box<str>>> {
+        values.iter().enumerate().flat_map(|(n, at)| [Some(n.to_string().into_boxed_str()), Some((*at).into())]).collect()
+    }
+
+    /// A grid drawn in a window of its own; the test sets the app up once.
+    fn window(cx: &mut TestAppContext, values: Vec<&'static str>) -> (Entity<TableState<ResultsGrid>>, VisualTestContext) {
+        let (handle, host) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    let columns = vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("at", "timestamptz")];
+                    let grid = ResultsGrid::new(jnana_db::ResultSet { columns, cells: cells(&values), truncated: false }, window, cx);
+                    let table = cx.new(|cx| TableState::new(grid, window, cx).row_header(false));
+                    cx.new(|_| Drawn(table))
+                })
+            })
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        let table = host.read_with(&vcx, |h, _| h.0.clone());
+        (table, vcx)
+    }
+
+    /// Table columns 1 (id) and 2 (at), as drawn.
+    fn widths(table: &Entity<TableState<ResultsGrid>>, vcx: &mut VisualTestContext) -> (Pixels, Pixels) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        table.read_with(vcx, |t, _| (t.col_width(1).expect("id"), t.col_width(2).expect("at")))
+    }
+
+    /// The width a grid holding `LONG` from the start gives the column.
+    fn whole(cx: &mut TestAppContext) -> Pixels {
+        let (table, mut vcx) = window(cx, vec![LONG]);
+        widths(&table, &mut vcx).1
+    }
+
+    #[gpui_kit::test]
+    fn a_longer_value_past_the_sample_is_measured(cx: &mut TestAppContext) {
+        setup(cx);
+        let mut values = vec![SHORT; 200];
+        values.push(LONG);
+        let want = whole(cx);
+        let (table, mut vcx) = window(cx, values);
+        assert_eq!(widths(&table, &mut vcx).1, want);
+    }
+
+    #[gpui_kit::test]
+    fn a_second_chunk_and_a_next_page_widen_the_column_alone(cx: &mut TestAppContext) {
+        setup(cx);
+        let want = whole(cx);
+        let (table, mut vcx) = window(cx, vec![SHORT]);
+        let (id, at) = widths(&table, &mut vcx);
+        assert!(at < want);
+        table.update(&mut vcx, |t, cx| ResultsGrid::add_arrived(t, cells(&[LONG]), cx));
+        assert_eq!(widths(&table, &mut vcx), (id, want));
+
+        let (table, mut vcx) = window(cx, vec![SHORT]);
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().replace_rows(cells(&[SHORT, LONG]), false);
+            cx.notify();
+        });
+        assert_eq!(widths(&table, &mut vcx), (id, want), "a next page");
+        // It never narrows again.
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().replace_rows(cells(&[SHORT]), false);
+            cx.notify();
+        });
+        assert_eq!(widths(&table, &mut vcx).1, want);
+    }
+
+    #[gpui_kit::test]
+    fn a_column_the_user_dragged_narrower_stays(cx: &mut TestAppContext) {
+        setup(cx);
+        let (table, mut vcx) = window(cx, vec![SHORT]);
+        let (_, at) = widths(&table, &mut vcx);
+        // The handle stands at the header's right edge.
+        let header = vcx.update(|window, _| window.find(("sort-header", 1usize)).bounds());
+        let from = point(header.right() + px(4.), header.center().y);
+        let to = point(from.x - px(40.), from.y);
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(point(from.x - px(10.), from.y), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        let dragged = widths(&table, &mut vcx).1;
+        assert!(dragged < at, "the drag took: {dragged:?} from {at:?}");
+        table.update(&mut vcx, |t, cx| ResultsGrid::add_arrived(t, cells(&[LONG]), cx));
+        assert_eq!(widths(&table, &mut vcx).1, dragged);
     }
 }

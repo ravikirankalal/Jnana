@@ -41,6 +41,8 @@ fn acts_on_the_tab(command: ShellCommand) -> bool {
             | C::DuplicateTab
             | C::OpenAsQuery
             | C::ShowSchema
+            | C::EditSchema
+            | C::NewTable
             | C::CopySql
             | C::CloseOtherTabs
             | C::CloseConnection

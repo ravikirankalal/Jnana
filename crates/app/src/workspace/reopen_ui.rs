@@ -26,6 +26,8 @@ pub(crate) enum Closed {
     Text(String),
     Table { schema: String, name: String },
     Schema { schema: String, name: String },
+    /// An Edit schema tab; a draft discarded with it stays discarded.
+    EditSchema { schema: String, name: String },
 }
 
 impl Closed {
@@ -36,6 +38,7 @@ impl Closed {
             Closed::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
             Closed::Table { name, .. } => name.clone(),
             Closed::Schema { name, .. } => format!("{name}, schema"),
+            Closed::EditSchema { name, .. } => format!("{name}, edit schema"),
             Closed::Text(text) => {
                 let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
                 let short: String = line.chars().take(40).collect();
@@ -69,6 +72,17 @@ impl Workspace {
     pub(super) fn note_closed_schema(&mut self, tab: &Entity<jnana_schema::SchemaTab>, cx: &mut Context<Self>) {
         let t = tab.read(cx);
         let closed = Closed::Schema { schema: t.schema().to_string(), name: t.name().to_string() };
+        self.push_closed(t.connection(), tab.entity_id(), closed);
+    }
+
+    /// Notes an Edit schema tab as closed. A table never created has nothing
+    /// to come back to.
+    pub(super) fn note_closed_edit(&mut self, tab: &Entity<jnana_schema::EditSchemaTab>, cx: &mut Context<Self>) {
+        let t = tab.read(cx);
+        if t.is_new_table() {
+            return;
+        }
+        let closed = Closed::EditSchema { schema: t.schema().to_string(), name: t.name().to_string() };
         self.push_closed(t.connection(), tab.entity_id(), closed);
     }
 
@@ -130,6 +144,7 @@ impl Workspace {
         match closed {
             Closed::Table { schema, name } => self.open_table(connection, schema.into(), name.into(), window, cx),
             Closed::Schema { schema, name } => self.open_schema_tab(connection, schema.into(), name.into(), window, cx),
+            Closed::EditSchema { schema, name } => self.open_edit_schema(connection, schema.into(), name.into(), None, window, cx),
             Closed::File(path) if path.is_file() => {
                 let tab = scripts::open_file_tab(&path, connection, window, cx);
                 self.add_tab(connection, tab, window, cx);
