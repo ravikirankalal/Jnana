@@ -139,11 +139,13 @@ impl EditSchemaTab {
         offers::choices(draft, offer, &self.reading.targets, self.cursor.at, &typed)
     }
 
-    /// Fills the field with an entry; the field stays, the list goes.
-    pub(super) fn take(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(label) = self.offers(cx).into_iter().nth(ix).map(|choice| choice.label) else { return };
+    /// Fills the field with an entry; the list goes. `true`: that is all of
+    /// it, to be kept. An entry that needs a length or digits keeps the field
+    /// open with that part selected.
+    fn take(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(label) = self.offers(cx).into_iter().nth(ix).map(|choice| choice.label) else { return false };
         let columns = self.cursor.at.sheet == Sheet::Keys && self.cursor.at.cell == grid::OVER;
-        let Some(field) = &mut self.cursor.field else { return };
+        let Some(field) = &mut self.cursor.field else { return false };
         let label = if columns {
             let value = field.input.read(cx).value();
             let before = offers::last_part(&value).0.trim_end().to_string();
@@ -152,8 +154,23 @@ impl EditSchemaTab {
             label
         };
         (field.typed, field.listed, field.lit) = (true, false, None);
-        field.input.clone().update(cx, |input, cx| input.set_value(SharedString::from(label), window, cx));
+        let to_type = offers::to_type(&label);
+        field.input.clone().update(cx, |input, cx| {
+            input.set_value(SharedString::from(label), window, cx);
+            if let Some(part) = to_type.clone() {
+                input.set_selected_range(part, cx);
+            }
+        });
         cx.notify();
+        to_type.is_none()
+    }
+
+    /// A click on an entry takes and keeps it.
+    pub(super) fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take(ix, window, cx) {
+            self.keep(cx);
+            self.focus.focus(window, cx);
+        }
     }
 
     fn lit(&self) -> Option<usize> {
@@ -202,10 +219,10 @@ impl EditSchemaTab {
         true
     }
 
-    /// Esc: closes the list, then drops what was typed.
+    /// Esc: closes the list alone; without one, drops what was typed.
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let choosing = !self.offers(cx).is_empty();
-        if let Some(field) = self.cursor.field.as_mut().filter(|field| choosing && (field.typed || field.lit.is_some())) {
+        if let Some(field) = self.cursor.field.as_mut().filter(|_| choosing) {
             (field.listed, field.lit) = (false, None);
         } else {
             self.cursor.field = None;
@@ -236,11 +253,13 @@ impl EditSchemaTab {
         })
     }
 
-    /// Enter while typing: takes the lit entry; else keeps and opens the cell
+    /// Enter while typing: takes the lit entry, keeps, and opens the cell
     /// below, or a new column after the last.
     pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(lit) = self.lit() {
-            return self.take(lit, window, cx);
+        if let Some(lit) = self.lit()
+            && !self.take(lit, window, cx)
+        {
+            return;
         }
         self.step(true, true, window, cx);
     }
@@ -280,8 +299,10 @@ impl EditSchemaTab {
     /// Tab while typing: the next cell that is typed into, on the next line
     /// after the last one; past the sheet's end the field closes.
     pub(super) fn aside(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(lit) = self.lit() {
-            self.take(lit, window, cx);
+        if let Some(lit) = self.lit()
+            && !self.take(lit, window, cx)
+        {
+            return;
         }
         let lines = self.lines_of_sheet();
         let kept = self.keep(cx);

@@ -101,16 +101,22 @@ impl EditSchemaTab {
             (DraftLine::Column(id), Some(draft)) if self.state(line) == LineState::Dropped => draft.column_was(id).map(|was| was.name.clone()),
             _ => None,
         };
+        // Nothing is more serious than that it won't happen.
+        let server = match (line, &self.draft) {
+            (DraftLine::Column(id), Some(draft)) => draft.column_was(id).map(|was| was.name.clone()),
+            _ => None,
+        };
+        let refused = plan.zip(server).and_then(|(plan, column)| {
+            let mut effects = plan.steps.iter().flat_map(|step| &step.effects);
+            let found = effects.find(|effect| {
+                matches!(effect, Effect::WillBeRefused { column: c, .. } | Effect::WontConvert { column: c, .. } if *c == column)
+            })?;
+            Some(words::effect(found, plan.all_or_nothing).1)
+        });
+        if refused.is_some() {
+            return refused;
+        }
         if let Some(column) = &dropped {
-            // Nothing is more serious than that it won't happen.
-            let refused = plan.and_then(|plan| {
-                let mut effects = plan.steps.iter().flat_map(|step| &step.effects);
-                let found = effects.find(|effect| matches!(effect, Effect::WillBeRefused { column: c, .. } if c == column))?;
-                Some(words::effect(found, plan.all_or_nothing).1)
-            });
-            if refused.is_some() {
-                return refused;
-            }
             if let Some((_, words)) = self.goes_with(column, cx).into_iter().next() {
                 return Some(words);
             }

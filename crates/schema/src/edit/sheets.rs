@@ -189,7 +189,7 @@ impl EditSchemaTab {
             if let Some(note) = offers::note(at) {
                 list = list.note(note);
             }
-            list.on_pick(move |ix, window, cx| _ = this.update(cx, |this, cx| this.take(ix, window, cx))).into_any_element()
+            list.on_pick(move |ix, window, cx| _ = this.update(cx, |this, cx| this.pick(ix, window, cx))).into_any_element()
         })
     }
 

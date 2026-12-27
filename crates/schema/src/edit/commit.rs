@@ -60,7 +60,10 @@ pub(super) fn write(draft: &mut Draft, offer: &Offer, targets: &[KeyTarget], at:
             grid::NAME if value.is_empty() => return Err(format!("A column needs a name, so it is {had} again.")),
             grid::NAME => draft.set_column_name(id, value),
             grid::KIND if value.is_empty() => return Err(format!("A column needs a type, so it is {had} again.")),
-            grid::KIND => draft.set_column_type(id, value),
+            grid::KIND => match super::offers::not_whole(value) {
+                Some(missing) => return Err(format!("{value} needs {missing}, so it is {had} again.")),
+                None => draft.set_column_type(id, value),
+            },
             grid::DEFAULT => {
                 let identity = grid::identity_word(draft, offer, id).is_some_and(|word| word.eq_ignore_ascii_case(value));
                 draft.set_default(

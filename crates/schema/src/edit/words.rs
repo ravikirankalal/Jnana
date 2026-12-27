@@ -153,9 +153,12 @@ pub(super) fn effect(effect: &Effect, all_or_nothing: bool) -> (Tone, String) {
             let writes = if *writes_wait { "writes wait" } else { "writes go on" };
             (if *writes_wait { Tone::Warning } else { Tone::Muted }, format!("Copies the table{size}; it can be read meanwhile, and {writes}"))
         }
-        Effect::ReadsTable { .. } =>(Tone::Warning, "Reads the whole table; writes wait meanwhile".into()),
+        Effect::ReadsTable { .. } => (Tone::Warning, "Reads the whole table; writes wait meanwhile".into()),
         Effect::WillBeRefused { kind, name, .. } => (Tone::Danger, format!("Will be refused: the {} {name} uses it.", dependent(*kind))),
-        Effect::BlocksWrites =>(Tone::Warning, "Writes to the table wait until it is built".into()),
+        Effect::WontConvert { from, to, .. } => {
+            (Tone::Danger, format!("PostgreSQL can't turn {from} into {to} by itself; it needs a USING, which can be run in a terminal."))
+        }
+        Effect::BlocksWrites => (Tone::Warning, "Writes to the table wait until it is built".into()),
     }
 }
 
@@ -190,6 +193,10 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                 }
                 CheckWhat::HasValues { column } => format!(
                     "{} a value in {column}. Oracle refuses to narrow a number as soon as the column has values.",
+                    rows("has", "have")
+                ),
+                CheckWhat::TypeNeedsEmpty { column, from, to } => format!(
+                    "{} a value in {column}. Oracle changes {from} to {to} only while the column is empty.",
                     rows("has", "have")
                 ),
                 CheckWhat::Duplicates { columns } => {

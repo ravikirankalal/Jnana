@@ -196,13 +196,21 @@ struct Follows {
     step: Option<usize>,
 }
 
+/// The server's words and what they mean, as sentences: no full stop is added
+/// after words that end a sentence or a quote.
+fn followed(said: &str, means: &str) -> String {
+    let said = said.trim_end();
+    let stop = if said.ends_with(['.', '!', '?', '"', '”']) { "" } else { "." };
+    if means.is_empty() { format!("{said}{stop}") } else { format!("{said}{stop} {means}") }
+}
+
 /// The one thing worth saying aloud about how far the statements got; `None`
 /// while they are only a plan.
 fn news(steps: &[PlanStep]) -> Option<String> {
     let count = steps.len();
     if let Some(n) = in_question(steps) {
         let step = &steps[n];
-        let more = step.refused.as_ref().map(|(said, means)| format!("{said}. {means}")).or_else(|| step.meanwhile.as_ref().map(|words| words.to_string()));
+        let more = step.refused.as_ref().map(|(said, means)| followed(said, means)).or_else(|| step.meanwhile.as_ref().map(|words| words.to_string()));
         return Some(more.map_or_else(|| step.said(n, count), |more| format!("{}. {more}", step.said(n, count))));
     }
     let last = steps.iter().rposition(|step| step.state.is_some())?;

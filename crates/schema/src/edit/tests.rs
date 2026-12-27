@@ -17,7 +17,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, EntityId, SharedString, TestAppContext, VisualTestContext, px, size};
 use jnana_connections::{ConnectionRegistry, ProfileStore};
 use jnana_db::alter::{
-    AlterPlan, ApplyOutcome, ApplyReport, CheckAnswer, Draft, DraftCheck, Identity,KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
+    AlterPlan, ApplyOutcome, ApplyReport, CheckAnswer, Dependent, DependentKind, Draft, DraftCheck,Identity,KeyColumn, KeyKind, KeyTarget, Rights, SchemaColumn, SchemaKey,
     StepState, TableSchema,
 };
 use jnana_db::{ConnectionProfile, Engine, Environment, MetaError};
@@ -267,6 +267,88 @@ fn enter_on_the_last_column_adds_one_which_goes_without_a_name(cx: &mut TestAppC
     assert_eq!(p.question(), None, "nothing left to undo or discard");
 }
 
+/// The sequence a real try lost a type in.
+#[gpui_kit::test]
+fn one_enter_takes_the_lit_type_and_keeps_it(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(2, 1));
+    p.press("enter");
+    p.input("packed_on");
+    p.press("tab");
+    p.input("date");
+    p.press("enter");
+    p.press("escape");
+    assert_eq!(p.said(&cell(3, 1)), "Column: packed_on");
+    assert_eq!(p.said(&cell(3, 2)), "Type: date");
+    assert!(!p.there("edit-schema-columns-row-4"), "the line Enter went on to had no name");
+}
+
+#[gpui_kit::test]
+fn tab_and_a_click_keep_the_entry_too_and_escape_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.double_click(&cell(1, 2));
+    p.input("bool");
+    p.press("tab");
+    p.press("escape");
+    p.press("escape");
+    assert_eq!(p.said(&cell(1, 2)), "Type: boolean, was numeric(10,2)");
+    p.double_click(&cell(2, 2));
+    p.input("uu");
+    p.click("edit-schema-list-0");
+    assert_eq!(p.said(&cell(2, 2)), "Type: uuid, was text");
+    p.double_click(&cell(2, 2));
+    p.input("int");
+    // The list closes and the text stays; the next Enter keeps it as typed.
+    p.press("escape");
+    p.press("enter");
+    assert_eq!(p.said(&cell(2, 2)), "Type: int, was text");
+}
+
+#[gpui_kit::test]
+fn an_entry_that_needs_a_length_waits_for_it(cx: &mut TestAppContext) {
+    let table = TableSchema { engine: Engine::MySql, version: "8.4.0".into(), ..orders(Rights::Allowed) };
+    let mut p = page(cx, table, None);
+    p.double_click(&cell(2, 2));
+    p.input("varchar");
+    p.press("enter");
+    assert!(p.there("edit-schema-open"), "the field stays for the length");
+    assert_eq!(p.question(), None, "nothing changes until it is kept");
+    p.input("40");
+    p.press("enter");
+    assert_eq!(p.said(&cell(2, 2)), "Type: varchar(40), was text");
+    // Left without its number, the old type comes back and the cell says why.
+    p.double_click(&cell(2, 2));
+    p.input("varchar");
+    p.press("enter");
+    p.press("tab");
+    assert_eq!(p.said(&cell(2, 2)), "Type: varchar(40), was text. varchar(n) needs a number for n, so it is varchar(40) again.");
+    assert!(p.question().is_some(), "only the change that was kept");
+}
+
+#[gpui_kit::test]
+fn what_goes_with_a_dropped_column_and_what_refuses_it_are_said(cx: &mut TestAppContext) {
+    let mut table = orders(Rights::Allowed);
+    let hangs = |column: &str, kind, name: &str, refuses| Dependent { column: column.into(), kind, name: name.into(), refuses };
+    table.limits.dependents = vec![
+        hangs("total", DependentKind::Index, "orders_open_idx", false),
+        hangs("note", DependentKind::Policy, "tenant_only", true),
+    ];
+    let mut p = page(cx, table, None);
+    p.click(&cell(1, 1));
+    p.press(&format!("{SECONDARY}-backspace"));
+    let step = p.said("edit-schema-plan-step-0");
+    assert!(step.contains("Also drops the index orders_open_idx, which uses it."), "the statement says {step:?}");
+    p.press(&format!("{SECONDARY}-z"));
+    p.click(&cell(2, 1));
+    p.press(&format!("{SECONDARY}-backspace"));
+    let refused = "Will be refused: the policy tenant_only uses it.";
+    let warnings: Vec<String> = (0..3)
+        .map(|n| format!("edit-schema-plan-warns-0-{n}"))
+        .filter_map(|id| p.there(&id).then(|| p.said(&id)))
+        .collect();
+    assert!(warnings.iter().any(|words| words == refused), "the statement warns {warnings:?}");
+}
+
 #[gpui_kit::test]
 fn the_draft_is_kept_and_put_back(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::Allowed), None);
@@ -334,12 +416,9 @@ fn after_a_failure_what_ran_is_no_longer_waiting_however_the_server_wrote_it(cx:
     p.double_click(&cell(1, 2));
     p.input("int");
     p.press("enter");
-    p.press("enter");
-    p.press("escape");
     p.press("escape");
     p.click("edit-schema-keys-add-1");
     p.input("total");
-    p.press("enter");
     p.press("enter");
     assert_eq!(p.question().as_deref(), Some("Discard 2 changes to orders?"));
     p.click("edit-schema-bar-apply");

@@ -48,7 +48,7 @@ Yes: "Edit schema" is its own tab kind, one for each table and connection, besid
 
 A name for a new key or index is made as the engine would (`orders_courier_id_fkey`) and can be typed over.
 
-**The list under a cell** opens with it, nothing lit: ↵ then keeps the value and goes on, so going over cells never changes one. Typing filters and lights the best match; ↑ ↓ choose. ↵ takes the lit entry and stays in the cell; the next ↵ goes on. Tab takes it and goes on. Esc closes the list, so a type that only begins like a listed one can be typed; the next Esc drops what was typed.
+**The list under a cell** opens with it, nothing lit: ↵ then keeps the value and goes on, so going over cells never changes one. Typing filters and lights the best match; ↑ ↓ choose. One ↵ takes the lit entry, keeps it and goes on as ↵ does in the grid; Tab does the same and goes right; a click on an entry keeps it too. Only an entry that needs something typed (`varchar(n)`, `numeric(p,s)`) stays open with that part selected, and the plan doesn't change until ↵. Esc closes the list and keeps the typed text, so a type that only begins like a listed one can be typed; the next Esc drops what was typed. A click elsewhere keeps what stands in the field, as in the grid. The same for Points to, a key's columns (a typed comma adds the next) and On delete.
 
 **What can't be kept** goes back to what it was, and the cell and the line under the sheets say why: a name or type emptied, a target that isn't a key or unique column. The keyboard stays on that cell.
 

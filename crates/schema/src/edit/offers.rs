@@ -11,6 +11,28 @@ use super::grid::{self, At, Sheet};
 /// What fits under a cell; typing finds the others.
 const OFFERED: usize = 8;
 
+const NEED_LENGTH: [&str; 5] = ["varchar", "varbinary", "VARCHAR2", "NVARCHAR2", "RAW"];
+const EXACT: [&str; 3] = ["numeric", "decimal", "NUMBER"];
+
+/// What stands in an entry for something to be typed.
+const PLACEHOLDERS: [&str; 2] = ["(n)", "(p,s)"];
+
+/// Why a type whose numbers weren't typed can't be kept; `None` for a whole
+/// one.
+pub(super) fn not_whole(value: &str) -> Option<&'static str> {
+    if value.ends_with("(n)") || value.ends_with("()") {
+        Some("a number for n")
+    } else {
+        value.ends_with("(p,s)").then_some("numbers for p and s")
+    }
+}
+
+/// The part of `label` that has to be typed over, inside its brackets.
+pub(super) fn to_type(label: &str) -> Option<std::ops::Range<usize>> {
+    let found = PLACEHOLDERS.iter().find(|placeholder| label.ends_with(*placeholder))?;
+    Some(label.len() - found.len() + 1..label.len() - 1)
+}
+
 /// One entry of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Choice {
@@ -59,7 +81,18 @@ pub(super) fn choices(draft: &Draft, offer: &Offer, targets: &[KeyTarget], at: A
                 }
             };
             for kind in offer.types {
-                push("Types", kind.name, "");
+                // Some are no type without their length, some can be given one.
+                if NEED_LENGTH.contains(&kind.name) {
+                    push("Types", &format!("{}(n)", kind.name), "type the length");
+                } else {
+                    push("Types", kind.name, "");
+                }
+                if EXACT.contains(&kind.name) {
+                    push("Types", &format!("{}(p,s)", kind.name), "type the digits");
+                }
+                if kind.name == "character varying" {
+                    push("Types", "character varying(n)", "type the length");
+                }
                 for usual in kind.usual {
                     push("Types", usual, "");
                 }
