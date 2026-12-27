@@ -83,8 +83,8 @@ fn placed(mut related: Vec<Related>, places: &mut Vec<Table>, complete: bool) ->
 }
 
 /// What `table` is related to. The tables it points to come in the order of
-/// its `columns`; those that point to it by how often they were `opened`, then
-/// by name. `complete`: every schema's keys are in `into`.
+/// its `columns`; those that point to it with its own schema's first, then by
+/// how often they were `opened`, then by name. `complete`: every schema's keys are in `into`.
 pub(crate) fn arrange(
     table: &Table,
     columns: &[ColumnInfo],
@@ -100,7 +100,11 @@ pub(crate) fn arrange(
     let outgoing = grouped(table, outgoing.into_iter().map(|k| (&k.to, k)));
 
     let mut incoming: Vec<&ForeignKey> = into.iter().map(Arc::as_ref).filter(|k| k.from != *table).collect();
-    incoming.sort_by_key(|k| (std::cmp::Reverse(opened.get(&k.from).copied().unwrap_or(0)), k.from.1.clone(), k.from.0.clone(), k.name.clone()));
+    // Its own schema's first: their keys are read first and take the places,
+    // so the order is the same however the keys come in.
+    incoming.sort_by_key(|k| {
+        (k.from.0 != table.0, std::cmp::Reverse(opened.get(&k.from).copied().unwrap_or(0)), k.from.1.clone(), k.from.0.clone(), k.name.clone())
+    });
     let incoming = grouped(table, incoming.into_iter().map(|k| (&k.from, k)));
 
     let itself = out.iter().filter(|k| k.to == *table).map(|k| (k.from_cols.join(", "), k.to_cols.join(", "))).collect();

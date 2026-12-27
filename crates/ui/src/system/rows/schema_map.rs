@@ -322,12 +322,14 @@ impl MapTable {
         format!("{}: {}", relation.table, keys.join("; "))
     }
 
-    /// The columns in sight, as a screen reader says them.
+    /// The columns in sight, and the keys that point to the table itself, which
+    /// no other element names, as a screen reader says them.
     fn columns_said(&self, top: usize) -> String {
         let (first, shown) = window_of(self.columns.len(), top);
         let said: Vec<String> = self.columns[first..first + shown]
             .iter()
             .map(|c| format!("{} {}{}", c.name, c.type_name, if c.primary { ", primary key" } else { "" }))
+            .chain(self.itself.iter().map(|k| format!("{} points to {} of {} itself", k.from, k.to, self.table)))
             .collect();
         said.join("; ")
     }

@@ -304,6 +304,8 @@ fn two_keys_to_one_table_itself_and_another_schema(cx: &mut TestAppContext) {
     assert_eq!(t.said("schema-map-out-0"), "customers: customer_id points to its id; billed_to points to its id");
     assert!(!t.there("schema-map-out-1"), "one place for both keys");
     assert_eq!(t.said("schema-map-in-0"), "audit.logins: its id points to id");
+    let said = t.vcx.update(|window, _| window.find("schema-map-columns").description().unwrap_or_default().to_string());
+    assert!(said.ends_with("parent_id points to id of orders itself"), "{said}");
     t.click("schema-as-list");
     assert_eq!(t.said("schema-itself"), "orders");
     t.double_click("schema-in-0");
@@ -380,6 +382,17 @@ fn places_are_kept_when_the_keys_are_read_again(cx: &mut TestAppContext) {
     t.wait_for("schema-map-in-1");
     assert_eq!(t.said("schema-map-in-0"), "order_items: its order_id points to id", "it keeps its place");
     assert_eq!(t.said("schema-map-in-1"), "audits: its order_id points to id");
+}
+
+/// The keys of its own schema are read first and would take the places: they
+/// are first also when every schema's are known at once.
+#[gpui_kit::test]
+fn tables_of_its_own_schema_come_first(cx: &mut TestAppContext) {
+    let keys = vec![key(("audit", "logins"), "id", ORDERS), key(("public", "shipments"), "order_id", ORDERS)];
+    let mut t = orders(cx, columns(), keys);
+    t.wait_for("schema-map-in-1");
+    assert_eq!(t.said("schema-map-in-0"), "shipments: its order_id points to id");
+    assert_eq!(t.said("schema-map-in-1"), "audit.logins: its id points to id");
 }
 
 #[gpui_kit::test]

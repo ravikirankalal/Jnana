@@ -38,7 +38,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 **Choosing and opening.** A click or Space chooses a related table: its outline turns lapis and its key columns are tinted in both tables. A double click or ↵ opens that table's own schema tab, the open one if there is one. The keyboard's focus is the same outline, thicker. The middle never changes, so there is no animation.
 
-**More than four.** Each side has five places, always filled in the same order. With more, the fifth says "37 more tables" and opens the list at that side. A table's place is given once and kept: the tables it points to in column order, the others by how often they are opened, then by name.
+**More than four.** Each side has five places, always filled in the same order. With more, the fifth says "37 more tables" and opens the list at that side. A table's place is given once and kept: the tables it points to in column order, the others with the table's own schema first, then by how often they are opened, then by name.
 
 **Tall tables.** Up to 14 columns stand in full. With more, 12 are in sight and the rest scroll through; nothing else moves. The last two before an end with more behind it fade, a chosen key column never does. "94 more above" and "94 more below" name the key columns that are out of sight.
 - The wheel scrolls the columns only once the pointer has been moved onto them; the outline and the scroll mark then turn lapis. Elsewhere it moves the map.
