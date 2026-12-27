@@ -289,6 +289,9 @@ pub struct Item {
     /// SQL, set in the mono font.
     pub mono: bool,
     pub icon: AppIcon,
+    /// The kind of the tab this row opens as, for its icon's hue (phase 37);
+    /// `None` keeps the icon quiet: commands, connections, statements.
+    pub tab: Option<jnana_ui::TabKind>,
     /// Has a tab open (the dot after a table's name).
     pub open: bool,
     /// The tab you are on: "Open now", listed last.
@@ -1152,6 +1155,7 @@ pub(crate) mod tests {
             env: None,
             mono: false,
             icon: AppIcon::Query,
+            tab: None,
             open: false,
             current: false,
             previous: false,

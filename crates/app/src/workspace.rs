@@ -34,6 +34,7 @@ mod tab_drag;
 mod tab_widths;
 use status_bar::EngineFit;
 use tab_chrome::tab_close;
+pub(crate) use tab_chrome::query_tab_mark;
 mod bar_end_ui;
 mod bar_order;
 mod conn_line;

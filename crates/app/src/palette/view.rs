@@ -37,7 +37,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, HighlightStyle, Subscription, Task, WeakEntity, Window,
+    Rems, StatefulInteractiveElement as _, Styled as _, StyledText, HighlightStyle, Subscription, Task, WeakEntity, Window,
     actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
@@ -45,7 +45,7 @@ use jnana_db::{DetailsPart, History, MetaError, MetaRequest, MetaSlot, ObjectKin
 use jnana_query::QueryTab;
 use jnana_ui::actions::QUERY_CONTEXT;
 use jnana_ui::system::{Band, FactList, Keycap};
-use jnana_ui::{AppIcon, StatusDot, environment_color};
+use jnana_ui::{AppIcon, StatusDot, TabKind, environment_color, tab_icon_box, tab_kind_icon};
 use uuid::Uuid;
 
 use super::actions::{self, RowAction, actions_for};
@@ -114,6 +114,23 @@ fn kind_word(item: &Item) -> &'static str {
         (Kind::Scratch, _) => "Scratch file",
         (Kind::Action, _) => "Action",
     }
+}
+
+/// A row's icon (phase 37): in its tab's hue and size where the row opens as
+/// one, `front` for the selected strength, else `quiet`. `slot` is the quiet
+/// icon's box, so names stay where they are.
+fn row_mark(part: &str, icon: AppIcon, tab: Option<TabKind>, front: bool, slot: Rems, quiet: Icon, cx: &App) -> AnyElement {
+    let Some(kind) = tab else { return quiet.into_any_element() };
+    div()
+        .id(SharedString::from(format!("{part}-{kind:?}")))
+        .test_support()
+        .flex_none()
+        .size(slot)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(tab_icon_box(tab_kind_icon(icon, kind, front, cx)))
+        .into_any_element()
 }
 
 type TableKey = (Uuid, SharedString, SharedString);

@@ -843,6 +843,20 @@ pub(super) fn table_mark(connection: Uuid, target: &TableTarget, cx: &App) -> (A
     object.map_or((AppIcon::Table, jnana_ui::TabKind::Table), |kind| (AppIcon::for_object(kind), jnana_ui::TabKind::for_object(kind)))
 }
 
+/// What a query or table tab wears in the bar: the scratch file's mark, its
+/// table's or view's, its file's, else a query's.
+pub(crate) fn query_tab_mark(connection: Uuid, tab: &jnana_query::QueryTab, scratch: bool, cx: &App) -> (AppIcon, jnana_ui::TabKind) {
+    if scratch {
+        (AppIcon::Scratch, jnana_ui::TabKind::Scratch)
+    } else if let Some(target) = tab.home_target() {
+        table_mark(connection, target, cx)
+    } else if tab.file_path().is_some() {
+        (AppIcon::Scripts, jnana_ui::TabKind::File)
+    } else {
+        (AppIcon::Query, jnana_ui::TabKind::Query)
+    }
+}
+
 /// A tab's close button: always on the tab in front, in its flow right after
 /// the title. On the others it shows only while hovered, at the very end of
 /// the tab (on the bar's colour `cover`), and covers neither the title nor
