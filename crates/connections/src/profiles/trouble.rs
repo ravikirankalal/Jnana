@@ -31,6 +31,11 @@ pub(super) struct Told {
     hidden_unread: Option<Vec<Option<String>>>,
     hidden_copy: Option<String>,
     rereading: bool,
+    /// Test-only: a trouble no file has, and how often Try again was asked.
+    #[cfg(any(test, feature = "test-support"))]
+    set: Option<ConnectionsTrouble>,
+    #[cfg(any(test, feature = "test-support"))]
+    tries: usize,
 }
 
 impl ProfileStore {
@@ -44,6 +49,13 @@ impl ProfileStore {
     /// and the connections that can be read now join the list. Nothing for a
     /// copy kept beside the file: what it holds was replaced.
     pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.told.tries += 1;
+            if self.told.set.is_some() {
+                return;
+            }
+        }
         match self.told.trouble {
             Some(ConnectionsTrouble::KeptBeside { .. }) => {}
             Some(ConnectionsTrouble::NotSaved(_)) => self.persist(cx),
@@ -74,7 +86,27 @@ impl ProfileStore {
             }
             _ => return,
         }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.told.set = None;
+        }
         self.tell(cx);
+    }
+
+    /// Test-only: `trouble` as if the file had it (`None` takes it back),
+    /// for what the window shows of it. No file is read or written.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_trouble_for_test(&mut self, trouble: Option<ConnectionsTrouble>, cx: &mut Context<Self>) {
+        self.told.set = trouble;
+        self.told.hidden_unread = None;
+        self.told.hidden_copy = None;
+        self.tell(cx);
+    }
+
+    /// Test-only: how often Try again was asked.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tries_for_test(&self) -> usize {
+        self.told.tries
     }
 
     /// The file Reveal shows: `connections.json`, or the copy kept beside it.
@@ -87,6 +119,10 @@ impl ProfileStore {
     }
 
     fn current_trouble(&self) -> Option<ConnectionsTrouble> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.told.set.is_some() {
+            return self.told.set.clone();
+        }
         let failed = self.told.save_failed.clone().map(ConnectionsTrouble::NotSaved);
         let file = self.store.as_ref().map(Store::connections_trouble).unwrap_or_default();
         failed.into_iter().chain(file).find(|trouble| match trouble {
