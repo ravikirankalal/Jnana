@@ -109,7 +109,9 @@ pub(crate) fn columns_in(sql: &str) -> Vec<(Named, String)> {
         let w = upper(i);
         let starts = match w.as_str() {
             "FROM" => !calls.last().copied().unwrap_or(false),
-            "JOIN" | "UPDATE" => true,
+            "JOIN" => true,
+            // Not `FOR UPDATE NOWAIT`, `ON DUPLICATE KEY UPDATE a = …`.
+            "UPDATE" => !(i > 0 && matches!(upper(i - 1).as_str(), "FOR" | "KEY" | "ON")),
             "INTO" => i > 0 && matches!(upper(i - 1).as_str(), "INSERT" | "MERGE" | "REPLACE"),
             _ => false,
         };
@@ -118,18 +120,21 @@ pub(crate) fn columns_in(sql: &str) -> Vec<(Named, String)> {
             continue;
         }
         let list = w == "FROM";
+        // The lexer calls a word before a parenthesis a function; after INTO
+        // it is the table, and the parenthesis its column list.
+        let names_table = |k: usize| is_name(k) || (w == "INTO" && k < toks.len() && toks[k].kind == TokenKind::Function);
         let mut j = i + 1;
         loop {
             while j < toks.len() && matches!(upper(j).as_str(), "ONLY" | "LATERAL") {
                 j += 1;
             }
-            if !is_name(j) {
+            if !names_table(j) {
                 break;
             }
             let mut last = j;
             let mut schema = None;
             j += 1;
-            while j + 1 < toks.len() && text(j) == "." && is_name(j + 1) {
+            while j + 1 < toks.len() && text(j) == "." && names_table(j + 1) {
                 schema = Some(last);
                 last = j + 1;
                 j += 2;

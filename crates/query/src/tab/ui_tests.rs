@@ -2976,7 +2976,9 @@ mod query_results {
 
         let wide = at(&mut vcx, 1000.).map(|b| b.expect("all on a wide bar"));
         for pair in wide.windows(2) {
-            assert!(pair[0].right() <= pair[1].left() && pair[0].top() == pair[1].top(), "in order on one row: {pair:?}");
+            // Copy and its arrow touch; layout rounds each to half a pixel.
+            let past = pair[0].right() - pair[1].left();
+            assert!(past < gpui_kit::px(1.) && pair[0].top() == pair[1].top(), "in order on one row: {pair:?}");
         }
         tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
         assert_eq!(at(&mut vcx, 1000.).map(|b| b.is_some()), [false, false, false, false, true], "nothing to act on");
