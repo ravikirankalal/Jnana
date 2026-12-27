@@ -2296,14 +2296,14 @@ mod table_tab_states {
         assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "and Activity stays in front");
     }
 
-    /// A query the gate refuses keeps Run's "not yet run" dot.
+    /// A query the gate refuses keeps Run's dot, which says so.
     #[gpui_kit::test]
     fn run_keeps_its_dot_after_a_refusal(cx: &mut TestAppContext) {
         let answer: super::super::test_support::SimulatedRuns = std::rc::Rc::new(|script: &str, _, _| {
             Some(Gated::Refused(Refusal { reason: RefuseReason::ReadOnly, statement: script.to_string(), message: REFUSED.to_string() }))
         });
         let (_tab, _, mut vcx) = table_tab(cx, answer);
-        assert_eq!(query_block(&mut vcx).1, "Run, not yet run");
+        assert_eq!(query_block(&mut vcx).1, "Run, the last run was refused");
     }
 
     /// A change the tab doesn't send (rows loading, an open question, a run
