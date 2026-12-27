@@ -153,8 +153,10 @@ impl Workspace {
                 .iter()
                 .map(|t| jnana_explorer::OpenConnection { id: t.id, tabs: 1 + t.all().count(), current: Some(t.id) == active })
                 .collect();
+            let narrow = jnana_ui::PaneLayout::global(cx).is_sidebar_narrow();
             let stale = self.connections_page.update(cx, |page, cx| {
                 page.set_open(open, cx);
+                page.set_narrow(narrow, cx);
                 page.take_stale()
             });
             // The panel's last drawing is kept until the panel itself changes,

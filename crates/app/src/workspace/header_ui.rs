@@ -47,7 +47,7 @@ use jnana_ui::status::{ConnAction, ConnWord, StatusMark};
 use jnana_ui::system::{IconButton, MarkColumn};
 
 use super::conn_line::{Extra, Facts, SHORT_PANEL, SwitcherLine, Target, switcher_line};
-use jnana_ui::{AgentMark, AppIcon, MarkKind, StateMark};
+use jnana_ui::{AgentMark, AppIcon, MarkKind, StateMark, environment_word};
 use std::cell::RefCell;
 use std::rc::Rc;
 use uuid::Uuid;
@@ -102,17 +102,6 @@ fn connection_key_hint(n: usize) -> String {
     if cfg!(target_os = "macos") { format!("\u{2303}\u{2318}{n}") } else { format!("Ctrl+Alt+{n}") }
 }
 
-/// The environment word: shortened in a narrow panel (decision 16).
-pub(super) fn environment_word(env: Environment, narrow: bool) -> &'static str {
-    match (env, narrow) {
-        (Environment::Production, false) => "Production",
-        (Environment::Production, true) => "Prod",
-        (Environment::Staging, false) => "Staging",
-        (Environment::Staging, true) => "Stg",
-        (other, _) => other.label(),
-    }
-}
-
 /// "1 other needs you", "2 others need you"; "1 other", "2 others" in a
 /// narrow panel (decision 16).
 pub(super) fn others_words(n: usize, narrow: bool) -> String {
@@ -124,12 +113,9 @@ pub(super) fn others_words(n: usize, narrow: bool) -> String {
     }
 }
 
-/// Below this the left panel is narrow (decision 16; its minimum is 188px).
-const NARROW_PANEL: gpui_kit::Pixels = gpui_kit::px(220.);
-
 /// Whether the left panel is narrow now.
 pub(super) fn narrow_panel(cx: &App) -> bool {
-    jnana_ui::PaneLayout::global(cx).sidebar_width().is_some_and(|w| w < NARROW_PANEL)
+    jnana_ui::PaneLayout::global(cx).is_sidebar_narrow()
 }
 
 /// "2:14" for an open transaction's time left before its rollback.
