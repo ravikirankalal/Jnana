@@ -18,13 +18,16 @@
 //! title and text as a screen reader reads them (`DialogWords`); how a
 //! dialog's buttons take Enter and Space, and the footer of a yes-or-no
 //! question (`Answers`, `Question`, `YesOrNo`); and the tables a table tab
-//! went through by foreign key, each a way back (`Trail`).
+//! went through by foreign key, each a way back (`Trail`); what an open cell
+//! can be filled with, under it (`PickList`); and the bar over a draft that runs
+//! all at once (`ApplyBar`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
 
 mod action_card;
 mod answers;
+mod apply_bar;
 mod band;
 mod bottom_line;
 mod chip;
@@ -40,6 +43,7 @@ mod hidden_tabs_chip;
 mod icon_button;
 mod link_button;
 mod panel_bar;
+mod pick_list;
 mod query_bar;
 mod result_strip;
 mod reveal_label;
@@ -52,6 +56,7 @@ mod trail;
 pub use action_card::ActionCard;
 pub use answers::{Answers, Question, YesOrNo};
 pub(crate) use answers::bind_answer_keys;
+pub use apply_bar::ApplyBar;
 pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;
@@ -67,6 +72,7 @@ pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};
 pub use icon_button::{IconButton, REVEAL_INTENT, Reach};
 pub use link_button::LinkButton;
 pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
+pub use pick_list::PickList;
 pub use query_bar::QueryBar;
 pub use result_strip::{ResultItem, ResultStrip};
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};

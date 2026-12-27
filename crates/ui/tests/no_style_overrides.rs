@@ -230,6 +230,20 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MapTable::new", &["columns", "points_to", "pointed_to_by", "points_to_itself", "columns_read", "relations_read"]),
     ("MapColumn::new", &["primary", "foreign"]),
     ("MapRelation::new", &["id", "columns", "key"]),
+    // Board "edit-schema".
+    ("DraftSheet::new", &["numbered", "selected", "open", "beneath", "add", "on_cell", "on_undo", "on_add"]),
+    ("DraftRow::new", &["added", "changed", "dropped", "refused"]),
+    ("DraftCell::text", &["was", "refused"]),
+    ("DraftCell::code", &["was", "refused"]),
+    ("DraftCell::quiet", &["was", "refused"]),
+    ("DraftCell::tick", &["was", "refused"]),
+    ("DraftCell::key", &["was", "refused"]),
+    ("DraftCell::target", &["was", "refused"]),
+    ("DraftCell::empty", &["was", "refused"]),
+    ("ChangePlan::new", &["within", "nothing", "on_go"]),
+    ("PlanStep::new", &["does", "warns", "state", "refused", "fix"]),
+    ("PickList::new", &["heading", "item", "lit", "note", "on_pick"]),
+    ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an
