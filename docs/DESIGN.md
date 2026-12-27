@@ -102,7 +102,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`, `TabView`): the kind icon only, on tabs and on the left panels' lines (`ObjectMark`, phase 37). Terminal violet, Query and SQL file magenta, Table olive, View and materialized view light cyan (dark `#78DDFB`, light `#014867`); scratch ink. A back tab's icon mixes 18 % toward `title_bar`. The schema map (phase 34, an experiment) also uses the olive for "PK" and the lines that arrive at a primary key, and `Accent::ForeignKey` (apricot, dark `#F0A37E`, light `#9A431B`) for "FK" and the lines that leave by one.
 - **Identity colours** (phase 25, board `identity-colors`; fixed accents `Accent::You` and `Accent::Agent`, each used for nothing else): you are Emerald (dark `#5BD68B`, light `#166B38`), the agent is Violet (dark `#A58CFF`, light `#5B38C9`), at least 25° of hue apart. The agent's glyph is Lucide Sparkles (`AppIcon::Agent`). `Tone::Agent` derives from `Accent::Agent`, not from the theme's primary.
 - **The state slot** holds the tab's one mark: the spinner while it runs, else the pin (transaction or held session), else the unsaved dot, else the unseen-results dot. The kind icon never changes. An agent's terminal adds the bare violet sparkles after its kind icon.
-- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 20px icons (`RAIL_ICON`; larger than the tab bar's, the user's word of 27 Dec 2026), all on the centre line. About Jnana is its first item (phase 28, board `rail-mark`): the brand glyph at 28px (its blue part travels round the cube while any query is in flight, boards `running-mark`; still under reduced motion), every line as wide as a row gap and the three faces equal (`MarkLines::Even`), its ink and `primary` each mixed a little toward the rail's colour (`MarkShade::Soft`; only the rail, the other marks and the brand files stay at full strength), on the rail's own padding and gap; the rail's foot is empty. With the panel hidden (⌘B) the current connection's engine mark, its state dot over the corner, sits directly below it; a click opens the connection header as a popover.
+- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 20px icons (`RAIL_ICON`; larger than the tab bar's, the user's word of 27 Dec 2026), all on the centre line. The views start at the top; About Jnana stands alone at the foot (the user, 27 Dec 2026: "we should move the app icon to left bottom corner, instead of top"; it headed the rail since phase 28, board `rail-mark`): the brand glyph at 28px (its blue part travels round the cube while any query is in flight, boards `running-mark`; still under reduced motion), every line as wide as a row gap and the three faces equal (`MarkLines::Even`), its ink and `primary` each mixed a little toward the rail's colour (`MarkShade::Soft`; only the rail, the other marks and the brand files stay at full strength), on the rail's own padding. With the panel hidden (⌘B) the current connection's engine mark, its state dot over the corner, sits over the views; a click opens the connection header as a popover.
 
 ## Icons
 
@@ -218,7 +218,7 @@ then comes back round. Nothing else moves.
 | Reduced motion | Show the static mark, not the animation (the SVG does this itself) |
 
 Where the mark is used (`jnana_ui::BrandMark`, theme ink and primary): the
-top of the rail, 28 px, opening About (phase 28; there, and only there, every line is as wide as a
+foot of the rail, 28 px, opening About (phase 28; there, and only there, every line is as wide as a
 row gap, where the brand drawing has thinner lines between faces); the first-run
 screen, 56 px above the heading; "No connection open", 36 px above the
 heading; Preferences › About, 48 px at the top. Not in empty query tabs,
@@ -285,7 +285,7 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   truncate their names; below 8 rem the strip scrolls and gets an overflow
   menu; narrow tabs show the close button only on the tab in front. Failed and
   lost read from the indicator's shape, with the words in the tooltip and the
-  sidebar and status bar. The brand mark heads the rail, under the title bar
+  sidebar and status bar. The brand mark stands at the rail's foot
   (it opens About); no search box: `⌘K` opens the palette, which also
   lists the saved connections.
 * Each connection keeps its own query tabs and remembers which is in front;
