@@ -564,6 +564,22 @@ fn a_new_required_column_is_said_to_be_refused(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn mariadb_fills_the_rows_of_a_new_required_column_and_it_is_said(cx: &mut TestAppContext) {
+    let table = TableSchema { engine: Engine::MySql, version: "11.4.2-MariaDB".into(), ..orders(Rights::Allowed) };
+    let mut p = page(cx, table, None);
+    *p.shop.found.borrow_mut() = Some(CheckAnswer::Count(1));
+    p.double_click(&cell(2, 1));
+    p.press("enter");
+    p.input("gift");
+    p.press("tab");
+    p.press("escape");
+    p.click(&cell(3, 3));
+    let words = "orders has rows: MariaDB gives them '' in gift. Give it a default to choose the value.";
+    let said = warnings(&mut p);
+    assert!(said.iter().any(|said| said == words), "{said:?}");
+}
+
+#[gpui_kit::test]
 fn a_warning_is_asked_about_again_on_refresh(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::Allowed), None);
     *p.shop.found.borrow_mut() = Some(CheckAnswer::Count(2));

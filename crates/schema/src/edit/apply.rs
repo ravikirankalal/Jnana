@@ -110,7 +110,6 @@ impl EditSchemaTab {
     pub(super) fn blocked(&self, cx: &App) -> Option<String> {
         let draft = self.draft.as_ref()?;
         let name = if draft.is_new_table() { draft.name() } else { &self.name };
-        let connection = self.connection_name(cx);
         // A kept or a stale draft is compared with the table before anything.
         // Without a session Apply connects, and does that first.
         if !self.reading.done && self.server.connected(self.connection, cx) {
@@ -190,6 +189,7 @@ impl EditSchemaTab {
         if self.question(cx).is_some() && !self.applying.guard_open {
             self.applying.guard_open = true;
             self.check_again(cx);
+            cx.emit(EditSchemaEvent::ShowRuns);
             return cx.notify();
         }
         self.apply(cx);
@@ -239,6 +239,7 @@ impl EditSchemaTab {
         let Some(plan) = self.runnable().cloned() else { return };
         self.cursor.close();
         self.applying.forget();
+        cx.emit(EditSchemaEvent::ShowRuns);
         let title = self.full_title();
         let Running { events: mut heard, report, stop } = self.server.apply(self.connection, plan.clone(), cx.entity_id(), title, cx);
         // One task, so that what was sent before the report is heard before it.
@@ -384,6 +385,9 @@ impl EditSchemaTab {
             self.unfinished = true;
         }
         self.applying.said = Some((said.0, said.1.into()));
+        if report.outcome != ApplyOutcome::Applied {
+            cx.emit(EditSchemaEvent::ShowRuns);
+        }
         self.applying.last = Some((plan, report));
         if read_again {
             self.reading.done = false;

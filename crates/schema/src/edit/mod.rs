@@ -15,6 +15,7 @@
 //! - words: every sentence the page says about the draft
 //! - sheets: the left side, drawn
 //! - runs: the right side, drawn
+//! - panel: the right side as a view of its own, and where it stands
 //! - view: the page around both
 //!
 //! Not here: the schema tab (the crate's `tab`), the tab in the window
@@ -28,6 +29,7 @@ mod commit;
 mod grid;
 mod keys;
 mod offers;
+mod panel;
 mod read;
 mod runs;
 mod server;

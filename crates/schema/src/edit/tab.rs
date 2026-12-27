@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Window};
+use gpui_kit::{AnyView, AppContext as _,Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Window};
 use jnana_connections::{ConnectionRegistry, RegistryEvent};
 use jnana_db::alter::{AlterPlan, Draft, DraftLine, LineState, Problem};
 use jnana_ui::system::PanelFilter;
@@ -20,6 +20,8 @@ use super::apply::Applying;
 use super::change::History;
 use super::checks::Checks;
 use super::grid::{self, At, Sheet};
+use super::panel::{self, RunsPanel};
+use super::runs;
 use super::read::Reading;
 use super::server::{Live, Server};
 use super::typing::Cursor;
@@ -39,6 +41,9 @@ pub enum EditSchemaEvent {
     /// This table's table tab, filtered to the rows in the way when a
     /// condition is given.
     ShowRows { filter: Option<String> },
+    /// "What runs" has something that has to be seen (a question, a run, a
+    /// failure): a window that shows it in its panel opens the panel.
+    ShowRuns,
 }
 
 /// Before a kept draft whose statements were on their way.
@@ -85,6 +90,7 @@ pub struct EditSchemaTab {
     pub(super) width: Option<Pixels>,
     /// In a narrow tab: what runs is shown, not the table.
     pub(super) show_runs: bool,
+    runs_panel: Entity<RunsPanel>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -169,6 +175,10 @@ impl EditSchemaTab {
             wanted_column: None,
             width: None,
             show_runs: false,
+            runs_panel: {
+                let me = cx.entity();
+                cx.new(|cx| RunsPanel::new(&me, cx))
+            },
             _subscriptions: subscriptions,
         }
     }
@@ -308,6 +318,12 @@ impl EditSchemaTab {
     pub fn select_column(&mut self, column: SharedString, cx: &mut Context<Self>) {
         self.wanted_column = Some(column);
         self.go_to_wanted_column(cx);
+    }
+
+    /// What the tab brings for the window's panel at the right edge, and the
+    /// panel's title; `None` while the statements stand in the page.
+    pub fn panel(&self) -> Option<(SharedString, AnyView)> {
+        panel::IN_PANEL.then(|| (runs::TITLE.into(), self.runs_panel.clone().into()))
     }
 
     /// The window's Refresh: the table is read again and the draft put on it.

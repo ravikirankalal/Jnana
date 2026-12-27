@@ -99,7 +99,7 @@ impl EditSchemaTab {
                     (CheckAnswer::TooSlow | CheckAnswer::Failed(_), _) => false,
                     // PostgreSQL follows a rename into its views.
                     (_, CheckWhat::ViewsUsing { .. }) => dropped || draft.base().engine != Engine::Postgres,
-                    (_, CheckWhat::NewNotNull { refused, .. }) => *refused,
+                    // Refused, or filled with values nobody typed: both count.
                     _ => true,
                 };
                 Some(Found { line: check.line, words, filter: check.filter.clone(), serious })

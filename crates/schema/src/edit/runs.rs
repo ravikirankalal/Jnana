@@ -16,6 +16,9 @@ use super::grid::{self, At, Sheet};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
 
+/// The name of the statements' side.
+pub(super) const TITLE: &str = "What runs";
+
 /// What the statements shown have come to.
 struct Shown<'a> {
     plan: &'a AlterPlan,
@@ -129,7 +132,10 @@ impl EditSchemaTab {
                 return deletes;
             }
         }
-        if let Some(found) = self.found_in_the_way().into_iter().find(|found| found.line == line) {
+        let mut found: Vec<_> = self.found_in_the_way().into_iter().filter(|found| found.line == line).collect();
+        // What is refused or lost before what is only worth knowing.
+        found.sort_by_key(|found| !found.serious);
+        if let Some(found) = found.into_iter().next() {
             return Some(found.words);
         }
         let plan = plan?;
@@ -379,19 +385,27 @@ impl EditSchemaTab {
         }
     }
 
-    /// What stands on the right of the page.
-    pub(super) fn right(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The heading, the bar and the statements, whatever holds them.
+    pub(super) fn runs_column(&self, cx: &mut Context<Self>) -> AnyElement {
         let (count, bar, plan) = self.runs(false, cx);
         v_flex()
+            .size_full()
+            .child(SectionHeader::new("edit-schema-runs", TITLE).meta(count))
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(plan))
+            .into_any_element()
+    }
+
+    /// What stands on the right of the page.
+    pub(super) fn right(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
             .id("edit-schema-right")
             .flex_none()
             .w(gpui_kit::rems(26.))
             .h_full()
             .border_l_1()
             .border_color(cx.theme().border)
-            .child(SectionHeader::new("edit-schema-runs", "What runs").meta(count))
-            .child(bar)
-            .child(div().flex_1().min_h_0().child(plan))
+            .child(self.runs_column(cx))
             .into_any_element()
     }
 }

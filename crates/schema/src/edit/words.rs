@@ -78,6 +78,23 @@ pub(super) fn names_rule(typed: &str, of: OnDelete) -> bool {
     [full, plain, sql.trim_end_matches(')')].iter().any(|name| typed.eq_ignore_ascii_case(name))
 }
 
+/// What MySQL and MariaDB put in the rows of a new required column.
+fn zero_of(type_sql: &str) -> &'static str {
+    let kind = type_sql.to_ascii_lowercase();
+    let is = |starts: &[&str]| starts.iter().any(|start| kind.starts_with(start));
+    if is(&["int", "bigint", "smallint", "tinyint", "mediumint", "integer", "decimal", "numeric", "float", "double", "real", "bool", "bit"]) {
+        "0"
+    } else if is(&["datetime", "timestamp"]) {
+        "0000-00-00 00:00:00"
+    } else if is(&["date"]) {
+        "0000-00-00"
+    } else if is(&["char", "varchar", "text", "tinytext", "mediumtext", "longtext"]) {
+        "''"
+    } else {
+        "0, '' or a zero date"
+    }
+}
+
 /// What a check would have told.
 fn unchecked(what: &CheckWhat) -> String {
     match what {
@@ -235,7 +252,12 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                 CheckWhat::NewNotNull { column, refused: true } => {
                     format!("{} has rows: give {column} a default, or this will be refused.", draft.base().name)
                 }
-                CheckWhat::NewNotNull { column, refused: false } => format!("{} has rows: they get 0, '' or a zero date in {column}.", draft.base().name),
+                CheckWhat::NewNotNull { column, refused: false } => {
+                    let kind = draft.columns().iter().find(|c| c.value.name == *column).map(|c| c.value.type_sql.as_str());
+                    let (table, server) = (&draft.base().name, server_name(engine, &draft.base().version));
+                    let value = kind.map_or("0, '' or a zero date", zero_of);
+                    format!("{table} has rows: {server} gives them {value} in {column}. Give it a default to choose the value.")
+                }
                 CheckWhat::NewRepeats { columns } => format!("Every row gets the same {}{refused}", columns.join(", ")),
                 CheckWhat::Duplicates { columns } => {
                     let values = if *n == 1 { "1 value of".to_string() } else { format!("{} values of", number(*n as i64)) };

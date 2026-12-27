@@ -185,6 +185,8 @@ impl Workspace {
                 EditSchemaEvent::TableChanged { was } => this.on_table_changed(tab, was.clone(), window, cx),
                 EditSchemaEvent::ShowSchema => this.open_schema_tab(connection, schema, name, window, cx),
                 EditSchemaEvent::ShowRows { filter } => this.show_rows_of(connection, schema, name, filter.clone(), window, cx),
+                // Nothing to open until "What runs" stands in the panel.
+                EditSchemaEvent::ShowRuns => {}
             }
         });
         self.edit_subscriptions.insert(tab.entity_id(), subscription);

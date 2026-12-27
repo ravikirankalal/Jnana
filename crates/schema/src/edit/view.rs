@@ -22,6 +22,7 @@ use jnana_ui::system::{
 };
 
 use super::grid::{self, Sheet};
+use super::panel;
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 
 /// Below this the table and what runs take turns.
@@ -175,6 +176,9 @@ impl EditSchemaTab {
     fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let narrow = self.width.is_some_and(|width| width < rems(NARROW).to_pixels(window.rem_size()));
         let refused = self.refused_lines();
+        if panel::IN_PANEL {
+            return div().flex().flex_1().min_h_0().w_full().child(self.sheets(&refused, cx)).into_any_element();
+        }
         if !narrow {
             let sheets = self.sheets(&refused, cx);
             return h_flex().flex_1().min_h_0().w_full().items_stretch().child(sheets).child(self.right(cx)).into_any_element();
