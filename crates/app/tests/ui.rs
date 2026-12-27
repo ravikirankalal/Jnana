@@ -796,13 +796,10 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "inspector-copy-names")));
     ui.click(cx, "inspector-copy-names");
     assert_eq!(ui.clipboard(cx).as_deref(), Some("id, customer_id, status, Placed At"));
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "inspector-copied-names"));
-        assert!(!shown(w, "inspector-copy-names"));
-    });
+    ui.look(cx, |w, _| assert_eq!(w.find("inspector-copy-names").label(), Some("Copied all names")));
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
-    ui.look(cx, |w, _| assert!(shown(w, "inspector-copy-names")));
+    ui.look(cx, |w, _| assert_eq!(w.find("inspector-copy-names").label(), Some("Copy all column names")));
 
     // A row's actions show while it is hovered.
     let row = ElementId::Name("inspector-col-status".into());

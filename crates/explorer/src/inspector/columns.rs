@@ -399,7 +399,6 @@ impl Inspector {
             }));
         let mut row = ColumnRow::new(id.clone(), name.clone(), column.data_type.clone())
             .key(key)
-            .nullable(column.nullable)
             .selected(self.columns.selected.as_ref() == Some(&name))
             .action(copy_button)
             .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {

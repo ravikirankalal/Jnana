@@ -40,7 +40,7 @@ One idea: **the panel can be walked.** A foreign key shows where it leads and go
 | DDL | As before |
 | Foot | The chosen column whole; then rows and size |
 
-**A column's line:** key (olive or apricot, two shapes), name, where its key leads, type in its family's icon and colour, "null" only where it can be. Pressing the line chooses it: its commands stay in sight, and the foot tells its whole type, default, key, indexes and comment. Double-click inserts the name, or opens Edit schema, as today.
+**A column's line:** key (olive or apricot, two shapes), name, where its key leads, type in its family's icon and colour. That it can be null is said at the foot only (the user, 27 Dec 2026: "null column is not required in the colum details panel"). Pressing the line chooses it: its commands stay in sight, and the foot tells its whole type, default, key, indexes and comment. Double-click inserts the name, or opens Edit schema, as today.
 
 **Narrow** (262 px): where a key leads is cut first, then the type, the name last. **Wide** (562 px): the same, with nothing cut.
 

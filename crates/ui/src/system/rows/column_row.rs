@@ -1,9 +1,9 @@
 //! ColumnRow: one column of a table, to be read (Table details, board
-//! `table-details`): its key, its name, where a foreign key leads, its type in
-//! its family's look, and "null" where it can be, which is all that is said of
-//! that. The row's commands stand over the last two while the pointer is on
-//! it or it is the selected one; a pinned column's pin stays in sight before
-//! its type. [`ColumnsHeading`] is the line over a group, on the same lines.
+//! `table-details`): its key, its name, where a foreign key leads and its type
+//! in its family's look. The row's commands stand over the type while the
+//! pointer is on it or it is the selected one; a pinned column's pin stays in
+//! sight before its type. [`ColumnsHeading`] is the line over a group, on the
+//! same lines.
 //!
 //! The name gives way last: first where a key leads, then a long type.
 //!
@@ -22,13 +22,14 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, relative, rems,
 };
 
-use crate::system::{IconButton, OnClick, TypeFamily, tabular_figures, words};
+use crate::system::{IconButton, OnClick, TypeFamily, words};
 use crate::{Accent, AppIcon};
 
-/// Every line's height, and the width of its first and last places (rem).
+/// Every line's height, the width of its first place, and the room each
+/// command takes over the type (rem).
 const HEIGHT: f32 = 1.75;
 const KEY: f32 = 1.;
-const END: f32 = 2.25;
+const COMMAND: f32 = 1.6;
 
 type OnToggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -47,7 +48,6 @@ pub struct ColumnRow {
     data_type: SharedString,
     key: Option<ColumnKey>,
     leads: Option<(SharedString, OnClick)>,
-    nullable: bool,
     actions: Vec<IconButton>,
     pin: Option<IconButton>,
     selected: bool,
@@ -56,7 +56,7 @@ pub struct ColumnRow {
 
 impl ColumnRow {
     /// `id` is unique per row, also between the two places a column can have.
-    /// Parts: `{id}-name`, `{id}-type`, `{id}-end`, `{id}-leads`.
+    /// Parts: `{id}-name`, `{id}-type`, `{id}-leads`.
     pub fn new(id: impl Into<SharedString>, name: impl Into<SharedString>, data_type: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -64,7 +64,6 @@ impl ColumnRow {
             data_type: data_type.into(),
             key: None,
             leads: None,
-            nullable: false,
             actions: Vec::new(),
             pin: None,
             selected: false,
@@ -80,11 +79,6 @@ impl ColumnRow {
     /// The table its foreign key leads to, and what going there does.
     pub fn leads_to(mut self, table: impl Into<SharedString>, on_go: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.leads = Some((table.into(), Rc::new(on_go)));
-        self
-    }
-
-    pub fn nullable(mut self, nullable: bool) -> Self {
-        self.nullable = nullable;
         self
     }
 
@@ -122,7 +116,7 @@ impl ColumnRow {
 impl RenderOnce for ColumnRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, hover, active) = (theme.muted_foreground, theme.list_hover, theme.list_active);
+        let (hover, active) = (theme.list_hover, theme.list_active);
         let mono = theme.mono_font_family.clone();
         let (primary, foreign) = (Accent::TabTable.color(cx), Accent::ForeignKey.color(cx));
         let family = TypeFamily::of(&self.data_type);
@@ -140,17 +134,19 @@ impl RenderOnce for ColumnRow {
             Some(ColumnKey::Foreign) => ", foreign key",
             None => "",
         };
-        let end: SharedString = if self.nullable { "null".into() } else { "".into() };
         let has_actions = !self.actions.is_empty();
-        // What gives way to the row's commands.
-        let gives_way = |d: gpui_kit::Div| {
-            d.when(has_actions, |d| d.when(selected, |d| d.invisible()).group_hover(group.clone(), |s| s.invisible()))
-        };
-        let data_type = gives_way(h_flex().flex_none().max_w(relative(0.42)).gap_1().text_color(ink))
+        // It gives way to the row's commands, and is never narrower than they
+        // are: they don't cover the name or the way to another table.
+        let data_type = h_flex()
+            .flex_none()
+            .min_w(rems(COMMAND * self.actions.len() as f32))
+            .max_w(relative(0.42))
+            .justify_end()
+            .gap_1()
+            .text_color(ink)
+            .when(has_actions, |d| d.when(selected, |d| d.invisible()).group_hover(group.clone(), |s| s.invisible()))
             .child(div().flex_none().child(Icon::new(family.icon()).xsmall()))
             .child(words(self.data_type).id(part("type")).min_w_0().truncate().text_xs().font_family(mono).text_color(ink));
-        let end = gives_way(div().flex_none().w(rems(END)).text_right())
-            .child(words(end).id(part("end")).text_xs().text_color(muted).font_features(tabular_figures()));
         let actions = has_actions.then(|| {
             h_flex()
                 .absolute()
@@ -190,7 +186,6 @@ impl RenderOnce for ColumnRow {
             )
             .children(self.pin.map(|unpin| div().flex_none().child(unpin)))
             .child(data_type)
-            .child(end)
             .children(actions)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
     }
@@ -310,8 +305,7 @@ mod tests {
         gpui_kit::base::test_support::texts(window).iter().find(|t| t.text() == text).unwrap_or_else(|| panic!("{text} is drawn")).bounds().left()
     }
 
-    /// A heading and a column are as tall and start on one line; only what can
-    /// be null says so.
+    /// A heading and a column are as tall and start on one line.
     #[gpui_kit::test]
     fn a_heading_and_a_column_share_their_lines(cx: &mut TestAppContext) {
         let folded = Rc::new(Cell::new(false));
@@ -320,13 +314,11 @@ mod tests {
             let seen = seen.clone();
             v_flex()
                 .child(ColumnsHeading::new("often", "Frequently used").meta("5 columns").foldable(false, move |to, _, _| seen.set(to)))
-                .child(ColumnRow::new("used", "status", "text").nullable(true).pinned(IconButton::new("unpin", AppIcon::Pin, "Unpin status")))
+                .child(ColumnRow::new("used", "status", "text").pinned(IconButton::new("unpin", AppIcon::Pin, "Unpin status")))
                 .child(ColumnRow::new("plain", "id", "bigint").key(ColumnKey::Primary))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            let labels = harness::labels(window);
-            assert_eq!(labels.iter().filter(|l| l.contains("null")).count(), 1, "only where it can be: {labels:?}");
             assert!(window.find("unpin").bounds().right() <= window.find("used-type").bounds().left(), "the pin stands before the type");
             let height = |id: &'static str| window.find(id).bounds().size.height;
             assert_eq!((height("often"), height("used")), (height("plain"), height("plain")));

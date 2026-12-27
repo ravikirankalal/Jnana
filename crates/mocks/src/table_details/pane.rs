@@ -343,7 +343,6 @@ impl Pane {
             }));
         let mut row = ColumnRow::new(id.clone(), column.name.clone(), column.data_type)
             .key(key)
-            .nullable(column.nullable)
             .selected(selected)
             .action(copy_button)
             .on_click(cx.listener(move |this, _, _, cx| {

@@ -270,7 +270,10 @@ fn clicking_through_ten_tables_reads_at_most_one_running_and_one_queued(cx: &mut
     assert_eq!(fake.queued(), 1);
     fake.release();
     settle_until(cx, |cx| inspector.read_with(cx, |i, _| i.has_read(jnana_db::DetailsPart::Columns)));
-    assert_eq!(fake.started(), vec!["public.t0".to_string(), "public.t9".to_string()], "the tables passed were never read");
+    // The fake answers part by part, so the last table's keys may follow.
+    let mut read = fake.started();
+    read.dedup();
+    assert_eq!(read, vec!["public.t0".to_string(), "public.t9".to_string()], "the tables passed were never read");
     inspector.read_with(cx, |i, _| {
         assert_eq!(i.object().map(|o| o.2.to_string()).as_deref(), Some("t9"));
         assert!(i.has_read(jnana_db::DetailsPart::Columns), "the last table's part is shown");

@@ -538,11 +538,12 @@ impl Inspector {
         if self.kind == ObjectKind::View && self.place == Place::Keys {
             self.place = Place::Columns;
         }
-        for &part in self.place.parts() {
-            let keyless = self.kind == ObjectKind::View && part == DetailsPart::Constraints;
-            if keyless || !entry.needs_read(part, now) {
-                continue;
-            }
+        // One read at a time: on PostgreSQL and MySQL the first brings every
+        // part. What it leaves out (Oracle) is asked for when it is back.
+        let parts = self.place.parts();
+        let reading = parts.iter().any(|part| entry.loading[part.index()].is_some());
+        let keyless = |part: DetailsPart| self.kind == ObjectKind::View && part == DetailsPart::Constraints;
+        if !reading && let Some(&part) = parts.iter().find(|part| !keyless(**part) && entry.needs_read(**part, now)) {
             let ticket = conn.table_details_part(&schema, &name, entry.details.kind, part, MetaRequest::now(Some(slots[part.index()])));
             let key = object.clone();
             entry.failed[part.index()] = None;
@@ -566,7 +567,13 @@ impl Inspector {
         if let Some(entry) = self.entries.get_mut(object) {
             entry.loading[part.index()] = None;
             match result {
-                Ok(read) => entry.store(&read, Instant::now()),
+                Ok(read) => {
+                    let now = Instant::now();
+                    entry.store(&read, now);
+                    // The place's next part, once this one is drawn.
+                    let rest = self.place.parts().iter().any(|p| *p != part && entry.needs_read(*p, now));
+                    self.stale |= rest && self.object.as_ref() == Some(object);
+                }
                 // Replaced by a later read in the slot: left unread, asked
                 // again on the next render.
                 Err(MetaError::Superseded) => self.stale = true,

@@ -16,9 +16,8 @@
 //!
 //! Reviewed against the defaults it could fall into: a card for every column
 //! would show six where the list shows twenty, so lines, and the one in hand
-//! told whole at the foot; "not null" on every line says nothing, so only
-//! "null" is said; nothing here can be changed, so nothing looks like a field
-//! but the filter.
+//! told whole at the foot, where it also says that it can be null; nothing
+//! here can be changed, so nothing looks like a field but the filter.
 //!
 //! Not here: the pane (`pane`), its tables (`data`), the tab beside it.
 
