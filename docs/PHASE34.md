@@ -1,6 +1,6 @@
 # Phase 34: a table's schema on an isometric grid (an experiment)
 
-Only a mock: board `schema-map` (`crates/mocks/src/schema_map.rs`), to be handled in the Mocks window (debug build, palette "Show mocks"). This is its third version. No tickets until the user says whether it works.
+Being built. The user saw the third version of board `schema-map` (`crates/mocks/src/schema_map.rs`) live on 27 Dec 2026 and said "Build it." The board is the design; see "How it is built".
 
 Fixed by the user, 27 Dec 2026:
 - Isometric, on a planar grid; relations in the four directions. Professional: only the isometric idea is borrowed from video games, none of their looks.
@@ -52,13 +52,13 @@ They follow the face, sheared so that upright strokes stay upright. In the secon
 
 ## The tab
 
-- **Opens from** (proposals): "Open schema" in a table's menu in the Database panel, "Show schema" in the table tab, the palette. One schema tab for each table and connection. No shortcut yet.
+- **Opens from:** "Open schema" in a table's menu in the Database panel, "Show schema" in the table tab, the palette. One schema tab for each table and connection. No shortcut yet.
 - **Told apart** by its icon (layers) and its name to a screen reader and in the tab list: "orders, schema" beside "orders, rows". The title is the table's name.
 - **To the rows and back:** "Show rows" goes to the table's own table tab, "Show schema" comes back. ⌘[ and ⌘] step through tabs as today; phase 33's trail belongs to rows and is not used here.
 - **Keys or columns changed:** read again after DDL in Jnana, a reconnect or Refresh, as in phase 33. Places are kept.
 - **Table dropped or renamed:** the tab says so, with Look again, and stays bound to that name.
 - **After a restart** it comes back with its table, reading only when it is shown.
-- **Agents:** `list_tabs` would name it a schema tab of `shop.orders`, with no rows, SQL or transaction; table tools refuse it and name the table tab instead. What it shows, agents already have from `describe` and `relations`.
+- **Agents:** `list_tabs` names it a schema tab of `shop.orders`, with no rows, SQL or transaction; table tools refuse it and name the table tab instead. What it shows, agents already have from `describe` and `relations`.
 
 ## Hard cases
 
@@ -90,9 +90,46 @@ If 1 and 2 don't clearly beat the list, keep the list and drop the map.
 
 The whole schema at once; editing the schema; row counts; all columns of related tables; zoom and turning the view; pictures to export.
 
-## For the user to choose
+## Settled for the build
 
-1. **Is it worth building?** If unsure: the tab with the list first, and the map as its second view (recommended).
-2. **More than ten tables:** one place for the rest, with the list (recommended), or a map several screens wide to move around in.
-3. **One click chooses, two open** (recommended, as in the Database panel), or one click opens.
-4. **Tabs:** opening a related table opens its own tab (recommended: a tab stays what its title says), or a small preview of its columns in place.
+The user's word is "Build it."; the rest are defaults they can still change.
+
+1. **The map is the first view,** as on the board they saw; the list is one click away. The designer would rather start with the list.
+2. **More than five tables on a side:** one place for the rest, which opens the list.
+3. **One click chooses, two open.**
+4. **A related table opens in its own schema tab.**
+5. **Column names stay left-aligned.** The user asked how right-aligned would look; both can be shown side by side.
+
+## How it is built
+
+Two parts, built side by side against this contract.
+
+**Part A: the tab's content,** new crate `crates/schema` (`jnana-schema`; depends on `jnana-ui`, `jnana-connections`, `jnana-db`; never on `query` or `app`). It reads, arranges and draws one table's schema, and tells the window what the user wants to open.
+
+```rust
+pub struct SchemaTab { /* … */ }                       // Render, Focusable, EventEmitter<SchemaTabEvent>
+pub enum SchemaTabEvent {
+    OpenSchema { schema: SharedString, name: SharedString },  // a related table's own schema tab
+    ShowRows,                                                 // this table's table tab
+}
+impl SchemaTab {
+    pub fn new(connection: Uuid, schema: SharedString, name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn connection(&self) -> Uuid;
+    pub fn schema(&self) -> &SharedString;
+    pub fn name(&self) -> &SharedString;
+    pub fn title(&self) -> SharedString;               // "orders"
+    pub fn full_title(&self) -> SharedString;          // "orders, schema"
+    pub fn refresh(&mut self, cx: &mut Context<Self>); // the window's Refresh
+}
+```
+
+- Creating the tab reads nothing: the first draw does, so a restored tab in the back is free.
+- Keys come from `ForeignKeys` (`out_of`, `into`, `want_all`), columns from the metadata session. Never one round trip for each related table where one read serves all, and never on the user's own session.
+- The columns stand as soon as they are known. Keys being read, keys that failed, a dropped table and a lost connection each say so in words; a failure is never shown as "no relations".
+- Reading is Jnana's own work: nothing is written to the user's History, as for the panel's reads.
+
+**Part B: the tab in the window,** `crates/app`, `crates/explorer`, `crates/ui/src/tab_line.rs`: `BarTab::Schema`, `TabKind::Schema`, one tab for each table and connection, every entry point of the board, no renaming, closing and reopening, back and forward, dragging, the tab list, restore (`SavedTab::Schema`), Close connection, `list_tabs` and the tools' refusals, `docs/AGENTS.md`.
+
+**Tests,** headless at screen level. A: each hard case; a failed read; more than five a side; the list and the map hold the same relations; choosing and opening; nothing read before the first draw. B: each entry point opens one tab and the second time the same one; Rename is off; restore; ⌘⇧T; an agent sees the tab and is refused with the table tab's name.
+
+**Then** the app on PostgreSQL, MariaDB and Oracle: both directions, another schema, a table that points to itself, a two-column key, 200 columns, a table dropped while its tab is open.
