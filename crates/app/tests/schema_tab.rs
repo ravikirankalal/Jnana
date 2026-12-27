@@ -381,6 +381,181 @@ fn a_merge_keeps_one_schema_tab_a_table_and_undo_gives_each_its_own(cx: &mut Tes
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(dropped, cx)));
 }
 
+/// The test connection over a fake session listing `orders` and `customers`,
+/// which `orders.customer_id` points to: the map can be drawn, and the
+/// Database panel and the palette have the tables' rows.
+fn shop(ui: &Ui, cx: &mut TestAppContext) -> std::sync::Arc<jnana_db::FakeMeta> {
+    let fake = fake_metadata(ui, cx, |fake| {
+        let table = |name: &str| jnana_db::DbObject {
+            schema: "public".into(),
+            name: name.into(),
+            kind: jnana_db::ObjectKind::Table,
+            row_estimate: None,
+            size_bytes: None,
+        };
+        fake.set_objects(vec![table("orders"), table("customers")]);
+        fake.ungate_objects();
+        fake.set_columns(vec![column("orders", "id", true), column("orders", "customer_id", false), column("customers", "id", true)]);
+        fake.set_foreign_keys(vec![jnana_db::ForeignKey {
+            name: "orders_customer".into(),
+            from: ("public".into(), "orders".into()),
+            from_cols: vec!["customer_id".into()],
+            to: ("public".into(), "customers".into()),
+            to_cols: vec!["id".into()],
+            on_delete: None,
+        }]);
+    });
+    let id = profile().id;
+    let catalog = cx.update(|cx| jnana_connections::SchemaCatalog::global(cx));
+    cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx)));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if cx.update(|cx| catalog.read(cx).get(id).is_some_and(|e| e.state == jnana_connections::CatalogState::Ready)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    fake
+}
+
+/// With no click since the schema tab came to the front, an arrow moves its map.
+fn the_keys_reach_the_map(ui: &Ui, cx: &mut TestAppContext, fake: &jnana_db::FakeMeta) {
+    assert!(front_schema(ui, cx).is_some(), "a schema tab in front");
+    answered(ui, cx, fake, ["schema-map-columns", "schema-map-columns"]);
+    let left = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find("schema-map-columns").bounds().left());
+    let before = left(ui, cx);
+    ui.press(cx, "right");
+    assert!(left(ui, cx) < before, "the arrow did not reach the map");
+}
+
+/// Right-clicks `orders` in the Database panel and picks `item`.
+fn from_the_panel(ui: &Ui, cx: &mut TestAppContext, item: &str) {
+    let node = ui.workspace.read_with(cx, |ws, cx| ws.explorer().read(cx).node_of("orders", cx)).expect("a row for orders");
+    let row = gpui_kit::ElementId::Name(format!("explorer-row-{node}").into());
+    ui.act(cx, |window, cx| window.right_click(row, cx));
+    ui.click_label(cx, item);
+}
+
+/// Opens the panel's filter and types in it.
+fn filter_the_panel(ui: &Ui, cx: &mut TestAppContext) {
+    ui.click(cx, "explorer-filter");
+    ui.type_text(cx, "ord");
+}
+
+#[gpui_kit::test]
+fn opened_from_the_panels_menu_the_map_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = shop(&ui, cx);
+    from_the_panel(&ui, cx, "Open schema");
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+#[gpui_kit::test]
+fn opened_from_the_panels_menu_after_its_filter_the_map_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = shop(&ui, cx);
+    filter_the_panel(&ui, cx);
+    from_the_panel(&ui, cx, "Open schema");
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+#[gpui_kit::test]
+fn opened_from_the_table_tabs_button_the_map_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = shop(&ui, cx);
+    ui.open_table(cx, "public", "orders");
+    ui.click(cx, "show-schema");
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+#[gpui_kit::test]
+fn opened_from_the_table_tabs_menu_the_map_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = shop(&ui, cx);
+    let orders = ui.open_table(cx, "public", "orders");
+    ui.click(cx, gpui_kit::ElementId::from(("tab-menu", orders.entity_id().as_u64())));
+    ui.act(cx, |window, cx| {
+        window.render_frame(cx);
+        let button = window.find("show-schema").bounds();
+        let item = window
+            .find_all_by_label("Show schema")
+            .into_iter()
+            .filter(|e| e.visible())
+            .map(|e| e.bounds().center())
+            .find(|at| !button.contains(at))
+            .expect("the menu's Show schema");
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+#[gpui_kit::test]
+fn opened_from_the_palettes_command_the_map_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = shop(&ui, cx);
+    ui.open_table(cx, "public", "orders");
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, ">schema of orders");
+    ui.press(cx, "enter");
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+#[gpui_kit::test]
+fn opened_from_a_tables_row_in_the_palette_the_map_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = shop(&ui, cx);
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, "#orders");
+    ui.press(cx, "secondary-k");
+    ui.click_label(cx, "Open schema");
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+#[gpui_kit::test]
+fn a_related_tables_schema_tab_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let fake = shop(&ui, cx);
+    open_schema(&ui, cx, "orders");
+    let related = answered(&ui, cx, &fake, ["schema-map-out-0", "schema-out-0"]);
+    ui.act(cx, |window, cx| window.double_click(related, cx));
+    assert_eq!(front_schema(&ui, cx).as_deref(), Some("customers, schema"));
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+#[gpui_kit::test]
+fn a_schema_tab_that_comes_back_with_its_connection_has_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let fake = shop(&ui, cx);
+    open_schema(&ui, cx, "orders");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_close(cx);
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    ui.settle_connection(cx);
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    cx.run_until_parked();
+    the_keys_reach_the_map(&ui, cx, &fake);
+}
+
+/// The panel's other two ways into a tab, which the schema tab didn't change.
+#[gpui_kit::test]
+fn a_table_or_a_query_opened_from_the_panel_has_the_keyboard(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let ui = boot(cx);
+    let _fake = shop(&ui, cx);
+    filter_the_panel(&ui, cx);
+    from_the_panel(&ui, cx, "Preview rows");
+    let rows = ui.front(cx);
+    assert!(ui.look(cx, |window, cx| rows.focus_handle(cx).contains_focused(window, cx)), "the table tab");
+
+    from_the_panel(&ui, cx, "New query on orders");
+    let query = ui.front(cx);
+    assert_ne!(query, rows);
+    assert!(ui.look(cx, |window, cx| query.focus_handle(cx).contains_focused(window, cx)), "the new query");
+}
+
 /// session.txt: the schema tab's line, a damaged one costing only itself. A
 /// Jnana without the kind skips the line, as any line it doesn't know.
 #[test]
