@@ -4,7 +4,7 @@ Board `table-result-bar` (`crates/mocks/src/table_result_bar.rs`). **Approved 27
 
 **Built** in the table tab: the commands on the result's tabs (`QueryTab::result_commands`, one builder that a query tab can use too) and the line under the rows.
 
-The user then said yes to both open questions. **Built:** one fixed-size bar button everywhere (the list below), so no label slides out anywhere. A query tab's commands move up too ([next section](#the-query-tab-waits-for-the-look), **waits for the look**).
+The user then said yes to both open questions. **Built:** one fixed-size bar button everywhere (the list below), so no label slides out anywhere. A query tab's commands move up too ([next section](#the-query-tab), **approved 27 Dec 2026**: "approved, build it for the query tabs"; built).
 
 The user, 27 Dec 2026:
 
@@ -14,9 +14,9 @@ The user, 27 Dec 2026:
 >
 > "Also, in the same place where the raw query is being shown, down button need not be shown when the query is only one line."
 
-## The query tab: waits for the look
+## The query tab
 
-On the same board, its first seven states. Edit, Raw, Copy, ▾ and Export… move from the line under the result to the right end of its tab bar, as icons, in the table tab's order.
+On the same board, its first seven states. In ⋯ under 20 rem there is also "Copy as…", so no format is out of reach. Edit, Raw, Copy, ▾ and Export… move from the line under the result to the right end of its tab bar, as icons, in the table tab's order.
 
 **The bar, from the left:** Activity, the results, room, the result's commands, a hairline, the panel's buttons (⋯, size, fold). The panel's buttons are last and always there, so they never move; the hairline is there only with commands. They get the commands' size (24 px, 20 today).
 
@@ -37,7 +37,7 @@ On the same board, its first seven states. Edit, Raw, Copy, ▾ and Export… mo
 
 **Not affected:** a result block in the Terminal or in Activity, and the Raw view's own bar.
 
-To build: `result_line` keeps find, the status and `copied_words`; `render_output_bar` puts `result_commands` before the panel's controls; `opened.rs` loses its own Raw, Copy and Export; `is_narrow` gives way to the bar's own width.
+Built: `result_line` keeps find, the status and what was copied; `render_output_bar` puts the commands before the panel's controls and reads the bar's own width; `front_rows` says whose they are, for both kinds of tab.
 
 ## What moves, what stays
 

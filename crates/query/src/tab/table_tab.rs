@@ -58,27 +58,6 @@ impl QueryTab {
         }
     }
 
-    /// The commands of the result in front, for the end of the result's tabs
-    /// (phase 36): `None` with Activity in front or while no rows are shown.
-    fn front_commands(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.activity_front {
-            return None;
-        }
-        // Rows opened from Activity are their own, and read only, whatever
-        // the latest load came to.
-        let (grid, edit) = match self.opened_front() {
-            Some(opened) => (opened.grid.clone(), false),
-            None => {
-                if self.load_problem().is_some() {
-                    return None;
-                }
-                let OutputBody::Rows(grid) = &self.outputs.get(self.selected_output)?.body else { return None };
-                (grid.clone(), true)
-            }
-        };
-        Some(self.result_commands(&grid, edit, cx))
-    }
-
     /// How the last run ended when it did not come back whole, in the words
     /// Run's dot says; `None` also where nothing was ever sent.
     fn last_run_words(&self) -> Option<&'static str> {

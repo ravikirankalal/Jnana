@@ -477,7 +477,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 ## Table tab parts (phase 22, board DS22)
 
-- Where the commands stand (phase 36, board `table-result-bar`, replacing TT3's path row): Edit, Raw, Copy with ▾ and Export… at the right end of the result's tabs; run time, find and what was copied on the line under the rows; Show schema and Open as query in the path row. Copy turns into a green tick.
+- Where the commands stand (phase 36, board `table-result-bar`, replacing TT3's path row): Edit, Raw, Copy with ▾ and Export… at the right end of the result's tabs; run time, find and what was copied on the line under the rows; Show schema and Open as query in the path row. Copy turns into a green tick. A query tab does the same, with a hairline and the panel's ⋯, size and fold after the commands; a bar under 30 rem keeps Raw and Export in ⋯, under 20 rem Edit and Copy too.
 - Bar buttons (`IconButton::in_bar`, every bar and panel head) are 24 px squares, icon only, and never change size: no label slides out. Name and shortcut sit in the tooltip (the kit's usual delay); a disabled button gives its reason there.
 - Foreign keys (board `foreign-keys`): a key column's header says where it leads after its type; cells at rest carry nothing, and the pointed and the selected one show an arrow at the left end (⌄ where rows point to the value). Once a key is followed, a trail over the query names each table on the way.
 - The docked Activity panel is gone (phase 29, below).

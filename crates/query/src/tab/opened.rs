@@ -356,32 +356,17 @@ impl QueryTab {
         let again = run_again.then(|| {
             IconButton::labelled("run-opened-again", AppIcon::Run, "Run again").on_click(cx.listener(|this, _, window, cx| this.run_opened_again(window, cx)))
         });
-        // A table tab's Raw, Copy and Export stand on its result's tabs; its
-        // line has find and what was copied.
-        let end = if self.is_table_tab() {
-            let find = (!is_raw).then_some(find);
-            h_flex().gap_1().items_center().children(find).children(self.copied_words(cx)).children(again).into_any_element()
-        } else {
-            let status = self.render_status(window, cx);
-            let end = h_flex().gap_1().items_center().when(!is_raw, |row| row.child(find));
-            match status {
-                Some(status) => end.child(status).into_any_element(),
-                None => {
-                    let selected = selected_rows(grid.read(cx), false).len();
-                    end.children(again)
-                        .child(
-                            IconButton::labelled("raw-results", AppIcon::RawText, "Raw")
-                                .pressed(self.raw)
-                                .tooltip(if self.raw { "Show the grid" } else { "Show raw results" })
-                                .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
-                        )
-                        .child(self.render_copy_button(kept, selected, cx))
-                        .when(!self.is_narrow(cx), |row| row.child(self.render_export_button(cx)))
-                        .into_any_element()
-                }
-            }
-        };
+        // Raw, Copy and Export stand on the result's tabs; the line has find,
+        // what runs (a table tab says that elsewhere) or Run again, and what
+        // was copied.
+        let status = if self.is_table_tab() { None } else { self.render_status(window, cx) };
+        let find = (!is_raw).then_some(find);
+        let end = h_flex().gap_1().items_center().children(find).children(self.copied_words(cx));
+        let end = match status {
+            Some(status) => end.child(status),
+            None => end.children(again),
+        }
+        .into_any_element();
         let line = BottomLine::new().count(Some(count.into())).hint(Some(format!("from {from}").into())).end(Some(end));
         Some(v_flex().size_full().child(div().flex_1().min_h_0().child(body)).child(line).into_any_element())
     }

@@ -224,7 +224,7 @@ fn a_failed_table_load_shows_in_place_of_the_grid_with_retry(cx: &mut TestAppCon
     // No commands while no rows are shown: there is nothing to act on.
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("table-result-commands").is_none() && window.try_find("raw-results").is_none());
+        assert!(window.try_find("result-commands").is_none() && window.try_find("raw-results").is_none());
         // It ran and failed: Run says so, and the server's words are read out.
         assert_eq!(window.find("table-query-bar-run").label(), Some("Run, the last run failed"));
         assert_eq!(window.find("table-load-error").value(), Some("ERROR: permission denied for table orders"));
@@ -2369,7 +2369,7 @@ mod table_tab_states {
         // commands stand with the result's tabs.
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("table-result-commands").is_some());
+            assert!(window.try_find("result-commands").is_some());
         });
     }
 
@@ -2959,11 +2959,46 @@ mod query_results {
         assert_eq!(run(&mut vcx, RunKind::Range(0, 1)), (true, 2), "a few of them");
     }
 
-    /// A result's tab says its statement, rows and whether more wait on the
-    /// server; its Raw, Copy and Export are on the line under it, also when
-    /// the statement only changed rows.
+    /// Board "table-result-bar", the query tab: the commands stand on the
+    /// result's tabs, before the panel's own, and go with Activity; as the
+    /// bar narrows Raw and Export, then Copy, move into ⋯.
     #[gpui_kit::test]
-    fn the_row_names_the_result_and_its_commands_sit_under_it(cx: &mut TestAppContext) {
+    fn the_commands_stand_on_the_row_and_move_into_the_options_as_it_narrows(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let good = rows(0, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, good, window, cx));
+        let ids = ["raw-results", "copy-results", "copy-as", "export", "panel-options"];
+        let at = |vcx: &mut VisualTestContext, width: f32| {
+            vcx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.)));
+            settle(&tab, vcx);
+            vcx.update(|window, _| ids.map(|id| window.try_find(id).map(|e| e.bounds())))
+        };
+
+        let wide = at(&mut vcx, 1000.).map(|b| b.expect("all on a wide bar"));
+        for pair in wide.windows(2) {
+            assert!(pair[0].right() <= pair[1].left() && pair[0].top() == pair[1].top(), "in order on one row: {pair:?}");
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        assert_eq!(at(&mut vcx, 1000.).map(|b| b.is_some()), [false, false, false, false, true], "nothing to act on");
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+
+        assert_eq!(at(&mut vcx, 420.).map(|b| b.is_some()), [false, true, true, false, true]);
+        assert_eq!(at(&mut vcx, 280.).map(|b| b.is_some()), [false, false, false, false, true]);
+        vcx.update(|window, cx| window.click("panel-options", cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            for label in ["Copy", "Show raw results", "Export…"] {
+                assert!(window.try_find_by_label(label).is_some(), "{label} is in the options");
+            }
+        });
+    }
+
+    /// A result's tab says its statement, rows and whether more wait on the
+    /// server; its Raw, Copy and Export stand on the same row, and go where a
+    /// statement only changed rows.
+    #[gpui_kit::test]
+    fn the_row_names_the_result_and_carries_its_commands(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
         let good = rows(0, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], true);
         tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, good, window, cx));

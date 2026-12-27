@@ -1,20 +1,124 @@
 //! The output area's own drawing: the output bar (the row of tabs of
-//! [`super::output_tabs`] and the panel controls), what the line under a
-//! result says and offers (the run's status, Raw / Copy / Export), the Raw
-//! view, the results body and the start commands of a fresh tab.
+//! [`super::output_tabs`], the commands on the result in front, the panel
+//! controls), what the line under a result says (the run's status, its
+//! outcome, what was copied), the Raw view, the results body and the start
+//! commands of a fresh tab. A table tab's result commands are built here too.
 //!
 //! Not here: the tab's `Render` composition (tab.rs), copying and exporting
 //! themselves ([`super::results_ui`]), the run itself ([`super::run`]).
 
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::menu::PopupMenu;
+
 use super::*;
+
+/// Which of the result's commands stand on the bar, by its own width; the
+/// rest are in the panel's ⋯ (board `table-result-bar`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    All,
+    /// Under 30 rem: Raw and Export are in ⋯.
+    EditAndCopy,
+    /// Under 20 rem: all of them are.
+    Menu,
+}
+
+/// What ⋯ holds of the result's commands while the bar is narrow.
+struct InMenu {
+    fit: Fit,
+    /// Edit is offered for these rows, and why it is off when it is.
+    edit: Option<Option<String>>,
+    editing: bool,
+    raw: bool,
+    exporting: bool,
+    copy_as: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
+}
 
 impl QueryTab {
     pub(super) fn render_output_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The status is said under the results. With no line to say it on
         // (Activity in front, the panel hidden) it stays on the row.
         let status = if self.activity_front || self.panel == PanelSize::Collapsed { self.render_status(window, cx) } else { None };
-        let trailing = h_flex().gap_1().items_center().children(status).child(self.render_panel_controls(cx)).into_any_element();
-        self.result_tabs(Some(trailing), cx)
+        let fit = match self.tab_row.width.get() {
+            Some(width) if width < rems(20.).to_pixels(window.rem_size()) => Fit::Menu,
+            Some(width) if width < rems(30.).to_pixels(window.rem_size()) => Fit::EditAndCopy,
+            _ => Fit::All,
+        };
+        let front = if self.panel == PanelSize::Collapsed { None } else { self.front_rows() };
+        let mut commands = None;
+        let mut in_menu = None;
+        if let Some((grid, edit)) = front {
+            match fit {
+                Fit::Menu => {}
+                Fit::All | Fit::EditAndCopy => commands = Some(self.result_commands(&grid, edit, fit == Fit::All, cx)),
+            }
+            if fit != Fit::All {
+                // Drawing the toggle also starts the check of whether the
+                // rows can be edited, which the menu needs as the bar does.
+                let edit = (edit && fit == Fit::Menu && self.results_ui.update(cx, |c, cx| c.render_edit_toggle(cx)).is_some())
+                    .then(|| self.results_ui.read(cx).edit_blocked(cx));
+                let rows = grid.read(cx).delegate().row_count();
+                let selected = selected_rows(grid.read(cx), false).len();
+                in_menu = Some(InMenu {
+                    fit,
+                    edit,
+                    editing: self.results_ui.read(cx).is_edit_mode(),
+                    raw: self.raw,
+                    exporting: self.exporting,
+                    copy_as: Rc::new(self.copy_menu(rows, selected, cx)),
+                });
+            }
+        }
+        // 1 px: the hairline between the result's commands and the panel's.
+        let hairline = commands.is_some().then(|| div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(cx.theme().border));
+        let trailing = h_flex()
+            .gap_1()
+            .items_center()
+            .children(status)
+            .children(commands)
+            .children(hairline)
+            .child(self.render_panel_controls(in_menu, cx))
+            .into_any_element();
+        let strip = self.result_tabs(Some(trailing), cx);
+        let (width, view) = (self.tab_row.width.clone(), cx.entity_id());
+        div()
+            .w_full()
+            .flex_none()
+            .on_prepaint(move |bounds, window, _| {
+                if width.replace(Some(bounds.size.width)) != Some(bounds.size.width) {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            })
+            .child(strip)
+    }
+
+    /// The rows in front that the commands act on, and whether Edit stands
+    /// with them (rows opened from Activity are read only). `None` with
+    /// Activity or the plan in front, or with no rows in sight.
+    fn front_rows(&self) -> Option<(Entity<TableState<ResultsGrid>>, bool)> {
+        if self.activity_front {
+            return None;
+        }
+        // Rows opened from Activity are their own, whatever the latest run
+        // came to.
+        if let Some(opened) = self.opened_front() {
+            return Some((opened.grid.clone(), false));
+        }
+        let off_screen = if self.is_table_tab() { self.load_problem().is_some() } else { self.output_kind != OutputKind::Results || self.waiting.is_some() };
+        if off_screen {
+            return None;
+        }
+        // While another statement runs these are the rows still in front.
+        let output = self.shown_output()?;
+        let OutputBody::Rows(first) = &output.body else { return None };
+        Some((output.table(self.selected_set).unwrap_or(first).clone(), true))
+    }
+
+    /// The commands of the result in front, all of them, for the end of a
+    /// table tab's result tabs (phase 36).
+    pub(super) fn front_commands(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let (grid, edit) = self.front_rows()?;
+        Some(self.result_commands(&grid, edit, true, cx))
     }
 
     /// What the run is waiting for or doing, while it is.
@@ -30,24 +134,23 @@ impl QueryTab {
         }
     }
 
-    /// What the line under a result says and offers besides the grid's row
-    /// count: how long it took, and at its end find, the status or the
-    /// outcome, and for rows the Edit toggle, Raw, Copy and Export.
+    /// What the line under a result says besides the grid's row count: how
+    /// long it took, and at its end find, the status or the outcome, and what
+    /// was just copied.
     pub(super) fn result_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Option<SharedString>, Option<gpui_kit::AnyElement>) {
         let status = self.render_status(window, cx);
         let theme = cx.theme().clone();
         let find = self.results_ui.read(cx).find_bar().clone();
+        let copied = self.copied_words(cx);
         let mut end = h_flex().gap_1().items_center().child(find);
         if let Some(status) = status {
-            return (None, Some(end.child(status).into_any_element()));
+            return (None, Some(end.child(status).children(copied).into_any_element()));
         }
-        let Some(output) = self.outputs.get(self.selected_output) else { return (None, Some(end.into_any_element())) };
+        let Some(output) = self.outputs.get(self.selected_output) else { return (None, Some(end.children(copied).into_any_element())) };
         let mut took = Some(SharedString::from(fmt::duration(output.elapsed)));
         match &output.body {
             OutputBody::Rows(first) => {
-                let table = output.table(self.selected_set).unwrap_or(first).clone();
-                let grid = table.read(cx).delegate();
-                let n = grid.row_count();
+                let grid = output.table(self.selected_set).unwrap_or(first).read(cx).delegate();
                 // The fetch stopped at the row limit: the fetched rows, not the
                 // ones a local filter shows. The paging links say it instead
                 // when they offer more.
@@ -61,18 +164,6 @@ impl QueryTab {
                             .child(SharedString::from(note)),
                     );
                 }
-                let selected = selected_rows(table.read(cx), false).len();
-                end = end
-                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(true, cx)))
-                    .child(
-                        jnana_ui::IconButton::labelled("raw-results", AppIcon::RawText, "Raw")
-                            .pressed(self.raw)
-                            .tooltip("Show raw results")
-                            .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
-                    )
-                    .child(self.render_copy_button(n, selected, cx));
-                end = end.when(!self.is_narrow(cx), |row| row.child(self.render_export_button(cx)));
             }
             OutputBody::Affected(n) => {
                 let what = if *n == 1 { "row affected" } else { "rows affected" };
@@ -83,13 +174,13 @@ impl QueryTab {
             }
             OutputBody::Pending => took = None,
         }
-        (took, Some(end.into_any_element()))
+        (took, Some(end.children(copied).into_any_element()))
     }
 
-    /// The panel's options ("⋯": where it docks), then maximize (or restore)
-    /// and hide (or show), at the end of its tab row as on the Claude desktop
-    /// app's panes.
-    fn render_panel_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The panel's options ("⋯": where it docks, and above that what a narrow
+    /// bar has no room for), then maximize (or restore) and hide (or show),
+    /// at the end of its tab row as on the Claude desktop app's panes.
+    fn render_panel_controls(&self, in_menu: Option<InMenu>, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.panel;
         let (size_icon, size_label) = match panel {
             PanelSize::Maximized => (AppIcon::Restore, "Restore panel"),
@@ -102,10 +193,14 @@ impl QueryTab {
         let dock = PaneLayout::global(cx).output_dock();
         let entity = cx.entity().downgrade();
         h_flex()
-            .gap_0p5()
+            .gap_1()
             .child(
-                jnana_ui::IconButton::new("panel-options", AppIcon::More, "Panel options")
-                    .dropdown_menu(move |menu, _, _| {
+                jnana_ui::IconButton::in_bar("panel-options", AppIcon::More, "Panel options")
+                    .dropdown_menu(move |menu, window, cx| {
+                        let menu = match &in_menu {
+                            Some(commands) => result_menu_items(menu, commands, &entity, window, cx),
+                            None => menu,
+                        };
                         let maximized = panel == PanelSize::Maximized;
                         let (bottom, right, fill) = (entity.clone(), entity.clone(), entity.clone());
                         menu.label("Dock panel")
@@ -133,20 +228,15 @@ impl QueryTab {
                     }),
             )
             .child(
-                jnana_ui::IconButton::new("panel-size", size_icon, size_label)
+                jnana_ui::IconButton::in_bar("panel-size", size_icon, size_label)
                     .shortcut(Box::new(MaximizeOutput), None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_maximize_output(cx))),
             )
             .child(
-                jnana_ui::IconButton::new("panel-fold", fold_icon, fold_label)
+                jnana_ui::IconButton::in_bar("panel-fold", fold_icon, fold_label)
                     .shortcut(Box::new(ToggleOutput), None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_output(cx))),
             )
-    }
-
-    /// The output panel sits beside the editor, at its normal width.
-    pub(super) fn is_narrow(&self, cx: &App) -> bool {
-        self.panel == PanelSize::Normal && PaneLayout::global(cx).output_dock() == OutputDock::Right
     }
 
     pub(super) fn set_panel(&mut self, panel: PanelSize, cx: &mut Context<Self>) {
@@ -194,49 +284,14 @@ impl QueryTab {
         h_flex().gap_1().items_center().child(line).children(cancel)
     }
 
-    /// "Export…" and its formats.
-    pub(super) fn render_export_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let entity = cx.entity().downgrade();
-        jnana_ui::IconButton::labelled("export", AppIcon::Export, "Export…")
-            .when(self.exporting, |b| b.disabled_because("exporting"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                for format in ExportFormat::ALL {
-                    let entity = entity.clone();
-                    menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
-                        _ = entity.update(cx, |this, cx| this.export(format, window, cx));
-                    }));
-                }
-                menu
-            })
-            .into_any_element()
-    }
-
-    /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
-    /// column names and NULLs. After a copy it says what it copied.
-    pub(super) fn render_copy_button(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        if let Some((label, _)) = &self.copied {
-            return jnana_ui::IconButton::labelled("copy-results", AppIcon::Copied, label.clone())
-                .tone(jnana_ui::Tone::Success)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.copied = None;
-                    cx.notify();
-                }))
-                .into_any_element();
-        }
-        jnana_ui::IconButton::labelled("copy-results", AppIcon::Copy, "Copy")
-            .shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT))
-            .dropdown_menu_with_anchor(Anchor::TopRight, self.copy_menu(total, selected, cx))
-            .into_any_element()
-    }
-
-    /// What acts on a result, as icons that never grow (phase 36): Edit when
-    /// `edit` (the table's own rows can be, or it says why not), Raw, Copy
-    /// with its ▾, Export…. A table tab's stand at the end of its result's
-    /// tabs.
-    pub(super) fn result_commands(&mut self, grid: &Entity<TableState<ResultsGrid>>, edit: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    /// What acts on a result, as icons that never grow (phase 36), at the
+    /// end of its tab row: Edit when `edit` (the table's own rows can be, or
+    /// it says why not), Raw, Copy with its ▾, Export…. Without `all`, Raw and
+    /// Export are left to ⋯.
+    fn result_commands(&mut self, grid: &Entity<TableState<ResultsGrid>>, edit: bool, all: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let rows = grid.read(cx).delegate().row_count();
         let selected = selected_rows(grid.read(cx), false).len();
-        let edit = edit.then(|| self.results_ui.update(cx, |c, cx| c.render_edit_toggle(false, cx))).flatten();
+        let edit = edit.then(|| self.results_ui.update(cx, |c, cx| c.render_edit_toggle(cx))).flatten();
         let raw = self.raw;
         // Copies as last chosen; just after, a tick (the words stand under
         // the rows).
@@ -263,23 +318,24 @@ impl QueryTab {
             }
             menu
         });
+        let raw = all.then(|| {
+            jnana_ui::system::IconButton::in_bar("raw-results", AppIcon::RawText, "Raw")
+                .pressed(raw)
+                .tooltip(if raw { "Show the grid" } else { "Show raw results" })
+                .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx)))
+        });
         h_flex()
-            .id("table-result-commands")
+            .id("result-commands")
             .test_support()
             .flex_none()
             .gap_1()
             .items_center()
             .children(edit)
-            .child(
-                jnana_ui::system::IconButton::in_bar("raw-results", AppIcon::RawText, "Raw")
-                    .pressed(raw)
-                    .tooltip(if raw { "Show the grid" } else { "Show raw results" })
-                    .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
-            )
+            .children(raw)
             .child(copy)
             .child(jnana_ui::system::IconButton::menu_part("copy-as", "Copy as…", self.copy_menu(rows, selected, cx)))
-            .child(export)
+            .children(all.then_some(export))
             .into_any_element()
     }
 
@@ -616,6 +672,67 @@ impl QueryTab {
             ),
         )
     }
+}
+
+/// The result's commands a narrow bar has no room for, at the top of ⋯.
+fn result_menu_items(
+    mut menu: PopupMenu,
+    commands: &InMenu,
+    entity: &gpui_kit::WeakEntity<QueryTab>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let on = |f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
+        let entity = entity.clone();
+        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            _ = entity.update(cx, |this, cx| f(this, window, cx));
+        }
+    };
+    if commands.fit == Fit::Menu {
+        if let Some(blocked) = &commands.edit {
+            let label = if commands.editing { "Leave edit mode" } else { "Edit rows" };
+            menu = menu.item(
+                PopupMenuItem::new(label)
+                    .action(Box::new(jnana_ui::actions::ToggleEditMode))
+                    .disabled(blocked.is_some())
+                    .on_click(on(|this, window, cx| {
+                        this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                    })),
+            );
+            // Why it is off, as the bar's button says in its tooltip.
+            if let Some(why) = blocked {
+                menu = menu.item(PopupMenuItem::new(why.clone()).disabled(true));
+            }
+        }
+        let copy_as = commands.copy_as.clone();
+        menu = menu
+            .item(
+                PopupMenuItem::new("Copy")
+                    .action(Box::new(CopyResults))
+                    .on_click(on(|this, window, cx| this.copy_results(None, CopyScope::Remembered, window, cx))),
+            )
+            .submenu("Copy as…", window, cx, move |menu, window, cx| copy_as(menu, window, cx));
+    }
+    menu = menu.item(
+        PopupMenuItem::new(if commands.raw { "Show the grid" } else { "Show raw results" })
+            .action(Box::new(ToggleRawResults))
+            .on_click(on(|this, window, cx| this.toggle_raw(window, cx))),
+    );
+    menu = if commands.exporting {
+        menu.item(PopupMenuItem::new("Export… (exporting)").disabled(true))
+    } else {
+        let entity = entity.clone();
+        menu.submenu("Export…", window, cx, move |mut menu, _, _| {
+            for format in ExportFormat::ALL {
+                let entity = entity.clone();
+                menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
+                    _ = entity.update(cx, |this, cx| this.export(format, window, cx));
+                }));
+            }
+            menu
+        })
+    };
+    menu.separator()
 }
 
 /// The output row's words while a run is on.

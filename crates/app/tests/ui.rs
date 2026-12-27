@@ -107,6 +107,12 @@ fn dock_menu_moves_the_output_panel(cx: &mut TestAppContext) {
         let grid = w.find("results-grid").bounds();
         assert!(grid.left() > bottom.left() + gpui_kit::px(300.), "beside the editor: {grid:?} vs {bottom:?}");
         assert!(grid.top() < bottom.top(), "level with the editor");
+        // Board "table-result-bar": at its usual width the panel at the right
+        // has every command, Export among them (it had none before).
+        for id in ["raw-results", "copy-results", "copy-as", "export"] {
+            let command = w.find(id).bounds();
+            assert!(command.bottom() <= grid.top() && command.right() <= w.find("panel-options").bounds().left(), "{id} on the result's tabs: {command:?}");
+        }
     });
 
     ui.click(cx, "panel-options");
