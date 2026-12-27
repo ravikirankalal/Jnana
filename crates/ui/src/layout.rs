@@ -56,6 +56,9 @@ pub struct PaneLayout {
     /// "What runs"): its own setting, one for all such tabs.
     page_panel_visible: bool,
     page_panel_width: Option<f32>,
+    /// The share of an Edit schema tab's height its lower part has, one for
+    /// all; `None`: the default.
+    draft_split: Option<f32>,
 }
 
 impl Default for PaneLayout {
@@ -71,6 +74,7 @@ impl Default for PaneLayout {
             docked_height: None,
             page_panel_visible: false,
             page_panel_width: None,
+            draft_split: None,
         }
     }
 }
@@ -192,6 +196,14 @@ impl PaneLayout {
         if let Some(w) = keep(width) {
             self.page_panel_width = Some(w);
         }
+    }
+
+    pub fn draft_split(&self) -> Option<f32> {
+        self.draft_split
+    }
+
+    pub fn set_draft_split(&mut self, share: Option<f32>) {
+        self.draft_split = share;
     }
 
     pub fn output_dock(&self) -> OutputDock {

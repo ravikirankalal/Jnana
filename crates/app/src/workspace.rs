@@ -488,6 +488,14 @@ pub struct Workspace {
     /// Edit schema tabs (phase 35), likewise.
     edits: Vec<(Uuid, Entity<jnana_schema::EditSchemaTab>)>,
     edit_subscriptions: HashMap<EntityId, Subscription>,
+    /// Edit schema tabs whose panel Jnana opened and the user has not closed
+    /// (side_panel.rs).
+    page_opened: HashSet<EntityId>,
+    /// The height of their lower part, one for all, kept across starts.
+    split_share: jnana_ui::system::DraftShare,
+    /// The width of the tab's area as last drawn: a panel without room
+    /// beside it lies over the tab.
+    documents_width: Option<gpui_kit::Pixels>,
     rail_mark: rail::RailMark,
     /// Each terminal's number on its connection ("Terminal 3"), given when
     /// it opens and kept for its whole life: closing another never renames it.
@@ -784,6 +792,7 @@ impl Workspace {
         }
         let layout = PaneLayout::global(cx);
         let (show_sidebar, show_inspector) = (layout.is_sidebar_visible(), layout.is_inspector_visible());
+        let split_share = jnana_ui::system::DraftShare::kept(layout.draft_split());
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             focus_outside: false,
@@ -865,6 +874,9 @@ impl Workspace {
             schema_subscriptions: HashMap::new(),
             edits: Vec::new(),
             edit_subscriptions: HashMap::new(),
+            page_opened: HashSet::new(),
+            split_share,
+            documents_width: None,
             rail_mark: Default::default(),
             terminal_numbers: HashMap::new(),
             bar_order: HashMap::new(),
@@ -1291,6 +1303,9 @@ impl Workspace {
         self.inspector.update(cx, |inspector, cx| inspector.set_can_insert(can_insert, cx));
         let details_off = self.details_unavailable();
         self.explorer.update(cx, |explorer, _| explorer.set_details_off(details_off));
+        crate::menus::name_details(self.page_panel_title(cx), cx);
+        self.sync_page_panel(cx);
+        self.save_split(cx);
         let Some(connection) = self.conns.active_id() else {
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
             self.sync_scripts(cx);
@@ -1807,7 +1822,7 @@ impl Workspace {
             ShellCommand::SaveScriptAs if self.active_tab().is_some_and(|t| self.is_scratch_tab(t)) => {}
             ShellCommand::SaveScriptAs => self.save_front(true, window, cx),
             ShellCommand::SaveAll => self.save_all(window, cx),
-            ShellCommand::ToggleDetails => self.toggle_inspector(cx),
+            ShellCommand::ToggleDetails => self.toggle_inspector(window, cx),
             ShellCommand::ToggleOutput => self.update_front(cx, |tab, _, cx| tab.toggle_output(cx), window),
             ShellCommand::MaximizeOutput => self.update_front(cx, |tab, _, cx| tab.toggle_maximize_output(cx), window),
             ShellCommand::DockOutput => self.update_front(cx, |tab, window, cx| tab.toggle_dock(window, cx), window),
@@ -1919,8 +1934,8 @@ impl Workspace {
 
     /// Shows or hides the inspector (⌘I). Opening it with nothing to show
     /// shows the table selected in the sidebar.
-    fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
-        if self.toggle_page_panel(cx) {
+    fn toggle_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toggle_page_panel(window, cx) {
             return;
         }
         let show = !self.show_inspector;

@@ -661,6 +661,99 @@ fn it_comes_back_without_table_details_and_the_setting_is_what_is_kept(cx: &mut 
     assert!(cx.update(|cx| jnana::quit_requested(cx)) && kept_open(cx));
 }
 
+/// "What runs" stands in the panel, and what is stored as the user's choice.
+fn runs_shown(ui: &Ui, cx: &mut TestAppContext) -> (bool, bool) {
+    let drawn = ui.look(cx, |w, _| shown(w, "page-panel"));
+    (drawn, cx.update(|cx| jnana_ui::PaneLayout::global(cx).is_page_panel_visible()))
+}
+
+/// The accessible name of the panel button at the end of the tab bar.
+fn panel_button(ui: &Ui, cx: &mut TestAppContext) -> String {
+    ui.look(cx, |w, _| w.find("toggle-details").label().unwrap_or_default().to_string())
+}
+
+#[gpui_kit::test]
+fn what_runs_is_closed_on_arrival_and_opened_by_the_page_or_the_user(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    edit(&ui, cx, "orders");
+    let tab = front(&ui, cx).expect("front");
+    assert_eq!(runs_shown(&ui, cx), (false, false));
+    assert_eq!(panel_button(&ui, cx), "What runs");
+
+    // What Review SQL and ⌘↵ say: open, not the user's choice, and the
+    // keyboard stays.
+    says(cx, &tab, EditSchemaEvent::ShowRuns);
+    assert_eq!(runs_shown(&ui, cx), (true, false));
+    assert!(has_the_keyboard(&ui, cx));
+    ui.click(cx, "page-panel-close");
+    assert_eq!(runs_shown(&ui, cx), (false, false));
+    assert!(has_the_keyboard(&ui, cx), "back in the page");
+
+    ui.press(cx, "secondary-i");
+    assert_eq!(runs_shown(&ui, cx), (true, true));
+    ui.press(cx, "secondary-i");
+    assert_eq!(runs_shown(&ui, cx), (false, false));
+
+    // The palette's entry has its name, and opens it.
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, ">what runs");
+    assert!(ui.look(cx, |w, _| w.find_all_by_label("What runs").len()) >= 2, "the button and the row");
+    ui.press(cx, "enter");
+    assert_eq!(runs_shown(&ui, cx), (true, true));
+    assert!(!kept_open(cx), "Table details' own setting is another");
+}
+
+#[gpui_kit::test]
+fn review_sql_opens_what_runs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    new_table(&ui, cx);
+    let tab = front(&ui, cx).expect("front");
+    cx.update(|cx| tab.update(cx, |t, cx| t.set_kept_draft(&drafted(), cx)));
+    cx.run_until_parked();
+    ui.click_label(cx, "Review SQL");
+    assert_eq!(runs_shown(&ui, cx), (true, false));
+}
+
+#[gpui_kit::test]
+fn what_runs_and_table_details_are_remembered_apart(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let left = details_open_on_the_scratch_tab(&ui, cx);
+    let scratch = ui.front(cx).entity_id();
+    edit(&ui, cx, "orders");
+    ui.press(cx, "secondary-i");
+    assert_eq!(runs_shown(&ui, cx), (true, true));
+
+    to_tab(&ui, cx, scratch);
+    assert_eq!(panel_button(&ui, cx), "Table details");
+    assert_eq!(details_left(&ui, cx), Some(left), "as it was, with its width");
+    ui.press(cx, "secondary-i");
+    assert!(!kept_open(cx));
+    edit(&ui, cx, "orders");
+    assert_eq!(runs_shown(&ui, cx), (true, true), "still as left");
+}
+
+#[gpui_kit::test]
+fn each_edit_tab_has_its_own_opening_and_one_setting(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    edit(&ui, cx, "orders");
+    let orders = front(&ui, cx).expect("front");
+    new_table(&ui, cx);
+    let new = front(&ui, cx).expect("front");
+
+    // The page behind asks: it shows when its tab comes forward.
+    says(cx, &orders, EditSchemaEvent::ShowRuns);
+    assert_eq!(runs_shown(&ui, cx), (false, false), "not over the tab in front");
+    to_tab(&ui, cx, orders.entity_id());
+    assert_eq!(runs_shown(&ui, cx), (true, false));
+    to_tab(&ui, cx, new.entity_id());
+    assert_eq!(runs_shown(&ui, cx), (false, false));
+
+    // The user's choice is for every Edit schema tab.
+    ui.press(cx, "secondary-i");
+    to_tab(&ui, cx, orders.entity_id());
+    assert_eq!(runs_shown(&ui, cx), (true, true));
+}
+
 /// The automation driver's `app_state` lists both schema tabs and says which
 /// is in front.
 #[gpui_kit::test]

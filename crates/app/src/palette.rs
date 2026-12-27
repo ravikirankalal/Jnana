@@ -182,10 +182,18 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     if workspace.upgrade().is_some_and(|ws| !ws.read(cx).front_can_rename(cx)) {
         commands.retain(|c| c.id != "rename-tab");
     }
-    // An Edit schema tab has no Table details to show.
+    // An Edit schema tab has no Table details to show: the pane command is
+    // its own panel's, by that name, or is not there.
     let details_off = workspace.upgrade().is_some_and(|ws| ws.read(cx).details_unavailable());
     if details_off {
-        commands.retain(|c| c.id != "toggle-details");
+        match workspace.upgrade().and_then(|ws| ws.read(cx).page_panel_title(cx)) {
+            Some(title) => {
+                for command in commands.iter_mut().filter(|c| c.id == "toggle-details") {
+                    command.label = title.clone();
+                }
+            }
+            None => commands.retain(|c| c.id != "toggle-details"),
+        }
     }
     // Only while the status bar offers it.
     if let Some(name) = workspace.upgrade().and_then(|ws| ws.read(cx).closed_connection_name(cx)) {

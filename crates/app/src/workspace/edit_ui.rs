@@ -171,6 +171,10 @@ impl Workspace {
             Some(name) => EditSchemaTab::new(connection, schema, name, window, cx),
             None => EditSchemaTab::new_table(connection, schema, window, cx),
         });
+        let share = self.split_share.clone();
+        tab.update(cx, |t, cx| t.set_split_share(share, cx));
+        // The panel's head counts what the page says.
+        cx.observe(&tab, |_, _, cx| cx.notify()).detach();
         let subscription = cx.subscribe_in(&tab, window, |this, tab, event: &EditSchemaEvent, window, cx| {
             let (connection, schema, name) = {
                 let tab = tab.read(cx);
@@ -185,8 +189,7 @@ impl Workspace {
                 EditSchemaEvent::TableChanged { was } => this.on_table_changed(tab, was.clone(), window, cx),
                 EditSchemaEvent::ShowSchema => this.open_schema_tab(connection, schema, name, window, cx),
                 EditSchemaEvent::ShowRows { filter } => this.show_rows_of(connection, schema, name, filter.clone(), window, cx),
-                // Nothing to open until "What runs" stands in the panel.
-                EditSchemaEvent::ShowRuns => {}
+                EditSchemaEvent::ShowRuns => this.open_page_panel(tab.entity_id(), cx),
             }
         });
         self.edit_subscriptions.insert(tab.entity_id(), subscription);
@@ -306,6 +309,7 @@ impl Workspace {
     pub(super) fn forget_edit(&mut self, id: EntityId) {
         self.edits.retain(|(_, t)| t.entity_id() != id);
         self.edit_subscriptions.remove(&id);
+        self.page_opened.remove(&id);
         self.forget_in_bar(id);
         self.conns.clear_other(id.as_u64());
         self.nav.remove(id);
@@ -334,6 +338,9 @@ impl Workspace {
             *entry = (to, new);
         }
         self.edit_subscriptions.remove(&old);
+        if self.page_opened.remove(&old) {
+            self.page_opened.insert(id);
+        }
         for order in self.bar_order.values_mut() {
             for at in order.iter_mut().filter(|at| **at == old) {
                 *at = id;
