@@ -8,7 +8,7 @@
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::{AnyElement, App, ClipboardItem, Context, IntoElement, SharedString, WeakEntity, Window};
+use gpui_kit::{AnyElement, App, ClipboardItem, Context, IntoElement, SharedString, Styled as _, WeakEntity, Window};
 use jnana_db::alter::{Draft, DraftLine, LineState, Offer};
 use jnana_ui::system::{
     DraftCell, DraftRow, DraftSheet, DraftTitle, DraftWidth, OpenCell, PickList, SheetTab, SheetTabs,
