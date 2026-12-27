@@ -9,6 +9,19 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use jnana_ui::{OutputDock, PaneLayout};
 
+/// Phase 38: folding Table details' "Frequently used" is remembered.
+#[gpui_kit::test]
+fn the_fold_of_frequently_used_is_restored(first: &mut TestAppContext, second: &mut TestAppContext) {
+    let _layout = own_layout();
+    let ui = boot_with(first, true);
+    let ws = ui.workspace.clone();
+    ui.act(first, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::FoldFrequentlyUsed(true), window, cx)));
+    let saved = std::fs::read_to_string(config_dir().join("layout.json")).expect("the layout is saved");
+    assert!(saved.contains("\"frequent_folded\": true"), "{saved}");
+    let _next = boot_with(second, false);
+    assert!(second.update(|cx| PaneLayout::global(cx).is_frequent_folded()));
+}
+
 /// Left with no connection open, Jnana starts on Connections even when the
 /// sidebar was hidden.
 #[gpui_kit::test]

@@ -44,6 +44,7 @@ actions!(
         ExplainAnalyze,
         // v2 phase 1 panes (bound by the shell owner).
         ToggleDetails,
+        ChooseDetailsTable,
         ToggleOutput,
         MaximizeOutput,
         DockOutput,
@@ -356,6 +357,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("alt-shift-enter", Box::new(FollowForeignKeyInNewTab), Some(TABLE_GRID_CONTEXT), cx),
         // Panes. ⌘J stays Activity; the output panel hides and shows with ⇧⌘J.
         key_binding("secondary-i", Box::new(ToggleDetails), None, cx),
+        // Table details with its list of tables open. Bound after the kit's
+        // own Ctrl+Shift+I (its debug inspector), so this one answers.
+        key_binding("secondary-shift-i", Box::new(ChooseDetailsTable), None, cx),
         key_binding("secondary-shift-j", Box::new(ToggleOutput), None, cx),
         key_binding("secondary-shift-m", Box::new(MaximizeOutput), None, cx),
         // X11 and Wayland report ⇧\ as "|"; the last binding is the one menus show.
@@ -473,6 +477,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Show Scripts view", Box::new(ShowScriptsView), None),
         ("Refresh sidebar view", Box::new(RefreshSidebar), None),
         ("Toggle table details", Box::new(ToggleDetails), None),
+        ("Choose a table for the details", Box::new(ChooseDetailsTable), None),
         ("Toggle output panel", Box::new(ToggleOutput), None),
         ("Maximize output panel", Box::new(MaximizeOutput), None),
         ("Dock output panel right or bottom", Box::new(DockOutput), None),

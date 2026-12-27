@@ -36,6 +36,7 @@ mod layout_memory;
 mod leaving;
 mod menus;
 mod merge;
+mod table_details;
 #[cfg(all(feature = "mocks", debug_assertions))]
 mod mocks_window;
 mod palette;

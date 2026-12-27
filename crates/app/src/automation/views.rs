@@ -161,6 +161,7 @@ pub(super) fn inspector_read(t: &Target, cx: &mut AsyncApp) -> Res {
             "visible": w.is_inspector_visible(),
             "object": inspector.object().map(|(c, s, n)| json!({ "connection": c.to_string(), "schema": s, "name": n })),
             "from_tab": inspector.from_tab(),
+            "kept": w.details_kept(),
             "tab": tab,
             "blocked": blocked,
             "details": details,

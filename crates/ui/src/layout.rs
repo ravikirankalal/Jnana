@@ -59,6 +59,8 @@ pub struct PaneLayout {
     /// The share of an Edit schema tab's height its lower part has, one for
     /// all; `None`: the default.
     draft_split: Option<f32>,
+    /// Table details' "Frequently used" columns are folded, for all tables.
+    frequent_folded: bool,
 }
 
 impl Default for PaneLayout {
@@ -75,6 +77,7 @@ impl Default for PaneLayout {
             page_panel_visible: false,
             page_panel_width: None,
             draft_split: None,
+            frequent_folded: false,
         }
     }
 }
@@ -178,6 +181,14 @@ impl PaneLayout {
         if let Some(w) = keep(width) {
             self.inspector_width = Some(w);
         }
+    }
+
+    pub fn is_frequent_folded(&self) -> bool {
+        self.frequent_folded
+    }
+
+    pub fn set_frequent_folded(&mut self, folded: bool) {
+        self.frequent_folded = folded;
     }
 
     pub fn is_page_panel_visible(&self) -> bool {

@@ -17,6 +17,7 @@
 //! - `update_ui.rs`: the "Update ready" item and the restart to update.
 //! - `panels_follow.rs`: which side panels follow who works in which tab.
 //! - `side_panel.rs`: what stands at the right edge and whether it is open.
+//! - `details_choice.rs`: which table Table details is about.
 //! - the other children (`connection.rs`, `files.rs`, `terminal_ui.rs`,
 //!   `agent_*_ui.rs`, ...) each own one feature's part of the shell.
 //!
@@ -40,6 +41,7 @@ mod bar_order;
 mod conn_line;
 mod connection;
 mod deciding;
+mod details_choice;
 mod disconnect_ui;
 mod edit_ui;
 mod files;
@@ -97,7 +99,7 @@ use jnana_ui::actions::{
 use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
 use uuid::Uuid;
 
-use jnana_explorer::{Explorer, Inspector};
+use jnana_explorer::{Explorer, Inspector, TableName};
 use jnana_ui::intent::{Intent, TabTarget};
 use jnana_query::txn;
 use jnana_query::{QueryTab, QueryTabEvent, TableTarget};
@@ -128,6 +130,8 @@ pub enum ShellCommand {
     ReopenConnection,
     /// Shows or hides the inspector at the window's right edge (⌘I).
     ToggleDetails,
+    /// Table details with its list of tables open (⌘⇧I).
+    ChooseDetailsTable,
     /// Hides the output panel down to its tab row, or shows it (⇧⌘J).
     ToggleOutput,
     /// Gives the output panel the whole tab, or gives the editor back (⇧⌘M).
@@ -408,6 +412,9 @@ pub struct Workspace {
     /// The table tab last in front on each connection: with a regular tab in
     /// front, the inspector and the sidebar keep showing its table.
     last_table_tab: HashMap<Uuid, EntityId>,
+    /// The table the user chose for Table details, per connection: it stays
+    /// while tabs change. Not kept over a restart (details_choice.rs).
+    chosen_details: HashMap<Uuid, TableName>,
     /// The schema under the pointer in the location row's schema menu, so the
     /// menu's note shows the statement that choice would run.
     schema_hover: Rc<std::cell::RefCell<Option<SharedString>>>,
@@ -545,10 +552,23 @@ impl Workspace {
             Intent::ShowDetails { .. } if self.details_unavailable() => {}
             Intent::ShowDetails { connection, schema, name } => {
                 let (connection, schema, name) = (*connection, schema.clone(), name.clone());
+                // "Table details" on a table is a choice of it.
+                self.choose_details(connection, schema.clone(), name.clone(), cx);
                 self.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
                 self.set_inspector_visible(true, cx);
             }
             Intent::HideDetails => self.set_inspector_visible(false, cx),
+            Intent::ChooseDetails { .. } if self.details_unavailable() => {}
+            Intent::ChooseDetails { connection, schema, name } => {
+                self.choose_details(*connection, schema.clone(), name.clone(), cx);
+                self.sync_table_context(cx);
+            }
+            Intent::FollowTabs { connection } => self.follow_tabs(*connection, cx),
+            Intent::FoldFrequentlyUsed(folded) => {
+                let folded = *folded;
+                PaneLayout::update(cx, |layout| layout.set_frequent_folded(folded));
+                self.inspector.update(cx, |inspector, cx| inspector.set_often_folded(folded, cx));
+            }
             Intent::GoToTab(TabTarget::LastTableTab) => self.go_to_last_table_tab(window, cx),
             Intent::GoToTab(TabTarget::Tab(id)) => self.show_tab(*id, window, cx),
             Intent::InsertText(text) => {
@@ -570,6 +590,8 @@ impl Workspace {
         crate::typing::watch(cx);
         let explorer = cx.new(|cx| Explorer::new(window, cx));
         let inspector = cx.new(|cx| Inspector::new(window, cx));
+        let folded = PaneLayout::global(cx).is_frequent_folded();
+        inspector.update(cx, |inspector, cx| inspector.set_often_folded(folded, cx));
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
         // Phase 21b: the Agent panel's text filter, on its hold line.
         let agent_filter_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Filter steps, SQL, status"));
@@ -671,6 +693,7 @@ impl Workspace {
                     }
                     // 14l: a deleted connection's remembered tabs go too.
                     this.forget_remembered(id, cx);
+                    this.chosen_details.remove(&id);
                     this.persist_session(cx);
                     return;
                 }
@@ -842,6 +865,7 @@ impl Workspace {
             nav: NavHistory::default(),
             unseen: HashSet::new(),
             last_table_tab: HashMap::new(),
+            chosen_details: HashMap::new(),
             schema_hover: Rc::default(),
             rename_subscription: None,
             cursor: (1, 1),
@@ -1315,6 +1339,7 @@ impl Workspace {
         self.sync_page_panel(cx);
         self.save_split(cx);
         let Some(connection) = self.conns.active_id() else {
+            self.sync_details(None, None, cx);
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
             self.sync_scripts(cx);
             return;
@@ -1336,18 +1361,13 @@ impl Workspace {
             },
         };
         let object = target.map(|t| (connection, t.schema().clone(), t.name().clone()));
-        if let Some(object) = object.clone() {
-            self.inspector.update(cx, |inspector, cx| inspector.present(object, from_tab, cx));
-        } else if self.inspector.read(cx).object().is_some_and(|o| o.0 != connection) {
-            // Another connection's table never stays in view: show what this
-            // connection's tree has selected, else nothing.
-            match self.explorer.read(cx).selected_object(cx).filter(|o| o.0 == connection) {
-                Some(selected) => self.inspector.update(cx, |inspector, cx| inspector.present(selected, None, cx)),
-                None => self.inspector.update(cx, |inspector, cx| inspector.clear(cx)),
-            }
-        } else {
-            self.inspector.update(cx, |inspector, cx| inspector.set_from_tab(None, cx));
-        }
+        // With no tab to follow, what this connection's tree has selected.
+        let followed = match &object {
+            Some((_, schema, name)) => Some((schema.clone(), name.clone())),
+            None => self.explorer.read(cx).selected_object(cx).filter(|o| o.0 == connection).map(|(_, schema, name)| (schema, name)),
+        };
+        let followed = followed.map(|(schema, name)| jnana_explorer::TableName { schema, name });
+        self.sync_details(followed, from_tab, cx);
         self.explorer.update(cx, |explorer, cx| explorer.reveal_table(object, cx));
         self.sync_scripts(cx);
     }
@@ -1831,6 +1851,7 @@ impl Workspace {
             ShellCommand::SaveScriptAs => self.save_front(true, window, cx),
             ShellCommand::SaveAll => self.save_all(window, cx),
             ShellCommand::ToggleDetails => self.toggle_inspector(window, cx),
+            ShellCommand::ChooseDetailsTable => self.choose_details_table(window, cx),
             ShellCommand::ToggleOutput => self.update_front(cx, |tab, _, cx| tab.toggle_output(cx), window),
             ShellCommand::MaximizeOutput => self.update_front(cx, |tab, _, cx| tab.toggle_maximize_output(cx), window),
             ShellCommand::DockOutput => self.update_front(cx, |tab, window, cx| tab.toggle_dock(window, cx), window),
@@ -1934,26 +1955,24 @@ impl Workspace {
             return;
         }
         self.show_inspector = visible;
+        // Closing the panel ends this connection's chosen table; the tree's
+        // selection may have moved since it was last told.
+        if !visible && let Some(connection) = self.conns.active_id() {
+            self.chosen_details.remove(&connection);
+        }
+        self.sync_table_context(cx);
         PaneLayout::update(cx, |layout| layout.set_inspector_visible(visible));
         self.panels_chosen(cx);
         self.persist_session(cx);
         cx.notify();
     }
 
-    /// Shows or hides the inspector (⌘I). Opening it with nothing to show
-    /// shows the table selected in the sidebar.
+    /// Shows or hides the inspector (⌘I).
     fn toggle_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.toggle_page_panel(window, cx) {
             return;
         }
-        let show = !self.show_inspector;
-        if show
-            && self.inspector.read(cx).object().is_none()
-            && let Some((connection, schema, name)) = self.explorer.read(cx).selected_object(cx)
-        {
-            self.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
-        }
-        self.set_inspector_visible(show, cx);
+        self.set_inspector_visible(!self.show_inspector, cx);
     }
 
     /// The table tab in front, when its trail has a table before (or after)

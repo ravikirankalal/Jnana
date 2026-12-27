@@ -323,6 +323,24 @@ fn a_panel_the_user_hid_stays_until_the_tab_changes(cx: &mut TestAppContext) {
     assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true));
 }
 
+/// Phase 38: an agent's step never moves Table details off the table the
+/// user chose, nor ends the choice.
+#[gpui_kit::test]
+fn an_agents_step_leaves_the_chosen_table(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| {
+        let chosen = jnana_ui::intent::Intent::ShowDetails { connection: profile().id, schema: "public".into(), name: "customers".into() };
+        ws.update(cx, |ws, cx| ws.handle_intent(&chosen, window, cx));
+    });
+    agent(&ui, cx);
+    pause(cx);
+    open_file(&ui, cx, "details-agent.sql");
+    let about = |cx: &mut TestAppContext| (ui.inspected(cx).0.map(|(_, name)| name), ui.workspace.read_with(cx, |ws, _| ws.details_kept()));
+    assert_eq!(about(cx), (Some("customers".to_string()), true));
+}
+
 #[gpui_kit::test]
 fn connections_chosen_by_hand_stays_while_on_the_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);
