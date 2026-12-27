@@ -13,6 +13,7 @@
 //! than [`PART_KEPT_FOR`] when its tab is opened, Refresh is clicked, or the
 //! connection's schema is reloaded (DDL ran, or the explorer's Refresh).
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, relative, rems,
+    uniform_list,
 };
 use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
@@ -212,6 +214,8 @@ pub struct Inspector {
     /// for replaces the inspector's queued one, so clicking through tables
     /// leaves at most one read running and one queued.
     slot: MetaSlot,
+    #[cfg(any(test, feature = "test-support"))]
+    renders: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -228,6 +232,8 @@ impl Inspector {
                 this.on_schema_changed(connection, cx);
             }),
             cx.subscribe(&ProfileStore::global(cx), |this, profiles, _: &ProfileEvent, cx| {
+                // The DDL tab says how the engine's DDL was made.
+                cx.notify();
                 let Some((id, _, _)) = this.object.clone() else { return };
                 if profiles.read(cx).profile(id).is_none() {
                     this.object = None;
@@ -251,6 +257,8 @@ impl Inspector {
             copied_names: None,
             schemas_seen: HashMap::new(),
             slot: MetaSlot::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            renders: 0,
             _subscriptions: subscriptions,
         }
         .registered(window, cx)
@@ -745,15 +753,24 @@ impl Inspector {
             .into_any_element()
     }
 
+    /// The columns, only the rows in sight built (every row is one height).
     fn render_columns(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
+        uniform_list("inspector-columns", d.columns.len(), cx.processor(|this, range, _, cx| this.column_rows(range, cx)))
+            .size_full()
+            .py(rems(0.375))
+            .into_any_element()
+    }
+
+    fn column_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(d) = self.details().cloned() else { return Vec::new() };
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let entity = cx.entity().downgrade();
         let can_insert = self.can_insert;
-        v_flex()
-            .py(rems(0.375))
-            .children(d.columns.iter().map(|c| {
+        d.columns[range.start.min(d.columns.len())..range.end.min(d.columns.len())]
+            .iter()
+            .map(|c| {
                 let group: SharedString = format!("inspector-col-{}", c.name).into();
                 let name = c.name.clone();
                 let (copy_name, insert_name, click_name) = (name.clone(), name.clone(), name.clone());
@@ -770,6 +787,7 @@ impl Inspector {
                     .test_support()
                     .group(group.clone())
                     .relative()
+                    .w_full()
                     .h(rems(1.75))
                     .px(rems(0.75))
                     .gap_2()
@@ -858,8 +876,9 @@ impl Inspector {
                             _ = insert.update(cx, |this, cx| this.insert_name(&insert_name, cx));
                         }))
                     })
-            }))
-            .into_any_element()
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn block(id: String, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -1040,10 +1059,21 @@ impl Inspector {
     pub fn has_read(&self, part: DetailsPart) -> bool {
         self.has(part)
     }
+
+    /// How often the pane has been drawn.
+    pub fn renders(&self) -> usize {
+        self.renders
+    }
 }
 
 impl Render for Inspector {
+    /// The window keeps this pane's last drawing until the pane notifies
+    /// (`cached`): what is read here must be its own state, or be watched.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.renders += 1;
+        }
         if self.stale {
             self.ensure(cx);
         }
@@ -1083,7 +1113,8 @@ impl Render for Inspector {
             }
             _ => (None, None),
         };
-        let ddl = self.tab == InspectorTab::Ddl && content.is_some();
+        // The DDL editor and the column list scroll themselves.
+        let scrolls_itself = matches!(self.tab, InspectorTab::Ddl | InspectorTab::Columns) && content.is_some();
         v_flex()
             .size_full()
             .min_w_0()
@@ -1095,8 +1126,7 @@ impl Render for Inspector {
             .children(columns_bar)
             .children(message)
             .children(content.map(|content| {
-                if ddl {
-                    // The editor scrolls itself.
+                if scrolls_itself {
                     v_flex().flex_1().min_h_0().child(content).into_any_element()
                 } else {
                     div().id("inspector-body").flex_1().min_h_0().overflow_y_scroll().child(content).into_any_element()

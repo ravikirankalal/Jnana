@@ -272,6 +272,13 @@ impl Workspace {
         let inspector_min = rems(17.5).to_pixels(rem);
         let inspector_max = rems(37.5).to_pixels(rem);
         let restore_card = self.render_restore_card(window, cx);
+        // Table details' last drawing is kept until it changes. Not while the
+        // accessibility tree is read: gpui leaves a reused view's nodes out.
+        let inspector = if window.is_a11y_active() {
+            self.inspector.clone().into_any_element()
+        } else {
+            self.inspector.clone().cached(gpui_kit::StyleRefinement::default().size_full()).into_any_element()
+        };
         let main = v_flex()
             .relative()
             .size_full()
@@ -307,7 +314,7 @@ impl Workspace {
                                         .size_full()
                                         .bg(theme.sidebar)
                                         .text_color(theme.sidebar_foreground)
-                                        .child(self.inspector.clone()),
+                                        .child(inspector),
                                 ),
                         ),
                 ),

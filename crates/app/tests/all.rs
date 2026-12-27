@@ -41,6 +41,7 @@ mod palette;
 mod palette_focus;
 #[cfg(unix)]
 mod panels;
+mod panels_cached;
 mod reconnect;
 mod reporting;
 mod reopen_tabs;
