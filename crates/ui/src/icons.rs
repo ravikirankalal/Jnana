@@ -209,6 +209,9 @@ pub enum AppIcon {
     /// Follow a foreign key to the rows it points to (board
     /// "foreign-keys"): Lucide arrow-right.
     Follow,
+    /// A table's schema tab: its columns and related tables (board
+    /// "schema-map"): Lucide layers.
+    SchemaMap,
 
     // The Agent panel's kind marks (board agent-kinds): what an entry is
     // about, by its own glyph. The rest of the kinds reuse the glyphs above.
@@ -241,7 +244,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 107] = [
+    pub const ALL: [AppIcon; 108] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -336,6 +339,7 @@ impl AppIcon {
         Self::SortDown,
         Self::ColumnFilter,
         Self::Follow,
+        Self::SchemaMap,
         Self::FileCreate,
         Self::FileEdit,
         Self::FileSave,
@@ -519,6 +523,7 @@ impl IconNamed for AppIcon {
             Self::SortDown => Lucide::ArrowDown,
             Self::ColumnFilter => Lucide::Funnel,
             Self::Follow => Lucide::ArrowRight,
+            Self::SchemaMap => Lucide::Layers,
             Self::FileCreate => Lucide::FilePlus,
             Self::FileEdit => Lucide::FilePen,
             Self::FileSave => Lucide::Save,

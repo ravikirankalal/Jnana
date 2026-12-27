@@ -12,6 +12,8 @@
 //! (`DiffTable`), and a grid cell while it is typed into (`OpenCell`), and a
 //! connection string spelled out with its copy button (`AddressLine`), and work
 //! of several steps, step by step: a connect, a scan (`StepLog`).
+//! `SchemaMap` (an experiment, phase 34) draws one table's columns and its
+//! related tables on an isometric grid.
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -37,6 +39,7 @@ mod menu_row;
 mod meta_line;
 mod number_setting;
 mod open_cell;
+mod schema_map;
 mod section_header;
 mod setting_row;
 mod step_log;
@@ -68,6 +71,7 @@ pub use menu_row::MenuRow;
 pub use meta_line::MetaLine;
 pub use number_setting::NumberSetting;
 pub use open_cell::OpenCell;
+pub use schema_map::{MapColumn, MapRelation, SchemaMap, Side as MapSide};
 pub use section_header::SectionHeader;
 pub use setting_row::{InfoMark, SettingGroup, SettingRow};
 pub use step_log::{LogStep, StepLog};
