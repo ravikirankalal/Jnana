@@ -153,7 +153,9 @@ impl Workspace {
                 .iter()
                 .map(|t| jnana_explorer::OpenConnection { id: t.id, tabs: 1 + t.all().count(), current: Some(t.id) == active })
                 .collect();
-            let narrow = jnana_ui::PaneLayout::global(cx).is_sidebar_narrow();
+            // Sooner than the header: its rows share the width with a state
+            // column and a ✕, and "Payroll Production" needs 250 px.
+            let narrow = jnana_ui::PaneLayout::global(cx).sidebar_width().is_some_and(|w| w < px(264.));
             let stale = self.connections_page.update(cx, |page, cx| {
                 page.set_open(open, cx);
                 page.set_narrow(narrow, cx);

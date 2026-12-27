@@ -2652,9 +2652,12 @@ impl Render for Workspace {
                 h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(
                     h_resizable("workspace-split")
                         // Remember the width the user gives the sidebar.
-                        .on_resize(|state, _, cx| {
+                        // It is told once, when the drag is over: a narrow
+                        // panel's shorter words need a drawing of their own.
+                        .on_resize(|state, window, cx| {
                             if let Some(width) = state.read(cx).sizes().first().copied() {
                                 PaneLayout::update(cx, |layout| layout.set_sidebar_width(width));
+                                window.refresh();
                             }
                         })
                         .child(

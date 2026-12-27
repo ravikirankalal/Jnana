@@ -182,15 +182,15 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .px(rems(1.))
         .py(rems(0.8))
         .gap(rems(1.2))
-        .child(part("uc-h-one", "One couldn’t be read", list("uc-one", Told::One, left, "3, 1 not read", cx)))
-        .child(part("uc-h-several", "Several couldn’t be read", list("uc-several", Told::Several, left, "3, 3 not read", cx)))
+        .child(part("uc-h-one", "One couldn’t be read", list("uc-one", Told::One, left, "3 shown, 1 not read", cx)))
+        .child(part("uc-h-several", "Several couldn’t be read", list("uc-several", Told::Several, left, "3 shown, 3 not read", cx)))
         .child(part("uc-h-damaged", "None could be read: the file is damaged", alone("uc-damaged", Told::Damaged, cx)))
         .child(part("uc-h-refused", "None could be read: not allowed", alone("uc-refused", Told::NotAllowed, cx)))
         .child(part("uc-h-kept", "None could be read, a new one saved since", list("uc-kept", Told::KeptBeside, &[ADDED], "1", cx)))
         .child(part("uc-h-full", "Not saved: the disk is full", list("uc-full", Told::DiskFull, &with_added, "3, not saved", cx)))
         .child(part("uc-h-tab-unread", "One couldn’t be read, a tab in front", unread))
         .child(part("uc-h-tab-unsaved", "Not saved, a tab in front", unsaved))
-        .child(part("uc-h-min-several", "Smallest window, several couldn’t be read", small_window("uc-min-several", left, "3, 3 not read", told_list("uc-min-several", Told::Several, left, cx), cx)))
+        .child(part("uc-h-min-several", "Smallest window, several couldn’t be read", small_window("uc-min-several", left, "3 shown, 3 not read", told_list("uc-min-several", Told::Several, left, cx), cx)))
         .child(part(
             "uc-h-min-refused",
             "Smallest window, not saved: not allowed",
