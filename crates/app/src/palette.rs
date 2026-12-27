@@ -187,7 +187,7 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     let details_off = workspace.upgrade().is_some_and(|ws| ws.read(cx).details_unavailable());
     if details_off {
         commands.retain(|c| c.id != "choose-details");
-        matchworkspace.upgrade().and_then(|ws| ws.read(cx).page_panel_title(cx)) {
+        match workspace.upgrade().and_then(|ws| ws.read(cx).page_panel_title(cx)) {
             Some(title) => {
                 for command in commands.iter_mut().filter(|c| c.id == "toggle-details") {
                     command.label = title.clone();
