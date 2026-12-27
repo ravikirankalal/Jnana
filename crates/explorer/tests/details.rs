@@ -1,0 +1,319 @@
+//! Headless tests of Table details (docs/PHASE38.md) through the drawn panel:
+//! a chosen table that stays, the list of tables, parts read only when shown,
+//! a failed read, no connection, a dropped table, Frequently used, keys,
+//! comments and Copy all names. A simulated connection; no database.
+//!
+//! Run: `cargo test -p jnana-explorer --test details`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, TestAppContext, WindowBounds, WindowOptions, px, size};
+use jnana_connections::{ConnectionRegistry, ProfileStore, StatementLog};
+use jnana_db::{ColumnInfo, ConnectionProfile, ConstraintInfo, ConstraintKind, DbObject, DetailsPart, Engine, FakeMeta, ObjectKind, TableDetails};
+use jnana_explorer::{DetailsContext, Inspector, Intent, TableName};
+use uuid::Uuid;
+
+/// Settings and History in a temporary directory of this test process.
+fn config_dir() {
+    static DIR: OnceLock<()> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("jnana-details-tests-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create the test config dir");
+        // SAFETY: set once, before any App of this process reads them.
+        unsafe {
+            std::env::set_var("JNANA_CONFIG_DIR", &dir);
+            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            std::env::set_var("JNANA_NO_DISCOVERY", "1");
+            std::env::set_var("JNANA_NO_SESSION", "1");
+            std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
+        }
+    });
+}
+
+fn object(name: &str) -> DbObject {
+    DbObject { schema: "public".into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None }
+}
+
+fn named(name: &str) -> TableName {
+    TableName { schema: "public".into(), name: name.to_string().into() }
+}
+
+fn column(name: &str) -> ColumnInfo {
+    ColumnInfo {
+        name: name.into(),
+        data_type: "integer".into(),
+        nullable: false,
+        primary_key: false,
+        foreign_key: false,
+        default: None,
+        bind_type: None,
+        generated: false,
+        comment: None,
+    }
+}
+
+struct Pane {
+    window: AnyWindowHandle,
+    inspector: Entity<Inspector>,
+    fake: Arc<FakeMeta>,
+    id: Uuid,
+    intents: Rc<RefCell<Vec<Intent>>>,
+}
+
+/// A window with the panel over a PostgreSQL connection holding `tables`.
+fn boot(cx: &mut TestAppContext, tables: &[&str]) -> Pane {
+    config_dir();
+    cx.executor().allow_parking();
+    let mut profile = ConnectionProfile::new(Engine::Postgres);
+    profile.name = "shop (test)".into();
+    let id = profile.id;
+    let objects: Vec<DbObject> = tables.iter().map(|name| object(name)).collect();
+    let fake = cx.update(|cx| {
+        gpui_kit::init(cx);
+        jnana_ui::init(cx);
+        jnana_connections::init(cx);
+        jnana_explorer::init(cx);
+        ProfileStore::global(cx).update(cx, |s, cx| s.save(profile, cx));
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.simulate_session(id, cx);
+            let fake = r.simulate_metadata(id);
+            fake.set_objects(objects);
+            fake.release();
+            r.set_active_for_test(id, cx);
+            fake
+        })
+    });
+    let (window, inspector) = cx.update(|cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(390.), px(800.))))),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Inspector::new(window, cx))).expect("open the test window")
+    });
+    let intents = Rc::new(RefCell::new(Vec::new()));
+    let sink = intents.clone();
+    cx.update(|cx| {
+        cx.subscribe(&inspector, move |_, intent: &Intent, _| sink.borrow_mut().push(intent.clone())).detach();
+    });
+    Pane { window: window.into(), inspector, fake, id, intents }
+}
+
+impl Pane {
+    fn act(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App)) {
+        cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            f(window, cx)
+        })
+        .expect("window is open");
+        cx.run_until_parked();
+    }
+
+    fn sync(&self, cx: &mut TestAppContext, chosen: Option<&str>, followed: &str, front: Option<&str>) {
+        let context = DetailsContext {
+            connection: self.id,
+            chosen: chosen.map(named),
+            followed: Some(named(followed)),
+            from_tab: None,
+            front_table: front.map(named),
+            open: front.map(named).into_iter().collect(),
+        };
+        cx.update(|cx| self.inspector.update(cx, |i, cx| i.sync(Some(context), cx)));
+        self.act(cx, |_, _| {});
+    }
+
+    fn loaded(&self, cx: &mut TestAppContext, details: TableDetails) {
+        cx.update(|cx| self.inspector.update(cx, |i, cx| i.show_loaded(self.id, details, cx)));
+        self.act(cx, |_, _| {});
+    }
+
+    fn there(&self, cx: &mut TestAppContext, id: &str) -> bool {
+        let id = ElementId::Name(id.to_string().into());
+        let mut found = false;
+        self.act(cx, |window, _| found = window.try_find(id).is_some());
+        found
+    }
+
+    /// Waits for what the fake answers on its own thread.
+    fn wait(&self, cx: &mut TestAppContext, id: &str) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !self.there(cx, id) {
+            assert!(Instant::now() < until, "{id} never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn said(&self, cx: &mut TestAppContext, id: &str) -> String {
+        let id = ElementId::Name(id.to_string().into());
+        let mut said = String::new();
+        self.act(cx, |window, _| {
+            let found = window.find(id);
+            said = found.label().or_else(|| found.value()).unwrap_or_default().to_string();
+        });
+        said
+    }
+
+    fn click(&self, cx: &mut TestAppContext, id: &str) {
+        let id = ElementId::Name(id.to_string().into());
+        self.act(cx, |window, cx| window.click(id, cx));
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    fn told(&self) -> Vec<Intent> {
+        self.intents.borrow().clone()
+    }
+}
+
+fn orders(columns: usize) -> TableDetails {
+    let mut details = TableDetails::empty("public", "orders", ObjectKind::Table);
+    details.columns = (0..columns).map(|n| column(&format!("c{n}"))).collect();
+    details
+}
+
+#[gpui_kit::test]
+fn a_chosen_table_stays_and_says_so_until_tabs_are_followed_again(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders", "customers"]);
+    pane.sync(cx, None, "orders", Some("orders"));
+    assert!(!pane.there(cx, "inspector-why") && !pane.there(cx, "inspector-open-rows"), "plain: the front tab's own");
+    pane.sync(cx, Some("customers"), "orders", Some("orders"));
+    assert_eq!(pane.said(cx, "inspector-why"), "Stays on customers. The tab in front is orders.");
+    assert!(pane.there(cx, "inspector-open-rows"));
+    assert!(pane.inspector.read_with(cx, |i, _| i.kept()));
+    pane.click(cx, "inspector-follow");
+    assert_eq!(pane.told(), vec![Intent::FollowTabs { connection: pane.id }]);
+}
+
+#[gpui_kit::test]
+fn the_list_is_walked_with_the_arrows_and_enter_chooses(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders", "customers", "couriers"]);
+    pane.sync(cx, None, "orders", Some("orders"));
+    pane.click(cx, "inspector-header-choose");
+    pane.wait(cx, "inspector-choice-0");
+    pane.act(cx, |window, cx| window.input("cou", cx));
+    pane.press(cx, "enter");
+    let chosen = Intent::ChooseDetails { connection: pane.id, schema: "public".into(), name: "couriers".into() };
+    assert_eq!(pane.told(), vec![chosen]);
+    assert!(!pane.there(cx, "inspector-list"), "the list closes");
+    pane.click(cx, "inspector-header-choose");
+    pane.press(cx, "escape");
+    assert!(!pane.there(cx, "inspector-list"));
+}
+
+#[gpui_kit::test]
+fn five_thousand_tables_are_listed_by_the_lines_in_sight(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..5_000).map(|n| format!("t{n:05}")).collect();
+    let tables: Vec<&str> = names.iter().map(String::as_str).collect();
+    let pane = boot(cx, &tables);
+    pane.sync(cx, None, "t00000", None);
+    pane.click(cx, "inspector-header-choose");
+    pane.wait(cx, "inspector-choice-1");
+    assert!(!pane.there(cx, "inspector-choice-200"), "only the lines in sight are built");
+}
+
+#[gpui_kit::test]
+fn a_part_is_read_when_it_is_first_shown(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    pane.sync(cx, None, "orders", None);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !pane.inspector.read_with(cx, |i, _| i.has_read(DetailsPart::Columns)) {
+        assert!(Instant::now() < until, "the columns never came");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    assert!(!pane.inspector.read_with(cx, |i, _| i.has_read(DetailsPart::Indexes) || i.has_read(DetailsPart::Ddl)));
+    assert!(pane.fake.started().iter().any(|read| read == "public.orders"));
+}
+
+#[gpui_kit::test]
+fn a_failed_read_says_what_and_tries_again(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    pane.fake.lose_connection();
+    pane.sync(cx, None, "orders", None);
+    pane.wait(cx, "inspector-failed-error");
+    assert_eq!(pane.said(cx, "inspector-failed-error"), "Couldn’t read the columns of orders");
+    pane.click(cx, "inspector-failed-fix");
+    let until = Instant::now() + Duration::from_secs(5);
+    while pane.there(cx, "inspector-failed-error") || pane.there(cx, "inspector-loading") {
+        assert!(Instant::now() < until, "the read never came back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+fn with_no_connection_the_panel_offers_to_connect(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    let elsewhere = Uuid::new_v4();
+    let context = DetailsContext { connection: elsewhere, chosen: None, followed: Some(named("orders")), from_tab: None, front_table: None, open: Vec::new() };
+    cx.update(|cx| pane.inspector.update(cx, |i, cx| i.sync(Some(context), cx)));
+    pane.click(cx, "inspector-connect");
+    assert_eq!(pane.told(), vec![Intent::OpenConnection(elsewhere)]);
+}
+
+#[gpui_kit::test]
+fn a_chosen_table_that_was_dropped_is_said(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    pane.sync(cx, None, "orders", None);
+    pane.click(cx, "inspector-header-choose");
+    pane.wait(cx, "inspector-choice-0");
+    pane.press(cx, "escape");
+    pane.sync(cx, Some("legacy"), "orders", None);
+    pane.wait(cx, "inspector-gone-follow");
+}
+
+#[gpui_kit::test]
+fn the_columns_used_most_stand_on_top_and_fold(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    let history = cx.update(|cx| StatementLog::global(cx).read(cx).history()).expect("history");
+    for _ in 0..2 {
+        history.record_column_use(pane.id, "public", "orders", &["c7".to_string()]);
+    }
+    history.record_column_use(pane.id, "public", "orders", &["c3".to_string(), "gone".to_string()]);
+    history.flush();
+    pane.loaded(cx, orders(14));
+    pane.wait(cx, "inspector-used-c7");
+    assert!(pane.there(cx, "inspector-used-c3") && !pane.there(cx, "inspector-used-gone"));
+    pane.click(cx, "inspector-often");
+    assert!(!pane.there(cx, "inspector-used-c7"), "folded");
+    assert!(pane.there(cx, "inspector-all"));
+    assert_eq!(pane.told(), vec![Intent::FoldFrequentlyUsed(true)]);
+}
+
+#[gpui_kit::test]
+fn a_foreign_key_shows_where_it_leads_and_goes_there(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders", "customers"]);
+    let mut details = orders(2);
+    details.columns[1].name = "customer_id".into();
+    details.columns[1].comment = Some("Who ordered".into());
+    details.comment = Some("One line per order".into());
+    details.constraints = vec![ConstraintInfo {
+        name: "orders_customer_fk".into(),
+        kind: ConstraintKind::ForeignKey,
+        columns: vec!["customer_id".into()],
+        definition: "FOREIGN KEY (customer_id) REFERENCES customers(id)".into(),
+        references: Some("customers(id)".into()),
+        on_delete: Some("CASCADE".into()),
+    }];
+    pane.loaded(cx, details);
+    pane.click(cx, "inspector-col-customer_id");
+    assert!(pane.there(cx, "inspector-in-hand"));
+    assert_eq!(pane.said(cx, "inspector-table-comment"), "Comment: One line per order");
+    pane.click(cx, "inspector-col-customer_id-leads");
+    let chosen = Intent::ChooseDetails { connection: pane.id, schema: "public".into(), name: "customers".into() };
+    assert_eq!(pane.told(), vec![chosen]);
+}
+
+#[gpui_kit::test]
+fn two_hundred_columns_are_filtered_and_copied(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    pane.loaded(cx, orders(200));
+    assert!(!pane.there(cx, "inspector-col-c199"), "only the lines in sight are built");
+    pane.click(cx, "inspector-copy-names");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    assert!(copied.starts_with("c0, c1, ") && copied.ends_with("c199"));
+}

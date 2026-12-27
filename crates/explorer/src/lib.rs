@@ -48,7 +48,7 @@ use jnana_ui::{tab_icon, tab_icon_box, AppIcon, AppPrefs, PanelBar, PanelFilter,
 use jnana_connections::SessionKey;
 use uuid::Uuid;
 
-pub use inspector::{InspectedObject, Inspector};
+pub use inspector::{DetailsContext, InspectedObject, Inspector, TableName};
 pub use jnana_ui::intent::Intent;
 use model::{Query, SchemaGroup};
 type Snapshot = jnana_connections::SchemaSnapshot;

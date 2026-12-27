@@ -1,6 +1,6 @@
 # Phase 38: Table details
 
-Board `table-details` (`crates/mocks/src/table_details.rs`). **Waits for the user.** Every state on it can be used; nothing is read from a server.
+Board `table-details` (`crates/mocks/src/table_details.rs`). **Approved 27 Dec 2026** (the user: "mocks are approved") and built. Every state on the board can be used; nothing is read from a server.
 
 The user, 27 Dec 2026:
 
@@ -80,8 +80,8 @@ One idea: **the panel can be walked.** A foreign key shows where it leads and go
 - New: `ColumnRow`, `ColumnsHeading`, `LeadsTo` (`rows/column_row.rs`); `ObjectHead` (`chrome/object_head.rs`); `FindList` (`chrome/find_list.rs`), since `PickList` belongs to a cell, has no field and builds every line.
 - Used as they are: `Band`, `FactList`, `ListRow`, `ObjectMark`, `EmptyState`, `ErrorNote`, `ExactText`.
 
-## To build, once approved
+## Built
 
-- `inspector.rs` in parts: head and list of tables, columns, keys, DDL; the shell's `sync_table_context` keeps a choice per connection.
-- ⌘⇧I, the palette's command, the shortcut list in `CLAUDE.md`; the fold in `PaneLayout`; comments in the three reads.
-- `docs/DESIGN.md`, `docs/HLD.html`.
+- `crates/explorer/src/inspector.rs` and `inspector/` (head and why line, list of tables, columns, keys, DDL). The shell tells the panel what the tabs stand on (`Inspector::sync`, `DetailsContext`) and keeps a choice per connection; the panel asks it with `Intent`s (`ChooseDetails`, `FollowTabs`, `FoldFrequentlyUsed`).
+- ⌘⇧I, the palette's command, the fold in `PaneLayout` (the shell); comments in the three reads (`jnana-db`).
+- Decided while building: the table's comment is one line at the foot over rows and size (whole under the pointer); a generated column's expression is "Computed" at the foot; the filter's ↑ ↓ walk the list, ↵ does what a double-click does, Esc empties it and then gives the keyboard back.
