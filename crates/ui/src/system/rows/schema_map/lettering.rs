@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use gpui_kit::{FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point, Window, point, px};
+use gpui_kit::{FillOptions, FillRule, PathBuilder, PathStyle, Pixels, Point, point, px};
 use ttf_parser::{Face, OutlineBuilder};
 
 /// From a line's middle down to its baseline, as a share of its size: half
@@ -128,10 +128,14 @@ pub(super) fn fit(text: &str, size: f32, room: f32) -> (String, f32) {
     (format!("{}…", kept.trim_end()), size)
 }
 
-/// Draws `text`, the middle of its left end at `start`, going down by `lean`
-/// for each pixel to the right. One path for the whole line.
-pub(super) fn draw(text: &str, size: f32, start: Point<Pixels>, lean: f32, color: Hsla, window: &mut Window) {
-    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
+/// A path to put lines of one colour in.
+pub(super) fn page() -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }))
+}
+
+/// Puts `text` in `path`, the middle of its left end at `start`, going down by
+/// `lean` for each pixel to the right.
+pub(super) fn write(text: &str, size: f32, start: Point<Pixels>, lean: f32, path: &mut PathBuilder) {
     let (unit, down) = (unit(size), size * TO_BASELINE);
     let mut along = 0.;
     for letter in text.chars().filter_map(letter) {
@@ -149,8 +153,5 @@ pub(super) fn draw(text: &str, size: f32, start: Point<Pixels>, lean: f32, color
             }
         }
         along += letter.advance;
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
     }
 }

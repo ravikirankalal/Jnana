@@ -8,6 +8,7 @@
 //! Not here: who stands where (`arrange`), saying any of it (`view`).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Context, SharedString, Task};
@@ -180,7 +181,7 @@ impl SchemaTab {
         let table = self.table();
         if let (Some(columns), Some(out), Some(opened)) = (&self.facts.columns.value, &self.facts.out, &self.facts.opened) {
             let into = self.facts.into.as_deref().unwrap_or_default();
-            self.relations = arrange(&table, columns, out, into, self.facts.into_all, opened, &mut self.places);
+            self.relations = Rc::new(arrange(&table, columns, out, into, self.facts.into_all, opened, &mut self.places));
             self.read_neighbours(cx);
         }
         cx.notify();

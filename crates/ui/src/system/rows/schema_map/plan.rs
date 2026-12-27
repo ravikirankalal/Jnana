@@ -21,7 +21,7 @@ use std::collections::HashSet;
 
 use gpui_kit::SharedString;
 
-use super::{MapColumn, MapRead, MapRelation, SchemaMap, Side, column_names};
+use super::{MapColumn, MapRead, MapRelation, MapTable, Side, column_names};
 
 /// Half a cell's width in design pixels: a cell is 32 by 16.
 pub(super) const CELL: f32 = 16.;
@@ -201,6 +201,8 @@ pub(super) struct Other {
     /// Its place in the side's list; `None` for the rest.
     pub which: Option<usize>,
     pub block: Block,
+    /// It and its keys, as a screen reader names it.
+    pub said: SharedString,
 }
 
 pub(super) struct Line {
@@ -252,6 +254,9 @@ pub(super) struct Plan {
     /// each line, in design pixels.
     pub notes: Vec<((f32, f32), SharedString)>,
     pub scrolls: bool,
+    /// The table and the columns in sight, for a screen reader.
+    pub said_of_main: SharedString,
+    pub said_of_columns: SharedString,
     /// Half the map's width and height: the table is always in the middle.
     pub half: (f32, f32),
 }
@@ -289,11 +294,20 @@ const RIGHT: [Place; PLACES] = [
 const ROUND: [Cell; 5] = [(-2, 0), (-2, -12), (-12, -12), (-12, -2), (0, -2)];
 
 impl Plan {
-    pub fn new(map: &SchemaMap, top: usize, chosen: Option<(Side, usize)>) -> Self {
+    pub fn new(map: &MapTable, top: usize, chosen: Option<(Side, usize)>) -> Self {
         let relation = chosen.and_then(|(side, ix)| Some((side, map.side(side).get(ix)?)));
         let lit: Vec<&str> = relation.iter().flat_map(|(side, r)| r.keys.iter().flat_map(move |k| column_names(side.here(k)))).collect();
         let main = main_block(map, top, &lit);
-        let mut plan = Self { main, others: Vec::new(), lines: Vec::new(), notes: Vec::new(), scrolls: map.columns.len() > ALL_COLUMNS, half: (0., 0.) };
+        let mut plan = Self {
+            main,
+            others: Vec::new(),
+            lines: Vec::new(),
+            notes: Vec::new(),
+            scrolls: map.columns.len() > ALL_COLUMNS,
+            said_of_main: map.stack_said(top).into(),
+            said_of_columns: map.columns_said(top).into(),
+            half: (0., 0.),
+        };
         for side in [Side::Out, Side::In] {
             plan.add_side(map, side, chosen);
         }
@@ -344,7 +358,7 @@ impl Plan {
         Some(format!("{}.{} {}", block.name, layer.left, layer.right).trim_end().to_string())
     }
 
-    fn add_side(&mut self, map: &SchemaMap, side: Side, chosen: Option<(Side, usize)>) {
+    fn add_side(&mut self, map: &MapTable, side: Side, chosen: Option<(Side, usize)>) {
         let relations = map.side(side);
         let (shown, more) = placed(relations.len());
         let mut blocks: Vec<(Option<usize>, Block)> =
@@ -362,7 +376,12 @@ impl Plan {
             }
             let (from, to) = if side == Side::Out { (&self.main, &block) } else { (&block, &self.main) };
             self.lines.push(Line::new(Some((side, which)), &way, from, to));
-            self.others.push(Other { side, which, block });
+            let said = match which {
+                Some(ix) => map.said(side, ix),
+                None if side == Side::Out => format!("{more} more tables that it points to: show the list"),
+                None => format!("{more} more tables that point to it: show the list"),
+            };
+            self.others.push(Other { side, which, block, said: said.into() });
         }
     }
 
@@ -386,7 +405,7 @@ impl Plan {
 }
 
 /// "8 columns, 5 relations".
-fn summary(map: &SchemaMap) -> SharedString {
+fn summary(map: &MapTable) -> SharedString {
     let relations = map.out.iter().chain(&map.into).map(|r| r.keys.len()).sum::<usize>() + map.itself.len();
     let relations = match (map.relations_unread(), relations) {
         (Some(why), _) => why.to_string(),
@@ -399,7 +418,7 @@ fn summary(map: &SchemaMap) -> SharedString {
 
 /// The table's own block; a table with many columns has words over and under
 /// the ones in sight.
-fn main_block(map: &SchemaMap, top: usize, lit: &[&str]) -> Block {
+fn main_block(map: &MapTable, top: usize, lit: &[&str]) -> Block {
     let total = map.columns.len();
     let (first, shown) = window_of(total, top);
     let scrolls = total > ALL_COLUMNS;
@@ -506,7 +525,7 @@ mod tests {
     fn everything_stands_on_the_grids_crossings() {
         for columns in [1, 2, 8, 14, 200] {
             let names = (0..columns).map(|n| MapColumn::new(format!("c{n}"), "text"));
-            let map = SchemaMap::new("map", "t").columns(names).points_to_itself("c0", "c0");
+            let map = MapTable::new("t").columns(names).points_to_itself("c0", "c0");
             let map = (0..7).fold(map, |map, n| {
                 let other = MapRelation::new(format!("o{n}")).columns((0..n).map(|c| MapColumn::new(format!("c{c}"), "text"))).key("c0", "c0");
                 map.points_to(other.clone()).pointed_to_by(other)

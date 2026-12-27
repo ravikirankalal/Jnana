@@ -352,6 +352,17 @@ fn the_tabs_keys_move_the_map_and_its_place_is_kept(cx: &mut TestAppContext) {
     t.frames();
     let moved = left(&mut t);
     assert!(moved < before - px(50.));
+    // Moving makes nothing again; reading again does.
+    let table = |t: &mut Orders| t.tab.read_with(&t.vcx, |tab, _| tab.made.as_ref().map(|(_, table)| table.clone()).expect("the map's table"));
+    let drawn = table(&mut t);
+    t.vcx.simulate_keystrokes("down");
+    t.frames();
+    assert!(Rc::ptr_eq(&drawn, &table(&mut t)), "the same table is drawn again");
+    t.vcx.simulate_keystrokes("up");
+    t.frames();
+    t.refresh();
+    t.wait_for("schema-map-out-0");
+    assert!(!Rc::ptr_eq(&drawn, &table(&mut t)), "what was read again is drawn");
     t.click("schema-as-list");
     assert!(t.there("schema-list"));
     t.click("schema-as-map");

@@ -4,16 +4,21 @@
 //!
 //! Not here: reading (`read`), places (`arrange`), drawing (`view`, `list`).
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Subscription, Window,
 };
 use jnana_connections::{ConnectionRegistry, ForeignKeys};
-use jnana_ui::system::{MapPlace, MapSide, PanelFilter};
+use jnana_db::ColumnInfo;
+use jnana_ui::system::{MapPlace, MapSide, MapTable, PanelFilter};
 use uuid::Uuid;
 
 use crate::arrange::{Places, Related, Relations};
 use crate::read::Facts;
+use crate::view::MadeFrom;
 
 /// What the tab asks the window to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +29,16 @@ pub enum SchemaTabEvent {
     ShowRows,
 }
 
+/// A column's name and type.
+pub(crate) type NameAndType = (SharedString, SharedString);
+
+/// What was looked for, in which columns, and what was found.
+struct Matched {
+    query: String,
+    columns: Arc<Vec<ColumnInfo>>,
+    found: Rc<[NameAndType]>,
+}
+
 pub struct SchemaTab {
     connection: Uuid,
     schema: SharedString,
@@ -32,7 +47,10 @@ pub struct SchemaTab {
     /// Drawn once: nothing is read before.
     pub(crate) drawn: bool,
     pub(crate) facts: Facts,
-    pub(crate) relations: Relations,
+    /// Another `Rc` whenever they are arranged again.
+    pub(crate) relations: Rc<Relations>,
+    /// The map's table, and what it was made from.
+    pub(crate) made: Option<(MadeFrom, Rc<MapTable>)>,
     pub(crate) places: Places,
     /// The user chose the list.
     pub(crate) as_list: bool,
@@ -42,6 +60,8 @@ pub struct SchemaTab {
     pub(crate) search: Entity<InputState>,
     /// Which of the columns that match is shown.
     pub(crate) found: usize,
+    /// The last answer of `matches`.
+    matched: Option<Matched>,
     /// The list's row the keyboard is on, and its scroll.
     pub(crate) picked: Option<usize>,
     pub(crate) scroll: ScrollHandle,
@@ -90,7 +110,9 @@ impl SchemaTab {
             focus,
             drawn: false,
             facts: Facts::default(),
-            relations: Relations::default(),
+            relations: Rc::default(),
+            made: None,
+            matched: None,
             places: Places::default(),
             as_list: false,
             place,
@@ -177,10 +199,20 @@ impl SchemaTab {
         (!typed.is_empty() && self.find.read(cx).is_open(cx)).then_some(typed)
     }
 
-    /// The columns whose names hold what is looked for, in the table's order.
-    pub(crate) fn matches(&self, cx: &gpui_kit::App) -> Vec<&jnana_db::ColumnInfo> {
-        let (Some(query), Some(columns)) = (self.query(cx), &self.facts.columns.value) else { return Vec::new() };
-        columns.iter().filter(|c| c.name.to_lowercase().contains(&query)).collect()
+    /// The columns whose names hold what is looked for, with their types, in
+    /// the table's order. Looked for again only for other words or columns.
+    pub(crate) fn matches(&mut self, cx: &gpui_kit::App) -> Rc<[NameAndType]> {
+        let (Some(query), Some(columns)) = (self.query(cx), &self.facts.columns.value) else { return Rc::default() };
+        if let Some(last) = &self.matched
+            && last.query == query
+            && Arc::ptr_eq(&last.columns, columns)
+        {
+            return last.found.clone();
+        }
+        let matching = columns.iter().filter(|c| c.name.to_lowercase().contains(&query));
+        let found: Rc<[NameAndType]> = matching.map(|c| (c.name.clone().into(), c.data_type.clone().into())).collect();
+        self.matched = Some(Matched { query, columns: columns.clone(), found: found.clone() });
+        found
     }
 
     pub(crate) fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

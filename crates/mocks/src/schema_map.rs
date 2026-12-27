@@ -36,7 +36,7 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::system::{Caption, EmptyState, IconButton, ListRow, MapColumn, MapRead, MapRelation, SchemaMap, SectionHeader};
+use jnana_ui::system::{Caption, EmptyState, IconButton, ListRow, MapColumn, MapRead, MapRelation, MapTable, SchemaMap, SectionHeader};
 use jnana_ui::{ACTIVE_TAB_LINE, AppIcon, TAB_HEIGHT, TabKind, tab_close_button, tab_kind_icon, tab_label, tab_prefix};
 
 use crate::{Board, EntryPoint};
@@ -246,20 +246,24 @@ fn relation((name, keys): Rel) -> MapRelation {
     keys.iter().fold(MapRelation::new(name).columns(columns.iter().map(column)), |relation, (from, to)| relation.key(*from, *to))
 }
 
-fn map(id: &'static str, table: &Table) -> SchemaMap {
-    let map = SchemaMap::new(id, table.name).columns(table.columns.iter().map(column));
+fn drawn(table: &Table) -> MapTable {
+    let map = MapTable::new(table.name).columns(table.columns.iter().map(column));
     let map = table.out.iter().fold(map, |map, r| map.points_to(relation(*r)));
     table.into.iter().fold(map, |map, r| map.pointed_to_by(relation(*r)))
 }
 
+fn map(id: &'static str, table: &Table) -> SchemaMap {
+    SchemaMap::new(id, drawn(table))
+}
+
 /// `budget_lines`: exactly 200 columns, its two foreign keys far apart.
-fn budget_lines(id: &'static str) -> SchemaMap {
+fn budget_lines() -> MapTable {
     let months = |from: usize, to: usize| {
         (from..=to).flat_map(|m| MONTHLY.iter().map(move |what| MapColumn::new(format!("m{m:02}_{what}"), "numeric(14,2)")))
     };
     let first = [MapColumn::new("id", "bigint").primary(), MapColumn::new("cost_centre_id", "bigint"), MapColumn::new("year", "smallint")];
     let last = [("currency", "char(3)"), ("status", "text"), ("created_at", "timestamptz"), ("updated_at", "timestamptz")];
-    SchemaMap::new(id, "budget_lines")
+    MapTable::new("budget_lines")
         .columns(first)
         .columns(months(1, 6))
         .columns([MapColumn::new("reviewer_id", "integer")])
@@ -389,17 +393,17 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                 "sm-s3",
                 "200 columns",
                 "employees is chosen, its column stands on the plane",
-                pane(budget_lines("sm-budget").starts_at(94).choosing("employees"), Some(52.5), 36.5),
+                pane(SchemaMap::new("sm-budget", budget_lines()).starts_at(94).choosing("employees"), Some(52.5), 36.5),
             ),
             div().flex_1().min_w_0().child(section("sm-s4", "43 related tables, as the list", "", many.into_any_element())).into_any_element(),
         ]))
         .child(row([
-            section("sm-s5", "Points to itself, and two keys of one table", "", pane(map("sm-employees", &EMPLOYEES).points_to_itself("manager_id", "id"), Some(52.5), 36.5)),
+            section("sm-s5", "Points to itself, and two keys of one table", "", pane(SchemaMap::new("sm-employees", drawn(&EMPLOYEES).points_to_itself("manager_id", "id")), Some(52.5), 36.5)),
             v_flex()
                 .flex_none()
                 .gap_4()
                 .child(section("sm-s6", "No relations", "", pane(map("sm-currencies", &CURRENCIES), Some(20.5), 20.5)))
-                .child(section("sm-s8", "Keys still being read", "", pane(map("sm-reading", &CURRENCIES).relations_read(MapRead::Reading), Some(20.5), 20.5)))
+                .child(section("sm-s8", "Keys still being read", "", pane(SchemaMap::new("sm-reading", drawn(&CURRENCIES).relations_read(MapRead::Reading)), Some(20.5), 20.5)))
                 .into_any_element(),
         ]))
         .child(section("sm-s7", "The table was dropped", "", dropped()))

@@ -71,7 +71,7 @@ pub use menu_row::MenuRow;
 pub use meta_line::MetaLine;
 pub use number_setting::NumberSetting;
 pub use open_cell::OpenCell;
-pub use schema_map::{MapColumn, MapPlace, MapRead, MapRelation, SchemaMap, Side as MapSide};
+pub use schema_map::{MapColumn, MapPlace, MapRead, MapRelation, MapTable, SchemaMap, Side as MapSide};
 pub use section_header::SectionHeader;
 pub use setting_row::{InfoMark, SettingGroup, SettingRow};
 pub use step_log::{LogStep, StepLog};

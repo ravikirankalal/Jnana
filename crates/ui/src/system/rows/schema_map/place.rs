@@ -14,13 +14,14 @@
 //! Not here: the numbers of moving and zooming (`sight`), what is drawn
 //! (`paint`), the elements that hear these events (`schema_map`).
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Bounds, Context, FocusHandle, Keystroke, Pixels, Point, ScrollEvent, SharedString, TouchPhase, point, px};
 
-use super::Side;
-use super::plan::{LAYER, Pointed, WINDOW};
+use super::plan::{LAYER, Plan, Pointed, WINDOW};
 use super::sight::{Frame, LEAST, MOST, Pane, Sight, WORDS, Wanted};
+use super::{MapTable, Side};
 
 /// How far the pointer goes, in pixels, before a press is a drag.
 const DRAG: f32 = 4.;
@@ -111,9 +112,63 @@ pub struct MapPlace {
     pub(super) plane_focus: FocusHandle,
     /// What had the keyboard at the last draw.
     pub(super) had_focus: Option<SharedString>,
+    planned: Option<Planned>,
+    looked: Option<Looked>,
+    /// How often a plan was made, for the test that moving makes none.
+    #[cfg(test)]
+    pub(super) plans: usize,
+}
+
+/// The last plan and all it was made from. A `MapTable` never changes, and it
+/// is held here, so the same `Rc` is the same table: nothing can be out of
+/// date without one of these being another.
+struct Planned {
+    table: Rc<MapTable>,
+    top: usize,
+    chosen: Option<(Side, usize)>,
+    plan: Rc<Plan>,
+}
+
+/// The column last looked for in a table, and which it is.
+struct Looked {
+    table: Rc<MapTable>,
+    name: SharedString,
+    at: Option<usize>,
 }
 
 impl MapPlace {
+    /// The plan of `table` with the columns from `top` in sight; the last one
+    /// where it was made from the same.
+    pub(super) fn plan(&mut self, table: &Rc<MapTable>, top: usize, chosen: Option<(Side, usize)>) -> Rc<Plan> {
+        if let Some(last) = &self.planned
+            && Rc::ptr_eq(&last.table, table)
+            && (last.top, last.chosen) == (top, chosen)
+        {
+            return last.plan.clone();
+        }
+        #[cfg(test)]
+        {
+            self.plans += 1;
+        }
+        let plan = Rc::new(Plan::new(table, top, chosen));
+        self.planned = Some(Planned { table: table.clone(), top, chosen, plan: plan.clone() });
+        plan
+    }
+
+    /// Which column of `table` is called `name`.
+    pub(super) fn look_for(&mut self, table: &Rc<MapTable>, name: Option<&SharedString>) -> Option<usize> {
+        let name = name?;
+        if let Some(last) = &self.looked
+            && Rc::ptr_eq(&last.table, table)
+            && last.name == *name
+        {
+            return last.at;
+        }
+        let at = table.columns.iter().position(|column| column.name == *name);
+        self.looked = Some(Looked { table: table.clone(), name: name.clone(), at });
+        at
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             drawn: false,
@@ -127,9 +182,14 @@ impl MapPlace {
             press: None,
             dragged: false,
             turn: None,
-            columns_focus: cx.focus_handle(),
+            // Tracked only by columns that scroll.
+            columns_focus: cx.focus_handle().tab_stop(true),
             plane_focus: cx.focus_handle(),
             had_focus: None,
+            planned: None,
+            looked: None,
+            #[cfg(test)]
+            plans: 0,
         }
     }
 

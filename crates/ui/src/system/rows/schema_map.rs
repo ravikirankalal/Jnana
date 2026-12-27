@@ -179,9 +179,11 @@ pub enum MapRead {
 type OnOpen = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 type OnMore = Rc<dyn Fn(Side, &mut Window, &mut App)>;
 
-#[derive(IntoElement)]
-pub struct SchemaMap {
-    id: SharedString,
+/// What a map shows: a table, its columns and its relations. It never changes
+/// once made: an owner keeps it in an `Rc`, gives the same one to every draw
+/// and makes another when it learns something. The map lays out each one once,
+/// however large it is and however often it is drawn.
+pub struct MapTable {
     table: SharedString,
     columns: Vec<MapColumn>,
     out: Vec<MapRelation>,
@@ -190,22 +192,11 @@ pub struct SchemaMap {
     itself: Vec<MapKey>,
     columns_read: MapRead,
     relations_read: MapRead,
-    first: usize,
-    chosen: Option<SharedString>,
-    finding: Option<SharedString>,
-    place: Option<Entity<MapPlace>>,
-    on_open: Option<OnOpen>,
-    on_more: Option<OnMore>,
 }
 
-impl SchemaMap {
-    /// `id` is unique per map: the stack is `{id}-columns`, a related table
-    /// `{id}-out-{n}` or `{id}-in-{n}`, the rest of a side `{id}-out-more` or
-    /// `{id}-in-more`; under the map, `{id}-said` is the relation chosen and
-    /// `{id}-pointed` the column under the pointer.
-    pub fn new(id: impl Into<SharedString>, table: impl Into<SharedString>) -> Self {
+impl MapTable {
+    pub fn new(table: impl Into<SharedString>) -> Self {
         Self {
-            id: id.into(),
             table: table.into(),
             columns: Vec::new(),
             out: Vec::new(),
@@ -213,12 +204,6 @@ impl SchemaMap {
             itself: Vec::new(),
             columns_read: MapRead::Done,
             relations_read: MapRead::Done,
-            first: 0,
-            chosen: None,
-            finding: None,
-            place: None,
-            on_open: None,
-            on_more: None,
         }
     }
 
@@ -247,33 +232,6 @@ impl SchemaMap {
         self
     }
 
-    /// The first column in sight when the map is first drawn (0-based).
-    pub fn starts_at(mut self, column: usize) -> Self {
-        self.first = column;
-        self
-    }
-
-    /// The related table chosen when the map is first drawn, by its id.
-    pub fn choosing(mut self, table: impl Into<SharedString>) -> Self {
-        self.chosen = Some(table.into());
-        self
-    }
-
-    /// The column looked for: when it is another than at the last draw it is
-    /// scrolled into sight, and its row is lit while the pointer is on none.
-    pub fn finding(mut self, column: impl Into<SharedString>) -> Self {
-        self.finding = Some(column.into());
-        self
-    }
-
-    /// Keeps the user's place in the owner's hands, so it is still there when
-    /// the map comes back into sight. The owner observes it and draws again
-    /// when it changes.
-    pub fn kept_in(mut self, place: &Entity<MapPlace>) -> Self {
-        self.place = Some(place.clone());
-        self
-    }
-
     /// How far reading the columns has come; without any, the map says it.
     pub fn columns_read(mut self, state: MapRead) -> Self {
         self.columns_read = state;
@@ -284,18 +242,6 @@ impl SchemaMap {
     /// says that instead of a number of relations.
     pub fn relations_read(mut self, state: MapRead) -> Self {
         self.relations_read = state;
-        self
-    }
-
-    /// A related table opened (a double click, or Enter on it): its id.
-    pub fn on_open(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
-        self.on_open = Some(Rc::new(handler));
-        self
-    }
-
-    /// "37 more tables" clicked, on the side given.
-    pub fn on_more(mut self, handler: impl Fn(Side, &mut Window, &mut App) + 'static) -> Self {
-        self.on_more = Some(Rc::new(handler));
         self
     }
 
@@ -385,11 +331,81 @@ impl SchemaMap {
             .collect();
         said.join("; ")
     }
+
+    /// The table with the columns in sight, as a screen reader names it.
+    fn stack_said(&self, top: usize) -> String {
+        let (first, shown) = window_of(self.columns.len(), top);
+        let place = if self.columns.len() > ALL_COLUMNS { format!(", {} to {} in sight", first + 1, first + shown) } else { String::new() };
+        let unread = self.relations_unread().map(|words| format!(", {words}")).unwrap_or_default();
+        format!("{}, {}{place}{unread}", self.table, self.columns_counted())
+    }
+}
+
+#[derive(IntoElement)]
+pub struct SchemaMap {
+    id: SharedString,
+    table: Rc<MapTable>,
+    first: usize,
+    chosen: Option<SharedString>,
+    finding: Option<SharedString>,
+    place: Option<Entity<MapPlace>>,
+    on_open: Option<OnOpen>,
+    on_more: Option<OnMore>,
+}
+
+impl SchemaMap {
+    /// `id` is unique per map: the stack is `{id}-columns`, a related table
+    /// `{id}-out-{n}` or `{id}-in-{n}`, the rest of a side `{id}-out-more` or
+    /// `{id}-in-more`; in the corner, `{id}-said` is the relation chosen and
+    /// `{id}-pointed` the column under the pointer. The same `Rc` as at the
+    /// last draw is not laid out again.
+    pub fn new(id: impl Into<SharedString>, table: impl Into<Rc<MapTable>>) -> Self {
+        Self { id: id.into(), table: table.into(), first: 0, chosen: None, finding: None, place: None, on_open: None, on_more: None }
+    }
+
+    /// The first column in sight when the map is first drawn (0-based).
+    pub fn starts_at(mut self, column: usize) -> Self {
+        self.first = column;
+        self
+    }
+
+    /// The related table chosen when the map is first drawn, by its id.
+    pub fn choosing(mut self, table: impl Into<SharedString>) -> Self {
+        self.chosen = Some(table.into());
+        self
+    }
+
+    /// The column looked for: when it is another than at the last draw it is
+    /// scrolled into sight, and its row is lit while the pointer is on none.
+    pub fn finding(mut self, column: impl Into<SharedString>) -> Self {
+        self.finding = Some(column.into());
+        self
+    }
+
+    /// Keeps the user's place in the owner's hands, so it is still there when
+    /// the map comes back into sight. The owner observes it and draws again
+    /// when it changes.
+    pub fn kept_in(mut self, place: &Entity<MapPlace>) -> Self {
+        self.place = Some(place.clone());
+        self
+    }
+
+    /// A related table opened (a double click, or Enter on it): its id.
+    pub fn on_open(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(handler));
+        self
+    }
+
+    /// "37 more tables" clicked, on the side given.
+    pub fn on_more(mut self, handler: impl Fn(Side, &mut Window, &mut App) + 'static) -> Self {
+        self.on_more = Some(Rc::new(handler));
+        self
+    }
 }
 
 /// A map laid out for the space it has, ready to be painted.
 struct Laid {
-    plan: Plan,
+    plan: Rc<Plan>,
     marked: Marked,
     shown: Shown,
     hitbox: Hitbox,
@@ -413,7 +429,8 @@ impl RenderOnce for SchemaMap {
                 held.chosen = chosen;
             });
         }
-        let (total, scrolls) = (self.columns.len(), self.columns.len() > ALL_COLUMNS);
+        let total = self.table.columns.len();
+        let scrolls = total > ALL_COLUMNS;
         let plane_focus = held.read(cx).plane_focus.clone();
         let (for_click, for_wheel, for_pinch, for_keys, for_paint) = (held.clone(), held.clone(), held.clone(), held.clone(), held.clone());
         let drawing = canvas(move |bounds, window, cx| self.lay(&held, bounds, window, cx), move |_, laid, window, cx| laid.paint(&for_paint, window, cx))
@@ -500,13 +517,14 @@ impl SchemaMap {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let id = self.id.clone();
         let part = |what: &str| SharedString::from(format!("{id}-{what}"));
-        let total = self.columns.len();
-        let found_at = self.finding.as_ref().and_then(|name| self.columns.iter().position(|c| c.name == *name));
+        let table = self.table.clone();
+        let total = table.columns.len();
+        let found_at = held.update(cx, |held, _| held.look_for(&table, self.finding.as_ref()));
         // Once for each column looked for, and only when it is there: after
         // that the user scrolls. No notify: this draw shows it.
         let newly_found = held.read(cx).found != self.finding && (found_at.is_some() || self.finding.is_none());
         if newly_found {
-            let (found, top) = (self.finding.clone(), found_at.map(|at| self.standing(at)));
+            let (found, top) = (self.finding.clone(), found_at.map(|at| table.standing(at)));
             held.update(cx, |held, _| {
                 held.found = found;
                 held.top = top.unwrap_or(held.top);
@@ -514,11 +532,11 @@ impl SchemaMap {
         }
         let (top, chosen, pointed, focus) = {
             let held = held.read(cx);
-            let chosen = held.chosen.as_ref().and_then(|(side, id)| self.place_of(*side, id));
+            let chosen = held.chosen.as_ref().and_then(|(side, id)| table.place_of(*side, id));
             (held.top, chosen, held.pointed, held.columns_focus.clone())
         };
-        let plan = Plan::new(&self, top, chosen);
         let (in_first, in_shown) = window_of(total, top);
+        let plan = held.update(cx, |held, _| held.plan(&table, in_first, chosen));
         // What the pointer was on may have gone since it last moved.
         let pointed = pointed.and_then(|pointed| plan.still(pointed));
         let found = found_at.filter(|at| (in_first..in_first + in_shown).contains(at));
@@ -540,10 +558,12 @@ impl SchemaMap {
             .iter()
             .map(|other| {
                 let key = part(&match other.which {
-                    Some(ix) => format!("{}-focus-of-{}", prefix(other.side), self.side(other.side)[ix].id),
+                    Some(ix) => format!("{}-focus-of-{}", prefix(other.side), table.side(other.side)[ix].id),
                     None => format!("{}-focus-more", prefix(other.side)),
                 });
-                let focus = window.use_keyed_state(key.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+                // A tab stop on the handle itself: an element that tracks a
+                // handle passes its own `tab_stop` by.
+                let focus = window.use_keyed_state(key.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
                 (key, focus)
             })
             .collect();
@@ -575,21 +595,14 @@ impl SchemaMap {
             let (l, t, r, b) = other.block.frame();
             let (side, which) = (other.side, other.which);
             let prefix = prefix(side);
-            let (name, said) = match which {
-                Some(ix) => (format!("{prefix}-{ix}"), self.said(side, ix)),
-                None => {
-                    let more = placed(self.side(side).len()).1;
-                    let way = if side == Side::Out { "that it points to" } else { "that point to it" };
-                    (format!("{prefix}-more"), format!("{more} more tables {way}: show the list"))
-                }
-            };
+            let name = which.map_or_else(|| format!("{prefix}-more"), |ix| format!("{prefix}-{ix}"));
             let is_chosen = which.is_some_and(|ix| chosen == Some((side, ix)));
-            let table = which.map(|ix| self.side(side)[ix].id.clone());
+            let whole = table.clone();
+            let table = which.map(|ix| (ix, table.side(side)[ix].id.clone()));
             if own_focus.is_focused(window) {
                 marked.focused = Some((side, which));
             }
             let (for_click, for_key) = (held.clone(), self.on_open.clone());
-            let to_the_plane = which.map(|ix| self.bring_to_the_plane((side, ix), top));
             let (on_open, on_more, key_table) = (self.on_open.clone(), self.on_more.clone(), table.clone());
             reached.push(
                 // The side corners belong to no one: near ones would overlap.
@@ -597,21 +610,20 @@ impl SchemaMap {
                     .id(part(&name))
                     .test_support()
                     .role(Role::Button)
-                    .aria_label(said)
+                    .aria_label(other.said.clone())
                     .aria_selected(is_chosen)
                     // The block's own outline shows the focus.
                     .track_focus(own_focus)
-                    .tab_stop(true)
                     .on_click(move |event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         if for_click.read(cx).was_dragged() && !event.is_keyboard() {
                             return;
                         }
                         match &table {
-                            Some(table) => {
+                            Some((ix, table)) => {
                                 for_click.update(cx, |held, cx| {
                                     held.chosen = Some((Some(side), table.clone()));
-                                    held.top = to_the_plane.unwrap_or(held.top);
+                                    held.top = whole.bring_to_the_plane((side, *ix), held.top);
                                     cx.notify();
                                 });
                                 if event.click_count() == 2
@@ -629,7 +641,7 @@ impl SchemaMap {
                     })
                     .on_key_down(move |event, window, cx| {
                         if event.keystroke.key == "enter"
-                            && let (Some(open), Some(table)) = (&for_key, &key_table)
+                            && let (Some(open), Some((_, table))) = (&for_key, &key_table)
                         {
                             cx.stop_propagation();
                             open(table, window, cx);
@@ -640,17 +652,15 @@ impl SchemaMap {
         }
 
         let scrolls = plan.scrolls;
-        let place = if scrolls { format!(", {} to {} in sight", in_first + 1, in_first + in_shown) } else { String::new() };
         let (for_drag, for_keys, for_focus) = (held.clone(), held.clone(), focus.clone());
         let stack = boxed(plan.main.frame())
             .id(part("columns"))
             .test_support()
             .role(Role::Group)
-            .aria_label(format!("{}, {}{place}{}", self.table, self.columns_counted(), self.relations_unread().map(|w| format!(", {w}")).unwrap_or_default()))
-            .aria_description(self.columns_said(top))
+            .aria_label(plan.said_of_main.clone())
+            .aria_description(plan.said_of_columns.clone())
             .when(scrolls, |d| {
                 d.track_focus(&focus)
-                    .tab_stop(true)
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         if !for_drag.read(cx).was_dragged() {
@@ -679,13 +689,13 @@ impl SchemaMap {
 
         // What is chosen, in words.
         let said = chosen.map(|(side, ix)| {
-            let relation = &self.side(side)[ix];
+            let relation = &table.side(side)[ix];
             let keys: Vec<String> = relation
                 .keys
                 .iter()
                 .map(|MapKey { from, to }| match side {
-                    Side::Out => format!("{}.{from} → {}.{to}", self.table, relation.table),
-                    Side::In => format!("{}.{from} → {}.{to}", relation.table, self.table),
+                    Side::Out => format!("{}.{from} → {}.{to}", table.table, relation.table),
+                    Side::In => format!("{}.{from} → {}.{to}", relation.table, table.table),
                 })
                 .collect();
             words(keys.join("   ")).id(part("said")).truncate()
@@ -792,20 +802,28 @@ mod tests {
     use crate::system::harness;
 
     fn orders(id: &'static str) -> SchemaMap {
-        SchemaMap::new(id, "orders")
+        SchemaMap::new(id, orders_table())
+    }
+
+    fn tall(id: &'static str) -> SchemaMap {
+        SchemaMap::new(id, tall_table(200))
+    }
+
+    fn orders_table() -> MapTable {
+        MapTable::new("orders")
             .columns([MapColumn::new("id", "bigint").primary(), MapColumn::new("customer_id", "bigint"), MapColumn::new("status", "text")])
             .points_to(MapRelation::new("customers").columns([MapColumn::new("id", "bigint").primary(), MapColumn::new("name", "text")]).key("customer_id", "id"))
             .pointed_to_by(MapRelation::new("refunds").key("order_id", "id"))
     }
 
-    /// 200 columns, two of them keys: the second and the hundredth.
-    fn tall(id: &'static str) -> SchemaMap {
-        let columns = (0..200).map(|n| match n {
+    /// Two of the columns are keys: the second and the hundredth.
+    fn tall_table(columns: usize) -> MapTable {
+        let columns = (0..columns).map(|n| match n {
             1 => MapColumn::new("centre_id", "bigint"),
             99 => MapColumn::new("reviewer_id", "bigint"),
             n => MapColumn::new(format!("c{n}"), "numeric"),
         });
-        SchemaMap::new(id, "budget")
+        MapTable::new("budget")
             .columns(columns)
             .points_to(MapRelation::new("centres").key("centre_id", "id"))
             .points_to(MapRelation::new("staff").key("reviewer_id", "id"))
@@ -849,8 +867,9 @@ mod tests {
         let into = Rc::new(RefCell::new(vec!["refunds"]));
         let shown = into.clone();
         let window = harness::mount_sized(cx, 1200., 700., move |_, _| {
-            let map = SchemaMap::new("map", "orders").columns([MapColumn::new("id", "bigint").primary()]);
-            shown.borrow().iter().fold(map, |map, table| map.pointed_to_by(MapRelation::new(*table).key("order_id", "id"))).into_any_element()
+            let orders = MapTable::new("orders").columns([MapColumn::new("id", "bigint").primary()]);
+            let orders = shown.borrow().iter().fold(orders, |map, table| map.pointed_to_by(MapRelation::new(*table).key("order_id", "id")));
+            SchemaMap::new("map", orders).into_any_element()
         });
         harness::act(cx, window, |window, cx| window.click("map-in-0", cx));
         for (tables, said) in [
@@ -872,8 +891,8 @@ mod tests {
         let window = harness::mount_sized(cx, 1200., 700., move |_, _| {
             let seen = seen.clone();
             let logins = |id: &'static str| MapRelation::new("audit.logins").id(id).key("order_id", "id");
-            let map = SchemaMap::new("map", "orders").pointed_to_by(logins("one")).pointed_to_by(logins("other"));
-            map.on_open(move |id, _, _| seen.borrow_mut().push(id.to_string())).into_any_element()
+            let orders = MapTable::new("orders").pointed_to_by(logins("one")).pointed_to_by(logins("other"));
+            SchemaMap::new("map", orders).on_open(move |id, _, _| seen.borrow_mut().push(id.to_string())).into_any_element()
         });
         harness::act(cx, window, |window, cx| window.double_click("map-in-1", cx));
         assert_eq!(*opened.borrow(), ["other"]);
@@ -888,7 +907,7 @@ mod tests {
         let window = harness::mount_sized(cx, 900., 700., move |_, _| {
             let (columns, keys, count) = shown.get();
             let names = (0..count).map(|n| MapColumn::new(format!("c{n}"), "text"));
-            SchemaMap::new("map", "orders").columns(names).columns_read(columns).relations_read(keys).into_any_element()
+            SchemaMap::new("map", MapTable::new("orders").columns(names).columns_read(columns).relations_read(keys)).into_any_element()
         });
         for (now, said) in [
             ((MapRead::Reading, MapRead::Reading, 0), "orders, reading columns…, reading keys…"),
@@ -957,13 +976,12 @@ mod tests {
             let names = ["id", "顧客番号", "two\nlines", &long, "ünï", "🙂"];
             let columns = |total: usize| (0..total).map(move |n| (n, total));
             let column = |(n, _): (usize, usize)| MapColumn::new(format!("{}{n}", names[n % names.len()]), format!("enum('{}')", "x,".repeat(n % 90)));
-            let map = SchemaMap::new("map", long.clone()).columns(columns(shown.get()).map(column)).starts_at(40);
-            (0..100)
-                .fold(map, |map, n| {
-                    let other = MapRelation::new(format!("{}{n}", names[n % names.len()])).columns(columns(n % 7).map(column)).key("id0", "id0");
-                    map.points_to(other.clone()).pointed_to_by(other)
-                })
-                .into_any_element()
+            let table = MapTable::new(long.clone()).columns(columns(shown.get()).map(column));
+            let table = (0..100).fold(table, |map, n| {
+                let other = MapRelation::new(format!("{}{n}", names[n % names.len()])).columns(columns(n % 7).map(column)).key("id0", "id0");
+                map.points_to(other.clone()).pointed_to_by(other)
+            });
+            SchemaMap::new("map", table).starts_at(40).into_any_element()
         });
         for total in (0..=16).chain([1_000]) {
             count.set(total);
@@ -1115,8 +1133,44 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             let (grid, table) = (bounds(window, "map-grid"), bounds(window, "map-out-0"));
-            assert!(table.left() >= grid.left() && table.right() <= grid.right() && table.top() >= grid.top() && table.bottom() <= grid.bottom());
+            let ids = ["map-grid", "map-out-0", "map-in-0", "map-zoom-out", "map-zoom", "map-zoom-in", "map-fit", "map-back"];
+            let focused: Vec<_> = ids.into_iter().filter(|id| window.try_find(*id).is_some_and(|e| e.focused() == Some(true))).collect();
+            let inside = table.left() >= grid.left() && table.right() <= grid.right() && table.top() >= grid.top() && table.bottom() <= grid.bottom();
+            assert!(inside, "map-out-0 {table:?} in map-grid {grid:?}, the keyboard is on {focused:?}");
         });
+    }
+
+    /// Moving and zooming only place and paint: a table of a thousand columns
+    /// and a hundred relations is laid out once, and again only for other
+    /// columns in sight, another choice or another table.
+    #[gpui_kit::test]
+    fn moving_the_map_lays_nothing_out_again(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        let place = cx.update(|cx| cx.new(MapPlace::new));
+        let big = || {
+            let relation = |n| MapRelation::new(format!("t{n}")).key("c2", "id");
+            Rc::new((0..100).fold(tall_table(1_000), |table, n| table.pointed_to_by(relation(n))))
+        };
+        let table = Rc::new(RefCell::new(big()));
+        let (shown, kept) = (table.clone(), place.clone());
+        let window = harness::mount_sized(cx, 1200., 800., move |_, _| SchemaMap::new("map", shown.borrow().clone()).kept_in(&kept).into_any_element());
+        let plans = |cx: &mut TestAppContext| {
+            harness::look(cx, window, |_, _| ());
+            place.read_with(cx, |place, _| place.plans)
+        };
+        assert_eq!(plans(cx), 1);
+        harness::act(cx, window, |window, cx| window.drag(point(px(600.), px(20.)), point(px(500.), px(90.)), cx));
+        harness::act(cx, window, |window, cx| window.scroll("map-out-0", ScrollDelta::Pixels(point(px(20.), px(-30.))), cx));
+        harness::act(cx, window, |window, cx| window.click("map-zoom-in", cx));
+        harness::act(cx, window, |window, cx| window.press("left", cx));
+        harness::act(cx, window, |window, cx| window.click("map-fit", cx));
+        assert_eq!(plans(cx), 1, "only placed and painted");
+        harness::act(cx, window, |window, cx| window.scroll("map-columns", ScrollDelta::Pixels(point(px(0.), px(-25.))), cx));
+        assert_eq!(plans(cx), 2, "other columns");
+        harness::act(cx, window, |window, cx| window.click("map-out-1", cx));
+        assert_eq!(plans(cx), 3, "a choice");
+        *table.borrow_mut() = big();
+        assert_eq!(plans(cx), 4, "another table");
     }
 
     /// The map fills any pane, the table in the middle and never too small to
@@ -1182,8 +1236,8 @@ mod tests {
         let seen = asked.clone();
         let window = harness::mount_sized(cx, 1300., 700., move |_, _| {
             let seen = seen.clone();
-            let map = (0..41).fold(orders("map"), |map, n| map.pointed_to_by(MapRelation::new(format!("t{n}")).key("order_id", "id")));
-            map.on_more(move |side, _, _| seen.borrow_mut().push(side)).into_any_element()
+            let orders = (0..41).fold(orders_table(), |map, n| map.pointed_to_by(MapRelation::new(format!("t{n}")).key("order_id", "id")));
+            SchemaMap::new("map", orders).on_more(move |side, _, _| seen.borrow_mut().push(side)).into_any_element()
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("map-in-0").label(), Some("refunds: its order_id points to id"), "the first keeps its place");

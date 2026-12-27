@@ -53,7 +53,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 - **Far out,** under 65%, only the tables' names are drawn, at a size that can be read, and the corner says the table under the pointer with its key. Every second grid line fades away before the lines turn into a haze.
 - **The keyboard:** Tab reaches every table wherever it is, and brings it into sight.
 - Nothing glides, so reduced motion changes nothing.
-- **Fast by:** drawing only the tables in sight and only the visible part of grid lines, and reading each letter from the font once. Not measured yet.
+- **Fast by:** laying the map out once. What it shows (`MapTable`) never changes once made; the tab makes another only when columns, keys or neighbours are read again, and the plan is made again only for another table, other columns in sight or another choice. Moving and zooming place and paint: only the tables in sight, only the visible part of grid lines, the sloping words of one colour as one path, each letter read from the font once.
 
 **The list** shows the same content as rows: "Points to", "Pointed to by". It is what "37 more tables" opens. In the map a screen reader gets whole words: the columns in sight with their types, and each related table with its keys.
 

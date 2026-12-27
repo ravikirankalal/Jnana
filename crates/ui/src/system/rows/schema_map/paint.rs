@@ -133,6 +133,8 @@ struct Pen<'a> {
     zoom: f32,
     /// Near enough for the columns' words.
     words: bool,
+    /// Sloping words by colour, not painted yet.
+    written: Vec<(Hsla, PathBuilder)>,
     window: &'a mut Window,
 }
 
@@ -190,7 +192,19 @@ impl Pen<'_> {
         }
         let start = self.place(x, y);
         let (text, size) = lettering::fit(text, size, room);
-        lettering::draw(&text, size * self.scale, start, lean, color, self.window);
+        let at = self.written.iter().position(|(written, _)| *written == color).unwrap_or_else(|| {
+            self.written.push((color, lettering::page()));
+            self.written.len() - 1
+        });
+        lettering::write(&text, size * self.scale, start, lean, &mut self.written[at].1);
+    }
+
+    /// Paints the sloping words written since the last time: one path for
+    /// each colour, however many lines.
+    fn paint_written(&mut self) {
+        for (color, page) in std::mem::take(&mut self.written) {
+            self.fill(page, color);
+        }
     }
 }
 
@@ -287,7 +301,7 @@ pub(super) fn paint(plan: &Plan, marked: Marked, sight: &Shown, window: &mut Win
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         let origin = sight.origin(window.scale_factor());
         let zoom = sight.sight.zoom;
-        let mut pen = Pen { origin, scale: sight.scale(), zoom, words: zoom >= WORDS, window };
+        let mut pen = Pen { origin, scale: sight.scale(), zoom, words: zoom >= WORDS, written: Vec::new(), window };
         // What is out of sight costs nothing.
         let mut blocks = plan.blocks();
         blocks.retain(|(_, block)| sight.sight.sees(block.frame(), sight.pane));
@@ -309,10 +323,13 @@ pub(super) fn paint(plan: &Plan, marked: Marked, sight: &Shown, window: &mut Win
             edges(&mut pen, shown, Half::Under, outline(*whose, &marked, plan, &ink), &ink);
             words(&mut pen, shown, Half::Under, &ink, cx);
         }
+        pen.paint_written();
         for (whose, shown) in &blocks {
             faces(&mut pen, shown, Half::Over, &ink);
             edges(&mut pen, shown, Half::Over, outline(*whose, &marked, plan, &ink), &ink);
             words(&mut pen, shown, Half::Over, &ink, cx);
+            // Before a nearer block is laid over them.
+            pen.paint_written();
             if let Some(Pointed { block, column: Some(ix) }) = marked.pointed
                 && block == *whose
                 && ix < shown.layers.len()
@@ -555,6 +572,7 @@ fn lit_row(pen: &mut Pen, shown: &Block, ix: usize, ink: &Ink, cx: &mut App) {
     walls(pen, shown, top - LAYER + SEAM, top - SEAM, ink.accent, with(ink.accent, ink.ground, 0.14));
     if pen.words {
         layer_words(pen, shown, ix, &shown.layers[ix], 1., Some(ink.on_accent), ink, cx);
+        pen.paint_written();
     }
 }
 

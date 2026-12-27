@@ -45,11 +45,11 @@ impl SchemaTab {
     pub(crate) fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         if self.query(cx).is_some() {
-            let matches: Vec<(String, String)> = self.matches(cx).iter().map(|c| (c.name.clone(), c.data_type.clone())).collect();
+            let matches = self.matches(cx);
             if !matches.is_empty() {
                 rows.push(SectionHeader::new("schema-list-columns", "Columns").into_any_element());
-                for (n, (name, type_name)) in matches.into_iter().enumerate() {
-                    rows.push(ListRow::new(format!("schema-column-{n}"), name).meta([type_name]).into_any_element());
+                for (n, (name, type_name)) in matches.iter().enumerate() {
+                    rows.push(ListRow::new(format!("schema-column-{n}"), name.clone()).meta([type_name.clone()]).into_any_element());
                 }
             }
         }

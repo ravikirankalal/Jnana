@@ -5,6 +5,10 @@
 //! Not here: the list's rows (`list`), how the map looks and is moved about in
 //! (`jnana_ui::system::SchemaMap`), what the keys do (`tab`).
 
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -12,16 +16,40 @@ use gpui_kit::{
     AnyElement, App, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, rems,
 };
 use jnana_connections::{ConnectionRegistry, ForeignKeys, Known};
+use jnana_db::ColumnInfo;
 use jnana_ui::AppIcon;
 use jnana_ui::system::{
-    Caption, EmptyState, ErrorNote, IconButton, LoadingRow, MapColumn, MapRead, MapRelation, PanelFilterField, SchemaMap,
+    Caption, EmptyState, ErrorNote, IconButton, LoadingRow, MapColumn, MapRead, MapRelation, MapTable, PanelFilterField, SchemaMap,
 };
 
-use crate::arrange::Related;
+use crate::arrange::{Related, Relations};
 use crate::tab::SchemaTab;
 
 /// The places a side of the map has: only the tables in them are drawn.
 const PLACES: usize = 5;
+
+/// What a `MapTable` was made from. None of it changes in place: whatever is
+/// read or arranged again is another `Arc` or `Rc`, and these are held.
+pub(crate) struct MadeFrom {
+    columns: Option<Arc<Vec<ColumnInfo>>>,
+    neighbours: Vec<Arc<HashMap<String, Vec<ColumnInfo>>>>,
+    relations: Rc<Relations>,
+    read: MapRead,
+}
+
+impl MadeFrom {
+    fn same(&self, other: &Self) -> bool {
+        let columns = match (&self.columns, &other.columns) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        columns
+            && self.neighbours.len() == other.neighbours.len()
+            && self.neighbours.iter().zip(&other.neighbours).all(|(one, other)| Arc::ptr_eq(one, other))
+            && Rc::ptr_eq(&self.relations, &other.relations)
+            && self.read == other.read
+    }
+}
 
 impl SchemaTab {
     /// How far the keys have been read: never `Done` until both ways are.
@@ -35,8 +63,26 @@ impl SchemaTab {
         }
     }
 
-    /// The map with all that is known.
-    fn map(&self, cx: &mut Context<Self>) -> SchemaMap {
+    /// All that is known, for the map: made again only when some of it is
+    /// other than last time, so moving about in the map costs nothing here.
+    fn map_table(&mut self, cx: &mut Context<Self>) -> Rc<MapTable> {
+        let from = MadeFrom {
+            columns: self.facts.columns.value.clone(),
+            neighbours: self.facts.neighbours.values().filter_map(|read| read.value.clone()).collect(),
+            relations: self.relations.clone(),
+            read: self.keys_read(),
+        };
+        if let Some((last, table)) = &self.made
+            && last.same(&from)
+        {
+            return table.clone();
+        }
+        let table = Rc::new(self.make_table(cx));
+        self.made = Some((from, table.clone()));
+        table
+    }
+
+    fn make_table(&self, cx: &mut Context<Self>) -> MapTable {
         let connection = self.connection();
         let keys = ForeignKeys::global(cx);
         let keys = keys.read(cx);
@@ -63,7 +109,7 @@ impl SchemaTab {
             let column = if c.primary_key { column.primary() } else { column };
             if c.foreign_key { column.foreign() } else { column }
         });
-        let mut map = SchemaMap::new("schema-map", self.name().clone()).columns(columns).relations_read(self.keys_read()).kept_in(&self.place);
+        let mut map = MapTable::new(self.name().clone()).columns(columns).relations_read(self.keys_read());
         for (at, related) in self.relations.out.iter().enumerate() {
             map = map.points_to(neighbour(related, at));
         }
@@ -73,9 +119,14 @@ impl SchemaTab {
         for (from, to) in &self.relations.itself {
             map = map.points_to_itself(from.clone(), to.clone());
         }
+        map
+    }
+
+    fn map(&mut self, cx: &mut Context<Self>) -> SchemaMap {
+        let mut map = SchemaMap::new("schema-map", self.map_table(cx)).kept_in(&self.place);
         let matches = self.matches(cx);
-        if let Some(column) = matches.get(self.found % matches.len().max(1)) {
-            map = map.finding(column.name.clone());
+        if let Some((name, _)) = matches.get(self.found % matches.len().max(1)) {
+            map = map.finding(name.clone());
         }
         let (open, more) = (cx.weak_entity(), cx.weak_entity());
         map.on_open(move |table, _, cx| _ = open.update(cx, |this, cx| this.open(table, cx)))
@@ -142,7 +193,7 @@ impl SchemaTab {
 
     /// What has to be said over what is drawn: the latest is never passed off
     /// for read when it wasn't.
-    fn notes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn notes(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut notes: Vec<AnyElement> = Vec::new();
         let connection = self.connection();
         let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
