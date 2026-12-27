@@ -157,16 +157,17 @@ fn column(table: &str, name: &str, primary: bool) -> jnana_db::CatalogColumn {
     ("public".into(), table.into(), column)
 }
 
-/// The test connection over a metadata session without a server.
-fn fake_metadata(ui: &Ui, cx: &mut TestAppContext) -> std::sync::Arc<jnana_db::FakeMeta> {
+/// The test connection over a metadata session without a server, holding
+/// what `fill` puts in it. Filled before the session opens: the catalog asks
+/// for the tables as soon as it does, and keeps what it was answered then.
+fn fake_metadata(ui: &Ui, cx: &mut TestAppContext, fill: impl FnOnce(&jnana_db::FakeMeta)) -> std::sync::Arc<jnana_db::FakeMeta> {
     ui.settle_connection(cx);
     let id = profile().id;
-    cx.update(|cx| {
-        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
-            c.simulate_session(id, cx);
-            c.simulate_metadata(id)
-        })
-    })
+    let fake = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    fill(&fake);
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    cx.run_until_parked();
+    fake
 }
 
 /// Answers the fake's reads until one of `ids` is drawn, and says which.
@@ -185,16 +186,17 @@ fn answered(ui: &Ui, cx: &mut TestAppContext, fake: &jnana_db::FakeMeta, ids: [&
 #[gpui_kit::test]
 fn a_related_table_opens_its_own_schema_tab_once(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let fake = fake_metadata(&ui, cx);
-    fake.set_columns(vec![column("orders", "id", true), column("orders", "customer_id", false), column("customers", "id", true)]);
-    fake.set_foreign_keys(vec![jnana_db::ForeignKey {
-        name: "orders_customer".into(),
-        from: ("public".into(), "orders".into()),
-        from_cols: vec!["customer_id".into()],
-        to: ("public".into(), "customers".into()),
-        to_cols: vec!["id".into()],
-        on_delete: None,
-    }]);
+    let fake = fake_metadata(&ui, cx, |fake| {
+        fake.set_columns(vec![column("orders", "id", true), column("orders", "customer_id", false), column("customers", "id", true)]);
+        fake.set_foreign_keys(vec![jnana_db::ForeignKey {
+            name: "orders_customer".into(),
+            from: ("public".into(), "orders".into()),
+            from_cols: vec!["customer_id".into()],
+            to: ("public".into(), "customers".into()),
+            to_cols: vec!["id".into()],
+            on_delete: None,
+        }]);
+    });
     // On the map, or in the list where the tab is too narrow for it.
     let customers = ["schema-map-out-0", "schema-out-0"];
 
@@ -238,16 +240,17 @@ fn the_table_tabs_menu_shows_the_schema(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_tables_row_in_the_palette_opens_its_schema(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let fake = fake_metadata(&ui, cx);
     let id = profile().id;
-    fake.set_objects(vec![jnana_db::DbObject {
-        schema: "public".into(),
-        name: "orders".into(),
-        kind: jnana_db::ObjectKind::Table,
-        row_estimate: None,
-        size_bytes: None,
-    }]);
-    fake.ungate_objects();
+    fake_metadata(&ui, cx, |fake| {
+        fake.set_objects(vec![jnana_db::DbObject {
+            schema: "public".into(),
+            name: "orders".into(),
+            kind: jnana_db::ObjectKind::Table,
+            row_estimate: None,
+            size_bytes: None,
+        }]);
+        fake.ungate_objects();
+    });
     let catalog = cx.update(|cx| jnana_connections::SchemaCatalog::global(cx));
     cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx)));
     for _ in 0..400 {
@@ -261,6 +264,7 @@ fn a_tables_row_in_the_palette_opens_its_schema(cx: &mut TestAppContext) {
     ui.press(cx, "secondary-k");
     ui.type_text(cx, "#orders");
     ui.press(cx, "secondary-k");
+    assert!(ui.look(cx, |w, _| has_visible_label(w, "Actions for orders")), "the table's row, with its actions");
     ui.click_label(cx, "Open schema");
     assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"));
 }

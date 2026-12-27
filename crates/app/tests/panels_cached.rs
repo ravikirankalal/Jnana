@@ -40,15 +40,14 @@ fn panels(cx: &mut TestAppContext) -> Ui {
     let ui = boot(cx);
     ui.settle_connection(cx);
     let id = profile().id;
-    let fake = cx.update(|cx| {
-        ConnectionRegistry::global(cx).update(cx, |c, cx| {
-            c.simulate_session(id, cx);
-            c.simulate_metadata(id)
-        })
-    });
+    // Filled before the session opens: the catalog asks for the tables as soon
+    // as it does, and keeps what it was answered then.
+    let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
     let table = |name: &str| DbObject { schema: "public".into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None };
     fake.set_objects(vec![table("orders"), table("customers")]);
     fake.ungate_objects();
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    cx.run_until_parked();
     let catalog = cx.update(|cx| jnana_connections::SchemaCatalog::global(cx));
     cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx)));
     for _ in 0..400 {
@@ -66,6 +65,8 @@ fn panels(cx: &mut TestAppContext) -> Ui {
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     cx.update(|cx| inspector.update(cx, |i, cx| i.show_loaded(id, details(200), cx)));
     cx.run_until_parked();
+    let rows = ui.workspace.read_with(cx, |ws, cx| ws.explorer().read(cx).rows(cx));
+    assert!(rows.iter().any(|r| r.trim() == "customers"), "Database lists the tables: {rows:?}");
     ui.look(cx, |w, _| {
         assert!(shown(w, "inspector-col-c0"), "Table details shows the columns");
         assert!(w.try_find("inspector-col-c199").is_none(), "only the rows in sight are built");
