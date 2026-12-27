@@ -87,7 +87,8 @@ pub(super) struct Layer {
     pub words: bool,
     /// How strong the words are: 1 in full.
     pub ink: f32,
-    /// A column of the relation chosen.
+    /// A column that ties two tables: in a related table always, in the
+    /// middle one those of the relation chosen.
     pub lit: bool,
 }
 
@@ -309,7 +310,7 @@ impl Plan {
             half: (0., 0.),
         };
         for side in [Side::Out, Side::In] {
-            plan.add_side(map, side, chosen);
+            plan.add_side(map, side);
         }
         if !map.itself.is_empty() {
             plan.lines.push(Line::new(None, &ROUND, &plan.main, &plan.main));
@@ -358,11 +359,10 @@ impl Plan {
         Some(format!("{}.{} {}", block.name, layer.left, layer.right).trim_end().to_string())
     }
 
-    fn add_side(&mut self, map: &MapTable, side: Side, chosen: Option<(Side, usize)>) {
+    fn add_side(&mut self, map: &MapTable, side: Side) {
         let relations = map.side(side);
         let (shown, more) = placed(relations.len());
-        let mut blocks: Vec<(Option<usize>, Block)> =
-            relations.iter().take(shown).enumerate().map(|(ix, r)| (Some(ix), other_block(r, side, chosen == Some((side, ix))))).collect();
+        let mut blocks: Vec<(Option<usize>, Block)> = relations.iter().take(shown).enumerate().map(|(ix, r)| (Some(ix), other_block(r, side))).collect();
         if more > 0 {
             blocks.push((None, rest_block(&relations[shown..])));
         }
@@ -464,8 +464,10 @@ fn keys_among(columns: &[MapColumn], used: &HashSet<&str>) -> SharedString {
 }
 
 /// A related table: its columns in its own order, the key columns always
-/// among them, and how many more there are.
-fn other_block(relation: &MapRelation, side: Side, chosen: bool) -> Block {
+/// among them and lit, chosen or not, and how many more there are. A block
+/// grown for a key of more than three columns would cover its neighbour's
+/// words, so the last line says how many of those are left, and is lit.
+fn other_block(relation: &MapRelation, side: Side) -> Block {
     let keys: Vec<&str> = relation.keys.iter().flat_map(|k| column_names(side.there(k))).collect();
     let is_key = |name: &str| keys.contains(&name);
     // Known by its keys alone: those are its columns.
@@ -478,8 +480,10 @@ fn other_block(relation: &MapRelation, side: Side, chosen: bool) -> Block {
     let by_keys: Vec<MapColumn> = named.iter().map(|name| MapColumn::new(name.to_string(), "")).collect();
     let columns: &[MapColumn] = if relation.columns.is_empty() { &by_keys } else { &relation.columns };
     let total = columns.len();
-    let mut shown: Vec<usize> = (0..total).filter(|ix| is_key(&columns[*ix].name)).take(SOME_COLUMNS).collect();
     let room = if total <= SOME_COLUMNS + 1 { total } else { SOME_COLUMNS };
+    let mut shown: Vec<usize> = (0..total).filter(|ix| is_key(&columns[*ix].name)).collect();
+    let keys_left = shown.len().saturating_sub(room);
+    shown.truncate(room);
     for ix in 0..total {
         if shown.len() < room && !shown.contains(&ix) {
             shown.push(ix);
@@ -490,11 +494,12 @@ fn other_block(relation: &MapRelation, side: Side, chosen: bool) -> Block {
         .iter()
         .map(|ix| {
             let key = is_key(&columns[*ix].name);
-            Layer::column(&columns[*ix], key && side == Side::In, key && chosen)
+            Layer::column(&columns[*ix], key && side == Side::In, key)
         })
         .collect();
     if total > shown.len() {
-        rows.push(Layer::words(format!("{} more", total - shown.len()), ""));
+        let of_the_key = if keys_left > 0 { format!("{keys_left} in the key") } else { String::new() };
+        rows.push(Layer { lit: keys_left > 0, ..Layer::words(format!("{} more", total - shown.len()), of_the_key) });
     }
     let note = match relation.keys.as_slice() {
         [one] => format!("{} → {}", one.from, one.to),
@@ -551,5 +556,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The columns that tie a related table to the middle one are lit whether
+    /// it is chosen or not, all of a key's and of every key's, and none goes
+    /// unsaid; in the middle table only those of the table chosen are.
+    #[test]
+    fn what_ties_a_table_is_lit_at_rest_and_in_the_middle_by_choice() {
+        let named = |names: &[&str]| names.iter().map(|name| MapColumn::new(name.to_string(), "text")).collect::<Vec<_>>();
+        let map = MapTable::new("orders")
+            .columns(named(&["id", "no", "customer_id", "parent_id", "note"]))
+            .points_to_itself("parent_id", "id")
+            .points_to(MapRelation::new("customers").columns(named(&["name", "email", "city", "zip", "id"])).key("customer_id", "id"))
+            .pointed_to_by(MapRelation::new("lines").columns(named(&["sku", "order_id", "price", "tax", "order_no"])).key("order_id, order_no", "id, no"))
+            .pointed_to_by(MapRelation::new("swaps").columns(named(&["id", "given", "note", "at", "taken"])).key("given", "id").key("taken", "id"))
+            .pointed_to_by(MapRelation::new("wide").columns(named(&["a", "b", "c", "d", "e", "f"])).key("a, b, c, d", "id, no, note, parent_id"));
+        let lit = |block: &Block| block.layers.iter().filter(|l| l.lit).map(|l| l.left.to_string()).collect::<Vec<_>>();
+        for (chosen, middle) in [(None, vec![]), (Some((Side::Out, 0)), vec!["customer_id"]), (Some((Side::In, 0)), vec!["id", "no"])] {
+            let plan = Plan::new(&map, 0, chosen);
+            assert_eq!(lit(&plan.main), middle);
+            let others: Vec<_> = plan.others.iter().map(|other| lit(&other.block)).collect();
+            assert_eq!(others, [vec!["id"], vec!["order_id", "order_no"], vec!["given", "taken"], vec!["a", "b", "c", "3 more"]]);
+        }
+        let plan = Plan::new(&map, 0, None);
+        assert_eq!(&*plan.others[3].block.layers[3].right, "1 in the key");
     }
 }

@@ -16,7 +16,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 - **Surfaces:** the app's own card and panel colours on the three faces, lightest on top. The table in the middle has a little of the table tabs' olive in it.
 - **Form:** round corners in the grid's own projection; between two layers a seam as in the icon, lighter than the faces by day and darker by night. One outline round the whole block, and a quiet edge where the plane cuts it.
-- **Colour has three meanings:** olive is a primary key, apricot a foreign key, lapis what the user points at or has chosen.
+- **Colour has three meanings:** olive is a primary key, apricot a foreign key, lapis what the user points at or has chosen. A lapis tint on a column says that it ties two tables.
 - **Type:** Inter throughout, 12.5 px names and 11.5 px types in medium, on the app's 22 px compact row. The code face is not used: sheared, it looked like italics beside the names.
 - **Light:** the lower half of a block is seen through the plane, so it is a little dimmer. The grid passes over its faces, never through its words.
 - **Long names** get up to a seventh smaller before they are cut, so `customer_id` is whole on every table.
@@ -27,7 +27,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 **The plane falls between two layers,** never through one: a block has an even number of layers, and an odd one gets a bare layer as its foot.
 
-**Related tables** are drawn by the same code as the middle one. They show up to four columns in the table's own order, the key columns always among them, or three and "4 more". On top: the name, and the key ("customer_id → id").
+**Related tables** are drawn by the same code as the middle one. They show up to four columns in the table's own order, the key columns always among them, or three and "4 more". The columns that relate a table to the middle one are tinted always, chosen or not (the user, 27 Dec 2026). Of a key with more than three columns the last line says what is left ("3 more", "1 in the key") and is tinted too. On top: the name, and the key ("customer_id → id").
 
 **Directions mean something.** Tables this one points to stand on the right, tables that point to it on the left. Lines run along the grid from left to right.
 - **By a foreign key, out of this table:** apricot, with a solid arrow head.
@@ -36,7 +36,7 @@ Jnana's own icon is a block of rows with one row lit. A table on the map is that
 
 **Pointing.** The row under the pointer turns lapis on both faces, and words in the bottom left corner say the column in full ("orders.total numeric(10,2)"), which also helps where a long name is cut.
 
-**Choosing and opening.** A click or Space chooses a related table: its outline turns lapis and its key columns are tinted in both tables. A double click or ↵ opens that table's own schema tab, the open one if there is one. The keyboard's focus is the same outline, thicker. The middle never changes, so there is no animation.
+**Choosing and opening.** A click or Space chooses a related table: its outline turns lapis, its top is tinted, its line is full and thicker, and in the middle table the columns of its key are tinted; with nothing chosen none are. A double click or ↵ opens that table's own schema tab, the open one if there is one. The keyboard's focus is the same outline, thicker. The middle never changes, so there is no animation.
 
 **More than four.** Each side has five places, always filled in the same order. With more, the fifth says "37 more tables" and opens the list at that side. A table's place is given once and kept: the tables it points to in column order, the others with the table's own schema first, then by how often they are opened, then by name.
 
@@ -76,8 +76,8 @@ They follow the face, sheared so that upright strokes stay upright. In the secon
 | Case | What happens |
 |---|---|
 | Two keys to one table | One table and one line; both key columns are shown, "2 keys" on top |
-| Points to itself | An apricot line behind the table, from its right side to its left, the key in words over it. Behind a tall table only its ends show |
-| Key of several columns | One line; all its columns are tinted when chosen |
+| Points to itself | An apricot line behind the table, from its right side to its left, the key in words over it. Behind a tall table only its ends show. Its columns are not tinted: in the middle table a tint means the table chosen, and this line can't be chosen |
+| Key of several columns | One line; all its columns are tinted, in the middle table when chosen |
 | A key to a unique column that is not the primary key | The same olive line; the column itself has no "PK" |
 | A column that is both PK and FK | "PK" before its name; its line is still apricot |
 | No relations | The table alone, the grid through it |

@@ -118,6 +118,20 @@ impl Ink {
     }
 }
 
+impl Ink {
+    /// The faces of a column that ties two tables, and the top of the table
+    /// chosen.
+    fn tied(&self, faces: Faces) -> Faces {
+        Faces { top: with(faces.top, self.accent, 0.18), left: with(faces.left, self.accent, 0.24), right: with(faces.right, self.accent, 0.20) }
+    }
+
+    /// The colour of a "PK" or "FK" on such a column: nearer to the text, or
+    /// the small letters sink into the tint.
+    fn on_tied(&self, hue: Hsla) -> Hsla {
+        with(hue, self.text, 0.45)
+    }
+}
+
 /// The part of the blocks a pass draws.
 #[derive(Clone, Copy, PartialEq)]
 enum Half {
@@ -306,7 +320,7 @@ pub(super) fn paint(plan: &Plan, marked: Marked, sight: &Shown, window: &mut Win
         let mut blocks = plan.blocks();
         blocks.retain(|(_, block)| sight.sight.sees(block.frame(), sight.pane));
         for (_, shown) in &blocks {
-            faces(&mut pen, shown, Half::Under, &ink);
+            faces(&mut pen, shown, Half::Under, false, &ink);
         }
         pen.window.paint_quad(fill(bounds, ink.ground.opacity(WASH)));
         grid(&mut pen, sight.sight.frame(sight.pane), &ink);
@@ -325,7 +339,7 @@ pub(super) fn paint(plan: &Plan, marked: Marked, sight: &Shown, window: &mut Win
         }
         pen.paint_written();
         for (whose, shown) in &blocks {
-            faces(&mut pen, shown, Half::Over, &ink);
+            faces(&mut pen, shown, Half::Over, is_chosen(*whose, &marked), &ink);
             edges(&mut pen, shown, Half::Over, outline(*whose, &marked, plan, &ink), &ink);
             words(&mut pen, shown, Half::Over, &ink, cx);
             // Before a nearer block is laid over them.
@@ -349,10 +363,13 @@ pub(super) fn paint(plan: &Plan, marked: Marked, sight: &Shown, window: &mut Win
     });
 }
 
+fn is_chosen(whose: Whose, marked: &Marked) -> bool {
+    matches!((whose, marked.chosen), (Some((side, Some(ix))), Some(chosen)) if chosen == (side, ix))
+}
+
 /// A block's outline: its width and colour.
 fn outline(whose: Whose, marked: &Marked, plan: &Plan, ink: &Ink) -> (f32, Hsla) {
-    let chosen = matches!((whose, marked.chosen), (Some((side, Some(ix))), Some(chosen)) if chosen == (side, ix));
-    if chosen {
+    if is_chosen(whose, marked) {
         (1.5, ink.accent)
     } else if whose.is_some() && whose == marked.focused {
         (2., ink.ring)
@@ -465,15 +482,18 @@ fn holds(shown: &Block, half: Half, ix: usize) -> bool {
     (shown.top_of(ix) > 0.) == (half == Half::Over)
 }
 
-/// The faces of a block on one side of the plane, with their seams.
-fn faces(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink) {
+/// The faces of a block on one side of the plane, with their seams. Columns
+/// that tie two tables are tinted in every related table, so what tells the
+/// `chosen` one is its top face, its outline and its line.
+fn faces(pen: &mut Pen, shown: &Block, half: Half, chosen: bool, ink: &Ink) {
     let faces = if shown.is_main() { ink.own } else { ink.other };
     let reach = shown.reach();
     let (low, high) = if half == Half::Over { (0., reach) } else { (-reach, 0.) };
     walls(pen, shown, low, high, faces.left, faces.right);
     for (ix, _) in shown.layers.iter().enumerate().filter(|(ix, l)| l.lit && holds(shown, half, *ix)) {
         let top = shown.top_of(ix);
-        walls(pen, shown, top - LAYER, top, with(faces.left, ink.accent, 0.24), with(faces.right, ink.accent, 0.20));
+        let tied = ink.tied(faces);
+        walls(pen, shown, top - LAYER, top, tied.left, tied.right);
     }
     // Seams, but not where the plane is, which has an edge of its own, and not
     // over a bare foot, which would look like a column without a name.
@@ -484,7 +504,7 @@ fn faces(pen: &mut Pen, shown: &Block, half: Half, ink: &Ink) {
     pen.fill(seams, ink.seam);
     if half == Half::Over {
         let path = lid(pen, shown, reach, PathBuilder::fill());
-        pen.fill(path, faces.top);
+        pen.fill(path, if chosen { ink.tied(faces).top } else { faces.top });
     }
 }
 
@@ -554,14 +574,17 @@ fn layer_words(pen: &mut Pen, shown: &Block, ix: usize, layer: &Layer, strong: f
             Mark::Primary => ("PK", ink.primary_key),
             Mark::Foreign => ("FK", ink.foreign_key),
         };
+        let hue = if layer.lit { ink.on_tied(hue) } else { hue };
         pen.along(&mark.into(), 8.5, color(hue), on_left(9.), LEAN, 20., cx);
     }
-    let name = if layer.words { ink.muted } else { ink.text };
+    // Words that stand for columns of a key are as plain as those.
+    let quiet = layer.words && !layer.lit;
+    let name = if quiet { ink.muted } else { ink.text };
     // Room for the marks only in a block that has some.
     let indent = if shown.layers.iter().any(|l| l.mark.is_some()) { 27. } else { 10. };
     pen.along(&layer.left, 12.5, color(name), on_left(indent), LEAN, wide - indent - 3., cx);
     // From the front edge up to the outer one.
-    let types = if layer.words { ink.muted } else { ink.types };
+    let types = if quiet { ink.muted } else { ink.types };
     pen.along(&layer.right, 11.5, color(types), (x + 12., y + down - 12. * LEAN - middle), -LEAN, wide - 12. - 8., cx);
 }
 
@@ -614,12 +637,21 @@ mod tests {
             for (mode, called) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
                 Theme::change(mode, None, cx);
                 let ink = Ink::new(cx.theme());
+                let plain = [("types", ink.types), ("words", ink.muted)];
+                // What stands on a tinted row: a mark only on the left face.
+                let on_left = [("names", ink.text), ("PK", ink.on_tied(ink.primary_key)), ("FK", ink.on_tied(ink.foreign_key))];
+                let on_right = [("types", ink.types)];
+                for (table, top) in [("own", ink.own.top), ("other", ink.other.top), ("chosen", ink.tied(ink.other).top)] {
+                    let note = contrast(ink.note, top);
+                    assert!(note >= 4.5, "{called} {table}: the note has {note}");
+                }
                 for (block, faces) in [("own", ink.own), ("other", ink.other)] {
-                    let note = contrast(ink.note, faces.top);
-                    assert!(note >= 4.5, "{called} {block}: the note has {note}");
-                    for (side, face) in [("left", faces.left), ("right", faces.right)] {
+                    let tied = ink.tied(faces);
+                    let rows = [("left", faces.left, &plain[..]), ("right", faces.right, &plain[..])];
+                    let tinted = [("tinted left", tied.left, &on_left[..]), ("tinted right", tied.right, &on_right[..])];
+                    for (side, face, words) in rows.into_iter().chain(tinted) {
                         let under = with(face, ink.ground, WASH);
-                        for (what, color) in [("types", ink.types), ("words", ink.muted)] {
+                        for (what, color) in words.iter().copied() {
                             let (over, under) = (contrast(color, face), contrast(with(under, color, UNDER), under));
                             assert!(over >= 4.5 && under >= 4.5, "{called} {block} {side}: {what} have {over} over the plane, {under} under it");
                         }
