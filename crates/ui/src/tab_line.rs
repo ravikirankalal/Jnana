@@ -25,11 +25,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    Anchor, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    Anchor, AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
     ScrollHandle, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
-use crate::PopupTrigger as _;
+use crate::{AppIcon, PopupTrigger as _};
 
 /// The kit's `TabVariant::Tab` height at the large size (and so the tab
 /// bar's row): fixed pixels in the kit, not rems. Phase 21 (decision 9):
@@ -86,20 +86,60 @@ impl TabKind {
     }
 }
 
-/// A tab's prefix: the inset, then `icon` (16 px), 8 px before the title.
-/// The kit pads the title's box by 16 px at the large size; the prefix's
-/// negative end margin takes 8 of them back.
-pub fn tab_prefix(icon: impl IntoElement) -> Div {
-    div().flex().items_center().flex_none().pl(TAB_INSET).mr(px(-8.)).child(icon)
+/// What every kind icon's drawing reaches in its [`TAB_ICON`] box, so that a
+/// table does not look smaller than a pencil.
+pub const TAB_ICON_EXTENT: Pixels = px(14.);
+
+/// The size `icon` is drawn at for its drawing to reach
+/// [`TAB_ICON_EXTENT`]: the square may spill over the 16 px box, never the
+/// drawing. The stroke stays near 1.33 px (1.27 to 1.4).
+pub fn tab_icon_size(icon: AppIcon) -> Pixels {
+    TAB_ICON_EXTENT * (24. / icon.ink())
 }
 
-/// A kind icon at [`TAB_ICON`] in its [`TabKind::hue`].
-pub fn tab_kind_icon(icon: impl Into<gpui_kit::component::Icon>, kind: TabKind, front: bool, cx: &App) -> gpui_kit::component::Icon {
+/// The glyph size of a command in the title bar: a picture as a kind icon, a
+/// small sign at [`BAR_ICON`].
+pub fn bar_glyph_size(icon: AppIcon) -> Pixels {
+    if icon.is_sign() { BAR_ICON } else { tab_icon_size(icon) }
+}
+
+/// `icon` centred in the 16 px box every tab keeps for it, so that titles
+/// stand where they stood whatever its optical size.
+pub fn tab_icon_box(icon: impl IntoElement) -> Div {
+    div().size(TAB_ICON).flex().flex_none().items_center().justify_center().child(icon)
+}
+
+/// A tab's prefix: the inset, then `icon` in its 16 px box, 8 px before the
+/// title. The kit pads the title's box by 16 px at the large size; the
+/// prefix's negative end margin takes 8 of them back.
+pub fn tab_prefix(icon: impl IntoElement) -> Div {
+    div().flex().items_center().flex_none().pl(TAB_INSET).mr(px(-8.)).child(tab_icon_box(icon).id("tab-icon").test_support())
+}
+
+/// `icon` at its optical size ([`tab_icon_size`]).
+pub fn tab_icon(icon: AppIcon) -> gpui_kit::component::Icon {
     // As the icon's own size, not only its style: the kit's icon-only tab
     // (the pinned scratch tab) restyles its icon to 1 rem, 15 px; the
     // icon's size is applied after that and wins.
-    icon.into().size(TAB_ICON).with_size(gpui_kit::component::Size::Size(TAB_ICON)).text_color(kind.hue(front, cx))
+    let size = tab_icon_size(icon);
+    gpui_kit::component::Icon::new(icon).size(size).with_size(gpui_kit::component::Size::Size(size))
 }
+
+/// A kind icon in its [`TabKind::hue`].
+pub fn tab_kind_icon(icon: AppIcon, kind: TabKind, front: bool, cx: &App) -> gpui_kit::component::Icon {
+    tab_icon(icon).text_color(kind.hue(front, cx))
+}
+
+/// The room a tab behind the front one adds at its end for its ✕, which lies
+/// there while the pointer is over it and covers none of the title: with what
+/// the kit already leaves after a title (12.75 px), [`TAB_CLOSE_ICON`] fits.
+pub const TAB_CLOSE_ROOM: Pixels = px(4.);
+
+/// The same after a state mark, which leaves only 4.75 px.
+pub const TAB_CLOSE_ROOM_MARKED: Pixels = px(12.);
+
+/// The tab's side border, which the ✕ reaches over (a hairline).
+pub const TAB_BORDER: Pixels = px(1.);
 
 /// Every command icon in the title bar / tab bar row (decision 12, boards
 /// PR and KD): 16 px like the kind icons, so Lucide's 2-unit stroke draws
@@ -147,11 +187,11 @@ pub fn tab_state_slot(mark: Option<gpui_kit::AnyElement>) -> Div {
 /// box ends at the title (or after the mark). The slot is 16 px wide only
 /// while a mark is in it: none, and the title ends the box. The title never
 /// moves either way, since the mark comes after it.
-pub fn tab_title_mark(mark: Option<gpui_kit::AnyElement>) -> Div {
+pub fn tab_title_mark(mark: Option<gpui_kit::AnyElement>) -> AnyElement {
     let slot = div().flex().flex_none().items_center().justify_center().mr(px(-16.));
     match mark {
-        Some(mark) => slot.w(TAB_STATE_SLOT).ml_1().child(mark),
-        None => slot,
+        Some(mark) => slot.w(TAB_STATE_SLOT).ml_1().child(mark).id("tab-mark").test_support().into_any_element(),
+        None => slot.into_any_element(),
     }
 }
 
@@ -172,8 +212,9 @@ pub const TAB_LABEL_SIZE: Rems = rems(13. / 15.);
 /// back, the kit's gap is 4 and its title padding 16, which made 12; a 7 px
 /// negative start margin here (not on the kit's box, which would slide under
 /// the icon) closes it to 5. The tab is 7 px narrower for it.
-pub fn tab_label(name: impl Into<SharedString>) -> Div {
-    div().min_w_0().ml(px(-7.)).whitespace_nowrap().text_ellipsis().text_size(TAB_LABEL_SIZE).child(name.into())
+pub fn tab_label(name: impl Into<SharedString>) -> impl IntoElement {
+    let title = div().min_w_0().ml(px(-7.)).whitespace_nowrap().text_ellipsis().text_size(TAB_LABEL_SIZE).child(name.into());
+    title.id("tab-title").test_support()
 }
 
 /// One entry of [`tab_overflow_menu`]: a tab's name, whether it is the
@@ -262,4 +303,36 @@ pub fn tab_suffix(content: impl IntoElement, line: Option<Hsla>) -> Div {
                 .bg(color),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jnana_db::ObjectKind;
+
+    /// Every icon a tab can carry, by kind: its drawing reaches the same
+    /// extent in the same box. (The box itself is checked on the drawn row,
+    /// `app/tests/tab_strip.rs`.)
+    #[test]
+    fn every_tab_icon_draws_the_same_extent() {
+        let icons = [
+            (TabKind::Scratch, AppIcon::Scratch),
+            (TabKind::Query, AppIcon::Query),
+            (TabKind::File, AppIcon::Scripts),
+            (TabKind::Table, AppIcon::for_object(ObjectKind::Table)),
+            (TabKind::Table, AppIcon::for_object(ObjectKind::View)),
+            (TabKind::Table, AppIcon::for_object(ObjectKind::MaterializedView)),
+            (TabKind::Terminal, AppIcon::Terminal),
+            (TabKind::Terminal, AppIcon::Agent),
+            (TabKind::Schema, AppIcon::SchemaMap),
+            (TabKind::Schema, AppIcon::Write),
+        ];
+        for (kind, icon) in icons {
+            let extent = f32::from(tab_icon_size(icon)) * icon.ink() / 24.;
+            assert!((extent - f32::from(TAB_ICON_EXTENT)).abs() < 0.5, "{kind:?} {icon:?}: {extent}");
+            assert!(extent <= f32::from(TAB_ICON), "{icon:?} is not clipped");
+            let stroke = f32::from(tab_icon_size(icon)) * 2. / 24.;
+            assert!((1.25..1.45).contains(&stroke), "{icon:?}: stroke {stroke}");
+        }
+    }
 }

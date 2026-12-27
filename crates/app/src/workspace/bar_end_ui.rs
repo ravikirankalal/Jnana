@@ -197,7 +197,7 @@ impl Workspace {
         let list = {
             let ws = ws.clone();
             let placeholder: SharedString = format!("Find a tab on {name}").into();
-            IconButton::in_bar_end("tab-list", AppIcon::TabList, "Tab list")
+            IconButton::in_title_bar("tab-list", AppIcon::TabList, "Tab list")
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                     let rem = window.rem_size();
                     let menu = menu.min_w(rem * 20.).max_h(rem * 30.).scrollable(true);
@@ -210,7 +210,7 @@ impl Workspace {
                     move |open, window, cx| track(&open, window, cx)
                 })
         };
-        let more = IconButton::in_bar_end("tab-more", AppIcon::More, "More")
+        let more = IconButton::in_title_bar("tab-more", AppIcon::More, "More")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| pane_menu(menu, &ws, cx))
             .on_menu_open_change({
                 let track = jnana_ui::menu_open_tracker("the tab bar's More menu");
@@ -280,7 +280,7 @@ fn tab_list_menu(
                     .w_full()
                     .min_w_0()
                     .gap(rems(0.5))
-                    .child(jnana_ui::tab_kind_icon(r.icon, r.kind, true, cx).flex_none())
+                    .child(jnana_ui::tab_icon_box(jnana_ui::tab_kind_icon(r.icon, r.kind, true, cx)))
                     .child(div().flex_1().min_w_0().truncate().child(r.title.clone()))
                     .children(r.mark.map(|m| StateMark::new(m).tight()))
             })

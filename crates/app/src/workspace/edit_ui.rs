@@ -562,6 +562,7 @@ impl Workspace {
                         h_flex().items_center().child(tab_close(
                             group,
                             is_front,
+                            false,
                             cover,
                             Button::new(("close-edit", tab.entity_id().as_u64()))
                                 .accessibility_label("Close tab")

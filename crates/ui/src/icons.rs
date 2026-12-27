@@ -459,6 +459,26 @@ pub fn engine_mark_label(mark: jnana_db::EngineMark) -> &'static str {
     }
 }
 
+/// Optical size in the title bar, the one row where unlike drawings stand
+/// side by side: how much of its 24-unit square each glyph really fills.
+impl AppIcon {
+    /// How far the drawing reaches, stroke included, along its longer side,
+    /// in units of the glyph's 24. Known for the icons the title bar draws:
+    /// the boxed ones (path 3 to 21) reach 20, the others (path 2 to 22) 22.
+    pub fn ink(self) -> f32 {
+        match self {
+            Self::Table | Self::View | Self::MaterializedView | Self::Terminal | Self::Sidebar | Self::Inspector | Self::TabList => 20.,
+            _ => 22.,
+        }
+    }
+
+    /// A small sign by nature (✕, +, …, chevrons): it keeps its own shape
+    /// rather than growing to a picture's extent.
+    pub fn is_sign(self) -> bool {
+        matches!(self, Self::Add | Self::Close | Self::More | Self::Back | Self::Forward | Self::Expanded | Self::Up | Self::Collapsed)
+    }
+}
+
 impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         let lucide = match self {

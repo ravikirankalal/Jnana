@@ -8,8 +8,10 @@
 use std::time::Duration;
 
 use crate::common::*;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{TestAppContext, px, size};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AppContext as _, TestAppContext, px, size};
+use jnana_db::{RunHandle, SessionId};
+use jnana_ui::intent::{Intent, TabTarget};
 
 /// Draws a few frames: the strip's room follows last frame's layout.
 fn settle(ui: &Ui, cx: &mut TestAppContext) {
@@ -217,4 +219,101 @@ fn no_button_on_the_top_bar_slides_its_label_out(cx: &mut TestAppContext) {
         assert_eq!(out.size.width, rest.size.width, "{id} keeps its size on hover: {rest:?} then {out:?}");
     }
     assert_strip_ends_before_the_bar_end(&ui, cx, "after the hovers");
+}
+
+/// The drawn boxes of every element with `id`.
+fn all(ui: &Ui, cx: &mut TestAppContext, id: &'static str) -> Vec<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    ui.look(cx, |w, _| w.find_all(id).into_iter().map(|e| e.bounds()).collect())
+}
+
+/// The box of the tab named `label`.
+fn tab_bounds(ui: &Ui, cx: &mut TestAppContext, label: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    ui.look(cx, |w, _| visible_label(w, label).bounds())
+}
+
+/// Under the pointer, the ✕ of a tab behind covers no title and no state
+/// mark, whatever the tab's kind, and the tab is as wide as before.
+#[gpui_kit::test]
+fn the_close_button_of_a_tab_behind_covers_no_title_and_moves_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    let id = profile().id;
+    let scratch = ui.front(cx);
+    let handle = |ui: &Ui, cx: &mut TestAppContext, intent: Intent| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx)));
+    };
+    ui.press(cx, "secondary-t");
+    let query = ui.front(cx);
+    ui.press(cx, "secondary-t");
+    let running = ui.front(cx);
+    let (run, _probe) = RunHandle::for_test(SessionId::FIRST);
+    ui.act(cx, |_, cx| running.update(cx, |t, cx| t.simulate_running(run, false, cx)));
+    let table = ui.open_table(cx, "public", "customers");
+    ui.settle_connection(cx);
+    handle(&ui, cx, Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() });
+    handle(&ui, cx, Intent::EditSchema { connection: id, schema: "public".into(), name: "items".into(), column: None });
+    ui.press(cx, "ctrl-`");
+    handle(&ui, cx, Intent::GoToTab(TabTarget::Tab(scratch.entity_id())));
+    settle(&ui, cx);
+
+    let (terminal, schema, edit) = ui.workspace.read_with(cx, |ws, cx| {
+        let terminal = ws.terminal_tabs()[0].clone();
+        let schema = ws.schema_tabs()[0].clone();
+        let edit = ws.edit_tabs()[0].clone();
+        (
+            (terminal.entity_id(), terminal.read(cx).title().to_string()),
+            (schema.entity_id(), schema.read(cx).full_title().to_string()),
+            (edit.entity_id(), edit.read(cx).full_title().to_string()),
+        )
+    });
+    let tabs = [
+        ("close-tab", query.entity_id(), ui.title(cx, &query)),
+        ("close-tab", running.entity_id(), ui.title(cx, &running)),
+        ("close-tab", table.entity_id(), ui.title(cx, &table)),
+        ("close-terminal", terminal.0, terminal.1),
+        ("close-schema", schema.0, schema.1),
+        ("close-edit", edit.0, edit.1),
+    ];
+    assert!(!all(&ui, cx, "tab-mark").is_empty(), "the running tab has its mark");
+    for (close, tab, label) in tabs {
+        let rest = tab_bounds(&ui, cx, &label);
+        ui.hover_label(cx, &label);
+        settle(&ui, cx);
+        let hovered = tab_bounds(&ui, cx, &label);
+        assert_eq!(hovered, rest, "{label}: hovering moves and grows nothing");
+        let button = ui.look(cx, |w, _| w.find((close, tab.as_u64())).bounds());
+        assert!(button.left() >= hovered.left() && button.right() <= hovered.right(), "{label}: {button:?} in {hovered:?}");
+        for drawn in all(&ui, cx, "tab-title").into_iter().chain(all(&ui, cx, "tab-mark")) {
+            assert!(!drawn.intersects(&button), "{label}: the ✕ {button:?} covers {drawn:?}");
+        }
+    }
+    // Every kind icon keeps the same box.
+    for icon in all(&ui, cx, "tab-icon") {
+        assert_eq!((icon.size.width, icon.size.height), (px(16.), px(16.)), "{icon:?}");
+    }
+}
+
+/// A title stands where it stood when its tab comes to the front.
+#[gpui_kit::test]
+fn a_title_does_not_jump_when_its_tab_comes_to_the_front(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    let scratch = ui.front(cx);
+    ui.press(cx, "secondary-t");
+    let query = ui.front(cx);
+    settle(&ui, cx);
+    let label = ui.title(cx, &query);
+    let inset = |ui: &Ui, cx: &mut TestAppContext| {
+        let tab = tab_bounds(ui, cx, &label);
+        let title = all(ui, cx, "tab-title").into_iter().find(|t| tab.intersects(t)).expect("its title");
+        title.left() - tab.left()
+    };
+    let in_front = inset(&ui, cx);
+    ui.act(cx, |window, cx| {
+        ui.workspace.update(cx, |ws, cx| ws.handle_intent(&Intent::GoToTab(TabTarget::Tab(scratch.entity_id())), window, cx))
+    });
+    settle(&ui, cx);
+    assert_eq!(inset(&ui, cx), in_front);
 }

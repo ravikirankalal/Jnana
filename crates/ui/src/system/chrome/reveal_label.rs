@@ -39,6 +39,7 @@ pub struct RevealLabel {
     out: bool,
     strong: bool,
     hue: Option<crate::Accent>,
+    glyph: Option<Pixels>,
 }
 
 /// What the label showed last frame, so a change starts a new animation.
@@ -50,7 +51,14 @@ struct Shown {
 
 impl RevealLabel {
     pub fn new(id: impl Into<ElementId>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon, label: label.into(), out: false, strong: false, hue: None }
+        Self { id: id.into(), icon, label: label.into(), out: false, strong: false, hue: None, glyph: None }
+    }
+
+    /// The glyph at another size (the title bar's optical one); the square at
+    /// rest stays as wide.
+    pub(crate) fn glyph(mut self, size: Option<Pixels>) -> Self {
+        self.glyph = size;
+        self
     }
 
     /// The icon in a kind hue (Open as query's query magenta); the label
@@ -84,13 +92,13 @@ fn label_width(label: &str, weight: FontWeight, window: &Window, cx: &App) -> Pi
 
 /// The content at `t` (0 at rest, 1 out): padding, gap, the label's width
 /// and its opacity all follow `t`; at 1 the label takes its natural width.
-fn content(base: Div, label: SharedString, weight: FontWeight, width: Pixels, t: f32) -> Div {
+fn content(base: Div, label: SharedString, weight: FontWeight, width: Pixels, pad_rest: f32, t: f32) -> Div {
     let lerp = |a: f32, b: f32| rems(a + (b - a) * t);
     let words = div().text_size(rems(LABEL_SIZE)).font_weight(weight).whitespace_nowrap().child(label);
     let slot = div().flex_none().overflow_hidden().ml(lerp(0., GAP_OUT)).opacity(t).child(words);
     let slot = if t >= 1. { slot } else { slot.max_w(width * t).w(width * t) };
     // At rest the square holds the icon alone.
-    base.px(lerp(PAD_REST, PAD_OUT)).when(t > 0., |b| b.child(slot))
+    base.px(lerp(pad_rest, PAD_OUT)).when(t > 0., |b| b.child(slot))
 }
 
 impl RenderOnce for RevealLabel {
@@ -106,7 +114,10 @@ impl RenderOnce for RevealLabel {
             }
             s.turns
         });
-        let icon = Icon::new(self.icon).with_size(rems(ICON_SIZE).to_pixels(window.rem_size()));
+        let usual = rems(ICON_SIZE).to_pixels(window.rem_size());
+        let glyph = self.glyph.unwrap_or(usual);
+        let pad_rest = PAD_REST - (f32::from(glyph) - f32::from(usual)) / (2. * f32::from(window.rem_size()));
+        let icon = Icon::new(self.icon).with_size(glyph);
         let icon = match self.hue {
             Some(hue) => icon.text_color(hue.color(cx)),
             None => icon,
@@ -116,7 +127,7 @@ impl RenderOnce for RevealLabel {
         let out = self.out;
         // Still: reduced motion, or nothing has changed since it was drawn.
         if cx.reduce_motion() || turns == 0 {
-            return content(base, label, weight, width, if out { 1. } else { 0. }).into_any_element();
+            return content(base, label, weight, width, pad_rest, if out { 1. } else { 0. }).into_any_element();
         }
         let animation = if out {
             Animation::new(REVEAL_OUT).with_easing(ease_out_quint())
@@ -126,7 +137,7 @@ impl RenderOnce for RevealLabel {
         let key = child(format!("label-{}-{turns}", if out { "out" } else { "in" }));
         base.with_animation(key, animation, move |el, t| {
             let t = if out { t } else { 1. - t };
-            content(el, label.clone(), weight, width, t)
+            content(el, label.clone(), weight, width, pad_rest, t)
         })
         .into_any_element()
     }

@@ -90,7 +90,7 @@ impl Workspace {
         // bar's inset goes (see render) and the sidebar toggle centres on
         // the rail's axis; Back, Forward and the tabs follow it.
         let full_screen = window.is_fullscreen();
-        let toggle = IconButton::in_bar_end("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
+        let toggle = IconButton::in_title_bar("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
             .pressed(self.sidebar_drawn())
             .shortcut(Box::new(ToggleSidebar), None)
             .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
@@ -108,7 +108,7 @@ impl Workspace {
                 }
             })
             .child(
-                IconButton::in_bar_end("navigate-back", AppIcon::Back, "Back")
+                IconButton::in_title_bar("navigate-back", AppIcon::Back, "Back")
                     // A table tab's trail is stepped first: say which.
                     .tooltip(self.trail_step(false, cx).map_or_else(|| "Back to the previous tab".to_string(), |(_, table)| format!("Back to {table} in this tab")))
                     .named("Back")
@@ -117,7 +117,7 @@ impl Workspace {
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
             .child(
-                IconButton::in_bar_end("navigate-forward", AppIcon::Forward, "Forward")
+                IconButton::in_title_bar("navigate-forward", AppIcon::Forward, "Forward")
                     .tooltip(self.trail_step(true, cx).map_or_else(|| "Forward to the next tab".to_string(), |(_, table)| format!("Forward to {table} in this tab")))
                     .named("Forward")
                     .shortcut(Box::new(NavigateForward), None)
@@ -202,7 +202,7 @@ impl Workspace {
             .children(self.render_bar_end(cx))
             .child(self.render_tab_bar_commands(cx))
             .child(
-                IconButton::in_bar_end("preferences", AppIcon::Preferences, "Preferences")
+                IconButton::in_title_bar("preferences", AppIcon::Preferences, "Preferences")
                     .tooltip("Preferences…")
                     .shortcut(Box::new(OpenPreferences), None)
                     .on_click(self.listener_for(ShellCommand::Preferences, cx)),
@@ -361,7 +361,7 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .child(
-                IconButton::in_bar_end("toggle-details", AppIcon::Inspector, title)
+                IconButton::in_title_bar("toggle-details", AppIcon::Inspector, title)
                     .pressed(self.side_panel_open(cx))
                     .shortcut(Box::new(ToggleDetails), None)
                     .when(!self.has_side_panel(cx), |b| b.disabled_because("not in Edit schema"))
@@ -388,7 +388,7 @@ impl Workspace {
                 .items_center()
                 .px_1()
                 .child(
-                    IconButton::in_bar_end("new-tab", AppIcon::Add, "Pick a connection")
+                    IconButton::in_title_bar("new-tab", AppIcon::Add, "Pick a connection")
                         .shortcut(Box::new(NewConnection), None)
                         .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
                 )
@@ -479,6 +479,7 @@ impl Workspace {
                 } else {
                     None
                 };
+                let marked = mark.is_some();
                 Tab::new()
                     .group(group.clone())
                     // Phase 21: the scratch tab is its icon alone (the kit's
@@ -517,6 +518,7 @@ impl Workspace {
                                 row.child(tab_close(
                                     group,
                                     front,
+                                    marked,
                                     theme.title_bar,
                                     Button::new(("close-tab", tab.entity_id().as_u64()))
                                         .accessibility_label("Close tab")
@@ -649,7 +651,7 @@ impl Workspace {
             // Right after the last tab, no margin of its own: the tab's end
             // (its close slot, the kit's 4px gap) is already the gap.
             .child(
-                IconButton::in_bar_end("new-tab", AppIcon::Add, "New query tab")
+                IconButton::in_title_bar("new-tab", AppIcon::Add, "New query tab")
                     .shortcut(Box::new(NewTab), None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
             )
@@ -725,19 +727,35 @@ impl Workspace {
         cx: &App,
     ) -> tab_widths::RowPlan {
         let rem = window.rem_size();
+        // A tab behind carries the room for its ✕, more after a state mark;
+        // in front the ✕ is in the flow instead, so `front_extra` gives that
+        // room back.
+        let spec = |title: SharedString, marked: bool, besides: Pixels, front: Pixels| {
+            let (mark, room) = if marked { (rem * QUERY_TAB_MARK_REMS, jnana_ui::TAB_CLOSE_ROOM_MARKED) } else { (px(0.), jnana_ui::TAB_CLOSE_ROOM) };
+            TabSpec { title, chrome: rem * QUERY_TAB_CHROME_REMS + besides + mark + room, front_extra: front - room }
+        };
+        let conn = self.conns.active_id();
+        let pinned_to = |id: EntityId| conn.is_some_and(|conn| jnana_connections::pool_ui::tab_pin(id, conn, cx).is_some());
         let specs: Vec<TabSpec> = bar
             .iter()
             .map(|tab| match tab {
-                BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: rem * QUERY_TAB_MENU_REMS },
+                BarTab::Query(q) => {
+                    let id = q.entity_id();
+                    let t = q.read(cx);
+                    let marked = t.is_running() || pinned_to(id) || t.is_unsaved(cx) || self.unseen.contains(&id);
+                    spec(t.title(), marked, px(0.), rem * QUERY_TAB_MENU_REMS)
+                }
                 BarTab::Terminal(t) => {
                     // An agent's terminal also carries the bot after its icon;
                     // in front it has its menu's chevron, as a query tab.
-                    let bot = if t.read(cx).agent().is_some() { rem * QUERY_TAB_AGENT_REMS } else { px(0.) };
-                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * QUERY_TAB_CHROME_REMS + bot, front_extra: rem * QUERY_TAB_MENU_REMS }
+                    let read = t.read(cx);
+                    let bot = if read.agent().is_some() { rem * QUERY_TAB_AGENT_REMS } else { px(0.) };
+                    let marked = read.is_running() || read.txn(cx).is_some();
+                    spec(self.terminal_bar_title(t, cx), marked, bot, rem * QUERY_TAB_MENU_REMS)
                 }
-                // A schema tab has no menu of its own.
-                BarTab::Schema(t) => TabSpec { title: t.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: px(0.) },
-                BarTab::Edit(t) => TabSpec { title: t.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: px(0.) },
+                // A schema tab has no menu of its own: its ✕ alone.
+                BarTab::Schema(t) => spec(t.read(cx).title(), false, px(0.), rem * QUERY_TAB_CLOSE_REMS),
+                BarTab::Edit(t) => spec(t.read(cx).title(), false, px(0.), rem * QUERY_TAB_CLOSE_REMS),
             })
             .collect();
         let pinned = if scratch { rem * QUERY_TAB_SCRATCH_REMS } else { px(0.) };
@@ -827,16 +845,27 @@ fn query_tab_menu(
 }
 
 /// A tab's close button: always on the tab in front, in its flow right after
-/// the title. On the others it takes no room: it appears over the tab's end
-/// while hovered (on the bar's colour `cover`; the user accepts it covering
-/// the end of the title, 20 Dec), so their titles use the room and never
-/// move.
-pub(super) fn tab_close(group: SharedString, selected: bool, cover: gpui_kit::Hsla, button: Button) -> impl IntoElement {
-    let close = div().flex_none().child(jnana_ui::tab_close_button(button, AppIcon::Close));
+/// the title. On the others it shows only while hovered, at the very end of
+/// the tab (on the bar's colour `cover`), and covers neither the title nor
+/// its state mark (`marked`): the tab keeps the little room that takes,
+/// hovered or not, so that nothing moves under the pointer.
+pub(super) fn tab_close(group: SharedString, selected: bool, marked: bool, cover: gpui_kit::Hsla, button: Button) -> impl IntoElement {
+    let button = jnana_ui::tab_close_button(button, AppIcon::Close);
     if selected {
-        close.pr_1()
-    } else {
-        // Laid over the tab's end edge (the tab is the positioned parent).
-        close.absolute().top_0().bottom_0().right_0().flex().items_center().bg(cover).invisible().group_hover(group, |style| style.visible())
+        return div().flex_none().child(button).pr_1();
     }
+    let room = if marked { jnana_ui::TAB_CLOSE_ROOM_MARKED } else { jnana_ui::TAB_CLOSE_ROOM };
+    // As narrow as its glyph, reaching over the tab's side border.
+    let close = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(-jnana_ui::TAB_BORDER)
+        .flex()
+        .items_center()
+        .bg(cover)
+        .invisible()
+        .group_hover(group, |style| style.visible())
+        .child(button.w(jnana_ui::TAB_CLOSE_ICON));
+    div().flex_none().relative().w(room).h(jnana_ui::TAB_HEIGHT).child(close)
 }

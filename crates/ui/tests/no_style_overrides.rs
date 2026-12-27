@@ -85,6 +85,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "IconButton::in_bar_end",
         &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change", "hue", "tone", "primary"],
     ),
+    (
+        "IconButton::in_title_bar",
+        &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change"],
+    ),
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
     // Phase 24 (toolbar buttons): the labelled and rail roles, and what any
     // role may mean.

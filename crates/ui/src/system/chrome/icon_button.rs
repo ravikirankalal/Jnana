@@ -10,7 +10,8 @@
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
 //! | [`IconButton::in_bar`] | a table tab's bars (phase 22, DS22 part 1) | ghost or primary, 24 px; the label slides out on hover or focus |
-//! | [`IconButton::in_bar_end`] | the title bar's right end (tab list, ⋯, Table details, Preferences, "+"), the table tab's bars | as `in_bar`, never slides its label out |
+//! | [`IconButton::in_bar_end`] | the table tab's bars | as `in_bar`, never slides its label out |
+//! | [`IconButton::in_title_bar`] | the title bar's row (sidebar, back and forward, "+", tab list, ⋯, Table details, Preferences) | as `in_bar_end`, at the row's optical size |
 //! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
 //! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 18 px icon |
 //!
@@ -141,6 +142,8 @@ pub struct IconButton {
     toggle: bool,
     /// The bar-end role: never slides its label out.
     fixed: bool,
+    /// In the title bar's row, beside the tabs' kind icons.
+    title_bar: bool,
     /// Drawn in place of the icon (the rail only).
     mark: Option<BrandMark>,
     /// A board's fixed hover or focus state.
@@ -182,6 +185,7 @@ impl IconButton {
             under_way: None,
             toggle: false,
             fixed: false,
+            title_bar: false,
             mark: None,
             reached: None,
             opens: false,
@@ -286,6 +290,12 @@ impl IconButton {
     /// just after it copied).
     pub fn in_bar_end(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
         Self { fixed: true, ..Self::in_bar(id, icon, label) }
+    }
+
+    /// A command in the title bar's row: as [`Self::in_bar_end`], its glyph
+    /// at the optical size the tabs' kind icons have beside it.
+    pub fn in_title_bar(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { title_bar: true, ..Self::in_bar_end(id, icon, label) }
     }
 
     /// The bar's primary action (Run): the accent fill.
@@ -511,7 +521,8 @@ impl IconButton {
                 };
                 button.w(rems(24. / 15.)).min_w(rems(24. / 15.)).child(icon)
             } else {
-                let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
+                let glyph = self.title_bar.then(|| crate::bar_glyph_size(self.icon));
+                let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue).glyph(glyph);
                 button.min_w(rems(24. / 15.)).child(reveal)
             }
         };

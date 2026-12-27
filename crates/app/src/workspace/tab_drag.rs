@@ -59,7 +59,7 @@ impl Render for DragGhost {
             .shadow_md()
             .text_sm()
             .text_color(theme.popover_foreground)
-            .child(icon)
+            .child(jnana_ui::tab_icon_box(icon))
             .child(self.0.title.clone())
     }
 }

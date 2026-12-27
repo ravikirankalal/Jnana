@@ -284,9 +284,16 @@ const QUERY_TAB_SCRATCH_REMS: f32 = 3.87;
 /// gaps: 29px by that count, but measured in the headless layout (20 Dec,
 /// tab_strip tests: a query and a table tab, short and long titles) a tab
 /// behind the front one is 46.4px wider than its label, so the constant is
-/// that measure. Its close button lies over its end on hover and takes no
-/// room, and a state mark (16px and 4px) only when it has one.
+/// that measure. To it the policy adds the room for the ✕ that shows on hover
+/// (`jnana_ui::TAB_CLOSE_ROOM`, 4px; 12px after a state mark), which the tab
+/// has hovered or not, and [`QUERY_TAB_MARK_REMS`] for a mark.
 const QUERY_TAB_CHROME_REMS: f32 = 3.1;
+/// What a state mark adds to a tab's width: 3.75px, since the kit's padding
+/// after the title takes the rest of its slot.
+const QUERY_TAB_MARK_REMS: f32 = 0.25;
+/// The close button in the flow of a front tab with no menu (schema, Edit
+/// schema): its 1.25rem box and 0.25rem after it.
+const QUERY_TAB_CLOSE_REMS: f32 = 1.5;
 /// An agent's terminal tab also carries the bare bot after its icon.
 const QUERY_TAB_AGENT_REMS: f32 = 1.35;
 /// A query or terminal tab in front also has its menu chevron and its close
