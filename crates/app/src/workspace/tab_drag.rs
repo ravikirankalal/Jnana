@@ -101,6 +101,7 @@ impl Workspace {
         match tab {
             BarTab::Terminal(_) => (AppIcon::Terminal, TabKind::Terminal),
             BarTab::Schema(_) => (AppIcon::SchemaMap, TabKind::Schema),
+            BarTab::Edit(_) => (AppIcon::Write, TabKind::Schema),
             BarTab::Query(q) => {
                 let q = q.read(cx);
                 if q.is_table_tab() {

@@ -565,6 +565,7 @@ impl Workspace {
         let mut items: Vec<(EntityId, Tab)> = conn.queries.iter().map(|q| q.entity_id()).zip(tabs).collect();
         items.extend(self.terminals_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_terminal_tabs(conn_id, line, &labels, cx)));
         items.extend(self.schemas_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_schema_tabs(conn_id, line, &labels, cx)));
+        items.extend(self.edits_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_edit_tabs(conn_id, line, &labels, cx)));
         let tabs = bar_order::in_order(items, self.bar_order.get(&conn_id).map(Vec::as_slice).unwrap_or_default());
         // Each bar tab can be dragged to another place (board tabs-reorder,
         // option B): the one in hand is dimmed, and the tab the gap opens
@@ -730,6 +731,7 @@ impl Workspace {
                 }
                 // A schema tab has no menu of its own.
                 BarTab::Schema(t) => TabSpec { title: t.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: px(0.) },
+                BarTab::Edit(t) => TabSpec { title: t.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: px(0.) },
             })
             .collect();
         let pinned = if scratch { rem * QUERY_TAB_SCRATCH_REMS } else { px(0.) };
@@ -755,7 +757,7 @@ fn query_tab_menu(
     let here = ws.read(cx).conns.locate(&tab).map(|(id, _)| id);
     // Tabs "Close other tabs" would close: never the scratch tab.
     let closable_others = here.and_then(|id| ws.read(cx).conns.get(id)).is_some_and(|t| t.queries.iter().any(|q| *q != tab))
-        || here.is_some_and(|id| !ws.read(cx).schemas_of(id).is_empty());
+        || here.is_some_and(|id| !ws.read(cx).schemas_of(id).is_empty() || !ws.read(cx).edits_of(id).is_empty());
     // A scratch tab keeps its name and connection, and closes only with it.
     let scratch = ws.read(cx).is_scratch_tab(&tab);
     let others: Vec<(Uuid, String)> = {
@@ -783,7 +785,10 @@ fn query_tab_menu(
     let renames = ws.read(cx).can_rename(&tab, cx);
     let menu = menu.item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)).disabled(!renames)).item(second);
     let menu = if tab.read(cx).is_table_tab() {
-        menu.item(command("Show schema", ShellCommand::ShowSchema).icon(AppIcon::SchemaMap))
+        let a_table = tab.read(cx).table_target().zip(here).is_some_and(|(t, id)| ws.read(cx).is_a_table(id, t.schema(), t.name(), cx));
+        let menu = menu.item(command("Show schema", ShellCommand::ShowSchema).icon(AppIcon::SchemaMap));
+        // None for a view: a view is a query.
+        if a_table { menu.item(command("Edit schema", ShellCommand::EditSchema).icon(AppIcon::Write)) } else { menu }
     } else {
         menu
     };

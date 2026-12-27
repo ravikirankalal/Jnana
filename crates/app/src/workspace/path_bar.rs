@@ -217,7 +217,8 @@ impl Workspace {
 
     pub(super) fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let terminal = self.front_terminal();
-        let schema = self.front_schema();
+        // A schema or Edit schema tab draws itself, its path row included.
+        let schema = self.front_schema().map(gpui_kit::AnyView::from).or_else(|| self.front_edit().map(gpui_kit::AnyView::from));
         // "New connection…" from the palette: the start view over the tabs,
         // none of their bars (`start_page.rs`).
         if self.start_page_open() {

@@ -37,6 +37,7 @@ enum Pick {
     Query(Entity<QueryTab>),
     Terminal(Entity<jnana_terminal::TerminalTab>),
     Schema(Entity<jnana_schema::SchemaTab>),
+    Edit(Entity<jnana_schema::EditSchemaTab>),
 }
 
 #[derive(Clone)]
@@ -72,6 +73,17 @@ impl Workspace {
                         front: other_front == Some(schema.entity_id().as_u64()),
                         mark: None,
                         pick: Pick::Schema(schema.clone()),
+                    });
+                    continue;
+                }
+                BarTab::Edit(edit) => {
+                    rows.push(ListRow {
+                        title: edit.read(cx).full_title(),
+                        icon: AppIcon::Write,
+                        kind: TabKind::Schema,
+                        front: other_front == Some(edit.entity_id().as_u64()),
+                        mark: edit.read(cx).is_applying().then_some(MarkKind::Running),
+                        pick: Pick::Edit(edit.clone()),
                     });
                     continue;
                 }
@@ -136,6 +148,7 @@ impl Workspace {
             }
             Pick::Terminal(t) => self.select_terminal(t, window, cx),
             Pick::Schema(t) => self.select_schema(t, window, cx),
+            Pick::Edit(t) => self.select_edit(t, window, cx),
         }
     }
 
@@ -147,14 +160,18 @@ impl Workspace {
         let Some(id) = self.conns.active_id() else { return };
         // In the bar's order, every kind: what sits right of the front tab.
         let right = self.tabs_right_of(id, &front);
+        // Edit schema tabs go last: one with a draft asks.
+        let edits: Vec<_> = right.iter().filter_map(|t| if let BarTab::Edit(t) = t { Some(t.clone()) } else { None }).collect();
         for tab in right {
             log::info!("tab close asked: Close tabs to the right");
             match tab {
                 BarTab::Query(q) => self.request_close_query_tab(&q, window, cx),
                 BarTab::Terminal(t) => self.request_close_terminal(&t, window, cx),
                 BarTab::Schema(t) => self.close_schema(&t, window, cx),
+                BarTab::Edit(_) => {}
             }
         }
+        self.close_edit_tabs(edits, window, cx);
     }
 
     /// The tabs right of query tab `front` in `connection`'s bar (all of
@@ -280,6 +297,7 @@ fn tab_list_menu(
             let icon = match &c {
                 Closed::Table { .. } => AppIcon::Table,
                 Closed::Schema { .. } => AppIcon::SchemaMap,
+                Closed::EditSchema { .. } => AppIcon::Write,
                 Closed::File(_) => AppIcon::Scripts,
                 Closed::Text(_) => AppIcon::Query,
             };
@@ -310,7 +328,7 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
         let table_front = front.as_ref().is_some_and(|t| t.read(cx).is_table_tab());
         let (others, right) = match (w.conns.active(), &front) {
             (Some(conn), Some(front)) => {
-                let others = conn.queries.iter().any(|q| q != front) || !w.schemas_of(conn.id).is_empty();
+                let others = conn.queries.iter().any(|q| q != front) || !w.schemas_of(conn.id).is_empty() || !w.edits_of(conn.id).is_empty();
                 let right = !w.tabs_right_of(conn.id, front).is_empty();
                 (others, right)
             }

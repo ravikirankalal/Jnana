@@ -158,6 +158,22 @@ pub fn schema_of_table(table: &str) -> PaletteCommand {
     }
 }
 
+/// "Edit schema of orders" (phase 35): the table of the tab in front.
+pub fn edit_schema_of_table(table: &str) -> PaletteCommand {
+    PaletteCommand {
+        keywords: "alter table columns keys indexes change",
+        ..command("edit-schema", format!("Edit schema of {table}"), AppIcon::Write, Route::Shell(ShellCommand::EditSchema), None)
+    }
+}
+
+/// "New table in public" (phase 35), while a connection is in front.
+pub fn new_table_in(schema: &str) -> PaletteCommand {
+    PaletteCommand {
+        keywords: "create table",
+        ..command("new-table", format!("New table in {schema}"), AppIcon::Add, Route::Shell(ShellCommand::NewTable), None)
+    }
+}
+
 /// Import from DBeaver…, only while the last scan could not read DBeaver.
 pub fn import_commands(dbeaver_unread: bool) -> Vec<PaletteCommand> {
     if !dbeaver_unread {

@@ -31,6 +31,8 @@ pub enum RowAction {
     ShowDetails,
     /// A table's schema tab (phase 34).
     OpenSchema,
+    /// A table's Edit schema tab (phase 35).
+    EditSchema,
     /// Connections: Edit connection… opened at the password (no password
     /// that works).
     EnterPassword,
@@ -148,13 +150,20 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
             out.push(entry(A::Copy, "Copy SQL", AppIcon::Copy, copy));
             out
         }
-        Kind::Table => vec![
-            entry(A::Primary, "Open table", AppIcon::Table, enter),
-            entry(A::Secondary, "Query in current tab", AppIcon::Run, run),
-            entry(A::Copy, "Copy name", AppIcon::Copy, copy),
-            entry(A::ShowDetails, "Show table details", AppIcon::Inspector, None),
-            entry(A::OpenSchema, "Open schema", AppIcon::SchemaMap, None),
-        ],
+        Kind::Table => {
+            let mut out = vec![
+                entry(A::Primary, "Open table", AppIcon::Table, enter),
+                entry(A::Secondary, "Query in current tab", AppIcon::Run, run),
+                entry(A::Copy, "Copy name", AppIcon::Copy, copy),
+                entry(A::ShowDetails, "Show table details", AppIcon::Inspector, None),
+                entry(A::OpenSchema, "Open schema", AppIcon::SchemaMap, None),
+            ];
+            // Tables only: a view is a query.
+            if matches!(item.target, Target::Table { object: jnana_db::ObjectKind::Table, .. }) {
+                out.push(entry(A::EditSchema, "Edit schema", AppIcon::Write, None));
+            }
+            out
+        }
         Kind::File => vec![
             entry(A::Primary, "Open file", AppIcon::Scripts, enter),
             entry(A::Copy, "Copy path", AppIcon::Copy, copy),
@@ -293,6 +302,10 @@ pub fn perform(
         }
         (RowAction::OpenSchema, Target::Table { connection, schema, name, .. }) => {
             let i = Intent::OpenSchema { connection: *connection, schema: schema.clone(), name: name.clone() };
+            intent(&ws, i, window, cx);
+        }
+        (RowAction::EditSchema, Target::Table { connection, schema, name, .. }) => {
+            let i = Intent::EditSchema { connection: *connection, schema: schema.clone(), name: name.clone(), column: None };
             intent(&ws, i, window, cx);
         }
         (RowAction::Primary, Target::Command(ix)) => run_command(&ws, &commands[*ix], window, cx),

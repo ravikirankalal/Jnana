@@ -1470,6 +1470,15 @@ html { scroll-behavior: smooth; }
         <li><b>Agents</b> see it in <code>list_tabs</code> (kind <code>schema</code>); every tool given it is refused and told of the table tab, <code>describe</code> and <code>relations</code>.</li>
       </ul>
 
+      <h4>Editing a table&#x27;s schema (phase 35, docs/PHASE35.md): the tab in the window</h4>
+      <ul>
+        <li><b>A tab kind of its own</b> (<code>BarTab::Edit</code>, <code>app/src/workspace/edit_ui.rs</code>): one for each table and connection, and a &quot;New table&quot; tab for each table being made. Tables only; a view has no way in. It opens from the Database panel (a table; a schema or its Tables group for a new one), the table tab&#x27;s menu, the schema tab, Table details (header, or a double click on a column where there is no editor to insert into) and the palette. The page is <code>jnana-schema</code>&#x27;s <code>EditSchemaTab</code>.</li>
+        <li><b>The draft.</b> Never renamed by the user. Closing the tab asks when there is something to discard; closing the connection and quitting don&#x27;t ask for the draft: <code>session.txt</code> keeps it on the tab&#x27;s <code>edit</code> line. A merge of connections moves it.</li>
+        <li><b>While it is being applied</b> the tab does not close. Close connection, Quit and Restart to update list it first in their cards, with what stopping means; on confirming, the run is stopped, up to 5 s are waited for its report so that the draft kept is what is left, then they go on.</li>
+        <li><b>After a change</b> the catalog and foreign keys are read again (panel, Table details, schema tabs), table tabs run their query again when next shown, and after a rename the table&#x27;s tabs take the new name, one of each.</li>
+        <li><b>Agents</b> see it in <code>list_tabs</code> (kind <code>edit_schema</code>, how many changes wait); no tool edits or applies, and every tool given it is refused.</li>
+      </ul>
+
       <h3>Schema browsing</h3>
       <ol>
         <li>The explorer shows the cached schema of the active connection, or loads it over the UI connection.</li>

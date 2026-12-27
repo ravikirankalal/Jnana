@@ -52,6 +52,7 @@ enum Mark {
 enum Review {
     Query(Entity<QueryTab>),
     Terminal(Entity<jnana_terminal::TerminalTab>),
+    Edit(Entity<jnana_schema::EditSchemaTab>),
 }
 
 fn changes(n: usize) -> String {
@@ -64,6 +65,12 @@ impl Workspace {
         let queries: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
         let terminals = self.terminals_of(id);
         let mut stakes = Vec::new();
+        // A schema change being applied, first: what stopping it means.
+        for tab in self.applying_edits(Some(id), cx) {
+            let (what, stopping) = Self::applying_words(&tab, cx);
+            let words = format!("{what}. {}", stopping.trim_end_matches('.'));
+            stakes.push(Stake { mark: Mark::State(MarkKind::Running), words: words.into(), show: Some(Review::Edit(tab)) });
+        }
         // Open transactions: they roll back.
         let keys = connection::sessions_with_transaction(id, cx);
         for key in &keys {
@@ -205,7 +212,10 @@ impl Workspace {
                 let this = this.clone();
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
                     window.close_dialog(cx);
-                    _ = this.update(cx, |ws, cx| ws.close_rolling_back(id, window, cx));
+                    _ = this.update(cx, |ws, cx| {
+                        let applying = ws.applying_edits(Some(id), cx);
+                        ws.stop_applying_then(applying, window, cx, move |ws, window, cx| ws.close_rolling_back(id, window, cx));
+                    });
                 }
             };
             dialog
@@ -246,6 +256,7 @@ impl Workspace {
                 cx.notify();
             }
             Review::Terminal(t) => self.select_terminal(t, window, cx),
+            Review::Edit(t) => self.select_edit(t, window, cx),
         }
     }
 

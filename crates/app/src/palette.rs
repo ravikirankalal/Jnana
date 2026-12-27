@@ -165,6 +165,19 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
         let at = commands.iter().position(|c| c.id == "open-as-query").map_or(commands.len(), |ix| ix + 1);
         commands.insert(at, commands::schema_of_table(&table));
     }
+    // Phase 35: "Edit schema of orders" for a table in front (not a view),
+    // and "New table in public" on a connection.
+    if let Some(ws) = workspace.upgrade() {
+        let ws = ws.read(cx);
+        if let Some((connection, target)) = ws.front_table(cx)
+            && ws.is_a_table(connection, target.schema(), target.name(), cx)
+        {
+            commands.push(commands::edit_schema_of_table(target.name()));
+        }
+        if let Some(schema) = ws.front_connection().and_then(|c| ws.own_schema(c, cx)) {
+            commands.push(commands::new_table_in(&schema));
+        }
+    }
     // Not offered for a tab that can't be renamed (scratch, table).
     if workspace.upgrade().is_some_and(|ws| !ws.read(cx).front_can_rename(cx)) {
         commands.retain(|c| c.id != "rename-tab");

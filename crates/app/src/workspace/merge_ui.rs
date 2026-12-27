@@ -28,6 +28,8 @@ pub(crate) struct MovedOpen {
     terminals: Vec<Entity<jnana_terminal::TerminalTab>>,
     /// The merged-away copy's schema tabs.
     schemas: Vec<super::schema_ui::MovedSchema>,
+    /// Its Edit schema tabs, by their ids on the kept connection.
+    edits: Vec<gpui_kit::EntityId>,
     folders: Vec<PathBuf>,
     /// The pins that moved (Undo puts back only those).
     pins: jnana_query::pins::PinsMove,
@@ -49,6 +51,7 @@ impl Workspace {
     pub fn conn_tab_count(&self, id: Uuid, cx: &gpui_kit::App) -> usize {
         self.conns.get(id).map_or(0, |c| c.queries.len() + c.scratch.iter().filter(|s| !s.read(cx).sql(cx).trim().is_empty()).count())
             + self.schemas_of(id).len()
+            + self.edits_of(id).len()
     }
 
     /// No tab twice: a table or file open on both connections closes on one,
@@ -155,7 +158,10 @@ impl Workspace {
         self.renumber_clashes(kept, cx);
         // Schema tabs, one for each table still.
         let (schemas, schema_ids) = self.merge_schemas(dropped, kept, window, cx);
-        let dropped_order: Vec<gpui_kit::EntityId> = dropped_order.iter().map(|id| *schema_ids.get(id).unwrap_or(id)).collect();
+        let edit_ids = self.merge_edits(dropped, kept, window, cx);
+        let dropped_order: Vec<gpui_kit::EntityId> =
+            dropped_order.iter().map(|id| *schema_ids.get(id).or_else(|| edit_ids.get(id)).unwrap_or(id)).collect();
+        let edits: Vec<gpui_kit::EntityId> = edit_ids.values().copied().collect();
         // In the kept bar: its scratch (now a tab) first, then the rest in
         // their own order.
         for id in scratch.iter().map(|s| s.entity_id()).chain(dropped_order) {
@@ -219,7 +225,7 @@ impl Workspace {
         if had_tab && wanted && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
             registry.update(cx, |r, cx| r.connect(kept, cx));
         }
-        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, schemas, folders, pins, remembered, had_tab, duplicates, panels: (theirs, ours), closed });
+        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, schemas, edits, folders, pins, remembered, had_tab, duplicates, panels: (theirs, ours), closed });
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);
@@ -267,6 +273,7 @@ impl Workspace {
         }
         self.renumber_clashes(dropped, cx);
         let schemas = self.unmerge_schemas(&moved.schemas, kept, dropped, window, cx);
+        let edits = self.unmerge_edits(&moved.edits, dropped, window, cx);
         // Back in its own bar, in the order they had.
         let gone: Vec<gpui_kit::EntityId> = moved
             .queries
@@ -275,6 +282,7 @@ impl Workspace {
             .map(|q| q.entity_id())
             .chain(moved.terminals.iter().map(|t| t.entity_id()))
             .chain(schemas)
+            .chain(edits)
             .collect();
         let back: Vec<gpui_kit::EntityId> = self.bar_order.get(&kept).map(|o| o.iter().copied().filter(|id| gone.contains(id)).collect()).unwrap_or_default();
         for id in back {

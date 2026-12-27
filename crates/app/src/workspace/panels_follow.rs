@@ -284,6 +284,10 @@ impl Workspace {
         if let Some(schema) = self.front_schema() {
             return Some((Kind::Schema, schema.entity_id(), connection));
         }
+        // The page takes the width, as the map does.
+        if let Some(edit) = self.front_edit() {
+            return Some((Kind::Schema, edit.entity_id(), connection));
+        }
         let tab = self.conns.front_query()?;
         let kind = if tab.read(cx).is_table_tab() { Kind::Table } else { Kind::Query };
         Some((kind, tab.entity_id(), connection))

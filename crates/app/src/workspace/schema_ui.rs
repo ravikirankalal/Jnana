@@ -123,6 +123,7 @@ impl Workspace {
             match event {
                 SchemaTabEvent::OpenSchema { schema, name } => this.open_schema_tab(connection, schema.clone(), name.clone(), window, cx),
                 SchemaTabEvent::ShowRows => this.open_table(connection, schema, name, window, cx),
+                SchemaTabEvent::EditSchema => this.open_edit_schema(connection, schema, name, None, window, cx),
             }
         });
         self.schema_subscriptions.insert(tab.entity_id(), subscription);
@@ -184,10 +185,14 @@ impl Workspace {
 
     /// The same table's schema tab on `to` instead, where the old one stood.
     fn rehome_schema(&mut self, tab: &Entity<SchemaTab>, to: Uuid, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
-        let (schema, name) = {
-            let tab = tab.read(cx);
-            (tab.schema().clone(), tab.name().clone())
-        };
+        let name = tab.read(cx).name().clone();
+        self.retarget_schema(tab, to, name, window, cx)
+    }
+
+    /// A schema tab of `name` on `to` where `tab` stood (a schema tab is
+    /// bound to its table: after a rename it is another tab).
+    pub(super) fn retarget_schema(&mut self, tab: &Entity<SchemaTab>, to: Uuid, name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
+        let schema = tab.read(cx).schema().clone();
         let new = self.make_schema_tab(to, schema, name, window, cx);
         let (old, id) = (tab.entity_id(), new.entity_id());
         if let Some(entry) = self.schemas.iter_mut().find(|(_, t)| t == tab) {
@@ -266,10 +271,12 @@ impl Workspace {
         back
     }
 
-    /// Whether a schema tab of `target` is open on `connection`: its table
-    /// tab is then named "…, rows", to tell the two apart.
+    /// Whether a schema or Edit schema tab of `target` is open on
+    /// `connection`: its table tab is then named "…, rows", to tell them
+    /// apart.
     pub(super) fn has_schema_tab(&self, connection: Uuid, target: &TableTarget, cx: &gpui_kit::App) -> bool {
         self.find_schema_tab(connection, target.schema(), target.name(), cx).is_some()
+            || self.find_edit_tab(connection, target.schema(), target.name(), cx).is_some()
     }
 
     /// The schema tabs of `connection` for its strip: the layers mark, the

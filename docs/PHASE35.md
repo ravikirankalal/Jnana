@@ -131,6 +131,7 @@ A change restates only what it must; MySQL's MODIFY restates the whole column, s
 | Connection dropped, not applying | The draft stays; Apply connects first and says so |
 | Connection dropped while applying | Never guessed. The table is read again when it is back: what is there leaves the draft, the rest stays |
 | Closing the tab with a draft | "Discard 4 changes to orders?" Keep editing, Discard |
+| Closing while it is being applied | ⌘W, × and Close others leave the tab open and say why. Close connection, Quit and Restart to update list it first in their own cards: "orders is being changed. Stopping undoes it all." (PostgreSQL) or "What has already run stays; the rest won't run." Cancel keeps it running and has the focus. On confirming, the run is stopped and its report awaited (5 s at most); without one they go on, and the draft kept is read against the table before anything else when next opened |
 | Quitting, a restart | No question: the draft is kept with the tab, as an untitled query's text is, and compared with the table when the tab is shown |
 | Table dropped or renamed elsewhere | Said, as in the schema tab; the draft stays and its SQL can be copied |
 | A column Jnana can't describe in full (generated, a special type) | Shown and droppable; its other cells are read-only, with the reason |

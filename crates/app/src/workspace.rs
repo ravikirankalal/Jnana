@@ -39,6 +39,7 @@ mod conn_line;
 mod connection;
 mod deciding;
 mod disconnect_ui;
+mod edit_ui;
 mod files;
 mod header_ui;
 pub(crate) mod leaving;
@@ -161,6 +162,10 @@ pub enum ShellCommand {
     ReopenClosedTab,
     /// Phase 34: the schema tab of the table the table tab in front shows.
     ShowSchema,
+    /// Phase 35: the Edit schema tab of the table in front.
+    EditSchema,
+    /// Phase 35: the Edit schema page for a table to be created.
+    NewTable,
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
@@ -478,6 +483,9 @@ pub struct Workspace {
     /// opened; the bar shows them in `bar_order`, among the other tabs.
     schemas: Vec<(Uuid, Entity<jnana_schema::SchemaTab>)>,
     schema_subscriptions: HashMap<EntityId, Subscription>,
+    /// Edit schema tabs (phase 35), likewise.
+    edits: Vec<(Uuid, Entity<jnana_schema::EditSchemaTab>)>,
+    edit_subscriptions: HashMap<EntityId, Subscription>,
     rail_mark: rail::RailMark,
     /// Each terminal's number on its connection ("Terminal 3"), given when
     /// it opens and kept for its whole life: closing another never renames it.
@@ -500,6 +508,10 @@ impl Workspace {
             Intent::OpenTable { connection, schema, name } => self.open_table(*connection, schema.clone(), name.clone(), window, cx),
             Intent::OpenSql { connection, sql, run } => self.open_sql_on(*connection, sql.clone(), *run, window, cx),
             Intent::OpenSchema { connection, schema, name } => self.open_schema_tab(*connection, schema.clone(), name.clone(), window, cx),
+            Intent::EditSchema { connection, schema, name, column } => {
+                self.open_edit_schema(*connection, schema.clone(), name.clone(), column.clone(), window, cx)
+            }
+            Intent::NewTable { connection, schema } => self.open_new_table(*connection, schema.clone(), window, cx),
             Intent::OpenFile { path, connection } => {
                 if let Some(connection) = connection.or(self.conns.active_id()) {
                     self.open_script(connection, path, window, cx);
@@ -681,6 +693,7 @@ impl Workspace {
                         this.drop_disconnected(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
                         this.drop_schemas(tab.id);
+                        this.drop_edits(tab.id);
                         this.recheck_holds(tab.id, cx);
                     }
                     this.sync_active(window, cx);
@@ -846,6 +859,8 @@ impl Workspace {
             terminal_subscriptions: HashMap::new(),
             schemas: Vec::new(),
             schema_subscriptions: HashMap::new(),
+            edits: Vec::new(),
+            edit_subscriptions: HashMap::new(),
             rail_mark: Default::default(),
             terminal_numbers: HashMap::new(),
             bar_order: HashMap::new(),
@@ -1074,6 +1089,7 @@ impl Workspace {
         self.drop_disconnected(&tab.strip(), cx);
         self.drop_terminals(id, true, cx);
         self.drop_schemas(id);
+        self.drop_edits(id);
         self.recheck_holds(id, cx);
         self.held.remove(&id);
         self.applied.remove(&id);
@@ -1261,14 +1277,13 @@ impl Workspace {
     /// front: a table tab's own table, else (a regular tab) the table of the
     /// last table tab used on the connection, which the inspector names.
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
-        // A schema tab in front is about its table, as a table tab is.
-        let schema_front = self.front_schema().map(|t| {
-            let t = t.read(cx);
-            TableTarget::new(t.schema().clone(), t.name().clone())
-        });
+        // A schema or Edit schema tab in front is about its table, as a table
+        // tab is.
+        let page_front = self.front_schema().is_some() || self.front_edit().is_some();
+        let schema_front = self.front_table(cx).filter(|_| page_front).map(|(_, target)| target);
         // A table tab has no editor: Table details offers no Insert, and a
         // double-click on a column does nothing (TT15). Nor has a schema tab.
-        let can_insert = schema_front.is_none() && !self.active_tab().is_some_and(|tab| tab.read(cx).is_table_tab());
+        let can_insert = !page_front && !self.active_tab().is_some_and(|tab| tab.read(cx).is_table_tab());
         self.inspector.update(cx, |inspector, cx| inspector.set_can_insert(can_insert, cx));
         let Some(connection) = self.conns.active_id() else {
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
@@ -1403,6 +1418,9 @@ impl Workspace {
         }
         // A schema tab in front is read again too.
         if let Some(tab) = self.front_schema() {
+            tab.update(cx, |tab, cx| tab.refresh(cx));
+        }
+        if let Some(tab) = self.front_edit() {
             tab.update(cx, |tab, cx| tab.refresh(cx));
         }
     }
@@ -1643,6 +1661,17 @@ impl Workspace {
             self.user_came(cx);
             return;
         }
+        // So does an Edit schema tab, so its grid's keys work.
+        if let Some(edit) = self.front_edit() {
+            self.cursor = (1, 1);
+            self.nav.visit(edit.entity_id());
+            if !behind {
+                edit.focus_handle(cx).focus(window, cx);
+            }
+            self.sync_table_context(cx);
+            self.user_came(cx);
+            return;
+        }
         match self.active_tab().cloned() {
             Some(tab) => {
                 // The bar's render reveals it, in the scroll list's own
@@ -1714,12 +1743,20 @@ impl Workspace {
             ShellCommand::OpenSwitcher => self.open_switcher(window, cx),
             ShellCommand::ReopenClosedTab => self.reopen_closed_tab(window, cx),
             ShellCommand::ShowSchema => self.show_schema_of_front(window, cx),
+            ShellCommand::EditSchema => self.edit_schema_of_front(window, cx),
+            ShellCommand::NewTable => {
+                if let Some(connection) = self.conns.active_id() {
+                    self.open_new_table(connection, None, window, cx);
+                }
+            }
             ShellCommand::CloseTab => {
                 log::info!("tab close asked: \u{2318}W / Close tab command (front tab)");
                 if let Some(terminal) = self.front_terminal() {
                     self.request_close_terminal(&terminal, window, cx);
                 } else if let Some(schema) = self.front_schema() {
                     self.close_schema(&schema, window, cx);
+                } else if let Some(edit) = self.front_edit() {
+                    self.request_close_edit(&edit, window, cx);
                 } else if let Some(tab) = self.active_tab().cloned() {
                     // Phase 21: the scratch tab closes only with its
                     // connection; ⌘W says so instead of doing nothing.
@@ -1917,8 +1954,8 @@ impl Workspace {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };
             self.leave_start_page(cx);
-            // A terminal or schema tab visited comes back as well.
-            if self.show_terminal(id, window, cx) || self.show_schema(id, window, cx) {
+            // A terminal, schema or Edit schema tab visited comes back as well.
+            if self.show_terminal(id, window, cx) || self.show_schema(id, window, cx) || self.show_edit(id, window, cx) {
                 return;
             }
             let Some(tab) = self.find_query(id) else { continue };
@@ -2233,8 +2270,9 @@ impl Workspace {
         for schema in &schemas {
             self.note_closed_schema(schema, cx);
         }
+        let edits = self.conns.locate(tab).map(|(connection, _)| self.edits_of(connection)).unwrap_or_default();
         let removed = self.conns.remove_others(tab);
-        if removed.is_empty() && schemas.is_empty() {
+        if removed.is_empty() && schemas.is_empty() && edits.is_empty() {
             return;
         }
         for schema in &schemas {
@@ -2247,6 +2285,8 @@ impl Workspace {
         self.drop_queries(&removed, cx);
         self.sync_open_tables(cx);
         self.focus_front(window, cx);
+        // Last: one with a draft asks, and one being applied stays.
+        self.close_edit_tabs(edits, window, cx);
         cx.notify();
     }
 
@@ -2428,6 +2468,14 @@ impl Render for Workspace {
             cx.defer_in(window, move |_, window, cx| {
                 if !overlay_open(window, cx) {
                     schema.focus_handle(cx).focus(window, cx);
+                }
+            });
+        } else if lost
+            && let Some(edit) = self.front_edit()
+        {
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    edit.focus_handle(cx).focus(window, cx);
                 }
             });
         } else if lost

@@ -14,6 +14,12 @@ pub enum Intent {
     OpenTable { connection: Uuid, schema: SharedString, name: SharedString },
     /// Open (or bring forward) the schema tab of a table or view.
     OpenSchema { connection: Uuid, schema: SharedString, name: SharedString },
+    /// Open (or bring forward) a table's Edit schema tab; `column`: the line
+    /// to select.
+    EditSchema { connection: Uuid, schema: SharedString, name: SharedString, column: Option<SharedString> },
+    /// The Edit schema page for a table to be created, in `schema` or the
+    /// connection's own.
+    NewTable { connection: Uuid, schema: Option<SharedString> },
     /// A new query tab on `connection` holding `sql`; `run` runs it at once.
     OpenSql { connection: Uuid, sql: String, run: bool },
     /// Open a script file, on `connection` when given.
