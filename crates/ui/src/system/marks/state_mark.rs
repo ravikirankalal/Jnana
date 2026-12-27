@@ -282,19 +282,30 @@ mod tests {
         harness::look(cx, window, |_, _| {});
     }
 
-    /// ST22: under Reduce motion the arc holds still (no frame is asked
-    /// for); with motion it turns.
+    /// ST22: under Reduce motion the arc holds still (nothing is drawn again
+    /// as time goes by); with motion it turns.
     #[gpui_kit::test]
     fn the_spinner_holds_still_under_reduce_motion(cx: &mut TestAppContext) {
-        let window = harness::mount(cx, |_, _| gpui_kit::div().child(StateMark::new(MarkKind::Running)).into_any_element());
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = drawn.clone();
+        let window = harness::mount(cx, move |_, _| {
+            count.set(count.get() + 1);
+            gpui_kit::div().child(StateMark::new(MarkKind::Running)).into_any_element()
+        });
+        let drawn_again = |cx: &mut TestAppContext| {
+            harness::look(cx, window, |_, _| {});
+            // A frame asked for before the setting changed is over.
+            cx.executor().advance_clock(std::time::Duration::from_millis(200));
+            cx.run_until_parked();
+            let before = drawn.get();
+            cx.executor().advance_clock(std::time::Duration::from_millis(200));
+            cx.run_until_parked();
+            drawn.get() - before
+        };
         cx.update(|cx| cx.set_reduce_motion(true));
-        harness::look(cx, window, |_, _| {});
-        let frames = cx.update(|cx| window.update(cx, |_, window, cx| window.simulate_next_frame(cx))).expect("open");
-        assert_eq!(frames, 0, "still: no frames");
+        assert_eq!(drawn_again(cx), 0, "still");
         cx.update(|cx| cx.set_reduce_motion(false));
-        harness::look(cx, window, |_, _| {});
-        let frames = cx.update(|cx| window.update(cx, |_, window, cx| window.simulate_next_frame(cx))).expect("open");
-        assert!(frames > 0, "it turns");
+        assert!(drawn_again(cx) > 0, "it turns");
         cx.update(|cx| cx.set_reduce_motion(true));
     }
 }
