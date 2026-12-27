@@ -133,7 +133,8 @@ impl Page<'_> {
 
     /// Whether the cell typed into is this one.
     fn is_open(&mut self, row: usize, at: usize) -> bool {
-        self.look(|window| window.try_find("es-live-open").is_some_and(|open| open.bounds().origin == window.find(cell(row, at)).bounds().origin))
+        // The field starts in its cell, inside the line between two columns.
+        self.look(|window| window.try_find("es-live-open").is_some_and(|open| window.find(cell(row, at)).bounds().contains(&open.bounds().origin)))
     }
 }
 

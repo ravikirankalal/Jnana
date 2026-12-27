@@ -21,6 +21,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
@@ -397,6 +398,8 @@ struct Lines {
     roomy: bool,
     /// Each column's width in rem, where they follow what they hold.
     fitted: Option<Rc<Vec<f32>>>,
+    /// How much of a line is out of sight at its right.
+    beyond: Pixels,
 }
 
 #[derive(IntoElement)]
@@ -430,6 +433,7 @@ impl DraftSheet {
                 menu: None,
                 roomy: false,
                 fitted: None,
+                beyond: px(0.),
             },
             widths: None,
             adds: Vec::new(),
@@ -573,11 +577,12 @@ impl DraftSheet {
     fn follow(&self, view: &Entity<View>, window: &Window, cx: &mut App) {
         let (Some((row, at)), Some(widths)) = (self.lines.selected, self.lines.fitted.as_ref()) else { return };
         let scroll = view.read(cx).across.clone();
-        let room = scroll.bounds().size.width;
+        let rem = window.rem_size();
+        // The line's buttons stand over its right end.
+        let room = scroll.bounds().size.width - rems(self.lines.end()).to_pixels(rem);
         if view.read(cx).went == Some((row, at)) || room <= px(0.) {
             return;
         }
-        let rem = window.rem_size();
         let before = self.lines.margin_width() + widths.iter().take(at).sum::<f32>();
         // The first is shown with its margin.
         let left = rems(if at == 0 { 0. } else { before }).to_pixels(rem);
@@ -683,10 +688,17 @@ impl Lines {
         self.margin_width() + cells + self.end()
     }
 
+    /// What stands at a line's end, on a page of its own: over it at the edge
+    /// that is in sight, however far the rest is scrolled. The line keeps as
+    /// much room for it, so nothing is under it once scrolled to the end.
+    fn at_the_edge(&self, rule: gpui_kit::Hsla) -> gpui_kit::Div {
+        h_flex().absolute().top_0().bottom_0().right(self.beyond).w(rems(self.end())).border_l_1().border_color(rule)
+    }
+
     /// On a page of its own: the bin is at the end of every line, and in its
     /// place a dropped line has the way back; before it a changed line has its
     /// undo.
-    fn roomy_buttons(&self, ix: usize, row: &DraftRow) -> AnyElement {
+    fn roomy_buttons(&self, ix: usize, row: &DraftRow, cx: &App) -> AnyElement {
         let name = self.name(row);
         let button = |part: &str, icon: AppIcon, label: String, handler: OnRow| {
             IconButton::row_end(SharedString::from(format!("{}-{part}-{ix}", self.id)), icon, label).on_click(move |_, window, cx| handler(ix, window, cx))
@@ -699,17 +711,20 @@ impl Lines {
                 (undo(format!("Undo the changes to {name}")).filter(|_| kind == Some(DiffKind::Edit)), drop)
             }
         };
-        h_flex().flex_none().w(rems(self.end())).h_full().px_1().gap_1().items_center().justify_end().children(first).children(last).into_any_element()
+        let (ground, hover, rule) = (cx.theme().background, cx.theme().table_hover, cx.theme().border);
+        let buttons = self.at_the_edge(rule).bg(ground).group_hover(self.group(ix), move |edge| edge.bg(hover));
+        let buttons = buttons.px_1().gap_1().items_center().justify_end().children(first).children(last);
+        div().relative().flex_none().h_full().w(rems(self.end())).child(buttons).into_any_element()
     }
 
     /// Undo for a line with a change, Drop for one that can still go. An added
     /// line has only its undo, which is the same.
-    fn buttons(&self, ix: usize, row: &DraftRow) -> Option<AnyElement> {
+    fn buttons(&self, ix: usize, row: &DraftRow, cx: &App) -> Option<AnyElement> {
         if self.end() == 0. {
             return None;
         }
         if self.roomy {
-            return Some(self.roomy_buttons(ix, row));
+            return Some(self.roomy_buttons(ix, row, cx));
         }
         let undo = self.on_undo.clone().filter(|_| row.kind.is_some()).map(|on_undo| {
             IconButton::new(SharedString::from(format!("{}-undo-{ix}", self.id)), AppIcon::Reset, "Undo this change")
@@ -912,7 +927,7 @@ impl Lines {
             .group(self.group(ix))
             .child(self.margin(ix, row, cx))
             .children(cells)
-            .children(self.buttons(ix, row))
+            .children(self.buttons(ix, row, cx))
             .children(self.drop_place(ix, view, cx));
         match menu {
             Some(items) => line.context_menu(move |menu, window, cx| items(ix, menu, window, cx)).into_any_element(),
@@ -1011,8 +1026,13 @@ impl RenderOnce for DraftSheet {
             went: None,
         });
         sheet.follow(&view, window, cx);
-        let lines = sheet.lines;
+        let mut lines = sheet.lines;
         let (scroll, across) = (view.read(cx).scroll.clone(), view.read(cx).across.clone());
+        let beyond = |across: &ScrollHandle| {
+            let all = across.max_offset().x.max(px(0.));
+            (all + across.offset().x).clamp(px(0.), all)
+        };
+        lines.beyond = beyond(&across);
         if lines.selected != view.read(cx).selected {
             if let Some((row, _)) = lines.selected {
                 scroll.scroll_to_item(row, ScrollStrategy::Nearest);
@@ -1034,7 +1054,11 @@ impl RenderOnce for DraftSheet {
             .border_color(theme.border)
             .child(h_flex().flex_none().w(rems(margin)).justify_center().when(roomy && lines.numbered, |place| place.text_color(theme.muted_foreground).child(words("#").id("place"))))
             .children((0..lines.headings.len()).map(|at| lines.heading(at, sheet.widths.as_ref().filter(|_| roomy), roomy.then_some(theme.border))))
-            .child(div().flex_none().w(rems(lines.end())));
+            .child({
+                let edge = (roomy && lines.end() > 0.).then(|| lines.at_the_edge(theme.border).bg(theme.muted));
+                div().relative().flex_none().h_full().w(rems(lines.end())).children(edge)
+            });
+        let drawn = lines.beyond;
         let on_add = sheet.on_add;
         let adds = (!sheet.adds.is_empty()).then(|| {
             h_flex()
@@ -1066,6 +1090,11 @@ impl RenderOnce for DraftSheet {
             })
             .with_decoration(keeps)
             .track_scroll(&scroll)
+            // The wheel goes one way at a time: down here, sideways around it.
+            .map(|mut list| {
+                list.style().restrict_scroll_to_axis = Some(true);
+                list
+            })
             .w_full()
             .h(rems(height * count as f32))
             .min_h_0()
@@ -1077,7 +1106,16 @@ impl RenderOnce for DraftSheet {
         }
         // What offers another line stays in sight, whichever way the rest is
         // scrolled.
-        let table = div().id(SharedString::from(format!("{id}-across"))).flex().flex_col().w_full().min_h_0().overflow_x_scroll().track_scroll(&across).child(body);
+        let table = div().id(SharedString::from(format!("{id}-across"))).flex().flex_col().w_full().min_h_0().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&across).child(body);
+        // How much is out of sight is known once it is laid out: drawn again
+        // only where that was another width than the buttons stand by.
+        let table = table.on_prepaint(move |_, window, cx| {
+            window.defer(cx, move |window, _| {
+                if (beyond(&across) - drawn).abs() > px(0.5) {
+                    window.refresh();
+                }
+            })
+        });
         sheet.text_sm().bg(background).border_1().border_color(border).rounded(radius).overflow_hidden().child(table).children(nothing).children(adds)
     }
 }
@@ -1213,6 +1251,36 @@ mod tests {
             harness::act(cx, window, |window, cx| window.click(part, cx));
         }
         assert_eq!(*told.borrow(), [("drop", 0), ("undo", 2)]);
+    }
+
+    /// Too narrow for its columns, the bins and the way back still stand at
+    /// the edge in sight and work, wherever it is scrolled to.
+    #[gpui_kit::test]
+    fn the_bins_stay_in_sight_on_a_narrow_page(cx: &mut TestAppContext) {
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let seen = told.clone();
+        let window = harness::mount_sized(cx, 500., 400., move |_, _| {
+            let (drops, undos, cells) = (seen.clone(), seen.clone(), seen.clone());
+            on_a_page("cols", "timestamp(6) with time zone")
+                .on_drop_line(move |ix, _, _| drops.borrow_mut().push(("drop", ix)))
+                .on_undo(move |ix, _, _| undos.borrow_mut().push(("undo", ix)))
+                .on_cell(move |ix, _, _, _, _| cells.borrow_mut().push(("cell", ix)))
+                .into_any_element()
+        });
+        for scrolled in [0., -120., -3_000.] {
+            harness::act(cx, window, |window, cx| window.scroll("cols", ScrollDelta::Pixels(point(px(scrolled), px(0.))), cx));
+            harness::look(cx, window, |_, _| {});
+            harness::look(cx, window, |window, _| {
+                for part in ["cols-drop-0", "cols-undo-2"] {
+                    let at = window.find(part).bounds();
+                    assert!(at.right() <= px(500.) && at.left() >= px(440.), "{part} after {scrolled}: {at:?}");
+                }
+            });
+            for part in ["cols-drop-0", "cols-undo-2"] {
+                harness::act(cx, window, |window, cx| window.click(part, cx));
+            }
+            assert_eq!(told.borrow_mut().split_off(0), [("drop", 0), ("undo", 2)], "and no cell under them");
+        }
     }
 
     /// The keys a column is part of are said, not only coloured, and each

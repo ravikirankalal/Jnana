@@ -33,6 +33,17 @@ const STEP: f32 = 0.02;
 pub struct DraftShare(Rc<Cell<Option<f32>>>);
 
 impl DraftShare {
+    /// As it was when the app was last open; `None`, or no share at all, is
+    /// the quarter.
+    pub fn kept(share: Option<f32>) -> Self {
+        Self(Rc::new(Cell::new(share.filter(|share| share.is_finite()).map(|share| share.clamp(0., 1.)))))
+    }
+
+    /// What the user made it, to be kept; `None` while it is the quarter.
+    pub fn share(&self) -> Option<f32> {
+        self.0.get()
+    }
+
     fn get(&self) -> f32 {
         self.0.get().unwrap_or(QUARTER)
     }
@@ -148,7 +159,8 @@ mod tests {
     /// a double click a quarter again; low, the lower part gives way first.
     #[gpui_kit::test]
     fn the_lower_part_has_a_quarter_until_its_edge_is_dragged(cx: &mut TestAppContext) {
-        let share = DraftShare::default();
+        let share = DraftShare::kept(None);
+        let kept = share.clone();
         let height = Rc::new(RefCell::new(800.));
         let shown = height.clone();
         let window = harness::mount_sized(cx, 600., 800., move |_, _| {
@@ -160,7 +172,10 @@ mod tests {
         let edge = harness::look(cx, window, |window, _| window.find("split-edge").bounds().center());
         harness::act(cx, window, |window, cx| window.drag(edge, point(edge.x, edge.y - px(100.)), cx));
         assert!((lower(cx) - 300.).abs() < 12., "{}", lower(cx));
+        assert_eq!(DraftShare::kept(kept.share()).share(), kept.share(), "it can be kept");
+        assert!(kept.share().is_some());
         harness::act(cx, window, |window, cx| window.double_click("split-edge", cx));
+        assert_eq!(kept.share(), None);
         assert!((lower(cx) - 200.).abs() < 2., "{}", lower(cx));
         *height.borrow_mut() = 270.;
         let (upper, low) = (harness::look(cx, window, |window, _| f32::from(window.find("split-upper").bounds().size.height)), lower(cx));
