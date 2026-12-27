@@ -223,6 +223,12 @@ impl ResultsGrid {
         self.keys.handler.is_some() && self.keys.links.is_some()
     }
 
+    /// Whether a cell of data column `c` can carry a key's arrow.
+    pub(super) fn has_way_column(&self, c: usize) -> bool {
+        self.follows_cells()
+            && self.keys.links.as_ref().is_some_and(|links| links.out.iter().any(|(_, cols)| cols.contains(&c)) || links.into.iter().any(|cols| cols.contains(&c)))
+    }
+
     /// The table's selected cell, which keeps its arrow. Whether it changed.
     pub(crate) fn set_selected_way(&mut self, at: Option<(usize, usize)>) -> bool {
         std::mem::replace(&mut self.keys.selected, at) != at

@@ -5543,3 +5543,113 @@ mod still_grid {
         assert!(items.iter().any(|i| i == "Sort ascending"), "a right press opens the column menu: {items:?}");
     }
 }
+
+/// A temporal column shows its whole value, however late a longer one comes.
+mod temporal_widths {
+    use gpui_kit::component::table::TableState;
+    use gpui_kit::{AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window, point, px};
+
+    use super::*;
+    use crate::grid::ResultsGrid;
+    use crate::grid_view::CachedGrid;
+
+    const SHORT: &str = "2026-12-27 10:00:00";
+    const LONG: &str = "2026-12-27 10:00:00.123456+05:30";
+
+    struct Drawn(Entity<TableState<ResultsGrid>>);
+
+    impl Render for Drawn {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::div().size_full().child(CachedGrid::tab(&self.0))
+        }
+    }
+
+    /// `(id, at)` rows, `at` as given.
+    fn cells(values: &[&str]) -> Vec<Option<Box<str>>> {
+        values.iter().enumerate().flat_map(|(n, at)| [Some(n.to_string().into_boxed_str()), Some((*at).into())]).collect()
+    }
+
+    /// A grid drawn in a window of its own; the test sets the app up once.
+    fn window(cx: &mut TestAppContext, values: Vec<&'static str>) -> (Entity<TableState<ResultsGrid>>, VisualTestContext) {
+        let (handle, host) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    let columns = vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("at", "timestamptz")];
+                    let grid = ResultsGrid::new(jnana_db::ResultSet { columns, cells: cells(&values), truncated: false }, window, cx);
+                    let table = cx.new(|cx| TableState::new(grid, window, cx).row_header(false));
+                    cx.new(|_| Drawn(table))
+                })
+            })
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        let table = host.read_with(&vcx, |h, _| h.0.clone());
+        (table, vcx)
+    }
+
+    /// Table columns 1 (id) and 2 (at), as drawn.
+    fn widths(table: &Entity<TableState<ResultsGrid>>, vcx: &mut VisualTestContext) -> (Pixels, Pixels) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        table.read_with(vcx, |t, _| (t.col_width(1).expect("id"), t.col_width(2).expect("at")))
+    }
+
+    /// The width a grid holding `LONG` from the start gives the column.
+    fn whole(cx: &mut TestAppContext) -> Pixels {
+        let (table, mut vcx) = window(cx, vec![LONG]);
+        widths(&table, &mut vcx).1
+    }
+
+    #[gpui_kit::test]
+    fn a_longer_value_past_the_sample_is_measured(cx: &mut TestAppContext) {
+        setup(cx);
+        let mut values = vec![SHORT; 200];
+        values.push(LONG);
+        let want = whole(cx);
+        let (table, mut vcx) = window(cx, values);
+        assert_eq!(widths(&table, &mut vcx).1, want);
+    }
+
+    #[gpui_kit::test]
+    fn a_second_chunk_and_a_next_page_widen_the_column_alone(cx: &mut TestAppContext) {
+        setup(cx);
+        let want = whole(cx);
+        let (table, mut vcx) = window(cx, vec![SHORT]);
+        let (id, at) = widths(&table, &mut vcx);
+        assert!(at < want);
+        table.update(&mut vcx, |t, cx| ResultsGrid::add_arrived(t, cells(&[LONG]), cx));
+        assert_eq!(widths(&table, &mut vcx), (id, want));
+
+        let (table, mut vcx) = window(cx, vec![SHORT]);
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().replace_rows(cells(&[SHORT, LONG]), false);
+            cx.notify();
+        });
+        assert_eq!(widths(&table, &mut vcx), (id, want), "a next page");
+        // It never narrows again.
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().replace_rows(cells(&[SHORT]), false);
+            cx.notify();
+        });
+        assert_eq!(widths(&table, &mut vcx).1, want);
+    }
+
+    #[gpui_kit::test]
+    fn a_column_the_user_dragged_narrower_stays(cx: &mut TestAppContext) {
+        setup(cx);
+        let (table, mut vcx) = window(cx, vec![SHORT]);
+        let (_, at) = widths(&table, &mut vcx);
+        // The handle stands at the header's right edge.
+        let header = vcx.update(|window, _| window.find(("sort-header", 1usize)).bounds());
+        let from = point(header.right() + px(4.), header.center().y);
+        let to = point(from.x - px(40.), from.y);
+        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(point(from.x - px(10.), from.y), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        let dragged = widths(&table, &mut vcx).1;
+        assert!(dragged < at, "the drag took: {dragged:?} from {at:?}");
+        table.update(&mut vcx, |t, cx| ResultsGrid::add_arrived(t, cells(&[LONG]), cx));
+        assert_eq!(widths(&table, &mut vcx).1, dragged);
+    }
+}

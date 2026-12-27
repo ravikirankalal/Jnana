@@ -200,10 +200,18 @@ impl GridView {
         let watch = [
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
             cx.observe_global::<Theme>(|_, cx| cx.notify()),
-            cx.observe(&table, |_, _, cx| cx.notify()),
+            // Every change of the rows is told here: a temporal value longer
+            // than its column widens it.
+            cx.observe(&table, |_, table, cx| {
+                table.update(cx, ResultsGrid::fit_temporal);
+                cx.notify();
+            }),
             cx.observe(&pointing, |_, _, cx| cx.notify()),
             keys,
         ];
+        // What changed before this view was made.
+        let made = table.clone();
+        cx.defer(move |cx| made.update(cx, ResultsGrid::fit_temporal));
         Self { table, host, pointing, width: None, table_width: None, scrolled_to: None, keyed: false, _watch: watch }
     }
 

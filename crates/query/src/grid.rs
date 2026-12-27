@@ -102,6 +102,7 @@ pub(crate) use rules::{ColumnRule, Takes};
 mod saved;
 mod still;
 mod tab_edit;
+mod temporal;
 #[cfg(test)]
 pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers, widths as column_widths};
@@ -263,6 +264,8 @@ pub struct ResultsGrid {
     saved: SavedRows,
     /// The rows edit mode added.
     added: NewRows,
+    /// What keeps temporal values whole.
+    temporal: temporal::Temporal,
     /// The checkbox column of edit mode.
     check_width: Pixels,
     /// The rows ticked before a plain click on a row cleared them, so that
@@ -306,6 +309,8 @@ pub struct ResultsGrid {
 impl ResultsGrid {
     pub fn new(rs: ResultSet, window: &mut Window, cx: &App) -> Self {
         let mut grid = Self::from_result(rs);
+        let cells = grid.cells.clone();
+        grid.note_temporal_rows(&cells);
         grid.size_columns(window, cx);
         grid
     }
@@ -339,6 +344,7 @@ impl ResultsGrid {
             editor: None,
             saved: SavedRows::default(),
             added: NewRows::default(),
+            temporal: Default::default(),
             check_width: px(0.),
             unticked: None,
             marked: BTreeSet::new(),
@@ -367,6 +373,8 @@ impl ResultsGrid {
         grid.order = Arc::new((0..rows).collect());
         grid.compact = (rows > 0).then_some(rows > COMPACT_OVER);
         grid.filterless = true;
+        let cells = grid.cells.clone();
+        grid.note_temporal_rows(&cells);
         grid.size_columns(window, cx);
         grid
     }

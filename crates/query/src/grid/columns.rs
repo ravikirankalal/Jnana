@@ -181,6 +181,10 @@ impl ResultsGrid {
             return;
         }
         for (c, width) in widths {
+            // Any width but the one given is the user's.
+            if (width - grid.widths[c]).abs() > px(0.5) {
+                grid.temporal.by_user.insert(c);
+            }
             grid.widths[c] = width;
         }
         if grid.pinned != before.0 {
@@ -223,6 +227,20 @@ impl ResultsGrid {
                 whole_pixels((content + metrics.padding).max(if numbers { metrics.number_min_width } else { metrics.min_width }), window)
             })
             .collect();
+        // Temporal columns: every value whole, however far down it is.
+        let rem = window.rem_size();
+        self.temporal.size = Some(temporal::TemporalSize {
+            char_width: metrics.mono,
+            padding: metrics.padding,
+            tick: rems(1.2).to_pixels(rem),
+            way: rems(0.9).to_pixels(rem),
+            scale: window.scale_factor(),
+        });
+        for c in 0..self.columns.len() {
+            if let Some(width) = self.temporal_width(c) {
+                self.widths[c] = self.widths[c].max(width);
+            }
+        }
         let digits = self.row_count().max(1).to_string().len().max(2);
         self.row_number_width = whole_pixels(metrics.mono * digits as f32 + metrics.padding, window);
         // Room for a change's clock beside the number.
@@ -246,6 +264,7 @@ impl ResultsGrid {
                 })
                 .max()
                 .unwrap_or(0);
+            let widest = widest.max(self.temporal_longest(c));
             let block = m.header_icons;
             let type_width = m.mono * col.type_name.chars().count() as f32;
             return (char_w * widest as f32).max(name.max(type_width) + block);
@@ -257,6 +276,7 @@ impl ResultsGrid {
             })
             .max()
             .unwrap_or(0);
+        let widest = widest.max(self.temporal_longest(c));
         // Header: the name with room for the sort mark, over the type in mono.
         // The ⌄ lies over it on hover.
         let type_width = if m.show_types { m.mono * col.type_name.chars().count() as f32 } else { Pixels::ZERO };

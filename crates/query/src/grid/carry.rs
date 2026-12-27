@@ -67,6 +67,7 @@ impl ResultsGrid {
                 None => {
                     let at = self.cells.len() / width;
                     let Some(values) = old.row_values(row) else { continue };
+                    self.note_temporal_rows(&values);
                     Arc::make_mut(&mut self.cells).extend(values);
                     self.added.extra.insert(at);
                     if kind == Held::Draft {
@@ -141,6 +142,7 @@ impl ResultsGrid {
                 rest.extend_from_slice(row);
                 continue;
             };
+            self.note_temporal_rows(row);
             if let Some(held) = Arc::make_mut(&mut self.cells).get_mut(at * width..(at + 1) * width) {
                 held.clone_from_slice(row);
             }
