@@ -841,7 +841,8 @@ mod tests {
         harness::look(cx, window, |window, _| {
             for (id, icon) in icons {
                 let glyph = window.find(SharedString::from(format!("{id}-glyph"))).bounds().size.width;
-                assert!((f32::from(glyph) - f32::from(crate::bar_glyph_size(icon))).abs() < 0.1, "{id} is drawn at {glyph}");
+                // Layout rounds a box to whole pixels.
+                assert!((f32::from(glyph) - f32::from(crate::bar_glyph_size(icon))).abs() <= 0.5, "{id} is drawn at {glyph}");
                 if !icon.is_sign() {
                     let extent = f32::from(glyph) * icon.ink() / 24.;
                     assert!((extent - f32::from(crate::TAB_ICON_EXTENT)).abs() < 0.5, "{id} reaches {extent}");
