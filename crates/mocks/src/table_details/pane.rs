@@ -29,8 +29,8 @@ use jnana_ui::Accent;
 
 use super::data::{self, ARCHIVED, Group, LISTED, Listed, SCHEMAS, Table};
 
-/// From so many columns the pane has a filter and its Frequently used: fewer
-/// are read at a glance.
+/// From so many columns the pane has its Frequently used: fewer are read at a
+/// glance.
 const MANY: usize = 12;
 /// Frequently opened tables on top of the list.
 const OPENED: usize = 5;
@@ -392,22 +392,17 @@ impl Pane {
         let copy_all = IconButton::in_bar(self.part("copy-all"), if all { AppIcon::Copied } else { AppIcon::Copy }, if all { "Copied all names" } else { "Copy all column names" })
             .tone(if all { Tone::Success } else { Tone::Normal })
             .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx)));
-        let left = if count >= MANY {
-            let search = Icon::new(AppIcon::Search).xsmall().text_color(muted);
-            div().flex_1().min_w_0().child(Input::new(&self.find).small().prefix(search).cleanable(true)).into_any_element()
-        } else {
-            Label::new(format!("{count} columns")).id(self.part("count")).flex_1().text_xs().text_color(muted).into_any_element()
-        };
+        let search = Icon::new(AppIcon::Search).xsmall().text_color(muted);
+        let find = div().flex_1().min_w_0().child(Input::new(&self.find).small().prefix(search).cleanable(true));
         let bar = h_flex()
             .flex_none()
             .w_full()
             .h(rems(2.4))
-            .pl(rems(if count >= MANY { 0.375 } else { 0.75 }))
-            .pr(rems(0.375))
+            .px(rems(0.375))
             .gap_1()
             .border_b_1()
             .border_color(border)
-            .child(left)
+            .child(find)
             .child(copy_all);
         let lines = self.lines(cx).len();
         let list = if lines == 0 && !self.typed(cx).is_empty() {

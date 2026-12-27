@@ -377,6 +377,10 @@ fn a_table_of_few_columns_ignores_the_folds(cx: &mut TestAppContext) {
     pane.loaded(cx, orders(3));
     assert!(pane.there(cx, "inspector-col-c2"));
     assert!(!pane.there(cx, "inspector-often") && !pane.there(cx, "inspector-all"));
+    // The filter is there all the same.
+    pane.click(cx, "inspector-find");
+    pane.act(cx, |window, cx| window.input("c1", cx));
+    assert!(pane.there(cx, "inspector-col-c1") && !pane.there(cx, "inspector-col-c2"));
 }
 
 #[gpui_kit::test]

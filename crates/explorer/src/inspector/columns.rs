@@ -30,8 +30,8 @@ use uuid::Uuid;
 use super::{COPIED_FOR, Inspector, TableName};
 use crate::favorites;
 
-/// From so many columns there is a filter, and the columns used most stand on
-/// top: fewer are read at a glance.
+/// From so many columns those used most stand on top: fewer are read at a
+/// glance. The filter is always there.
 const MANY: usize = 12;
 /// How far back, and how many of those not pinned, the columns used most are
 /// counted.
@@ -212,7 +212,8 @@ impl Inspector {
         let count = self.details().map_or(0, |d| d.columns.len());
         if count != self.columns.placeholder {
             self.columns.placeholder = count;
-            self.columns.find.update(cx, |find, cx| find.set_placeholder(format!("Find among {count} columns"), window, cx));
+            let words = if count == 1 { "Find among 1 column".to_string() } else { format!("Find among {count} columns") };
+            self.columns.find.update(cx, |find, cx| find.set_placeholder(words, window, cx));
         }
     }
 
@@ -534,24 +535,18 @@ impl Inspector {
         let copy_all = IconButton::in_bar("inspector-copy-names", if all { AppIcon::Copied } else { AppIcon::Copy }, if all { "Copied all names" } else { "Copy all column names" })
             .tone(if all { Tone::Success } else { Tone::Normal })
             .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx)));
-        let left = if count >= MANY {
-            let search = Icon::new(AppIcon::Search).xsmall().text_color(muted);
-            let field = Input::new(&self.columns.find).small().prefix(search).cleanable(true);
-            div().id("inspector-find").test_support().flex_1().min_w_0().child(field).into_any_element()
-        } else {
-            let said = format!("{count} column{}", if count == 1 { "" } else { "s" });
-            Label::new(said).id("inspector-count").flex_1().text_xs().text_color(muted).into_any_element()
-        };
+        let search = Icon::new(AppIcon::Search).xsmall().text_color(muted);
+        let field = Input::new(&self.columns.find).small().prefix(search).cleanable(true);
+        let find = div().id("inspector-find").test_support().flex_1().min_w_0().child(field);
         let bar = h_flex()
             .flex_none()
             .w_full()
             .h(rems(2.4))
-            .pl(rems(if count >= MANY { 0.375 } else { 0.75 }))
-            .pr(rems(0.375))
+            .px(rems(0.375))
             .gap_1()
             .border_b_1()
             .border_color(border)
-            .child(left)
+            .child(find)
             .child(copy_all);
         let typed = self.columns.find.read(cx).value();
         let list = if self.columns.lines.is_empty() && count > 0 && !typed.trim().is_empty() {
