@@ -424,8 +424,9 @@ fn a_new_tab_is_asked_of_the_app_when_wanted_or_when_changes_are_open(cx: &mut T
     controls.update(&mut t.vcx, |c, cx| c.set_cell_for_test(0, 3, "paid", cx));
     frames(&mut t.vcx);
     assert!(t.tab.read_with(&t.vcx, |t, cx| t.has_unapplied_edits(cx)), "a change is open");
-    // Edit mode puts the ticks before the columns: customer_id is one over.
-    t.click("table-cell-0:3");
+    // Edit mode puts the ticks before the columns, and the selection stays on
+    // customer_id. (A second click on it would pick the row.)
+    assert_eq!(t.selected(), Some((0, 3)));
     t.keys("alt-enter");
     assert_eq!(asked.borrow().as_slice(), [("customers".to_string(), false), ("customers".to_string(), true)]);
     assert_eq!((t.sent().len(), t.title().as_str()), (sent, "orders"), "this tab stays, with its changes");
@@ -526,8 +527,9 @@ fn a_follow_to_a_missing_table_reads_the_keys_again_once(cx: &mut TestAppContext
     assert_eq!(t.key_reads(), 1);
     // Each failure forgets the keys, and the table left behind, whose rows
     // are on the trail, has them read again: once, not in a loop.
+    // Back again, the cell is still selected and the keyboard in the grid.
+    t.click("table-cell-0:2");
     for reads in [2, 3] {
-        t.click("table-cell-0:2");
         t.keys("alt-enter");
         assert_eq!(t.title(), "orders › customers");
         t.wait_for_reads(reads);

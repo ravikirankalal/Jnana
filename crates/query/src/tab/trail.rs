@@ -325,7 +325,9 @@ impl QueryTab {
 
     fn show_stop(&mut self, id: u64, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.trail.stops.iter().position(|s| s.id == id).filter(|&ix| ix != self.trail.at) else { return };
-        let in_grid = self.grid_has_focus(window, cx);
+        // A table that shows no rows has no grid for the keyboard to have
+        // been in: it goes back into the one gone to.
+        let in_grid = self.grid_has_focus(window, cx) || self.selected_table().is_none();
         self.put_away(cx);
         self.switch_to(ix);
         self.came_back = true;
