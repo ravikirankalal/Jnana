@@ -301,6 +301,7 @@ pub(super) fn problem(draft: &Draft, problem: &Problem) -> String {
         ProblemWhat::ColumnCount if points_nowhere => "Choose what it points to.".into(),
         ProblemWhat::NameMissing if new_table && line == DraftLine::Table => "Name the table to create it.".into(),
         ProblemWhat::NameMissing => "It needs a name.".into(),
+        ProblemWhat::ColumnDropped { column } => format!("{column} is dropped."),
         ProblemWhat::NameTaken if matches!(line, DraftLine::Column(_)) => "Another column has this name.".into(),
         ProblemWhat::NameTaken => "Another key or index has this name.".into(),
         ProblemWhat::TypeMissing => "It needs a type.".into(),

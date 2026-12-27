@@ -114,7 +114,7 @@ impl Page<'_> {
         self.look(|window| {
             (0..)
                 .map_while(|n| window.try_find(SharedString::from(format!("es-live-page-plan-sql-{n}"))))
-                .map(|sql| sql.label().unwrap_or_default().to_string())
+                .map(|sql| sql.value().unwrap_or_default().to_string())
                 .collect()
         })
     }

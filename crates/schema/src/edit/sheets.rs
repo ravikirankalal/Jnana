@@ -9,7 +9,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::{AnyElement, App, ClipboardItem, Context, IntoElement, SharedString, Styled as _, WeakEntity, Window};
-use jnana_db::alter::{Draft, DraftLine, LineState, Offer};
+use jnana_db::alter::{Draft, DraftLine, LineState, Offer, Problem, ProblemWhat};
 use jnana_ui::system::{
     DraftCell, DraftRow, DraftSheet, DraftTitle, DraftWidth, OpenCell, PickList, SheetTab, SheetTabs,
 };
@@ -94,9 +94,8 @@ impl EditSchemaTab {
             if self.cursor.pending == Some(problem.line) {
                 continue;
             }
-            let Some((sheet, row)) = grid::place(draft, offer, problem.line) else { continue };
-            let cell = problem_cell(sheet, &problem.what);
-            marks.push((grid::at(sheet, row, cell), words::problem(draft, problem)));
+            let Some(at) = problem_at(draft, offer, problem) else { continue };
+            marks.push((at, words::problem(draft, problem)));
         }
         marks
     }
@@ -473,9 +472,23 @@ impl EditSchemaTab {
     }
 }
 
-/// The cell a problem is said at.
-pub(super) fn problem_cell(sheet: Sheet, what: &jnana_db::alter::ProblemWhat) -> usize {
-    use jnana_db::alter::ProblemWhat as What;
+/// Where a problem is said. The primary key has no sheet of its own: a column
+/// it names that is dropped is told at that column's key.
+pub(super) fn problem_at(draft: &Draft, offer: &Offer, problem: &Problem) -> Option<At> {
+    if let ProblemWhat::ColumnDropped { column } = &problem.what
+        && let DraftLine::Key(id) = problem.line
+        && draft.key(id).is_some_and(|key| grid::tab_of(&key.value.kind).is_none())
+        && let Some(row) = draft.columns().iter().position(|c| c.dropped && c.value.name == *column)
+    {
+        return Some(grid::at(Sheet::Columns, row, grid::KEY));
+    }
+    let (sheet, row) = grid::place(draft, offer, problem.line)?;
+    Some(grid::at(sheet, row, problem_cell(sheet, &problem.what)))
+}
+
+/// The cell a problem is said at, on its line.
+fn problem_cell(sheet: Sheet, what: &ProblemWhat) -> usize {
+    use ProblemWhat as What;
     match (sheet, what) {
         (Sheet::Table, _) => grid::TABLE_NAME,
         (Sheet::Columns, What::TypeMissing) => grid::KIND,

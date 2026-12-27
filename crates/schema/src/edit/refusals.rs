@@ -39,8 +39,7 @@ impl EditSchemaTab {
         // What is still missing stops the whole plan.
         let problems = self.plan.as_ref().and_then(|plan| plan.as_ref().err()).map(Vec::as_slice).unwrap_or_default();
         for problem in problems.iter().filter(|problem| self.cursor.pending != Some(problem.line)) {
-            if let Some((sheet, row)) = grid::place(draft, offer, problem.line) {
-                let at = grid::at(sheet, row, sheets::problem_cell(sheet, &problem.what));
+            if let Some(at) = sheets::problem_at(draft, offer, problem) {
                 found.push(Refusal { at, why: words::problem(draft, problem) });
             }
         }

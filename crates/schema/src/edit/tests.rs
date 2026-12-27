@@ -705,6 +705,29 @@ fn a_bin_drops_a_line_and_the_way_back_stands_in_its_place(cx: &mut TestAppConte
     assert_eq!(p.question(), None);
 }
 
+/// A new index keeps a column that is then dropped, says so, and has it back
+/// whole when the column is kept.
+#[gpui_kit::test]
+fn a_dropped_column_stays_in_a_new_index_until_it_is_kept(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    p.add(1);
+    p.input("total,");
+    p.input("note");
+    p.press("enter");
+    p.press("escape");
+    let whole = p.said(&key_cell("indexes", 0, 0));
+    p.click("edit-schema-columns-drop-2");
+    let said = p.said(&key_cell("indexes", 0, 0));
+    assert!(said.starts_with("Columns: total, note") && said.contains("note is dropped."), "{said:?}");
+    assert!(p.there("edit-schema-draft-refusal"));
+    let tabs = p.tabs();
+    assert!(tabs.iter().any(|tab| tab == "Indexes, 1, changed, will be refused"), "{tabs:?}");
+    assert_eq!(p.said("edit-schema-plan-nothing-description"), "note is dropped.");
+    p.click("edit-schema-columns-undo-2");
+    assert_eq!(p.said(&key_cell("indexes", 0, 0)), whole);
+    assert!(!p.there("edit-schema-draft-refusal"));
+}
+
 #[gpui_kit::test]
 fn a_tab_behind_says_what_changed_and_what_will_be_refused(cx: &mut TestAppContext) {
     let mut p = page(cx, orders(Rights::Allowed), None);
@@ -869,6 +892,25 @@ fn a_refused_statement_says_the_server_words_and_keeps_the_draft(cx: &mut TestAp
     assert!(step.contains("failed"), "the statement says {step:?}");
     assert!(bar.starts_with("Nothing changed: the table is as it was."), "the bar says {bar:?}");
     assert_eq!(p.question().as_deref(), Some("Discard 1 change to orders?"));
+}
+
+#[gpui_kit::test]
+fn what_a_check_found_is_said_once_at_a_refused_statement(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    *p.shop.found.borrow_mut() = Some(CheckAnswer::Count(1));
+    p.add(2);
+    p.input("note");
+    p.press("enter");
+    p.press("escape");
+    let found = |p: &mut Page| warnings(p).iter().filter(|words| words.contains("more than once")).count();
+    assert_eq!(found(&mut p), 1);
+    p.click("edit-schema-bar-apply");
+    let answer = p.shop.answer.borrow_mut().take().expect("running");
+    let failed = StepState::Failed { message: "could not create unique index".into(), lock_timeout: false };
+    let outcome = ApplyOutcome::Failed { step: Some(0), message: "could not create unique index".into(), lock_timeout: false };
+    assert!(answer.send(ApplyReport { outcome, steps: vec![failed], left_over: None }).is_ok());
+    p.frames();
+    assert_eq!(found(&mut p), 0, "it is what the refusal means now");
 }
 
 #[gpui_kit::test]

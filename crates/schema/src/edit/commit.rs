@@ -94,13 +94,16 @@ fn target(draft: &Draft, targets: &[KeyTarget], label: &str, was: Option<&Foreig
 
 /// "a, b desc" as the key's columns.
 fn key_columns(draft: &Draft, value: &str) -> Result<Vec<(LineId, bool)>, String> {
+    // A dropped column a key still names stays in its list: the plan says so.
     let named = |name: &str| {
-        draft
-            .columns()
-            .iter()
-            .find(|column| !column.dropped && column.value.name == name)
-            .or_else(|| draft.columns().iter().find(|column| !column.dropped && column.value.name.eq_ignore_ascii_case(name)))
-            .map(|column| column.id)
+        let found = |dropped: bool| {
+            let mut columns = draft.columns().iter().filter(|column| column.dropped == dropped);
+            columns
+                .clone()
+                .find(|column| column.value.name == name)
+                .or_else(|| columns.find(|column| column.value.name.eq_ignore_ascii_case(name)))
+        };
+        found(false).or_else(|| found(true)).map(|column| column.id)
     };
     let mut columns = Vec::new();
     for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {

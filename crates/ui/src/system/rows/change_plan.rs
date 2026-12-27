@@ -183,7 +183,8 @@ fn code(id: SharedString, sql: SharedString, lit: Option<Range<usize>>, quiet: b
         .id(id)
         .test_support()
         .role(Role::Label)
-        .aria_label(sql)
+        // A screen reader takes a label's words from its value.
+        .aria_value(sql)
         .w_full()
         .min_w_0()
         .whitespace_normal()
@@ -295,7 +296,7 @@ fn draw(id: &SharedString, n: usize, count: usize, step: PlanStep, on_go: &Optio
             .id(SharedString::from(format!("{id}-said-{n}-{m}")))
             .test_support()
             .role(Role::Label)
-            .aria_label(format!("The server says: {text}"))
+            .aria_value(format!("The server says: {text}"))
             .w_full()
             .min_w_0()
             .text_color(theme.muted_foreground)
@@ -422,7 +423,8 @@ mod tests {
             ChangePlan::new("plan", steps).within("BEGIN;", "COMMIT;").on_go(move |n, m, _, _| seen.borrow_mut().push((n, m))).into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("plan-sql-1").label(), Some(DROP));
+            assert_eq!(window.find("plan-sql-1").value(), Some(DROP));
+            assert!(harness::labels(window).iter().any(|said| said == DROP), "the SQL is in what is read out");
             assert_eq!(window.find("plan-step-0").label(), Some("Statement 1 of 2: Add b, Change c"));
             assert!(window.try_find("plan-before").is_some() && window.try_find("plan-after").is_some());
             assert!(harness::labels(window).iter().any(|label| label == "Its values are deleted."));
@@ -446,8 +448,8 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("plan-frame", cx));
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("plan-before").label(), Some("BEGIN;"));
-            assert_eq!(window.find("plan-after").label(), Some("COMMIT;"));
+            assert_eq!(window.find("plan-before").value(), Some("BEGIN;"));
+            assert_eq!(window.find("plan-after").value(), Some("COMMIT;"));
         });
     }
 
@@ -479,8 +481,8 @@ mod tests {
             ChangePlan::new("plan", vec![step]).into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("plan-said-0-0").label(), Some("The server says: NOTICE: index \"a\" does not exist, skipping"));
-            assert_eq!(window.find("plan-said-0-1").label(), Some("The server says: NOTICE: done"));
+            assert_eq!(window.find("plan-said-0-0").value(), Some("The server says: NOTICE: index \"a\" does not exist, skipping"));
+            assert_eq!(window.find("plan-said-0-1").value(), Some("The server says: NOTICE: done"));
             assert!(window.find("plan-said-0-0").bounds().top() >= window.find("plan-sql-0").bounds().bottom());
             assert!(window.try_find("plan-warns-0-0").is_none(), "no warning");
         });

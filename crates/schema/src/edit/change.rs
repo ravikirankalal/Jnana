@@ -141,7 +141,11 @@ impl EditSchemaTab {
             line => line,
         };
         self.change(cx, |draft| {
-            if let DraftLine::Column(id) = line {
+            // Keeping a dropped column only undoes the drop: a key made over
+            // it since stays.
+            if let DraftLine::Column(id) = line
+                && draft.column(id).is_some_and(|column| !column.dropped)
+            {
                 take_back_cells(draft, id);
             }
             draft.take_back(line);

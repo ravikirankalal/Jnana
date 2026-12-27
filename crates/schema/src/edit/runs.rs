@@ -182,12 +182,14 @@ impl EditSchemaTab {
             drawn = drawn.warns(Tone::Danger, format!("You need the {privilege} privilege for this."));
         }
         let found: Vec<_> = self.found_in_the_way().into_iter().filter(|found| step.lines.contains(&found.line)).collect();
-        for found in &found {
+        let state = shown.states.and_then(|states| states.get(n));
+        // A refusal gives the first of these as what it means: said once.
+        let meant = usize::from(matches!(state, Some(StepState::Failed { lock_timeout: false, .. })));
+        for found in found.iter().skip(meant) {
             let tone = if found.serious { Tone::Warning } else { Tone::Muted };
             drawn = drawn.warns(tone, found.words.clone());
         }
         let filter = found.iter().find_map(|found| found.filter.clone());
-        let state = shown.states.and_then(|states| states.get(n));
         drawn = match state {
             None => drawn,
             Some(StepState::NotRun) => drawn.state(MarkKind::NotRun),
