@@ -80,12 +80,23 @@ impl Page<'_> {
         self.act(|window, cx| window.input(text, cx));
     }
 
-    /// The cell filled with `text`, and left open below it by Enter: closed.
+    /// The cell filled with `text` by Enter, and the one that opens after it
+    /// left again.
     fn fill(&mut self, row: usize, at: usize, text: &str) {
         self.open(row, at);
         self.input(text);
         self.press("enter");
-        self.press("escape");
+        self.leave();
+    }
+
+    /// Esc until no cell is open: once for its list, once for itself.
+    fn leave(&mut self) {
+        for _ in 0..2 {
+            if self.look(|window| window.try_find("es-live-open").is_some()) {
+                self.press("escape");
+            }
+        }
+        assert!(self.look(|window| window.try_find("es-live-open").is_none()));
     }
 
     /// The statements, in their order.
@@ -149,7 +160,7 @@ fn a_column_left_without_a_name_goes_and_an_old_one_keeps_its_name(cx: &mut Test
     page.click("es-live-page-columns-add-0");
     page.input("weight");
     page.press("tab");
-    page.press("escape");
+    page.leave();
     assert_eq!(page.sql(), [alter("ADD COLUMN weight text")]);
     page.secondary("z");
     assert!(!page.has_line(LAST + 1) && page.sql().is_empty());
@@ -185,7 +196,7 @@ fn enter_and_tab_move_as_in_the_grid(cx: &mut TestAppContext) {
     page.open(CUSTOMER, KIND);
     page.press("enter");
     assert!(page.is_open(CUSTOMER + 1, KIND));
-    page.press("escape");
+    page.leave();
     page.open(CUSTOMER, COMMENT);
     page.press("tab");
     assert!(page.is_open(CUSTOMER + 1, NAME));
@@ -204,31 +215,44 @@ fn enter_and_tab_move_as_in_the_grid(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn types_and_targets_are_chosen_from_a_list(cx: &mut TestAppContext) {
     let mut page = page(cx);
-    // The first match is lit: Enter takes it, a second one moves on.
+    // The first match is lit: one Enter takes it, keeps it and goes on.
     page.open(COURIER, TARGET);
     page.input("cour");
     page.press("enter");
-    assert!(page.is_open(COURIER, TARGET));
-    page.press("enter");
-    page.press("escape");
+    assert!(page.is_open(NOTE, TARGET));
+    page.leave();
     assert_eq!(page.sql(), [alter("ADD FOREIGN KEY (courier_id)\n  REFERENCES public.couriers (id)")]);
     page.secondary("z");
     // The arrows choose without typing; the list starts with this table's own.
     page.open(NOTE, KIND);
     page.press("down");
     page.press("enter");
-    page.press("enter");
-    page.press("escape");
+    page.leave();
     assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE bigint")]);
-    // A type that isn't listed can be typed, also past a match.
+    // Tab does the same to the right.
+    page.open(NOTE, KIND);
+    page.input("dat");
+    page.press("tab");
+    assert!(page.is_open(NOTE, KIND + 2), "its default");
+    page.leave();
+    assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE date")]);
+    // A click on an entry keeps it, and the cell closes.
+    page.open(NOTE, KIND);
+    page.input("uu");
+    page.click("es-live-list-0-row");
+    assert!(!page.is_open(NOTE, KIND));
+    assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE uuid")]);
+    // A type that isn't listed can be typed, also past a match: Esc closes the
+    // list alone.
     for (typed, closes, kind) in [("citext", false, "citext"), ("inter", true, "inter")] {
         page.open(NOTE, KIND);
         page.input(typed);
         if closes {
             page.press("escape");
+            assert!(page.is_open(NOTE, KIND));
         }
         page.press("enter");
-        page.press("escape");
+        page.leave();
         assert_eq!(page.sql(), [alter(&format!("ALTER COLUMN note TYPE {kind}"))]);
     }
     // A key can't point to what isn't there.
@@ -236,6 +260,28 @@ fn types_and_targets_are_chosen_from_a_list(cx: &mut TestAppContext) {
     page.input("nowhere.id");
     page.press("enter");
     assert!(page.said(COURIER, TARGET).contains("No key can point to"));
+}
+
+/// An entry that needs a number stays open with its place selected; without
+/// one it isn't kept, and the cell says so.
+#[gpui_kit::test]
+fn a_type_with_a_length_waits_for_it(cx: &mut TestAppContext) {
+    let mut page = page(cx);
+    page.open(NOTE, KIND);
+    page.input("varchar(");
+    page.press("enter");
+    assert!(page.is_open(NOTE, KIND) && page.sql().is_empty());
+    page.input("40");
+    page.press("enter");
+    page.leave();
+    assert_eq!(page.sql(), [alter("ALTER COLUMN note TYPE varchar(40)")]);
+    page.secondary("z");
+    page.open(NOTE, KIND);
+    page.input("varchar(");
+    page.press("enter");
+    page.press("enter");
+    assert!(page.said(NOTE, KIND).contains("needs a number for n"));
+    assert!(page.sql().is_empty());
 }
 
 #[gpui_kit::test]

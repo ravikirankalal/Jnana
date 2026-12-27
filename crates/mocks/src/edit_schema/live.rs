@@ -32,7 +32,7 @@ const COMMENT: usize = 6;
 const TYPED: [usize; 5] = [NAME, KIND, DEFAULT, TARGET, COMMENT];
 
 /// A few of the server's types.
-const TYPES: [(&str, &str); 16] = [
+const TYPES: [(&str, &str); 17] = [
     ("text", "any length"),
     ("integer", "whole, to 2 billion"),
     ("bigint", "whole, larger"),
@@ -47,9 +47,12 @@ const TYPES: [(&str, &str); 16] = [
     ("interval", "a length of time"),
     ("uuid", "a unique id"),
     ("jsonb", "JSON, searchable"),
-    ("varchar", "text; varchar(40) for a limit"),
-    ("char", "one character; char(3) for three"),
+    ("varchar", "text, any length"),
+    ("varchar(n)", "text, n characters at most"),
+    ("char(n)", "exactly n characters"),
 ];
+/// Ends an entry that isn't whole until a number is typed for it.
+const NUMBER: &str = "(n)";
 
 /// Columns a key can point to, of the schema's other tables.
 const TARGETS: [(&str, &str, &str); 7] = [
@@ -234,13 +237,30 @@ impl Live {
         offers
     }
 
-    /// Fills the field with an entry; the field stays, the list goes.
-    fn take(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(label) = self.offers(cx).into_iter().nth(ix).map(|offer| offer.label) else { return };
-        let Some(field) = &mut self.field else { return };
+    /// Fills the field with the lit entry, where there is one. `false` for one
+    /// that isn't whole yet: the field stays, what is to be typed selected.
+    fn take(&mut self, lit: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(label) = lit.and_then(|lit| self.offers(cx).into_iter().nth(lit)).map(|offer| offer.label) else { return true };
+        let Some(field) = &mut self.field else { return true };
         (field.typed, field.listed, field.lit) = (true, false, None);
-        field.input.clone().update(cx, |input, cx| input.set_value(SharedString::from(label), window, cx));
+        let whole = !label.ends_with(NUMBER);
+        let number = label.len().saturating_sub(2)..label.len().saturating_sub(1);
+        field.input.clone().update(cx, |input, cx| {
+            input.set_value(SharedString::from(label), window, cx);
+            if !whole {
+                input.set_selected_range(number, cx);
+            }
+        });
         cx.notify();
+        whole
+    }
+
+    /// A click on an entry takes it and keeps it.
+    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take(Some(ix), window, cx) {
+            self.keep(cx);
+            self.focus.focus(window, cx);
+        }
     }
 
     fn lit(&self) -> Option<usize> {
@@ -269,6 +289,7 @@ impl Live {
             _ if had == value => return true,
             NAME if value.is_empty() => Some(format!("A column needs a name, so it is {had} again.")),
             KIND if value.is_empty() => Some(format!("A column needs a type, so it is {had} again.")),
+            KIND if value.ends_with(NUMBER) => Some(format!("{value} needs a number for n, so it is {had} again.")),
             TARGET if !value.is_empty() && TARGETS.iter().all(|(column, ..)| *column != value) => {
                 Some(format!("No key can point to “{value}”: it isn’t a table’s primary key or a unique column."))
             }
@@ -291,10 +312,10 @@ impl Live {
         }
     }
 
-    /// Esc: closes the list, then drops what was typed.
+    /// Esc: closes the list alone; without one, drops what was typed.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let choosing = !self.offers(cx).is_empty();
-        if let Some(field) = self.field.as_mut().filter(|field| choosing && (field.typed || field.lit.is_some())) {
+        if let Some(field) = self.field.as_mut().filter(|_| choosing) {
             (field.listed, field.lit) = (false, None);
         } else {
             self.field = None;
@@ -312,13 +333,12 @@ impl Live {
         lines.find(|row| !self.cols[*row].dropped)
     }
 
-    /// Enter while typing: takes the lit entry; else keeps and opens the cell
+    /// Enter while typing: takes the lit entry, keeps it, and opens the cell
     /// below, as in the grid, or a new column after the last.
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(lit) = self.lit() {
-            return self.take(lit, window, cx);
+        if self.take(self.lit(), window, cx) {
+            self.step(true, true, window, cx);
         }
-        self.step(true, true, window, cx);
     }
 
     fn step(&mut self, down: bool, adds: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,8 +373,8 @@ impl Live {
     /// after the last one; past the sheet's end the field closes, as in the
     /// grid.
     fn aside(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(lit) = self.lit() {
-            self.take(lit, window, cx);
+        if !self.take(self.lit(), window, cx) {
+            return;
         }
         let count = self.cols.len();
         let kept = self.keep(cx);
@@ -718,7 +738,7 @@ impl Render for Live {
                         }
                         list = list.item(offer.label.clone(), offer.detail.clone());
                     }
-                    list.on_pick(move |ix, window, cx| _ = this.update(cx, |this, cx| this.take(ix, window, cx))).into_any_element()
+                    list.on_pick(move |ix, window, cx| _ = this.update(cx, |this, cx| this.pick(ix, window, cx))).into_any_element()
                 });
             }
         }
