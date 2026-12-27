@@ -48,7 +48,7 @@ impl Workspace {
             el.on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| this.run_command(ShellCommand::NewTerminal, window, cx)))
         });
         let root = command!(root, connected && !covered, RefreshSidebar, RefreshSidebar);
-        let root = command!(root, connected && !covered, ToggleDetails, ToggleDetails);
+        let root = command!(root, connected && !covered && self.has_side_panel(cx), ToggleDetails, ToggleDetails);
         let root = command!(root, query, ToggleActivity, ToggleActivity);
         // The switcher lists saved connections: it is a way in with none open.
         let root = command!(root, true, OpenSwitcher, OpenSwitcher);

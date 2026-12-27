@@ -181,6 +181,8 @@ pub struct PaletteView {
     /// Opened for a terminal (⌃` with no connection open): picking a
     /// connection opens a terminal on it. This palette only.
     for_terminal: bool,
+    /// Opened over a tab with no Table details: no row offers them.
+    details_off: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -332,6 +334,7 @@ impl PaletteView {
             pin: None,
             scanning: false,
             for_terminal: false,
+            details_off: false,
             _subscriptions: subscriptions,
         };
         this.rebuild_rows(None, cx);
@@ -343,6 +346,17 @@ impl PaletteView {
     /// (saved or open) opens a terminal on it instead of its usual open.
     pub fn set_for_terminal(&mut self, for_terminal: bool) {
         self.for_terminal = for_terminal;
+    }
+
+    pub fn set_details_off(&mut self, off: bool) {
+        self.details_off = off;
+    }
+
+    /// What `item`'s row offers here.
+    fn actions_of(&self, item: &Item) -> Vec<actions::ActionEntry> {
+        let mut entries = actions_for(item);
+        entries.retain(|e| !self.details_off || e.action != RowAction::ShowDetails);
+        entries
     }
 
     /// Reads the files queries ran from, in the background, for where each
@@ -570,7 +584,7 @@ impl PaletteView {
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         if let Some(ix) = self.panel {
-            let len = self.selected_item().map(|i| actions_for(i).len()).unwrap_or(0);
+            let len = self.selected_item().map(|i| self.actions_of(i).len()).unwrap_or(0);
             self.panel = Some(if down { (ix + 1).min(len.saturating_sub(1)) } else { ix.saturating_sub(1) });
             cx.notify();
             return;
@@ -708,7 +722,7 @@ impl PaletteView {
 
     fn on_confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let action = match (self.panel, self.selected_item()) {
-            (Some(ix), Some(item)) => actions_for(item).get(ix).map(|e| e.action).unwrap_or(RowAction::Primary),
+            (Some(ix), Some(item)) => self.actions_of(item).get(ix).map(|e| e.action).unwrap_or(RowAction::Primary),
             _ => RowAction::Primary,
         };
         self.run(action, window, cx);
@@ -752,7 +766,7 @@ impl PaletteView {
     }
 
     fn on_copy_row(&mut self, _: &CopyRow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_item().is_some_and(|i| actions_for(i).iter().any(|e| e.action == RowAction::Copy)) {
+        if self.selected_item().is_some_and(|i| self.actions_of(i).iter().any(|e| e.action == RowAction::Copy)) {
             self.run(RowAction::Copy, window, cx);
         } else {
             cx.propagate();
@@ -778,7 +792,7 @@ impl PaletteView {
         // ↵ (or a click) runs the row's default: Enter password… for a
         // connection without a password that works.
         let action = if action == RowAction::Primary { actions::default_action(&item) } else { action };
-        if !actions_for(&item).iter().any(|e| e.action == action) {
+        if !self.actions_of(&item).iter().any(|e| e.action == action) {
             return;
         }
         let action = if self.for_terminal { actions::for_terminal(action, &item) } else { action };
@@ -923,7 +937,7 @@ impl PaletteView {
         // An empty state offers actions by name ("New connection"), with no
         // actions panel.
         let empty_state = index::is_empty_state(&self.rows);
-        let entries = self.selected_item().map(actions_for).unwrap_or_default();
+        let entries = self.selected_item().map(|i| self.actions_of(i)).unwrap_or_default();
         let new_conn = matches!(self.selected_row(), Some(Row::NewConn { .. }));
         let primary: Option<SharedString> = if help {
             Some("Use prefix".into())
@@ -1002,7 +1016,7 @@ impl PaletteView {
         let selected = self.panel?;
         let item = self.selected_item()?;
         let theme = cx.theme().clone();
-        let entries = actions_for(item);
+        let entries = self.actions_of(item);
         Some(
             v_flex()
                 .id("palette-actions-panel")

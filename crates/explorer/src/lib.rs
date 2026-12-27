@@ -159,6 +159,8 @@ pub struct Explorer {
     open_tables: HashSet<String>,
     /// The row whose "⋯" menu is open, so its button stays visible.
     menu_open: Option<SharedString>,
+    /// The window has no Table details now: a row's menu greys them.
+    details_off: bool,
     /// The table or view last handed to the inspector, so a selection is
     /// followed once.
     followed: Option<SharedString>,
@@ -261,6 +263,7 @@ impl Explorer {
             lost: HashSet::new(),
             open_tables: HashSet::new(),
             menu_open: None,
+            details_off: false,
             followed: None,
             revealed: None,
             reveal_pending: false,
@@ -306,6 +309,12 @@ impl Explorer {
         let node = self.selected_node(cx)?;
         let (id, obj) = self.any_object(&node, cx)?;
         Some((id, obj.schema.into(), obj.name.into()))
+    }
+
+    /// Whether a row's "Table details" is greyed: the window's to say, read
+    /// when the menu opens.
+    pub fn set_details_off(&mut self, off: bool) {
+        self.details_off = off;
     }
 
     /// Selects `object` in the tree and scrolls it into view, opening its
@@ -1543,7 +1552,7 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
         .item(
             item("Table details".into(), |this, node, cx| this.show_details(node, cx))
                 .action(Box::new(ToggleDetails))
-                .disabled(absent),
+                .disabled(absent || explorer.details_off),
         )
         .item(item(format!("New query on {name}").into(), |this, node, cx| this.new_query_on(node, cx)).disabled(absent))
         .item(item("Open schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))

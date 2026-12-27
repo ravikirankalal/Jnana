@@ -16,6 +16,7 @@
 //! - `status_bar.rs`: the status bar and its fit rules.
 //! - `update_ui.rs`: the "Update ready" item and the restart to update.
 //! - `panels_follow.rs`: which side panels follow who works in which tab.
+//! - `side_panel.rs`: what stands at the right edge and whether it is open.
 //! - the other children (`connection.rs`, `files.rs`, `terminal_ui.rs`,
 //!   `agent_*_ui.rs`, ...) each own one feature's part of the shell.
 //!
@@ -51,6 +52,7 @@ mod reopen_ui;
 mod restore_ui;
 mod schema_ui;
 mod scratch_ui;
+mod side_panel;
 mod start_page;
 mod terminal_ui;
 mod update_ui;
@@ -523,6 +525,8 @@ impl Workspace {
                 }
             }
             Intent::OpenConnection(id) => self.open_connection(*id, window, cx),
+            // Nothing is kept for the next tab either.
+            Intent::ShowDetails { .. } if self.details_unavailable() => {}
             Intent::ShowDetails { connection, schema, name } => {
                 let (connection, schema, name) = (*connection, schema.clone(), name.clone());
                 self.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
@@ -972,7 +976,7 @@ impl Workspace {
 
     /// Whether the inspector pane is shown (⌘I).
     pub fn is_inspector_visible(&self) -> bool {
-        self.show_inspector
+        self.show_inspector && !self.details_unavailable()
     }
 
     /// The sidebar's schema tree.
@@ -1285,6 +1289,8 @@ impl Workspace {
         // double-click on a column does nothing (TT15). Nor has a schema tab.
         let can_insert = !page_front && !self.active_tab().is_some_and(|tab| tab.read(cx).is_table_tab());
         self.inspector.update(cx, |inspector, cx| inspector.set_can_insert(can_insert, cx));
+        let details_off = self.details_unavailable();
+        self.explorer.update(cx, |explorer, _| explorer.set_details_off(details_off));
         let Some(connection) = self.conns.active_id() else {
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
             self.sync_scripts(cx);
@@ -1901,6 +1907,9 @@ impl Workspace {
     }
 
     fn set_inspector_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.details_unavailable() {
+            return;
+        }
         self.show_inspector = visible;
         PaneLayout::update(cx, |layout| layout.set_inspector_visible(visible));
         self.panels_chosen(cx);
@@ -1911,6 +1920,9 @@ impl Workspace {
     /// Shows or hides the inspector (⌘I). Opening it with nothing to show
     /// shows the table selected in the sidebar.
     fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        if self.toggle_page_panel(cx) {
+            return;
+        }
         let show = !self.show_inspector;
         if show
             && self.inspector.read(cx).object().is_none()

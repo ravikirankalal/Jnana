@@ -182,6 +182,11 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     if workspace.upgrade().is_some_and(|ws| !ws.read(cx).front_can_rename(cx)) {
         commands.retain(|c| c.id != "rename-tab");
     }
+    // An Edit schema tab has no Table details to show.
+    let details_off = workspace.upgrade().is_some_and(|ws| ws.read(cx).details_unavailable());
+    if details_off {
+        commands.retain(|c| c.id != "toggle-details");
+    }
     // Only while the status bar offers it.
     if let Some(name) = workspace.upgrade().and_then(|ws| ws.read(cx).closed_connection_name(cx)) {
         commands.insert(0, commands::reopen_connection(&name));
@@ -189,6 +194,7 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     let view = cx.new(|cx| {
         let mut view = PaletteView::new(workspace, open, commands, scope, window, cx);
         view.set_for_terminal(for_terminal);
+        view.set_details_off(details_off);
         view
     });
     OPEN_VIEW.with(|slot| *slot.borrow_mut() = Some(view.downgrade()));

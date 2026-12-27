@@ -5,6 +5,7 @@
 //! Not here: the title bar and the tab row (tab_chrome.rs), the tab's own
 //! editor and output (jnana-query), the inspector's content (jnana-explorer).
 
+use super::side_panel::SidePanel;
 use super::*;
 
 impl Workspace {
@@ -268,8 +269,15 @@ impl Workspace {
         // (its header in line with the path bar).
         let theme = cx.theme().clone();
         let rem = window.rem_size();
+        // A tab's own content has its own width, under the same drag limits.
+        let side_panel = self.side_panel(cx);
+        let own = matches!(side_panel, SidePanel::Page(Some(_)));
         let layout = PaneLayout::global(cx);
-        let inspector_width = layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem));
+        let panel_width = if own {
+            layout.page_panel_width().unwrap_or(rems(26.).to_pixels(rem))
+        } else {
+            layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem))
+        };
         let inspector_min = rems(17.5).to_pixels(rem);
         let inspector_max = rems(37.5).to_pixels(rem);
         let restore_card = self.render_restore_card(window, cx);
@@ -279,6 +287,11 @@ impl Workspace {
             self.inspector.clone().into_any_element()
         } else {
             self.inspector.clone().cached(gpui_kit::StyleRefinement::default().size_full()).into_any_element()
+        };
+        // At the right edge: Table details, or what the tab brings instead.
+        let side = match side_panel {
+            SidePanel::Details => Some(inspector),
+            SidePanel::Page(page) => page.map(|page| page.view.into_any_element()),
         };
         let main = v_flex()
             .relative()
@@ -296,18 +309,26 @@ impl Workspace {
             .min_w_0()
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("tab-split")
-                        // Remember the width the user gives the inspector.
-                        .on_resize(|state, _, cx| {
+                    // A split of its own, so neither content takes the
+                    // other's width.
+                    h_resizable(if own { "tab-split-page" } else { "tab-split" })
+                        // Remember the width the user gives the panel.
+                        .on_resize(move |state, _, cx| {
                             if let Some(width) = state.read(cx).sizes().get(1).copied() {
-                                PaneLayout::update(cx, |layout| layout.set_inspector_width(width));
+                                PaneLayout::update(cx, |layout| {
+                                    if own {
+                                        layout.set_page_panel_width(width)
+                                    } else {
+                                        layout.set_inspector_width(width)
+                                    }
+                                });
                             }
                         })
                         .child(resizable_panel().child(main))
                         .child(
                             resizable_panel()
-                                .visible(self.show_inspector)
-                                .size(inspector_width)
+                                .visible(self.side_panel_open(cx))
+                                .size(panel_width)
                                 .size_range(inspector_min..inspector_max)
                                 .fixed()
                                 .child(
@@ -315,7 +336,7 @@ impl Workspace {
                                         .size_full()
                                         .bg(theme.sidebar)
                                         .text_color(theme.sidebar_foreground)
-                                        .child(inspector),
+                                        .children(side),
                                 ),
                         ),
                 ),

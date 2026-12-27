@@ -351,14 +351,20 @@ impl Workspace {
     /// The control at the end of the query-tab row: the Table details toggle
     /// (Preferences is at the right end of the title bar, canvas 7.13).
     fn render_tab_bar_commands(&self, cx: &mut Context<Self>) -> AnyElement {
+        // A tab that brings its own panel names the button after it.
+        let title = match self.side_panel(cx) {
+            super::side_panel::SidePanel::Page(Some(page)) => page.title,
+            _ => "Table details".into(),
+        };
         h_flex()
             .flex_none()
             .gap_0p5()
             .px_2()
             .child(
-                IconButton::in_bar_end("toggle-details", AppIcon::Inspector, "Table details")
-                    .pressed(self.show_inspector)
+                IconButton::in_bar_end("toggle-details", AppIcon::Inspector, title)
+                    .pressed(self.side_panel_open(cx))
                     .shortcut(Box::new(ToggleDetails), None)
+                    .when(!self.has_side_panel(cx), |b| b.disabled_because("not in Edit schema"))
                     .on_click(self.listener_for(ShellCommand::ToggleDetails, cx)),
             )
             .into_any_element()
