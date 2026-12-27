@@ -262,11 +262,6 @@ impl QueryTab {
         true
     }
 
-    /// The find field of the opened tab on screen (a table tab's path row).
-    pub(super) fn opened_find(&self) -> Option<Entity<FindBar>> {
-        self.opened_front().map(|o| o.find.clone())
-    }
-
     /// Whether "Run again" is offered: only for a result kept in part, only
     /// for one that reads, and in a table tab only while its query is still
     /// that one.
