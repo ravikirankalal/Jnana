@@ -79,9 +79,10 @@ pub const BAR_HEIGHT: gpui_kit::Pixels = gpui_kit::px(32.);
 /// its icons on one centre line at x = 22.
 pub const RAIL_WIDTH: gpui_kit::Pixels = gpui_kit::px(44.);
 
-/// The rail's buttons (decision 12): 36px squares holding 18px icons.
+/// The rail's buttons (decision 12): 36px squares holding 20px icons, larger
+/// than the tab bar's (the user, 27 Dec 2026; 18px before, drawn at 15).
 pub const RAIL_BUTTON: gpui_kit::Pixels = gpui_kit::px(36.);
-pub const RAIL_ICON: gpui_kit::Pixels = gpui_kit::px(18.);
+pub const RAIL_ICON: gpui_kit::Pixels = gpui_kit::px(20.);
 
 /// Initializes the themes, preferences and key bindings. Call after `gpui_kit::init`.
 pub fn init(cx: &mut App) {

@@ -13,7 +13,7 @@
 //! | [`IconButton::in_bar_end`] | the table tab's bars | as `in_bar`, never slides its label out |
 //! | [`IconButton::in_title_bar`] | the title bar's row (sidebar, back and forward, "+", tab list, ⋯, Table details, Preferences) | as `in_bar_end`, at the row's optical size |
 //! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
-//! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 18 px icon |
+//! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 20 px icon |
 //!
 //! Every role takes the same meanings: `tone`, `pressed` (selected or
 //! toggled), `disabled_because`, `tooltip`, `shortcut`, a menu with
@@ -701,12 +701,18 @@ impl RenderOnce for IconButton {
         // Inline and header keep the tone on the icon always; the others
         // only when it means something (the kit's own ink otherwise).
         let tinted = matches!(role, Role::Inline | Role::Header) || self.tone != Tone::Normal;
-        let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx))).when(role == Role::Rail, |i| i.size(crate::RAIL_ICON));
+        let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx)));
         let button = Button::new(id.clone());
         let button = match self.mark {
             // Without the padding the kit gives a button with children: it
             // clips what doesn't fit, so a mark wider than the rest lost its sides.
             Some(mark) => button.px_0().child(mark),
+            // A child too: the kit resizes a button's own icon to the
+            // button's size (15 px here), whatever size it was given.
+            None if role == Role::Rail => {
+                let glyph = div().id(SharedString::from(format!("{id}-glyph"))).test_support().flex_none();
+                button.px_0().child(glyph.child(icon.with_size(crate::RAIL_ICON)))
+            }
             None => button.icon(icon),
         };
         let button = button
@@ -982,6 +988,9 @@ mod tests {
             assert_eq!(window.find("add-row").label(), Some("Add row, a view can't be edited"));
             let rail = window.find("rail-query").bounds().size;
             assert_eq!((rail.width, rail.height), (gpui_kit::px(36.), gpui_kit::px(36.)));
+            let (glyph, button) = (window.find("rail-query-glyph").bounds(), window.find("rail-query").bounds());
+            assert_eq!(glyph.size.width, crate::RAIL_ICON, "as drawn: the kit would make it 15 px");
+            assert!((f32::from(glyph.center().x) - f32::from(button.center().x)).abs() < 0.6, "centred");
             // The kit's Button draws its words as plain text inside the button, not as a Label node; they are the button's name, and they make it wider than a square icon button.
             assert_eq!(window.find("copy-all").label(), Some("Copy all"), "its words are its name");
             assert!(window.find("copy-all").bounds().size.width > gpui_kit::px(24.), "its words are drawn beside the icon");
