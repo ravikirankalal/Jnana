@@ -29,6 +29,7 @@ fn details(columns: usize) -> TableDetails {
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         })
         .collect();
     details

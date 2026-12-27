@@ -11,6 +11,9 @@ pub struct TableDetails {
     pub schema: String,
     pub name: String,
     pub kind: ObjectKind,
+    /// The table's or view's comment; `None` when it has none (MySQL and
+    /// MariaDB keep none for a view).
+    pub comment: Option<String>,
     pub columns: Vec<ColumnInfo>,
     pub indexes: Vec<IndexInfo>,
     /// Every constraint, the primary key included (see
@@ -30,7 +33,7 @@ pub struct TableDetails {
 /// tab that shows it is opened (`Connection::table_details_part`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DetailsPart {
-    /// `columns` and `row_estimate`.
+    /// `columns` (with their comments), `comment` and `row_estimate`.
     Columns,
     /// `indexes` and `size_bytes` (the table's size includes its indexes).
     Indexes,
@@ -64,6 +67,7 @@ impl TableDetails {
             schema: schema.to_string(),
             name: name.to_string(),
             kind,
+            comment: None,
             columns: Vec::new(),
             indexes: Vec::new(),
             constraints: Vec::new(),
@@ -78,6 +82,7 @@ impl TableDetails {
         match part {
             DetailsPart::Columns => {
                 self.columns = other.columns.clone();
+                self.comment = other.comment.clone();
                 self.row_estimate = other.row_estimate;
             }
             DetailsPart::Indexes => {
@@ -116,6 +121,11 @@ impl TableDetails {
         }
         out
     }
+}
+
+/// A dictionary's comment: an empty one is none.
+pub(crate) fn comment(text: Option<String>) -> Option<String> {
+    text.filter(|t| !t.is_empty())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,6 +354,7 @@ CREATE INDEX orders_placed_at_idx
             schema: "public".into(),
             name: "orders".into(),
             kind: ObjectKind::Table,
+            comment: None,
             columns: vec![],
             indexes: vec![],
             constraints: vec![pk, fk.clone(), fk],
@@ -368,6 +379,7 @@ CREATE INDEX orders_placed_at_idx
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         };
         let mut full = TableDetails::empty("S", "T", ObjectKind::Table);
         full.columns = vec![column("ID", false), column("JOB_ID", true)];

@@ -313,6 +313,10 @@ pub struct ColumnInfo {
     /// The base type a bound value is cast to, without modifiers
     /// (PostgreSQL: `format_type(atttypid, NULL)`); `None` elsewhere.
     pub bind_type: Option<String>,
+    /// The column's comment; `None` when it has none. Read for the Table
+    /// details (`table_details_part`): other column reads may leave it
+    /// `None` without saying anything about the column.
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

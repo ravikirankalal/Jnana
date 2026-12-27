@@ -86,6 +86,7 @@ fn shop(ui: &Ui, cx: &mut TestAppContext) -> std::sync::Arc<jnana_db::FakeMeta> 
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         };
         ("public".into(), table.into(), column)
     };

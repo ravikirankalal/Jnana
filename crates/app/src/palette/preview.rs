@@ -433,6 +433,7 @@ mod tests {
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         };
         let info = TableInfo {
             columns: Some(vec![col("id", true), col("customer_id", false), col("status", false)]),

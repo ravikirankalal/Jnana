@@ -84,7 +84,7 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME";
     pub(crate) async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::MySql), quote_literal(table, Engine::MySql));
         let sql = format!(
-            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA
+            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT
 FROM information_schema.COLUMNS
 WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}
 ORDER BY ORDINAL_POSITION"
@@ -103,6 +103,7 @@ ORDER BY ORDINAL_POSITION"
                     default,
                     bind_type: None,
                     generated,
+                    comment: inspect::comment(r[6].clone()),
                 }
             })
             .collect())
@@ -128,7 +129,7 @@ ORDER BY ORDINAL_POSITION"
         let rel = self
             .meta_query(
                 &format!(
-                    "SELECT TABLE_TYPE, TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH
+                    "SELECT TABLE_TYPE, TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH, TABLE_COMMENT
 FROM information_schema.TABLES
 WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
                 ),
@@ -139,7 +140,29 @@ WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
             anyhow::bail!("{schema}.{name} no longer exists");
         };
         let kind = if rel[0].as_deref() == Some("VIEW") { ObjectKind::View } else { ObjectKind::Table };
-        let columns = self.list_columns(schema, name, tracer).await?;
+        let mut columns = self.list_columns(schema, name, tracer).await?;
+        // A generated column has no COLUMN_DEFAULT: its expression is kept
+        // apart, and asked for only when there is one.
+        if columns.iter().any(|c| c.generated) {
+            // verify: MySQL lists an expression's quotes escaped.
+            let rows = self
+                .meta_query(
+                    &format!(
+                        "SELECT COLUMN_NAME, GENERATION_EXPRESSION FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
+                    ),
+                    tracer,
+                )
+                .await
+                .unwrap_or_default();
+            for c in columns.iter_mut().filter(|c| c.generated && c.default.is_none()) {
+                c.default = rows
+                    .iter()
+                    .find(|r| r[0].as_deref() == Some(c.name.as_str()))
+                    .and_then(|r| r[1].clone())
+                    .filter(|e| !e.is_empty());
+            }
+        }
 
         let idx = self
             .meta_query(
@@ -258,6 +281,9 @@ ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHEC
             schema: schema.to_string(),
             name: name.to_string(),
             kind,
+            // A view has no comment of its own here: the server says `VIEW`,
+            // or why it can no longer be read.
+            comment: if kind == ObjectKind::View { None } else { inspect::comment(rel[3].clone()) },
             columns,
             indexes,
             constraints,

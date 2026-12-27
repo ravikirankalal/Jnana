@@ -902,7 +902,8 @@ impl Connection {
                             let mut details = TableDetails::empty(&s, &n, kind);
                             match part {
                                 DetailsPart::Columns => {
-                                    (details.columns, details.row_estimate) = m.columns_part(&s, &n, &t).await?;
+                                    (details.columns, details.comment, details.row_estimate) =
+                                        m.columns_part(&s, &n, kind, &t).await?;
                                 }
                                 DetailsPart::Indexes => {
                                     (details.indexes, details.size_bytes) = m.indexes_part(&s, &n, &t).await?;

@@ -377,11 +377,13 @@ pub fn orders_details() -> jnana_db::TableDetails {
         default: None,
         bind_type: None,
         generated: false,
+        comment: None,
     };
     jnana_db::TableDetails {
         schema: "public".into(),
         name: "orders".into(),
         kind: jnana_db::ObjectKind::Table,
+        comment: None,
         columns: vec![
             column("id", "bigint", true),
             column("customer_id", "bigint", false),

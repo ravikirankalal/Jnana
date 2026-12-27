@@ -46,6 +46,7 @@ fn column(name: &str) -> ColumnInfo {
         default: None,
         bind_type: None,
         generated: false,
+        comment: None,
     }
 }
 

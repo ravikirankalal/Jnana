@@ -1008,6 +1008,7 @@ impl FakeMeta {
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         };
         let columns = match &*self.columns.lock() {
             Some(all) => all.iter().filter(|(s, t, _)| s == schema && t == table).map(|(_, _, c)| c.clone()).collect(),

@@ -282,11 +282,13 @@ mod shots {
             default: None,
             bind_type: None,
             generated: false,
+            comment: None,
         };
         TableDetails {
             schema: "public".into(),
             name: "orders".into(),
             kind: ObjectKind::Table,
+            comment: None,
             columns: vec![
                 column("id", "bigint", false, true, false),
                 column("customer_id", "bigint", false, false, true),

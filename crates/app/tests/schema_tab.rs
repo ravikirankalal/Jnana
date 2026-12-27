@@ -153,6 +153,7 @@ fn column(table: &str, name: &str, primary: bool) -> jnana_db::CatalogColumn {
         default: None,
         bind_type: None,
         generated: false,
+        comment: None,
     };
     ("public".into(), table.into(), column)
 }
