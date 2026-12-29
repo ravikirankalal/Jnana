@@ -134,7 +134,7 @@ impl QueryTab {
             None => gate::GateState::idle(jnana_db::Epoch::FIRST),
         };
         // Judged as the run will judge it.
-        state.settings = self.session_key_or_primary(cx).and_then(|k| registry.user_session(k)).and_then(|s| s.server_settings());
+        state.settings = self.server_settings(cx);
         let prefs = gate::prefs();
         (0..statements.len()).find(|&i| matches!(gate::evaluate(mode, engine, prefs, state, gate::Source::Typed, &statements[..=i], ""), gate::Verdict::Confirm(_)))
     }

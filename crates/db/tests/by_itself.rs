@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jnana_db::found::{Listener, Listening, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in};
+use jnana_db::found::{Listener, Listening, Reach, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in};
 use jnana_db::{ConnectionProfile, Engine, Environment, SshTunnel};
 
 /// A listener on this computer and how many connections it took.
@@ -64,6 +64,39 @@ fn another_computer_is_never_contacted_by_itself() {
     assert!(!may_sign_in(&far, &here));
 }
 
+/// Nobody there, a process another account runs, and one that is seen and is
+/// none of ours.
+#[test]
+fn what_listens_decides_what_is_contacted() {
+    let p = local(1);
+    let nobody = Listening::default().listed();
+    assert_eq!(nobody.of(1), Listener::Nobody);
+    assert!(!may_knock(&p, &nobody) && !may_sign_in(&p, &nobody));
+    let hidden = nobody.clone().noting(1, Listener::Hidden);
+    assert!(may_knock(&p, &hidden), "a server of this computer");
+    assert!(!may_sign_in(&p, &hidden), "not signed in to by itself");
+    let other = hidden.noting(1, Listener::Unknown);
+    assert_eq!(other.of(1), Listener::Unknown, "a process that is seen counts");
+    assert!(!may_knock(&p, &other) && !may_sign_in(&p, &other));
+}
+
+/// Nobody listening is not answering, with no contact; a process Jnana
+/// doesn't know is left alone and its row says nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_launch_check_tells_nobody_from_a_stranger() {
+    let (port, taken) = counting();
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (there, away) = (local(port), local(gone));
+    jnana_db::runtime().block_on(async {
+        let all = check_by_itself(&[there.clone(), away.clone()]).await;
+        assert_eq!(all[0], (there.id, None));
+        assert!(matches!(&all[1].1, Some(Reach::NotAnswering { detail, .. }) if detail == "Connection refused"), "{all:?}");
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(taken.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_port_is_left_alone_until_its_owner_is_known() {
     let unknown = Listening::default();
@@ -92,10 +125,12 @@ fn a_port_is_left_alone_until_its_owner_is_known() {
 fn a_port_an_ssh_forward_names_is_left_alone() {
     let home: PathBuf = std::env::temp_dir().join(format!("jnana-forward-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
-    std::fs::write(home.join(".ssh/config"), "Host bastion\n  LocalForward 127.0.0.1:15432 db.internal:5432\n").unwrap();
-    let listening = listening_now(&home);
-    assert_eq!(listening.of(15432), Listener::Forward);
-    assert!(!may_knock(&local(15432), &listening));
-    assert!(!may_sign_in(&local(15432), &listening));
+    // The forward is running: something listens.
+    let (port, _) = counting();
+    std::fs::write(home.join(".ssh/config"), format!("Host bastion\n  LocalForward 127.0.0.1:{port} db.internal:5432\n")).unwrap();
+    let listening = listening_now(&home, &[port]);
+    assert_eq!(listening.of(port), Listener::Forward);
+    assert!(!may_knock(&local(port), &listening));
+    assert!(!may_sign_in(&local(port), &listening));
     std::fs::remove_dir_all(&home).unwrap();
 }

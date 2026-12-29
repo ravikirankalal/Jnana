@@ -307,9 +307,11 @@ pub(super) fn file_statement(client: ClientId, args: &Value, t: &Target, cx: &mu
         let txn = f.connection(cx).and_then(|c| super::tools::transaction_of(f.session_key(cx), c, cx));
         (f.sql(cx), txn)
     });
-    let all = jnana_db::sql::split_statements(&text, engine);
+    let settings = cx.update(|cx| file.read(cx).server_settings(cx));
+    let all = jnana_db::sql::split_statements_in(&text, engine, settings);
     let sql = all.get(n.wrapping_sub(1)).cloned().ok_or_else(|| bad_args("statement", format!("the file has {} statements; \"statement\" is 1-based", all.len())))?;
-    Ok(Some(FileStatement { name: name_in_file(&text, n - 1, engine), sql, txn: txn.filter(|t| t["open"] == json!(true)) }))
+    let cut = naming::Cut { engine, settings };
+    Ok(Some(FileStatement { name: name_in_file(&text, n - 1, cut), sql, txn: txn.filter(|t| t["open"] == json!(true)) }))
 }
 
 /// A statement of a file tab, for explain and export.
@@ -434,10 +436,11 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // where nothing sits above a statement; the tab then records them.
     let before = cx.update(|cx| file.read(cx).sql(cx));
     let prefix = line_offset(&before, start);
+    let settings = cx.update(|cx| file.read(cx).server_settings(cx));
     // New SQL never runs into a statement above that has no terminator
     // (it would become part of it): the agent ends that one first.
     if let Some(engine) = engine
-        && let Some(line) = unterminated_above(&before, prefix, engine)
+        && let Some(line) = unterminated_above(&before, prefix, naming::Cut { engine, settings })
         && !text.trim().is_empty()
         && !text.trim_start().starts_with(';')
     {
@@ -545,11 +548,12 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     }
     if let Some(engine) = engine {
         let span = prefix.min(end_at)..end_at.max(prefix + 1);
-        let found = names_in(&now, span.clone(), engine);
+        let cut = naming::Cut { engine, settings };
+        let found = names_in(&now, span.clone(), cut);
         // The report is read back from the file: never a name that isn't
         // there, and never another's for the agent's own.
         if !answers.is_empty() || !names.is_empty() {
-            out["naming"] = naming_from_file(&now, span, &names, &jnana_named, engine);
+            out["naming"] = naming_from_file(&now, span, &names, &jnana_named, cut);
         }
         out["names"] = json!(found);
     }

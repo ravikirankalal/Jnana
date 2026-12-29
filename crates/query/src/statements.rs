@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use jnana_db::Engine;
 pub use jnana_db::StatementKind;
+use jnana_db::sql::ServerSettings;
 
 /// Text longer than this has no statement gutter: splitting it on every
 /// keystroke would cost more than the marks are worth.
@@ -50,18 +51,25 @@ impl Statement {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Statements {
     items: Vec<Statement>,
+    /// The session's settings the split was made by.
+    settings: Option<ServerSettings>,
 }
 
 impl Statements {
     /// Splits `text` as a run on `engine` would. Text over [`MAX_BYTES`]
     /// has no statements here.
     pub fn parse(text: &str, engine: impl Into<Option<Engine>>) -> Self {
+        Self::parse_in(text, engine, None)
+    }
+
+    /// [`Self::parse`] as a session with `settings` reads `text`.
+    pub fn parse_in(text: &str, engine: impl Into<Option<Engine>>, settings: Option<ServerSettings>) -> Self {
         let engine: Option<Engine> = engine.into();
         if text.len() > MAX_BYTES {
-            return Self::default();
+            return Self { items: Vec::new(), settings };
         }
         let ranges = match engine {
-            Some(engine) => jnana_db::sql::split_with_ranges(text, engine),
+            Some(engine) => jnana_db::sql::split_with_ranges_in(text, engine, settings),
             None => jnana_db::sql::split_ranges(text, &jnana_db::sql::LexRules::STANDARD),
         };
         let mut items = Vec::with_capacity(ranges.len());
@@ -87,7 +95,11 @@ impl Statements {
             };
             items.push(Statement { range, first_line, kind, name });
         }
-        Self { items }
+        Self { items, settings }
+    }
+
+    pub(crate) fn settings(&self) -> Option<ServerSettings> {
+        self.settings
     }
 
     pub fn len(&self) -> usize {

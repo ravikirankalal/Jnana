@@ -682,26 +682,24 @@ fn a_place_that_is_too_slow_keeps_what_it_gave() {
     home.write("bin/podman", b"#!/bin/sh\nsleep 30\n");
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(home.0.join("bin/podman"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let options = |clients: Vec<PathBuf>| {
-        let mut opts = ScanOptions::new(home.0.clone());
-        opts.container_clients = Some(clients);
-        opts.variables = Some(Default::default());
-        opts.place_limit = Some(std::time::Duration::from_secs(2));
-        opts
-    };
-    let (found, notes) = scanned_as(options(clients.clone()));
-    assert!(found.values().any(|c| c.profile.port == 5499), "{:?}", found.keys());
-    assert_eq!(notes.get("docker").map(String::as_str), Some("stopped after 2 s"));
-    // Said as a state too, not only in words.
-    let mut rx = scan(options(clients));
-    let mut slow = Vec::new();
+    let mut opts = ScanOptions::new(home.0.clone());
+    opts.container_clients = Some(clients);
+    opts.variables = Some(Default::default());
+    opts.place_limit = Some(std::time::Duration::from_secs(2));
+    let mut rx = scan(opts);
+    let (mut ports, mut slow, mut note) = (Vec::new(), Vec::new(), None);
     loop {
         match rx.blocking_recv().expect("the scan ends with Finished") {
+            ScanEvent::Found(c) => ports.push(c.profile.port),
+            // Said as a state, not only in words.
             ScanEvent::PlaceTimedOut { place } => slow.push(place),
+            ScanEvent::PlaceDone { place: "docker", note: said, .. } => note = said,
             ScanEvent::Finished => break,
             _ => {}
         }
     }
+    assert!(ports.contains(&5499), "{ports:?}");
+    assert_eq!(note.as_deref(), Some("stopped after 2 s"));
     assert!(slow.contains(&"docker"), "{slow:?}");
 }
 

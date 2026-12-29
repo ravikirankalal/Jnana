@@ -89,15 +89,27 @@ pub async fn check_all(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Reach
 }
 
 /// The check nobody asked for (at launch, after a scan or an import): only
-/// servers [`super::may_knock`] allows are contacted; the others get `None`
+/// servers [`super::may_knock`] allows are contacted. A port of this computer
+/// nobody listens on is not answering, with no contact; the others get `None`
 /// and their rows say nothing. A socket's row says why it is not dialled.
 pub async fn check_by_itself(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Option<Reach>)> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let listening = tokio::task::spawn_blocking(move || super::listening_now(&home)).await.unwrap_or_default();
+    let local = |p: &ConnectionProfile| super::ends_here(p).then(|| p.reach_target()).flatten().map(|(_, port)| port);
+    let ports: Vec<u16> = profiles.iter().filter_map(local).collect();
+    let listening = if ports.is_empty() {
+        super::Listening::default()
+    } else {
+        let home = dirs::home_dir().unwrap_or_default();
+        tokio::task::spawn_blocking(move || super::listening_now(&home, &ports)).await.unwrap_or_default()
+    };
     let socket = |p: &ConnectionProfile| p.ssh.is_none() && crate::connect::is_socket_path(&p.host);
     let allowed: Vec<ConnectionProfile> =
         profiles.iter().filter(|p| socket(p) || super::may_knock(p, &listening)).cloned().collect();
     let mut checked: std::collections::HashMap<uuid::Uuid, Reach> = check_all(&allowed).await.into_iter().collect();
+    for p in profiles {
+        if local(p).is_some_and(|port| listening.of(port) == super::Listener::Nobody) {
+            checked.insert(p.id, Reach::NotAnswering { at: SystemTime::now(), detail: "Connection refused".into() });
+        }
+    }
     profiles.iter().map(|p| (p.id, checked.remove(&p.id))).collect()
 }
 

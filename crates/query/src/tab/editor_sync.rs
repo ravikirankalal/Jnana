@@ -139,9 +139,10 @@ impl QueryTab {
     /// misses: after an edit, a reload or a change of engine.
     pub(super) fn refresh_text_marks(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
+        let settings = self.server_settings(cx);
         self.statements = {
             let text = self.editor.read(cx).value();
-            Statements::parse(&text, engine)
+            Statements::parse_in(&text, engine, settings)
         };
         self.mark_extra_keywords(cx);
         self.cursor_statement = None;

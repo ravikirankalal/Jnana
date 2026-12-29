@@ -291,6 +291,11 @@ impl QueryTab {
         if self.editor.read(cx).value().trim().is_empty() {
             return;
         }
+        // The numbers in the gutter are those of the statements that run: cut
+        // as this session reads the text.
+        if self.statements.settings() != connection.server_settings() {
+            self.refresh_text_marks(cx);
+        }
         // Names first (phase 12): the `-- jnana:` lines are part of the
         // run's edit, one undo step, and History records them with the run.
         let reason = self.next_run_reason.take();

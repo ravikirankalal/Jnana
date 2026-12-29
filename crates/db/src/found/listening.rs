@@ -1,5 +1,6 @@
-//! Who listens on a port of this computer: a database server (or a
-//! container's proxy), something that forwards elsewhere, or unknown.
+//! Who listens on a port of this computer: nobody, a database server or a
+//! container, something that forwards elsewhere, a process this user can't
+//! see, or one Jnana doesn't know.
 //!
 //! Not here: what Jnana does with the answer (`by_itself`).
 
@@ -9,6 +10,11 @@ use std::path::Path;
 /// What is known of the listener of one port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listener {
+    /// Nothing listens: known from the system's table, with no contact.
+    Nobody,
+    /// Something listens and its process is not this user's to see (a server
+    /// run by another account: an installer's PostgreSQL, a system MySQL).
+    Hidden,
     /// A database server of this computer, or a container engine's proxy.
     Server,
     /// The port leads elsewhere: an SSH forward (running or configured),
@@ -19,7 +25,8 @@ pub enum Listener {
     Database,
     /// Published by a container of another image (a proxy, say).
     Container,
-    /// Nothing listens, or whose it is can't be seen.
+    /// A process that is seen and is none of these, or the system's table
+    /// couldn't be read.
     Unknown,
 }
 
@@ -36,16 +43,28 @@ fn database_image(image: &str) -> bool {
 
 /// The listeners seen, by port.
 #[derive(Debug, Default, Clone)]
-pub struct Listening(HashMap<u16, Listener>);
+pub struct Listening {
+    ports: HashMap<u16, Listener>,
+    /// The system's table of listening ports was read: a port not in it has
+    /// no listener.
+    listed: bool,
+}
 
 impl Listening {
     pub fn of(&self, port: u16) -> Listener {
-        self.0.get(&port).copied().unwrap_or(Listener::Unknown)
+        let none = if self.listed { Listener::Nobody } else { Listener::Unknown };
+        self.ports.get(&port).copied().unwrap_or(none)
     }
 
-    /// `self` with `what` noted for `port` too: what a container engine
-    /// publishes outranks what carries it, and a forward is never taken back
-    /// for a server.
+    /// `self` as read from a whole table: every other port has no listener.
+    pub fn listed(mut self) -> Self {
+        self.listed = true;
+        self
+    }
+
+    /// `self` with `what` noted for `port` too. Of several, the more telling
+    /// stays: a process seen over one that isn't, a forward over a server,
+    /// what a container engine publishes over what carries it.
     pub fn noting(mut self, port: u16, what: Listener) -> Self {
         self.note(port, what);
         self
@@ -53,27 +72,33 @@ impl Listening {
 
     fn note(&mut self, port: u16, what: Listener) {
         let rank = |l: Listener| match l {
-            Listener::Unknown => 0,
-            Listener::Server => 1,
-            Listener::Forward => 2,
-            Listener::Container => 3,
-            Listener::Database => 4,
+            Listener::Nobody => 0,
+            Listener::Hidden => 1,
+            Listener::Unknown => 2,
+            Listener::Server => 3,
+            Listener::Forward => 4,
+            Listener::Container => 5,
+            Listener::Database => 6,
         };
-        if rank(what) > rank(self.of(port)) {
-            self.0.insert(port, what);
+        if self.ports.get(&port).is_none_or(|was| rank(what) > rank(*was)) {
+            self.ports.insert(port, what);
         }
     }
 }
 
 /// What a process of this name does with a port it listens on.
 fn of_process(name: &str) -> Listener {
-    const SERVERS: [&str; 10] =
-        ["postgres", "postmaster", "mysqld", "mariadbd", "tnslsnr", "com.docker.backend", "vpnkit", "docker-proxy", "gvproxy", "rootlessport"];
+    const SERVERS: [&str; 11] = [
+        "postgres", "postmaster", "mysqld", "mariadbd", "tnslsnr", "oracle", "com.docker.backend", "vpnkit", "docker-proxy",
+        "gvproxy", "rootlessport",
+    ];
     const FORWARDS: [&str; 6] = ["ssh", "autossh", "tsh", "nc", "ncat", "socat"];
     // Matched by how the name starts: `cloud-sql-proxy.darwin.arm64`, and
     // names the system cuts short.
     const STARTS: [&str; 8] =
         ["cloud-sql-proxy", "cloud_sql_proxy", "alloydb-auth-", "session-manager", "kubectl", "cloudflared", "boundary", "teleport"];
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
     if SERVERS.contains(&name) {
         Listener::Server
     } else if FORWARDS.contains(&name) || STARTS.iter().any(|s| name.starts_with(s)) {
@@ -83,23 +108,33 @@ fn of_process(name: &str) -> Listener {
     }
 }
 
-/// The listeners now. Blocking.
-pub(crate) fn now(home: &Path) -> Listening {
+/// The listeners now. Docker and Podman are asked only when something listens
+/// on one of `ports`, those the caller means to judge. Blocking.
+pub(crate) fn now(home: &Path, ports: &[u16]) -> Listening {
     let mut all = Listening::default();
     running(&mut all);
     for port in super::readers::local::forwarded_ports(home) {
-        all.note(port, Listener::Forward);
+        // Only where something listens: with nobody there, there is nothing
+        // to reach, and that is said.
+        if all.of(port) != Listener::Nobody {
+            all.note(port, Listener::Forward);
+        }
     }
-    published(home, &mut all);
+    if ports.iter().any(|&p| all.of(p) != Listener::Nobody) {
+        published(home, &mut all);
+    }
     all
 }
+
+/// The longest [`published`] asks the clients.
+const CLIENTS_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The ports this computer's Docker and Podman publish (a client pointed at
 /// another computer lists none).
 fn published(home: &Path, all: &mut Listening) {
     use super::readers::docker::{State, client_dirs, list};
     let dirs = client_dirs(home);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let until = std::time::Instant::now() + CLIENTS_LIMIT;
     for program in ["docker", "podman"] {
         if let State::Running(containers) = list(program, home, &dirs, until) {
             for c in containers {
@@ -110,13 +145,16 @@ fn published(home: &Path, all: &mut Listening) {
     }
 }
 
-/// From `/proc`: the socket's user says it for a server run by its own
-/// account; this user's processes are named by the files they hold open.
+/// From `/proc`: every listening socket is in the table; the socket's user
+/// says it for a server run by its own account, and this user's processes are
+/// named by the files they hold open. What is left has a process not to be
+/// seen.
 #[cfg(target_os = "linux")]
 fn running(all: &mut Listening) {
     let mut sockets: Vec<(u16, u32, String)> = Vec::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let Ok(text) = std::fs::read_to_string(table) else { continue };
+        all.listed = true;
         for line in text.lines().skip(1) {
             let f: Vec<&str> = line.split_whitespace().collect();
             // 0A: listening.
@@ -132,61 +170,86 @@ fn running(all: &mut Listening) {
             f.get(2).and_then(|n| n.parse::<u32>().ok()) == Some(uid) && matches!(f.first(), Some(&("postgres" | "mysql" | "mariadb" | "oracle")))
         })
     };
-    for (port, uid, _) in &sockets {
-        if database_user(*uid) {
-            all.note(*port, Listener::Server);
-        }
-    }
-    let Ok(processes) = std::fs::read_dir("/proc") else { return };
-    for process in processes.flatten() {
+    let mut seen = std::collections::HashSet::new();
+    for process in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let dir = process.path();
         if !process.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
         let Ok(open) = std::fs::read_dir(dir.join("fd")) else { continue };
-        let held: Vec<u16> = open
+        let held: Vec<(u16, usize)> = open
             .flatten()
             .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-            .filter_map(|to| sockets.iter().find(|(_, _, s)| to.as_os_str() == s.as_str()).map(|(port, ..)| *port))
+            .filter_map(|to| sockets.iter().enumerate().find(|(_, (_, _, s))| to.as_os_str() == s.as_str()).map(|(i, (port, ..))| (*port, i)))
             .collect();
         if held.is_empty() {
             continue;
         }
         let name = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
-        for port in held {
+        for (port, socket) in held {
+            seen.insert(socket);
             all.note(port, of_process(name.trim()));
+        }
+    }
+    for (i, (port, uid, _)) in sockets.iter().enumerate() {
+        if database_user(*uid) {
+            all.note(*port, Listener::Server);
+        } else if !seen.contains(&i) {
+            all.note(*port, Listener::Hidden);
         }
     }
 }
 
-/// From `lsof`, which lists this user's processes; a server another account
-/// runs stays unknown.
-#[cfg(target_os = "macos")]
-fn running(all: &mut Listening) {
+/// What a command of the system prints; `None` when it can't be run or takes
+/// more than three seconds.
+#[cfg(any(target_os = "macos", windows))]
+fn said(program: &str, args: &[&str]) -> Option<String> {
     use std::io::Read as _;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
-    let child = Command::new("/usr/sbin/lsof")
-        .args(["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fcn"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else { return };
-    let Some(mut out) = child.stdout.take() else { return };
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW: no console flashes up from the app.
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut out = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = out.read_to_string(&mut text);
-        text
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     });
     let until = Instant::now() + Duration::from_secs(3);
-    while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    reader.join().ok()
+}
+
+/// `netstat` has every listening port, `lsof` this user's processes: a port
+/// of the first alone has a process not to be seen.
+#[cfg(target_os = "macos")]
+fn running(all: &mut Listening) {
+    let Some(table) = said("/usr/sbin/netstat", &["-an", "-p", "tcp"]) else { return };
+    all.listed = true;
+    let listening: Vec<u16> = table
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            (f.last() == Some(&"LISTEN")).then(|| f.get(3)?.rsplit('.').next()?.parse().ok()).flatten()
+        })
+        .collect();
+    let seen = said("/usr/sbin/lsof", &["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fcn"]);
     let mut name = String::new();
-    for line in reader.join().unwrap_or_default().lines() {
+    for line in seen.as_deref().unwrap_or_default().lines() {
         if let Some(command) = line.strip_prefix('c') {
             name = command.to_string();
         } else if let Some(address) = line.strip_prefix('n')
@@ -195,10 +258,42 @@ fn running(all: &mut Listening) {
             all.note(port, of_process(&name));
         }
     }
+    // Without `lsof` a proxy of this user's would look unseen too.
+    let other = if seen.is_some() { Listener::Hidden } else { Listener::Unknown };
+    for port in listening {
+        if !all.ports.contains_key(&port) {
+            all.note(port, other);
+        }
+    }
 }
 
-/// Elsewhere nothing is known: only containers and configured forwards.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// `netstat -ano` has every listening port with its process's number (a
+/// listener is known by its empty far end, whatever the system's language),
+/// `tasklist` the names.
+#[cfg(windows)]
+fn running(all: &mut Listening) {
+    let Some(table) = said("netstat", &["-ano"]) else { return };
+    all.listed = true;
+    let tasks = said("tasklist", &["/FO", "CSV", "/NH"]).unwrap_or_default();
+    let names: HashMap<&str, &str> = tasks
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split("\",\"");
+            Some((f.next()?.trim_start_matches('"'), f.next()?)).map(|(name, pid)| (pid, name))
+        })
+        .collect();
+    for line in table.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (Some(&"TCP"), Some(local), Some(&("0.0.0.0:0" | "[::]:0")), Some(pid)) = (f.first(), f.get(1), f.get(2), f.last()) else {
+            continue;
+        };
+        let Some(port) = local.rsplit(':').next().and_then(|p| p.parse().ok()) else { continue };
+        all.note(port, names.get(pid).map_or(Listener::Hidden, |name| of_process(name)));
+    }
+}
+
+/// Elsewhere the table isn't read: only containers and configured forwards.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn running(_: &mut Listening) {
     let _ = of_process;
 }

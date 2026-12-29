@@ -15,6 +15,26 @@ use uuid::Uuid;
 use crate::agents::errors::{AgentError, window_gone};
 use crate::agents::{ClientId, Hub, Target};
 
+/// How a file's text is cut into its numbered statements: by the engine, as
+/// the file's session reads it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Cut {
+    pub engine: jnana_db::Engine,
+    pub settings: Option<jnana_db::sql::ServerSettings>,
+}
+
+impl From<jnana_db::Engine> for Cut {
+    fn from(engine: jnana_db::Engine) -> Self {
+        Self { engine, settings: None }
+    }
+}
+
+impl Cut {
+    pub fn ranges(self, text: &str) -> Vec<std::ops::Range<usize>> {
+        jnana_db::sql::split_with_ranges_in(text, self.engine, self.settings)
+    }
+}
+
 /// Byte offset of the start of 1-based `line` in `text` (its end when the
 /// text has fewer lines).
 pub(super) fn line_offset(text: &str, line: usize) -> usize {
@@ -109,8 +129,10 @@ pub(super) fn names_json(answers: &[(String, &'static str)], jnana: &[String]) -
 /// is above it; `named_by` agent, or jnana for one Jnana made), `kept the
 /// name already there` (another `-- jnana:` name was above it before),
 /// `kept the existing comment`, or `not named` (a command takes none).
-pub(super) fn naming_from_file(text: &str, span: std::ops::Range<usize>, sent: &[String], jnana: &[String], engine: jnana_db::Engine) -> Value {
-    let stmts: Vec<_> = jnana_db::sql::split_with_ranges(text, engine).into_iter().filter(|r| span.contains(&r.start)).collect();
+pub(super) fn naming_from_file(text: &str, span: std::ops::Range<usize>, sent: &[String], jnana: &[String], cut: impl Into<Cut>) -> Value {
+    let cut = cut.into();
+    let engine = cut.engine;
+    let stmts: Vec<_> = cut.ranges(text).into_iter().filter(|r| span.contains(&r.start)).collect();
     // Names pair with the statements that take one (commands take none).
     let mut next = 0;
     json!(stmts
@@ -145,9 +167,11 @@ pub(super) fn naming_from_file(text: &str, span: std::ops::Range<usize>, sent: &
 /// SQL inserted there would run into it. `None` when it is terminated,
 /// when there is none, or when `prefix` is inside a statement (an edit
 /// within it).
-pub(super) fn unterminated_above(text: &str, prefix: usize, engine: jnana_db::Engine) -> Option<usize> {
+pub(super) fn unterminated_above(text: &str, prefix: usize, cut: impl Into<Cut>) -> Option<usize> {
+    let cut = cut.into();
+    let engine = cut.engine;
     let prefix = prefix.min(text.len());
-    let last = jnana_db::sql::split_with_ranges(text, engine).into_iter().filter(|r| r.start < prefix).last()?;
+    let last = cut.ranges(text).into_iter().filter(|r| r.start < prefix).last()?;
     if last.end > prefix {
         return None;
     }
@@ -159,8 +183,10 @@ pub(super) fn unterminated_above(text: &str, prefix: usize, engine: jnana_db::En
 /// The statements of `text` that start in `span` (the edit's bytes), each
 /// with the name written above it in the file (null: none): what the edit
 /// left there, read back.
-pub(super) fn names_in(text: &str, span: std::ops::Range<usize>, engine: jnana_db::Engine) -> Vec<Value> {
-    jnana_db::sql::split_with_ranges(text, engine)
+pub(super) fn names_in(text: &str, span: std::ops::Range<usize>, cut: impl Into<Cut>) -> Vec<Value> {
+    let cut = cut.into();
+    let engine = cut.engine;
+    cut.ranges(text)
         .into_iter()
         .filter(|r| span.contains(&r.start))
         .map(|r| {
@@ -211,8 +237,8 @@ pub(super) fn starts_line(text: &str, at: usize) -> bool {
 
 /// The file line (1-based) file statement `ix` (0-based) starts on: its
 /// first line of SQL, past blank lines and comments above it (its name).
-pub(super) fn statement_line(text: &str, ix: usize, engine: jnana_db::Engine) -> Option<usize> {
-    let r = jnana_db::sql::split_with_ranges(text, engine).into_iter().nth(ix)?;
+pub(super) fn statement_line(text: &str, ix: usize, cut: impl Into<Cut>) -> Option<usize> {
+    let r = cut.into().ranges(text).into_iter().nth(ix)?;
     let mut at = r.start;
     for line in text.get(r.start..r.end)?.split_inclusive('\n') {
         let t = line.trim();
@@ -226,8 +252,10 @@ pub(super) fn statement_line(text: &str, ix: usize, engine: jnana_db::Engine) ->
 }
 
 /// The name above file statement `ix` (0-based) in `text`, if it has one.
-pub(super) fn name_in_file(text: &str, ix: usize, engine: jnana_db::Engine) -> Option<String> {
-    let r = jnana_db::sql::split_with_ranges(text, engine).into_iter().nth(ix)?;
+pub(super) fn name_in_file(text: &str, ix: usize, cut: impl Into<Cut>) -> Option<String> {
+    let cut = cut.into();
+    let engine = cut.engine;
+    let r = cut.ranges(text).into_iter().nth(ix)?;
     match jnana_db::names::above(text, r.start, engine).0 {
         jnana_db::names::Above::Jnana(n) => Some(n),
         _ => None,

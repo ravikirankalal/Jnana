@@ -99,7 +99,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         // card in the agent's terminal there.
         Some((AgentAccess::AskWrites, engine)) => {
             let text = cx.update(|cx| file.read(cx).sql(cx));
-            let all = jnana_db::sql::split_statements(&text, engine);
+            let settings = cx.update(|cx| file.read(cx).server_settings(cx));
+            let all = jnana_db::sql::split_statements_in(&text, engine, settings);
             let chosen: Vec<&String> = match statement {
                 Some(n) => all.get(n.saturating_sub(1)).into_iter().collect(),
                 None => all.iter().collect(),
@@ -186,7 +187,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             let text = file.read(cx).sql(cx);
             let engine = file.read(cx).connection(cx).and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.engine));
             let Some(engine) = engine else { return Vec::new() };
-            jnana_db::sql::split_statements(&text, engine)
+            jnana_db::sql::split_statements_in(&text, engine, file.read(cx).server_settings(cx))
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| statement.is_none_or(|n| n == i + 1))
@@ -198,6 +199,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // Phase 12: one name per statement that runs (one already named in the
     // file needs none), written above it before the run.
     let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
+    // The file's statements are numbered as its session reads them.
+    let settings = cx.update(|cx| file.read(cx).server_settings(cx));
     // Shown as "by X" / "Named by X": the registered name (QA).
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     // Edited while the card waited: nothing is written into it or sent. (The
@@ -211,7 +214,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         })
     {
         show(&file, t, cx)?;
-        let chosen: Vec<Value> = jnana_db::sql::split_statements(shown, engine)
+        let chosen: Vec<Value> = jnana_db::sql::split_statements_in(shown, engine, settings)
             .iter()
             .enumerate()
             .filter(|(i, _)| statement.is_none_or(|n| n == i + 1))
@@ -230,7 +233,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // The user's edits since the agent saw the file: this run is of them.
     let users = cx.update(|cx| changed_by_user(&file, cx));
     let text_now = cx.update(|cx| file.read(cx).sql(cx));
-    let all = jnana_db::sql::split_with_ranges(&text_now, engine);
+    let all = jnana_db::sql::split_with_ranges_in(&text_now, engine, settings);
     let chosen: Vec<usize> = match statement {
         Some(n) => vec![n],
         None => (1..=all.len()).collect(),
@@ -308,7 +311,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // statement the tab could ask about is sent already answered, alone;
     // the rest run in one go between them, and the file runs to its end.
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
-    let statements = jnana_db::sql::split_statements(&named_text, engine);
+    let statements = jnana_db::sql::split_statements_in(&named_text, engine, settings);
     let segments = plan_segments(statement, &statements, engine);
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     // Where Activity's log stood before this run: its step's last word is
@@ -327,7 +330,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     });
     let out = cx.update(|cx| {
         let named_now = file.read(cx).sql(cx);
-        run_file_answer(step, timed_out, &all.ran, all.shown_ix, all.result.clone(), all.error_text.as_deref(), all.messages.clone(), &named_now, engine)
+        run_file_answer(step, timed_out, &all.ran, all.shown_ix, all.result.clone(), all.error_text.as_deref(), all.messages.clone(), &named_now, super::naming::Cut { engine, settings })
     });
     let mut out = out;
     let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");

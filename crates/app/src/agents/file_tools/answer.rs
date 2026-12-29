@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 
 use super::file_run::Ran;
-use super::naming::{name_in_file, statement_line};
+use super::naming::{Cut, name_in_file, statement_line};
 use super::near_offset;
 
 /// `run_file`'s `transaction`, as run's: the file session's open one, with
@@ -58,14 +58,16 @@ pub(super) fn run_file_answer(
     error_text: Option<&str>,
     messages: Vec<Value>,
     file_text: &str,
-    engine: jnana_db::Engine,
+    cut: impl Into<Cut>,
 ) -> Value {
+    let cut = cut.into();
+    let engine = cut.engine;
     let mut error: Option<Value> = None;
     let statements: Vec<Value> = ran
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let name = r.statement.and_then(|ix| name_in_file(file_text, ix, engine));
+            let name = r.statement.and_then(|ix| name_in_file(file_text, ix, cut));
             let status = match r.body {
                 "pending" => "running",
                 "error" => "failed",
@@ -101,7 +103,7 @@ pub(super) fn run_file_answer(
                     .or_else(|| crate::agents::tools::db_error_of(&text.lines().collect::<Vec<_>>()).and_then(|p| p.position).map(|p| p.saturating_sub(1)))
                     // MySQL / MariaDB say where by its text: "near 'SELEC 1'".
                     .or_else(|| near_offset(text, &r.sql));
-                let first = r.statement.and_then(|ix| statement_line(file_text, ix, engine));
+                let first = r.statement.and_then(|ix| statement_line(file_text, ix, cut));
                 if let Some(at) = at {
                     let (line, column) = crate::agents::tools::line_column(&r.sql, at);
                     e["position"] = json!({ "line": line, "column": column, "exact": true });

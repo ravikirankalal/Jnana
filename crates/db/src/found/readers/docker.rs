@@ -4,11 +4,12 @@
 //! Not here: turning containers into connections (`local`, `files`), which
 //! databases an image holds (`crate::discover`).
 
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::discover::{Found, container_entries};
@@ -29,7 +30,7 @@ pub(crate) struct Container {
 }
 
 /// What a client answered.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum State {
     NotInstalled,
     NotRunning,
@@ -151,10 +152,33 @@ fn run(client: &Path, args: &[&str], until: Instant) -> Option<Output> {
     Some(Output { ok, out: out.recv_timeout(wait).unwrap_or_default(), err: err.recv_timeout(wait).unwrap_or_default() })
 }
 
+/// How long one answer serves: a search and the checks it leads to ask once.
+const ANSWER_SERVES: Duration = Duration::from_secs(20);
+
+/// A client and the home it was asked for, and its last answer.
+type Answers = HashMap<(PathBuf, PathBuf), Arc<parking_lot::Mutex<Option<(Instant, State)>>>>;
+
+static ANSWERS: std::sync::LazyLock<parking_lot::Mutex<Answers>> = std::sync::LazyLock::new(Default::default);
+
 /// The running containers of `program` ("docker" or "podman") that publish a
-/// database, asked until `until`.
+/// database, asked until `until`. Who asks while another does waits for that
+/// answer; a program that isn't installed is not run.
 pub(crate) fn list(program: &str, home: &Path, dirs: &[PathBuf], until: Instant) -> State {
     let Some(client) = client(program, dirs) else { return State::NotInstalled };
+    let slot = ANSWERS.lock().entry((client.clone(), home.to_path_buf())).or_default().clone();
+    let mut answer = slot.lock();
+    if let Some((at, state)) = &*answer
+        && at.elapsed() < ANSWER_SERVES
+    {
+        return state.clone();
+    }
+    let state = ask(program, &client, home, until);
+    *answer = Some((Instant::now(), state.clone()));
+    state
+}
+
+fn ask(program: &str, client: &Path, home: &Path, until: Instant) -> State {
+    let client = client.to_path_buf();
     let elsewhere = if program == "podman" { podman_elsewhere(&client, until) } else { docker_elsewhere(&client, home, until) };
     if let Some(state) = elsewhere {
         return state;

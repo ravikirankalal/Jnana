@@ -122,16 +122,12 @@ async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>, timed_out: &mut 
     }
 }
 
-/// Probes the localhost ports (each probe has its own short limit) whose
-/// owner is known to be of this computer: a greeting read through a forward
-/// would come from another.
+/// Probes the localhost ports (each probe has its own short limit) where
+/// what listens is of this computer: a greeting read through a forward would
+/// come from another.
 async fn ports(home: std::path::PathBuf) -> Read {
-    use super::Listener;
-    let listening = tokio::task::spawn_blocking(move || super::listening_now(&home)).await.unwrap_or_default();
-    let here = readers::PORTS
-        .iter()
-        .copied()
-        .filter(|&p| matches!(listening.of(p), Listener::Server | Listener::Database | Listener::Container));
+    let listening = tokio::task::spawn_blocking(move || super::listening_now(&home, readers::PORTS)).await.unwrap_or_default();
+    let here = readers::PORTS.iter().copied().filter(|&p| super::by_itself::local_listener(listening.of(p)));
     let probes = futures::future::join_all(here.map(|p| async move {
         let _turn = super::reach::CONTACTS.acquire().await;
         crate::discover::probe_port("127.0.0.1", p).await

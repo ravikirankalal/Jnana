@@ -35,6 +35,13 @@ impl QueryTab {
             .unwrap_or_default()
     }
 
+    /// How the server reads this tab's text, where a session says.
+    pub fn server_settings(&self, cx: &App) -> Option<jnana_db::sql::ServerSettings> {
+        self.session_key_or_primary(cx)
+            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
+            .and_then(|s| s.server_settings())
+    }
+
     /// The query connection whose state the tab shows: the one it holds,
     /// else the one its last run went to (while open), else its
     /// connection's first open one.
