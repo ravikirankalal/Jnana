@@ -120,35 +120,50 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 10. The search log folds to its one line when the search ends, unless a place couldn't be read.
 11. The empty results panel offers "Open table or view…" first. A new Oracle connection starts on TNS alias when aliases were found.
 
+29 Dec 2026, on contact and passwords, "all as suggested":
+
+12. By itself Jnana contacts only databases on this computer; others wait for a click. A connection that was open at quit still reconnects.
+13. A found database is signed in to once by itself, read only; never Oracle without a password, and never through a forwarded port.
+14. When the Keychain refuses, new passwords are kept until Jnana quits, never in a file, with Try again.
+
+States below: "in code" means written and read, not yet run; "fixed" means a tester saw it work.
+
 ## Findings
 
 | # | Round | Area | Database | What | Weight | State |
 |---|---|---|---|---|---|---|
-| 1 | 6 | Files | all | Favorites, column pins, preferences, groups, agent sessions, connection links and a few smaller files start empty when they can't be read, and the next save writes over them | loses data | open |
-| 2 | 6 | Files | all | Groups and links that couldn't be saved are told nowhere in the window | untrue | open |
+| 1 | 6 | Files | all | Favorites, column pins, preferences, groups, agent sessions, connection links and a few smaller files start empty when they can't be read, and the next save writes over them | loses data | fixed |
+| 2 | 6 | Files | all | Groups and links that couldn't be saved are told nowhere in the window | untrue | open, needs words |
 | 3 | 2 | New connection | all | Test tunnel is half hidden until you scroll | rough edge | open |
 | 4 | 7 | Accessibility | all | Some menu buttons and close buttons have no name or can't be pressed by VoiceOver | rough edge | open |
 | 5 | 2 | Quit | all | Quitting with uncommitted changes doesn't offer Commit | rough edge | open |
-| 6 | read, 1 | Safety | MySQL, MariaDB | `--` without a space after it was taken for a comment and cut before sending: `DELETE … WHERE v = 2--1` deleted the row with 2, without a question. Confirmed on real servers, in alpha.26 and before | loses data | fixed, to be tested |
-| 7 | read | Queries | MySQL, MariaDB | Every session gets PIPES_AS_CONCAT: `\|\|` means something else than on the server | untrue | being confirmed |
-| 8 | read | Time zones | PostgreSQL, MySQL, MariaDB | Every session is set to UTC, while the form says "Server's" | untrue | being confirmed, needs a decision |
-| 9 | read | Transactions | MySQL, MariaDB | CREATE/DROP TEMPORARY TABLE is told as a commit; ANALYZE and the like commit without being told | untrue | being confirmed |
-| 10 | read | Timeout | MySQL | The statement timeout stops only SELECT | untrue | being confirmed |
-| 11 | read | Sign-in | MySQL 8+ | caching_sha2_password without TLS fails; MariaDB's ed25519 and parsec too | fails | being confirmed |
-| 12 | read | Other | per database | Stale row counts (MySQL 8+), BEGIN ATOMIC split (PostgreSQL 14+), large values cut (Oracle, MySQL, MariaDB), no error position (all but PostgreSQL), cancel told as done (MySQL), escaped quotes in Edit schema (MySQL) | mixed | being confirmed |
-| 13 | read | Frozen server | all | No time limit on quitting with open edits, COMMIT and ROLLBACK, catalog reads, the steps after sign-in, reconnecting, closing | hangs | being fixed |
-| 14 | read | Large results | all | Sort, find and Raw work again over all rows with each arriving part, and on the main thread | slow | open |
-| 15 | read | Terminal | all | Saves copy every block after each statement; blocks and `\watch` grow without limit; ten redraws a second while a statement runs | slow | open |
-| 16 | read | ⌘K and ⌃R | all | History is read from disk while opening and on every key | slow | open |
-| 17 | read | Words and looks | all | 15 inconsistencies in words, icons, hand-drawn states and the shortcut list | rough edge | being fixed |
-| 19 | first use | Contact | all | Found servers on other computers are contacted by themselves, and a forwarded local port counts as this computer; the page promises otherwise | runs unasked | needs a decision |
-| 20 | first use | Sign-in | all | A found connection without a password is tried again at every start; an account may lock | runs unasked | needs a decision |
-| 21 | first use | Keychain | all | When the Keychain is refused, passwords are kept in a plain file | safety | needs a decision |
-| 22 | first use | Search | all | Files in other encodings, in use, huge, more than 500 connections, slow places, sockets, container names: found wrongly or lost without a word | untrue | being fixed |
-| 23 | first use | Addresses | all | Common addresses taken for Oracle or refused | rough edge | being fixed |
-| 24 | first use | First page and form | all | Eight places where a newcomer hesitates or misreads | rough edge | being fixed |
+| 6 | read, 1 | Safety | MySQL, MariaDB | `--` without a space after it was taken for a comment and cut before sending: `DELETE … WHERE v = 2--1` deleted the row with 2, without a question. Confirmed on real servers, in alpha.26 and before | loses data | fixed |
+| 7 | read | Queries | MySQL, MariaDB | Every session gets PIPES_AS_CONCAT: `\|\|` means something else than on the server | untrue | fixed |
+| 8 | read | Time zones | PostgreSQL, MySQL, MariaDB | Every session is set to UTC, while the form says "Server's" | untrue | fixed |
+| 9 | read | Transactions | MySQL, MariaDB | CREATE/DROP TEMPORARY TABLE is told as a commit; ANALYZE and the like commit without being told | untrue | temporary tables were right already; the rest fixed |
+| 10 | read | Timeout | MySQL | The statement timeout stops only SELECT | untrue | fixed |
+| 11 | read | Sign-in | MySQL 8+ | caching_sha2_password without TLS fails; MariaDB's ed25519 and parsec too | fails | the message says so; signing in that way is open |
+| 12 | read | Other | per database | Stale row counts (MySQL 8+), BEGIN ATOMIC split (PostgreSQL 14+), large values cut (Oracle, MySQL, MariaDB), no error position (all but PostgreSQL), cancel told as done (MySQL), escaped quotes in Edit schema (MySQL) | mixed | BEGIN ATOMIC and error position fixed; the others in code |
+| 13 | read | Frozen server | all | No time limit on quitting with open edits, COMMIT and ROLLBACK, catalog reads, the steps after sign-in, reconnecting, closing | hangs | in code |
+| 14 | read | Large results | all | Sort, find and Raw work again over all rows with each arriving part, and on the main thread | slow | in code |
+| 15 | read | Terminal | all | Saves copy every block after each statement; blocks and `\watch` grow without limit; ten redraws a second while a statement runs | slow | in code |
+| 16 | read | ⌘K and ⌃R | all | History is read from disk while opening and on every key | slow | in code |
+| 17 | read | Words and looks | all | 15 inconsistencies in words, icons, hand-drawn states and the shortcut list | rough edge | in code |
+| 19 | first use | Contact | all | Found servers on other computers are contacted by themselves, and a forwarded local port counts as this computer; the page promises otherwise | runs unasked | in code (12) |
+| 20 | first use | Sign-in | all | A found connection without a password is tried again at every start; an account may lock | runs unasked | in code (13) |
+| 21 | first use | Keychain | all | When the Keychain is refused, passwords are kept in a plain file | safety | in code (14) |
+| 22 | first use | Search | all | Files in other encodings, in use, huge, more than 500 connections, slow places, sockets, container names: found wrongly or lost without a word | untrue | in code |
+| 23 | first use | Addresses | all | Common addresses taken for Oracle or refused | rough edge | in code |
+| 24 | first use | First page and form | all | Eight places where a newcomer hesitates or misreads | rough edge | in code |
 | 26 | read | Agents | all | Agent steps (`agent_steps.rs`) grow without limit: a cap needs rows identified by something other than their position, which many places, some async, use today | slow | open |
 | 27 | types | Edit data | PostgreSQL | Editing a `char(n)` or `bit(n)` column cut the value to one character or bit, and such a key could find another row | wrong data | fixed in code (0c6b3c4b), to be tested |
-| 28 | types | Filters and export | PostgreSQL, MySQL | Backslashes doubled or not by a fixed rule instead of the session's setting; `money`, `NaN` and enums with "int" in the name can't be filtered; "is" offered where a type has no `=` | wrong or refused | being fixed |
-| 25 | first use | Start | all | No message when the window can't open; no scratch tab and no reason when the data folder can't be written; ~/Documents read before it's needed | fails | open |
-| 18 | read | Words and keys | all | Six choices: trying again, the results panel, showing rows and schema, looking for databases, stopping a connect, ⇧F10 | rough edge | needs a decision |
+| 28 | types | Filters and export | PostgreSQL, MySQL | Backslashes doubled or not by a fixed rule instead of the session's setting; `money`, `NaN` and enums with "int" in the name can't be filtered; "is" offered where a type has no `=` | wrong or refused | in code |
+| 25 | first use | Start | all | No message when the window can't open; no scratch tab and no reason when the data folder can't be written; ~/Documents read before it's needed | fails | in code |
+| 18 | read | Words and keys | all | Six choices: trying again, the results panel, showing rows and schema, looking for databases, stopping a connect, ⇧F10 | rough edge | in code (1 to 6) |
+| 29 | types | Edit data | MySQL, MariaDB | Text in a `_bin` collation that looks like `0x41` is taken for bytes: an edit writes `A`, a key finds the row `A` | wrong data | in code |
+| 30 | types | Results, Edit data | Oracle | `TIMESTAMP(7)` to `(9)` cut to six digits; as a key it could find another row | wrong data | in code |
+| 31 | types | Edit data | MySQL, MariaDB | A `TIMESTAMP` key in the hour that comes twice can mean another row | wrong data | in code: refused with the reason. A typed value, an exported INSERT or a filter can still mean the other moment |
+| 32 | types | Results | all | Bytes over 512 cut with "…" and used as if whole | untrue | in code: whole within 64 MiB a result, else "not shown" |
+| 33 | types | Results | all | Long text (text, JSON, XML) has no limit in memory | slow | open: needs a mark per cell that a value isn't whole |
+| 34 | read | Safety | all | Writes taken for reads: `WITH … SELECT … INTO`, `EXPLAIN ANALYZE EXECUTE`, `#` in a MySQL name, numbers like `0x1E--`; `RESET MASTER` and `SET GLOBAL` for a read-only agent; a crash on `:année`; a needless question about WHERE | runs unasked | in code |
+| 35 | read | Quit | all | Quitting during a COMMIT said that the changes roll back | untrue | in code |
