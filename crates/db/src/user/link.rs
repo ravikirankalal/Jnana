@@ -58,7 +58,7 @@ impl UserSession {
     }
 
     /// Whether a cancel is Oracle's break on the session's own socket.
-    pub(crate) fn cancels_by_break(&self) -> bool {
+    pub fn cancels_by_break(&self) -> bool {
         self.shared.control.path() == CancelPath::Break
     }
 

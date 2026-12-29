@@ -31,6 +31,8 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     fn stop(&self, txn: TxnId) -> Call<()>;
     /// The user's Stop of the COMMIT or ROLLBACK under way.
     fn stop_end(&self) -> Call<()>;
+    /// Whether that cancel is Oracle's break.
+    fn cancels_by_break(&self) -> bool;
     /// Starts the idle limit of `txn` again; nothing is sent.
     fn keep_open(&self, txn: TxnId);
     /// Whether the statement running waits for another session's lock, asked
@@ -88,6 +90,10 @@ impl EditDb for SessionDb {
                 Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: format!("{e:#}"), change: None }),
             }
         })
+    }
+
+    fn cancels_by_break(&self) -> bool {
+        self.0.cancels_by_break()
     }
 
     fn keep_open(&self, txn: TxnId) {

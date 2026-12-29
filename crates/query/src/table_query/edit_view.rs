@@ -246,9 +246,9 @@ impl ResultsControls {
                     });
             }
         }
-        // Beside "Committing…", once Esc would act.
-        if self.edits.ending_slow {
-            strip = strip.note(Tone::Muted, "Esc stops waiting");
+        // Beside "Committing…", only while Esc would end the wait.
+        if let Some(words) = self.edits.esc.words() {
+            strip = strip.note(Tone::Muted, words);
         }
         // "Table | Diff table" (the strip offers it only with changes open).
         let chosen = me.clone();

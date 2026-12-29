@@ -22,6 +22,7 @@ struct State {
     server: VecDeque<Vec<String>>,
     txn: u64,
     locked: bool,
+    breaks: bool,
 }
 
 /// The statements of a literal script, each on one line: its own line breaks
@@ -93,6 +94,11 @@ impl StandInEdits {
     /// `words`.
     pub fn fail_next(&self, call: &'static str, kind: EditFailureKind, words: &str) {
         self.state().fail.push((call, kind, words.to_string()));
+    }
+
+    /// Cancels as Oracle does, by a break.
+    pub fn cancel_by_break(&self) {
+        self.state().breaks = true;
     }
 
     /// Asked who a slow statement waits for: another session.
@@ -184,6 +190,10 @@ impl EditDb for StandInEdits {
                 None => Ok(()),
             }
         })
+    }
+
+    fn cancels_by_break(&self) -> bool {
+        self.state().breaks
     }
 
     fn keep_open(&self, _: TxnId) {

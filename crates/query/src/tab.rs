@@ -466,6 +466,8 @@ struct Running {
     /// Oracle's break went unanswered long enough that another Stop ends the
     /// wait.
     stop_again: bool,
+    /// Tells the run whose cancel was asked for from a later one.
+    asked: usize,
     /// The query connection the tab holds for the run: until it ends, and
     /// through a confirmation it comes back with (the run is sent again on
     /// the same connection, whose transaction must stay the tab's).

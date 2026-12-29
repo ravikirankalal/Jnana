@@ -36,7 +36,9 @@ use gpui_kit::{
 };
 use jnana_ui::system::{DialogWords, Question as _};
 use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
-use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
+use jnana_db::{CancelError, ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
+
+use crate::esc_stops::EscStops;
 
 /// What a transaction's writes are called when the server holds some the
 /// parser couldn't count (14n); the terminal's `prompt::NOT_COUNTED`.
@@ -544,10 +546,10 @@ pub struct Transactions {
 /// One Commit or Roll back in flight.
 struct Ending {
     _work: Task<()>,
-    /// Marks it `slow` after [`jnana_db::limits::STOP_END`]; dropped with
-    /// it, so it never marks a later one.
+    /// Moves `esc` on; dropped with it, so it never moves a later one.
     _clock: Task<()>,
-    slow: bool,
+    /// Where it stands for Esc.
+    esc: EscStops,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -618,10 +620,56 @@ impl Transactions {
         self.busy.contains_key(&connection)
     }
 
-    /// Whether `connection`'s Commit or Roll back has waited long enough
-    /// that Esc stops it.
-    pub fn is_slow_ending(&self, connection: SessionKey) -> bool {
-        self.busy.get(&connection).is_some_and(|e| e.slow)
+    /// Where `connection`'s Commit or Roll back stands for Esc.
+    pub(crate) fn esc_stops(&self, connection: SessionKey) -> EscStops {
+        self.busy.get(&connection).map(|e| e.esc).unwrap_or_default()
+    }
+
+    /// Esc on `connection`'s Commit or Roll back: sends the stop when
+    /// [`EscStops`] says so. The task brings why it couldn't be sent.
+    pub(crate) fn press_esc(&mut self, connection: SessionKey, cx: &mut Context<Self>) -> Option<Task<Option<CancelError>>> {
+        let ending = self.busy.get_mut(&connection)?;
+        let breaking = ending.esc == EscStops::Break;
+        if !ending.esc.press() {
+            return None;
+        }
+        let session = ConnectionRegistry::global(cx).read(cx).user_session(connection)?;
+        cx.emit(TxEvent::Changed(connection));
+        cx.notify();
+        let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
+        Some(cx.spawn(async move |this, cx| match request.await {
+            // Already answered: its own line says how it ended.
+            Err(CancelError::NotRunning) => None,
+            Err(e) => Some(e),
+            Ok(()) => {
+                if breaking {
+                    // Timed from when the break went.
+                    _ = this.update(cx, |this, cx| {
+                        let wait = jnana_db::limits::BREAK_ANSWER.get();
+                        let clock = Self::esc_after(connection, wait, EscStops::break_unanswered, cx);
+                        if let Some(ending) = this.busy.get_mut(&connection) {
+                            ending._clock = clock;
+                        }
+                    });
+                }
+                None
+            }
+        }))
+    }
+
+    /// Moves `connection`'s end on, `wait` from now.
+    fn esc_after(connection: SessionKey, wait: Duration, on: impl FnOnce(&mut EscStops) + 'static, cx: &mut Context<Self>) -> Task<()> {
+        let wait = cx.background_executor().timer(wait);
+        cx.spawn(async move |this, cx| {
+            wait.await;
+            _ = this.update(cx, |this, cx| {
+                if let Some(ending) = this.busy.get_mut(&connection) {
+                    on(&mut ending.esc);
+                    cx.emit(TxEvent::Changed(connection));
+                    cx.notify();
+                }
+            });
+        })
     }
 
     /// Whether any connection's commit or rollback is in flight.
@@ -779,6 +827,7 @@ impl Transactions {
             return;
         };
         self.book.begin_end(connection, txn);
+        let breaks = conn.cancels_by_break();
         let work = jnana_ui::on_tokio(cx, async move {
             if commit { conn.commit(txn).await } else { conn.rollback(txn).await }
         });
@@ -811,18 +860,8 @@ impl Transactions {
                 cx.notify();
             });
         });
-        let wait = cx.background_executor().timer(jnana_db::limits::STOP_END.get());
-        let clock = cx.spawn(async move |this, cx| {
-            wait.await;
-            _ = this.update(cx, |this, cx| {
-                if let Some(ending) = this.busy.get_mut(&connection) {
-                    ending.slow = true;
-                    cx.emit(TxEvent::Changed(connection));
-                    cx.notify();
-                }
-            });
-        });
-        self.busy.insert(connection, Ending { _work: task, _clock: clock, slow: false });
+        let clock = Self::esc_after(connection, jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks), cx);
+        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default() });
         cx.notify();
     }
 

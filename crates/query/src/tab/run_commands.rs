@@ -8,6 +8,7 @@
 //! ([`super::lease`]).
 
 use super::*;
+use crate::esc_stops::UNANSWERED_BREAK;
 
 impl QueryTab {
     /// Runs the selection when there is one, else the statement at the
@@ -167,19 +168,12 @@ impl QueryTab {
             return true;
         }
         let Some(key) = self.ending_session(cx) else { return false };
-        // Taken and ignored until it has waited: a stray Esc leaves a normal
-        // Commit alone.
-        if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).is_slow_ending(key)) {
-            return true;
-        }
-        let Some(session) = ConnectionRegistry::global(cx).read(cx).user_session(key) else { return false };
-        let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
+        let Some(transactions) = crate::txn::Transactions::try_global(cx) else { return false };
+        // Taken either way; `EscStops` says whether it stops anything: a
+        // stray Esc leaves a normal Commit alone.
+        let Some(request) = transactions.update(cx, |t, cx| t.press_esc(key, cx)) else { return true };
         cx.spawn(async move |this, cx| {
-            if let Err(e) = request.await {
-                // Already answered: its own line says how it ended.
-                if matches!(e, jnana_db::CancelError::NotRunning) {
-                    return;
-                }
+            if let Some(e) = request.await {
                 _ = this.update(cx, |this, cx| {
                     this.messages.push(
                         Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}")))
@@ -260,14 +254,21 @@ impl QueryTab {
         let Some(canceller) = running.handle.as_ref().map(RunHandle::canceller) else { return };
         let again = std::mem::take(&mut running.stop_again);
         running.cancelling = true;
+        running.asked = self.cancel_requests;
+        let asked = running.asked;
         let request = jnana_ui::on_tokio(cx, async move { canceller.cancel_by(by).await });
         cx.spawn(async move |this, cx| {
             let result = request.await;
             _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this
-                        .messages
-                        .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested)),
+                    Ok(()) => {
+                        this.messages
+                            .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested));
+                        // Timed from when the break went.
+                        if !again {
+                            this.offer_to_stop_again(asked, cx);
+                        }
+                    }
                     Err(e) => {
                         if let Some(r) = this.running.as_mut() {
                             r.cancelling = false;
@@ -282,16 +283,14 @@ impl QueryTab {
             });
         })
         .detach();
-        if !again {
-            self.offer_to_stop_again(cx);
-        }
         cx.notify();
     }
 
     /// Oracle's break says nothing of whether it arrived, and nothing is cut
     /// off by itself (a big rollback takes long): after a while the user is
     /// told that Stop again stops waiting.
-    fn offer_to_stop_again(&mut self, cx: &mut Context<Self>) {
+    /// `asked`: the run whose cancel was asked for then (see `Running::asked`).
+    fn offer_to_stop_again(&mut self, asked: usize, cx: &mut Context<Self>) {
         let breaks = self
             .connection(cx)
             .and_then(|id| ConnectionRegistry::global(cx).read(cx).capabilities(id))
@@ -299,21 +298,15 @@ impl QueryTab {
         if !breaks {
             return;
         }
-        let asked = self.cancel_requests;
         let wait = cx.background_executor().timer(jnana_db::limits::BREAK_ANSWER.get());
         cx.spawn(async move |this, cx| {
             wait.await;
             _ = this.update(cx, |this, cx| {
-                // The same run, still unanswered, and not stopped since.
-                if this.cancel_requests == asked
-                    && let Some(running) = this.running.as_mut().filter(|r| r.cancelling)
-                {
+                // The same run, still unanswered. (A press meanwhile did
+                // nothing, so it changes nothing here.)
+                if let Some(running) = this.running.as_mut().filter(|r| r.cancelling && r.asked == asked) {
                     running.stop_again = true;
-                    this.messages.push(Message::new(
-                        Tone::Info,
-                        "The server hasn’t answered the cancel; it may still be rolling back. Esc again stops waiting.",
-                        None,
-                    ));
+                    this.messages.push(Message::new(Tone::Info, UNANSWERED_BREAK, None));
                     cx.notify();
                 }
             });

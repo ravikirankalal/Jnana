@@ -318,6 +318,53 @@ fn stop_reaches_a_commit_under_way(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "edit-band"), "the failed cancel is said"));
 }
 
+/// Oracle cancels by a break, which ends no wait by itself: nothing says Esc
+/// stops waiting until the break has gone unanswered, and then it does.
+#[gpui_kit::test]
+fn on_oracle_stop_is_offered_only_once_the_break_went_unanswered(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    db.cancel_by_break();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    db.hold();
+    let commit = controls.clone();
+    ui.act(cx, move |_, cx| commit.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    let stops = |db: &jnana_query::StandInEdits| db.calls().iter().filter(|c| *c == "stop end").count();
+    let wait = |cx: &mut TestAppContext, secs| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(secs));
+        cx.run_until_parked();
+    };
+    let esc = |cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+        cx.run_until_parked();
+    };
+    let said = |cx: &mut TestAppContext| ui.look(cx, |w, _| shown(w, "edit-note").then(|| w.find("edit-note").label().map(str::to_string)).flatten());
+
+    wait(cx, 3);
+    assert_eq!(said(cx), None, "Esc would end nothing yet");
+    esc(cx);
+    assert_eq!(stops(&db), 1, "the break goes");
+    esc(cx);
+    assert_eq!((stops(&db), said(cx)), (1, None), "and is given its time");
+    wait(cx, 30);
+    assert_eq!(
+        said(cx).as_deref(),
+        Some("The server hasn’t answered the cancel; it may still be rolling back. Esc again stops waiting.")
+    );
+    esc(cx);
+    assert_eq!(stops(&db), 2, "{:?}", db.calls());
+}
+
 /// Nothing runs behind an open question: with the question over a table tab,
 /// ⌘↵ and ⌘F run nothing, log nothing and open nothing behind it.
 #[gpui_kit::test]

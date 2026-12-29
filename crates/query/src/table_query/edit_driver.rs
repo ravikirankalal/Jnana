@@ -25,6 +25,7 @@ use super::edit_db::{Call, EditDb, Reply, SessionDb, inserted_keys, settle};
 use super::edit_rows::{Told, row_of};
 use super::journal::{ActionId, ActionState, Change, Journal, NewRow, Step, Stop, StopCause};
 use super::*;
+use crate::esc_stops::EscStops;
 use crate::grid::{CellMark, RowMark, RowState};
 use crate::txn::TxEvent;
 
@@ -86,9 +87,8 @@ pub(super) struct Driver {
     pub(super) slow: Option<bool>,
     /// The COMMIT or ROLLBACK at the server, by where it went.
     pub(super) ending: Option<Arc<dyn EditDb>>,
-    /// It has waited long enough that Esc stops it
-    /// ([`jnana_db::limits::STOP_END`]).
-    pub(super) ending_slow: bool,
+    /// Where that end stands for Esc.
+    pub(super) esc: EscStops,
     /// Why the cancel of it couldn't be sent.
     pub(super) stop_failed: Option<String>,
     /// The open field's changes seen, and when typing last kept the
@@ -468,7 +468,7 @@ impl ResultsControls {
         self.edits.stop_asked = false;
         self.edits.slow = None;
         self.edits.ending = None;
-        self.edits.ending_slow = false;
+        self.edits.esc = EscStops::default();
         self.edits.stop_failed = None;
         match answer {
             Answer::Ran(action, Ok(applied)) => {
@@ -827,20 +827,26 @@ impl ResultsControls {
         self.edits.ending.is_some()
     }
 
-    /// A COMMIT or ROLLBACK went to `db`: counted, so that Esc stops it only
-    /// once it has waited.
+    /// A COMMIT or ROLLBACK went to `db`: timed, for what Esc may do
+    /// ([`EscStops`]).
     fn end_sent(&mut self, db: Arc<dyn EditDb>, cx: &mut Context<Self>) {
+        let breaks = db.cancels_by_break();
         self.edits.ending = Some(db);
-        self.edits.ending_slow = false;
+        self.edits.esc = EscStops::default();
         self.edits.stop_failed = None;
         self.edits.step += 1;
+        self.esc_after(jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks), cx);
+    }
+
+    /// Moves the end under way on, `wait` from now.
+    fn esc_after(&mut self, wait: std::time::Duration, on: impl FnOnce(&mut EscStops) + 'static, cx: &mut Context<Self>) {
         let step = self.edits.step;
-        let wait = cx.background_executor().timer(jnana_db::limits::STOP_END.get());
+        let wait = cx.background_executor().timer(wait);
         cx.spawn(async move |this, cx| {
             wait.await;
             _ = this.update(cx, |this, cx| {
                 if this.edits.step == step && this.edits.ending.is_some() {
-                    this.edits.ending_slow = true;
+                    on(&mut this.edits.esc);
                     cx.notify();
                     this.tab_changed(cx);
                 }
@@ -850,24 +856,36 @@ impl ResultsControls {
     }
 
     /// Esc while the grid's COMMIT or ROLLBACK is at the server: the key is
-    /// taken, and is the user's Stop once the end has waited. False when none
-    /// is under way.
+    /// taken, and is the user's Stop when [`EscStops`] says so. False when
+    /// none is under way.
     pub(crate) fn stop_edit_end(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(db) = self.edits.ending.clone() else { return false };
-        if !self.edits.ending_slow {
+        let breaking = self.edits.esc == EscStops::Break;
+        if !self.edits.esc.press() {
             return true;
         }
+        let step = self.edits.step;
         cx.spawn(async move |this, cx| {
-            let Err(failure) = call(&db, db.stop_end(), cx).await else { return };
+            let sent = call(&db, db.stop_end(), cx).await;
             _ = this.update(cx, |this, cx| {
-                if this.edits.ending.is_some() {
-                    this.edits.stop_failed = Some(failure.error);
-                    cx.notify();
-                    this.tab_changed(cx);
+                if this.edits.step != step || this.edits.ending.is_none() {
+                    return;
+                }
+                match sent {
+                    // Timed from when the break went.
+                    Ok(()) if breaking => this.esc_after(jnana_db::limits::BREAK_ANSWER.get(), EscStops::break_unanswered, cx),
+                    Ok(()) => {}
+                    Err(failure) => {
+                        this.edits.stop_failed = Some(failure.error);
+                        cx.notify();
+                        this.tab_changed(cx);
+                    }
                 }
             });
         })
         .detach();
+        cx.notify();
+        self.tab_changed(cx);
         true
     }
 

@@ -88,6 +88,7 @@ impl QueryTab {
             cancel_off,
             cancelling: false,
             stop_again: false,
+            asked: 0,
             lease: None,
             _task: Task::ready(()),
             _ticker: Task::ready(()),
