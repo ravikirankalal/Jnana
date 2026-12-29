@@ -116,8 +116,16 @@ impl Dialect for OraDialect {
             if let Some((_, fields)) = interval(type_name) {
                 return format!("INTERVAL {} {fields}", self.quote_literal(v.trim(), style));
             }
+            // '' is NULL to Oracle: an empty LOB is written as itself.
+            if v.is_empty() && let Some(empty) = empty_lob(type_name) {
+                return empty.into();
+            }
             match ValueKind::from_type_name(type_name) {
                 ValueKind::Temporal => {
+                    // The typed literals take no sign for a year before Christ.
+                    if v.trim().starts_with('-') && let Some((function, format)) = temporal_format(type_name, v) {
+                        return format!("{function}({}, '{format}')", self.quote_literal(&v.trim().replacen('T', " ", 1), style));
+                    }
                     return oracle_temporal(&type_name.to_ascii_uppercase(), v.trim())
                         .unwrap_or_else(|| self.quote_literal(v, style));
                 }
@@ -133,6 +141,11 @@ impl Dialect for OraDialect {
     fn placeholder(&self, n: usize, bind: &Bind) -> String {
         let p = format!(":{n}");
         let Some(v) = bind.value.as_deref() else { return p };
+        // Sent as '', an empty LOB would be NULL.
+        if v.is_empty() && let Some(empty) = empty_lob(&bind.type_name) {
+            let as_lob = if empty == "EMPTY_BLOB()" { format!("TO_BLOB(HEXTORAW({p}))") } else { format!("TO_CLOB({p})") };
+            return format!("NVL({as_lob}, {empty})");
+        }
         if let Some((function, _)) = interval(&bind.type_name) {
             return format!("{function}({p})");
         }
@@ -251,9 +264,13 @@ fn binary_float_literal(upper_type: &str, v: &str) -> String {
 
 /// The conversion a bound date or timestamp needs, as [`oracle_temporal`]
 /// chooses it by the value's shape: `(function, format)`.
-fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, &'static str)> {
+fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, String)> {
+    // Before Christ: the year has a sign, which `SYYYY` reads.
+    if let Some(rest) = v.trim().strip_prefix('-') {
+        return temporal_format(type_name, rest).map(|(function, format)| (function, format!("S{format}")));
+    }
     let literal = oracle_temporal(&type_name.to_ascii_uppercase(), v.trim())?;
-    Some(if literal.starts_with("DATE '") {
+    let (function, format) = if literal.starts_with("DATE '") {
         ("TO_DATE", "YYYY-MM-DD")
     } else if literal.starts_with("TO_DATE(") {
         ("TO_DATE", "YYYY-MM-DD HH24:MI:SS")
@@ -280,7 +297,17 @@ fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, &'static s
             (true, false, false) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS.FF TZR"),
             (false, false, false) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS TZR"),
         }
-    })
+    };
+    Some((function, format.to_string()))
+}
+
+/// What an empty value of a LOB column of type `type_name` is written as.
+fn empty_lob(type_name: &str) -> Option<&'static str> {
+    match type_name.to_ascii_uppercase().as_str() {
+        "CLOB" | "NCLOB" => Some("EMPTY_CLOB()"),
+        "BLOB" => Some("EMPTY_BLOB()"),
+        _ => None,
+    }
 }
 
 /// The value an Oracle bind sends for `v` (see the driver): what a date
@@ -288,9 +315,11 @@ fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, &'static s
 pub(crate) fn bound_text(b: &Bind, v: &str) -> String {
     if b.kind == ValueKind::Temporal {
         let v = v.trim().replacen('T', " ", 1);
+        // A year before Christ has a sign: one character more.
+        let to_seconds = if v.starts_with('-') { 20 } else { 19 };
         if b.type_name.to_ascii_uppercase().starts_with("DATE")
-            && let Some(seconds) = v.get(..19)
-            && v.len() > 19
+            && let Some(seconds) = v.get(..to_seconds)
+            && v.len() > to_seconds
         {
             // A non-ASCII cut point keeps the whole text: Oracle rejects it.
             return seconds.to_string();

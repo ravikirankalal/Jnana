@@ -170,21 +170,23 @@ pub async fn csv_and_json(f: &Fixture<'_>, report: &mut Report) {
     };
     for r in 0..rs.row_count() {
         let id: i64 = rs.cell(r, 0).and_then(|i| i.parse().ok()).unwrap_or(-1);
-        let got = parsed.get(r).and_then(|o| o.get("v"));
+        // The column's name as the server gives it.
+        let v = &rs.columns[1].name;
+        let got = parsed.get(r).and_then(|o| o.get(v));
         // A file holds a stand-in's words, never its mark.
         let want = rs.cell(r, 1).map(jnana_db::stand_in_words);
         let same = match (want, got) {
             (None, Some(g)) => g.is_null(),
             // A JSON column's value is that value itself, `null` and a
             // string included.
-            (Some(w), Some(_)) if kind == ValueKind::Json => text.contains(&format!("\"v\": {w}}}")),
+            (Some(w), Some(_)) if kind == ValueKind::Json => text.contains(&format!("\"{v}\": {w}}}")),
             (Some(w), Some(serde_json::Value::String(g))) => g == w,
             // A JSON null value can't be told from SQL NULL.
             (Some(_), Some(serde_json::Value::Null)) => false,
             (Some(w), Some(serde_json::Value::Bool(g))) if kind == ValueKind::Bool => w == g.to_string(),
             // A number goes in bare: the text itself, not a parsed number,
             // which would lose digits.
-            (Some(w), Some(_)) => kind == ValueKind::Number && text.contains(&format!("\"v\": {w}}}")),
+            (Some(w), Some(_)) => kind == ValueKind::Number && text.contains(&format!("\"{v}\": {w}}}")),
             (_, None) => false,
         };
         // A JSON null is written as null; the export has to say so.

@@ -31,6 +31,12 @@ impl Fixture<'_> {
         self.rows.iter().find(|(i, _)| *i == id).map(|(_, l)| *l).unwrap_or("?")
     }
 
+    /// `name` as the server stores a column made unquoted, which is how
+    /// Jnana's quoted names must have it: Oracle folds it to upper case.
+    pub fn column(&self, name: &str) -> String {
+        if self.db.session().engine() == jnana_db::Engine::Oracle { name.to_ascii_uppercase() } else { name.to_string() }
+    }
+
     /// The server's own text of column or expression `v`.
     pub fn text(&self, v: &str) -> String {
         match self.ty.shown {

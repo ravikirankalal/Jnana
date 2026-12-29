@@ -78,7 +78,7 @@ pub async fn edits(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
             report.trouble.push(format!("{ty}: the row to edit: {e}"));
         }
     }
-    let columns = vec![Column::new("id", "int4"), read.column.clone()];
+    let columns = vec![Column::new(f.column("id"), "int4"), read.column.clone()];
     let columns = match edit_columns(f, &f.target, &columns).await {
         Ok(c) => c,
         Err(e) => {
@@ -164,7 +164,7 @@ pub async fn edits(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
 pub async fn misfits(f: &Fixture<'_>, mode: &str, report: &mut Report) {
     let ty = f.ty.label;
     let name = f.name();
-    let columns = vec![Column::new("id", "int4"), Column::new("v", "")];
+    let columns = vec![Column::new(f.column("id"), "int4"), Column::new(f.column("v"), "")];
     for (i, (_, typed)) in f.spec.misfits.iter().filter(|(label, _)| *label == ty).enumerate() {
         let id = 3000 + i as i64;
         let _ = f.db.run(&format!("DELETE FROM {name} WHERE id = {id}")).await;

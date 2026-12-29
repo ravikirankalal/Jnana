@@ -50,9 +50,11 @@ use crate::types::{LobData, LobLocator, LobValue};
 use crate::statement_cache::StatementCache;
 
 /// jnana patch: what a row shows for a value this driver cannot decode, in
-/// place of its bytes.
+/// place of its bytes. U+FDD0, a noncharacter no server's text holds, leads
+/// it: Jnana's mark of a stand-in, which is never a key, a copy or an export
+/// of the value.
 fn undecodable(what: &str) -> Value {
-    Value::String(format!("<undecodable {what}>"))
+    Value::String(format!("\u{FDD0}<undecodable {what}>"))
 }
 
 /// jnana patch: a ROWID as rows carry it (python-oracledb's `read_rowid`): a
@@ -4004,7 +4006,10 @@ impl Connection {
                     // jnana patch: a region's name (Europe/Paris) is not
                     // known here; decoding it failed the whole call.
                     OracleType::TimestampTz if bytes.len() >= 13 && bytes[11] & 0x80 != 0 => {
-                        Ok(undecodable("TIMESTAMP WITH TIME ZONE region"))
+                        // The bytes before the zone are the moment in UTC:
+                        // said, since it is what is known of the value.
+                        let utc = Value::Timestamp(crate::types::decode_oracle_timestamp(&bytes[..11])?);
+                        Ok(undecodable(&format!("TIMESTAMP WITH TIME ZONE: {utc} UTC, in a region whose name isn't known")))
                     }
                     OracleType::TimestampTz => {
                         // Oracle TIMESTAMP WITH TIME ZONE - 13 bytes

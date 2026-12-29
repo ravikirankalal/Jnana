@@ -382,6 +382,12 @@ impl ResultRows {
                     Some(engine) if matches!(col.type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") => {
                         jnana_db::sql::literal(engine, &col.type_name, v.as_deref())
                     }
+                    // Oracle reads a quoted date by the session's format, and
+                    // an empty LOB's '' as NULL: its own literals say what
+                    // the value is.
+                    Some(engine @ Engine::Oracle) if v.is_some() && (col.kind == ValueKind::Temporal || v.as_deref() == Some("")) => {
+                        jnana_db::sql::literal(engine, &col.type_name, v.as_deref())
+                    }
                     _ => sql_value(v.as_deref(), col.kind, engine, self.style),
                 })
                 .collect();
@@ -796,6 +802,17 @@ mod tests {
         // Not hex: written as text rather than guessed at.
         assert_eq!(one("not hex", Engine::Postgres), "INSERT INTO blobs VALUES\n  ('not hex');");
         assert_eq!(binary_hex("cafe", Some(Engine::MySql)), None, "MySQL binary values carry 0x");
+    }
+
+    /// An INSERT for Oracle writes a date so that any session reads the same
+    /// one, and an empty LOB as itself.
+    #[test]
+    fn oracle_inserts_write_dates_and_empty_lobs_as_themselves() {
+        let columns = vec![Column::new("D", "DATE"), Column::new("B", "BLOB"), Column::new("C", "NCLOB")];
+        let cells = vec![Some("-0044-03-15 00:00:00".into()), Some("".into()), Some("".into())];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0])).with_source(Some("T".into()), Engine::Oracle);
+        let sql = rows.render(TextFormat::SqlInsert, &opts());
+        assert_eq!(sql, "INSERT INTO T (D, B, C) VALUES (TO_DATE('-0044-03-15 00:00:00', 'SYYYY-MM-DD HH24:MI:SS'), EMPTY_BLOB(), EMPTY_CLOB());");
     }
 
     #[test]

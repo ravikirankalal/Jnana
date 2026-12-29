@@ -12,7 +12,7 @@ use super::run::Fixture;
 
 /// The ids a table query with `filters` gives.
 async fn ids(f: &Fixture<'_>, filters: Vec<Filter>) -> (String, Result<Vec<i64>, String>) {
-    let q = TableQuery { filters, sorts: vec![("id".into(), false)], limit: None, ..TableQuery::default() };
+    let q = TableQuery { filters, sorts: vec![(f.column("id"), false)], limit: None, ..TableQuery::default() };
     let sql = table_query(f.db.session().engine(), &f.target, &q);
     let got = f.db.column(&sql).await.map(|v| v.iter().filter_map(|i| i.parse().ok()).collect());
     (sql, got)
@@ -45,7 +45,7 @@ pub async fn filters_and_sorts(f: &Fixture<'_>, read: &Shown, report: &mut Repor
     let type_name = read.column.type_name.clone();
     let kind = FilterKind::of(&type_name);
     let offered = |op: FilterOp| kind.operators().contains(&Some(op));
-    let filter = |op: FilterOp, v: &str| Filter::new("v", type_name.clone(), op, v);
+    let filter = |op: FilterOp, v: &str| Filter::new(f.column("v"), type_name.clone(), op, v);
     let present: Vec<(i64, &str)> =
         read.values.iter().filter_map(|(id, v)| v.as_deref().filter(|v| !is_stand_in(v)).map(|v| (*id, v))).collect();
 
@@ -101,7 +101,7 @@ pub async fn filters_and_sorts(f: &Fixture<'_>, read: &Shown, report: &mut Repor
     }
     // Sorted as the server sorts.
     for desc in [false, true] {
-        let q = TableQuery { sorts: vec![("v".into(), desc)], limit: None, ..TableQuery::default() };
+        let q = TableQuery { sorts: vec![(f.column("v"), desc)], limit: None, ..TableQuery::default() };
         let sql = table_query(f.db.session().engine(), &f.target, &q);
         // The same column read the same way: only the order is compared.
         let server = format!("SELECT v FROM {} ORDER BY v{}", f.name(), if desc { " DESC" } else { "" });

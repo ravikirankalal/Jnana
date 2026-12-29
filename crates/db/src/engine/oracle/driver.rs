@@ -67,7 +67,8 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
         OracleType::Number => "NUMBER".into(),
         OracleType::BinaryInteger => "BINARY_INTEGER".into(),
         OracleType::Long => "LONG".into(),
-        OracleType::Rowid | OracleType::Urowid => "ROWID".into(),
+        OracleType::Rowid => "ROWID".into(),
+        OracleType::Urowid => "UROWID".into(),
         OracleType::Date => "DATE".into(),
         OracleType::Raw => "RAW".into(),
         OracleType::LongRaw => "LONG RAW".into(),
@@ -93,7 +94,10 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
 
 /// A result column as the grid shows it.
 fn column(c: &ColumnInfo) -> Column {
-    Column::new(c.name.clone(), type_name(c.oracle_type, c.precision, c.scale))
+    let name = type_name(c.oracle_type, c.precision, c.scale);
+    // The national character set's types (charset form 2) have their own names.
+    let national = c.csfrm == 2 && matches!(c.oracle_type, OracleType::Char | OracleType::Varchar | OracleType::Clob);
+    Column::new(c.name.clone(), if national { format!("N{name}") } else { name })
 }
 
 /// What a column's values are read by.
@@ -134,7 +138,10 @@ pub(crate) fn timestamp_text(ts: &oracle_rs::types::OracleTimestamp, scale: i16)
     let declared = if (0..=9).contains(&scale) { scale as usize } else { 6 };
     // Digits the value has are written, whatever the column was said to hold.
     let digits = declared.max(fraction.trim_end_matches('0').len());
-    let mut s = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second);
+    // A year before Christ has its sign and four digits (SYYYY).
+    let sign = if ts.year < 0 { "-" } else { "" };
+    let year = ts.year.unsigned_abs();
+    let mut s = format!("{sign}{year:04}-{:02}-{:02} {:02}:{:02}:{:02}", ts.month, ts.day, ts.hour, ts.minute, ts.second);
     if digits > 0 {
         s.push('.');
         s.push_str(&fraction[..digits]);

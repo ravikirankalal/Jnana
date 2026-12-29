@@ -144,9 +144,14 @@ fn grid_name_is(grid: &str, bare: &str) -> bool {
 }
 
 const OBJECT_HEADER: &str = "the protocol names every object OBJECT";
+const INLINE_CLOB: &str = "a CLOB comes with its row, where an empty one can't be told from NULL";
 
 const EXPECTED: &[Expected] = &[
     Expected { ty: "float", way: Way::Grid, value: "header", why: "a FLOAT is sent as NUMBER" },
+    Expected { ty: "clob", way: Way::Shown, value: "empty", why: INLINE_CLOB },
+    Expected { ty: "clob", way: Way::Literal, value: "empty", why: INLINE_CLOB },
+    Expected { ty: "clob", way: Way::Edit, value: "empty", why: INLINE_CLOB },
+    Expected { ty: "clob", way: Way::Sql, value: "empty", why: INLINE_CLOB },
     Expected { ty: "object", way: Way::Grid, value: "header", why: OBJECT_HEADER },
     Expected { ty: "varray", way: Way::Grid, value: "header", why: OBJECT_HEADER },
     Expected { ty: "nested table", way: Way::Grid, value: "header", why: OBJECT_HEADER },
