@@ -348,8 +348,16 @@ impl EditPlan {
             .map(|b| {
                 let col = d.quote_ident(&b.column);
                 match b.value.as_deref() {
-                    Some(v) => float_match(self.engine, &b.type_name, &col, v, &d.quote_literal(v, style))
-                        .unwrap_or_else(|| format!("{col} = {}", d.literal(&b.type_name, Some(v), style))),
+                    Some(v) => float_match(self.engine, &b.type_name, &col, v, &d.quote_literal(v, style)).unwrap_or_else(|| {
+                        // PostgreSQL: cast as the statement's own bind is. A
+                        // bare literal is not of the column's type: `0.1`
+                        // never equals a `real`, an unknown string is read
+                        // as an oid for a `reg*` and refused for a composite.
+                        match b.bind_type.as_deref().filter(|t| self.engine == Engine::Postgres && !t.is_empty()) {
+                            Some(t) => format!("{col} = CAST({} AS {t})", d.quote_literal(v, style)),
+                            None => format!("{col} = {}", d.literal(&b.type_name, Some(v), style)),
+                        }
+                    }),
                     None => format!("{col} IS NULL"),
                 }
             })
@@ -454,6 +462,18 @@ mod tests {
         // A key that is text is quoted, whatever it holds.
         let odd = vec![Bind::new("code", "text", Some("a' OR '1'='1".into()))];
         assert!(p.read_back(&[(0, odd)], LiteralStyle::default()).ends_with("`code` = 'a'' OR ''1''=''1'"));
+    }
+
+    /// A PostgreSQL key is read back as the statement finds it: cast to the
+    /// column's type.
+    #[test]
+    fn a_postgresql_key_is_read_back_cast_to_its_type() {
+        let columns = vec![EditColumn::new("k", "FLOAT4", Some("real".into())), EditColumn::new("v", "TEXT", Some("text".into()))];
+        let changes = vec![RowChange::Update { key: vec![Some("0.1".into())], values: vec![(1, Some("x".into()))] }];
+        let p = plan(Engine::Postgres, &TableRef::new("s", "t"), &columns, &[0], &changes);
+        let key = p.steps[0].row_key[0].clone().expect("a key");
+        let sql = p.read_back(&[(0, vec![key])], LiteralStyle::default());
+        assert!(sql.ends_with("WHERE k = CAST('0.1' AS real)"), "{sql}");
     }
 
     #[test]

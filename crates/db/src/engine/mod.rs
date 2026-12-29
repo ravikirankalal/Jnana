@@ -444,10 +444,10 @@ pub(crate) fn common_literal<D: Dialect + ?Sized>(
     no: &str,
 ) -> String {
     use crate::ValueKind;
-    use crate::sql::{is_number, parse_bool};
+    use crate::sql::{is_negative_zero, is_number, parse_bool};
     let Some(v) = value else { return "NULL".into() };
     match ValueKind::from_type_name(type_name) {
-        ValueKind::Number if is_number(v) => v.trim().to_string(),
+        ValueKind::Number if is_number(v) && !is_negative_zero(v) => v.trim().to_string(),
         ValueKind::Bool => match parse_bool(v) {
             Some(b) => (if b { yes } else { no }).into(),
             None => d.quote_literal(v, style),

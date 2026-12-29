@@ -5,10 +5,16 @@
 //! the choices Copy offers (column names, how NULL is written) plus the line
 //! ends a file wants. Export, Copy and Raw all call [`ResultRows::render`], so
 //! what Raw shows is exactly what Copy puts on the clipboard.
+//!
+//! JSON: a JSON column's value is that value itself (so its `null` is `null`,
+//! as SQL NULL is). A number is bare with every digit it has, however large or
+//! precise (JSON's grammar sets no limit; a reader that takes it as a double
+//! may), so a column holds one kind of value. `NaN` and `Infinity`, which JSON
+//! can't write, are strings.
 
 use std::sync::Arc;
 
-use jnana_db::sql::{quote_ident, quote_literal_in};
+use jnana_db::sql::{is_negative_zero, quote_ident, quote_literal_in};
 use jnana_db::{Column, Engine, LiteralStyle, ValueKind};
 
 use crate::logic::{csv_field, tsv_field};
@@ -541,7 +547,7 @@ pub fn is_json_number(s: &str) -> bool {
 fn sql_value(value: Option<&str>, kind: ValueKind, engine: Option<Engine>, style: LiteralStyle) -> String {
     match value {
         None => "NULL".into(),
-        Some(v) if kind == ValueKind::Number && is_sql_number(v) => v.to_string(),
+        Some(v) if kind == ValueKind::Number && is_sql_number(v) && !is_negative_zero(v) => v.to_string(),
         Some(v) if kind == ValueKind::Binary && binary_hex(v, engine).is_some() => {
             binary_literal(&binary_hex(v, engine).unwrap_or_default(), engine)
         }
@@ -700,6 +706,21 @@ mod tests {
         assert_eq!(json_value(Some("false"), ValueKind::Bool), "false");
         assert_eq!(json_value(Some("{\"a\": 1}"), ValueKind::Json), "{\"a\": 1}");
         assert_eq!(json_value(Some("{bad"), ValueKind::Json), "\"{bad\"");
+    }
+
+    /// A number is written with all its digits, also one no double holds, and
+    /// a minus zero keeps its sign in SQL.
+    #[test]
+    fn numbers_are_written_with_all_their_digits() {
+        let columns = vec![Column::new("n", "numeric")];
+        let values = ["12.50", "9223372036854775807", "1e400", "-0"];
+        let cells = values.iter().map(|v| Some((*v).into())).collect();
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1, 2, 3]));
+        let json = rows.render(TextFormat::Json, &opts());
+        for want in ["\"n\": 12.50}", "\"n\": 9223372036854775807}", "\"n\": 1e400}", "\"n\": -0}"] {
+            assert!(json.contains(want), "{want} in {json}");
+        }
+        assert!(rows.render(TextFormat::SqlInsert, &opts()).contains("('-0')"));
     }
 
     #[test]

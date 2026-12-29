@@ -433,12 +433,17 @@ fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
     let d = engine.dialect();
     let col = d.quote_ident(&f.column);
     let lit = |v: &str| d.literal(&f.type_name, Some(v), style);
-    // A `money` value is quoted also when it reads as a number (which needs
-    // no escaping): PostgreSQL has no `money = integer`.
-    let money = f.type_name.eq_ignore_ascii_case("money");
+    // A `money` or `real` value is quoted also when it reads as a number
+    // (which needs no escaping), so it takes the column's type: PostgreSQL has
+    // no `money = integer`, and compares a `real` with a bare `0.1` as doubles,
+    // which finds nothing.
+    let typed = ["money", "float4", "real"].iter().any(|t| f.type_name.eq_ignore_ascii_case(t));
     let lit = |v: &str| {
+        if engine == Engine::Postgres && let Some(t) = filter_cast(&f.type_name, v) {
+            return format!("CAST({} AS {t})", d.quote_literal(v, style));
+        }
         let written = lit(v);
-        if money && !written.starts_with('\'') { format!("'{written}'") } else { written }
+        if typed && !written.starts_with('\'') { format!("'{written}'") } else { written }
     };
     // "is" on a type with no equality (from a cell's menu or a saved view)
     // compares the value's text, which is what was shown.
@@ -533,6 +538,38 @@ fn is_postgres_number(type_name: &str, value: &str) -> bool {
 /// holds, `Inf`, `-Inf` and `NaN` included.
 pub(crate) fn is_binary_float_value(type_name: &str, value: &str) -> bool {
     matches!(type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") && value.trim().parse::<f64>().is_ok()
+}
+
+/// A zero with a minus sign (a float's `-0`): written bare it is the number
+/// zero negated, or plain zero, and the sign is lost, so it is quoted.
+pub fn is_negative_zero(v: &str) -> bool {
+    let v = v.trim();
+    v.starts_with('-') && v.parse::<f64>() == Ok(0.0)
+}
+
+/// Whether `type_name` is one of PostgreSQL's `reg*` types: they have no
+/// comparison of their own, so a bare string beside one is read as an oid.
+fn is_reg_type(type_name: &str) -> bool {
+    const REG: [&str; 12] = [
+        "regclass", "regcollation", "regconfig", "regdatabase", "regdictionary", "regnamespace", "regoper", "regoperator", "regproc",
+        "regprocedure", "regrole", "regtype",
+    ];
+    REG.iter().any(|t| type_name.eq_ignore_ascii_case(t))
+}
+
+/// The type to cast a PostgreSQL filter's value to, where an unknown string
+/// isn't read as the column's type: a `reg*`, or a composite (a type of the
+/// database's own, its value in parentheses), named as SQL writes it.
+fn filter_cast(type_name: &str, value: &str) -> Option<String> {
+    if is_reg_type(type_name) {
+        return Some(type_name.to_ascii_lowercase());
+    }
+    let composite = crate::results::is_own_type(type_name) && !type_name.ends_with("[]") && value.starts_with('(') && value.ends_with(')');
+    if !composite {
+        return None;
+    }
+    let (schema, name) = type_name.split_once('.')?;
+    Some(format!("{}.{}", crate::sql::quote_ident_standard(schema), crate::sql::quote_ident_standard(name)))
 }
 
 /// `-12`, `3.5`, `.5`, `1e-3`: what every engine reads as a number.
@@ -747,6 +784,18 @@ mod tests {
             table_query_page(Engine::Oracle, &orders(), &TableQuery::default(), 200, 100)
                 .ends_with("OFFSET 200 ROWS FETCH NEXT 100 ROWS ONLY;")
         );
+    }
+
+    /// PostgreSQL reads a filter's value as the column's type: quoted for a
+    /// `real`, cast for a `reg*` and a composite; a minus zero keeps its sign.
+    #[test]
+    fn a_filter_value_is_read_as_the_column_s_type() {
+        let is = |ty: &str, v: &str| condition(Engine::Postgres, &Filter::new("c", ty, FilterOp::Eq, v));
+        assert_eq!(is("FLOAT4", "0.1"), "c = '0.1'");
+        assert_eq!(is("REGCLASS", "pg_class"), "c = CAST('pg_class' AS regclass)");
+        assert_eq!(is("public.pair", "(1,a)"), "c = CAST('(1,a)' AS public.pair)");
+        assert_eq!(is("public.mood", "sad"), "c = 'sad'");
+        assert_eq!(is("FLOAT8", "-0"), "c = '-0'");
     }
 
     #[test]

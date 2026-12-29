@@ -116,6 +116,31 @@ fn parse_csv(text: &str) -> Vec<Vec<Option<String>>> {
     rows
 }
 
+/// `json` with every number outside a string as `0`, for reading its shape
+/// without a double's limit.
+fn numbers_as_zero(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    let (mut string, mut escaped, mut number) = (false, false, false);
+    for c in json.chars() {
+        if number && matches!(c, '0'..='9' | '.' | 'e' | 'E' | '+' | '-') {
+            continue;
+        }
+        number = !string && matches!(c, '0'..='9' | '-');
+        if number {
+            out.push('0');
+            continue;
+        }
+        if string {
+            string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else {
+            string = c == '"';
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Way d, CSV and JSON.
 pub async fn csv_and_json(f: &Fixture<'_>, report: &mut Report) {
     let ty = f.ty.label;
@@ -134,7 +159,9 @@ pub async fn csv_and_json(f: &Fixture<'_>, report: &mut Report) {
     }
 
     let text = ExportFormat::Json.render(&rows);
-    let parsed: Vec<serde_json::Value> = match serde_json::from_str(&text) {
+    // The numbers are compared below by their digits, as text: a parser holds
+    // them in a double, and refuses one too large for it.
+    let parsed: Vec<serde_json::Value> = match serde_json::from_str(&numbers_as_zero(&text)) {
         Ok(p) => p,
         Err(e) => {
             report.differs(ty, Way::Json, "file", "JSON", format!("not JSON: {e}"));
@@ -148,13 +175,16 @@ pub async fn csv_and_json(f: &Fixture<'_>, report: &mut Report) {
         let want = rs.cell(r, 1).map(jnana_db::stand_in_words);
         let same = match (want, got) {
             (None, Some(g)) => g.is_null(),
+            // A JSON column's value is that value itself, `null` and a
+            // string included.
+            (Some(w), Some(_)) if kind == ValueKind::Json => text.contains(&format!("\"v\": {w}}}")),
             (Some(w), Some(serde_json::Value::String(g))) => g == w,
             // A JSON null value can't be told from SQL NULL.
             (Some(_), Some(serde_json::Value::Null)) => false,
             (Some(w), Some(serde_json::Value::Bool(g))) if kind == ValueKind::Bool => w == g.to_string(),
-            // Numbers and JSON go in bare: the text itself, not a parsed
-            // number, which would lose digits.
-            (Some(w), Some(_)) => matches!(kind, ValueKind::Number | ValueKind::Json) && text.contains(&format!("\"v\": {w}}}")),
+            // A number goes in bare: the text itself, not a parsed number,
+            // which would lose digits.
+            (Some(w), Some(_)) => kind == ValueKind::Number && text.contains(&format!("\"v\": {w}}}")),
             (_, None) => false,
         };
         // A JSON null is written as null; the export has to say so.

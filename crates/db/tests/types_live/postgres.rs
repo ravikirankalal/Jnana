@@ -127,6 +127,14 @@ const EXCLUDED: &[(&str, &str)] = &[
 const EXPECTED: &[Expected] = &[
     Expected { ty: "domain numeric", way: Way::Grid, value: "header", why: "PostgreSQL sends a domain's column as its base type" },
     Expected { ty: "domain boolean", way: Way::Grid, value: "header", why: "PostgreSQL sends a domain's column as its base type" },
+    Expected { ty: "int2vector", way: Way::Grid, value: "header", why: "the driver names a vector its own way" },
+    Expected { ty: "oidvector", way: Way::Grid, value: "header", why: "the driver names a vector its own way" },
+    // A filter's "is" is the server's own equality.
+    Expected { ty: "box", way: Way::Filter, value: "is ", why: "the server's = compares boxes by area" },
+    Expected { ty: "circle", way: Way::Filter, value: "is ", why: "the server's = compares circles by area" },
+    Expected { ty: "path", way: Way::Filter, value: "is ", why: "the server's = compares paths by their number of points" },
+    Expected { ty: "interval", way: Way::Filter, value: "is ", why: "the server's = takes 1 month as 30 days" },
+    Expected { ty: "composite", way: Way::Filter, value: "is ", why: "a composite's = and IS NULL go by its fields" },
 ];
 
 const fn same_name(name: &'static str, sql: &'static str, input: &'static str, shown: &'static str, note: &'static str) -> SameName {
@@ -265,7 +273,7 @@ const TYPES: &[Type] = &[
         &[
             ("object", "'{\"b\":1,  \"a\":[1,null,\"x\\ny \\\" \\\\\"]}'"), ("empty object", "'{}'"), ("empty array", "'[]'"),
             ("json null", "'null'"), ("string", "'\"text\"'"), ("precise", "'12345678901234567890.123456789'"),
-            ("lines", "'{' || chr(10) || '\"a\": 1' || chr(10) || '}'"),
+            ("lines", "('{' || chr(10) || '\"a\": 1' || chr(10) || '}')::json"),
         ],
     )
     .by_text()
@@ -278,7 +286,7 @@ const TYPES: &[Type] = &[
         ],
     ),
     ty("jsonpath", &[("filter", "'$.a[*] ? (@ > 1)'"), ("quoted", "'$.\"a b\"'")]).by_text().no_key(),
-    ty("xml", &[("element", "'<a b=\"1\">x &amp; y</a>'"), ("empty", "''"), ("lines", "'<a>' || chr(10) || '</a>'")]).by_text().no_key(),
+    ty("xml", &[("element", "'<a b=\"1\">x &amp; y</a>'"), ("empty", "''"), ("lines", "('<a>' || chr(10) || '</a>')::xml")]).by_text().no_key(),
     ty("bit(8)", &[("zeros", "B'00000000'"), ("ones", "B'11111111'")]).covers("bit"),
     ty("varbit", &[("empty", "B''"), ("one", "B'1'"), ("long", "repeat('10', 500)::varbit")]),
     ty(
