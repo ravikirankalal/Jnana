@@ -153,7 +153,7 @@ fn cancel_unavailable_is_said_and_stop_still_reaches_the_database(cx: &mut TestA
         let label = stop.label().unwrap_or_default().to_string();
         assert!(label.contains("Cancel isn’t available on"), "{label}");
         assert!(label.contains("needs the ALTER SYSTEM privilege, and nfs_ops doesn’t have it."), "{label}");
-        assert!(label.contains("Press Stop twice to close the connection instead"), "{label}");
+        assert!(label.contains("Press Cancel twice to close the connection instead"), "{label}");
         assert!(label.contains("Ask your DBA for the privilege."), "{label}");
         assert!(window.try_find("status-cancel-unavailable").is_some());
     });

@@ -318,6 +318,34 @@ fn stop_reaches_a_commit_under_way(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "edit-band"), "the failed cancel is said"));
 }
 
+/// A grid edit waiting for a lock is stopped by Esc as by the band's button.
+#[gpui_kit::test]
+fn esc_stops_a_slow_grid_edit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    db.hold();
+    db.lock_rows();
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(1, 0, "98", cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "edit-band-act"), "the button is offered"));
+    ui.press(cx, "escape");
+    cx.run_until_parked();
+    assert!(db.calls().iter().any(|c| c == "stop"), "{:?}", db.calls());
+}
+
 /// For a user who may not cancel, the first Esc only says so, and the words
 /// before it say that, not that it stops the wait.
 #[gpui_kit::test]

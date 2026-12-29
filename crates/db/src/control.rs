@@ -143,6 +143,20 @@ pub(crate) fn cannot(why: &CancelUnavailable) -> String {
     }
 }
 
+impl CancelError {
+    /// The words, with what is to be pressed again named as it is where they
+    /// are shown ("Cancel", "Esc").
+    pub fn naming(&self, press: &str) -> String {
+        let CancelError::Refused { why, costs } = self else { return self.to_string() };
+        let costs = match costs {
+            Closing::Commit => " Whether the COMMIT went through is then unknown.",
+            Closing::Undoes => " Changes not yet committed are undone.",
+            Closing::Nothing => "",
+        };
+        format!("{} Press {press} again to close the connection.{costs}", cannot(why))
+    }
+}
+
 impl std::fmt::Display for CancelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -150,15 +164,7 @@ impl std::fmt::Display for CancelError {
                 write!(f, "The server couldn’t be told to stop: {message}")
             }
             CancelError::Unavailable(u) => f.write_str(&cannot(u)),
-            // The words of the first Stop, wherever it was pressed.
-            CancelError::Refused { why, costs } => {
-                write!(f, "{} Press Stop again to close the connection.", cannot(why))?;
-                match costs {
-                    Closing::Commit => f.write_str(" Whether the COMMIT went through is then unknown."),
-                    Closing::Undoes => f.write_str(" Changes not yet committed are undone."),
-                    Closing::Nothing => Ok(()),
-                }
-            }
+            CancelError::Refused { .. } => f.write_str(&self.naming("Cancel")),
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::Failed(e) => f.write_str(e),
         }

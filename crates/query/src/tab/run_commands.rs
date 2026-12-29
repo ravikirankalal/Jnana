@@ -182,8 +182,9 @@ impl QueryTab {
         cx.spawn(async move |this, cx| {
             if let Some(e) = request.await {
                 _ = this.update(cx, |this, cx| {
+                    // Nothing here has a button: Esc.
                     this.messages.push(
-                        Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}")))
+                        Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming("Esc")))
                             .with_problem(messages::Problem::CancelFailed),
                     );
                     cx.notify();
@@ -191,6 +192,16 @@ impl QueryTab {
             }
         })
         .detach();
+        true
+    }
+
+    /// Stops the grid's edit statement that is slow, as the band's button
+    /// does. False when there is none.
+    fn stop_slow_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.results_ui.read(cx).can_stop_slow() {
+            return false;
+        }
+        self.results_ui.update(cx, |c, cx| c.stop_slow(cx));
         true
     }
 
@@ -225,6 +236,10 @@ impl QueryTab {
         // A COMMIT or ROLLBACK under way: the user's Stop ends it as it does
         // a run. Nobody else's: an agent stops what it started.
         if by == CancelledBy::User && self.running.is_none() && self.stop_ending(cx) {
+            return;
+        }
+        // Likewise a grid edit that is slow, or waits for a lock.
+        if by == CancelledBy::User && self.running.is_none() && self.stop_slow_edit(cx) {
             return;
         }
         // A file run between its statements: nothing is on the server to
@@ -279,7 +294,7 @@ impl QueryTab {
                             r.cancelling = false;
                         }
                         this.messages.push(
-                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}")))
+                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming("Cancel")))
                                 .with_problem(messages::Problem::CancelFailed),
                         );
                     }

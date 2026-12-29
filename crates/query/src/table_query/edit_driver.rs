@@ -904,10 +904,16 @@ impl ResultsControls {
         true
     }
 
+    /// Whether there is a slow statement to stop: what the band's button and
+    /// Esc both ask.
+    pub(crate) fn can_stop_slow(&self) -> bool {
+        self.edits.busy && self.edits.slow.is_some()
+    }
+
     /// The slow statement's Stop: it is cancelled, the server rolls back and
     /// every value is kept, a Commit pressed meanwhile with them.
-    pub(super) fn stop_slow(&mut self, cx: &mut Context<Self>) {
-        if self.edits.busy && self.edits.slow.is_some() {
+    pub(crate) fn stop_slow(&mut self, cx: &mut Context<Self>) {
+        if self.can_stop_slow() {
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }

@@ -82,7 +82,8 @@ impl EditDb for SessionDb {
         Box::pin(async move {
             match session.stop_edits(txn).await {
                 Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
-                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.to_string(), change: None, end: None }),
+                // The band's button, which Esc presses too.
+                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.naming("“Stop and roll back”"), change: None, end: None }),
             }
         })
     }
@@ -93,7 +94,8 @@ impl EditDb for SessionDb {
             match session.stop().await {
                 // Answered meanwhile: the answer says how it ended.
                 Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
-                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: format!("{e:#}"), change: None, end: None }),
+                // A COMMIT or ROLLBACK has no button: Esc.
+                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.naming("Esc"), change: None, end: None }),
             }
         })
     }

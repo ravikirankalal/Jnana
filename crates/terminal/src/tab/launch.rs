@@ -300,7 +300,8 @@ impl TerminalTab {
                     // Where the server can't be told, the block says so: a
                     // second stop closes the connection.
                     if let Err(e @ jnana_db::CancelError::Refused { .. }) = request.await {
-                        _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.to_string())], Mark::Ok, cx));
+                        // A block has no button: Esc (or ⌃C).
+                        _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.naming("Esc"))], Mark::Ok, cx));
                     }
                 })
                 .detach();
