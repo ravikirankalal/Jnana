@@ -2502,6 +2502,34 @@ mod query_results {
         assert_eq!(said.as_deref(), Some("Copied 1 row as SQL INSERT · 1 row left out, 1 value not shown"));
     }
 
+    /// A large copy is written in the background; whatever was copied
+    /// meanwhile stays, and the tab says the large one stopped.
+    #[gpui_kit::test]
+    fn a_large_copy_never_lands_on_a_later_one(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let row: &[Option<&str>] = &[Some("a")];
+        let many = crate::grid::BACKGROUND_ROWS + 1;
+        let events = rows(0, "SELECT a FROM t;", &[("a", "text")], &vec![row; many], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+        vcx.run_until_parked();
+        let said = |vcx: &VisualTestContext| tab.read_with(vcx, |t, _| t.copied.as_ref().map(|c| c.0.to_string()));
+        let held = |vcx: &mut VisualTestContext| vcx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+
+        tab.update_in(&mut vcx, |t, window, cx| t.copy_results(Some(crate::TextFormat::Tsv), crate::tab::CopyScope::Remembered, window, cx));
+        assert!(said(&vcx).is_some_and(|s| s.starts_with("Copying ")), "{:?}", said(&vcx));
+        // Another application copies.
+        vcx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("theirs".into()));
+        vcx.run_until_parked();
+        assert_eq!(held(&mut vcx), "theirs");
+        assert_eq!(said(&vcx).as_deref(), Some("Copy stopped: something else was copied"));
+
+        // Left alone, it lands.
+        tab.update_in(&mut vcx, |t, window, cx| t.copy_results(None, crate::tab::CopyScope::Remembered, window, cx));
+        vcx.run_until_parked();
+        assert!(held(&mut vcx).starts_with("a\na"));
+        assert!(said(&vcx).is_some_and(|s| s.starts_with("Copied ")), "{:?}", said(&vcx));
+    }
+
     /// Closing a tab mid-run cancels in the user's name; an agent's run is
     /// still heard out, so the agent can be told how it ended.
     #[gpui_kit::test]

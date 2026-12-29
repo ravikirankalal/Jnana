@@ -295,7 +295,8 @@ impl QueryTab {
         let raw = self.raw;
         // Copies as last chosen; just after, a tick (the words stand under
         // the rows).
-        let copy = match &self.copied {
+        // No tick while a large copy is still being written.
+        let copy = match self.copied.as_ref().filter(|_| self.copy_work.is_none()) {
             Some((said, _)) => jnana_ui::system::IconButton::in_bar("copy-results", AppIcon::Copied, said.clone())
                 .tone(jnana_ui::Tone::Success)
                 .on_click(cx.listener(|this, _, _, cx| {

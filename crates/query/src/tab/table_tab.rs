@@ -345,7 +345,10 @@ impl QueryTab {
                             .xsmall()
                             .text_color(theme.link)
                             .label("Copy error")
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.drop_large_copy(cx);
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            })),
                     ),
             )
             .into_any_element()

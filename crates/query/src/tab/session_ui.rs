@@ -1194,7 +1194,10 @@ impl QueryTab {
                                             .outline()
                                             .small()
                                             .label("Copy statements")
-                                            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(statements.clone()))),
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.drop_large_copy(cx);
+                                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(statements.clone()));
+                                            })),
                                     )
                                 })
                                 .child(

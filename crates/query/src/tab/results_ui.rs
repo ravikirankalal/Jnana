@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 use super::*;
 
+const COPY_STOPPED: &str = "Copy stopped: something else was copied";
+
 /// Which rows a copy takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CopyScope {
@@ -312,25 +314,47 @@ impl QueryTab {
         self.put_on_clipboard(rows, format, cx);
     }
 
+    /// Something newer is being copied in this tab: a large copy still being
+    /// written is given up, and says so.
+    pub(super) fn drop_large_copy(&mut self, cx: &mut Context<Self>) {
+        if self.copy_work.take().is_some() {
+            self.say_copied(COPY_STOPPED.into(), cx);
+        }
+    }
+
     /// Writes `rows` to the clipboard and says so; a large set is written out
-    /// off the window's thread.
+    /// off the window's thread, and only while the clipboard still holds what
+    /// it did, so it never lands on a later copy.
     fn put_on_clipboard(&mut self, rows: ResultRows, format: TextFormat, cx: &mut Context<Self>) {
         let options = self.copy_options();
+        let count = rows.len();
         let write = move || {
             let text = rows.render(format, &options);
-            (text, Self::words_of_copy(&rows, format), rows.len())
+            (text, Self::words_of_copy(&rows, format))
         };
-        self.copy_work = None;
-        let put = |this: &mut Self, (text, words, _): (String, String, usize), cx: &mut Context<Self>| {
+        self.drop_large_copy(cx);
+        let put = |this: &mut Self, (text, words): (String, String), cx: &mut Context<Self>| {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             this.say_copied(words, cx);
         };
-        if self.front_table().is_none_or(|t| t.read(cx).delegate().row_count() <= BACKGROUND_ROWS) {
+        if count <= BACKGROUND_ROWS {
             return put(self, write(), cx);
         }
+        // Stands until the text is written.
+        self.copied = Some((format!("Copying {} rows…", fmt::count(count as u64)).into(), Task::ready(())));
+        cx.notify();
+        let held = cx.read_from_clipboard();
         self.copy_work = Some(cx.spawn(async move |this, cx| {
             let written = cx.background_executor().spawn(async move { write() }).await;
-            _ = this.update(cx, |this, cx| put(this, written, cx));
+            _ = this.update(cx, |this, cx| {
+                this.copy_work = None;
+                // Another application may have copied meanwhile.
+                if cx.read_from_clipboard() == held {
+                    put(this, written, cx);
+                } else {
+                    this.say_copied(COPY_STOPPED.into(), cx);
+                }
+            });
         }));
     }
 
@@ -363,6 +387,7 @@ impl QueryTab {
         let Some(table) = self.front_table() else { return };
         let grid = table.read(cx).delegate();
         let (text, unshown) = (grid.column_text(c), grid.column_unshown(c));
+        self.drop_large_copy(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say_unshown_copied(unshown, cx);
     }
@@ -579,6 +604,7 @@ impl QueryTab {
             self.say_copied("Nothing copied: this value isn’t shown in full".into(), cx);
             return;
         }
+        self.drop_large_copy(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say_unshown_copied(unshown, cx);
     }
