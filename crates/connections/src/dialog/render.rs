@@ -868,7 +868,8 @@ impl ConnectionDialog {
             SectionKey::OraTns => {
                 let path = crate::core_api::tnsnames_label();
                 let text = match self.tns_aliases.len() {
-                    0 => format!("No tnsnames.ora found at {path}. Set TNS_ADMIN to its folder."),
+                    0 => format!("No tnsnames.ora found. Put it in {}, then open this form again.", crate::core_api::tnsnames_folder()),
+                    1 => format!("1 alias from {path}. Choose TNS alias on the Connection page to use it."),
                     n => format!("{n} aliases from {path}. Choose TNS alias on the Connection page to use one."),
                 };
                 Caption::new("tns-note", text).into_any_element()

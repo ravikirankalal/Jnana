@@ -603,6 +603,7 @@ fn a_connected_test_keeps_its_steps_until_hidden_or_edited(cx: &mut TestAppConte
         })
     });
     assert_eq!(line(cx, window, "connection-log").as_deref(), Some("Connected to PostgreSQL 17.2 in 42.0 ms"));
+    look(cx, window, |window, _| assert!(window.try_find("log-unsaved").is_some(), "a good test saves nothing, and says so"));
     assert_eq!(line(cx, window, "steps-1").as_deref(), Some("TLS, left out, Off, so not encrypted"));
     let text = copied(cx, window);
     for said in ["Connected: PostgreSQL 17.2, 42.0 ms in all", "TLS: off, so not encrypted", "Sign in as app: done, 14.0 ms", "Open shop: done, 7.00 ms, PostgreSQL 17.2"] {

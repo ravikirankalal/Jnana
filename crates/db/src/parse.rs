@@ -2,7 +2,11 @@
 //! connection fields, detecting the engine.
 //!
 //! Accepted forms:
-//! - URLs: `postgres://`, `postgresql://`, `mysql://`, `mariadb://`, `oracle://`, `tcps://`
+//! - URLs: `postgres://`, `postgresql://`, `mysql://`, `mariadb://`, `oracle://`, `tcps://`,
+//!   and drivers' spellings of them (`postgresql+psycopg2://`, `mysql2://`)
+//! - an address with no scheme, `[user[:password]@]host:port[/name]`: the port
+//!   says which database (5432, 5433, 6543 PostgreSQL; 3306, 3307 MySQL; 1521,
+//!   1522, 2484 or none, Oracle)
 //! - JDBC: `jdbc:postgresql://…`, `jdbc:mysql://…`, `jdbc:mariadb://…`,
 //!   `jdbc:oracle:thin:@host:port:SID`, `…@//host:port/service`, `…@(DESCRIPTION=…)`
 //! - a `psql` command line (`-h -p -U -d`, long options, a conninfo string or
@@ -144,9 +148,106 @@ impl ParsedConnection {
 const NOT_RECOGNISED: &str = "Jnana didn’t recognise this. Paste a URL (postgres://…, mysql://…, oracle://…), a JDBC \
                               string, a psql or mysql command, a DATABASE_URL line or an Oracle EZConnect string.";
 
+const SERVER_ONLY: &str = "This is only a server’s address. Choose New connection… and put it in Host.";
+const WEB_ADDRESS: &str = "This looks like a web address, not a database. Paste a connection string, or choose New connection… and fill it in.";
+const SAY_WHICH: &str = "Start the address with postgres://, mysql:// or oracle://, so Jnana knows which database it is.";
+const SPACE_INSIDE: &str = "There is a space inside this address. Remove it and paste again.";
+
+/// `text` without what people copy along with it: a shell prompt, quotes,
+/// a closing semicolon or slash.
+fn tidied(text: &str) -> &str {
+    let t = text.trim();
+    let mut t = unquote(t.strip_prefix("$ ").unwrap_or(t));
+    let url = t.contains("://");
+    // A query's last value may be a password, which keeps what it ends in;
+    // so does a conninfo string's.
+    if t.contains('?') || (!url && t.contains('=')) {
+        return t;
+    }
+    t = unquote(t.trim_end_matches(';').trim_end());
+    if !t.contains(char::is_whitespace) && !t.ends_with("://") {
+        // One quote left over from a copy.
+        if url {
+            t = t.trim_matches(['"', '\'']);
+        }
+        t = t.trim_end_matches('/');
+    }
+    t
+}
+
+/// The engine a URL's scheme names, drivers' spellings included
+/// ("postgresql+psycopg2", "mysql2"), and the engine's own scheme.
+fn scheme_engine(scheme: &str) -> Option<(Engine, &'static str)> {
+    let scheme = scheme.to_ascii_lowercase();
+    Some(match scheme.split('+').next().unwrap_or_default() {
+        "postgres" | "postgresql" | "pgsql" | "postgre" | "postgress" => (Engine::Postgres, "postgres"),
+        "mysql" | "mysql2" | "mysqlx" | "mariadb" => (Engine::MySql, "mysql"),
+        "oracle" | "tcp" => (Engine::Oracle, "oracle"),
+        "tcps" => (Engine::Oracle, "tcps"),
+        _ => return None,
+    })
+}
+
+/// "postgres:user@host": a URL whose "//" was left out. The scheme, when so.
+fn missing_slashes(t: &str) -> Option<&str> {
+    let (scheme, rest) = t.split_once(':')?;
+    scheme_engine(scheme)?;
+    // "postgres:5432/shop" is a server named postgres and its port.
+    let first = rest.split('/').next().unwrap_or_default();
+    let port = !first.is_empty() && first.chars().all(|c| c.is_ascii_digit());
+    (!rest.starts_with("//") && !port).then_some(scheme)
+}
+
+/// Whether an address without a port is a web page's.
+fn web_address(target: &str) -> bool {
+    let (host, path) = target.split_once('/').map_or((target, ""), |(h, p)| (h, p));
+    if host.contains(':') || !host.contains('.') {
+        return false;
+    }
+    let page = [".html", ".htm", ".php", ".aspx"].iter().any(|end| path.ends_with(end));
+    host.starts_with("www.") || page || path.contains(['/', '?', '#'])
+}
+
+/// An address with no scheme: `[user[:password]@]host[:port][/name]`, or one
+/// of Oracle's connect strings. `None` when it is neither.
+fn address(t: &str) -> Result<Option<ParsedConnection>> {
+    let (user, after) = match t.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, t),
+    };
+    let target = after.strip_prefix("//").unwrap_or(after);
+    if target.starts_with('(') || target.starts_with("tcps://") {
+        return ezconnect(t).map(Some);
+    }
+    if target.contains("://") || target.starts_with('/') {
+        return Ok(None);
+    }
+    if web_address(target) {
+        bail!(WEB_ADDRESS);
+    }
+    let (hostport, name) = match target.split_once('/') {
+        Some((h, n)) => (h, Some(n)),
+        None => (target, None),
+    };
+    let (_, port, sid) = split_host_port_sid(hostport)?;
+    let scheme = match port {
+        _ if sid.is_some() => return ezconnect(t).map(Some),
+        Some(5432 | 5433 | 6543) => "postgres",
+        Some(3306 | 3307) => "mysql",
+        Some(1521 | 1522 | 2484) | None if name.is_some() => return ezconnect(t).map(Some),
+        Some(1521 | 1522 | 2484) => return Ok(None),
+        Some(port) => bail!("Port {port} doesn’t say which database this is: start the address with postgres://, mysql:// or oracle://."),
+        // A bare word is no server's name (and "user@ALIAS" is Oracle's).
+        None if hostport != "localhost" && !hostport.contains('.') => return Ok(None),
+        None if user.is_some() => bail!(SAY_WHICH),
+        None => bail!(SERVER_ONLY),
+    };
+    url_form(&format!("{scheme}://{}", t.strip_prefix("//").unwrap_or(t)), SourceKind::Url).map(Some)
+}
+
 /// Parses `text` (see the module docs).
 pub fn connection_string(text: &str) -> Result<ParsedConnection> {
-    let t = unquote(text.trim());
+    let t = tidied(text);
     if t.is_empty() {
         bail!("Nothing to read: paste a connection string.");
     }
@@ -169,6 +270,9 @@ pub fn connection_string(text: &str) -> Result<ParsedConnection> {
     let lower = t.to_ascii_lowercase();
     if lower.starts_with("jdbc:") {
         return jdbc(t).map(ParsedConnection::finish);
+    }
+    if let Some(scheme) = missing_slashes(t) {
+        bail!("Write // after “{scheme}:” and paste it again.");
     }
     if t.contains("://") && !t.contains(char::is_whitespace) {
         return url_form(t, SourceKind::Url).map(ParsedConnection::finish);
@@ -196,17 +300,22 @@ pub fn connection_string(text: &str) -> Result<ParsedConnection> {
     if is_conninfo(&words) {
         return conninfo(&words, ParsedConnection::base(Engine::Postgres, SourceKind::Conninfo)).map(ParsedConnection::finish);
     }
-    if !t.contains(char::is_whitespace) && looks_like_ezconnect(t) {
-        return ezconnect(t).map(ParsedConnection::finish);
+    if !t.contains(char::is_whitespace)
+        && let Some(p) = address(t)?
+    {
+        return Ok(p.finish());
+    }
+    if t.contains("://") {
+        bail!(SPACE_INSIDE);
     }
     bail!(NOT_RECOGNISED)
 }
 
 fn unquote(s: &str) -> &str {
     let s = s.trim();
-    for q in ['"', '\'', '`'] {
-        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
-            return s[1..s.len() - 1].trim();
+    for (open, close) in [('"', '"'), ('\'', '\''), ('`', '`'), ('“', '”'), ('‘', '’')] {
+        if let Some(inner) = s.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
+            return inner.trim();
         }
     }
     s
@@ -219,12 +328,19 @@ fn is_env_assignment(w: &str) -> bool {
     }
 }
 
-/// `[export ]NAME=value` with a value that parses on its own.
+/// `[export ]NAME=value` (or `NAME_URL: value`) with a value that parses on
+/// its own.
 fn env_line(t: &str) -> Result<Option<ParsedConnection>> {
     let line = t.strip_prefix("export ").map(str::trim_start).unwrap_or(t);
-    let Some((key, value)) = line.split_once('=') else { return Ok(None) };
+    let named = |key: &str| {
+        let key = key.to_ascii_lowercase();
+        ["url", "uri", "dsn"].iter().any(|end| key.ends_with(end))
+    };
+    let Some((key, value)) = line.split_once('=').or_else(|| line.split_once(": ").filter(|(k, v)| named(k) && v.contains("://"))) else {
+        return Ok(None);
+    };
     let key = key.trim();
-    if !is_env_assignment(&format!("{key}=")) || !key.chars().any(|c| c.is_ascii_uppercase()) {
+    if !is_env_assignment(&format!("{key}=")) || !(named(key) || key.chars().any(|c| c.is_ascii_uppercase())) {
         return Ok(None);
     }
     // `PGPASSWORD=x psql …` is a command line, not a .env line.
@@ -298,18 +414,14 @@ fn shell_words(s: &str) -> Vec<String> {
 fn url_form(t: &str, source: SourceKind) -> Result<ParsedConnection> {
     let (scheme, _) = t.split_once("://").unwrap_or_default();
     let scheme = scheme.to_ascii_lowercase();
-    let engine = match scheme.as_str() {
-        "postgres" | "postgresql" | "pgsql" => Engine::Postgres,
-        "mysql" | "mariadb" | "mysqlx" => Engine::MySql,
-        "oracle" | "tcp" | "tcps" => Engine::Oracle,
-        other => bail!(
-            "“{other}://” is not a database Jnana connects to. Use PostgreSQL, MySQL, MariaDB or Oracle."
-        ),
+    let Some((engine, own)) = scheme_engine(&scheme) else {
+        bail!("“{scheme}://” is not a database Jnana connects to. Use PostgreSQL, MySQL, MariaDB or Oracle.");
     };
     // Query parameters the URL parser does not know.
     let rest = &t[scheme.len() + 3..];
     let (before, query) = url::split_query(rest)?;
-    let base = &t[..scheme.len() + 3 + before.len()];
+    // Under the engine's own scheme, which the URL reader knows.
+    let base = format!("{own}://{before}");
     // A "&" typed raw in `password=` would cut it in pieces.
     let pairs = || query.split('&').filter(|s| !s.is_empty());
     if pairs().any(|p| p.to_ascii_lowercase().starts_with("password=")) && pairs().any(|p| !p.contains('=')) {
@@ -334,7 +446,7 @@ fn url_form(t: &str, source: SourceKind) -> Result<ParsedConnection> {
             _ => ignored.push(key),
         }
     }
-    let rebuilt = if kept.is_empty() { base.to_string() } else { format!("{base}?{}", kept.join("&")) };
+    let rebuilt = if kept.is_empty() { base } else { format!("{base}?{}", kept.join("&")) };
     let profile = ConnectionProfile::from_url(&rebuilt)?;
     let mut p = ParsedConnection::from_profile(profile, source);
     p.engine = engine;
@@ -465,15 +577,6 @@ fn parse_port(p: &str) -> Result<u16> {
         _ if p.chars().all(|c| c.is_ascii_digit()) => bail!("Invalid port “{p}”: expected a number from 1 to 65535."),
         _ => bail!("Invalid port: expected a number from 1 to 65535."),
     }
-}
-
-fn looks_like_ezconnect(t: &str) -> bool {
-    let target = t.rsplit('@').next().unwrap_or(t).trim_start_matches("//");
-    // host:port/service, host/service, host:port:SID
-    let has_service = target.contains('/') && !target.starts_with('/');
-    let parts: Vec<&str> = target.split(':').collect();
-    let sid_form = parts.len() == 3 && parts[1].parse::<u16>().is_ok();
-    (has_service || sid_form) && !target.contains("://")
 }
 
 fn descriptor(t: &str) -> Result<ParsedConnection> {
@@ -830,6 +933,57 @@ mod tests {
         assert_eq!(fields(&p), (Engine::Oracle, "db", 1522, "XEPDB1", "system", "oracle"));
         let p = parse("(DESCRIPTION=(ADDRESS=(HOST=x)(PORT=1600))(CONNECT_DATA=(SID=Z)))");
         assert_eq!((p.source, p.port, p.database.as_str()), (SourceKind::Descriptor, 1600, "Z"));
+    }
+
+    /// An address with no scheme: the port says which database.
+    #[test]
+    fn an_address_without_a_scheme_goes_by_its_port() {
+        for (s, engine, port) in [
+            ("db:5432/shop", Engine::Postgres, 5432),
+            ("db:5433/shop", Engine::Postgres, 5433),
+            ("db:6543/shop", Engine::Postgres, 6543),
+            ("localhost:5432", Engine::Postgres, 5432),
+            ("db:3306/shop", Engine::MySql, 3306),
+            ("db:3307/shop", Engine::MySql, 3307),
+            ("db:1522/sales", Engine::Oracle, 1522),
+            ("db:2484/sales", Engine::Oracle, 2484),
+            ("db/sales.example.com", Engine::Oracle, 1521),
+        ] {
+            let p = parse(s);
+            assert_eq!((p.engine, p.port), (engine, port), "{s}");
+        }
+        assert_eq!(fields(&parse("me:pw@db:5432/shop")), (Engine::Postgres, "db", 5432, "shop", "me", "pw"));
+        let said = |s: &str| connection_string(s).expect_err(s).to_string();
+        assert!(said("db:6000/shop").starts_with("Port 6000 doesn’t say which database"));
+        assert_eq!(said("db.example.com"), SERVER_ONLY);
+        assert_eq!(said("app@db.example.com"), SAY_WHICH);
+        assert_eq!(said("www.example.com/shop"), WEB_ADDRESS);
+        assert_eq!(said("example.com/docs/connect"), WEB_ADDRESS);
+    }
+
+    /// What is copied along with a string, and the usual slips.
+    #[test]
+    fn a_slip_is_read_right_or_answered_in_one_sentence() {
+        for s in [
+            "“postgres://me@db/shop”",
+            "postgres://me@db/shop;",
+            "postgres://me@db/shop/",
+            "$ psql postgres://me@db/shop",
+            "postgresql+psycopg2://me@db/shop",
+            "postgres://me@db/shop'",
+            "database_url=postgres://me@db/shop",
+            "DATABASE_URL: postgres://me@db/shop",
+            "export DATABASE_URL=\"postgres://me@db/shop\";",
+        ] {
+            assert_eq!(fields(&parse(s)), (Engine::Postgres, "db", 5432, "shop", "me", ""), "{s}");
+        }
+        for s in ["mysql+pymysql://me@db/shop", "mysql2://me@db/shop", "mysqlx://me@db:3306/shop"] {
+            assert_eq!(parse(s).engine, Engine::MySql, "{s}");
+        }
+        assert_eq!(parse("pgsql://me@db/shop").engine, Engine::Postgres);
+        let said = |s: &str| connection_string(s).expect_err(s).to_string();
+        assert_eq!(said("postgres:me@db/shop"), "Write // after “postgres:” and paste it again.");
+        assert_eq!(said("postgres://me@db /shop"), SPACE_INSIDE);
     }
 
     #[test]

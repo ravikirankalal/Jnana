@@ -135,10 +135,11 @@ pub(super) fn beside(shown: &Shown, cx: &mut Context<StartView>) -> AnyElement {
         .w(rems(LOG))
         .gap_2()
         .child(div().id("start-scan-line").test_support().flex_none().w_full().h(rems(3.)).child(first))
+        // Before the places it speaks of.
+        .children((shown.first && shown.open).then(|| inset(promise().into_any_element())))
         .children(shown.open.then(|| inset(places_of("start-places", &all, shown.progress).into_any_element())))
         // The buttons' own inset brings their words onto the marks' line.
         .child(div().w_full().px(rems(0.25)).child(buttons(running)))
-        .children((shown.first && shown.open).then(|| inset(promise().into_any_element())))
         .into_any_element()
 }
 
@@ -177,8 +178,8 @@ pub(super) fn below(shown: &Shown, cx: &mut Context<StartView>) -> AnyElement {
         .border_t_1()
         .border_color(cx.theme().border)
         .child(line)
-        .children(columns)
         .children((shown.first && shown.open).then(promise))
+        .children(columns)
         .into_any_element()
 }
 
@@ -305,30 +306,67 @@ mod tests {
         assert!(there(cx, window, "start-places") && there(cx, window, "start-promise"));
         assert_eq!(bounds(cx, window, "start-list").origin, list.origin, "the log coming moves nothing");
         scan(cx, Some(ScanEvent::Finished));
-        assert!(there(cx, window, "start-places"), "it stays open after the scan");
+        assert!(there(cx, window, "start-places"), "the user opened it: it stays");
         assert_eq!(bounds(cx, window, "start-list").origin, list.origin);
 
         act(cx, window, |window, cx| window.click("start-fold", cx));
         assert!(!there(cx, window, "start-places"));
         assert_eq!(bounds(cx, window, "start-list").origin, list.origin);
-        // Shown again: as the user left it.
+        // Shown again, and after another scan: as the user left it.
         act(cx, window, |window, cx| view.update(cx, |v, cx| v.show(window, cx)));
         assert!(!there(cx, window, "start-places"));
-        // A scan opens it again.
         scan(cx, None);
+        assert!(there(cx, window, "start-places"), "open while it runs");
         scan(cx, Some(ScanEvent::Finished));
-        assert!(there(cx, window, "start-places"));
+        assert!(!there(cx, window, "start-places"));
 
         // Over open tabs it is folded unless a scan runs, and a click there
-        // leaves the first page's choice alone.
+        // is kept apart from the first page's choice.
         cx.update(|cx| view.update(cx, |v, cx| v.set_open(vec![Uuid::new_v4()], cx)));
         assert!(!there(cx, window, "start-places"));
         act(cx, window, |window, cx| window.click("start-fold", cx));
         assert!(there(cx, window, "start-places"));
         act(cx, window, |window, cx| view.update(cx, |v, cx| v.show(window, cx)));
-        assert!(!there(cx, window, "start-places"));
-        cx.update(|cx| view.update(cx, |v, cx| v.set_open(Vec::new(), cx)));
         assert!(there(cx, window, "start-places"));
+        cx.update(|cx| view.update(cx, |v, cx| v.set_open(Vec::new(), cx)));
+        assert!(!there(cx, window, "start-places"));
+    }
+
+    /// Left alone, the log folds to its line when the search ends, unless a
+    /// place couldn't be read.
+    #[gpui_kit::test]
+    fn the_log_folds_when_the_search_ends_unless_a_place_was_unread(cx: &mut TestAppContext) {
+        let (window, _) = open(cx, 1200., 900.);
+        scan(cx, None);
+        assert!(there(cx, window, "start-places"));
+        scan(cx, Some(ScanEvent::Finished));
+        assert!(!there(cx, window, "start-places"), "nothing went wrong: one line");
+        scan(cx, None);
+        scan(cx, Some(ScanEvent::PlaceDone { place: "pg", found: 0, note: Some("couldn't read ~/.pgpass (denied)".into()) }));
+        scan(cx, Some(ScanEvent::Finished));
+        assert!(there(cx, window, "start-places"), "what couldn't be read is shown");
+    }
+
+    /// An empty list says where the rows will be; a search that found nothing
+    /// says what to do.
+    #[gpui_kit::test]
+    fn an_empty_list_says_what_is_coming_and_then_what_to_do(cx: &mut TestAppContext) {
+        let (window, _) = open(cx, 1200., 900.);
+        scan(cx, None);
+        assert!(there(cx, window, "start-found-here"));
+        scan(cx, Some(ScanEvent::Finished));
+        assert!(!there(cx, window, "start-found-here") && there(cx, window, "start-nothing"));
+        if !crate::discovery::scanning_off() {
+            act(cx, window, |window, _| assert!(window.find("start-none").value().is_some_and(|v| v.contains("Start one and look again"))));
+        }
+    }
+
+    /// The promise that Jnana only reads stands above the places.
+    #[gpui_kit::test]
+    fn the_promise_stands_above_the_places(cx: &mut TestAppContext) {
+        let (window, _) = open(cx, 1200., 900.);
+        scan(cx, None);
+        assert!(bounds(cx, window, "start-promise").bottom() <= bounds(cx, window, "start-places").top());
     }
 
     #[gpui_kit::test]

@@ -209,6 +209,9 @@ impl ConnectionDialog {
             }
         };
         let steps = self.render_steps("steps", cx);
+        // A good try of a new connection has saved nothing.
+        let unsaved = (matches!(self.attempt, Attempt::Tested { .. }) && !matches!(self.kind, Kind::Edit { .. }))
+            .then(|| div().pt(cv(6.)).child(Caption::new("log-unsaved", "Nothing is saved yet: Connect saves it.")));
         v_flex()
             .id("connection-log")
             .test_support()
@@ -221,7 +224,7 @@ impl ConnectionDialog {
             .border_color(theme.border)
             .child(head)
             // Seven steps fit; a longer way through more SSH hosts scrolls.
-            .child(div().id("log-body").flex_1().min_h_0().overflow_y_scroll().px(cv(15.)).pt(cv(4.)).children(steps))
+            .child(div().id("log-body").flex_1().min_h_0().overflow_y_scroll().px(cv(15.)).pt(cv(4.)).children(steps).children(unsaved))
             .into_any_element()
     }
 

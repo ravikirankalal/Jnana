@@ -22,6 +22,15 @@ pub fn aliases() -> Vec<TnsAlias> {
     jnana_db::tns::aliases(None)
 }
 
+/// The folder a `tnsnames.ora` is read from first: `$TNS_ADMIN` when set
+/// (see [`jnana_db::tns::default_path`]).
+pub fn tnsnames_folder() -> String {
+    match std::env::var_os("TNS_ADMIN").filter(|v| !v.is_empty()) {
+        Some(dir) => tilde(Path::new(&dir)),
+        None => "~/oracle/network/admin".into(),
+    }
+}
+
 /// Where `tnsnames.ora` is read from, for the hints (`~/…`).
 pub fn tnsnames_label() -> String {
     match jnana_db::tns::default_path() {

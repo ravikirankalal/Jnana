@@ -8,10 +8,9 @@
 //! The view never opens a connection tab itself: it emits
 //! [`jnana_ui::intent::Intent::OpenConnection`] and the shell goes there.
 //!
-//! The log's fold is kept here, for as long as the window: on the first page
-//! beside the list it is open after a scan of this run and folded on a later
-//! start, until the user says otherwise; over open tabs and at the foot it
-//! is folded after a scan. A scan that starts opens it and forgets both.
+//! The log's fold is kept here, for as long as the window: it is open while a
+//! scan runs, folds to its line when the scan ends unless a place couldn't be
+//! read (never by itself over open tabs), and what the user chose stays.
 //!
 //! Children: `head.rs` (title), `scan_log.rs` (the scan and its places),
 //! `rows.rs` (one row, its state, words and menu), `order.rs` (the order and
@@ -55,6 +54,7 @@ use self::rows::{Row, State, Tab};
 use crate::model::{ConnStatus, ConnectionRegistry};
 use crate::dialog::{Entry, Mode, logic, open_connection_dialog, open_with};
 use crate::discovery::Discovery;
+use crate::places;
 use crate::profiles::ProfileStore;
 
 actions!(connect_start, [
@@ -82,8 +82,14 @@ pub(crate) const LOOKING_OFF: &str = "Looking for databases on this computer is 
 /// The dialog's way on when nothing was looked for or found.
 pub(crate) const MAKE_ONE: &str = "Make one yourself: it takes a host, a user and a password.";
 
-/// The two ways in, when there is no connection to list.
+/// The two ways in, when nothing was looked for.
 const WAYS: &str = "Paste a connection string, or fill in the details yourself.";
+
+/// The search ran and found nothing: what to do.
+const NONE_FOUND: &str = "No databases found on this computer. Jnana opens databases that are already running. Start one and look again, or paste the address you were given.";
+
+/// Where the rows will be, while the first of them is still to come.
+const FOUND_HERE: &str = "Databases found on this computer appear here.";
 
 /// ↑ and ↓ move the list's selection while the find field has focus (a
 /// one-line input passes them on).
@@ -113,9 +119,9 @@ pub struct StartView {
     wide_drawn: bool,
     /// What the user last chose for the log beside the first page.
     log_kept: Option<bool>,
-    /// The same over open tabs or at the foot, for this showing alone.
+    /// The same over open tabs or at the foot.
     log_here: Option<bool>,
-    /// The scans seen: a new one opens the log.
+    /// The scans of this run: only one of them can leave the log open.
     scans: u32,
     _subscriptions: Vec<Subscription>,
 }
@@ -161,7 +167,6 @@ impl StartView {
         self.menu = None;
         self.paste_error = None;
         self.lengths.clear();
-        self.log_here = None;
         for input in [&self.find, &self.paste] {
             input.update(cx, |s, cx| {
                 s.set_value("", window, cx);
@@ -383,26 +388,26 @@ impl StartView {
                 ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
                 cx.emit(Intent::OpenConnection(id));
             }
-            // It asks every saved server, not this one alone.
+            // This row's server only.
             State::Away(_) => {
                 if let Some(d) = Discovery::try_global(cx) {
-                    d.update(cx, |d, cx| d.check_again(cx));
+                    d.update(cx, |d, cx| d.check_one(id, cx));
                 }
             }
-            State::NoPassword => crate::password_prompt::enter_password(id, window, cx),
-            State::Refused | State::NeedsYou(_) | State::Failed(_) => open_connection_dialog(Mode::Edit(id, None), window, cx),
+            State::NoPassword | State::Refused => crate::password_prompt::enter_password(id, window, cx),
+            State::NeedsYou(_) | State::Failed(_) => open_connection_dialog(Mode::Edit(id, None), window, cx),
         }
     }
 
-    /// Whether the log's places are listed: always while a scan runs.
-    fn log_open(&self, running: bool, wide: bool) -> bool {
+    /// Whether the log's places are listed: always while a scan runs; after
+    /// it, what the user last chose, else only where a place couldn't be
+    /// read (`unread`), and never by itself over open tabs.
+    fn log_open(&self, running: bool, wide: bool, unread: bool) -> bool {
         if running {
-            true
-        } else if wide && self.open.is_empty() {
-            self.log_kept.unwrap_or(self.scans > 0)
-        } else {
-            self.log_here.unwrap_or(false)
+            return true;
         }
+        let choice = if wide && self.open.is_empty() { self.log_kept } else { self.log_here };
+        choice.unwrap_or(self.open.is_empty() && self.scans > 0 && unread)
     }
 
     fn is_wide(&self, window: &Window) -> bool {
@@ -521,8 +526,10 @@ impl StartView {
         )
     }
 
-    /// The find field with the second way beside it, then the rows.
-    fn render_list(&self, all: Vec<Row>, cx: &mut Context<Self>) -> AnyElement {
+    /// The find field with the second way beside it, then the rows. An empty
+    /// list is one a search is still filling, unless saved connections
+    /// couldn't be read (`told`).
+    fn render_list(&self, all: Vec<Row>, told: bool, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         // Its icon stands on the rows' mark line, its words on their name line.
         let find = Input::new(&self.find)
@@ -538,7 +545,9 @@ impl StartView {
         let older = all.iter().any(|r| !r.new);
         let rows = self.arranged(all, cx);
         let lit = self.lit(&rows);
-        let empty = rows.is_empty() && !ProfileStore::global(cx).read(cx).profiles().is_empty();
+        let none_saved = ProfileStore::global(cx).read(cx).profiles().is_empty();
+        let empty = rows.is_empty() && !none_saved;
+        let coming = (none_saved && !told).then(|| div().pl(rems(0.5)).child(Caption::new("start-found-here", FOUND_HERE)));
         let rows: Vec<AnyElement> =
             rows.iter().map(|r| rows::row(r, lit == Some(r.profile.id), older && r.new, self.menu == Some(r.profile.id), cx)).collect();
         let list = v_flex()
@@ -559,6 +568,7 @@ impl StartView {
             .child(bar)
             .children(self.paste_error.clone().map(|e| Label::new(e).id("start-paste-error").text_xs().text_color(danger)))
             .child(list)
+            .children(coming)
             .children(empty.then(|| div().pl(rems(0.5)).child(Caption::new("start-no-match", "No connection matches."))))
             .into_any_element()
     }
@@ -570,7 +580,7 @@ impl StartView {
             if crate::discovery::scanning_off() {
                 format!("{LOOKING_OFF} {WAYS}")
             } else {
-                format!("No databases found on this computer. {WAYS}")
+                NONE_FOUND.to_string()
             }
         });
         let new = if told { new_connection().outline() } else { new_connection().primary() };
@@ -600,11 +610,7 @@ impl Render for StartView {
             let d = d.read(cx);
             (d.progress().clone(), d.scans(), d.has_scanned(), d.is_first_run(), d.is_checking())
         });
-        if scans != self.scans {
-            self.scans = scans;
-            self.log_kept = None;
-            self.log_here = None;
-        }
+        self.scans = scans;
         let all = self.all_rows(cx);
         let standings: Vec<(Uuid, Standing)> = all.iter().map(|r| (r.profile.id, r.standing())).collect();
         let busy = progress.running || checking || all.iter().any(|r| r.state == State::SigningIn);
@@ -615,7 +621,7 @@ impl Render for StartView {
         let scanned = scanned || progress.done > 0 || progress.finished_at.is_some();
         let shown = scan_log::Shown {
             progress: &progress,
-            open: self.log_open(progress.running, wide),
+            open: self.log_open(progress.running, wide, progress.places.iter().any(|p| places::outcome(p, false).came == places::Came::Unread)),
             // Said of a scan, never of a run that reads nothing.
             first: first_run && (progress.running || progress.finished_at.is_some()),
             scanned,
@@ -630,7 +636,7 @@ impl Render for StartView {
         if Self::nothing(cx) {
             parts.push(self.render_nothing(told, cx));
         } else {
-            parts.push(self.render_list(all, cx));
+            parts.push(self.render_list(all, told, cx));
             parts.extend(self.saved_twice(cx));
         }
         parts.extend(find_dbeaver(cx));
@@ -801,7 +807,7 @@ mod tests {
             cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.fail_for_test(id, error, std::time::SystemTime::now(), cx)));
         };
         fail(cx, "password authentication failed for user \"app\"");
-        shows(cx, "Couldn’t connect: db.local refused the password", "Edit…");
+        shows(cx, "Couldn’t connect: db.local refused the password", "Enter password…");
         act(cx, window, |window, cx| window.click(part("-more"), cx));
         act(cx, window, |window, _| assert!(window.try_find("start-menu-tab").is_some(), "Go to tab is in the menu"));
         act(cx, window, |window, cx| window.press("escape", cx));
