@@ -545,6 +545,44 @@ pub fn no_literal(engine: Engine, type_name: &str, value: &str) -> bool {
         && ["BLOB", "RAW", "LONG", "LONG RAW"].iter().any(|t| base.eq_ignore_ascii_case(t))
 }
 
+/// A value in an INSERT handed to be run elsewhere (a file, the clipboard):
+/// [`literal_in`], and for Oracle no `&` in a string, which SQL*Plus and
+/// SQLcl take as a variable and replace or ask about.
+pub fn insert_literal(engine: Engine, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+    let written = literal_in(engine, type_name, value, style);
+    if engine == Engine::Oracle && written.contains('&') { without_ampersands(&written) } else { written }
+}
+
+/// Oracle literals with each `&` inside a string written apart: `\0026` in a
+/// `UNISTR` string, else the string cut around `CHR(38)` (`N'…'` stays so).
+/// Plain SQL, where `SET DEFINE OFF` would be one tool's own command.
+fn without_ampersands(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    // What the string being read was opened as.
+    let mut string: Option<(bool, bool)> = None;
+    while let Some(c) = chars.next() {
+        match (string, c) {
+            (None, '\'') => {
+                string = Some((out.ends_with("UNISTR("), out.ends_with('N')));
+                out.push(c);
+            }
+            (Some(_), '\'') if chars.peek() == Some(&'\'') => {
+                chars.next();
+                out.push_str("''");
+            }
+            (Some(_), '\'') => {
+                string = None;
+                out.push(c);
+            }
+            (Some((true, _)), '&') => out.push_str("\\0026"),
+            (Some((false, national)), '&') => out.push_str(if national { "' || CHR(38) || N'" } else { "' || CHR(38) || '" }),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// [`literal`] as the session of `style` reads it.
 pub fn literal_in(engine: Engine, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
     engine.dialect().literal(type_name, value, style)

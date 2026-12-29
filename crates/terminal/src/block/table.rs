@@ -170,7 +170,7 @@ impl Table {
         });
         // The database layer's literal for the column's type, when it is known.
         let value = |i: usize, v: Option<&str>| match (self.engine, self.types.get(i)) {
-            (Some(engine), Some(type_name)) => jnana_db::sql::literal(engine, type_name, v),
+            (Some(engine), Some(type_name)) => jnana_db::sql::insert_literal(engine, type_name, v, Default::default()),
             _ => v.map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''"))),
         };
         let inserts = self.rows.iter().enumerate().filter(|(i, _)| whole(*i)).map(|(_, row)| {

@@ -14,13 +14,17 @@
 
 use std::sync::Arc;
 
-use jnana_db::sql::{is_negative_zero, literal_in, no_literal, quote_ident};
+use jnana_db::sql::{insert_literal, is_negative_zero, no_literal, quote_ident};
 use jnana_db::{Column, Engine, LiteralStyle, ValueKind};
 
 use crate::logic::{csv_field, tsv_field};
 
 /// Rows per multi-row INSERT (PostgreSQL and MySQL).
 const INSERT_BATCH: usize = 500;
+
+/// The most text of one multi-row INSERT in a MySQL or MariaDB file; a row
+/// longer than that stands alone.
+const INSERT_TEXT: usize = 1 << 20;
 
 /// The table an INSERT targets when the result's source table is unknown.
 const FALLBACK_TABLE: &str = "exported_rows";
@@ -105,18 +109,21 @@ pub struct FormatOptions {
     pub crlf: bool,
     /// A line break after the last line, as files end.
     pub final_newline: bool,
+    /// A file another client runs later: its INSERTs say the character set
+    /// they are written in, and MySQL's stay under a packet's size.
+    pub script_file: bool,
 }
 
 impl Default for FormatOptions {
     fn default() -> Self {
-        Self { header: true, null_as_empty: false, crlf: false, final_newline: false }
+        Self { header: true, null_as_empty: false, crlf: false, final_newline: false, script_file: false }
     }
 }
 
 impl FormatOptions {
     /// A file: CRLF for CSV, a final line break, NULL as an empty CSV field.
     pub fn file(format: TextFormat) -> Self {
-        Self { header: true, null_as_empty: true, crlf: format == TextFormat::Csv, final_newline: true }
+        Self { header: true, null_as_empty: true, crlf: format == TextFormat::Csv, final_newline: true, script_file: true }
     }
 }
 
@@ -387,7 +394,7 @@ impl ResultRows {
                 // With an engine, the database layer's own literal for every
                 // type: a BIT, a geometry, a date are not their text.
                 .map(|(v, col)| match engine {
-                    Some(engine) => literal_in(engine, &col.type_name, v.as_deref(), self.style),
+                    Some(engine) => insert_literal(engine, &col.type_name, v.as_deref(), self.style),
                     None => sql_value(v.as_deref(), col.kind),
                 })
                 .collect();
@@ -395,7 +402,14 @@ impl ResultRows {
         };
         // A row holding a marker gets no INSERT: it would write the marker.
         let rows: Vec<_> = self.rows().filter(|row| self.unshown_in(row) == 0 && !self.unwritable_in(row)).collect();
-        let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 2);
+        let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 3);
+        // The file is UTF-8: a client set to another set would read its bytes
+        // as other letters, without a word.
+        match engine.filter(|_| options.script_file) {
+            Some(Engine::MySql) => lines.push("SET NAMES utf8mb4;".to_string()),
+            Some(Engine::Postgres) => lines.push("SET client_encoding = 'UTF8';".to_string()),
+            _ => {}
+        }
         let left = self.left_out();
         if left > 0 {
             let (n, were, they) = if left == 1 { ("1 row".to_string(), "was", "it") } else { (format!("{left} rows"), "were", "them") };
@@ -405,13 +419,29 @@ impl ResultRows {
             lines.extend(rows.into_iter().map(|row| format!("{head} {};", tuple(row))));
             return lines;
         }
-        for batch in rows.chunks(INSERT_BATCH) {
-            lines.push(head.clone());
-            for (i, row) in batch.iter().enumerate() {
-                let end = if i + 1 == batch.len() { ";" } else { "," };
-                lines.push(format!("  {}{end}", tuple(row)));
+        // MySQL and MariaDB refuse a statement over `max_allowed_packet`.
+        let most = if options.script_file && engine == Some(Engine::MySql) { INSERT_TEXT } else { usize::MAX };
+        let statement = |lines: &mut Vec<String>, batch: &mut Vec<String>| {
+            if batch.is_empty() {
+                return;
             }
+            lines.push(head.clone());
+            let last = batch.len() - 1;
+            lines.extend(batch.drain(..).enumerate().map(|(i, row)| format!("  {row}{}", if i == last { ";" } else { "," })));
+        };
+        let (mut batch, mut size) = (Vec::new(), head.len());
+        for row in rows {
+            let row = tuple(row);
+            // The row's line: its indent, comma and line end.
+            let line = row.len() + 4;
+            if batch.len() == INSERT_BATCH || size.saturating_add(line) > most {
+                statement(&mut lines, &mut batch);
+                size = head.len();
+            }
+            size = size.saturating_add(line);
+            batch.push(row);
         }
+        statement(&mut lines, &mut batch);
         lines
     }
 
@@ -865,7 +895,44 @@ mod tests {
             .with_source(Some("t".into()), Engine::Postgres);
         let sql = rows.render(TextFormat::SqlInsert, &FormatOptions::file(TextFormat::SqlInsert));
         assert_eq!(sql.matches("INSERT INTO").count(), 3);
-        assert_eq!(sql.matches(";\n").count(), 3);
+        // The three statements, after the file's character set line.
+        assert_eq!(sql.matches(";\n").count(), 4);
+        assert!(sql.starts_with("SET client_encoding = 'UTF8';\n"), "{sql}");
+    }
+
+    /// A file says its character set; the clipboard doesn't. A MySQL file's
+    /// statements stay near 1 MiB, a longer row alone.
+    #[test]
+    fn files_say_their_character_set_and_mysql_statements_stay_small() {
+        let rows = |engine, values: Vec<String>| {
+            let order = (0..values.len()).collect();
+            ResultRows::new(vec![Column::new("v", "text")], Arc::new(values.into_iter().map(|v| Some(v.into())).collect()), Arc::new(order))
+                .with_source(Some("t".into()), engine)
+        };
+        let file = FormatOptions::file(TextFormat::SqlInsert);
+        let one = |engine| rows(engine, vec!["a".into()]).render(TextFormat::SqlInsert, &file);
+        assert!(one(Engine::MySql).starts_with("SET NAMES utf8mb4;\nINSERT INTO"));
+        assert!(one(Engine::Oracle).starts_with("INSERT INTO"));
+        assert!(rows(Engine::MySql, vec!["a".into()]).render(TextFormat::SqlInsert, &opts()).starts_with("INSERT INTO"));
+        // Two of 400 KiB fit under 1 MiB, a third doesn't; 2 MiB goes alone.
+        let sizes = [400 << 10, 400 << 10, 400 << 10, 2 << 20, 1];
+        let sql = rows(Engine::MySql, sizes.iter().map(|n| "x".repeat(*n)).collect()).render(TextFormat::SqlInsert, &file);
+        let held: Vec<usize> = sql.split("INSERT INTO").skip(1).map(|s| s.matches("('x").count()).collect();
+        assert_eq!(held, [2, 1, 1, 1]);
+    }
+
+    /// SQL*Plus and SQLcl take `&` as a variable: an Oracle INSERT writes it
+    /// apart, in a file and copied alike.
+    #[test]
+    fn oracle_inserts_write_an_ampersand_so_no_tool_replaces_it() {
+        let one = |ty: &str, value: &str| {
+            ResultRows::new(vec![Column::new("V", ty)], Arc::new(vec![Some(value.into())]), Arc::new(vec![0]))
+                .with_source(Some("T".into()), Engine::Oracle)
+                .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() })
+        };
+        assert_eq!(one("VARCHAR2", "R&D's"), "INSERT INTO T VALUES ('R' || CHR(38) || 'D''s');");
+        assert_eq!(one("NVARCHAR2", "R&D"), "INSERT INTO T VALUES (N'R' || CHR(38) || N'D');");
+        assert_eq!(one("NVARCHAR2", "é&"), "INSERT INTO T VALUES (UNISTR('\\00E9\\0026'));");
     }
 
     #[test]
