@@ -121,21 +121,40 @@ impl ResultSet {
     }
 }
 
-/// The text of a cell whose value the driver has no decoder for.
+/// Starts a cell's text that stands in for its value: a noncharacter, which
+/// text from a server isn't meant to hold (one that does is refused, never
+/// written wrong). It is kept with the cell and never shown, copied, written
+/// or sent ([`stand_in_words`]).
+pub const STAND_IN: char = '\u{FDD0}';
+
+/// The stand-in for a value the driver has no decoder for.
 pub fn undecodable(what: &str) -> String {
-    format!("<undecodable {what}>")
+    format!("{STAND_IN}<undecodable {what}>")
 }
 
-/// The text of a cell whose value was not read (a LOB too large).
+/// The stand-in for a value that was not kept (a LOB too large, a long value
+/// past the result's budget).
 pub fn not_shown(what: &str) -> String {
-    format!("<not shown: {what}>")
+    format!("{STAND_IN}<not shown: {what}>")
 }
 
 /// Whether a cell's text stands in for a value instead of being it
-/// ([`undecodable`], [`not_shown`]): it can't be edited, used as a key or
-/// written out as the value.
-pub fn is_unshown(text: &str) -> bool {
-    (text.starts_with("<undecodable") || text.starts_with("<not shown: ")) && text.ends_with('>')
+/// ([`undecodable`], [`not_shown`]): it can't be edited, used as a key,
+/// compared or written out as the value.
+pub fn is_stand_in(text: &str) -> bool {
+    text.starts_with(STAND_IN)
+}
+
+/// A cell's text as it may leave Jnana: a stand-in without its mark.
+pub fn stand_in_words(text: &str) -> &str {
+    text.strip_prefix(STAND_IN).unwrap_or(text)
+}
+
+/// Whether `text`, given back as a value, is a stand-in's words (an agent
+/// reads them without the mark).
+pub fn quotes_stand_in(text: &str) -> bool {
+    let words = stand_in_words(text);
+    (words.starts_with("<undecodable") || words.starts_with("<not shown: ")) && words.ends_with('>')
 }
 
 /// What a backend's `execute` produced; rows went to the [`stream::Sink`].

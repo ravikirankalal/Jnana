@@ -187,13 +187,12 @@ fn placeholder(engine: Engine, columns: &[EditColumn], i: usize, v: Option<&str>
     Ok(p)
 }
 
-/// Whether a bind holds the grid's stand-in for a value instead of the value:
-/// a marker ([`crate::is_unshown`]), or bytes cut short (`0x4142…`). A plain
-/// character column may hold such words itself.
+/// Whether a bind holds the grid's stand-in for a value instead of the value
+/// ([`crate::is_stand_in`]), or bytes cut short as an agent is told them
+/// (`0x4142…`).
 fn stands_in(b: &Bind) -> bool {
     let Some(v) = b.value.as_deref() else { return false };
-    let characters = b.kind == ValueKind::Text && !b.type_name.to_ascii_uppercase().contains("CLOB");
-    (!characters && crate::is_unshown(v)) || (b.kind == ValueKind::Binary && v.ends_with('…'))
+    crate::is_stand_in(v) || (b.kind == ValueKind::Binary && v.ends_with('…'))
 }
 
 /// Whether a key of this type is matched by the text the server shows it as,
@@ -524,11 +523,11 @@ mod tests {
             let change = RowChange::Update { key: vec![Some(key.into())], values: vec![(1, Some(value.into()))] };
             matches!(edit_plan(engine, &t, &cols(ty), &[0], &[change]), Err(BindError::NotShown { .. }))
         };
-        assert!(refused(Engine::Oracle, "OBJECT", "1", "<undecodable POINT_T>"));
-        assert!(refused(Engine::Oracle, "CLOB", "1", "<not shown: CLOB of 9 characters>"));
-        assert!(refused(Engine::Oracle, "VARCHAR2", "<undecodable JSON>", "x"), "as a key");
+        assert!(refused(Engine::Oracle, "OBJECT", "1", &crate::undecodable("POINT_T")));
+        assert!(refused(Engine::Oracle, "CLOB", "1", &crate::not_shown("CLOB of 9 characters")));
+        assert!(refused(Engine::Oracle, "VARCHAR2", &crate::undecodable("JSON"), "x"), "as a key");
         assert!(refused(Engine::MySql, "BLOB", "1", "0x4142…"));
-        assert!(!refused(Engine::Oracle, "VARCHAR2", "1", "<undecodable JSON>"), "text may say anything");
+        assert!(!refused(Engine::Oracle, "VARCHAR2", "1", "<undecodable JSON>"), "text may say anything: it has no mark");
         assert!(!refused(Engine::MySql, "BLOB", "1", "0x4142"));
     }
 

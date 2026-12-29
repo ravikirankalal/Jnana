@@ -18,14 +18,23 @@ pub struct Table {
     pub types: Vec<String>,
     /// Row-major; `None` is NULL.
     pub rows: super::Shared<Vec<Vec<Option<String>>>>,
+    /// The cells (row, column) whose text in `rows` is the words of a
+    /// stand-in, not a value. The mark itself is not kept here: what a block
+    /// saves and copies is the words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stand_ins: Vec<(usize, usize)>,
 }
 
 impl Table {
     pub fn from_result(r: &jnana_db::ResultSet) -> Self {
         let columns = r.columns.iter().map(|c| c.name.clone()).collect();
         let types = r.columns.iter().map(|c| c.type_name.clone()).collect();
-        let rows = (0..r.row_count()).map(|i| r.row(i).iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();
-        Self { columns, types, rows }
+        let stand_ins = (0..r.row_count())
+            .flat_map(|i| r.row(i).iter().enumerate().filter(|(_, c)| c.as_deref().is_some_and(jnana_db::is_stand_in)).map(move |(j, _)| (i, j)))
+            .collect();
+        let rows: Vec<Vec<Option<String>>> =
+            (0..r.row_count()).map(|i| r.row(i).iter().map(|c| c.as_deref().map(|v| jnana_db::stand_in_words(v).to_string())).collect()).collect();
+        Self { columns, types, rows: rows.into(), stand_ins }
     }
 
     /// The rows as the grid's own result set (columns with their types).
@@ -37,7 +46,13 @@ impl Table {
     /// terminal's grid shows ten until "Show all").
     pub fn first_rows_result_set(&self, limit: usize) -> jnana_db::ResultSet {
         let columns = self.columns.iter().enumerate().map(|(i, n)| jnana_db::Column::new(n.clone(), self.types.get(i).cloned().unwrap_or_default())).collect();
-        let cells = self.rows.iter().take(limit).flat_map(|r| r.iter().map(|c| c.as_deref().map(Box::<str>::from))).collect();
+        // The grid asks what is a stand-in: give it its mark back.
+        let mut cells: Vec<Option<Box<str>>> = self.rows.iter().take(limit).flat_map(|r| r.iter().map(|c| c.as_deref().map(Box::<str>::from))).collect();
+        for &(row, column) in &self.stand_ins {
+            if let Some(Some(cell)) = (column < self.columns.len()).then(|| cells.get_mut(row * self.columns.len() + column)).flatten() {
+                *cell = format!("{}{cell}", jnana_db::STAND_IN).into();
+            }
+        }
         jnana_db::ResultSet { columns, cells, truncated: false }
     }
 
@@ -106,15 +121,18 @@ impl Table {
             .map(|(i, name)| {
                 let mut seen = std::collections::HashSet::new();
                 let mut nulls = 0;
-                for row in &self.rows {
+                // Two stand-ins are never known to be the same value.
+                let mut unshown = 0;
+                for (r, row) in self.rows.iter().enumerate() {
                     match row.get(i).and_then(|v| v.as_deref()) {
+                        Some(_) if self.stand_ins.contains(&(r, i)) => unshown += 1,
                         Some(v) => {
                             seen.insert(v);
                         }
                         None => nulls += 1,
                     }
                 }
-                ColumnSummary { name: name.clone(), distinct: seen.len(), nulls }
+                ColumnSummary { name: name.clone(), distinct: seen.len() + unshown, nulls }
             })
             .collect()
     }
@@ -132,14 +150,15 @@ impl Table {
     pub fn to_insert(&self, table: &str) -> String {
         let ident = |c: &str| if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') && !c.is_empty() { c.to_string() } else { format!("\"{}\"", c.replace('"', "\"\"")) };
         let cols = self.columns.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ");
-        self.rows
-            .iter()
-            .map(|row| {
-                let vals = row.iter().map(|v| v.as_deref().map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''")))).collect::<Vec<_>>().join(", ");
-                format!("INSERT INTO {table} ({cols}) VALUES ({vals});")
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        // A row holding a stand-in gets no INSERT: it would write its words.
+        let whole = |i: usize| !self.stand_ins.iter().any(|(row, _)| *row == i);
+        let left = self.rows.len() - (0..self.rows.len()).filter(|i| whole(*i)).count();
+        let note = (left > 0).then(|| format!("-- {left} row{} left out: a value could not be shown.", if left == 1 { " was" } else { "s were" }));
+        let inserts = self.rows.iter().enumerate().filter(|(i, _)| whole(*i)).map(|(_, row)| {
+            let vals = row.iter().map(|v| v.as_deref().map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''")))).collect::<Vec<_>>().join(", ");
+            format!("INSERT INTO {table} ({cols}) VALUES ({vals});")
+        });
+        note.into_iter().chain(inserts).collect::<Vec<_>>().join("\n")
     }
 
     pub fn to_markdown(&self) -> String {

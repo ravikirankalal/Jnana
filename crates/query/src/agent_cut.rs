@@ -9,9 +9,13 @@ use jnana_db::ValueKind;
 /// The most bytes of a binary value an agent is given.
 const AGENT_BYTES: usize = 512;
 
-/// `value` of a column of type `type_name` as an agent is told it. A cut value
-/// ends in `…`, so it is never written back as if it were whole.
+/// `value` of a column of type `type_name` as an agent is told it: a stand-in
+/// in its words, without the mark; a cut value ends in `…`, so it is never
+/// written back as if it were whole.
 pub fn cut_for_agent(type_name: &str, value: String) -> String {
+    if jnana_db::is_stand_in(&value) {
+        return jnana_db::stand_in_words(&value).to_string();
+    }
     let binary = ValueKind::from_type_name(type_name) == ValueKind::Binary
         || ["GEOMETRY", "VECTOR"].iter().any(|t| type_name.eq_ignore_ascii_case(t));
     if !binary {
@@ -44,5 +48,7 @@ mod tests {
         assert_eq!(cut_for_agent("BLOB", short.clone()), short);
         let text = "a".repeat(3_000);
         assert_eq!(cut_for_agent("TEXT", text.clone()), text);
+        let told = cut_for_agent("TEXT", jnana_db::not_shown("9000 characters of text"));
+        assert_eq!(told, "<not shown: 9000 characters of text>");
     }
 }

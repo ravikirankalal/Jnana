@@ -45,6 +45,10 @@ impl ResultsGrid {
         let mut found: HashMap<RowKey, usize> = HashMap::new();
         if !wanted.is_empty() {
             for row in 0..fetched {
+                // A stand-in is no key: two of them are never the same row.
+                if keys.iter().any(|&k| self.cell(row, k).is_some_and(jnana_db::is_stand_in)) {
+                    continue;
+                }
                 let key = key_of(&self.cells, width, &keys, row);
                 if wanted.contains(&key) {
                     found.insert(key, row);

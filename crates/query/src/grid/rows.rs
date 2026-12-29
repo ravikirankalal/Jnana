@@ -23,6 +23,9 @@ pub(super) fn sorted(cells: &[Option<Box<str>>], columns: &[jnana_db::Column], o
                 ColumnSort::Descending => order.sort_by(|a, b| compare_cells(at(*b, col), at(*a, col), kind)),
                 _ => order.sort_by(|a, b| compare_cells(at(*a, col), at(*b, col), kind)),
             }
+            // A stand-in is no value to order by: after all the others,
+            // either way up.
+            order.sort_by_key(|&r| at(r, col).is_some_and(jnana_db::is_stand_in));
         }
     }
 }
@@ -445,7 +448,7 @@ impl ResultsGrid {
         let struck = self.struck_rows();
         (0..self.row_count())
             .filter(|&r| self.data_row(r).is_none_or(|d| !struck.contains(&d)))
-            .map(|r| self.shown_value(r, c).unwrap_or_default())
+            .map(|r| self.shown_value(r, c).map(|v| jnana_db::stand_in_words(&v).to_string()).unwrap_or_default())
             .collect::<Vec<_>>()
             .join("\n")
     }

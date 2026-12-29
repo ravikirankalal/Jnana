@@ -218,7 +218,27 @@ fn table() -> Table {
         columns: vec!["id".into(), "name".into()],
         types: Vec::new(),
         rows: vec![vec![Some("1".into()), Some("a, \"b\"".into())], vec![Some("2".into()), None]].into(),
+        stand_ins: Vec::new(),
     }
+}
+
+/// A block keeps and copies a stand-in's words, never its mark, writes no
+/// INSERT of it, and gives the mark back to its grid.
+#[test]
+fn a_stand_in_leaves_a_block_without_its_mark() {
+    let result = jnana_db::ResultSet {
+        columns: vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("doc", "text")],
+        cells: vec![Some("1".into()), Some(jnana_db::not_shown("9000 characters of text").into()), Some("2".into()), Some("b".into())],
+        truncated: false,
+    };
+    let t = Table::from_result(&result);
+    let saved = serde_json::to_string(&t).expect("saved");
+    for text in [t.to_tsv(), t.to_csv(), t.to_raw(), t.to_json(), t.to_markdown(), t.to_insert("t"), saved] {
+        assert!(!text.contains(jnana_db::STAND_IN), "{text}");
+    }
+    let inserts = t.to_insert("t");
+    assert!(inserts.starts_with("-- 1 row was left out") && !inserts.contains("<not shown"), "{inserts}");
+    assert!(t.to_result_set().cell(0, 1).is_some_and(jnana_db::is_stand_in));
 }
 
 /// The terminal's grid gets only the first rows until "Show all".
@@ -434,7 +454,7 @@ fn the_copy_formats_and_the_header_toggle() {
     // Phase 19: the result's copy split button.
     let mut b = Block::new(1, String::new(), "select id, note from orders where id < 3;".into());
     b.statements = vec![b.input.clone()];
-    b.table = Some(Table { columns: vec!["id".into(), "note".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), Some("it's".into())], vec![Some("2".into()), None]].into() });
+    b.table = Some(Table { columns: vec!["id".into(), "note".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), Some("it's".into())], vec![Some("2".into()), None]].into(), stand_ins: Vec::new() });
     let r = |f| CopyPart::Result(f);
     assert_eq!(CopyFormat::default(), CopyFormat::Tsv, "TSV is the default");
     assert_eq!(b.copy_with(r(CopyFormat::Tsv), true), "id\tnote\n1\tit's\n2\t");
@@ -468,7 +488,7 @@ fn block_navigation() {
 }
 
 fn show_as_table() -> Table {
-    Table { columns: vec!["id".into(), "c".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]].into() }
+    Table { columns: vec!["id".into(), "c".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]].into(), stand_ins: Vec::new() }
 }
 
 #[test]

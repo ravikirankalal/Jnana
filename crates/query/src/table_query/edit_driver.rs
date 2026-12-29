@@ -577,7 +577,7 @@ impl ResultsControls {
     fn row_words(&self, sent: &Sent, cx: &App) -> Option<String> {
         let grid = self.edits.grid.as_ref()?.read(cx).delegate();
         let key = |row: usize| {
-            let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).unwrap_or_else(|| "NULL".into())).collect();
+            let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).map_or_else(|| "NULL".into(), |v| jnana_db::stand_in_words(&v).to_string())).collect();
             format!("Row {}", key.join(", "))
         };
         Some(match sent {

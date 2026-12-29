@@ -92,7 +92,7 @@ pub struct Report {
 /// Long values cut for reading, with their length.
 pub fn short(text: &str) -> String {
     let n = text.chars().count();
-    let text = text.replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t").replace('\0', "\\0");
+    let text = jnana_db::stand_in_words(text).replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t").replace('\0', "\\0");
     if n <= 100 { text } else { format!("{}… ({n} characters)", text.chars().take(100).collect::<String>()) }
 }
 

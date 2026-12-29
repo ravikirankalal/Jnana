@@ -114,14 +114,12 @@ impl FormatOptions {
     }
 }
 
-/// Whether a cell of `column` holds a stand-in instead of its value: a marker
-/// ([`jnana_db::is_unshown`]), or bytes cut short (`0x4142…`). A plain
-/// character column may hold such words itself (the database layer's rule for
-/// what it won't write back).
+/// Whether a cell of `column` holds a stand-in instead of its value
+/// ([`jnana_db::is_stand_in`]), or bytes cut short (`0x4142…`) as an agent is
+/// told them.
 pub(crate) fn unshown(column: &Column, value: Option<&str>) -> bool {
     let Some(v) = value else { return false };
-    let characters = column.kind == ValueKind::Text && !column.type_name.to_ascii_uppercase().contains("CLOB");
-    (!characters && jnana_db::is_unshown(v)) || (column.kind == ValueKind::Binary && v.ends_with('…'))
+    jnana_db::is_stand_in(v) || (column.kind == ValueKind::Binary && v.ends_with('…'))
 }
 
 /// What an agent is told when `n` of the values it was given are stand-ins.
@@ -291,10 +289,11 @@ impl ResultRows {
         out
     }
 
+    /// A cell as these text formats write it: a stand-in in its words.
     fn null<'a>(&self, value: Option<&'a str>, options: &FormatOptions) -> Option<&'a str> {
         match value {
             None if !options.null_as_empty => Some("NULL"),
-            v => v,
+            v => v.map(jnana_db::stand_in_words),
         }
     }
 
@@ -323,7 +322,7 @@ impl ResultRows {
         let count = self.len();
         for (i, row) in self.rows().enumerate() {
             let values = row.iter().enumerate().map(|(c, value)| {
-                let value = json_value(value.as_deref(), self.columns[c].kind);
+                let value = json_value(value.as_deref().map(jnana_db::stand_in_words), self.columns[c].kind);
                 if options.header { format!("{}: {value}", keys[c]) } else { value }
             });
             let body = values.collect::<Vec<_>>().join(", ");
@@ -806,7 +805,7 @@ mod tests {
     fn no_insert_writes_a_marker_and_other_formats_say_how_many_there_are() {
         let columns = vec![Column::new("id", "NUMBER"), Column::new("doc", "CLOB"), Column::new("note", "VARCHAR2")];
         let cells = vec![
-            Some("1".into()), Some("<not shown: CLOB of 9 characters>".into()), Some("a".into()),
+            Some("1".into()), Some(jnana_db::not_shown("CLOB of 9 characters").into()), Some("a".into()),
             Some("2".into()), Some("b".into()), Some("<undecodable JSON>".into()),
         ];
         let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1])).with_source(Some("T".into()), Engine::Oracle);
@@ -839,6 +838,26 @@ mod tests {
         };
         assert_eq!(rows(Engine::MySql).not_shown(TextFormat::Csv).as_deref(), Some("FLOAT values rounded, as the server shows them"));
         assert_eq!(rows(Engine::Oracle).not_shown(TextFormat::Csv), None);
+    }
+
+    /// The mark that makes a stand-in one leaves by no format, for Copy, Raw
+    /// or a file, and no INSERT writes a stand-in's words.
+    #[test]
+    fn no_format_writes_a_stand_ins_mark() {
+        let columns = vec![Column::new("id", "int4"), Column::new("doc", "text")];
+        let stand_in = jnana_db::not_shown("9000 characters of text");
+        let cells = vec![Some("1".into()), Some(stand_in.into()), Some("2".into()), Some("b".into())];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1])).with_source(Some("t".into()), Engine::Postgres);
+        for format in TextFormat::COPY_ORDER {
+            for options in [FormatOptions::default(), FormatOptions::file(format)] {
+                let text = rows.render(format, &options);
+                assert!(!text.contains(jnana_db::STAND_IN), "{format:?}: {text}");
+            }
+        }
+        assert!(!rows.render(TextFormat::SqlInsert, &opts()).contains("<not shown"));
+        assert_eq!(rows.not_shown(TextFormat::Csv).as_deref(), Some("1 value not shown"));
+        let told = rows.clone().for_an_agent().render(TextFormat::Tsv, &opts());
+        assert!(told.contains("<not shown: 9000 characters of text>") && !told.contains(jnana_db::STAND_IN), "{told}");
     }
 
     #[test]

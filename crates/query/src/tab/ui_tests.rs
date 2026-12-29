@@ -2492,12 +2492,13 @@ mod query_results {
     #[gpui_kit::test]
     fn a_copy_of_values_that_could_not_be_shown_says_so(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
-        let events = rows(0, "SELECT doc FROM t;", &[("doc", "CLOB")], &[&[Some("<not shown: CLOB of 9 characters>")], &[Some("a")]], false);
+        let stand_in = jnana_db::not_shown("CLOB of 9 characters");
+        let events = rows(0, "SELECT doc FROM t;", &[("doc", "CLOB")], &[&[Some(stand_in.as_str())], &[Some("a")]], false);
         tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
         vcx.run_until_parked();
         tab.update_in(&mut vcx, |t, window, cx| t.copy_results(Some(crate::TextFormat::SqlInsert), crate::tab::CopyScope::Remembered, window, cx));
         let text = vcx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-        assert!(text.contains("'a'") && !text.contains("<not shown"), "{text}");
+        assert!(text.contains("'a'") && !text.contains("<not shown") && !text.contains(jnana_db::STAND_IN), "{text}");
         let said = tab.read_with(&vcx, |t, _| t.copied.as_ref().map(|c| c.0.to_string()));
         assert_eq!(said.as_deref(), Some("Copied 1 row as SQL INSERT · 1 row left out, 1 value not shown"));
     }

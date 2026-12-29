@@ -722,7 +722,7 @@ impl ResultsControls {
             let key = row.map(|row| {
                 g.key_columns()
                     .iter()
-                    .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k))))
+                    .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k)).map(|v| jnana_db::stand_in_words(&v).to_string())))
                     .collect()
             });
             Some(RefusedChange {
@@ -922,7 +922,7 @@ impl ResultsControls {
         let key = g
             .key_columns()
             .iter()
-            .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k))))
+            .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k)).map(|v| jnana_db::stand_in_words(&v).to_string())))
             .collect();
         Some((key, g.column_name(col).unwrap_or_default().to_string()))
     }

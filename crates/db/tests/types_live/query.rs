@@ -3,7 +3,7 @@
 //!
 //! Not here: the SQL's shape (`jnana_db::sql::table_query`).
 
-use jnana_db::is_unshown;
+use jnana_db::is_stand_in;
 use jnana_db::sql::{Filter, FilterKind, FilterOp, TableQuery, table_query};
 
 use super::read::Shown;
@@ -47,7 +47,7 @@ pub async fn filters_and_sorts(f: &Fixture<'_>, read: &Shown, report: &mut Repor
     let offered = |op: FilterOp| kind.operators().contains(&Some(op));
     let filter = |op: FilterOp, v: &str| Filter::new("v", type_name.clone(), op, v);
     let present: Vec<(i64, &str)> =
-        read.values.iter().filter_map(|(id, v)| v.as_deref().filter(|v| !is_unshown(v)).map(|v| (*id, v))).collect();
+        read.values.iter().filter_map(|(id, v)| v.as_deref().filter(|v| !is_stand_in(v)).map(|v| (*id, v))).collect();
 
     // The server's word for what is NULL: a row of NULL fields is, too.
     match server_ids(f, "v IS NULL").await {

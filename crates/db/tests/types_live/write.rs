@@ -4,7 +4,7 @@
 //! Not here: reading (`read`), the export's INSERTs (`out`).
 
 use jnana_db::sql::{EditColumn, RowChange, TableRef, edit_plan};
-use jnana_db::{AppliedEdits, Column, MetaRequest, is_unshown};
+use jnana_db::{AppliedEdits, Column, MetaRequest, is_stand_in};
 
 use super::report::{Report, Way, short, shown as quoted};
 use super::read::Shown;
@@ -62,7 +62,7 @@ fn read_back(report: &mut Report, ty: &str, value: &str, applied: &AppliedEdits,
 pub async fn edits(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
     let ty = f.ty.label;
     let name = f.name();
-    let ids: Vec<i64> = read.values.iter().map(|(id, _)| *id).filter(|id| !read.value(*id).is_some_and(is_unshown)).collect();
+    let ids: Vec<i64> = read.values.iter().map(|(id, _)| *id).filter(|id| !read.value(*id).is_some_and(is_stand_in)).collect();
     for id in read.values.iter().map(|(id, _)| *id).filter(|id| !ids.contains(id)) {
         report.cant(ty, Way::Edit, f.label(id), "a value", "not shown, so it can't be written");
     }

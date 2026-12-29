@@ -420,7 +420,10 @@ impl ResultsGrid {
     /// Whether the rows here still begin with `cells`: false once a filter,
     /// a sort on the server or an edit has replaced them.
     pub(crate) fn holds(&self, cells: &[Option<Box<str>>]) -> bool {
-        self.cells.len() >= cells.len() && self.cells[..cells.len()] == *cells
+        // Two stand-ins are never known to be the same value.
+        self.cells.len() >= cells.len()
+            && self.cells[..cells.len()] == *cells
+            && !cells.iter().any(|c| c.as_deref().is_some_and(jnana_db::is_stand_in))
     }
 
     /// The first `max` rows as the server sent them, their columns and how
@@ -725,6 +728,22 @@ mod tests {
         assert_eq!(g.picked_rows(), [1, 2]);
         g.clear_picked();
         assert!(!g.is_picked(1));
+    }
+
+    /// A stand-in is no value: it sorts after the others either way up, find
+    /// doesn't match its words, and a copied column doesn't hold its mark.
+    #[test]
+    fn a_stand_in_sorts_last_is_not_found_and_copies_without_its_mark() {
+        let stand_in = jnana_db::not_shown("9000 characters of text");
+        let mut g = grid(&[[Some("1"), Some(stand_in.as_str())], [Some("2"), Some("zebra")], [Some("3"), Some("apple")]]);
+        for direction in [ColumnSort::Ascending, ColumnSort::Descending] {
+            g.sort = Some((1, direction));
+            g.apply_sort(1, direction);
+            assert_eq!(g.value(2, 0), Some("1"), "last");
+        }
+        g.set_find(Some("characters"));
+        assert!(g.find.as_ref().is_some_and(|f| f.is_empty()));
+        assert!(!g.column_text(1).contains(jnana_db::STAND_IN) && !g.row_tsv(2).contains(jnana_db::STAND_IN));
     }
 
     #[test]

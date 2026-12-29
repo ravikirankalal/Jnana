@@ -334,7 +334,7 @@ impl PartialOrd for Decimal<'_> {
 /// tab, a line break or a double quote is quoted, with its quotes doubled.
 /// NULL becomes an empty field.
 pub fn tsv_field(value: Option<&str>) -> String {
-    let Some(v) = value else { return String::new() };
+    let Some(v) = value.map(jnana_db::stand_in_words) else { return String::new() };
     if v.contains(['\t', '\n', '\r', '"']) {
         format!("\"{}\"", v.replace('"', "\"\""))
     } else {
@@ -352,7 +352,7 @@ pub fn tsv_row<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> String 
 /// string `""`, as PostgreSQL's COPY … CSV writes them, so the two stay
 /// apart (project owner, 5 Dec).
 pub fn csv_field(value: Option<&str>) -> String {
-    let Some(v) = value else { return String::new() };
+    let Some(v) = value.map(jnana_db::stand_in_words) else { return String::new() };
     if v.is_empty() || v.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", v.replace('"', "\"\""))
     } else {
@@ -361,8 +361,13 @@ pub fn csv_field(value: Option<&str>) -> String {
 }
 
 /// The text a cell is drawn with: its first line, with tabs as spaces, cut to
-/// `max_chars`. Returns `None` when the value needs no change.
+/// `max_chars`, a stand-in without its mark. Returns `None` when the value
+/// needs no change.
 pub fn display_text(value: &str, max_chars: usize) -> Option<String> {
+    if jnana_db::is_stand_in(value) {
+        let words = jnana_db::stand_in_words(value);
+        return Some(display_text(words, max_chars).unwrap_or_else(|| words.to_string()));
+    }
     let needs_change = value.len() > max_chars || value.contains(['\n', '\r', '\t']);
     if !needs_change {
         return None;
@@ -551,5 +556,14 @@ mod tests {
         assert_eq!(display_text("one\ntwo", 10).as_deref(), Some("one …"));
         assert_eq!(display_text("a\tb", 10).as_deref(), Some("a b"));
         assert_eq!(display_text("abcdefghijkl", 5).as_deref(), Some("abcde…"));
+    }
+
+    /// What the screen draws and a copy takes never holds a stand-in's mark.
+    #[test]
+    fn a_stand_ins_mark_is_not_drawn_or_copied() {
+        let stand_in = jnana_db::not_shown("x");
+        assert_eq!(display_text(&stand_in, 400).as_deref(), Some("<not shown: x>"));
+        assert_eq!(tsv_field(Some(&stand_in)), "<not shown: x>");
+        assert_eq!(csv_field(Some(&stand_in)), "<not shown: x>");
     }
 }

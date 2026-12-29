@@ -333,11 +333,15 @@ impl PgSession {
                         let cell = if raw.is_null() {
                             None
                         } else {
-                            let text: &str = row.try_get_unchecked(i).unwrap_or("<undecodable>");
-                            Some(match (*is_bool, text) {
+                            // Borrowed: this runs for every cell of every row.
+                            let text: std::borrow::Cow<'_, str> = match row.try_get_unchecked::<&str, _>(i) {
+                                Ok(text) => text.into(),
+                                Err(_) => crate::undecodable("value").into(),
+                            };
+                            Some(match (*is_bool, text.as_ref()) {
                                 (true, "t") => "true".into(),
                                 (true, "f") => "false".into(),
-                                _ => text.into(),
+                                (_, other) => other.into(),
                             })
                         };
                         sink.push(cell);

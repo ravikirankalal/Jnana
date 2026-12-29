@@ -166,6 +166,10 @@ pub async fn copy_out(session: &Arc<UserSession>, query: &str, format: &DataForm
     let Some(last) = results.into_iter().last() else { bail!("The query was not run.") };
     match last.outcome {
         Outcome::Rows(rs) => {
+            // A file is read back as values: words standing in for one would be.
+            if rs.cells.iter().any(|c| c.as_deref().is_some_and(crate::is_stand_in)) {
+                bail!("A value is too large to hold, so nothing was copied: select fewer rows or leave its column out.");
+            }
             let names: Vec<String> = rs.columns.iter().map(|c| c.name.clone()).collect();
             let data: Vec<Vec<Option<String>>> =
                 (0..rs.row_count()).map(|r| rs.row(r).iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();

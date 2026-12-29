@@ -133,7 +133,7 @@ impl ResultsControls {
             return table.selected_cell().map(|_| ("↵ edit · type to replace · arrows move".to_string(), "↵ edit · arrows".to_string()));
         };
         let null = if cfg!(target_os = "macos") { "⌘⇧N" } else { "Ctrl+Shift+N" };
-        let was: String = cell.was.as_deref().unwrap_or("NULL").chars().take(40).collect();
+        let was: String = cell.was.as_deref().map_or("NULL", jnana_db::stand_in_words).chars().take(40).collect();
         const KEYS: &str = "Tab right · ↵ below · Esc undo";
         const SHORT: &str = "Tab → · ↵ ↓ · Esc";
         // In several lines Enter still moves on; a break is typed with Alt.
@@ -343,7 +343,7 @@ impl ResultsControls {
         let (target, column, value) = self.edits.journal.wrong()?;
         let grid = self.edits.grid.as_ref()?.read(cx).delegate();
         let row = row_of(grid, target)?;
-        let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).unwrap_or_else(|| "NULL".into())).collect();
+        let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).map_or_else(|| "NULL".into(), |v| jnana_db::stand_in_words(&v).to_string())).collect();
         let why = grid.misfit(column, value.as_deref())?;
         Some(format!("Not committed. Row {}: {why}. Change it, or drop it.", key.join(", ")))
     }

@@ -160,7 +160,7 @@ impl ResultsControls {
                     drop(lease);
                     match gated {
                         Ok(Gated::Ran(results)) => match results.into_iter().next().map(|r| r.outcome) {
-                            Some(Outcome::Rows(rs)) => Ok(rs.cell(0, 0).map_or_else(|| "NULL".to_string(), str::to_string)),
+                            Some(Outcome::Rows(rs)) => Ok(rs.cell(0, 0).map_or("NULL", jnana_db::stand_in_words).to_string()),
                             Some(Outcome::Error(e) | Outcome::Unknown(e)) => Err(e),
                             _ => Err("The server returned no value.".to_string()),
                         },

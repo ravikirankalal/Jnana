@@ -128,7 +128,7 @@ pub async fn csv_and_json(f: &Fixture<'_>, report: &mut Report) {
         let id: i64 = rs.cell(r, 0).and_then(|i| i.parse().ok()).unwrap_or(-1);
         let got = parsed.get(r + 1).and_then(|row| row.get(1));
         match got {
-            Some(got) if got.as_deref() == rs.cell(r, 1) => report.ok(ty, Way::Csv),
+            Some(got) if got.as_deref() == rs.cell(r, 1).map(jnana_db::stand_in_words) => report.ok(ty, Way::Csv),
             got => report.differs(ty, Way::Csv, f.label(id), quoted(rs.cell(r, 1)), format!("{got:?}")),
         }
     }
@@ -144,7 +144,8 @@ pub async fn csv_and_json(f: &Fixture<'_>, report: &mut Report) {
     for r in 0..rs.row_count() {
         let id: i64 = rs.cell(r, 0).and_then(|i| i.parse().ok()).unwrap_or(-1);
         let got = parsed.get(r).and_then(|o| o.get("v"));
-        let want = rs.cell(r, 1);
+        // A file holds a stand-in's words, never its mark.
+        let want = rs.cell(r, 1).map(jnana_db::stand_in_words);
         let same = match (want, got) {
             (None, Some(g)) => g.is_null(),
             (Some(w), Some(serde_json::Value::String(g))) => g == w,

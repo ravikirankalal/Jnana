@@ -102,11 +102,11 @@ fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
         })
     } else if type_info.is_binary_string() || matches!(kind, "GEOMETRY" | "VECTOR") {
         // Bytes, not text: hex even when they happen to be valid UTF-8.
-        Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into())
+        Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| crate::undecodable("value")).into())
     } else {
         match row.try_get_unchecked::<&str, _>(i) {
             Ok(s) => Some(s.into()),
-            Err(_) => Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into()),
+            Err(_) => Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| crate::undecodable("value")).into()),
         }
     })
 }

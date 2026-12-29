@@ -70,7 +70,7 @@ fn shown_columns(keys: &[usize], rows: &[CardRow], total: usize) -> Vec<usize> {
 }
 
 fn cells(row: &CardRow, columns: &[usize]) -> Vec<DiffCell> {
-    let shared = |v: &Option<String>| v.clone().map(SharedString::from);
+    let shared = |v: &Option<String>| v.as_deref().map(|v| SharedString::from(jnana_db::stand_in_words(v).to_string()));
     columns
         .iter()
         .map(|&c| {

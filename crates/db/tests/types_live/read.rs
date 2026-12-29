@@ -3,7 +3,7 @@
 //!
 //! Not here: writing by edits (`write`), export (`out`).
 
-use jnana_db::{Column, MetaRequest, is_unshown};
+use jnana_db::{Column, MetaRequest, is_stand_in};
 
 use super::report::{Report, Way, short, shown as quoted};
 use super::run::Fixture;
@@ -42,7 +42,7 @@ pub async fn shown(f: &Fixture<'_>, variant: &str, report: &mut Report) -> Optio
         let value = format!("{} ({variant})", f.label(id));
         if got == want {
             report.ok(ty, Way::Shown);
-        } else if got.is_some_and(is_unshown) {
+        } else if got.is_some_and(is_stand_in) {
             report.cant(ty, Way::Shown, &value, quoted(want), quoted(got));
         } else {
             report.differs(ty, Way::Shown, &value, quoted(want), quoted(got));
@@ -62,7 +62,7 @@ pub async fn literals(f: &Fixture<'_>, variant: &str, read: &Shown, report: &mut
     let checks: Vec<(i64, String, String)> = read
         .values
         .iter()
-        .filter(|(_, v)| !v.as_deref().is_some_and(is_unshown))
+        .filter(|(_, v)| !v.as_deref().is_some_and(is_stand_in))
         .map(|(id, v)| {
             let literal = dialect.literal(&read.column.type_name, v.as_deref(), style);
             let condition = match v {

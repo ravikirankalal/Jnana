@@ -636,7 +636,7 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
-        self.data_col(col_ix).and_then(|c| self.shown_value(row_ix, c)).unwrap_or_default()
+        self.data_col(col_ix).and_then(|c| self.shown_value(row_ix, c)).map(|v| jnana_db::stand_in_words(&v).to_string()).unwrap_or_default()
     }
 
     fn visible_rows_changed(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {

@@ -4343,9 +4343,9 @@ fn live_oracle_values_not_decoded_say_so() {
             text_rows(rows(&r)),
             [
                 vec![
-                    Some("<undecodable JNANA_PT>"),
-                    Some("<undecodable JNANA_NUMS>"),
-                    Some("<undecodable XMLTYPE>"),
+                    Some(jnana_db::undecodable("JNANA_PT").as_str()),
+                    Some(jnana_db::undecodable("JNANA_NUMS").as_str()),
+                    Some(jnana_db::undecodable("XMLTYPE").as_str()),
                     Some("BFILENAME('DATA_PUMP_DIR', 'a.txt')"),
                     Some("[1.5,-2,0]"),
                 ],

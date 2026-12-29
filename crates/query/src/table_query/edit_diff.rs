@@ -107,7 +107,7 @@ impl ResultsControls {
         let mut names = vec![SharedString::from(keys.iter().map(|&k| name(k).to_string()).collect::<Vec<_>>().join(", "))];
         names.extend(columns.iter().map(|&c| name(c)));
         let by_agents = changed.iter().any(|(_, c)| c.agent.is_some());
-        let shared = |v: Option<String>| v.map(SharedString::from);
+        let shared = |v: Option<String>| v.map(|v| SharedString::from(jnana_db::stand_in_words(&v).to_string()));
         let mut table = DiffTable::new("edit-diff", names);
         for (row, change) in &changed {
             let row = *row;
@@ -123,7 +123,9 @@ impl ResultsControls {
                 .collect();
             let key = match key_said.iter().all(Option::is_none) {
                 true if new_row => DiffCell::Default,
-                _ => DiffCell::Same(Some(key_said.into_iter().map(|v| v.unwrap_or_else(|| "NULL".into())).collect::<Vec<_>>().join(", ").into())),
+                _ => DiffCell::Same(Some(
+                    key_said.into_iter().map(|v| v.map_or_else(|| "NULL".into(), |v| jnana_db::stand_in_words(&v).to_string())).collect::<Vec<_>>().join(", ").into(),
+                )),
             };
             let mut cells = vec![key];
             cells.extend(columns.iter().map(|&c| {
