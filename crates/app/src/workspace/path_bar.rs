@@ -41,6 +41,8 @@ impl Workspace {
         let theme = cx.theme().clone();
         let show_schema = target.is_none() && connected && (current.is_some() || !choices.is_empty());
         let table: Option<SharedString> = target.as_ref().map(|(_, name)| name.clone());
+        // Why the schema picked here isn't the one shown.
+        let schema_note = show_schema.then(|| ConnectionRegistry::global(cx).read(cx).schema_note(key)).flatten();
         let last = parts.len() - 1;
         let named = tab.read(cx).location_name().is_some();
         let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
@@ -148,6 +150,19 @@ impl Workspace {
                 .border_b_1()
                 .border_color(theme.border)
                 .child(path)
+                .children(schema_note.map(|said| {
+                    let full = said.clone();
+                    div()
+                        .id("path-schema-note")
+                        .test_support()
+                        .aria_label(said.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(said)
+                        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                }))
                 // A quiet word for a read-only connection, the reason on hover.
                 .children(read_only.map(|reason| {
                     div()

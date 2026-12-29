@@ -52,7 +52,7 @@ impl UserSession {
     }
 
     /// `task` goes on waiting for `sql`'s answer, which nobody uses.
-    fn keep_waiting_for<T: Send + 'static>(&self, sql: &str, task: tokio::task::JoinHandle<T>) {
+    pub(super) fn keep_waiting_for<T: Send + 'static>(&self, sql: &str, task: tokio::task::JoinHandle<T>) {
         let (sender, answered) = tokio::sync::watch::channel(());
         let token = Arc::new(());
         let abort = task.abort_handle();

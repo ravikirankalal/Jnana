@@ -37,6 +37,7 @@ mod stop;
 mod transactions;
 
 pub use edit_txn::{EditBy, EditFailure, EditFailureKind};
+pub use state::SchemaOwed;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};

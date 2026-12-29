@@ -11,6 +11,19 @@
 use super::outstanding::no_answer;
 use super::*;
 
+/// A schema switch that ended with the server still owing an answer:
+/// [`UserSession::settle_schema`] reads what came of it.
+#[derive(Debug)]
+pub struct SchemaOwed(String);
+
+impl std::fmt::Display for SchemaOwed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SchemaOwed {}
+
 impl UserSession {
     /// MySQL: whether autocommit is off on the session, so the next write
     /// opens a transaction: as the user last set it (`SET autocommit = 0`),
@@ -136,8 +149,22 @@ impl UserSession {
     /// reads the current schema back. Waits for a running statement first.
     /// The connection then stays pinned to the tab holding it (its schema
     /// is no longer the others').
+    ///
+    /// A switch the server doesn't answer within [`limits::SESSION_STEP`]
+    /// ends with an error and keeps the connection, and its transaction: the
+    /// statement is still at the server ([`super::outstanding`]), nothing
+    /// more is sent until it is answered, and [`UserSession::settle_schema`]
+    /// reads what came of it.
     pub async fn set_current_schema(&self, schema: &str) -> Result<()> {
         self.switch_schema(schema, true).await
+    }
+
+    /// After a switch ended with an error: waits for any answer still
+    /// outstanding, then reads which schema the session really has.
+    pub async fn settle_schema(&self) {
+        self.answered().await;
+        let _lock = self.run_lock.lock().await;
+        let _ = self.refresh_current_schema().await;
     }
 
     /// [`UserSession::set_current_schema`] for the connection's own choice
@@ -166,38 +193,45 @@ impl UserSession {
                 GateStop::Confirm(_) => Err(anyhow::anyhow!("Switching the schema needs a confirmation, so it was not run.")),
             };
         }
-        // Cutting it off closes the connection: only done when the session
-        // holds nothing of the user's that would go with it.
-        let holds = self.in_transaction() || self.state_pin().is_some();
-        // Stop ends this wait as it does a COMMIT's (`stop`): with a
-        // transaction open there is no clock on it.
-        let run = self.stoppable(self.run_one(&stmt, 0, Origin::Internal, gate::Source::Generated));
-        let result = if holds { Some(run.await) } else { tokio::time::timeout(limits::SESSION_STEP.get(), run).await.ok() };
-        let Some(result) = result else {
-            self.tracer.record(Origin::Internal, &stmt, Instant::now(), Err(no_answer()));
-            self.abort_outstanding();
-            let backend = self.backend();
-            crate::runtime().spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
-            });
-            self.set_aside(String::new());
-            // A new session starts on the server's default schema.
-            anyhow::bail!(
-                "The server didn’t answer within {} s, so the connection was closed and the schema is not switched.",
-                limits::SESSION_STEP.get().as_secs()
-            );
-        };
-        if let Outcome::Error(e) | Outcome::Unknown(e) = result.outcome {
-            return Err(anyhow::anyhow!(e));
+        if self.read_unanswered() {
+            anyhow::bail!("The server hasn’t answered an earlier statement yet, so the schema is not switched.");
         }
-        // The connection now differs from the others in the pool: it stays
+        // The connection then differs from the others in the pool: it stays
         // with the tab that switched it.
-        if pin && let Some(reason) = safety::session_pin(&stmt) {
-            self.actor.pin_state(reason);
+        let pinned = pin.then(|| safety::session_pin(&stmt)).flatten();
+        let Some(me) = self.shared.session(self.id) else { anyhow::bail!(SESSION_LOST) };
+        // A task of its own, so that a wait given up on leaves the statement
+        // to finish rather than cut off with the connection half read.
+        let (sql, reason) = (stmt.clone(), pinned.clone());
+        let mut run = crate::runtime().spawn(async move {
+            let result = me.run_one(&sql, 0, Origin::Internal, gate::Source::Generated).await;
+            if let Some(reason) = reason
+                && !matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_))
+            {
+                me.actor.pin_state(reason);
+            }
+            result
+        });
+        let Ok(result) = tokio::time::timeout(limits::SESSION_STEP.get(), &mut run).await else {
+            // It may still take effect.
+            if let Some(reason) = pinned {
+                self.actor.pin_state(reason);
+            }
+            self.tracer.record(Origin::Internal, &stmt, Instant::now(), Err(no_answer()));
+            let kept = if self.in_transaction() { "The connection and its open transaction are kept." } else { "The connection is kept." };
+            self.keep_waiting_for(&stmt, run);
+            return Err(anyhow::Error::new(SchemaOwed(format!(
+                "The server didn’t answer within {} s, so the schema is not switched yet. It switches if the server still answers. {kept}",
+                limits::SESSION_STEP.get().as_secs()
+            ))));
+        };
+        if let Outcome::Error(e) | Outcome::Unknown(e) = result?.outcome {
+            return Err(anyhow::anyhow!(e));
         }
         let _ = self.refresh_current_schema().await;
         if self.read_unanswered() {
-            anyhow::bail!("The schema was switched, but the server hasn’t answered when asked which it is now: the one shown may be out of date.");
+            let said = "The schema was switched, but the server hasn’t answered when asked which it is now: the one shown may be out of date.";
+            return Err(anyhow::Error::new(SchemaOwed(said.into())));
         }
         Ok(())
     }

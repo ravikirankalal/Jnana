@@ -189,19 +189,25 @@ fn connecting_ends_when_the_first_schema_read_is_not_answered() {
 }
 
 #[test]
-fn a_schema_switch_nothing_answers_ends_and_a_check_of_the_link_does_too() {
+fn a_schema_switch_nothing_answers_ends_and_keeps_the_transaction() {
     run(async {
         let (ice, p) = relay().await;
         let conn = open(p).await;
-        let s1 = conn.sessions().remove(0);
+        let s1 = begun(&conn).await;
+        let txn = s1.snapshot().txn.expect("open").id;
         limits::SESSION_STEP.set(Duration::from_secs(2));
         ice.freeze();
-        let switched = within(20, "switch", s1.set_current_schema("public")).await;
+        let switched = within(20, "switch", s1.set_current_schema("pg_catalog")).await;
         limits::SESSION_STEP.set(Duration::from_secs(20));
         let e = switched.expect_err("no answer");
-        assert!(e.to_string().contains("didn’t answer"), "{e}");
-        assert!(!within(10, "alive?", s1.check_alive()).await);
+        assert!(e.is::<jnana_db::SchemaOwed>() && e.to_string().contains("not switched yet"), "{e}");
+        assert_eq!(s1.snapshot().txn.map(|t| t.id), Some(txn), "kept");
+        assert_ne!(s1.current_schema().as_deref(), Some("pg_catalog"), "not known to be switched");
+        within(10, "the check of the link ends", s1.check_alive()).await;
         ice.thaw();
+        within(40, "the late answer", s1.settle_schema()).await;
+        assert_eq!(s1.current_schema().as_deref(), Some("pg_catalog"));
+        assert_eq!(s1.snapshot().txn.map(|t| t.id), Some(txn), "still the same one");
         within(40, "close", conn.close()).await;
     });
 }

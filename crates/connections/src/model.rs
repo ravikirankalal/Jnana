@@ -193,6 +193,9 @@ pub struct ConnectionRegistry {
     /// Each session's current schema as last announced, so a change found
     /// after a statement is announced once (`SessionSchemaChanged`).
     session_schemas: HashMap<SessionKey, Option<String>>,
+    /// What to say where a session's schema was picked, when the switch
+    /// failed or the server hasn't answered it.
+    schema_notes: HashMap<SessionKey, SharedString>,
     /// Each tab's title when it last borrowed a connection, for the
     /// waiting panel and "Last used by".
     tab_titles: HashMap<EntityId, SharedString>,
@@ -243,6 +246,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             schema_check: None,
             tasks: HashMap::new(),
             session_schemas: HashMap::new(),
+            schema_notes: HashMap::new(),
             tab_titles: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             fake_meta: HashMap::new(),
@@ -612,19 +616,55 @@ impl ConnectionRegistry {
     /// `SessionSchemaChanged` when done.
     pub fn set_current_schema(&mut self, key: SessionKey, schema: SharedString, cx: &mut Context<Self>) {
         let Some(user) = self.user_session(key) else { return };
+        self.schema_notes.remove(&key);
+        let want = schema.clone();
         // The connection's own choice: no tab holds it, so nothing pins.
         let fut = on_tokio(cx, async move { user.set_default_schema(&schema).await });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| this.schema_switched(key, want, result, cx));
+        })
+        .detach();
+    }
+
+    /// What to say where `key`'s schema was picked: why the last switch
+    /// didn't happen, or that the server hasn't answered it.
+    pub fn schema_note(&self, key: SessionKey) -> Option<SharedString> {
+        self.schema_notes.get(&key).cloned()
+    }
+
+    /// A switch of `key`'s schema to `want` ended with `result`. Announced
+    /// even when the server kept the old schema, so the menu shows what
+    /// really happened. One the server still owes an answer is waited for.
+    fn schema_switched(&mut self, key: SessionKey, want: SharedString, result: anyhow::Result<()>, cx: &mut Context<Self>) {
+        let user = self.user_session(key);
+        if let Err(e) = &result {
+            self.schema_notes.insert(key, format!("{e:#}").into());
+        }
+        self.announce_schema(key, cx);
+        let (Some(user), true) = (user, result.is_err_and(|e| e.is::<jnana_db::SchemaOwed>())) else { return };
+        let settled = on_tokio(cx, async move { user.settle_schema().await });
+        cx.spawn(async move |this, cx| {
+            settled.await;
             _ = this.update(cx, |this, cx| {
-                // Announced even when the server kept the old schema, so the
-                // menu shows what really happened.
-                let current = this.user_session(key).and_then(|u| u.current_schema());
-                this.session_schemas.insert(key, current);
-                cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
+                // Gone with its connection: nothing left to say.
+                let Some(user) = this.user_session(key) else { return };
+                if user.current_schema().as_deref() == Some(want.as_ref()) {
+                    this.schema_notes.remove(&key);
+                } else {
+                    this.schema_notes.insert(key, "The server has answered: the schema is not switched.".into());
+                }
+                this.announce_schema(key, cx);
             });
         })
         .detach();
+    }
+
+    fn announce_schema(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        let current = self.user_session(key).and_then(|u| u.current_schema());
+        self.session_schemas.insert(key, current);
+        cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
+        cx.notify();
     }
 
     /// Announces sessions whose current schema changed since last announced.
@@ -644,6 +684,7 @@ impl ConnectionRegistry {
         let mut announced: Vec<Uuid> = Vec::new();
         for (key, current) in changed {
             self.session_schemas.insert(key, current);
+            self.schema_notes.remove(&key);
             if !announced.contains(&key.connection) {
                 announced.push(key.connection);
                 cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
@@ -875,6 +916,7 @@ impl ConnectionRegistry {
         self.tasks.remove(&id);
         self.keychain_waits.remove(&id);
         self.session_schemas.retain(|k, _| k.connection != id);
+        self.schema_notes.retain(|k, _| k.connection != id);
         let had_session = self.sessions.contains_key(&id);
         let with_txn = self.projection.remove(id);
         let had_tabs = self.projection.connection(id).and_then(|c| c.pool.as_ref()).is_some_and(|p| p.busy() > 0 || !p.waiting.is_empty());
@@ -1128,18 +1170,16 @@ impl ConnectionRegistry {
     /// `SessionSchemaChanged` when done.
     pub fn set_schema_on(&mut self, lease: Lease, connection: Uuid, schema: SharedString, cx: &mut Context<Self>) {
         let key = SessionKey::new(connection, lease.id);
+        self.schema_notes.remove(&key);
+        let want = schema.clone();
         let fut = on_tokio(cx, async move {
             let r = lease.set_current_schema(&schema).await;
             drop(lease);
             r
         });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
-            _ = this.update(cx, |this, cx| {
-                let current = this.user_session(key).and_then(|u| u.current_schema());
-                this.session_schemas.insert(key, current);
-                cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
-            });
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| this.schema_switched(key, want, result, cx));
         })
         .detach();
     }
