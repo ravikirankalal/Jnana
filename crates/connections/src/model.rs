@@ -116,6 +116,23 @@ impl MetaSource {
         }
     }
 
+    /// Whether names are read before row estimates and sizes (MariaDB).
+    pub fn object_names_first(&self) -> bool {
+        match self {
+            MetaSource::Live(c) => c.object_names_first(),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.object_names_first(),
+        }
+    }
+
+    pub fn list_object_names(&self, r: jnana_db::MetaRequest) -> jnana_db::MetaTicket<Arc<Vec<jnana_db::DbObject>>> {
+        match self {
+            MetaSource::Live(c) => c.list_object_names(r),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.list_object_names(r),
+        }
+    }
+
     pub fn table_details_part(
         &self,
         schema: &str,

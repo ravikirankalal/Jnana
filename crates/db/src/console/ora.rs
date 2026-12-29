@@ -357,6 +357,10 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
     // A script's statement without `/` or `;` stays in the buffer.
     if script && !s.rest.trim().is_empty() {
         c.last = Some(s.rest.trim().to_string());
+        // An unclosed block (no `/`), string or comment is told.
+        if s.open != Open::None {
+            steps.push(Step::Error(super::UNCLOSED.into()));
+        }
     }
     steps
 }

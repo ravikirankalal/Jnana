@@ -102,6 +102,8 @@ impl std::error::Error for MetaError {}
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum MetaKey {
     Objects,
+    /// The objects without sizes, where sizes are slow to read.
+    ObjectNames,
     Columns(String, String),
     /// Every column of a schema (`None`: of every user schema).
     AllColumns(Option<String>),
@@ -832,6 +834,8 @@ pub struct FakeMeta {
     objects: Mutex<Vec<DbObject>>,
     /// Object lists answer at once, without waiting for a release.
     objects_ungated: std::sync::atomic::AtomicBool,
+    /// Sizes are read after the names ([`FakeMeta::set_names_first`]).
+    names_first: std::sync::atomic::AtomicBool,
     /// Object lists fail with this message ([`FakeMeta::fail_objects`]).
     objects_error: Arc<Mutex<Option<String>>>,
     /// Opening the session fails with this message ([`FakeMeta::fail_connect`]).
@@ -882,6 +886,7 @@ impl FakeMeta {
             release,
             objects: Mutex::default(),
             objects_ungated: Default::default(),
+            names_first: Default::default(),
             objects_error: Arc::default(),
             connect_error,
             lose_next: Arc::default(),
@@ -963,8 +968,30 @@ impl FakeMeta {
     /// Like `Connection::list_objects`: the objects set with [`FakeMeta::set_objects`].
     pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
         let out = MetaOutput::Objects(Arc::new(self.objects.lock().clone()));
-        let at_once = self.objects_ungated.load(std::sync::atomic::Ordering::SeqCst) || self.objects_error.lock().is_some();
+        // With names first, this is the slow read: it waits for the release.
+        let ungated = self.objects_ungated.load(std::sync::atomic::Ordering::SeqCst) && !self.object_names_first();
+        let at_once = ungated || self.objects_error.lock().is_some();
         self.job(MetaKey::Objects, "objects".into(), r, out, at_once, |o| match o {
+            MetaOutput::Objects(v) => Some(v),
+            _ => None,
+        })
+    }
+
+    /// A server whose sizes are read after its names (MariaDB).
+    pub fn set_names_first(&self, first: bool) {
+        self.names_first.store(first, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Like `Connection::object_names_first`.
+    pub fn object_names_first(&self) -> bool {
+        self.names_first.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Like `Connection::list_object_names`.
+    pub fn list_object_names(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
+        let names = self.objects.lock().iter().map(|o| DbObject { row_estimate: None, size_bytes: None, ..o.clone() }).collect();
+        let at_once = self.objects_ungated.load(std::sync::atomic::Ordering::SeqCst) || self.objects_error.lock().is_some();
+        self.job(MetaKey::ObjectNames, "object names".into(), r, MetaOutput::Objects(Arc::new(names)), at_once, |o| match o {
             MetaOutput::Objects(v) => Some(v),
             _ => None,
         })
@@ -979,7 +1006,7 @@ impl FakeMeta {
     fn job<T>(&self, key: MetaKey, label: String, req: MetaRequest, out: MetaOutput, at_once: bool, map: fn(MetaOutput) -> Option<T>) -> MetaTicket<T> {
         let started = self.started.clone();
         let rx = self.release.subscribe();
-        let objects = matches!(key, MetaKey::Objects);
+        let objects = matches!(key, MetaKey::Objects | MetaKey::ObjectNames);
         let keys_error = match key {
             MetaKey::ForeignKeys(_) => Some(self.keys_error.clone()),
             MetaKey::Columns(..) | MetaKey::AllColumns(_) => Some(self.columns_error.clone()),

@@ -96,6 +96,26 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME";
             .collect())
     }
 
+    /// The same list from the names and kinds alone: MariaDB answers them
+    /// from the directory and the `.frm` files, opening no table.
+    pub(crate) async fn list_object_names(&self, tracer: &Tracer) -> Result<Vec<DbObject>> {
+        let sql = "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+ORDER BY TABLE_SCHEMA, TABLE_NAME";
+        let rows = self.meta_query(sql, tracer).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| DbObject {
+                schema: r[0].clone().unwrap_or_default(),
+                name: r[1].clone().unwrap_or_default(),
+                kind: if r[2].as_deref() == Some("VIEW") { ObjectKind::View } else { ObjectKind::Table },
+                row_estimate: None,
+                size_bytes: None,
+            })
+            .collect())
+    }
+
     pub(crate) async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::MySql), quote_literal(table, Engine::MySql));
         let sql = format!(

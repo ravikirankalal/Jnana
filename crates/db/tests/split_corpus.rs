@@ -74,5 +74,7 @@ fn nothing_of_an_unclosed_block_is_sent() {
         (Engine::Oracle, "WITH FUNCTION f RETURN NUMBER IS BEGIN DELETE FROM t; COMMIT;"),
     ] {
         assert_eq!(sent(engine, script), Vec::<String>::new(), "{script}");
+        let steps = Console::new(engine).parse_script(script);
+        assert!(matches!(steps.as_slice(), [Step::Error(said)] if said.starts_with("Not sent:")), "{script}: {steps:?}");
     }
 }

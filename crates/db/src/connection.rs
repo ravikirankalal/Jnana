@@ -836,6 +836,39 @@ impl Connection {
         self.shared.meta.submit(key, r, work, map)
     }
 
+    /// Whether a list of objects is worth reading in two steps: MariaDB
+    /// opens every table to say its rows and size, so its names come first
+    /// ([`Connection::list_object_names`]).
+    pub fn object_names_first(&self) -> bool {
+        self.profile.engine == Engine::MySql && self.info.version.contains("MariaDB")
+    }
+
+    /// [`Connection::list_objects`] without row estimates and sizes, from
+    /// what opens no table. Only where [`Connection::object_names_first`]
+    /// says so; elsewhere it is the whole list.
+    pub fn list_object_names(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
+        if !self.object_names_first() {
+            return self.list_objects(r);
+        }
+        self.submit(
+            meta::MetaKey::ObjectNames,
+            r,
+            |b, t| {
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::MySql(m) => m.list_object_names(&t).await?,
+                        _ => Vec::new(),
+                    };
+                    Ok(meta::MetaOutput::Objects(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::Objects(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
     /// Tables, views and materialized views outside system schemas.
     pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
         self.submit(
