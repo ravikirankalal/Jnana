@@ -64,6 +64,18 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 - The speed numbers of round 4 are written down here, and the release candidate is no slower.
 - One week of the user's own daily use without a new serious defect.
 
+## Decided by the user
+
+29 Dec 2026, "all as suggested":
+
+1. Trying something again is "Try again" everywhere (not Retry, Look again).
+2. The panel under the editor is the "results panel" everywhere.
+3. "Show rows" and "Show schema" everywhere (not Preview rows, Open rows, Open schema).
+4. "Look for databases", then "Look again" everywhere (not Scan, Find on this computer, Finding databases).
+5. A small Cancel beside "Connecting to …" in the connection header.
+6. ⇧F10 opens the right-click menu everywhere.
+7. Sessions keep the server's time zone, unless the connection sets one. Jnana sets none by itself.
+
 ## Findings
 
 | # | Round | Area | Database | What | Weight | State |
