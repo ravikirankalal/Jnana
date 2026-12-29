@@ -262,9 +262,12 @@ impl Shared {
             // Beside a tunnel whose last hop says nothing, a second one is
             // built for the new session and those after it.
             let asked = self.transport.read().tunnel.as_ref().map(|t| t.answers());
-            match asked {
-                Some(answer) if !answer.await => {}
-                _ => return Ok(()),
+            let silent = match asked {
+                Some(answer) => !answer.await,
+                None => false,
+            };
+            if !silent {
+                return Ok(());
             }
         }
         let t = connect::establish_transport(&self.profile, progress).await?;
