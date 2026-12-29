@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use crate::common::*;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{TestAppContext, px, size};
 use jnana_db::{RunHandle, SessionId};
 use jnana_ui::intent::{Intent, TabTarget};
