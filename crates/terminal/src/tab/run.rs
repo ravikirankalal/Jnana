@@ -616,6 +616,10 @@ async fn run_file(
                         }
                     }
                     lines.extend(summary.lines().map(Line::out));
+                    // Said under the count, to the person and to an agent alike.
+                    if !c.rounded.is_empty() {
+                        lines.push(Line::new(LineKind::Note, format!("{}: {}", jnana_db::FLOAT_ROUNDED, c.rounded.join(", "))));
+                    }
                     push(this, id, lines, Mark::Ok, cx)?;
                 }
                 Ok(Gated::NeedsConfirmation(c)) => {

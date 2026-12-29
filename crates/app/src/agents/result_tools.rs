@@ -151,7 +151,12 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let block = cx.update(|cx| block_id.and_then(|id| tab.read(cx).block_by_id(id)).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
     let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
     let rows = std::fs::File::open(&path).and_then(|f| data_rows(BufReader::new(f), tsv)).ok();
-    let mut out = export_answer(step, done, &path.display().to_string(), bytes, rows, block.as_ref());
+    // What the block says of values written rounded, column names and all.
+    let rounded = cx.update(|cx| {
+        let b = block_id.and_then(|id| tab.read(cx).block_by_id(id))?;
+        b.lines.iter().find(|l| l.text.starts_with(jnana_db::FLOAT_ROUNDED)).map(|l| l.text.clone())
+    });
+    let mut out = export_answer(step, done, &path.display().to_string(), bytes, rows, block.as_ref(), rounded.as_deref());
     // The file's transaction (no writes) is still open: said, with how to
     // end it.
     if let Some(mut txn) = file_txn {
@@ -167,7 +172,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
 /// `export`'s answer in Jnana's words (never the server's "Query OK…"):
 /// `exported_rows`, `path`, `bytes`; a 0-row export says why it may be
 /// empty; a failed one gives the block's error.
-fn export_answer(step: u32, done: bool, path: &str, bytes: Option<u64>, rows: Option<usize>, block: Option<&Value>) -> Value {
+fn export_answer(step: u32, done: bool, path: &str, bytes: Option<u64>, rows: Option<usize>, block: Option<&Value>, rounded: Option<&str>) -> Value {
     let mut out = json!({
         "step": step,
         "running": !done,
@@ -185,6 +190,9 @@ fn export_answer(step: u32, done: bool, path: &str, bytes: Option<u64>, rows: Op
         out["warning"] = json!("0 rows exported: the query found none in your terminal's session. Rows written but not committed in another session (a file tab, another terminal) aren't seen there.");
     } else {
         out["status"] = json!(if done { "done" } else { "running" });
+        if let Some(rounded) = rounded {
+            out["warning"] = json!(rounded);
+        }
     }
     out
 }
@@ -239,7 +247,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "export",
-            "description": "Runs a query again in your terminal (opened when you have none) and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. A single value over 256 MiB (or one that can't be read) fails the export, naming its column, and no file is written. Give sql, block to export what one of your blocks ran, or file + statement for a statement of a file tab (refused with transaction_open while that file's transaction is open: your terminal's session can't see its uncommitted rows). Returns status (done, empty, failed, running), exported_rows, path and bytes; 0 rows comes with a warning.",
+            "description": "Runs a query again in your terminal (opened when you have none) and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. A single value over 256 MiB (or one that can't be read) fails the export, naming its column, and no file is written. Give sql, block to export what one of your blocks ran, or file + statement for a statement of a file tab (refused with transaction_open while that file's transaction is open: your terminal's session can't see its uncommitted rows). Returns status (done, empty, failed, running), exported_rows, path and bytes; 0 rows, and values written rounded (MySQL and MariaDB FLOAT), come with a warning.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" },
                 "file": { "type": ["integer", "string"], "description": "Instead of sql: a file tab (handle f1, id, path or title)." },
@@ -294,10 +302,13 @@ mod tests {
         assert_eq!(super::data_rows("id,note\n1,a\n2,\"x\ny\"\n".as_bytes(), false).unwrap(), 2);
         assert_eq!(super::data_rows("id\tnote\n".as_bytes(), true).unwrap(), 0);
         let block = json!({ "block": 4, "error": null, "output": "Query OK, 3 rows affected" });
-        let out = super::export_answer(2, true, "/x/orders.csv", Some(40), Some(3), Some(&block));
+        let rounded = "FLOAT values rounded, as the server shows them: price";
+        let told = super::export_answer(2, true, "/x/orders.csv", Some(40), Some(3), Some(&block), Some(rounded));
+        assert_eq!(told["warning"], rounded);
+        let out = super::export_answer(2, true, "/x/orders.csv", Some(40), Some(3), Some(&block), None);
         assert_eq!((out["exported_rows"].as_u64(), out["status"].as_str(), out["block"].as_u64()), (Some(3), Some("done"), Some(4)));
         assert!(!out.to_string().contains("Query OK"));
-        let empty = super::export_answer(2, true, "/x/orders.csv", Some(8), Some(0), Some(&block));
+        let empty = super::export_answer(2, true, "/x/orders.csv", Some(8), Some(0), Some(&block), None);
         assert_eq!(empty["status"], "empty");
         assert!(empty["warning"].as_str().unwrap().contains("0 rows"));
     }

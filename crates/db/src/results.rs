@@ -145,6 +145,15 @@ pub fn is_stand_in(text: &str) -> bool {
     text.starts_with(STAND_IN)
 }
 
+/// What is said of values written from a column [`rounded_by_server`].
+pub const FLOAT_ROUNDED: &str = "FLOAT values rounded, as the server shows them";
+
+/// Whether the server sends this column's values rounded: a MySQL or MariaDB
+/// `FLOAT`, shown to six digits.
+pub fn rounded_by_server(engine: Engine, type_name: &str) -> bool {
+    engine == Engine::MySql && type_name.eq_ignore_ascii_case("FLOAT")
+}
+
 /// A cell's text as it may leave Jnana: a stand-in without its mark.
 pub fn stand_in_words(text: &str) -> &str {
     text.strip_prefix(STAND_IN).unwrap_or(text)

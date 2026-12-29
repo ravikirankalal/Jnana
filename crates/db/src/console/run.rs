@@ -15,7 +15,7 @@ use crate::gate::{Gated, RunRequest};
 use crate::sql::quote_literal_standard as lit;
 use crate::{
     Column, Engine, MoreResult, Origin, Outcome, ResultSet, SessionBackend, StreamEvent, StreamOutcome, UserSession,
-    is_stand_in, stand_in_words,
+    is_stand_in, rounded_by_server, stand_in_words,
 };
 
 /// Rows a description reads at most.
@@ -150,6 +150,9 @@ pub(crate) fn notice_lines(notices: &[crate::Notice]) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Copied {
     pub rows: u64,
+    /// The columns whose values the server sent rounded
+    /// ([`crate::rounded_by_server`]).
+    pub rounded: Vec<String>,
     pub elapsed: Duration,
 }
 
@@ -167,7 +170,7 @@ pub async fn copy_out<W: Write + Send>(
     mut open: impl FnMut() -> std::io::Result<W> + Send,
 ) -> Result<Gated<(Copied, W)>> {
     let query = query.trim().trim_end_matches(';').trim();
-    let mut file = CopyFile { format, out: None, names: Vec::new() };
+    let mut file = CopyFile { format, engine: session.engine(), out: None, names: Vec::new(), floats: Vec::new() };
     // One chunk waits at most: with large values, about two are held.
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let (handle, done) = session.start_export(query, req, tx);
@@ -230,14 +233,18 @@ pub async fn copy_out<W: Write + Send>(
         }
     }
     out.flush()?;
-    Ok(Gated::Ran((Copied { rows: rows as u64, elapsed: summary.elapsed }, out)))
+    let rounded = file.floats.iter().filter(|(_, seen)| *seen).map(|(i, _)| file.names[*i].clone()).collect();
+    Ok(Gated::Ran((Copied { rows: rows as u64, rounded, elapsed: summary.elapsed }, out)))
 }
 
 /// The file [`copy_out`] is writing.
 struct CopyFile<'a, W> {
     format: &'a DataFormat,
+    engine: Engine,
     out: Option<W>,
     names: Vec<String>,
+    /// The columns the server rounds, and whether a value was written.
+    floats: Vec<(usize, bool)>,
 }
 
 impl<W: Write> CopyFile<'_, W> {
@@ -245,6 +252,7 @@ impl<W: Write> CopyFile<'_, W> {
     fn begin(&mut self, columns: &[Column], out: std::io::Result<W>) -> Result<()> {
         let mut out = out?;
         self.names = columns.iter().map(|c| c.name.clone()).collect();
+        self.floats = (0..columns.len()).filter(|&i| rounded_by_server(self.engine, &columns[i].type_name)).map(|i| (i, false)).collect();
         let header = if self.format.header == Header::Names { Header::Skip } else { self.format.header };
         let head = write_records(&self.names, &[], &DataFormat { header, ..self.format.clone() });
         out.write_all(head.as_bytes())?;
@@ -263,6 +271,9 @@ impl<W: Write> CopyFile<'_, W> {
                 self.names[i % width],
                 stand_in_words(value)
             );
+        }
+        for (i, seen) in &mut self.floats {
+            *seen = *seen || cells.chunks(width).any(|row| row.get(*i).is_some_and(Option::is_some));
         }
         // Straight to the file, so a large value isn't copied first.
         let mut out = BufWriter::new(out);

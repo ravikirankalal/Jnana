@@ -246,9 +246,8 @@ impl ResultRows {
     /// Whether a value written is a MySQL `FLOAT`, which the server shows
     /// rounded to six digits: what is written is what was shown.
     fn rounded(&self) -> bool {
-        let float = |c: &Column| c.type_name.eq_ignore_ascii_case("FLOAT");
-        self.engine == Some(Engine::MySql)
-            && self.columns.iter().any(float)
+        let float = |c: &Column| self.engine.is_some_and(|e| jnana_db::rounded_by_server(e, &c.type_name));
+        self.columns.iter().any(float)
             && self.rows().any(|row| row.iter().zip(&self.columns).any(|(v, c)| v.is_some() && float(c)))
     }
 
@@ -266,7 +265,7 @@ impl ResultRows {
             told.push(format!("{n} value{} not shown", if n == 1 { "" } else { "s" }));
         }
         if self.rounded() {
-            told.push("FLOAT values rounded, as the server shows them".to_string());
+            told.push(jnana_db::FLOAT_ROUNDED.to_string());
         }
         let nulls = if format == TextFormat::Json { self.json_nulls() } else { 0 };
         if nulls > 0 {
