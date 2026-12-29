@@ -317,7 +317,10 @@ pub fn encode_oracle_number(value: &str) -> Result<Vec<u8>> {
     }
 
     // Adjust for odd exponent
-    let prepend_zero = decimal_point_index % 2 == 1;
+    // jnana patch 44: odd below zero too (`-3 % 2` is -1): 0.05 was sent
+    // as 0.5, and every number with an odd count of zeros after its point as
+    // ten times itself.
+    let prepend_zero = decimal_point_index.rem_euclid(2) == 1;
     if prepend_zero && !digits.is_empty() {
         digits.push(0);
         decimal_point_index += 1;
@@ -407,6 +410,22 @@ mod tests {
         let num = decode_oracle_number(&data).unwrap();
         assert_eq!(num.value, "1.5");
         assert!(!num.is_integer);
+    }
+
+    /// jnana patch 44. A NUMBER is pairs of digits, base 100, after an
+    /// exponent byte of 192 plus the power of 100: a number with an odd count
+    /// of zeros after its point starts with a pair below ten.
+    #[test]
+    fn small_numbers_keep_their_place() {
+        let encoded = |v: &str| encode_oracle_number(v).unwrap();
+        assert_eq!(encoded("0.5"), [192, 51]);
+        assert_eq!(encoded("0.05"), [192, 6]);
+        assert_eq!(encoded("-0.05"), [63, 96, 102]);
+        assert_eq!(encoded("0.0001"), [191, 2]);
+        assert_eq!(encoded("1e-130"), [128, 2]);
+        for v in ["0.05", "0.0001", "0.000123", "-0.0005"] {
+            assert_eq!(decode_oracle_number(&encoded(v)).unwrap().value, v);
+        }
     }
 
     #[test]
