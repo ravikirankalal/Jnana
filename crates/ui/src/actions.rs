@@ -111,6 +111,9 @@ actions!(
         /// focus in Connections, Database, Scripts or the Agent panel; in
         /// the open field, selects its text). The panel answers.
         FocusPanelFilter,
+        /// ⇧F10: the right-click menu of the item that has the keyboard, at
+        /// the item. The item's owner answers ([`crate::ItemAnchor`]).
+        OpenContextMenu,
         /// Turn the table tab's edit mode on or off (no default key).
         ToggleEditMode,
         /// The connection before (after) the current one in the switcher's
@@ -281,6 +284,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Queries everywhere, a query tab and a terminal included.
         key_binding(SHOW_HISTORY_KEYS, Box::new(ShowHistory), None, cx),
         key_binding("secondary-shift-w", Box::new(CloseWindow), None, cx),
+        // A terminal's and Activity's blocks bind it to their own menu, in
+        // their deeper contexts.
+        key_binding("shift-f10", Box::new(OpenContextMenu), None, cx),
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
         key_binding("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
@@ -456,6 +462,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Save all", Box::new(SaveAll), None),
         ("Close tab", Box::new(CloseTab), None),
         ("Close window", Box::new(CloseWindow), None),
+        ("Open the selected item’s menu", Box::new(OpenContextMenu), None),
         // The editor's own search: the kit binds it in its inputs.
         ("Find in SQL", Box::new(gpui_kit::component::input::Search), Some("Input")),
         ("Filter panel", Box::new(FocusPanelFilter), Some(PANEL_FILTER_SCOPES[0])),

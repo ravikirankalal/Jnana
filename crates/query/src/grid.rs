@@ -291,6 +291,11 @@ pub struct ResultsGrid {
     header_menu: Option<HeaderMenu>,
     /// The data column whose column menu (the controls') is open.
     menu_column: Option<usize>,
+    /// The selected cell (row, table column), and where its row and its
+    /// column's header are drawn, for ⇧F10.
+    key_cell: Option<(usize, usize)>,
+    key_row: jnana_ui::ItemAnchor,
+    key_col: jnana_ui::ItemAnchor,
     /// No filter can be added: a tab opened on kept rows has none to run.
     pub(crate) filterless: bool,
     /// The focus of the last header menu opened here: the grid stays live
@@ -307,6 +312,16 @@ pub struct ResultsGrid {
 }
 
 impl ResultsGrid {
+    /// The table's selection, as its events say it.
+    pub(crate) fn keyboard_on(&mut self, cell: Option<(usize, usize)>) {
+        self.key_cell = cell;
+    }
+
+    /// Where the selected cell's row and column are, for its menu.
+    pub(crate) fn cell_anchors(&self) -> (jnana_ui::ItemAnchor, jnana_ui::ItemAnchor) {
+        (self.key_row.clone(), self.key_col.clone())
+    }
+
     pub fn new(rs: ResultSet, window: &mut Window, cx: &App) -> Self {
         let mut grid = Self::from_result(rs);
         let cells = grid.cells.clone();
@@ -357,6 +372,9 @@ impl ResultsGrid {
             hovered_header: None,
             header_menu: None,
             menu_column: None,
+            key_cell: None,
+            key_row: Default::default(),
+            key_col: Default::default(),
             filterless: false,
             menu_focus: Rc::default(),
             live: true,

@@ -94,8 +94,18 @@ impl ScriptsView {
                     .on_action(cx.listener(Self::on_open_script))
                     .on_action(cx.listener(Self::on_rename))
                     .on_action(cx.listener(Self::on_trash))
+                    // ⇧F10: the selected row's menu.
+                    .on_action({
+                        let anchor = self.menu_anchor.clone();
+                        move |_: &jnana_ui::actions::OpenContextMenu, window, cx| {
+                            anchor.open_menu(window, cx);
+                        }
+                    })
                     .child(
-                        Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, &tree, ix, entry, selected, cx))
+                        Tree::new(&self.tree, {
+                            let anchor = self.menu_anchor.clone();
+                            move |ix, entry, selected, _, cx| anchor.mark(render_row(&weak, &tree, ix, entry, selected, cx), selected)
+                        })
                             .context_menu(move |_, entry, menu, window, cx| {
                                 let Some(view) = menu_weak.upgrade() else { return menu };
                                 let id = entry.item().id.clone();
@@ -120,6 +130,8 @@ impl ScriptsView {
 impl Render for ScriptsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.render_header(cx).into_any_element();
+        // The selected row records its place again, if it is drawn.
+        self.menu_anchor.clear();
         let body = self.render_body(cx);
         let theme = cx.theme();
         v_flex()

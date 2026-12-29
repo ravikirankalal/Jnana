@@ -225,12 +225,17 @@ impl EditSchemaTab {
 
     /// The connection Apply waits for couldn't be made: nothing ran.
     pub(super) fn give_up_waiting(&mut self, cx: &mut Context<Self>) {
-        let failed = matches!(ConnectionRegistry::global(cx).read(cx).status(self.connection), ConnStatus::Failed(_));
-        if self.applying.waiting && failed {
-            self.applying.waiting = false;
-            let words = format!("Couldn’t connect to {}: nothing ran.", self.connection_name(cx));
-            self.applying.said = Some((Tone::Danger, words.into()));
+        if !self.applying.waiting {
+            return;
         }
+        let said = match ConnectionRegistry::global(cx).read(cx).status(self.connection) {
+            ConnStatus::Failed(_) => (Tone::Danger, format!("Couldn’t connect to {}: nothing ran.", self.connection_name(cx))),
+            // The user cancelled the connect.
+            ConnStatus::Idle => (Tone::Muted, "Connecting was cancelled: nothing ran.".to_string()),
+            _ => return,
+        };
+        self.applying.waiting = false;
+        self.applying.said = Some((said.0, said.1.into()));
     }
 
     /// The table has been read for the Apply that waited for a session.

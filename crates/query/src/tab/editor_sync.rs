@@ -83,6 +83,13 @@ impl QueryTab {
                 };
                 self.show_driver_problem(&title, e, sql, cx);
             }
+            // The user cancelled the connect: the run that waited for it is
+            // not sent, now or when the connection is opened later.
+            ConnStatus::Idle => {
+                self.pending = None;
+                self.show_problem("Not connected", Some("Connecting was cancelled: nothing was sent.".into()), cx);
+                cx.notify();
+            }
             _ => {}
         }
     }

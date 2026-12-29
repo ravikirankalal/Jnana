@@ -298,7 +298,8 @@ impl ResultsControls {
     /// else why a row was left out.
     fn band_words(&self, cx: &App) -> Option<Said> {
         // Run again is bringing the connection back.
-        let down = self.connection.is_some_and(|id| ConnectionRegistry::global(cx).read(cx).connection(id).is_none());
+        // Only while it is: a cancelled connect leaves the stop's own words.
+        let down = self.connection.is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_connecting(id));
         if self.edits.reconnecting && down && self.edits.journal.stop().is_some() {
             return Some(Said::warning("Reconnecting. Run again once connected.".to_string(), None));
         }

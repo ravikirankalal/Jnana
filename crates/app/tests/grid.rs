@@ -219,6 +219,26 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
     });
 }
 
+/// ⇧F10 opens the selected cell's menu; Esc closes it and gives the grid its
+/// keys again.
+#[gpui_kit::test]
+fn shift_f10_opens_the_selected_cells_menu(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.front(cx);
+    ui.replay_customers(cx, &tab);
+    ui.act(cx, |w, cx| w.within("results-grid").click(ElementId::Name("table-cell-1:2".into()), cx));
+    let items = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| w.find_all_by_role(gpui_kit::Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect::<Vec<_>>())
+    };
+    assert!(!items(&ui, cx).iter().any(|i| i == "Copy value"));
+    ui.press(cx, "shift-f10");
+    assert!(items(&ui, cx).iter().any(|i| i == "Copy value"), "{:?}", items(&ui, cx));
+    ui.press(cx, "escape");
+    assert!(!items(&ui, cx).iter().any(|i| i == "Copy value"));
+    ui.press(cx, "shift-f10");
+    assert!(items(&ui, cx).iter().any(|i| i == "Copy value"), "the grid has the keyboard again");
+}
+
 #[gpui_kit::test]
 fn running_the_table_query_in_edit_mode_keeps_the_changes(cx: &mut TestAppContext) {
     // Phase 22: a table tab has no statement of your own (⌘↵ runs its table

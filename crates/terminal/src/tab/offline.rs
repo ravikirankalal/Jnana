@@ -310,6 +310,26 @@ impl TerminalTab {
     /// terminal says so (an agent's open_terminal waiting on it hears the
     /// same, at once). Whether there was an open to stop.
     pub(super) fn stop_opening(&mut self, cx: &mut Context<Self>) -> bool {
+        let name = self.connection_name(cx);
+        self.stop_open(stopped_text(&name), cx)
+    }
+
+    /// The user's Cancel on the connect this terminal waits for (the
+    /// connection header's): as Esc stops an open, said as a cancel, with
+    /// Connect to open it again. Nothing for a terminal that waits for none.
+    pub fn connect_cancelled(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.link, Link::Waiting) {
+            let name = self.connection_name(cx);
+            self.stop_open(cancelled_text(&name), cx);
+        }
+    }
+
+    /// Whether its open ended because the user cancelled the connect.
+    pub fn cancelled_by_user(&self) -> bool {
+        matches!(&self.link, Link::Failed(m) if m.starts_with(CANCELLED_LEAD))
+    }
+
+    fn stop_open(&mut self, said: String, cx: &mut Context<Self>) -> bool {
         if !self.is_opening() {
             return false;
         }
@@ -325,10 +345,9 @@ impl TerminalTab {
             let id = self.connection;
             ConnectionRegistry::global(cx).update(cx, |r, cx| r.cancel_connect(id, cx));
         }
-        let name = self.connection_name(cx);
         // Dropping the open task drops the open (a session that opens late
         // is closed).
-        self.fail_link(stopped_text(&name));
+        self.fail_link(said);
         self.offline.stopped = true;
         self.connect_since = None;
         cx.emit(TerminalEvent::StateChanged);
@@ -508,6 +527,7 @@ impl TerminalTab {
         let name = self.connection_name(cx);
         let note = match self.prompt_mode(cx) {
             PromptMode::Live | PromptMode::Held => return false,
+            PromptMode::Down(_) if self.cancelled_by_user() => "Not run: not connected. Connect, then ↵ runs it.".to_string(),
             PromptMode::Down(kind) => not_run_note(kind, &name),
             // QA Run 12 (1), board ER8: while it opens (Retry, Reconnect)
             // ↵ runs, as on a terminal still opening: its block waits for the
@@ -540,7 +560,11 @@ impl TerminalTab {
         let state = self.prompt_mode(cx);
         // QA pass 3: under 90 columns the live prompt's hint is cut short
         // rather than clipped mid-word.
-        let text = placeholder_for(&state).or_else(|| self.narrow().then_some(NARROW_PLACEHOLDER));
+        let text = match &state {
+            PromptMode::Down(_) if self.cancelled_by_user() => Some("Connect to run SQL"),
+            state => placeholder_for(state),
+        };
+        let text = text.or_else(|| self.narrow().then_some(NARROW_PLACEHOLDER));
         if self.offline.placeholder == text {
             return;
         }
@@ -645,7 +669,13 @@ impl TerminalTab {
     /// open the user stopped (Idle's own action is a held terminal's
     /// Connect).
     pub fn conn_actions(&self, state: &ConnState) -> &'static [ConnAction] {
-        if self.stopped_by_user() { &[ConnAction::Retry] } else { state.actions() }
+        if self.cancelled_by_user() {
+            &[ConnAction::Connect]
+        } else if self.stopped_by_user() {
+            &[ConnAction::Retry]
+        } else {
+            state.actions()
+        }
     }
 
     /// The terminal's own state as the shared word (board CS), for the
@@ -852,7 +882,12 @@ pub(crate) fn busy_text(who: Option<&str>) -> String {
 
 /// The open the user stopped with Esc (QA Run 12, item 4).
 pub(crate) fn stopped_text(name: &str) -> String {
-    format!("{STOPPED_LEAD} before {name} connected. Nothing was sent; Try again opens it.")
+    format!("{STOPPED_LEAD} pressed Esc before {name} connected. Nothing was sent; Try again opens it.")
+}
+
+/// The open the user cancelled from the connection header.
+fn cancelled_text(name: &str) -> String {
+    format!("{CANCELLED_LEAD} before {name} connected. Nothing was sent; Connect opens it.")
 }
 
 /// Why ↵ didn't run while not connected.
@@ -892,8 +927,10 @@ pub(super) fn open_error_lines(e: &str) -> Vec<String> {
     std::iter::once(lead).chain(lines.map(str::to_string)).collect()
 }
 
-/// How the line of an open stopped with Esc starts ([`stopped_text`]).
-const STOPPED_LEAD: &str = "Stopped: you pressed Esc";
+/// How the line of an open the user stopped starts ([`stopped_text`], Esc;
+/// [`cancelled_text`], Cancel).
+const STOPPED_LEAD: &str = "Stopped: you";
+const CANCELLED_LEAD: &str = "Stopped: you cancelled";
 
 #[cfg(test)]
 mod tests {

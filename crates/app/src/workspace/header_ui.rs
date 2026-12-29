@@ -804,6 +804,14 @@ impl Workspace {
                         .into_any_element()
                 })
                 .collect();
+            // While it connects, the one thing to do is give up: where Try
+            // again stands otherwise, and drawn as it is.
+            let cancel = ConnectionRegistry::global(cx).read(cx).is_connecting(id).then(|| {
+                let ws = ws.clone();
+                Button::new("connection-header-cancel").outline().xsmall().label("Cancel").on_click(move |_, _, cx| {
+                    _ = ws.update(cx, |ws, cx| ws.cancel_connecting(id, cx));
+                })
+            });
             first = row()
                 .id("connection-header-state")
                 .test_support()
@@ -818,6 +826,7 @@ impl Workspace {
                 .child(words(text, color))
                 .children(extra)
                 .children(buttons)
+                .children(cancel)
                 .into_any_element();
         }
         // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
@@ -1089,7 +1098,25 @@ impl Workspace {
     /// Run 12e: an open on `id` the user stopped (Esc) stands: an attempt
     /// was made, so its button is Retry, never Connect (board CS).
     pub(super) fn open_stopped(&self, id: Uuid, cx: &App) -> bool {
-        self.terminals_of(id).iter().any(|t| t.read(cx).stopped_by_user())
+        // A Cancel leaves Connect, not Try again.
+        self.terminals_of(id).iter().any(|t| {
+            let t = t.read(cx);
+            t.stopped_by_user() && !t.cancelled_by_user()
+        })
+    }
+
+    /// The header's Cancel beside "Connecting to …": the connect is dropped,
+    /// the connection is idle, and a terminal waiting for it says so. No
+    /// error anywhere, and nothing connects by itself after it.
+    pub(super) fn cancel_connecting(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let cancelled = ConnectionRegistry::global(cx).update(cx, |r, cx| r.stop_connect(id, cx));
+        if !cancelled {
+            return;
+        }
+        for terminal in self.terminals_of(id) {
+            terminal.update(cx, |t, cx| t.connect_cancelled(cx));
+        }
+        cx.notify();
     }
 
     /// CS15: an action of the switcher or the status bar. On the

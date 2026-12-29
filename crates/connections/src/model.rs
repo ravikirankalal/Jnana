@@ -428,6 +428,21 @@ impl ConnectionRegistry {
         true
     }
 
+    /// Whether a connect of `id` is in flight: what Cancel can drop.
+    pub fn is_connecting(&self, id: Uuid) -> bool {
+        matches!(self.sessions.get(&id), Some(Session::Connecting))
+    }
+
+    /// The user's Cancel on a connect: as [`Self::cancel_connect`], but the
+    /// connection is idle afterwards, an earlier failure or not.
+    pub fn stop_connect(&mut self, id: Uuid, cx: &mut Context<Self>) -> bool {
+        if !self.is_connecting(id) {
+            return false;
+        }
+        self.before_connect.remove(&id);
+        self.cancel_connect(id, cx)
+    }
+
     /// For headless tests: `id` is connecting (a connect in flight that
     /// never answers by itself).
     #[cfg(any(test, feature = "test-support"))]

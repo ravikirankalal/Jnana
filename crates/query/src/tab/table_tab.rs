@@ -1,11 +1,12 @@
 //! A table tab is for viewing data (phase 22, board TT): its result section
 //! is the whole tab. No editor, splitter, output tab bar or Messages; a load
-//! that didn't work says so in place of the grid (TT12, TT13), with Retry
+//! that didn't work says so in place of the grid (TT12, TT13), with Try again
 //! and Copy error; the result's commands stand at the end of the result's
 //! tabs, and the run time, find and what was copied on the line under the
 //! rows (phase 36).
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
@@ -14,7 +15,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::fmt;
-use jnana_ui::{AppIcon, IconButton, ProgressBar};
+use jnana_ui::{AppIcon, ProgressBar};
 use jnana_ui::system::BottomLine;
 use jnana_ui::actions::{FindInResults, OpenStatements, RunScript, RunStatement, RunTableQuery, ToggleRawResults};
 
@@ -303,9 +304,10 @@ impl QueryTab {
                     .gap_2()
                     .items_center()
                     .child(Icon::new(icon).small().flex_none().text_color(color))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(SharedString::from(problem.title.clone()))),
+                    // As an ErrorNote reads: what, why, then the buttons.
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(color).child(SharedString::from(problem.title.clone()))),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(problem.line.clone())))
+            .child(div().text_xs().text_color(theme.foreground).child(SharedString::from(problem.line.clone())))
             .children(problem.error.clone().map(|error| {
                 div()
                     .id("table-load-error")
@@ -330,14 +332,19 @@ impl QueryTab {
                 h_flex()
                     .gap_1()
                     .child(
-                        IconButton::in_bar("table-retry", AppIcon::Refresh, "Try again")
-                            .primary()
-                            .tooltip(retry_tip)
-                            .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::QUERY_CONTEXT))
+                        Button::new("table-retry")
+                            .outline()
+                            .xsmall()
+                            .label("Try again")
+                            .tooltip_with_action(retry_tip, &RunTableQuery, Some(jnana_ui::actions::QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.retry_table_load(window, cx))),
                     )
                     .child(
-                        IconButton::in_bar("table-copy-error", AppIcon::Copy, "Copy error")
+                        Button::new("table-copy-error")
+                            .ghost()
+                            .xsmall()
+                            .text_color(theme.link)
+                            .label("Copy error")
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                     ),
             )

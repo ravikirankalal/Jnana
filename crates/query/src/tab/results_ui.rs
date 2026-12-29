@@ -51,6 +51,11 @@ impl QueryTab {
                 // Another cell or row chosen: an open cell left behind is
                 // settled, its field's own leaving or not.
                 TableEvent::SelectCell(..) | TableEvent::SelectRow(..) => {
+                    table.update(cx, |t, cx| {
+                        let cell = t.selected_cell();
+                        t.delegate_mut().keyboard_on(cell);
+                        cx.notify();
+                    });
                     if ResultsGrid::left_open_cell(table.read(cx)) {
                         this.results_ui.update(cx, |c, cx| c.close_cell(cx));
                     }
@@ -251,9 +256,14 @@ impl QueryTab {
             }
             menu.menu("Show raw results", Box::new(ToggleRawResults))
         });
+        // Esc gives the keyboard back to what had it (the grid).
+        let before = window.focused(cx);
         menu.focus_handle(cx).focus(window, cx);
-        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+        let subscription = cx.subscribe_in(&menu, window, move |this, menu, _: &DismissEvent, window, cx| {
             this.context_menu = None;
+            if let Some(before) = before.as_ref().filter(|_| menu.focus_handle(cx).contains_focused(window, cx)) {
+                before.focus(window, cx);
+            }
             cx.notify();
         });
         self.context_menu = Some(OpenMenu { menu, position: self.right_click_at.get(), _subscription: subscription });
@@ -495,6 +505,16 @@ impl QueryTab {
         })
         .detach();
         cx.notify();
+    }
+
+    /// ⇧F10 in a grid: the selected cell's right-click menu, at the cell.
+    pub(super) fn cell_menu_key(&mut self, _: &jnana_ui::actions::OpenContextMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.front_table() else { return cx.propagate() };
+        if table.read(cx).selected_cell().is_none() {
+            return cx.propagate();
+        }
+        let (row, column) = table.read(cx).delegate().cell_anchors();
+        row.open_menu_across(&column, window, cx);
     }
 
     pub(super) fn copy_cell(&mut self, _: &CopyCell, _: &mut Window, cx: &mut Context<Self>) {

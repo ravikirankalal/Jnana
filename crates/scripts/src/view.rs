@@ -230,6 +230,8 @@ pub struct ScriptsView {
     /// The row whose context menu was opened last: no tooltip until the
     /// pointer leaves it.
     context_menu_row: Option<SharedString>,
+    /// Where the selected row is, for ⇧F10.
+    menu_anchor: jnana_ui::ItemAnchor,
     /// Shown matches, for the "No scripts match" message.
     shown: usize,
     /// A refresh is reading folders.
@@ -290,6 +292,7 @@ impl ScriptsView {
             dirty_files: HashSet::new(),
             menu_open: None,
             context_menu_row: None,
+            menu_anchor: Default::default(),
             shown: 0,
             refreshing: false,
             watcher,

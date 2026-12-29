@@ -22,8 +22,9 @@ use gpui_kit::{
 use jnana_connections::{ConnectionRegistry, SchemaCatalog, SessionKey};
 use jnana_db::history::ColumnsOf;
 use jnana_db::{ConstraintKind, TableDetails};
-use jnana_ui::AppIcon;
+use jnana_ui::actions::OpenContextMenu;
 use jnana_ui::intent::Intent;
+use jnana_ui::{AppIcon, ItemAnchor};
 use jnana_ui::system::{ColumnKey, ColumnRow, ColumnsHeading, FactList, IconButton, Tone};
 use uuid::Uuid;
 
@@ -65,6 +66,8 @@ pub(super) struct Columns {
     /// Where each column's foreign key leads: the table and its column.
     leads: HashMap<String, (TableName, String)>,
     selected: Option<String>,
+    /// Where the selected column's line is, for ⇧F10.
+    menu_anchor: ItemAnchor,
     /// The lit line, by its place, while the arrows walk the list.
     at: Option<usize>,
     /// Just copied: a column's name, or all of them ("").
@@ -91,6 +94,7 @@ impl Columns {
             pins: Vec::new(),
             leads: HashMap::new(),
             selected: None,
+            menu_anchor: ItemAnchor::default(),
             at: None,
             copied: None,
             often: Vec::new(),
@@ -438,12 +442,13 @@ impl Inspector {
                 }),
             );
         }
+        let current = self.columns.selected.as_ref() == Some(&name);
         let (panel, can_insert, menu_name) = (cx.weak_entity(), self.can_insert, name);
+        let line = div().id(SharedString::from(format!("{id}-menu"))).w_full().child(row);
         Some(
-            div()
-                .id(SharedString::from(format!("{id}-menu")))
-                .w_full()
-                .child(row)
+            self.columns
+                .menu_anchor
+                .mark(line, current)
                 .context_menu(move |menu, _, _| {
                     let (panel, copied, inserted, toggled) = (panel.clone(), menu_name.clone(), menu_name.clone(), menu_name.clone());
                     let pinning = panel.clone();
@@ -553,6 +558,8 @@ impl Inspector {
             .child(find)
             .child(copy_all);
         let typed = self.columns.find.read(cx).value();
+        // The chosen column records its place again, if it is drawn.
+        self.columns.menu_anchor.clear();
         let list = if self.columns.lines.is_empty() && count > 0 && !typed.trim().is_empty() {
             let words = Label::new(format!("No column’s name has “{typed}” in it.")).id("inspector-no-column").p_3().text_xs().text_color(muted);
             div().flex_1().min_h_0().child(words).into_any_element()
@@ -563,6 +570,13 @@ impl Inspector {
             .flex_1()
             .min_h_0()
             .w_full()
+            // ⇧F10: the chosen column's menu.
+            .on_action({
+                let anchor = self.columns.menu_anchor.clone();
+                move |_: &OpenContextMenu, window, cx| {
+                    anchor.open_menu(window, cx);
+                }
+            })
             // The filter's keys walk the list; Esc empties it, then gives the
             // keyboard back.
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {

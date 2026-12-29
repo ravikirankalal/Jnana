@@ -628,12 +628,13 @@ impl QueryTab {
                             .gap_2()
                             .min_w_0()
                             .child(Icon::new(IconName::CircleAlert).small().text_color(theme.danger))
-                            .child(div().truncate().child(message)),
+                            // Title as an ErrorNote's is.
+                            .child(div().truncate().text_xs().font_weight(gpui_kit::FontWeight::MEDIUM).text_color(theme.danger).child(message)),
                     )
                     .child(
                         Button::new("save-retry")
                             .outline()
-                            .small()
+                            .xsmall()
                             .label("Try again")
                             .on_click(cx.listener(|this, _, _, cx| this.retry_save(cx))),
                     )

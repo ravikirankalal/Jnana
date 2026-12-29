@@ -550,6 +550,7 @@ impl QueryTab {
                     }
                     .as_str())
                     .on_action(cx.listener(Self::copy_cell))
+                    .on_action(cx.listener(Self::cell_menu_key))
                     // The menu bar's Edit › Copy (phase 30).
                     .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_cell(&CopyCell, window, cx)))
                     .on_action(cx.listener(Self::copy_row))

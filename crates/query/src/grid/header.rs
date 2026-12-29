@@ -207,7 +207,11 @@ impl ResultsGrid {
         let open_menu = self.header_menu.as_ref().filter(|m| m.column == c).map(|m| {
             gpui_kit::deferred(gpui_kit::anchored().position(m.at.bottom_left()).snap_to_window().child(m.menu.clone())).with_priority(1)
         });
-        div()
+        // ⇧F10 on the header (a mark of it focused) opens its menu; the
+        // selected cell's column records its place for the cell's.
+        let at = jnana_ui::ItemAnchor::default();
+        let column = (self.key_col.clone(), self.key_cell.and_then(|(_, col)| self.data_col(col)) == Some(c));
+        let title = div()
             .id(("sort-header", c))
             .test_support()
             .relative()
@@ -215,6 +219,12 @@ impl ResultsGrid {
             .flex_1()
             .min_w_0()
             .mx(-pad.left)
+            .on_action({
+                let at = at.clone();
+                move |_: &jnana_ui::actions::OpenContextMenu, window, cx| {
+                    at.open_menu(window, cx);
+                }
+            })
             .on_hover(cx.listener(move |t, hovered: &bool, _, cx| {
                 let grid = t.delegate_mut();
                 if *hovered {
@@ -223,7 +233,8 @@ impl ResultsGrid {
                     grid.hovered_header = None;
                 }
                 cx.notify();
-            }))
+            }));
+        column.0.mark(at.mark(title, true), column.1)
             .context_menu(move |menu, _, cx| {
                 *held.borrow_mut() = Some(menu.focus_handle(cx));
                 Self::column_menu(menu, ctx_t.clone(), c, ctx_name.clone(), hidden, pinned, cx)

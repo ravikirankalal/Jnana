@@ -39,7 +39,7 @@ use jnana_connections::{
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
 use jnana_ui::system::{GroupRow, IconButton, ListRow, MarkColumn, MenuRow, ObjectMark, SectionHeader};
-use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
+use jnana_ui::{AppIcon, ItemAnchor, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, OpenContextMenu, key_binding}};
 use uuid::Uuid;
 
 actions!(
@@ -441,6 +441,8 @@ pub struct ConnectionsPage {
     renaming: Option<(Renaming, Entity<InputState>)>,
     /// The row whose menu was opened last: its tooltip stays off.
     menu_row: Option<Uuid>,
+    /// Where the selected row is, for ⇧F10.
+    menu_anchor: ItemAnchor,
     scroll: ScrollHandle,
     /// The shell changed what the panel shows while it was drawing the
     /// window, so a kept drawing of the panel is out of date.
@@ -506,6 +508,7 @@ impl ConnectionsPage {
             selected: None,
             renaming: None,
             menu_row: None,
+            menu_anchor: ItemAnchor::default(),
             scroll: ScrollHandle::new(),
             stale: false,
             _subscriptions: subscriptions,
@@ -952,7 +955,7 @@ impl ConnectionsPage {
             if folded { "folded" } else { "open" }
         );
         // The row's drops, clicks and menu are on the box around it.
-        div()
+        let row = div()
             .id(ElementId::Name(format!("connections-page-group-{path}").into()))
             .test_support()
             .role(Role::Label)
@@ -978,7 +981,9 @@ impl ConnectionsPage {
                 let folded = ProfileStore::global(cx).read(cx).is_folded(&click_path);
                 this.set_folded(&click_path, !folded, cx);
             }))
-            .child(line)
+            .child(line);
+        self.menu_anchor
+            .mark(row, selected)
             .context_menu(move |menu, window, cx| group_menu(&weak, &menu_path, &focus, menu, window, cx))
             .into_any_element()
     }
@@ -1145,7 +1150,7 @@ impl ConnectionsPage {
         let line = line.trailing(div().flex_none().w(rems(24. / 15.)).children(close));
         // The row's drag, drops, clicks, tooltip and menu are on the box
         // around it. Its words (board "connections-rows") are the row's label.
-        div()
+        let row = div()
             .id(ElementId::Name(element_id.into()))
             .test_support()
             .role(Role::Label)
@@ -1177,7 +1182,9 @@ impl ConnectionsPage {
                 this.menu_row = None;
                 this.open_connection(id, cx);
             }))
-            .child(line)
+            .child(line);
+        self.menu_anchor
+            .mark(row, selected)
             .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &twins, &focus, menu, window, cx))
             .into_any_element()
     }
@@ -1193,6 +1200,8 @@ enum Place {
 impl Render for ConnectionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         PANEL_DRAWS.with(|n| n.set(n.get() + 1));
+        // The selected row records its place again, if it is drawn.
+        self.menu_anchor.clear();
         let lines = self.lines(cx);
         let header = self.render_header(cx);
         let footer = self.render_footer(cx);
@@ -1223,6 +1232,13 @@ impl Render for ConnectionsPage {
                     })
                     // ⌘F in the list opens the filter (phase 21b).
                     .on_action(move |_: &FocusPanelFilter, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
+                    // ⇧F10: the selected row's menu.
+                    .on_action({
+                        let anchor = self.menu_anchor.clone();
+                        move |_: &OpenContextMenu, window, cx| {
+                            anchor.open_menu(window, cx);
+                        }
+                    })
                     .flex_1()
                     .min_h_0()
                     // 0.5 + a row's 0.5 inset: the marks' column starts 1 rem in,

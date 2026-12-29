@@ -258,6 +258,10 @@ impl TableDelegate for ResultsGrid {
                 )
         });
         let held = self.menu_focus.clone();
+        // ⇧F10 on the header (a mark of it focused) opens its menu; the
+        // selected cell's column records its place for the cell's.
+        let at = jnana_ui::ItemAnchor::default();
+        let column = (self.key_col.clone(), self.key_cell.and_then(|(_, col)| self.data_col(col)) == Some(c));
         let words = div()
             .id(("column-name", c))
             .test_support()
@@ -273,7 +277,7 @@ impl TableDelegate for ResultsGrid {
             true => this.justify_end().children(sort_icon).children(pin_button).child(words),
             false => this.child(words).children(sort_icon).children(pin_button),
         });
-        v_flex()
+        let title = v_flex()
             .id(("sort-header", c))
             .test_support()
             .group(group)
@@ -282,6 +286,12 @@ impl TableDelegate for ResultsGrid {
             .w_full()
             .min_w_0()
             .when(col.kind.right_aligned(), |this| this.items_end())
+            .on_action({
+                let at = at.clone();
+                move |_: &jnana_ui::actions::OpenContextMenu, window, cx| {
+                    at.open_menu(window, cx);
+                }
+            })
             .on_click(cx.listener(move |table, _, window, cx| {
                 let handled = table.delegate().request(GridRequest::CycleSort(c), window, cx);
                 if !handled {
@@ -290,6 +300,8 @@ impl TableDelegate for ResultsGrid {
                 cx.notify();
             }))
             .when(live && !show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
+            ;
+        column.0.mark(at.mark(title, true), column.1)
             // Kept while plain too: a right-click must open it the first time.
             .context_menu(move |menu, _, cx| {
                 *held.borrow_mut() = Some(menu.focus_handle(cx));
@@ -537,7 +549,9 @@ impl TableDelegate for ResultsGrid {
         // A grouped view: double-clicking a group shows its rows (Q22-4).
         let group = self.marks.as_ref().and_then(|m| m.group).zip(data_row);
         let compact = self.row_size() == COMPACT_ROW;
-        div()
+        // The selected cell's row records its place, for its menu.
+        let (anchor, current) = (self.key_row.clone(), self.key_cell.is_some_and(|(row, _)| row == row_ix));
+        let line = div()
             .id(("row", row_ix))
             // The kit's custom size sets no text size of its own.
             .when(compact, |this| this.text_xs())
@@ -566,7 +580,8 @@ impl TableDelegate for ResultsGrid {
                 let toggle = e.modifiers.secondary(cx);
                 table.delegate_mut().click_row(row_ix, e.modifiers.shift, toggle);
                 cx.notify();
-            }))
+            }));
+        anchor.mark(line, current)
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
@@ -626,5 +641,16 @@ impl TableDelegate for ResultsGrid {
         self.data_col(col_ix).and_then(|c| self.shown_value(row_ix, c)).unwrap_or_default()
     }
 
-    fn visible_rows_changed(&mut self, _: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {}
+    fn visible_rows_changed(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        // A row scrolled out of sight has no place to open a menu at.
+        if self.key_cell.is_some_and(|(row, _)| !range.contains(&row)) {
+            self.key_row.clear();
+        }
+    }
+
+    fn visible_columns_changed(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        if self.key_cell.is_some_and(|(_, col)| !range.contains(&col)) {
+            self.key_col.clear();
+        }
+    }
 }

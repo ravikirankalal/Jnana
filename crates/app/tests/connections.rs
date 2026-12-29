@@ -169,6 +169,31 @@ fn each_state_shows_its_shape_and_words_in_the_tab_the_sidebar_and_the_status_ba
 }
 
 #[gpui_kit::test]
+fn cancel_beside_connecting_ends_it_with_no_error_and_nothing_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let tab = ui.front(cx);
+    // A connect in flight after a failed one (the port answers nothing).
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(id, cx)));
+    cx.run_until_parked();
+    ui.type_text(cx, "select 1");
+    ui.press(cx, "secondary-enter");
+
+    ui.click(cx, "connection-header-cancel");
+    assert_eq!(state_label(&ui, cx, id), "Not connected", "not the earlier failure");
+    ui.look(cx, |window, _| {
+        assert!(!shown(window, "connection-header-cancel"));
+        assert_eq!(window.find("connection-header-connect").label(), Some("Connect"));
+    });
+    // Connected later: the statement that waited is not sent then.
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.run_until_parked();
+    assert!(ui.run_requests(cx, &tab).is_empty());
+    assert!(!tab.read_with(cx, |t, _| t.is_running()));
+}
+
+#[gpui_kit::test]
 fn production_restored_at_launch_waits_for_a_click(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
@@ -587,6 +612,21 @@ fn the_tab_lines_take_the_front_environment_colour(cx: &mut TestAppContext) {
         assert_eq!(jnana_ui::tab_line_env_color(Some(Environment::Local), cx), cx.theme().primary);
         assert_eq!(jnana_ui::tab_line_env_color(None, cx), cx.theme().primary);
     });
+}
+
+/// ⇧F10 in the Connections panel opens the selected row's menu.
+#[gpui_kit::test]
+fn shift_f10_opens_the_selected_connections_menu(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    let shows = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| has_visible_label(w, "Copy connection string"));
+    ui.press(cx, "down");
+    assert!(!shows(&ui, cx));
+    ui.press(cx, "shift-f10");
+    assert!(shows(&ui, cx));
+    ui.press(cx, "escape");
+    assert!(!shows(&ui, cx));
 }
 
 /// The Connections panel: "Production" stays whole and the name gives way;
