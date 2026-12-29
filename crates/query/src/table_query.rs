@@ -228,6 +228,8 @@ pub struct ResultsControls {
     shown: Option<Shown>,
     /// Edit mode is on (it stays on across a re-run of the table query).
     editing: bool,
+    /// Where the keyboard was when the user turned edit mode on.
+    came_from: Option<gpui_kit::FocusHandle>,
     find: Entity<FindBar>,
     filters: Entity<FilterPanel>,
     filters_open: bool,
@@ -310,6 +312,7 @@ impl ResultsControls {
             meta: TableMeta::Unknown,
             shown: None,
             editing: false,
+            came_from: None,
             find,
             filters,
             filters_open: false,

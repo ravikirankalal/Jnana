@@ -470,6 +470,36 @@ fn the_arrows_reach_a_cell_with_no_click(cx: &mut TestAppContext) {
     assert_eq!(open_changes(&controls, &mut vcx), ["1 name b>z ran"]);
 }
 
+/// Turned on by its action (⌘K, the View menu, its key), edit mode takes the
+/// keyboard into the grid, where typing on a cell reached by the arrows
+/// works as after a click; off, the keyboard is back where it was.
+#[gpui_kit::test]
+fn edit_mode_takes_the_keyboard_into_the_grid_and_gives_it_back(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    let in_grid = |vcx: &mut VisualTestContext| vcx.update(|window, cx| gpui_kit::Focusable::focus_handle(table.read(cx), cx).contains_focused(window, cx));
+    let on_tab = |vcx: &mut VisualTestContext| vcx.update(|window, cx| gpui_kit::Focusable::focus_handle(tab.read(cx), cx).is_focused(window));
+    let toggle = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.dispatch_action(jnana_ui::actions::ToggleEditMode);
+        vcx.run_until_parked();
+    };
+    tab.update_in(&mut vcx, |t, window, cx| gpui_kit::Focusable::focus_handle(t, cx).focus(window, cx));
+    toggle(&mut vcx);
+    assert!(!controls.read_with(&vcx, |c, _| c.is_edit_mode()), "off: nothing was changed");
+    toggle(&mut vcx);
+    assert!(in_grid(&mut vcx), "on: into the grid");
+    toggle(&mut vcx);
+    assert!(on_tab(&mut vcx), "off: back where it was");
+    toggle(&mut vcx);
+    press(&mut vcx, "down");
+    press(&mut vcx, "right");
+    press(&mut vcx, "right");
+    press(&mut vcx, "z");
+    press(&mut vcx, "enter");
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>z ran"]);
+}
+
 /// The id column is a whole number.
 #[gpui_kit::test]
 fn a_value_the_column_cant_take_is_not_sent_and_rolls_nothing_back(cx: &mut TestAppContext) {

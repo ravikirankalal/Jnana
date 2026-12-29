@@ -104,6 +104,18 @@ impl QueryTab {
         self.shown_output()?.table(self.selected_set).cloned()
     }
 
+    /// The keyboard into the grid edit mode is on, when that grid is in sight.
+    pub(crate) fn focus_edit_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opened_front().is_none()
+            && !self.activity_front
+            && !self.raw
+            && !self.is_output_hidden()
+            && let Some(table) = self.selected_table()
+        {
+            gpui_kit::Focusable::focus_handle(table.read(cx), cx).focus(window, cx);
+        }
+    }
+
     /// The grid of the result shown, if it has rows (read by the automation
     /// driver).
     pub fn shown_results(&self) -> Option<Entity<TableState<ResultsGrid>>> {

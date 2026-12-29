@@ -24,7 +24,7 @@ impl ResultsControls {
             .expanded(self.editing)
             .tooltip(if self.editing { "Leave edit mode" } else { "Edit rows" })
             .shortcut(Box::new(jnana_ui::actions::ToggleEditMode), Some(QUERY_CONTEXT))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_edit(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.user_toggle_edit(window, cx)));
         let button = match self.edit_blocked(cx) {
             Some(why) => button.disabled_because(why),
             None => button,

@@ -358,6 +358,7 @@ fn into_cells(table: &Entity<TableState<ResultsGrid>>, window: &mut Window, cx: 
     let (row, col) = (state.selected_row().unwrap_or(0), grid.lead());
     table.update(cx, |t, cx| {
         t.set_selected_cell(row, col, cx);
+        t.scroll_to_row(row, cx);
         t.scroll_to_col(col, cx);
     });
     cx.stop_propagation();

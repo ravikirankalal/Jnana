@@ -129,6 +129,33 @@ impl ResultsControls {
         cx.notify();
     }
 
+    /// Edit mode as the user turns it (the button, ⌘K, the View menu, its
+    /// key): on, the keyboard goes into the grid; off, back where it was.
+    pub fn user_toggle_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.editing;
+        let from = window.focused(cx);
+        self.toggle_edit(window, cx);
+        if !was && self.editing {
+            self.came_from = from;
+            let tab = self.tab.clone();
+            // After the tab is free again, and after a menu gave the keys back.
+            window.defer(cx, move |window, cx| {
+                _ = tab.update(cx, |tab, cx| tab.focus_edit_grid(window, cx));
+            });
+        }
+    }
+
+    /// The keyboard goes back where it was, if it is still in the grid once
+    /// any question has closed.
+    fn give_keyboard_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(to), Some(grid)) = (self.came_from.take(), self.grid()) else { return };
+        window.defer(cx, move |window, cx| {
+            if grid.focus_handle(cx).contains_focused(window, cx) {
+                to.focus(window, cx);
+            }
+        });
+    }
+
     pub(super) fn start_editing(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let (Some(keys), Some(grid)) = (self.key_columns(cx), self.grid()) else {
             self.editing = false;
@@ -192,7 +219,15 @@ impl ResultsControls {
 
     /// Done: leaves edit mode, asking first when changes are open.
     pub fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_leave(Leaving::EditMode, |this, _, cx| this.stop_editing(cx), window, cx);
+        self.confirm_leave(
+            Leaving::EditMode,
+            |this, window, cx| {
+                this.stop_editing(cx);
+                this.give_keyboard_back(window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Turns edit mode on over the grid on show, as if the table query's

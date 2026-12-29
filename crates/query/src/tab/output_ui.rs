@@ -699,7 +699,7 @@ fn result_menu_items(
                     .action(Box::new(jnana_ui::actions::ToggleEditMode))
                     .disabled(blocked.is_some())
                     .on_click(on(|this, window, cx| {
-                        this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                        this.results_ui.update(cx, |c, cx| c.user_toggle_edit(window, cx));
                     })),
             );
             // Why it is off, as the bar's button says in its tooltip.

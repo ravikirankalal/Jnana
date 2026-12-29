@@ -289,7 +289,7 @@ impl QueryTab {
                 // An opened tab is read only; the run's rows behind it
                 // don't change mode unseen.
                 if this.opened_front().is_none() {
-                    this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                    this.results_ui.update(cx, |c, cx| c.user_toggle_edit(window, cx));
                 }
             }))
             .on_action(cx.listener(Self::on_explain))
