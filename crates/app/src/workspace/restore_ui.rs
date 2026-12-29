@@ -366,7 +366,9 @@ impl Workspace {
                 front_tab = made;
             }
         }
-        if opened == 0 {
+        // Without a scratch file there may be one already, the unsaved tab
+        // that stands in for it (`ensure_scratch_tab`): never a second.
+        if opened == 0 && self.conns.get(id).is_some_and(|c| c.strip().is_empty()) {
             let query = cx.new(|cx| QueryTab::new(Some(id), String::new(), false, window, cx));
             self.restore_query(id, query, window, cx);
         }
