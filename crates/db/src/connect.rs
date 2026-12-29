@@ -108,8 +108,11 @@ impl Stage {
 
     /// The tunnel's steps to `host:port`: every SSH host, then the forward.
     pub fn tunnel_steps(ssh: &SshTunnel, host: &str, port: u16) -> Vec<Stage> {
-        let mut steps: Vec<Stage> =
-            ssh.hops().iter().enumerate().map(|(hop, h)| Stage::Tunnel { hop, label: h.label(), forward: false }).collect();
+        let mut steps: Vec<Stage> = super::ssh::step_labels(ssh)
+            .into_iter()
+            .enumerate()
+            .map(|(hop, label)| Stage::Tunnel { hop, label, forward: false })
+            .collect();
         steps.push(Stage::Tunnel { hop: steps.len(), label: host_port(host, port), forward: true });
         steps
     }
@@ -702,8 +705,7 @@ async fn transport(
                 let mut since = last_ok.lock().unwrap();
                 let Some(stage) = steps.get(i).cloned() else { return };
                 match r {
-                    Ok((d, through)) => {
-                        let detail = through.map(|jumps| format!("through {jumps}")).unwrap_or_default();
+                    Ok((d, detail)) => {
                         progress(stage, StageState::Done { elapsed: d, detail });
                         if let Some(next) = steps.get(i + 1) {
                             progress(next.clone(), StageState::Running);

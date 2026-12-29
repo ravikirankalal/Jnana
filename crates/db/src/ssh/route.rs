@@ -5,12 +5,14 @@
 use std::path::PathBuf;
 
 use super::config::{HostConfig, SshConfig, expand, parse_jump};
+use super::known_hosts::KnownHosts;
+use super::tokens::{Tokens, expand_path};
 use super::{Env, SshAuth, SshHop, SshTunnel};
 
 /// How many jumps a config may chain before it is taken for a circle.
 const MAX_JUMPS: usize = 8;
 
-#[derive(Debug)]
+/// No `Debug`: it holds the saved secret.
 pub(super) struct Hop {
     /// As shown in the steps: the profile's label, or the jump the config adds.
     pub label: String,
@@ -31,13 +33,30 @@ pub(super) struct Hop {
     pub alias: bool,
     /// `~/.ssh`, where the keys ssh tries by itself are.
     pub ssh_dir: Option<PathBuf>,
-    /// The name its key is recorded under.
+    /// The name and port its key is recorded under: an alias of its own
+    /// (`HostKeyAlias`) has no port.
     pub known_as: String,
+    pub known_port: u16,
     pub known_hosts: Vec<PathBuf>,
+    pub revoked_keys: Option<PathBuf>,
+    /// `StrictHostKeyChecking yes`: an unrecorded key is refused.
+    pub strict: bool,
+    /// The config names a command for host keys, which isn't run.
+    pub known_hosts_command: bool,
+    /// Why it isn't connected to at all.
+    pub refused: Option<String>,
     /// Which of the profile's hops it is, or leads to.
     pub declared: usize,
     /// Added by the config's `ProxyJump`.
     pub added: bool,
+}
+
+impl Hop {
+    /// Whether its own key or authority is on record: a host that can show
+    /// who it is. One whose files can't be read counts, and is refused there.
+    fn is_recorded(&self) -> bool {
+        KnownHosts::load(&self.known_hosts).map_or(true, |known| known.names_host(&self.known_as, self.known_port))
+    }
 }
 
 /// The way to the tunnel's host.
@@ -67,9 +86,10 @@ pub(super) fn route(ssh: &SshTunnel, env: &Env) -> Result<Route, (usize, String)
     };
     // As ssh: only the first host's own way there is the config's to say.
     let (direct, found) = resolve(first, 0, false, &config, env);
-    // A host typed in full was reached directly before the config was read:
-    // that way goes first. A config whose jumps lead nowhere offers none.
-    if found.proxy_jump.is_some() && !direct.alias {
+    // A host typed in full whose key is on record was reached directly before
+    // the config was read: that way goes first. Without a record, nothing
+    // would tell that host from another at its address: the config's way.
+    if found.proxy_jump.is_some() && !direct.alias && direct.is_recorded() {
         let otherwise = through_jumps().ok().map(&after);
         return Ok(Route { hops: after(vec![direct]), otherwise });
     }
@@ -86,7 +106,7 @@ fn lead_to(
     seen: &mut Vec<String>,
     out: &mut Vec<Hop>,
 ) -> Result<(), String> {
-    let (resolved, found) = resolve(hop, declared, added, config, env);
+    let (mut resolved, found) = resolve(hop, declared, added, config, env);
     if let Some(jumps) = &found.proxy_jump {
         if seen.len() >= MAX_JUMPS || seen.contains(&hop.host) {
             return Err(format!("The ProxyJump of {} in ~/.ssh/config leads back to itself.", hop.host));
@@ -101,10 +121,13 @@ fn lead_to(
             }
         }
     }
-    // Named only if the direct way fails: a host saved before the config
-    // was read may well be reached without it.
-    let proxy_command = found.proxy_jump.is_none() && found.proxy_command.is_some();
-    out.push(Hop { proxy_command, ..resolved });
+    // The command is never run. The direct way is tried only for a host that
+    // can show who it is.
+    resolved.proxy_command = found.proxy_jump.is_none() && found.proxy_command.is_some();
+    if resolved.proxy_command && !resolved.is_recorded() {
+        resolved.refused.get_or_insert_with(|| super::needs_its_command(&resolved.shown));
+    }
+    out.push(resolved);
     Ok(())
 }
 
@@ -131,24 +154,51 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         _ => env.user.clone(),
     };
     let home = env.home.clone().unwrap_or_default();
-    let path = |s: &str| {
-        let s = s
-            .replace("%d", &home.to_string_lossy())
-            .replace("%h", &host)
-            .replace("%r", &user)
-            .replace("%u", &env.user)
-            .replace("%p", &port.to_string());
-        expand(&home, &s)
+    let known_as = found.host_key_alias.clone().unwrap_or_else(|| host.clone());
+    let known_port = if found.host_key_alias.is_some() { 22 } else { port };
+    let tokens = Tokens {
+        home: &home,
+        host: &host,
+        written: &typed,
+        known_as: found.host_key_alias.as_deref().unwrap_or(&typed),
+        port,
+        user: &user,
+        local_user: &env.user,
+        jump: found.proxy_jump.as_deref().unwrap_or_default(),
     };
+    // A key file or socket that can't be expanded is simply not found.
+    let path = |s: &str| expand_path(s, &tokens).unwrap_or_else(|_| PathBuf::from(s));
+    let mut refused = None;
+    // What says which key is right has to be read, or nothing is trusted.
+    let mut checked = |setting: &str, s: &str| {
+        expand_path(s, &tokens)
+            .map_err(|part| {
+                refused = Some(format!(
+                    "{setting} in ~/.ssh/config has {part}, which Jnana can’t expand, so the key of {typed} can’t be checked without that known_hosts file."
+                ));
+            })
+            .ok()
+    };
+    let none = |s: &&String| !s.eq_ignore_ascii_case("none");
+    let mut known_hosts: Vec<PathBuf> = if !found.known_hosts.is_empty() {
+        found.known_hosts.iter().filter(none).filter_map(|f| checked("UserKnownHostsFile", f)).collect()
+    } else if env.home.is_some() {
+        vec![home.join(".ssh/known_hosts"), home.join(".ssh/known_hosts2")]
+    } else {
+        Vec::new()
+    };
+    known_hosts.extend(env.system_known_hosts.iter().cloned());
+    let revoked_keys = found.revoked_host_keys.as_ref().filter(none).and_then(|f| checked("RevokedHostKeys", f));
     let auth = match &hop.auth {
         SshAuth::KeyFile(p) => SshAuth::KeyFile(expand(&home, &p.to_string_lossy())),
         other => other.clone(),
     };
+    let no_agent = found.identity_agent.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("none"));
     let mut agents: Vec<PathBuf> = match found.identity_agent.as_deref() {
+        _ if no_agent => None,
         None | Some("SSH_AUTH_SOCK") => env.auth_sock.clone(),
-        Some(v) if v.eq_ignore_ascii_case("none") => None,
-        Some(v) => match v.strip_prefix('$') {
-            Some(name) => std::env::var_os(name.trim_matches(['{', '}'])).map(PathBuf::from),
+        Some(v) => match v.strip_prefix('$').filter(|v| !v.starts_with('{')) {
+            Some(name) => std::env::var_os(name).map(PathBuf::from),
             None => Some(path(v)),
         },
     }
@@ -156,34 +206,32 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
     .collect();
     // For a host typed in full, this computer's agent still counts.
     if !alias
+        && !no_agent
         && let Some(own) = env.auth_sock.clone()
         && !agents.contains(&own)
     {
         agents.push(own);
     }
-    let mut known_hosts: Vec<PathBuf> = if !found.known_hosts.is_empty() {
-        found.known_hosts.iter().map(|f| path(f)).collect()
-    } else if env.home.is_some() {
-        vec![home.join(".ssh/known_hosts"), home.join(".ssh/known_hosts2")]
-    } else {
-        Vec::new()
-    };
-    known_hosts.extend(env.system_known_hosts.iter().cloned());
     let resolved = Hop {
         // A jump the config adds is named with the user and port it goes by.
         label: if added { SshHop { host: typed.clone(), port, user: user.clone(), ..hop.clone() }.label() } else { hop.label() },
-        shown: typed,
-        known_as: found.host_key_alias.clone().unwrap_or_else(|| host.clone()),
         identity_files: found.identity_files.iter().map(|f| path(f)).collect(),
-        identities_only: found.identities_only && alias,
+        identities_only: found.identities_only.unwrap_or(false),
         agents,
         proxy_command: false,
         alias,
         ssh_dir: env.home.as_ref().map(|h| h.join(".ssh")),
+        known_as,
+        known_port,
         known_hosts,
-        host,
+        revoked_keys,
+        strict: found.strict_host_key_checking.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true")),
+        known_hosts_command: found.known_hosts_command.as_ref().filter(none).is_some(),
+        refused,
+        shown: typed.clone(),
+        host: host.clone(),
         port,
-        user,
+        user: user.clone(),
         auth,
         secret: hop.secret.clone(),
         declared,

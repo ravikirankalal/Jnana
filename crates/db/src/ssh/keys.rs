@@ -20,15 +20,40 @@ pub(super) fn load(path: &Path, passphrase: Option<&str>) -> Result<PrivateKey, 
     {
         return Err(format!("{shown} is a public key. Choose the private key, usually the same name without .pub."));
     }
-    // A .ppk says itself that it is encrypted; the library's error doesn't.
-    let locked_ppk = start.starts_with("PuTTY-User-Key-File-")
-        && text.lines().any(|l| l.strip_prefix("Encryption:").is_some_and(|v| v.trim() != "none"));
-    if locked_ppk && passphrase.is_none() {
-        return Err(format!("The key {shown} needs its passphrase."));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        // ssh's rule, and its reason.
+        let meta = std::fs::metadata(path).map_err(|e| format!("Can’t use the key {shown}: {e}"))?;
+        if meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o077 != 0 {
+            let mode = meta.mode() & 0o777;
+            return Err(format!("Can’t use the key {shown}: others can read it (permissions {mode:04o}). Run chmod 600 on it."));
+        }
+    }
+    // Of the older PEM encryptions the library reads one, RSA's AES-128.
+    let locked_pem = text.contains("Proc-Type: 4,ENCRYPTED");
+    if locked_pem && !(start.starts_with("-----BEGIN RSA PRIVATE KEY-----") && text.contains("DEK-Info: AES-128-CBC,")) {
+        return Err(format!(
+            "Jnana can’t read the encrypted key {shown} in this PEM format. `ssh-keygen -p -f {shown}` rewrites it in one it can."
+        ));
+    }
+    // These say themselves that they are encrypted; the library's errors
+    // don't.
+    let locked = locked_pem
+        || start.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+        || (start.starts_with("PuTTY-User-Key-File-")
+            && text.lines().any(|l| l.strip_prefix("Encryption:").is_some_and(|v| v.trim() != "none")));
+    let needs = || format!("The key {shown} needs its passphrase.");
+    if locked && passphrase.is_none() {
+        return Err(needs());
     }
     russh::keys::decode_secret_key(&text, passphrase).map_err(|e| match e {
-        russh::keys::Error::KeyIsEncrypted => format!("The key {shown} needs its passphrase."),
-        e if passphrase.is_some() => format!("Can’t use the key {shown} with that passphrase: {e}"),
+        russh::keys::Error::KeyIsEncrypted => needs(),
+        _ if passphrase.is_some()
+            && (locked || matches!(russh::keys::decode_secret_key(&text, None), Err(russh::keys::Error::KeyIsEncrypted))) =>
+        {
+            format!("The passphrase for the key {shown} is wrong.")
+        }
         e => format!("Can’t use the key {shown}: {e}"),
     })
 }

@@ -4,7 +4,8 @@
 //! Its parts: [`route`] (the hops, as `~/.ssh/config` resolves them),
 //! [`config`] (that file), [`known_hosts`] (host keys), [`auth`] (signing
 //! in), [`agent`] (the agent's keys and ssh's own), [`keys`] (key files),
-//! [`reason`] (a failure in a few words).
+//! [`tokens`] (paths as the config writes them), [`reason`] (a failure in a
+//! few words).
 //! Not here: what the dialog shows of any of it (`jnana-connections`).
 
 mod agent;
@@ -16,11 +17,13 @@ mod reason;
 mod route;
 #[cfg(test)]
 mod tests;
+mod tokens;
 
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -32,7 +35,7 @@ use tokio::net::TcpListener;
 use super::{SshAuth, SshHop, SshTunnel};
 use known_hosts::{KnownHosts, Verdict};
 pub use reason::ssh_reason;
-pub(crate) use reason::tunnel_trouble;
+pub(crate) use reason::{refused_sign_in, tunnel_trouble};
 use reason::COULD_NOT_REACH;
 use route::Hop;
 
@@ -94,43 +97,86 @@ pub struct HopResult {
 }
 
 struct Client {
-    /// The name the key is recorded under.
+    /// The name and port the key is recorded under.
     name: String,
     port: u16,
     shown: String,
     known: KnownHosts,
+    /// What an unrecorded key is refused with, where it is.
+    unrecorded: Option<String>,
     /// Why the host key was refused, if it was.
     refused: Arc<Mutex<Option<String>>>,
     unknown: Arc<Mutex<Option<String>>>,
+    /// What the server said as it ended the connection.
+    parting: Arc<Mutex<Option<String>>>,
 }
 
 impl client::Handler for Client {
     type Error = russh::Error;
 
+    async fn disconnected(&mut self, reason: client::DisconnectReason<Self::Error>) -> Result<(), Self::Error> {
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(info) => {
+                *self.parting.lock() = Some(info.message);
+                Ok(())
+            }
+            client::DisconnectReason::Error(e) => Err(e),
+        }
+    }
+
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
-        let refusal = match key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => match self.known.check(&self.name, self.port, key) {
-                Verdict::Known => return Ok(true),
-                Verdict::Unknown => {
-                    *self.unknown.lock() = Some(key.fingerprint(ssh_key::HashAlg::Sha256).to_string());
-                    return Ok(true);
+        let checked = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => self.check_key(key),
+            PublicKeyOrCertificate::Certificate(certificate) => {
+                if self.known.revokes(&self.name, self.port, certificate) {
+                    Err(format!("The host key of {} is revoked: its certificate, or the authority that signed it.", self.shown))
+                } else {
+                    match self.known.trusts(&self.name, self.port, certificate) {
+                        Ok(()) => Ok(()),
+                        // As ssh: the key inside it, by itself.
+                        Err(why) => {
+                            let key = russh::keys::PublicKey::new(certificate.public_key().clone(), "");
+                            match self.known.check(&self.name, self.port, &key) {
+                                Verdict::Known => Ok(()),
+                                _ => Err(format!("The host certificate of {} isn’t trusted: {why}.", self.shown)),
+                            }
+                        }
+                    }
                 }
-                Verdict::Changed { file, line } => format!(
-                    "The host key of {} changed ({} line {line}). If that was expected, remove the old key from that file.",
-                    self.shown,
-                    file.display()
-                ),
-                Verdict::Revoked { file, line } => {
-                    format!("The host key of {} is revoked ({} line {line}, @revoked).", self.shown, file.display())
-                }
-            },
-            PublicKeyOrCertificate::Certificate(certificate) => match self.known.trusts(&self.name, self.port, certificate) {
-                Ok(()) => return Ok(true),
-                Err(why) => format!("The host certificate of {} isn’t trusted: {why}.", self.shown),
-            },
+            }
         };
-        *self.refused.lock() = Some(refusal);
-        Ok(false)
+        match checked {
+            Ok(()) => Ok(true),
+            Err(refusal) => {
+                *self.refused.lock() = Some(refusal);
+                Ok(false)
+            }
+        }
+    }
+}
+
+impl Client {
+    fn check_key(&self, key: &russh::keys::PublicKey) -> Result<(), String> {
+        let shown = &self.shown;
+        match self.known.check(&self.name, self.port, key) {
+            Verdict::Known => Ok(()),
+            Verdict::Unknown => match &self.unrecorded {
+                Some(why) => Err(why.clone()),
+                None => {
+                    *self.unknown.lock() = Some(key.fingerprint(ssh_key::HashAlg::Sha256).to_string());
+                    Ok(())
+                }
+            },
+            Verdict::Changed { file, line } => Err(format!(
+                "The host key of {shown} changed ({} line {line}). If that was expected, remove the old key from that file.",
+                file.display()
+            )),
+            Verdict::Revoked { file, line } => Err(format!("The host key of {shown} is revoked ({} line {line}).", file.display())),
+            Verdict::Unvouched { file, line } => Err(format!(
+                "The host certificate of {shown} isn’t trusted: it showed only a bare key, and {} line {line} names it under a certificate authority.",
+                file.display()
+            )),
+        }
     }
 }
 
@@ -139,12 +185,37 @@ pub(crate) struct Tunnel {
     pub local: SocketAddr,
     handles: Vec<Arc<Handle<Client>>>,
     task: tokio::task::JoinHandle<()>,
+    /// Where it forwards to.
+    target: (String, u16),
+    /// Dropped with the tunnel: every forwarded connection then closes, also
+    /// one stuck on a hop that no longer answers.
+    _open: tokio::sync::watch::Sender<()>,
 }
 
 impl Tunnel {
     /// False once the last hop's session closed.
     pub fn is_alive(&self) -> bool {
         self.handles.last().is_some_and(|h| !h.is_closed()) && !self.task.is_finished()
+    }
+
+    /// Whether the last hop still answers: a channel to the target opens, or
+    /// is refused, within [`PROBE_TIMEOUT`]. A frozen hop says nothing, and
+    /// its keep-alives take half a minute to tell.
+    pub(crate) fn answers(&self) -> impl Future<Output = bool> + Send + use<> {
+        let last = self.handles.last().cloned();
+        let (host, port) = self.target.clone();
+        async move {
+            let Some(last) = last else { return false };
+            let open = last.channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0);
+            match tokio::time::timeout(PROBE_TIMEOUT, open).await {
+                Ok(Ok(channel)) => {
+                    let _ = tokio::time::timeout(PROBE_TIMEOUT, channel.close()).await;
+                    true
+                }
+                Ok(Err(russh::Error::ChannelOpenFailure(_))) => true,
+                _ => false,
+            }
+        }
     }
 }
 
@@ -210,16 +281,32 @@ fn handshake_error(shown: &str, e: russh::Error) -> String {
 
 /// Signs in to `hop` over `stream` (a TCP connection, or a channel through
 /// the previous hop). With the handle, the fingerprint of an unrecorded key.
-async fn sign_in<S>(hop: &Hop, env: &Env, stream: S) -> Result<(Handle<Client>, Option<String>), String>
+async fn sign_in<S>(hop: &Hop, env: &Env, stream: S, waiting: &AtomicBool) -> Result<(Handle<Client>, Option<String>), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let known = KnownHosts::load(&hop.known_hosts)?;
-    let preferred = preferred(&known.algorithms(&hop.known_as, hop.port), !known.authorities(&hop.known_as, hop.port).is_empty());
+    let mut known = KnownHosts::load(&hop.known_hosts)?;
+    if let Some(file) = &hop.revoked_keys {
+        known.revoke_listed(file)?;
+    }
+    let preferred = preferred(&known.algorithms(&hop.known_as, hop.known_port), !known.authorities(&hop.known_as, hop.known_port).is_empty());
+    let shown = &hop.shown;
+    let unrecorded = if hop.known_hosts_command {
+        Some(format!(
+            "{shown} has a host key that no known_hosts file records; ~/.ssh/config gets it from a KnownHostsCommand, which Jnana doesn’t run."
+        ))
+    } else {
+        hop.strict.then(|| {
+            format!("{shown} has a host key that known_hosts doesn’t record, and ~/.ssh/config says StrictHostKeyChecking yes.")
+        })
+    };
     let (refused, unknown) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+    let parting: Arc<Mutex<Option<String>>> = Arc::default();
     let client = Client {
+        parting: parting.clone(),
         name: hop.known_as.clone(),
-        port: hop.port,
+        port: hop.known_port,
+        unrecorded,
         shown: hop.shown.clone(),
         known,
         refused: refused.clone(),
@@ -229,10 +316,34 @@ where
         Ok(h) => h,
         Err(e) => return Err(refused.lock().take().unwrap_or_else(|| handshake_error(&hop.shown, e))),
     };
-    auth::sign_in(&mut handle, hop, env).await?;
+    if let Err(e) = auth::sign_in(&mut handle, hop, env, waiting).await {
+        // A server that ends the connection says why, just after.
+        for _ in 0..20 {
+            if parting.lock().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let why = parting.lock().take();
+        return Err(why.map_or(e, |why| ended(&hop.shown, &why)));
+    }
     let new_key = unknown.lock().take();
     Ok((handle, new_key))
 }
+
+/// The server ended the connection while signing in, saying `why`.
+fn ended(shown: &str, why: &str) -> String {
+    let said = format!("{shown} ended the connection: “{}”.", why.trim().trim_end_matches('.'));
+    let lower = why.to_lowercase();
+    if lower.contains("too many") || lower.contains("authentication fail") {
+        format!("{said} It allows only so many tries (MaxAuthTries): name the right key in ~/.ssh/config (IdentityFile), or choose a key file.")
+    } else {
+        said
+    }
+}
+
+/// How long a tunnel has to open a channel before it is taken for dead.
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `host:port`, an IPv6 address in brackets.
 fn host_port(host: &str, port: u16) -> String {
@@ -244,7 +355,7 @@ fn host_port(host: &str, port: u16) -> String {
 fn forward_error(from: &str, target: &str, e: russh::Error) -> String {
     match e {
         russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited) => {
-            format!("{from} forbids forwarding to {target} (AllowTcpForwarding or PermitOpen in its sshd_config).")
+            format!("{from} forbids forwarding to {target} (AllowTcpForwarding, PermitOpen or DisableForwarding in its sshd_config).")
         }
         e => format!("{from} {COULD_NOT_REACH} {target}: {e}"),
     }
@@ -291,9 +402,17 @@ fn needs_its_command(shown: &str) -> String {
 /// How long the direct way is tried for a host that has a `ProxyCommand`.
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a hop waits while a person may have to act: approve a key in the
+/// agent, or answer the server's question.
+const PERSON_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Reaches `hop` (directly, or through `prev`) and signs in.
 async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>) -> Result<(Handle<Client>, Option<String>), String> {
+    if let Some(why) = &hop.refused {
+        return Err(why.clone());
+    }
     let at = host_port(&hop.host, hop.port);
+    let waiting = AtomicBool::new(false);
     let work = async {
         match prev {
             None => {
@@ -307,20 +426,30 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
                     connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?
                 };
                 let _ = tcp.set_nodelay(true);
-                sign_in(hop, env, tcp).await
+                sign_in(hop, env, tcp, &waiting).await
             }
             Some((prev, from)) => {
                 let channel = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
                     .map_err(|e| forward_error(from, &at, e))?;
-                sign_in(hop, env, channel.into_stream()).await
+                sign_in(hop, env, channel.into_stream(), &waiting).await
             }
         }
     };
-    tokio::time::timeout(HOP_TIMEOUT, work)
-        .await
-        .unwrap_or_else(|_| Err(format!("{at} did not answer within {} s.", HOP_TIMEOUT.as_secs())))
+    tokio::pin!(work);
+    let silent = || Err(format!("{at} did not answer within {} s.", HOP_TIMEOUT.as_secs()));
+    match tokio::time::timeout(HOP_TIMEOUT, &mut work).await {
+        Ok(signed) => signed,
+        Err(_) if waiting.load(Ordering::SeqCst) => tokio::time::timeout(PERSON_TIMEOUT - HOP_TIMEOUT, &mut work).await.unwrap_or_else(|_| {
+            Err(format!(
+                "Signing in to {} waited {} s for someone to approve the key in the SSH agent, or to answer.",
+                hop.shown,
+                PERSON_TIMEOUT.as_secs()
+            ))
+        }),
+        Err(_) => silent(),
+    }
 }
 
 fn reach_error(host: &str, addr: &str, e: &std::io::Error) -> String {
@@ -337,6 +466,15 @@ struct Signed {
     new_host_key: Option<String>,
     /// The config's jumps that led there.
     through: Option<String>,
+}
+
+impl Signed {
+    /// What the connect step says besides its time.
+    fn detail(&self) -> String {
+        let through = self.through.as_ref().map(|jumps| format!("through {jumps}"));
+        let first = self.new_host_key.as_deref().map(first_time_words);
+        through.into_iter().chain(first).collect::<Vec<_>>().join(" · ")
+    }
 }
 
 /// Whether something accepts a connection at `hop`'s address. Only the
@@ -418,14 +556,38 @@ async fn check_forward(last: &Handle<Client>, from: &str, target: (&str, u16)) -
 pub(crate) async fn open(
     ssh: &SshTunnel,
     target: (&str, u16),
-    mut on_hop: impl FnMut(usize, &str, Result<(Duration, Option<String>), &str>),
+    mut on_hop: impl FnMut(usize, &str, Result<(Duration, String), &str>),
 ) -> Result<Tunnel, (usize, String)> {
     let labels: Vec<String> = ssh.hops().iter().map(SshHop::label).collect();
     open_in(ssh, &Env::of_this_computer(), target, &mut |i, r| {
         let label = labels.get(i).cloned().unwrap_or_else(|| host_port(target.0, target.1));
-        on_hop(i, &label, r.map(|s| (s.took, s.through)));
+        on_hop(i, &label, r.map(|s| (s.took, s.detail())));
     })
     .await
+}
+
+/// What a connect step says of a key no known_hosts file records.
+pub fn first_time_words(fingerprint: &str) -> String {
+    format!("First time here: key {fingerprint}, not in known_hosts")
+}
+
+/// Each of the profile's hops as the steps name it: with the host and port
+/// really used where the SSH config changes them ("prod-db (10.0.0.5:2222)").
+pub(crate) fn step_labels(ssh: &SshTunnel) -> Vec<String> {
+    step_labels_with(ssh, &Env::of_this_computer())
+}
+
+fn step_labels_with(ssh: &SshTunnel, env: &Env) -> Vec<String> {
+    let mut labels: Vec<String> = ssh.hops().iter().map(SshHop::label).collect();
+    let Ok(route) = route::route(ssh, env) else { return labels };
+    for hop in route.hops.iter().filter(|h| !h.added) {
+        let Some(written) = ssh.hops().into_iter().nth(hop.declared) else { continue };
+        if !hop.host.eq_ignore_ascii_case(&hop.shown) || hop.port != written.port {
+            let user = if hop.user == env.user && written.user.is_empty() { String::new() } else { format!("{}@", hop.user) };
+            labels[hop.declared] = format!("{user}{} ({})", hop.shown, host_port(&hop.host, hop.port));
+        }
+    }
+    labels
 }
 
 async fn open_in(
@@ -448,6 +610,8 @@ async fn open_in(
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| (i, format!("Can’t open a local port: {e}")))?;
     let local = listener.local_addr().map_err(|e| (i, e.to_string()))?;
     let (host, port) = (target.0.trim_start_matches('[').trim_end_matches(']').to_string(), target.1);
+    let (open, watching) = tokio::sync::watch::channel(());
+    let kept = (host.clone(), port);
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut socket, peer)) = listener.accept().await else { break };
@@ -456,21 +620,30 @@ async fn open_in(
             }
             let last = last.clone();
             let host = host.clone();
+            let mut watching = watching.clone();
             tokio::spawn(async move {
                 let _ = socket.set_nodelay(true);
-                let channel = match last.channel_open_direct_tcpip(host, port as u32, peer.ip().to_string(), peer.port() as u32).await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        log::warn!(target: "jnana::ssh", "forward failed: {e}");
-                        return;
-                    }
+                let forward = async {
+                    let channel = match last.channel_open_direct_tcpip(host, port as u32, peer.ip().to_string(), peer.port() as u32).await
+                    {
+                        Ok(c) => c,
+                        Err(e) => {
+                            log::warn!(target: "jnana::ssh", "forward failed: {e}");
+                            return;
+                        }
+                    };
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
                 };
-                let mut stream = channel.into_stream();
-                let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+                // Nothing is ever sent: it ends when the tunnel is dropped.
+                tokio::select! {
+                    _ = forward => {}
+                    _ = watching.changed() => {}
+                }
             });
         }
     });
-    Ok(Tunnel { local, handles, task })
+    Ok(Tunnel { local, handles, task, target: kept, _open: open })
 }
 
 /// Tries every hop of `ssh` in turn and reports each, stopping at the first
@@ -486,7 +659,7 @@ pub async fn test_tunnel_to(ssh: &SshTunnel, host: &str, port: u16) -> Vec<HopRe
 
 async fn test(ssh: &SshTunnel, env: &Env, target: Option<(&str, u16)>) -> Vec<HopResult> {
     let untried = |label: String| HopResult { label, ok: false, ms: None, error: None, new_host_key: None };
-    let mut results: Vec<HopResult> = ssh.hops().iter().map(|h| untried(h.label())).collect();
+    let mut results: Vec<HopResult> = step_labels_with(ssh, env).into_iter().map(untried).collect();
     if let Some((h, p)) = target {
         results.push(untried(host_port(h, p)));
     }

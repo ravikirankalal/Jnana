@@ -298,9 +298,30 @@ pub fn is_not_answering(error: &str) -> bool {
 /// password, or the user), not that it never answered.
 pub fn is_refused_sign_in(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
-    ["password authentication failed", "access denied for user", "ora-01017", "authentication failed", "invalid username/password", "password refused"]
-        .iter()
-        .any(|w| e.contains(w))
+    [
+        "password authentication failed",
+        "access denied for user",
+        "ora-01017",
+        "authentication failed",
+        "invalid username/password",
+        "password refused",
+        // An SSH host's refusals: the password, a key, or a question only a
+        // person can answer. Tried again by itself, it would send the same.
+        "refused the sign-in",
+        "asks for more than jnana",
+        "refused the password",
+        "refused the key",
+        "refused every key",
+        "refused the answers",
+        "which jnana can’t answer",
+        "password has expired",
+        "passphrase for the key",
+        "doesn’t take passwords",
+        "doesn’t take keys",
+        "maxauthtries",
+    ]
+    .iter()
+    .any(|w| e.contains(w))
 }
 
 /// "10:08", local time.
@@ -382,6 +403,20 @@ mod tests {
             ConnState::Failed("password authentication failed\nDETAIL".into()).tooltip(None),
             "Couldn’t connect: password authentication failed. Click to try again"
         );
+    }
+
+    #[test]
+    fn an_ssh_hosts_refusal_is_a_refused_sign_in() {
+        for said in [
+            "bastion refused the key for ops.",
+            "bastion accepted a key, then refused every key file for ops.",
+            "bastion asks for “Verification code:”, which Jnana can’t answer yet.",
+            "bastion says the password has expired.",
+            "bastion refused the sign-in.",
+        ] {
+            assert!(is_refused_sign_in(said), "{said}");
+        }
+        assert!(!is_refused_sign_in("The tunnel couldn’t reach bastion."));
     }
 
     #[test]

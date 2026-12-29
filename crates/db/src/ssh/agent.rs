@@ -6,6 +6,9 @@ use russh::MethodSet;
 use russh::client::Handle;
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 
 use super::auth::Step;
 use super::route::Hop;
@@ -22,8 +25,9 @@ struct Files {
 }
 
 impl Files {
-    fn read(&mut self, path: &std::path::Path) {
-        if !path.is_file() {
+    /// `named`: the config names it, so that it isn't there is worth saying.
+    fn read(&mut self, path: &std::path::Path, named: bool) {
+        if !named && !path.is_file() {
             return;
         }
         match keys::load(path, None) {
@@ -33,15 +37,29 @@ impl Files {
     }
 }
 
-fn default_files(hop: &Hop) -> Files {
-    let mut files = Files::default();
+/// The files ssh tries by itself, those that are there.
+fn default_paths(hop: &Hop) -> Vec<std::path::PathBuf> {
     // Beside the user's known_hosts: `~/.ssh`.
-    if let Some(dir) = hop.ssh_dir.as_deref() {
-        for name in DEFAULT_KEYS {
-            files.read(&dir.join(name));
-        }
+    let Some(dir) = hop.ssh_dir.as_deref() else { return Vec::new() };
+    DEFAULT_KEYS.iter().map(|name| dir.join(name)).filter(|p| p.is_file()).collect()
+}
+
+/// The public half of the key in `path`, without its passphrase if it can.
+fn public_of(path: &std::path::Path) -> Option<russh::keys::PublicKey> {
+    let mut public = path.as_os_str().to_os_string();
+    public.push(".pub");
+    russh::keys::load_public_key(std::path::Path::new(&public))
+        .ok()
+        .or_else(|| keys::load(path, None).ok().map(|k| k.public_key().clone()))
+}
+
+/// What was offered, as a refusal says it.
+fn offered(from_agent: bool, from_files: bool) -> &'static str {
+    match (from_agent, from_files) {
+        (true, true) => "every key in the SSH agent and every key file",
+        (true, false) => "every key in the SSH agent",
+        (false, _) => "every key file",
     }
-    files
 }
 
 fn too_many(shown: &str, tried: usize) -> String {
@@ -50,9 +68,12 @@ fn too_many(shown: &str, tried: usize) -> String {
     )
 }
 
-fn nothing(why: Option<String>, notes: &[String]) -> String {
+/// `held`: the agent has keys, none of which the config lets be offered.
+fn nothing(why: Option<String>, held: bool, notes: &[String]) -> String {
     let mut message = match why {
         Some(why) => format!("{why} No key in ~/.ssh could be used. Choose a key file instead."),
+        None if held => "None of the keys the SSH agent holds is one ~/.ssh/config names (IdentitiesOnly), and no named key file could be used.".to_string(),
+        None if !notes.is_empty() => "The SSH agent holds no keys, and no key file could be used.".to_string(),
         None => "The SSH agent holds no keys. Add one with ssh-add, or choose a key file.".to_string(),
     };
     for note in notes {
@@ -74,8 +95,9 @@ async fn offer_file(handle: &mut Handle<Client>, user: &str, path: &std::path::P
     Ok(handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, hash)).await?.into())
 }
 
+/// With the outcome, what was offered ([`offered`]).
 #[cfg(unix)]
-pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step, String> {
+pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop, waiting: &AtomicBool) -> Result<(Step, &'static str), String> {
     use russh::keys::agent::AgentIdentity;
     use russh::keys::agent::client::AgentClient;
 
@@ -108,13 +130,16 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
     let mut order = Vec::new();
     let mut used = vec![false; held.len()];
     let mut notes = Vec::new();
-    for path in &hop.identity_files {
-        let mut public = std::path::PathBuf::from(path).into_os_string();
-        public.push(".pub");
-        let public = russh::keys::load_public_key(std::path::Path::new(&public))
-            .ok()
-            .or_else(|| keys::load(path, None).ok().map(|k| k.public_key().clone()));
-        let at = public.and_then(|p| held.iter().position(|(_, id)| id.public_key().key_data() == p.key_data()));
+    // The config's identity files, else ssh's own: with `IdentitiesOnly`
+    // they are all that may be offered.
+    let configured = !hop.identity_files.is_empty();
+    let named = match (configured, hop.identities_only) {
+        (true, _) => hop.identity_files.clone(),
+        (false, true) => default_paths(hop),
+        (false, false) => Vec::new(),
+    };
+    for path in &named {
+        let at = public_of(path).and_then(|p| held.iter().position(|(_, id)| id.public_key().key_data() == p.key_data()));
         match at {
             Some(at) if !used[at] => {
                 used[at] = true;
@@ -123,7 +148,7 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
             Some(_) => {}
             None => {
                 let mut files = Files::default();
-                files.read(path);
+                files.read(path, configured);
                 notes.append(&mut files.notes);
                 order.extend(files.keys.into_iter().map(|(p, k)| Candidate::File(p, k)));
             }
@@ -131,15 +156,23 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
     }
     if !hop.identities_only {
         order.extend((0..held.len()).filter(|i| !used[*i]).map(Candidate::Held));
-    }
-    if held.is_empty() && hop.identity_files.is_empty() {
-        let mut files = default_files(hop);
-        notes.append(&mut files.notes);
-        order.extend(files.keys.into_iter().map(|(p, k)| Candidate::File(p, k)));
+        // With none named, ssh's own files follow the agent's keys.
+        if !configured {
+            for path in default_paths(hop) {
+                let in_agent = public_of(&path).is_some_and(|p| held.iter().any(|(_, id)| id.public_key().key_data() == p.key_data()));
+                if !in_agent {
+                    let mut files = Files::default();
+                    files.read(&path, false);
+                    notes.append(&mut files.notes);
+                    order.extend(files.keys.into_iter().map(|(p, k)| Candidate::File(p, k)));
+                }
+            }
+        }
     }
     if order.is_empty() {
-        return Err(nothing(why, &notes));
+        return Err(nothing(why, !held.is_empty(), &notes));
     }
+    let (mut from_agent, mut from_files) = (false, false);
 
     let mut tried = 0;
     let mut left = MethodSet::empty();
@@ -149,12 +182,18 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
             return Err(too_many(&hop.shown, tried));
         }
         let result: Result<Step, String> = match candidate {
-            Candidate::File(path, key) => offer_file(handle, &hop.user, &path, key).await.map_err(|e| e.to_string()),
+            Candidate::File(path, key) => {
+                from_files = true;
+                offer_file(handle, &hop.user, &path, key).await.map_err(|e| e.to_string())
+            }
             Candidate::Held(at) => {
+                from_agent = true;
                 let (from, identity) = &held[at];
                 let Some(signer) = agents.get_mut(*from) else { continue };
                 let hash = handle.best_supported_rsa_hash().await.map_err(|e| e.to_string())?.flatten();
-                match identity {
+                // The agent may ask the user first.
+                waiting.store(true, Ordering::SeqCst);
+                let signed = match identity {
                     AgentIdentity::PublicKey { key, .. } => {
                         let hash = hash.filter(|_| key.algorithm().is_rsa());
                         handle.authenticate_publickey_with(hop.user.clone(), key.clone(), hash, signer).await
@@ -163,9 +202,9 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
                         let hash = hash.filter(|_| certificate.algorithm().is_rsa());
                         handle.authenticate_certificate_with(hop.user.clone(), certificate.clone(), hash, signer).await
                     }
-                }
-                .map(Step::from)
-                .map_err(|e| e.to_string())
+                };
+                waiting.store(false, Ordering::SeqCst);
+                signed.map(Step::from).map_err(|e| e.to_string())
             }
         };
         match result {
@@ -178,7 +217,7 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
                 }
                 left = more;
             }
-            Ok(step) => return Ok(step),
+            Ok(step) => return Ok((step, offered(from_agent, from_files))),
             // This one couldn't sign; the others still may.
             Err(_) if handle.is_closed() => return Err(too_many(&hop.shown, tried)),
             Err(e) => unsigned = unsigned.or(Some(e)),
@@ -186,20 +225,21 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
     }
     match unsigned {
         Some(e) if tried == 0 => Err(format!("The SSH agent couldn’t sign: {e}")),
-        _ => Ok(Step::Refused(left)),
+        _ => Ok((Step::Refused(left), offered(from_agent, from_files))),
     }
 }
 
 /// Without an agent to talk to: the key files alone.
 #[cfg(not(unix))]
-pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step, String> {
-    let mut files = if hop.identity_files.is_empty() { default_files(hop) } else { Files::default() };
-    for path in &hop.identity_files {
-        files.read(path);
+pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop, _: &AtomicBool) -> Result<(Step, &'static str), String> {
+    let configured = !hop.identity_files.is_empty();
+    let mut files = Files::default();
+    for path in if configured { hop.identity_files.clone() } else { default_paths(hop) } {
+        files.read(&path, configured);
     }
     if files.keys.is_empty() {
         let why = "Signing in with the SSH agent is not supported on this system yet.".to_string();
-        return Err(nothing(Some(why), &files.notes));
+        return Err(nothing(Some(why), false, &files.notes));
     }
     let mut left = MethodSet::empty();
     for (tried, (path, key)) in files.keys.into_iter().enumerate() {
@@ -208,8 +248,8 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
         }
         match offer_file(handle, &hop.user, &path, key).await.map_err(|e| e.to_string())? {
             Step::Refused(more) => left = more,
-            step => return Ok(step),
+            step => return Ok((step, offered(false, true))),
         }
     }
-    Ok(Step::Refused(left))
+    Ok((Step::Refused(left), offered(false, true)))
 }

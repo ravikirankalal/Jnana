@@ -31,13 +31,31 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
         "Host not trusted" => (format!("The certificate of {host} isn’t trusted."), "Ask whoever runs the server."),
         "Known hosts unreadable" => (format!("The host key of {host} can’t be checked."), "Make the known_hosts file readable."),
         "Forwarding forbidden" => (format!("{host} doesn’t allow forwarding."), "Its administrator sets what it forwards to (sshd_config)."),
-        "Password refused" | "Key refused" | "Too many keys tried" => {
+        "Host key not recorded" => (format!("The host key of {host} isn’t recorded."), "Connect once with ssh to record it."),
+        "Password expired" => (format!("{host} refused the sign-in."), "The password has expired."),
+        "Password refused" | "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Wrong passphrase" => {
             (format!("{host} refused the sign-in."), "Check the user and the key or password for this host.")
         }
         "Asks a question" | "Needs another step" => (format!("{host} asks for more than Jnana can give yet."), "The details say what."),
         "Not supported yet" => (format!("{host} can’t be reached by Jnana yet."), "The details say why."),
         _ => (format!("Signing in to {host} failed."), "The details say why."),
     }
+}
+
+/// Whether a tunnel failed at signing in, so that trying again by itself
+/// would send the same wrong secret.
+pub(crate) fn refused_sign_in(message: &str) -> bool {
+    matches!(
+        ssh_reason(message),
+        "Password refused"
+            | "Password expired"
+            | "Key refused"
+            | "Wrong passphrase"
+            | "Sign-in not offered"
+            | "Too many keys tried"
+            | "Asks a question"
+            | "Needs another step"
+    )
 }
 
 /// A hop's failure in a few words.
@@ -49,13 +67,17 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Host key changed"
     } else if has("host certificate of") {
         "Host not trusted"
-    } else if has("that known_hosts file") {
+    } else if has("doesn’t record") {
+        "Host key not recorded"
+    } else if has("that known_hosts file") || has("RevokedHostKeys file") {
         "Known hosts unreadable"
     } else if has(CANT_ANSWER) {
         "Asks a question"
     } else if has("MaxAuthTries") {
         "Too many keys tried"
-    } else if has("ProxyCommand") || has("on this system yet") {
+    } else if has("password has expired") {
+        "Password expired"
+    } else if has("ProxyCommand") || has("KnownHostsCommand") || has("on this system yet") {
         "Not supported yet"
     } else if has("forbids forwarding") {
         "Forwarding forbidden"
@@ -63,6 +85,8 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Needs another step"
     } else if has("share no") {
         "No shared algorithm"
+    } else if has("doesn’t take") {
+        "Sign-in not offered"
     } else if has("refused the password") {
         "Password refused"
     } else if has("refused the key") || has("refused every key") {
@@ -71,7 +95,9 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Public key chosen"
     } else if has("needs its passphrase") {
         "Key needs a passphrase"
-    } else if has("use the key") {
+    } else if has("passphrase for the key") {
+        "Wrong passphrase"
+    } else if has("use the key") || has("read the encrypted key") {
         "Key can’t be read"
     } else if has("SSH agent") {
         "SSH agent can’t be used"

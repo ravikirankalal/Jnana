@@ -505,7 +505,7 @@ impl ConnectionDialog {
                                 .into_any_element()
                         }
                         SshKind::Password => FormField::new("SSH password").child(Input::new(&i.ssh_secret).id("ssh-password")).into_any_element(),
-                        SshKind::Agent => Caption::new("ssh-agent-note", "Uses the keys your SSH agent holds (SSH_AUTH_SOCK).").into_any_element(),
+                        SshKind::Agent => Caption::new("ssh-agent-note", "Uses your SSH agent’s keys and those in ~/.ssh, as ~/.ssh/config says.").into_any_element(),
                     };
                     let jumps = self.jumps.iter().enumerate().map(|(ix, hop)| {
                         hop_row(ix, hop.label(), &theme).child(

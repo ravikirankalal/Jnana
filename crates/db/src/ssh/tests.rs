@@ -76,6 +76,8 @@ impl Home {
         let p = self.0.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, text).unwrap();
+        // As ssh wants its keys and its config.
+        allow(&p, 0o600);
         p
     }
 
@@ -90,6 +92,16 @@ impl Drop for Home {
     }
 }
 
+fn allow(path: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
 /// What the test server asks of a sign-in.
 #[derive(Clone, Default)]
 struct TestServer {
@@ -101,6 +113,10 @@ struct TestServer {
     then_key: bool,
     /// The password is right, and a keyboard-interactive answer is wanted too.
     then_prompt: bool,
+    /// The key is right, and the password is wanted too.
+    then_password: bool,
+    /// Once set, no channel is ever opened or refused.
+    frozen: Arc<std::sync::atomic::AtomicBool>,
     /// keyboard-interactive's one prompt, answered by `pw`.
     prompt: Option<(&'static str, bool)>,
     forbid: bool,
@@ -130,7 +146,14 @@ impl russh::server::Handler for TestServer {
 
     async fn auth_publickey(&mut self, _user: &str, key: russh::server::VerifiedPublicKey<'_>) -> Result<russh::server::Auth, Self::Error> {
         let right = self.key.as_ref().is_some_and(|k| k.key_data() == key.public_key.key_data());
-        Ok(if right && !self.certificate_only { russh::server::Auth::Accept } else { russh::server::Auth::reject() })
+        Ok(match right && !self.certificate_only {
+            true if self.then_password => russh::server::Auth::Reject {
+                proceed_with_methods: Some(only(&[MethodKind::Password])),
+                partial_success: true,
+            },
+            true => russh::server::Auth::Accept,
+            false => russh::server::Auth::reject(),
+        })
     }
 
     async fn auth_openssh_certificate(&mut self, _user: &str, certificate: &russh::keys::Certificate) -> Result<russh::server::Auth, Self::Error> {
@@ -168,6 +191,9 @@ impl russh::server::Handler for TestServer {
         reply: russh::server::ChannelOpenHandle,
         _session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
+        if self.frozen.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.forbid {
             reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
@@ -433,6 +459,17 @@ fn a_host_certificate_is_taken_only_from_a_recorded_authority() {
         home.write(".ssh/known_hosts", &format!("@cert-authority * {}\n", stranger.public_key().to_openssh().unwrap()));
         let said = refused(&ssh, &env).await.expect("another authority");
         assert_eq!(ssh_reason(&said), "Host not trusted", "{said}");
+
+        // A bare key where only an authority is on record, and one whose
+        // record can't be read.
+        let bare = ssh_server(TestServer::default()).await;
+        let ssh = tunnel(bare, SshAuth::Password, "pw");
+        home.write(".ssh/known_hosts", &format!("@cert-authority [127.0.0.1]:{bare} {}\n", ca.public_key().to_openssh().unwrap()));
+        let said = refused(&ssh, &env).await.expect("a bare key");
+        assert_eq!(ssh_reason(&said), "Host not trusted", "{said}");
+        home.write(".ssh/known_hosts", &format!("[127.0.0.1]:{bare} ssh-ed25519 not-a-key\n"));
+        let said = refused(&ssh, &env).await.expect("an unreadable record");
+        assert_eq!(ssh_reason(&said), "Host key changed", "{said}");
     });
 }
 
@@ -630,7 +667,12 @@ fn a_host_typed_in_full_takes_the_configs_jump_only_when_it_does_not_answer() {
     run(async {
         let home = Home::new();
         let env = home.env();
-        let (jump, host, db) = (ssh_server(TestServer::default()).await, ssh_server(TestServer::default()).await, echo_server().await);
+        let host_key = new_key(Algorithm::Ed25519);
+        let shown = host_key.public_key().to_openssh().unwrap();
+        let host = serve("127.0.0.1", server_config(vec![host_key]), TestServer::default()).await;
+        let (jump, db) = (ssh_server(TestServer::default()).await, echo_server().await);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        home.write(".ssh/known_hosts", &format!("[127.0.0.1]:{host} {shown}\n[127.0.0.1]:{closed} {shown}\n"));
         home.write(".ssh/id_ed25519", KEY);
         let config = |user: &str| format!("Host 127.0.0.1\n  ProxyJump {user}@localhost:{jump}\n");
         home.write(".ssh/config", &config("j"));
@@ -642,9 +684,14 @@ fn a_host_typed_in_full_takes_the_configs_jump_only_when_it_does_not_answer() {
         assert!(r[0].error.as_deref().is_some_and(|e| e.contains("refused the password") && !e.starts_with("Through")), "{r:?}");
 
         // Nothing answers there: the jump is taken, and said.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let through = format!("Through j@localhost:{jump}: ");
         let r = test(&tunnel(closed, SshAuth::Password, "pw"), &env, None).await;
-        assert!(r[0].error.as_deref().is_some_and(|e| e.starts_with(&format!("Through j@localhost:{jump}: "))), "{r:?}");
+        assert!(r[0].error.as_deref().is_some_and(|e| e.starts_with(&through)), "{r:?}");
+        // With no key on record there, nothing would tell the host from
+        // another at its address: the config's way at once.
+        std::fs::remove_file(home.0.join(".ssh/known_hosts")).unwrap();
+        let r = test(&tunnel(host, SshAuth::Password, "pw"), &env, None).await;
+        assert!(r[0].error.as_deref().is_some_and(|e| e.starts_with(&through)), "{r:?}");
     });
 }
 
@@ -680,6 +727,164 @@ fn an_ipv6_hop_is_shown_in_brackets_and_keeps_its_secrets_name() {
     let hop = SshHop { host: "::1".into(), port: 22, port_given: None, user: "me".into(), auth: SshAuth::Password, secret: String::new() };
     assert_eq!(hop.label(), "me@[::1]:22");
     assert_eq!(hop.secret_key(), "me@::1:22");
+}
+
+#[test]
+fn the_configs_word_on_host_keys_holds() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let host_key = new_key(Algorithm::Ed25519);
+        let shown = host_key.public_key().to_openssh().unwrap();
+        let port = serve("127.0.0.1", server_config(vec![host_key]), TestServer::default()).await;
+        let ssh = tunnel(port, SshAuth::Password, "pw");
+        let why = |said: Option<String>| said.map(|s| ssh_reason(&s).to_string());
+        let with = |config: &str| {
+            home.write(".ssh/config", &format!("Host 127.0.0.1 # a comment\n{config}"));
+        };
+
+        with("  StrictHostKeyChecking yes\n");
+        assert_eq!(why(refused(&ssh, &env).await), Some("Host key not recorded".into()));
+        with("  KnownHostsCommand /bin/false\n");
+        assert_eq!(why(refused(&ssh, &env).await), Some("Not supported yet".into()));
+        // Recorded in a file the config names, with tokens and a space.
+        home.write(&format!("my keys/127.0.0.1_{port}"), &format!("[127.0.0.1]:{port} {shown}\n"));
+        with("  UserKnownHostsFile \"~/my keys/%h_%p\"\n  StrictHostKeyChecking yes\n");
+        assert_eq!(refused(&ssh, &env).await, None);
+        with("  UserKnownHostsFile ~/keys/%z\n");
+        assert_eq!(why(refused(&ssh, &env).await), Some("Known hosts unreadable".into()));
+        // An alias of its own is recorded without a port.
+        home.write(".ssh/known_hosts", &format!("prod {}\n", new_key(Algorithm::Ed25519).public_key().to_openssh().unwrap()));
+        with("  HostKeyAlias prod\n");
+        assert_eq!(why(refused(&ssh, &env).await), Some("Host key changed".into()));
+        home.write("revoked", &format!("{shown}\n"));
+        std::fs::remove_file(home.0.join(".ssh/known_hosts")).unwrap();
+        with("  RevokedHostKeys ~/revoked\n");
+        assert_eq!(why(refused(&ssh, &env).await), Some("Host key revoked".into()));
+        with("  RevokedHostKeys ~/nowhere\n");
+        assert_eq!(why(refused(&ssh, &env).await), Some("Known hosts unreadable".into()));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_or_key_that_others_can_reach_is_refused() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(taking(public(KEY, None))).await;
+        let key = home.write("key", KEY);
+        allow(&key, 0o644);
+        let said = refused(&tunnel(port, SshAuth::KeyFile(key), ""), &env).await.expect("readable");
+        assert!(said.contains("chmod 600"), "{said}");
+
+        let config = home.write(".ssh/config", "");
+        allow(&config, 0o666);
+        let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("writable");
+        assert!(said.contains("others can write it"), "{said}");
+
+        // A config that includes itself is refused, not half read.
+        home.write(".ssh/config", "Include config\n");
+        let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("a circle");
+        assert!(said.contains("nested too deeply"), "{said}");
+    });
+}
+
+#[test]
+fn an_expired_password_is_said_to_be() {
+    run(async {
+        let home = Home::new();
+        let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+        config.methods = only(&[MethodKind::KeyboardInteractive]);
+        let server = TestServer { prompt: Some(("New password:", false)), ..TestServer::default() };
+        let port = serve("127.0.0.1", config, server).await;
+        let said = refused(&tunnel(port, SshAuth::Password, "pw"), &home.env()).await.expect("expired");
+        assert_eq!(ssh_reason(&said), "Password expired", "{said}");
+    });
+}
+
+/// The form says password; the server wants a key first, or takes keys only.
+#[test]
+fn a_server_that_wants_a_key_first_or_only_is_answered_so() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let keys_first = || {
+            let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+            config.methods = only(&[MethodKind::PublicKey]);
+            config
+        };
+        home.write(".ssh/id_ed25519", KEY);
+        let both = TestServer { then_password: true, ..taking(public(KEY, None)) };
+        let port = serve("127.0.0.1", keys_first(), both).await;
+        assert_eq!(refused(&tunnel(port, SshAuth::Password, "pw"), &env).await, None);
+
+        let port = serve("127.0.0.1", keys_first(), TestServer::default()).await;
+        let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("keys only");
+        assert!(said.contains("doesn’t take passwords") && said.contains("publickey"), "{said}");
+        assert_eq!(ssh_reason(&said), "Sign-in not offered");
+    });
+}
+
+#[test]
+fn a_wrong_or_missing_passphrase_is_said_in_words() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(TestServer::default()).await;
+        let why = |said: Option<String>| said.map(|s| ssh_reason(&s).to_string());
+        for (name, text) in [("openssh", KEY_ENCRYPTED), ("putty", KEY_PPK_ENCRYPTED)] {
+            let path = home.write(name, text);
+            let said = refused(&tunnel(port, SshAuth::KeyFile(path), "wrong"), &env).await;
+            assert_eq!(why(said), Some("Wrong passphrase".into()), "{name}");
+        }
+        // Only the headers are read for these.
+        let pem = "-----BEGIN EC PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\nAAAA\n-----END EC PRIVATE KEY-----\n";
+        let said = refused(&tunnel(port, SshAuth::KeyFile(home.write("ec", pem)), "x"), &env).await.expect("ec");
+        assert!(said.contains("ssh-keygen -p"), "{said}");
+        let pkcs8 = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        let said = refused(&tunnel(port, SshAuth::KeyFile(home.write("p8", pkcs8)), ""), &env).await;
+        assert_eq!(why(said), Some("Key needs a passphrase".into()));
+    });
+}
+
+/// A recorded line that matches is enough, whichever it is.
+#[test]
+fn any_recorded_line_of_the_host_is_enough() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let host_key = new_key(Algorithm::Ed25519);
+        let shown = host_key.public_key().to_openssh().unwrap();
+        let port = serve("127.0.0.1", server_config(vec![host_key]), TestServer::default()).await;
+        let other = new_key(Algorithm::Ed25519).public_key().to_openssh().unwrap();
+        home.write(".ssh/known_hosts", &format!("[127.0.0.1]:{port} {other}\n[127.0.0.1]:{port} {shown}\n"));
+        assert_eq!(refused(&tunnel(port, SshAuth::Password, "pw"), &env).await, None);
+    });
+}
+
+#[test]
+fn a_tunnel_whose_hop_says_nothing_is_known_and_closes_what_runs_through_it() {
+    run(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let home = Home::new();
+        let server = TestServer::default();
+        let frozen = server.frozen.clone();
+        let (hop, db) = (ssh_server(server).await, echo_server().await);
+        let ssh = tunnel(hop, SshAuth::Password, "pw");
+        let tunnel = open_in(&ssh, &home.env(), ("127.0.0.1", db), &mut |_, _| {}).await.expect("tunnel");
+        assert!(tunnel.answers().await);
+        let mut session = tokio::net::TcpStream::connect(tunnel.local).await.unwrap();
+        session.write_all(b"x").await.unwrap();
+        let mut byte = [0u8; 1];
+        session.read_exact(&mut byte).await.unwrap();
+
+        frozen.store(true, Ordering::SeqCst);
+        assert!(!tunnel.answers().await);
+        drop(tunnel);
+        let end = tokio::time::timeout(Duration::from_secs(5), session.read(&mut byte)).await.expect("closed");
+        assert!(matches!(end, Ok(0) | Err(_)));
+    });
 }
 
 #[cfg(unix)]
@@ -741,6 +946,27 @@ mod agent {
             home.write("mine.pub", &mine.public_key().to_openssh().unwrap());
             home.write(".ssh/config", "Host 127.0.0.1\n  IdentityFile ~/mine\n");
             assert_eq!(refused(&tunnel(strict, SshAuth::Agent, ""), &env).await, None);
+            let _ = std::fs::remove_file(socket);
+        });
+    }
+
+    #[test]
+    fn sshs_own_files_follow_the_agents_keys_unless_identities_only() {
+        run(async {
+            let home = Home::new();
+            home.write(".ssh/id_ed25519", KEY);
+            let socket = agent_with(&[new_key(Algorithm::Ed25519)]).await;
+            let env = Env { auth_sock: Some(socket.clone()), ..home.env() };
+            let port = ssh_server(taking(public(KEY, None))).await;
+            assert_eq!(refused(&tunnel(port, SshAuth::Agent, ""), &env).await, None);
+
+            // With `IdentitiesOnly` and a file named, the agent's other key
+            // and ssh's own files stay where they are; and no agent at all
+            // where the config says none.
+            home.write("other", &new_key(Algorithm::Ed25519).to_openssh(LineEnding::LF).unwrap());
+            home.write(".ssh/config", "Host 127.0.0.1\n  IdentitiesOnly true\n  IdentityAgent none\n  IdentityFile ~/other\n");
+            let said = refused(&tunnel(port, SshAuth::Agent, ""), &env).await.expect("not offered");
+            assert!(said.contains("refused every key file"), "{said}");
             let _ = std::fs::remove_file(socket);
         });
     }

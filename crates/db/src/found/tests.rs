@@ -760,13 +760,13 @@ fn reads_ssh_forwards() {
     let pg = &read.hits[0].profile;
     assert_eq!((pg.engine, pg.host.as_str(), pg.port), (Engine::Postgres, "db.internal", 5432));
     let t = pg.ssh.as_ref().unwrap();
-    assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("bastion.example.net", 2222, "me"));
-    assert_eq!(t.auth, SshAuth::KeyFile(home.0.join(".ssh/id_ed25519")));
-    assert_eq!(t.jumps.len(), 1);
-    assert_eq!((t.jumps[0].host.as_str(), t.jumps[0].user.as_str()), ("jump.example.net", "ops"));
+    // The alias itself: its host, port, user, key and jump are read from the
+    // config at each connect.
+    assert_eq!((t.host.as_str(), t.port, t.port_given, t.user.as_str()), ("bastion", 22, Some(false), ""));
+    assert!(t.jumps.is_empty());
     assert_eq!(read.hits[0].source.detail.as_deref(), Some("SSH through bastion"));
     // A forward to the bastion's own MySQL is not this computer's.
-    assert!(key(&read.hits[1].profile).contains("bastion.example.net~ssh"));
+    assert!(key(&read.hits[1].profile).contains("bastion~ssh"));
 }
 
 #[test]

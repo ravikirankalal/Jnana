@@ -1,5 +1,6 @@
-//! The known_hosts files of the user and the system: what is recorded of a
-//! host, and what the key or certificate it shows is to that.
+//! The known_hosts files of the user and the system, and the keys
+//! `RevokedHostKeys` lists: what is recorded of a host, and what the key or
+//! certificate it shows is to that.
 //! Not here: asking the server ([`super`]), the ssh config ([`super::config`]).
 
 use std::path::{Path, PathBuf};
@@ -20,8 +21,8 @@ enum Marker {
 struct Record {
     marker: Marker,
     hosts: String,
-    /// `None`: a kind of key that can't be read here. The host is recorded
-    /// all the same.
+    /// `None`: a key that can't be read here. The host is recorded all the
+    /// same.
     key: Option<PublicKey>,
     file: PathBuf,
     line: usize,
@@ -38,6 +39,8 @@ pub(super) enum Verdict {
     Unknown,
     Changed { file: PathBuf, line: usize },
     Revoked { file: PathBuf, line: usize },
+    /// Recorded only under a certificate authority, and shown a bare key.
+    Unvouched { file: PathBuf, line: usize },
 }
 
 impl KnownHosts {
@@ -75,13 +78,31 @@ impl KnownHosts {
                 let Some(next) = words.next() else { continue };
                 hosts = next;
             }
-            let (Some(kind), Some(data)) = (words.next(), words.next()) else { continue };
-            if !["ssh-", "ecdsa-", "sk-"].iter().any(|p| kind.starts_with(p)) {
-                continue;
-            }
-            let key = russh::keys::parse_public_key_base64(data).ok();
+            let key = words.nth(1).and_then(|data| russh::keys::parse_public_key_base64(data).ok());
             self.records.push(Record { marker, hosts: hosts.to_string(), key, file: file.to_path_buf(), line: at + 1 });
         }
+    }
+
+    /// The keys of a `RevokedHostKeys` file, for every host. As ssh, a file
+    /// that can't be read refuses rather than revokes nothing.
+    pub(super) fn revoke_listed(&mut self, file: &Path) -> Result<(), String> {
+        let shown = file.display();
+        let bytes = std::fs::read(file).map_err(|e| format!("Can’t read the RevokedHostKeys file {shown}: {e}."))?;
+        if bytes.starts_with(b"SSHKRL") {
+            return Err(format!("Can’t read the RevokedHostKeys file {shown}: it is a key revocation list, which Jnana can’t read."));
+        }
+        for (at, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some(key) = line.split_whitespace().nth(1).and_then(|data| russh::keys::parse_public_key_base64(data).ok()) else {
+                return Err(format!("Can’t read the RevokedHostKeys file {shown}: line {} is no public key.", at + 1));
+            };
+            let record = Record { marker: Marker::Revoked, hosts: "*".into(), key: Some(key), file: file.to_path_buf(), line: at + 1 };
+            self.records.push(record);
+        }
+        Ok(())
     }
 
     /// The plain records of `host:port`, and whether they are of that very
@@ -94,6 +115,12 @@ impl KnownHosts {
             return (here, true);
         }
         (of(&spec(host, 22)), false)
+    }
+
+    /// Whether `host:port` itself is recorded, by a key or an authority.
+    pub(super) fn names_host(&self, host: &str, port: u16) -> bool {
+        let here = spec(host, port);
+        self.records.iter().any(|r| r.marker != Marker::Revoked && names(&r.hosts, &here))
     }
 
     /// The kinds of key `host:port` is recorded with, to ask for first.
@@ -121,11 +148,23 @@ impl KnownHosts {
             return Verdict::Known;
         }
         let of_its_kind = records.iter().find(|r| r.key.as_ref().is_some_and(|k| k.algorithm() == key.algorithm()));
-        match of_its_kind.or(records.first()) {
-            // A bare-name record says nothing against another port's key.
-            Some(r) if this_port => Verdict::Changed { file: r.file.clone(), line: r.line },
-            _ => Verdict::Unknown,
+        // A bare-name record says nothing against another port's key.
+        if this_port && let Some(r) = of_its_kind.or(records.first()) {
+            return Verdict::Changed { file: r.file.clone(), line: r.line };
         }
+        let here = spec(host, port);
+        match self.records.iter().find(|r| r.marker == Marker::CertAuthority && names(&r.hosts, &here)) {
+            Some(r) => Verdict::Unvouched { file: r.file.clone(), line: r.line },
+            None => Verdict::Unknown,
+        }
+    }
+
+    /// Whether the certificate, its key or the authority that signed it is
+    /// revoked for `host:port`.
+    pub(super) fn revokes(&self, host: &str, port: u16, certificate: &Certificate) -> bool {
+        self.marked(Marker::Revoked, host, port)
+            .filter_map(|r| r.key.as_ref())
+            .any(|k| k.key_data() == certificate.signature_key() || k.key_data() == certificate.public_key())
     }
 
     /// Whether the certificate `host:port` shows is one to sign in under:
@@ -134,17 +173,14 @@ impl KnownHosts {
         if !certificate.cert_type().is_host() {
             return Err("it is not a host certificate".into());
         }
+        if matches!(certificate.signature().algorithm(), Algorithm::Rsa { hash: None }) {
+            return Err("its signature uses SHA-1".into());
+        }
         if !matches_list(certificate.valid_principals(), host) {
             return Err(format!("it is not made out to {host}"));
         }
         if !certificate.critical_options().is_empty() {
             return Err("it carries an option Jnana doesn’t know".into());
-        }
-        let revoked = self.marked(Marker::Revoked, host, port).filter_map(|r| r.key.as_ref()).any(|k| {
-            k.key_data() == certificate.signature_key() || k.key_data() == certificate.public_key()
-        });
-        if revoked {
-            return Err("it, or the authority that signed it, is revoked".into());
         }
         let authorities = self.authorities(host, port);
         certificate.validate(authorities.iter()).map_err(|_| "no recorded authority vouches for it now".to_string())

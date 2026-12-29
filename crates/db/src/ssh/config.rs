@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 
 use crate::{SshAuth, SshHop};
 
-/// The largest file read, and how deep `Include` goes.
+/// The largest file read, how deep `Include` goes, and how many files one
+/// name in it may stand for. Past any of them the config is refused: what is
+/// left out could have said how a host's key is checked.
 const MAX_FILE: u64 = 1024 * 1024;
 const MAX_DEPTH: usize = 8;
+const MAX_MATCHES: usize = 256;
 
 #[derive(Debug, Clone)]
 enum Cond {
@@ -43,8 +46,12 @@ pub(crate) struct HostConfig {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub identity_files: Vec<String>,
-    pub identities_only: bool,
+    pub identities_only: Option<bool>,
     pub identity_agent: Option<String>,
+    pub strict_host_key_checking: Option<String>,
+    pub revoked_host_keys: Option<String>,
+    /// Never run.
+    pub known_hosts_command: Option<String>,
     /// `ProxyJump`, when it came before any `ProxyCommand`.
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
@@ -57,16 +64,16 @@ impl SshConfig {
     pub(crate) fn load(home: &Path) -> Result<Option<Self>, String> {
         let Some(text) = read(&home.join(".ssh/config"))? else { return Ok(None) };
         let mut config = Self::default();
-        config.add(home, &text, &[], 0, 0);
+        config.add(home, &text, &[], 0, 0)?;
         Ok(Some(config))
     }
 
-    fn add(&mut self, home: &Path, text: &str, outer: &[Cond], outer_block: usize, depth: usize) {
+    fn add(&mut self, home: &Path, text: &str, outer: &[Cond], outer_block: usize, depth: usize) -> Result<(), String> {
         let mut own: Option<Cond> = None;
         let mut block = outer_block;
         for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
+            let line = uncommented(line).trim();
+            if line.is_empty() {
                 continue;
             }
             let Some((key, value)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else { continue };
@@ -75,7 +82,7 @@ impl SshConfig {
             let value = value.strip_prefix('=').unwrap_or(value).trim();
             match key.as_str() {
                 "host" => {
-                    let patterns: Vec<String> = value.split_whitespace().map(|p| unquote(p).to_string()).collect();
+                    let patterns = arguments(value);
                     self.blocks += 1;
                     block = self.blocks;
                     if let Some(name) = patterns.iter().find(|p| !p.contains(['*', '?', '!'])) {
@@ -90,16 +97,15 @@ impl SshConfig {
                 }
                 "include" => {
                     if depth >= MAX_DEPTH {
-                        continue;
+                        return Err(format!("Include {value} is nested too deeply"));
                     }
                     let conds: Vec<Cond> = outer.iter().cloned().chain(own.clone()).collect();
-                    for name in value.split_whitespace().take(16) {
-                        let name = unquote(name);
-                        let path = expand(home, name);
+                    for name in arguments(value) {
+                        let path = expand(home, &name);
                         let path = if path.is_absolute() { path } else { home.join(".ssh").join(path) };
-                        for path in matching(&path) {
-                            if let Ok(Some(more)) = read(&path) {
-                                self.add(home, &more, &conds, block, depth + 1);
+                        for path in matching(&path)? {
+                            if let Some(more) = read(&path)? {
+                                self.add(home, &more, &conds, block, depth + 1)?;
                             }
                         }
                     }
@@ -110,6 +116,7 @@ impl SshConfig {
                 }
             }
         }
+        Ok(())
     }
 
     /// Whether a `Host` line names `name` itself.
@@ -138,13 +145,18 @@ impl SshConfig {
                 "user" => first(&mut found.user),
                 "port" => found.port = found.port.or_else(|| value.parse().ok()),
                 "identityfile" => found.identity_files.push(value.to_string()),
-                "identitiesonly" => found.identities_only |= value.eq_ignore_ascii_case("yes"),
+                "identitiesonly" => {
+                    found.identities_only.get_or_insert(value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true"));
+                }
+                "stricthostkeychecking" => first(&mut found.strict_host_key_checking),
+                "revokedhostkeys" => first(&mut found.revoked_host_keys),
+                "knownhostscommand" => first(&mut found.known_hosts_command),
                 "identityagent" => first(&mut found.identity_agent),
                 "proxyjump" if found.proxy_command.is_none() => first(&mut found.proxy_jump),
                 "proxycommand" if found.proxy_jump.is_none() => first(&mut found.proxy_command),
                 "hostkeyalias" => first(&mut found.host_key_alias),
                 "userknownhostsfile" if found.known_hosts.is_empty() => {
-                    found.known_hosts = entry.value.split_whitespace().map(|p| unquote(p).to_string()).collect();
+                    found.known_hosts = arguments(&entry.value);
                 }
                 _ => {}
             }
@@ -191,6 +203,40 @@ pub(crate) fn parse_jump(spec: &str) -> SshHop {
 
 fn unquote(value: &str) -> &str {
     value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value)
+}
+
+/// The line without its comment: a `#` that starts a word outside quotes.
+fn uncommented(line: &str) -> &str {
+    let (mut quoted, mut spaced) = (false, true);
+    for (at, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if spaced && !quoted => return &line[..at],
+            _ => {}
+        }
+        spaced = c.is_whitespace();
+    }
+    line
+}
+
+/// The words of a value; quotes keep spaces inside one.
+fn arguments(value: &str) -> Vec<String> {
+    let (mut out, mut word, mut quoted) = (Vec::new(), String::new(), false);
+    for c in value.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
 }
 
 fn criteria(value: &str) -> Vec<(String, Vec<String>)> {
@@ -277,14 +323,24 @@ pub(super) fn expand(home: &Path, s: &str) -> PathBuf {
     }
 }
 
-/// Only a file (never a FIFO or a device), of a sane size.
+/// Only a file (never a FIFO or a device), of a sane size, that nobody else
+/// can write. `None`: there is none.
 fn read(path: &Path) -> Result<Option<String>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) if m.is_file() => m,
-        Ok(_) => return Ok(None),
+        Ok(_) => return Err(format!("{} is not a file", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("couldn't read {} ({e})", path.display())),
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        // As ssh: whoever can write it can say which program or host to trust.
+        let ours = meta.uid() == 0 || meta.uid() == unsafe { libc::getuid() };
+        if !ours || meta.mode() & 0o022 != 0 {
+            return Err(format!("bad owner or permissions on {}: others can write it (chmod 600)", path.display()));
+        }
+    }
     if meta.len() > MAX_FILE {
         return Err(format!("{} is too large to read", path.display()));
     }
@@ -292,23 +348,36 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// The files an `Include` path names, sorted; hidden files are not matched
-/// by `*`, as in OpenSSH.
-fn matching(path: &Path) -> Vec<PathBuf> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (Some(_), Some(dir)) = (name.find(['*', '?']), path.parent()) else { return vec![path.to_path_buf()] };
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            !n.starts_with('.') && glob(&name, &n)
-        })
-        .map(|e| e.path())
-        .take(32)
-        .collect();
-    out.sort();
-    out
+/// The files an `Include` path names, sorted, with `*` and `?` in any of its
+/// parts; hidden names are not matched by them, as in OpenSSH.
+fn matching(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = vec![PathBuf::new()];
+    for part in path.components() {
+        let name = part.as_os_str().to_string_lossy().into_owned();
+        if !name.contains(['*', '?']) {
+            found.iter_mut().for_each(|p| p.push(part));
+            continue;
+        }
+        let mut next = Vec::new();
+        for dir in &found {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+                Err(e) => return Err(format!("couldn't read {} ({e})", dir.display())),
+            };
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("couldn't read {} ({e})", dir.display()))?;
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if !file.starts_with('.') && glob(&name, &file) {
+                    next.push(entry.path());
+                }
+            }
+        }
+        next.sort();
+        if next.len() > MAX_MATCHES {
+            return Err(format!("Include {} stands for more than {MAX_MATCHES} files", path.display()));
+        }
+        found = next;
+    }
+    Ok(found)
 }

@@ -70,7 +70,10 @@ pub(super) fn tunnel_log(results: &[HopResult]) -> StepLog {
         let label = if ix + 1 == results.len() { format!("Tunnel to {}", hop.label) } else { format!("SSH {}", hop.label) };
         log = log.step(match &hop.error {
             _ if hop.ok => {
-                let step = LogStep::passed(label);
+                let step = match &hop.new_host_key {
+                    Some(key) => LogStep::passed(label).detail(jnana_db::ssh::first_time_words(key)),
+                    None => LogStep::passed(label),
+                };
                 match hop.ms {
                     Some(ms) => step.time(Duration::from_millis(ms.max(1))),
                     None => step,

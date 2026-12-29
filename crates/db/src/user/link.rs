@@ -127,6 +127,14 @@ impl UserSession {
     ) -> Result<(), ConnectError> {
         use crate::OwnKind;
         let _one_at_a_time = self.shared.reconnecting.lock().await;
+        // By itself (`announce`), never again what an SSH host just refused:
+        // servers lock accounts and addresses for that. The user's Reconnect
+        // tries.
+        let refused = announce.then(|| self.shared.ssh_refused.lock().clone()).flatten();
+        if let Some(e) = refused {
+            self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), announce });
+            return Err(e);
+        }
         self.actor.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
         // One end for all of it: the lock above keeps every other session's
@@ -157,6 +165,10 @@ impl UserSession {
             self.tracer.record(Origin::Internal, &label, started, Err(e.to_string()));
             Err(e)
         });
+        let held = opened.as_ref().err().filter(|e| {
+            matches!(e.kind, crate::ConnectErrorKind::TunnelFailed { .. }) && crate::ssh::refused_sign_in(&e.message)
+        });
+        *self.shared.ssh_refused.lock() = held.cloned();
         let (backend, info, reach, output_on) = match opened {
             Ok(v) => v,
             Err(e) => {
@@ -217,7 +229,8 @@ impl UserSession {
         // Reach, TLS and Sign in; over SSH each hop and the forward too.
         let mut sum = crate::connect::REACH_TIMEOUT + crate::connect::TLS_TIMEOUT + crate::connect::SIGN_IN_TIMEOUT;
         if let Some(ssh) = &p.ssh {
-            sum += crate::ssh::HOP_TIMEOUT * (ssh.hops().len() as u32 + 1);
+            // And the question whether the tunnel there still answers.
+            sum += crate::ssh::HOP_TIMEOUT * (ssh.hops().len() as u32 + 1) + crate::ssh::PROBE_TIMEOUT;
         }
         let own = safety::session_sql(p).len();
         if own > 0 {
