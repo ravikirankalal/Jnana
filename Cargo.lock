@@ -4586,6 +4586,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jnana-e2e"
+version = "0.1.0-alpha.26"
+dependencies = [
+ "anyhow",
+ "jnana-db",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "jnana-explorer"
 version = "0.1.0-alpha.26"
 dependencies = [

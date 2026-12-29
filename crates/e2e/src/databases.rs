@@ -1,0 +1,119 @@
+//! The one table of databases a run can use, and a session of our own on one
+//! (the app's drivers, not the app) to make and drop the fixtures.
+//!
+//! Not here: what SQL each engine takes (`dialect.rs`).
+
+use std::sync::Arc;
+
+use jnana_db::{ActivityLog, Connection, ConnectionProfile, Engine, Gated, Outcome, RunRequest, SessionId};
+use tokio::runtime::Runtime;
+
+#[derive(Clone)]
+pub struct Database {
+    pub name: String,
+    pub engine: Engine,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    /// The database, or Oracle's service.
+    pub database: String,
+}
+
+fn database(name: &str, engine: Engine, port: u16, user: &str, password: &str, database: &str) -> Database {
+    Database { name: name.into(), engine, host: "127.0.0.1".into(), port, user: user.into(), password: password.into(), database: database.into() }
+}
+
+/// The local throwaway databases of `dev/` (CLAUDE.md).
+pub fn defaults() -> Vec<Database> {
+    vec![
+        database("postgres", Engine::Postgres, 5432, "postgres", "jnana", "shop"),
+        database("mariadb", Engine::MySql, 3306, "jnana", "jnana", "shop"),
+        database("oracle", Engine::Oracle, 1521, "jnana", "jnana", "FREEPDB1"),
+    ]
+}
+
+pub fn engine_word(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "postgres",
+        Engine::MySql => "mysql",
+        Engine::Oracle => "oracle",
+    }
+}
+
+/// `name,engine,host,port,user,password,database`. The error never repeats
+/// the password.
+pub fn parse(spec: &str) -> anyhow::Result<Database> {
+    let parts: Vec<&str> = spec.trim().split(',').collect();
+    let [name, engine, host, port, user, password, database] = parts.as_slice() else {
+        anyhow::bail!("a database is name,engine,host,port,user,password,database ({} fields given)", parts.len());
+    };
+    let engine = match *engine {
+        "postgres" => Engine::Postgres,
+        "mysql" | "mariadb" => Engine::MySql,
+        "oracle" => Engine::Oracle,
+        other => anyhow::bail!("engine {other}: postgres, mysql, mariadb or oracle"),
+    };
+    Ok(Database {
+        name: name.to_string(),
+        engine,
+        host: host.to_string(),
+        port: port.parse().map_err(|_| anyhow::anyhow!("port {port} is not a number"))?,
+        user: user.to_string(),
+        password: password.to_string(),
+        database: database.to_string(),
+    })
+}
+
+/// Our own session on a database.
+pub struct Side<'a> {
+    runtime: &'a Runtime,
+    engine: Engine,
+    connection: Arc<Connection>,
+}
+
+impl<'a> Side<'a> {
+    pub fn open(runtime: &'a Runtime, db: &Database) -> anyhow::Result<Self> {
+        let mut profile = ConnectionProfile::new(db.engine);
+        profile.name = "jnana-e2e".into();
+        profile.host = db.host.clone();
+        profile.port = db.port;
+        profile.database = db.database.clone();
+        profile.user = db.user.clone();
+        profile.password = db.password.clone();
+        let connection = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), Connection::open(profile, ActivityLog::default())).await
+        })??;
+        Ok(Self { runtime, engine: db.engine, connection })
+    }
+
+    fn one(&self, sql: &str) -> anyhow::Result<()> {
+        let session = self.connection.session(SessionId::FIRST).ok_or_else(|| anyhow::anyhow!("no session"))?;
+        let results = self.runtime.block_on(async {
+            let (handle, done) = session.start_script(sql, 10, RunRequest::default());
+            let results = tokio::time::timeout(std::time::Duration::from_secs(60), done).await;
+            drop(handle);
+            results
+        });
+        match results.map_err(|_| anyhow::anyhow!("no answer in 60 s: {sql}"))? {
+            Ok(Gated::Ran(results)) => match results.iter().find_map(|r| match &r.outcome {
+                Outcome::Error(e) | Outcome::Unknown(e) => Some(e.clone()),
+                _ => None,
+            }) {
+                Some(e) => anyhow::bail!("{e}: {sql}"),
+                None => Ok(()),
+            },
+            Ok(_) => anyhow::bail!("not sent (refused or asked about): {sql}"),
+            Err(_) => anyhow::bail!("the run was dropped: {sql}"),
+        }
+    }
+
+    /// Runs one statement and keeps it (Oracle never commits by itself).
+    pub fn execute(&self, sql: &str) -> anyhow::Result<()> {
+        self.one(sql)?;
+        if self.engine == Engine::Oracle {
+            self.one("COMMIT")?;
+        }
+        Ok(())
+    }
+}

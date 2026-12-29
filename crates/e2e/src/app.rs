@@ -1,0 +1,161 @@
+//! The app as a process: started with a throwaway config folder and HOME,
+//! asked over its automation socket with a time limit, and ended.
+//!
+//! Not here: what is asked and why (`ctx.rs`, `scenarios.rs`).
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const START_WAIT: Duration = Duration::from_secs(60);
+const QUIT_WAIT: Duration = Duration::from_secs(20);
+/// Between two looks at a condition; never a wait by itself.
+pub const POLL: Duration = Duration::from_millis(50);
+
+pub enum CallError {
+    /// The tool answered with an error.
+    Tool(String),
+    /// No answer within the limit: the app is not usable any more.
+    Hung(Duration),
+    /// The socket closed or could not be used.
+    Gone(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            CallError::Tool(e) => write!(f, "{e}"),
+            CallError::Hung(limit) => write!(f, "no answer in {limit:?}: the app hangs"),
+            CallError::Gone(e) => write!(f, "the app is gone: {e}"),
+        }
+    }
+}
+
+pub struct App {
+    child: Child,
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next: u64,
+    log: PathBuf,
+    /// Set once an answer is missing: the stream holds a late reply.
+    pub broken: bool,
+}
+
+impl App {
+    /// Starts `bin` with everything it keeps under `dir`.
+    pub fn start(bin: &Path, dir: &Path) -> anyhow::Result<Self> {
+        let (config, home) = (dir.join("c"), dir.join("h"));
+        std::fs::create_dir_all(&config)?;
+        std::fs::create_dir_all(&home)?;
+        let log = dir.join("app.log");
+        let out = std::fs::File::create(&log)?;
+        let mut command = Command::new(bin);
+        command
+            .env("JNANA_CONFIG_DIR", &config)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("JNANA_NO_KEYCHAIN", "1")
+            .env("JNANA_NO_DISCOVERY", "1")
+            .env("JNANA_AUTOMATION", "1")
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out);
+        let mut child = command.spawn()?;
+        let socket = config.join("automation.sock");
+        let started = Instant::now();
+        let stream = loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                break stream;
+            }
+            if let Some(status) = child.try_wait()? {
+                anyhow::bail!("the app ended at start ({status}):\n{}", tail(&log, 20));
+            }
+            if started.elapsed() > START_WAIT {
+                let _ = child.kill();
+                anyhow::bail!("no automation socket in {START_WAIT:?} (a debug build? a display?):\n{}", tail(&log, 20));
+            }
+            std::thread::sleep(POLL);
+        };
+        let writer = stream.try_clone()?;
+        let mut app = Self { child, reader: BufReader::new(stream), writer, next: 0, log, broken: false };
+        // The window is up once it answers.
+        loop {
+            match app.call("app_state", json!({}), Duration::from_secs(10)) {
+                Ok(_) => return Ok(app),
+                Err(CallError::Tool(_)) if started.elapsed() < START_WAIT => std::thread::sleep(POLL),
+                Err(e) => anyhow::bail!("the app did not become ready: {e}\n{}", tail(&app.log, 20)),
+            }
+        }
+    }
+
+    pub fn call(&mut self, tool: &str, args: Value, limit: Duration) -> Result<Value, CallError> {
+        if self.broken {
+            return Err(CallError::Gone("an earlier call got no answer".into()));
+        }
+        self.next += 1;
+        let request = json!({ "id": self.next, "tool": tool, "args": args });
+        let gone = |e: std::io::Error| CallError::Gone(e.to_string());
+        writeln!(self.writer, "{request}").and_then(|_| self.writer.flush()).map_err(gone)?;
+        self.reader.get_ref().set_read_timeout(Some(limit)).map_err(gone)?;
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => Err(CallError::Gone("the socket closed".into())),
+            Ok(_) => {
+                let reply: Value = serde_json::from_str(&line).map_err(|e| CallError::Gone(format!("not JSON: {e}")))?;
+                if reply["ok"] == json!(true) {
+                    Ok(reply["result"].clone())
+                } else {
+                    Err(CallError::Tool(reply["error"].as_str().unwrap_or("no error text").to_string()))
+                }
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                self.broken = true;
+                Err(CallError::Hung(limit))
+            }
+            Err(e) => Err(gone(e)),
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn log_tail(&self, lines: usize) -> String {
+        tail(&self.log, lines)
+    }
+
+    /// Quits as the user does; whether it ended by itself.
+    pub fn quit(mut self) -> bool {
+        // The reply may not come: the app is going.
+        let _ = self.call("dispatch_action", json!({ "name": "jnana::Quit" }), Duration::from_secs(5));
+        let started = Instant::now();
+        while started.elapsed() < QUIT_WAIT {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            std::thread::sleep(POLL);
+        }
+        false
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn tail(path: &Path, lines: usize) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
