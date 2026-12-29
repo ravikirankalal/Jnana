@@ -279,7 +279,8 @@ pub struct EngineCapabilities {
     pub ddl_source: DdlSource,
     pub bind_style: BindStyle,
     pub catalog: &'static CatalogShape,
-    /// The server enforces a statement timeout (else Jnana cancels from a timer).
+    /// The server enforces a statement timeout on every statement (else
+    /// Jnana cancels from a timer too).
     pub server_statement_timeout: bool,
     /// A fetch the sink stopped early is cancelled through the control lane.
     pub cancels_early_stop: bool,

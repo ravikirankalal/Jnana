@@ -553,7 +553,8 @@ impl Formatter {
                     format!("Query OK, {} affected{} {}", plural(*n as usize, "row", "rows"), my_warnings(r.warnings), self.my_time(r.elapsed)),
                 )
             }],
-            Outcome::Error(e) | Outcome::Unknown(e) => text_lines(e, LineRole::Other),
+            // The mysql client prints no position line.
+            Outcome::Error(e) | Outcome::Unknown(e) => text_lines(&crate::error::without_position(e), LineRole::Other),
         }
     }
 

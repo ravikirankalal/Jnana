@@ -31,7 +31,10 @@ pub(crate) static CAPABILITIES: EngineCapabilities = EngineCapabilities {
     ddl_source: DdlSource::Server,
     bind_style: BindStyle::Question,
     catalog: &SHAPE,
-    server_statement_timeout: true,
+    // MySQL's `max_execution_time` stops only a SELECT: Jnana's own timer
+    // covers the rest (MariaDB's `max_statement_time` covers all, and then
+    // the timer finds nothing to cancel).
+    server_statement_timeout: false,
     cancels_early_stop: true,
     cancel_aborts_txn: false,
     confirm_commits_turns_autocommit_off: true,

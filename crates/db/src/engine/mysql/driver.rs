@@ -38,7 +38,46 @@ pub(crate) fn describe_error(e: &sqlx::Error) -> String {
         }
         return db.message().to_string();
     }
-    e.to_string()
+    let text = e.to_string();
+    // caching_sha2_password (MySQL 8's default) and sha256_password send
+    // the password only over TLS here: say what helps.
+    if text.contains("RSA auth backend disabled") {
+        return "This user needs an encrypted connection: turn TLS on in the connection's settings (Prefer or Require).".into();
+    }
+    text
+}
+
+/// The 1-based character of `sql` where a syntax error says it stopped:
+/// "… near 'text' at line 3". `None` unless that text is found, once, on that
+/// line.
+fn error_position(message: &str, sql: &str) -> Option<usize> {
+    let (before, line) = message.rsplit_once("' at line ")?;
+    let line: usize = line.trim().parse().ok()?;
+    let (_, near) = before.split_once(" near '")?;
+    let start = match line.checked_sub(1)? {
+        0 => 0,
+        n => sql.match_indices('\n').nth(n - 1)?.0 + 1,
+    };
+    let end = sql[start..].find('\n').map_or(sql.len(), |p| start + p);
+    let at = if near.is_empty() {
+        // The end of the statement: only when that is on the line named.
+        sql[start..].trim_end().find('\n').is_none().then(|| sql.trim_end().len())?
+    } else {
+        // The server quotes what is left of the statement, its first 80 bytes.
+        // Shorter than that, it is the whole of the rest.
+        let whole = near.len() < 76;
+        let tail = |text: &str| text.trim_end_matches(|c: char| c.is_whitespace() || c == ';').len();
+        let mut found = sql[start..]
+            .match_indices(near)
+            .map(|(i, _)| start + i)
+            .filter(|&i| i <= end && (!whole || tail(&sql[i..]) == tail(near)));
+        let at = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        at
+    };
+    Some(sql[..at].chars().count() + 1)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -102,6 +141,13 @@ impl MySession {
                 crate::TlsMode::VerifyCa => MySqlSslMode::VerifyCa,
                 crate::TlsMode::VerifyFull => MySqlSslMode::VerifyIdentity,
             })
+            // The server's sql_mode, as its own client has it: the driver's
+            // PIPES_AS_CONCAT would make `a || b` something other than OR.
+            .pipes_as_concat(false)
+            .no_engine_substitution(false)
+            // The server's time zone unless the connection sets one; the
+            // driver's own default is UTC.
+            .timezone(Some(s.time_zone.trim().to_string()).filter(|zone| !zone.is_empty()))
             .disable_statement_logging();
         if let Some(dial) = ep.dial {
             opts = opts.host(&dial.ip().to_string()).port(dial.port()).tls_sni_servername(&ep.host);
@@ -120,9 +166,6 @@ impl MySession {
         }
         if !s.collation.trim().is_empty() {
             opts = opts.collation(s.collation.trim());
-        }
-        if !s.time_zone.trim().is_empty() {
-            opts = opts.timezone(Some(s.time_zone.trim().to_string()));
         }
         opts
     }
@@ -212,7 +255,13 @@ impl MySession {
                     sink.push_more(MoreResult::Error(describe_error(&e)));
                     break;
                 }
-                Err(e) => return Ok(Exec::Error(describe_error(&e))),
+                Err(e) => {
+                    let mut error = describe_error(&e);
+                    if let Some(position) = error_position(&error, stmt) {
+                        error.push_str(&format!("\n{}{position}", crate::error::POSITION_LINE));
+                    }
+                    return Ok(Exec::Error(error));
+                }
             };
             match item {
                 Either::Left(done) => {

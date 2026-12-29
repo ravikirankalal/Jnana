@@ -70,7 +70,7 @@ pub(super) fn split(src: &str, rules: &LexRules) -> (Vec<Range<usize>>, String) 
                 i = i.min(bytes.len());
             }
             b'#' => i = line_end(i),
-            b'-' if next == Some(b'-') => i = line_end(i),
+            b'-' if super::dash_comment(bytes, i, rules) => i = line_end(i),
             b'/' if next == Some(b'*') => {
                 open |= super::is_executable_comment(&src[i..]);
                 let end = src[i + 2..].find("*/").map_or(src.len(), |p| i + 2 + p + 2);

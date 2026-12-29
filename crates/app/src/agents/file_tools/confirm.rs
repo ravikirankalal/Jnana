@@ -165,7 +165,7 @@ pub(super) const NOT_ASKED: &str = "Jnana's own questions (no WHERE, TRUNCATE, a
 /// answered, so no question opens for an agent's statement.
 pub(super) fn possible_reasons(stmt: &str, engine: jnana_db::Engine) -> Vec<jnana_db::Reason> {
     let mut reasons = Vec::new();
-    if let Some((verb, table)) = jnana_db::gate::unbounded_write(stmt) {
+    if let Some((verb, table)) = jnana_db::gate::unbounded_write_on(stmt, engine) {
         reasons.push(jnana_db::Reason::UnboundedWrite { verb, table });
     }
     if let Some(verb) = jnana_db::gate::takes_effect_at_once(stmt, engine) {

@@ -8,6 +8,45 @@
 
 use super::TokenKind;
 
+/// PostgreSQL's `BEGIN ATOMIC … END`, the body of a SQL function or
+/// procedure (14+), read token by token: the `;`s inside it belong to the
+/// `CREATE`.
+#[derive(Default)]
+pub(super) struct AtomicBody {
+    /// Whether the statement starts with `CREATE`.
+    creating: Option<bool>,
+    /// The token before, upper-cased.
+    previous: String,
+    /// `BEGIN ATOMIC` and every `CASE` still waiting for its `END`.
+    open: u32,
+}
+
+impl AtomicBody {
+    pub(super) fn inside(&self) -> bool {
+        self.open > 0
+    }
+
+    pub(super) fn read(&mut self, kind: TokenKind, text: &str) {
+        if matches!(kind, TokenKind::Whitespace | TokenKind::Comment) {
+            return;
+        }
+        let word = text.to_ascii_uppercase();
+        if !*self.creating.get_or_insert(word == "CREATE") {
+            return;
+        }
+        // `t.end`, `AS end`: a name, not the keyword.
+        if self.previous != "." && self.previous != "AS" {
+            match word.as_str() {
+                "ATOMIC" if self.previous == "BEGIN" => self.open = 1,
+                "BEGIN" | "CASE" if self.open > 0 => self.open += 1,
+                "END" if self.open > 0 => self.open -= 1,
+                _ => {}
+            }
+        }
+        self.previous = word;
+    }
+}
+
 /// A construct still waiting for its END.
 #[derive(Clone, Copy, PartialEq)]
 enum Open {

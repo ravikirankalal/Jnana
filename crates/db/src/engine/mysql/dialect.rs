@@ -35,6 +35,12 @@ pub(crate) static LEX: LexRules = LexRules {
     executable_comments: true,
     compound_blocks: true,
     nested_comments: false,
+    dash_needs_space: true,
+    cr_ends_comment: false,
+    e_strings: false,
+    atomic_bodies: false,
+    ansi_quotes: false,
+    executable_inline: false,
 };
 
 const CLASS: ClassRules = ClassRules { select_into_writes: true, begin_is_block: false };
@@ -52,8 +58,8 @@ impl Dialect for MyDialect {
         classify_by(stmt, &LEX, CLASS)
     }
 
-    /// Autocommit: `BEGIN` / `START TRANSACTION` open a transaction; DDL,
-    /// `RENAME` and `LOCK` commit implicitly.
+    /// Autocommit: `BEGIN` / `START TRANSACTION` open a transaction; what
+    /// [`Self::implicit_commit`] names closes it.
     fn txn_effect(&self, stmt: &str) -> TxnEffect {
         let (common, first, second) = sql::txn_effect_common(stmt);
         if let Some(e) = common {
@@ -64,7 +70,7 @@ impl Dialect for MyDialect {
             "BEGIN" if second == "NOT" => TxnEffect::None,
             "BEGIN" => TxnEffect::Opens,
             "START" if second == "TRANSACTION" => TxnEffect::Opens,
-            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" => TxnEffect::Closes,
+            _ if self.implicit_commit(stmt) => TxnEffect::Closes,
             _ => TxnEffect::None,
         }
     }
@@ -85,11 +91,25 @@ impl Dialect for MyDialect {
         if opens { TxnStep::Opens } else { TxnStep::None }
     }
 
-    /// DDL and `LOCK` / `UNLOCK TABLES`.
+    /// The one list of what commits by itself (MySQL's "statements that
+    /// cause an implicit commit", `BEGIN` and `SET autocommit` aside): DDL,
+    /// accounts and grants, `LOCK` / `UNLOCK TABLES`, table maintenance,
+    /// `FLUSH`, `RESET`, `CACHE INDEX`, `LOAD INDEX`, plugins. A temporary
+    /// table's `CREATE` or `DROP` commits nothing.
     fn implicit_commit(&self, stmt: &str) -> bool {
-        self.classify(stmt) == StatementClass::Ddl || {
-            let w = words(stmt, Engine::MySql);
-            matches!(w.first().map(String::as_str), Some("LOCK" | "UNLOCK")) && w.get(1).is_some_and(|x| x == "TABLES")
+        let w = words(stmt, Engine::MySql);
+        let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+        match at(0) {
+            "CREATE" | "DROP" if at(1) == "TEMPORARY" || (at(1) == "OR" && at(3) == "TEMPORARY") => false,
+            // A prepared statement's name, not a thing in the schema.
+            "DROP" if at(1) == "PREPARE" => false,
+            "LOCK" | "UNLOCK" => matches!(at(1), "TABLES" | "TABLE"),
+            "ANALYZE" | "CHECK" => at(1) == "TABLE" || (matches!(at(1), "NO_WRITE_TO_BINLOG" | "LOCAL") && at(2) == "TABLE"),
+            "FLUSH" | "INSTALL" | "UNINSTALL" => true,
+            "RESET" => at(1) != "PERSIST",
+            "CACHE" | "LOAD" => at(1) == "INDEX",
+            "SET" => at(1) == "PASSWORD",
+            _ => self.classify(stmt) == StatementClass::Ddl,
         }
     }
 

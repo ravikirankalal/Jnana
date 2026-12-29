@@ -465,7 +465,7 @@ pub fn evaluate(
     for stmt in statements {
         if source == Source::Typed
             && prefs.confirm_unbounded_writes
-            && let Some((verb, table)) = unbounded_write(stmt)
+            && let Some((verb, table)) = unbounded_write_on(stmt, engine)
         {
             add(Reason::UnboundedWrite { verb, table });
         }
@@ -737,7 +737,17 @@ fn verb_of(stmt: &str) -> String {
 /// `("TRUNCATE", table)` for a TRUNCATE (it empties the table), on every
 /// engine.
 pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
-    let tokens: Vec<_> = sql::lex(stmt, sql::LexRules::hint(stmt))
+    unbounded_by(stmt, sql::LexRules::hint(stmt))
+}
+
+/// [`unbounded_write`] as `engine`'s server may read `stmt`: asked when any
+/// of its readings ([`sql::readings`]) finds no WHERE.
+pub fn unbounded_write_on(stmt: &str, engine: Engine) -> Option<(String, Option<String>)> {
+    sql::readings(stmt, engine.dialect().lex_rules()).iter().find_map(|rules| unbounded_by(stmt, rules))
+}
+
+fn unbounded_by(stmt: &str, rules: &sql::LexRules) -> Option<(String, Option<String>)> {
+    let tokens: Vec<_> = sql::lex(stmt, rules)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();

@@ -14,11 +14,8 @@ use crate::safety::{StatementClass, classify, implicit_commit, words};
 /// - **PostgreSQL:** only statements that cannot run in a transaction, like
 ///   VACUUM ([`crate::safety::outside_transaction_verb`]; refused inside
 ///   one, sent as they are outside). Its DDL is transactional.
-/// - **MySQL/MariaDB:** DDL and `LOCK`/`UNLOCK TABLES` (as
-///   [`implicit_commit`]), plus `BEGIN`/`START TRANSACTION`, `SET autocommit
-///   = 1`, and the table maintenance and cache statements (`ANALYZE`,
-///   `CHECK`, `CHECKSUM`… `TABLE`, `FLUSH`, `RESET`, `CACHE INDEX`, `LOAD
-///   INDEX`).
+/// - **MySQL/MariaDB:** [`implicit_commit`]'s list, plus `BEGIN`/`START
+///   TRANSACTION` and `SET autocommit = 1`.
 /// - **Oracle:** DDL (as [`implicit_commit`]), plus `ANALYZE`, which Oracle
 ///   runs as DDL.
 pub fn commits_implicitly(sql: &str, engine: Engine) -> bool {
@@ -30,16 +27,8 @@ pub fn commits_implicitly(sql: &str, engine: Engine) -> bool {
     match engine {
         Engine::Postgres => crate::safety::outside_transaction_verb(sql, engine).is_some(),
         Engine::MySql => {
-            let table_maintenance = matches!(at(0), "ANALYZE" | "CHECK" | "CHECKSUM")
-                && (at(1) == "TABLE" || (matches!(at(1), "NO_WRITE_TO_BINLOG" | "LOCAL") && at(2) == "TABLE"));
             let opens = classify(sql, engine) == StatementClass::Transaction && matches!(at(0), "BEGIN" | "START");
-            table_maintenance
-                || opens
-                || matches!(at(0), "FLUSH")
-                || (at(0) == "RESET" && at(1) != "PERSIST")
-                || (at(0) == "CACHE" && at(1) == "INDEX")
-                || (at(0) == "LOAD" && at(1) == "INDEX")
-                || engine.dialect().switches_autocommit_on(sql)
+            opens || engine.dialect().switches_autocommit_on(sql)
         }
         Engine::Oracle => at(0) == "ANALYZE",
     }
