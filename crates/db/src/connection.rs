@@ -353,13 +353,16 @@ impl Shared {
     }
 
     /// The user's code. A list older than [`unproven::LIST_AGE`] is used
-    /// once more while it is read again in the background: a statement waits
-    /// only when there is none.
+    /// while it is read again in the background. A statement waits for the
+    /// read when there is none, or the one held is older than
+    /// [`unproven::LIST_OLD`]; a read that fails, or takes longer than a
+    /// metadata job may, proves nothing.
     async fn user_catalog(&self) -> Result<Arc<Vec<unproven::UserCode>>, meta::MetaError> {
         let held = {
             let mut code = self.code.lock();
-            let held = code.catalog.clone();
-            let reload = held.as_ref().is_some_and(|(read, _)| read.elapsed() >= unproven::LIST_AGE) && !code.reloading;
+            let held = code.catalog.clone().map(|(read, catalog)| (unproven::list_use(read.elapsed()), catalog));
+            let held = held.filter(|(wanted, _)| *wanted != unproven::ListUse::Wait);
+            let reload = held.as_ref().is_some_and(|(wanted, _)| *wanted == unproven::ListUse::AndReadAgain) && !code.reloading;
             code.reloading |= reload;
             held.map(|(_, catalog)| (catalog, reload))
         };

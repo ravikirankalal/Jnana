@@ -147,6 +147,30 @@ impl Answer {
 /// the background.
 pub const LIST_AGE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// How old a list may be and still be used: past this, a statement waits for
+/// the new one.
+pub const LIST_OLD: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What to do with a list read `age` ago.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListUse {
+    AsItIs,
+    /// Use it, and read it again in the background.
+    AndReadAgain,
+    /// Too old: wait for a new one.
+    Wait,
+}
+
+pub fn list_use(age: std::time::Duration) -> ListUse {
+    if age >= LIST_OLD {
+        ListUse::Wait
+    } else if age >= LIST_AGE {
+        ListUse::AndReadAgain
+    } else {
+        ListUse::AsItIs
+    }
+}
+
 /// The words for reached code, as the statement writes it.
 pub fn words(written: &str, opaque: &Opaque) -> String {
     match opaque {

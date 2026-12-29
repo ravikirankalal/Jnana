@@ -93,6 +93,20 @@ fn a_remembered_answer_does_not_outlive_a_change() {
 }
 
 #[test]
+fn a_list_over_ten_minutes_old_is_waited_for() {
+    use jnana_db::unproven::{ListUse, list_use};
+    let at = |minutes: u64| list_use(std::time::Duration::from_secs(minutes * 60));
+    assert_eq!((at(0), at(4), at(5), at(9), at(10), at(60)), (
+        ListUse::AsItIs,
+        ListUse::AsItIs,
+        ListUse::AndReadAgain,
+        ListUse::AndReadAgain,
+        ListUse::Wait,
+        ListUse::Wait,
+    ));
+}
+
+#[test]
 fn oracle_statements_that_change_something_need_no_lookup() {
     for stmt in [
         "WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual",
