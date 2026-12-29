@@ -118,6 +118,8 @@ struct TestServer {
     /// keyboard-interactive's one prompt, answered by `pw`.
     prompt: Option<(&'static str, bool)>,
     forbid: bool,
+    /// The one port it forwards to, as `PermitOpen` has it.
+    permit: Option<u32>,
 }
 
 fn only(methods: &[MethodKind]) -> MethodSet {
@@ -189,7 +191,7 @@ impl russh::server::Handler for TestServer {
         reply: russh::server::ChannelOpenHandle,
         _session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
-        if self.forbid {
+        if self.forbid || self.permit.is_some_and(|only| only != port) {
             reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
@@ -935,6 +937,73 @@ fn a_tunnel_that_stops_answering_keeps_its_sessions_while_another_takes_the_new_
         assert!(tokio::time::timeout(Duration::from_millis(500), old.read(&mut byte)).await.is_err());
         path.stopped.store(0, Ordering::SeqCst);
         assert_eq!(echoed(&mut old).await, Some(b'x'));
+    });
+}
+
+/// A listener that answers each TNS CONNECT by `answer`, and the packets it
+/// got, header and body.
+async fn listener(redirect_to: Option<u16>) -> (u16, tokio::sync::mpsc::UnboundedReceiver<(Vec<u8>, Vec<u8>)>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    fn packet(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut p = ((body.len() + 8) as u16).to_be_bytes().to_vec();
+        p.extend([0, 0, kind, 0, 0, 0]);
+        p.extend_from_slice(body);
+        p
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (seen, got) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut header = vec![0u8; 8];
+                // The tunnel's own look at the forward sends nothing.
+                if socket.read_exact(&mut header).await.is_err() {
+                    return;
+                }
+                let mut body = vec![0u8; u16::from_be_bytes([header[0], header[1]]) as usize - 8];
+                socket.read_exact(&mut body).await.unwrap();
+                let _ = seen.send((header, body));
+                let Some(to) = redirect_to else { return };
+                let data = format!("(ADDRESS=(PROTOCOL=TCP)(HOST=127.0.0.1)(PORT={to}))\0(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=there)))");
+                let _ = socket.write_all(&packet(5, &(data.len() as u16).to_be_bytes())).await;
+                let mut body = vec![0, 0];
+                body.extend(data.bytes());
+                let _ = socket.write_all(&packet(6, &body)).await;
+                let _ = socket.read(&mut [0u8; 64]).await;
+            });
+        }
+    });
+    (port, got)
+}
+
+/// What a connect to the Oracle listener at `port` through the hop says.
+async fn oracle_through(hop: u16, port: u16) -> String {
+    let mut p = crate::ConnectionProfile::new(crate::Engine::Oracle);
+    (p.host, p.port, p.database) = ("127.0.0.1".into(), port, "here".into());
+    (p.user, p.password) = ("ann".into(), "secret".into());
+    p.ssh = Some(tunnel(hop, SshAuth::Password, "pw"));
+    let connected = crate::Connection::connect_staged(p, crate::ActivityLog::default(), |_, _| {}).await;
+    connected.err().expect("no server behind the fakes").message
+}
+
+#[test]
+fn an_oracle_redirect_is_reached_by_the_last_hop() {
+    run(async {
+        let (there, mut got) = listener(None).await;
+        let (first, _) = listener(Some(there)).await;
+        oracle_through(ssh_server(TestServer::default()).await, first).await;
+        let (header, _) = tokio::time::timeout(Duration::from_secs(5), got.recv()).await.expect("called").expect("a packet");
+        assert_eq!(header[5] & 0x04, 0x04, "flagged as redirected");
+
+        // A hop that forwards to the first listener only.
+        let (there, mut got) = listener(None).await;
+        let (first, _) = listener(Some(there)).await;
+        let only = TestServer { permit: Some(first.into()), ..TestServer::default() };
+        let said = oracle_through(ssh_server(only).await, first).await;
+        assert!(said.contains("forbids forwarding") && said.contains(&format!("127.0.0.1:{there}")), "{said}");
+        assert!(got.try_recv().is_err(), "not called");
     });
 }
 

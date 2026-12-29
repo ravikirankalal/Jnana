@@ -390,5 +390,9 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     socket is closed, and the new address (each of an ADDRESS_LIST in turn) is
     connected to with that connect data and the packet's redirect flag, TLS as
     before; at most four hops, never the same one twice. With
-    `follow_redirects` off (Jnana: an SSH tunnel) the connect fails naming the
-    address.
+    `follow_redirects` off the connect fails naming the address.
+49. **A way to what a redirect names** (`config.rs` `Via`, `redirect_via`;
+    `connection.rs` `reach`). Behind an SSH tunnel the addresses a listener
+    names can only be reached by the tunnel's last hop. The caller gives the
+    address to connect to in their place, one for each connection, or says
+    why there is none; TLS and the connect data are unchanged.

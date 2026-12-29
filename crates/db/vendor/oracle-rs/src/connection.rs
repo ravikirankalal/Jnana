@@ -37,7 +37,7 @@ use crate::batch::{BatchBinds, BatchResult};
 use crate::buffer::{ReadBuffer, WriteBuffer};
 use crate::transport::{TlsConfig, TlsOracleStream, connect_tls};
 use crate::capabilities::Capabilities;
-use crate::config::{Config, ServiceMethod};
+use crate::config::{Config, ServiceMethod, Via};
 use crate::constants::{BindDirection, FetchOrientation, FunctionCode, MessageType, OracleType, PacketType, PACKET_HEADER_SIZE};
 use crate::cursor::{ScrollableCursor, ScrollResult};
 use crate::error::{Error, Result};
@@ -1280,7 +1280,9 @@ impl Connection {
         let mut redirect: Option<String> = None;
         let mut seen: Vec<(Vec<(String, u16)>, String)> = Vec::new();
         loop {
-            let (tcp_stream, host) = Self::reach(&addresses, redirect.is_some()).await?;
+            // jnana patch 49: what a redirect names, the caller's way there.
+            let via = if seen.is_empty() { None } else { config.redirect_via.as_ref() };
+            let (tcp_stream, host) = Self::reach(&addresses, !seen.is_empty(), via).await?;
             match Self::connect_over(config.clone(), tcp_stream, &host, redirect.clone()).await {
                 Err(Error::ConnectionRedirect(data)) => {
                     let (address, connect_data) = data.split_once('\0').unwrap_or((data.as_str(), ""));
@@ -1315,13 +1317,28 @@ impl Connection {
 
     /// The first of `addresses` that answers, and its host. `redirected`: a
     /// failure says where the listener sent the connection.
-    async fn reach(addresses: &[(String, u16)], redirected: bool) -> Result<(TcpStream, String)> {
+    async fn reach(addresses: &[(String, u16)], redirected: bool, via: Option<&Via>) -> Result<(TcpStream, String)> {
         let mut failed = None;
+        let mut refused = None;
         for (host, port) in addresses {
-            match TcpStream::connect((host.as_str(), *port)).await {
+            let connected = match via {
+                Some(via) => match (via.0)(host.clone(), *port).await {
+                    Ok(there) => TcpStream::connect(there).await,
+                    Err(why) => {
+                        refused = Some(format!("The listener sends the connection on to {host}:{port}. {why}"));
+                        continue;
+                    }
+                },
+                None => TcpStream::connect((host.as_str(), *port)).await,
+            };
+            match connected {
                 Ok(stream) => return Ok((stream, host.clone())),
                 Err(e) => failed = Some((host, *port, e)),
             }
+        }
+        match refused {
+            Some(address) if failed.is_none() => return Err(Error::ConnectionRedirected { address }),
+            _ => {}
         }
         match failed {
             Some((host, port, e)) if redirected => Err(Error::ConnectionRedirected {

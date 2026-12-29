@@ -287,8 +287,14 @@ impl OraSession {
             // the driver). The driver falls back by itself where the check
             // of it gets nowhere.
             .out_of_band(crate::control::oracle_break_trusted() && ep.dial.is_none())
-            // A tunnel forwards to the one address it was opened for.
-            .follow_redirects(ep.dial.is_none());
+            // A tunnel forwards to the one address it was opened for; its
+            // last hop reaches whatever else a listener names.
+            .follow_redirects(ep.dial.is_none() || ep.onward.is_some());
+        if let Some(onward) = ep.onward.clone() {
+            cfg = cfg.redirect_via(oracle_rs::Via(std::sync::Arc::new(move |host: String, port: u16| -> oracle_rs::ViaFuture {
+                Box::pin(onward.clone().forward(host, port))
+            })));
+        }
         if p.tls_mode.requires_tls() || o.wallet.is_some() {
             let mut tls = oracle_rs::TlsConfig::new().with_server_name(ep.host.trim_matches(|c| c == '[' || c == ']'));
             if let Some(ca) = &p.ca_cert {

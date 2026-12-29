@@ -185,11 +185,65 @@ pub(crate) struct Tunnel {
     pub local: SocketAddr,
     handles: Vec<Arc<Handle<Client>>>,
     task: tokio::task::JoinHandle<()>,
+    /// The tunnel's own host, as the profile names it.
+    from: String,
     /// How many connections are being forwarded.
     carried: Arc<AtomicUsize>,
     /// Dropped with the tunnel: every forwarded connection then closes, also
     /// one stuck on a hop that no longer answers.
-    _open: tokio::sync::watch::Sender<()>,
+    open: tokio::sync::watch::Sender<()>,
+}
+
+/// The tunnel's way to an address other than the one it forwards to: what an
+/// Oracle listener's redirect names. It keeps nothing open by itself.
+#[derive(Clone)]
+pub(crate) struct Onward {
+    last: std::sync::Weak<Handle<Client>>,
+    from: String,
+    carried: Arc<AtomicUsize>,
+    closed: tokio::sync::watch::Receiver<()>,
+}
+
+impl std::fmt::Debug for Onward {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Onward through {}", self.from)
+    }
+}
+
+impl Onward {
+    /// A local address that leads to `host:port` as the last hop resolves and
+    /// reaches it, for one connection, which ends with it.
+    pub(crate) async fn forward(self, host: String, port: u16) -> Result<SocketAddr, String> {
+        let at = host_port(&host, port);
+        let from = &self.from;
+        let last = self.last.upgrade().ok_or_else(|| format!("The tunnel through {from} is closed."))?;
+        let name = host.trim_start_matches('[').trim_end_matches(']');
+        let opening = last.channel_open_direct_tcpip(name, port as u32, "127.0.0.1", 0);
+        let channel = match tokio::time::timeout(HOP_TIMEOUT, opening).await {
+            Ok(Ok(channel)) => channel,
+            Ok(Err(e)) => return Err(forward_error(from, &at, e)),
+            Err(_) => return Err(format!("{from} {COULD_NOT_REACH} {at} within {} s.", HOP_TIMEOUT.as_secs())),
+        };
+        let cant = |e: std::io::Error| format!("Can’t open a local port: {e}");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(cant)?;
+        let local = listener.local_addr().map_err(cant)?;
+        let one = Carried::new(&self.carried);
+        let mut closed = self.closed.clone();
+        tokio::spawn(async move {
+            let (_one, _last) = (one, last);
+            let forward = async {
+                let Ok(Ok((mut socket, _))) = tokio::time::timeout(HOP_TIMEOUT, listener.accept()).await else { return };
+                drop(listener);
+                let _ = socket.set_nodelay(true);
+                let _ = tokio::io::copy_bidirectional(&mut socket, &mut channel.into_stream()).await;
+            };
+            tokio::select! {
+                _ = forward => {}
+                _ = closed.changed() => {}
+            }
+        });
+        Ok(local)
+    }
 }
 
 /// One forwarded connection, counted for as long as it lives.
@@ -209,6 +263,16 @@ impl Drop for Carried {
 }
 
 impl Tunnel {
+    pub(crate) fn onward(&self) -> Option<Onward> {
+        let last = self.handles.last()?;
+        Some(Onward {
+            last: Arc::downgrade(last),
+            from: self.from.clone(),
+            carried: self.carried.clone(),
+            closed: self.open.subscribe(),
+        })
+    }
+
     /// False once the last hop's session closed.
     pub fn is_alive(&self) -> bool {
         self.handles.last().is_some_and(|h| !h.is_closed()) && !self.task.is_finished()
@@ -664,7 +728,7 @@ async fn open_in(
             });
         }
     });
-    Ok(Tunnel { local, handles, task, carried, _open: open })
+    Ok(Tunnel { local, handles, task, from: ssh.host.clone(), carried, open })
 }
 
 /// Tries every hop of `ssh` in turn and reports each, stopping at the first

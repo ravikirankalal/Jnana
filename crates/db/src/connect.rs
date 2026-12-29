@@ -25,11 +25,14 @@ pub(crate) struct Endpoint {
     pub host: String,
     pub port: u16,
     pub dial: Option<SocketAddr>,
+    /// With a tunnel: its way to the other addresses an Oracle listener may
+    /// send a connection on to.
+    pub onward: Option<crate::ssh::Onward>,
 }
 
 impl Endpoint {
     pub(crate) fn direct(p: &ConnectionProfile) -> Self {
-        Self { host: p.host.clone(), port: p.port, dial: None }
+        Self { host: p.host.clone(), port: p.port, dial: None, onward: None }
     }
 
     fn dial_addr(&self) -> String {
@@ -724,7 +727,7 @@ async fn transport(
             .await;
             match opened {
                 Ok(t) => {
-                    endpoint = Endpoint { host: p.host.clone(), port: p.port, dial: Some(t.local) };
+                    endpoint = Endpoint { host: p.host.clone(), port: p.port, dial: Some(t.local), onward: t.onward() };
                     tunnel = Some(t);
                 }
                 Err((hop, msg)) => {
