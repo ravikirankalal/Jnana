@@ -124,6 +124,29 @@ fn oracle_statements_that_change_something_need_no_lookup() {
 }
 
 #[test]
+fn a_function_over_a_database_link_is_caught_and_a_table_is_not() {
+    for stmt in [
+        "SELECT f@remote(1) FROM dual",
+        "SELECT app.f@remote(1) FROM dual",
+        "SELECT pkg.f@remote (1) FROM dual",
+        "SELECT \"f\"@remote(1) FROM dual",
+        "SELECT f@db.example.com(1) FROM dual",
+        "SELECT f@remote FROM dual",
+        "SELECT * FROM TABLE(pkg.rows@remote())",
+    ] {
+        let Judgement::Write(why) = oracle(stmt, &[]) else { panic!("{stmt}: a read") };
+        assert!(why.contains("database link"), "{why}");
+    }
+    for stmt in [
+        "SELECT * FROM t@remote",
+        "SELECT a, b FROM app.t@db.example.com x, u@remote WHERE x.a = 1",
+        "SELECT * FROM t@remote WHERE a IN (SELECT a FROM u@remote)",
+    ] {
+        assert_eq!(oracle(stmt, &[]), Judgement::Read, "{stmt}");
+    }
+}
+
+#[test]
 fn postgresql_functions_that_act_outside_the_transaction_are_named() {
     for stmt in ["SELECT dblink_exec('dbname=x', 'DELETE FROM t')", "SELECT pg_terminate_backend(1)"] {
         assert!(matches!(judge(stmt, Engine::Postgres, "", &[]), Judgement::Write(_)), "{stmt}");

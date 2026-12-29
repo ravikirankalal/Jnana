@@ -188,6 +188,9 @@ struct Chain {
     called: bool,
     /// `name@link`.
     remote: bool,
+    /// A function of another database: `name@link(…)`, or a `name@link`
+    /// standing where only a value can.
+    remote_call: bool,
 }
 
 /// PostgreSQL's functions that act outside the transaction.
@@ -232,11 +235,23 @@ fn chains(stmt: &str, engine: Engine) -> Vec<Chain> {
             i += 2;
             parts.push(stored(i));
         }
+        // Oracle's `name@link`, the link's name possibly dotted
+        // (`db.example.com`): what follows it says whether it is a call.
+        let remote = engine == Engine::Oracle && text(i + 1) == "@" && is_name(i + 2);
+        if remote {
+            i += 2;
+            while text(i + 1) == "." && is_name(i + 2) {
+                i += 2;
+            }
+        }
         let written = stmt[tokens[first].start..tokens[i].end].to_string();
-        let remote = text(i + 1) == "@" && is_name(i + 2);
+        // Where an expression stands, not a table: a function of the other
+        // database may be called without parentheses.
+        let in_expression = first > 0 && matches!(text(first - 1).to_ascii_uppercase().as_str(), "SELECT" | "DISTINCT");
         // Oracle's `column (+)` is its outer join, no call.
         let called = text(i + 1) == "(" && !(text(i + 2).starts_with('+') && text(i + 3) == ")");
-        out.push(Chain { parts, written, called, remote });
+        let remote_call = remote && (called || in_expression);
+        out.push(Chain { parts, written, called, remote, remote_call });
         i += 1;
     }
     out
@@ -288,7 +303,7 @@ fn by_words(stmt: &str, engine: Engine, chains: &[Chain]) -> Option<String> {
                 if c.parts.len() > 1 && c.parts.last().is_some_and(|p| p == "NEXTVAL") {
                     return Some(format!("{} moves a sequence, which read-only doesn’t stop.", c.written));
                 }
-                if c.remote && c.called {
+                if c.remote_call {
                     return Some(may(&c.written, "it runs over a database link"));
                 }
                 (supplied(&c.parts) == Some(false)).then(|| may(&c.written, "a supplied package that can write or reach out"))
