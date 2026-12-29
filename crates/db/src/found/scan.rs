@@ -34,7 +34,7 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
     order.sort_by_key(|r| readers::RUN_ORDER.iter().position(|id| *id == r.id).unwrap_or(usize::MAX));
     // Boxed up front: a lazily mapped iterator inside the spawned future
     // trips the compiler's Send check on its closure.
-    type Job = std::pin::Pin<Box<dyn std::future::Future<Output = Option<(&'static Reader, Read)>> + Send>>;
+    type Job = std::pin::Pin<Box<dyn std::future::Future<Output = Option<(&'static Reader, Read, bool)>> + Send>>;
     let mut jobs: Vec<Job> = Vec::new();
     for r in order {
         let tx = tx.clone();
