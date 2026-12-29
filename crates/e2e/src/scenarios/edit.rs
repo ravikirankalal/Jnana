@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Scenario, open_table, scenario, table_name};
+use super::{Scenario, editable, open_table, scenario, table_name};
 use crate::ctx::{Ctx, Step, expect, failed};
 
 pub const SCENARIOS: &[Scenario] = &[scenario("edit", edit), scenario("follow", follow), scenario("details", details), scenario("schema", schema)];
@@ -30,7 +30,8 @@ fn server_says(ctx: &mut Ctx, sql: &str, want: &str) -> Step {
 /// Edit mode on by its action, which also puts the keyboard in the grid, and
 /// one cell selected in `column`.
 fn keyboard_in_grid(ctx: &mut Ctx, query: &Value, column: u64) -> Step {
-    ctx.call("dispatch_action", json!({ "name": "jnana::ToggleEditMode" }))?;
+    editable(ctx, query)?;
+    ctx.call("dispatch_action",json!({ "name": "jnana::ToggleEditMode" }))?;
     ctx.call("press", json!({ "keys": "down" }))?;
     for _ in 0..4 {
         let read = ctx.call("query_read", json!({ "query": query }))?;
@@ -48,6 +49,7 @@ fn edit(ctx: &mut Ctx) -> Step {
     let name_of_1 = format!("SELECT name FROM {table} WHERE id = 1");
     let count = format!("SELECT COUNT(*) FROM {table}");
     let query = open_table(ctx, &table, 5)?;
+    editable(ctx, &query)?;
     ctx.step("change a cell")?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_on" }))?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": 0, "column": 1, "value": "changed" }))?;

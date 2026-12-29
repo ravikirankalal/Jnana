@@ -452,6 +452,24 @@ fn a_selected_cell_opens_on_enter_or_a_character_and_takes_null(cx: &mut TestApp
     assert!(db.statements()[1].contains("note = NULL"), "{:?}", db.statements());
 }
 
+/// With only a keyboard: ↓ chooses a row, → goes into its cells, and typing
+/// opens the one reached.
+#[gpui_kit::test]
+fn the_arrows_reach_a_cell_with_no_click(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    table.update_in(&mut vcx, |t, window, cx| gpui_kit::Focusable::focus_handle(t, cx).focus(window, cx));
+    press(&mut vcx, "down");
+    press(&mut vcx, "down");
+    press(&mut vcx, "right");
+    let chosen = table.read_with(&vcx, |t, _| t.selected_cell());
+    assert_eq!(chosen, Some((1, NAME - 1)), "the chosen row's first value");
+    press(&mut vcx, "right");
+    press(&mut vcx, "z");
+    press(&mut vcx, "enter");
+    assert_eq!(open_changes(&controls, &mut vcx), ["1 name b>z ran"]);
+}
+
 /// The id column is a whole number.
 #[gpui_kit::test]
 fn a_value_the_column_cant_take_is_not_sent_and_rolls_nothing_back(cx: &mut TestAppContext) {

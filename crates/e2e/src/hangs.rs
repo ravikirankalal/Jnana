@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, Step, Stop, expect, failed};
-use crate::scenarios::{Scenario, close_connection, open_table, scenario, table_name};
+use crate::scenarios::{Scenario, close_connection, editable, open_table, scenario, table_name};
 
 pub const SCENARIOS: &[Scenario] = &[
     scenario("hang-run", run),
@@ -80,6 +80,7 @@ fn run(ctx: &mut Ctx) -> Step {
 fn commit(ctx: &mut Ctx) -> Step {
     let table = table_name(ctx, "edit");
     let query = open_table(ctx, &table, 5).or_else(|_| open_table(ctx, &table, 4))?;
+    editable(ctx, &query)?;
     ctx.step("change a cell, then freeze and commit")?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_on" }))?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": 0, "column": 1, "value": "frozen" }))?;

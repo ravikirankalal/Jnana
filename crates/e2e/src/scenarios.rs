@@ -46,8 +46,23 @@ pub fn open_table(ctx: &mut Ctx, table: &str, rows: usize) -> Step<Value> {
     let opened = ctx.call("explorer_open", json!({ "connection": id, "schema": schema, "table": table }))?;
     let query = opened["query"].clone();
     expect(!query.is_null(), "a table tab", &opened)?;
+    // A tab still open, or kept over a restart, comes with the filter and sort
+    // left on it, by design: taken off as its "Clear all" does.
+    ctx.wait("the table loaded", "query_read", json!({ "query": query, "rows": 1 }), |v| v["running"] == false && !v["grid"].is_null())?;
+    ctx.call("grid_action", json!({ "query": query, "action": "clear", "rows": 1 }))?;
     ctx.wait("its rows", "query_read", json!({ "query": query, "rows": 1000 }), |v| v["running"] == false && v["grid"]["row_count"] == rows)?;
     Ok(query)
+}
+
+/// Waits, as a person would, until the table's rows can be edited: Edit is off
+/// while that is being checked.
+pub fn editable(ctx: &mut Ctx, query: &Value) -> Step {
+    let started = Instant::now();
+    ctx.wait("Edit to be available", "query_read", json!({ "query": query, "rows": 1 }), |v| v["edit"]["availability"] == "enabled" || v["edit"]["on"] == true)?;
+    if started.elapsed() > Duration::from_secs(2) {
+        ctx.note(format!("Edit was available only after {:.1} s", started.elapsed().as_secs_f64()));
+    }
+    Ok(())
 }
 
 /// Closes the connection as ⌘K's "Close connection" does, answering its
@@ -169,7 +184,11 @@ fn types(ctx: &mut Ctx) -> Step {
     let copied = ctx.call("grid_action", json!({ "action": "copy", "format": "tsv" }))?;
     let text = copied["text"].as_str().unwrap_or_default();
     let missing: Vec<&str> = cases.iter().filter(|c| c.shows.is_some_and(|words| !text.contains(words) && !text.contains(&words.replace('"', "\"\"")))).map(|c| c.column).collect();
-    expect(missing.is_empty() && copied["values_not_shown"].is_null(), "each value in the copied text", format!("missing {missing:?}; {}", copied["values_not_shown"]))
+    // MySQL and MariaDB round FLOAT columns as they print them, and the copy
+    // says so; any other note is a value left out.
+    let note = copied["values_not_shown"].as_str().unwrap_or_default();
+    let rounded = ctx.dialect.engine == jnana_db::Engine::MySql && note == jnana_db::FLOAT_ROUNDED;
+    expect(missing.is_empty() && (note.is_empty() || rounded), "each value in the copied text", format!("missing {missing:?}; {note}"))
 }
 
 fn values(ctx: &mut Ctx) -> Step {

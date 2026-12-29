@@ -89,7 +89,15 @@ impl<'a> Side<'a> {
 
     /// The first value of the first row `sql` answers with.
     pub fn value(&self, sql: &str) -> anyhow::Result<Option<String>> {
-        self.one(sql)
+        let value = self.one(sql);
+        match &value {
+            Err(_) => drop(self.one("ROLLBACK")),
+            // With autocommit off a read opens a snapshot on MySQL: ended, so
+            // the next read sees what the app committed since.
+            Ok(_) if self.engine == Engine::MySql => drop(self.one("COMMIT")),
+            Ok(_) => {}
+        }
+        value
     }
 
     fn one(&self, sql: &str) -> anyhow::Result<Option<String>> {
@@ -124,12 +132,14 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// Runs one statement and keeps it (Oracle never commits by itself).
+    /// Runs one statement and keeps it: every write waits for a COMMIT, on
+    /// every engine. A refused one is rolled back.
     pub fn execute(&self, sql: &str) -> anyhow::Result<()> {
-        self.one(sql)?;
-        if self.engine == Engine::Oracle && sql != "COMMIT" {
-            self.one("COMMIT")?;
+        if let Err(e) = self.one(sql) {
+            let _ = self.one("ROLLBACK");
+            return Err(e);
         }
+        self.one("COMMIT")?;
         Ok(())
     }
 }

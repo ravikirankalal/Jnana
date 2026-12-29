@@ -236,6 +236,12 @@ impl ResultsControls {
         }
     }
 
+    /// The automation driver's click on "Clear all".
+    #[cfg(debug_assertions)]
+    pub fn press_clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_all(window, cx);
+    }
+
     pub(super) fn clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.clear();
         self.query_changed(window, cx);

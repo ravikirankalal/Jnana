@@ -461,6 +461,13 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
             }
             return Ok(cx.update(|cx| read_query(&tab, args, cx)));
         }
+        // As "Clear all": no filter, no sort.
+        "clear" => {
+            in_window(t, cx, |window, cx| controls.update(cx, |c, cx| c.press_clear_all(window, cx)))?;
+            sleep(cx, Duration::from_millis(100)).await;
+            wait_done(&tab, Duration::from_millis(RUN_TIMEOUT_MS), cx).await;
+            return Ok(cx.update(|cx| read_query(&tab, args, cx)));
+        }
         "raw" => {
             let on = args.get("on").and_then(Value::as_bool);
             in_window(t, cx, |window, cx| {
@@ -593,7 +600,7 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
         other => {
             return Err(format!(
                 "action {other}: use sort, filter, exclude, hide, show_all, pin, unpin, unpin_all, copy, export, raw, \
-                 edit_on, edit_set, edit_null, edit_commit, edit_rollback, edit_done, add_row, load_more or find"
+                 edit_on, edit_set, edit_null, edit_commit, edit_rollback, edit_done, add_row, load_more, find or clear"
             ));
         }
     }
