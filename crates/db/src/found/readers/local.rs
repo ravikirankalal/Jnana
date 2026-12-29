@@ -133,6 +133,7 @@ fn jump_hop(config: &SshConfig, written: SshHop) -> SshHop {
     SshHop {
         host: found.host_name.unwrap_or(written.host),
         port: if written.port != 22 { written.port } else { found.port.unwrap_or(22) },
+        port_given: None,
         user: if written.user.is_empty() { found.user.unwrap_or_default() } else { written.user },
         ..written
     }

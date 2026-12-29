@@ -301,7 +301,7 @@ fn ssh_of(props: &Value, saved: &SignIn) -> SshTunnel {
         let Some(host) = str_at(props, &key("host")).filter(|h| !h.is_empty()) else { continue };
         let user = str_at(props, &key("user")).or_else(|| str_at(props, &key("name"))).unwrap_or_default();
         let (auth, secret) = ssh_auth(str_at(props, &key("authType")).as_deref(), str_at(props, &key("keyPath")), "");
-        t.jumps.push(SshHop { host, port: num_at(props, &key("port")).unwrap_or(22), user, auth, secret });
+        t.jumps.push(SshHop { host, port: num_at(props, &key("port")).unwrap_or(22), port_given: None, user, auth, secret });
     }
     t
 }

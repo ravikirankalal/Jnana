@@ -694,7 +694,7 @@ fn the_ssh_steps_are_listed_from_the_start_and_fit_the_smallest_window(cx: &mut 
     p.user = "app".into();
     p.database = "shop".into();
     let mut ssh = SshTunnel::new("bastion.example.com", "app");
-    ssh.jumps.push(jnana_db::SshHop { host: "jump.example.com".into(), port: 22, user: "app".into(), auth: jnana_db::SshAuth::Agent, secret: String::new() });
+    ssh.jumps.push(jnana_db::SshHop { host: "jump.example.com".into(), port: 22, port_given: None, user: "app".into(), auth: jnana_db::SshAuth::Agent, secret: String::new() });
     p.ssh = Some(ssh);
     store(cx, &p);
     let view = open_in(cx, window, Mode::Edit(p.id, None));

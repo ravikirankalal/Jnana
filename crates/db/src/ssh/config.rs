@@ -112,6 +112,11 @@ impl SshConfig {
         }
     }
 
+    /// Whether a `Host` line names `name` itself.
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.declared.iter().any(|(_, n)| n.eq_ignore_ascii_case(name))
+    }
+
     /// What applies to `alias`, the name as typed; `user` as typed, or empty.
     /// The first value of each wins, as in OpenSSH.
     pub(crate) fn lookup(&self, alias: &str, user: &str) -> HostConfig {
@@ -180,7 +185,8 @@ pub(crate) fn parse_jump(spec: &str) -> SshHop {
             _ => (rest, None),
         },
     };
-    SshHop { host: host.into(), port: port.unwrap_or(22), user: user.into(), auth: SshAuth::Agent, secret: String::new() }
+    let port_given = Some(port.is_some());
+    SshHop { host: host.into(), port: port.unwrap_or(22), port_given, user: user.into(), auth: SshAuth::Agent, secret: String::new() }
 }
 
 fn unquote(value: &str) -> &str {

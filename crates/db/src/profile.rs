@@ -302,6 +302,10 @@ pub struct SshTunnel {
     pub host: String,
     #[serde(default = "ssh_port")]
     pub port: u16,
+    /// Whether the person set the port: `Some(false)`, left empty in the
+    /// form; `None`, saved before this was kept, or imported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_given: Option<bool>,
     pub user: String,
     #[serde(default)]
     pub auth: SshAuth,
@@ -319,6 +323,9 @@ pub struct SshHop {
     pub host: String,
     #[serde(default = "ssh_port")]
     pub port: u16,
+    /// As [`SshTunnel::port_given`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_given: Option<bool>,
     pub user: String,
     #[serde(default)]
     pub auth: SshAuth,
@@ -402,7 +409,8 @@ fn ssh_port() -> u16 {
 
 impl SshTunnel {
     pub fn new(host: impl Into<String>, user: impl Into<String>) -> Self {
-        Self { host: host.into(), port: 22, user: user.into(), auth: SshAuth::Agent, secret: String::new(), jumps: Vec::new() }
+        let (port, port_given) = (22, None);
+        Self { host: host.into(), port, port_given, user: user.into(), auth: SshAuth::Agent, secret: String::new(), jumps: Vec::new() }
     }
 
     /// Every hop in connection order: the jumps, then the tunnel host itself.
@@ -411,6 +419,7 @@ impl SshTunnel {
         hops.push(SshHop {
             host: self.host.clone(),
             port: self.port,
+            port_given: self.port_given,
             user: self.user.clone(),
             auth: self.auth.clone(),
             secret: self.secret.clone(),
@@ -422,18 +431,25 @@ impl SshTunnel {
     /// (`user@host:port`), for moving them to and from the keychain.
     pub(crate) fn secrets_mut(&mut self) -> Vec<(String, &mut String)> {
         let mut out: Vec<(String, &mut String)> = Vec::new();
-        let label = SshHop { host: self.host.clone(), port: self.port, user: self.user.clone(), auth: SshAuth::Agent, secret: String::new() }.label();
+        let own = self.hops().pop().expect("the tunnel's own host").secret_key();
         for hop in &mut self.jumps {
-            out.push((hop.label(), &mut hop.secret));
+            out.push((hop.secret_key(), &mut hop.secret));
         }
-        out.push((label, &mut self.secret));
+        out.push((own, &mut self.secret));
         out
     }
 }
 
 impl SshHop {
-    /// `user@host:port`.
+    /// `user@host:port`, as shown: an IPv6 address in brackets.
     pub fn label(&self) -> String {
+        let at = crate::connect::host_port(&self.host, self.port);
+        if self.user.is_empty() { at } else { format!("{}@{at}", self.user) }
+    }
+
+    /// What this hop's secret is kept under. Never changes its form, or saved
+    /// secrets are not found.
+    pub fn secret_key(&self) -> String {
         if self.user.is_empty() { format!("{}:{}", self.host, self.port) } else { format!("{}@{}:{}", self.user, self.host, self.port) }
     }
 }
@@ -1015,12 +1031,14 @@ mod tests {
         p.ssh = Some(SshTunnel {
             host: "bastion.nfs.internal".into(),
             port: 2222,
+            port_given: Some(true),
             user: "deploy".into(),
             auth: SshAuth::KeyFile("/home/me/.ssh/id_ed25519".into()),
             secret: String::new(),
             jumps: vec![SshHop {
                 host: "jump.corp.example".into(),
                 port: 22,
+                port_given: None,
                 user: "me".into(),
                 auth: SshAuth::Agent,
                 secret: String::new(),
@@ -1061,7 +1079,7 @@ mod tests {
         p.password = "hunter2".into();
         let mut ssh = SshTunnel::new("bastion", "me");
         ssh.secret = "sshpw".into();
-        ssh.jumps.push(SshHop { host: "j".into(), port: 22, user: "u".into(), auth: SshAuth::Password, secret: "jpw".into() });
+        ssh.jumps.push(SshHop { host: "j".into(), port: 22, port_given: None, user: "u".into(), auth: SshAuth::Password, secret: "jpw".into() });
         p.ssh = Some(ssh);
         let dbg = format!("{p:?}");
         assert!(!dbg.contains("hunter2") && !dbg.contains("sshpw") && !dbg.contains("jpw"), "{dbg}");

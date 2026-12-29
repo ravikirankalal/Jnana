@@ -651,11 +651,23 @@ async fn transport(
         Some(ssh) => {
             let hops = ssh.hops();
             let first = &hops[0];
+            // The step is named as the profile says it; what is dialled is
+            // where the SSH config leads.
             let stage = Stage::Reach { host: first.host.clone(), port: first.port };
             progress(stage.clone(), StageState::Running);
             let t = Instant::now();
             let steps = Stage::tunnel_steps(ssh, &p.host, p.port);
-            match reach(&first.host, first.port, None).await {
+            let way = super::ssh::way_in(ssh);
+            let (host, port, proxied) = match &way {
+                Some(w) => (w.host.as_str(), w.port, w.proxied),
+                None => (first.host.as_str(), first.port, false),
+            };
+            match reach(host, port, None).await {
+                // The tunnel's own step says what a ProxyCommand means.
+                Err(_) if proxied => {
+                    reach_elapsed = t.elapsed();
+                    progress(stage, StageState::Skipped);
+                }
                 Ok((s, looked)) => {
                     reach_elapsed = t.elapsed();
                     drop(s);
@@ -700,18 +712,9 @@ async fn transport(
                     tunnel = Some(t);
                 }
                 Err((hop, msg)) => {
-                    let host = hops.get(hop).map(|h| h.host.clone()).unwrap_or_default();
-                    let is_forward = hop == hops.len();
-                    let title = if is_forward {
-                        format!("The tunnel can’t reach {}.", host_port(&p.host, p.port))
-                    } else {
-                        format!("The tunnel couldn’t reach {host}.")
-                    };
-                    let hint = if is_forward {
-                        "The SSH host is fine; check the database host and port as the SSH host sees them."
-                    } else {
-                        "Check the SSH host and your key."
-                    };
+                    let host = hops.get(hop).map_or_else(|| ssh.host.clone(), |h| h.host.clone());
+                    let database = (hop == hops.len()).then(|| host_port(&p.host, p.port));
+                    let (title, hint) = super::ssh::tunnel_trouble(&msg, &host, database.as_deref());
                     for step in steps.iter().skip(hop + 1) {
                         progress(step.clone(), StageState::Skipped);
                     }

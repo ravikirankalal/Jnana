@@ -41,9 +41,10 @@ impl ConnectionProfile {
     /// else the database's host and port (a TNS alias resolved). `None`
     /// when there is no host to try.
     pub fn reach_target(&self) -> Option<(String, u16)> {
+        // Where the tunnel itself would go: the SSH config's name, port and
+        // jumps.
         if let Some(ssh) = &self.ssh {
-            let hop = ssh.hops().into_iter().next()?;
-            return (!hop.host.trim().is_empty()).then(|| (hop.host.trim().to_string(), hop.port));
+            return crate::ssh::way_in(ssh).map(|w| (w.host, w.port));
         }
         if self.engine == Engine::Oracle
             && let OracleConnectBy::Tns(alias) = &self.engine_settings.oracle.connect_by
@@ -68,11 +69,13 @@ pub async fn check(host: &str, port: u16, timeout: Duration) -> Reach {
 }
 
 /// [`check`] for every profile at once, [`TIMEOUT`] each; a profile with
-/// no host to try is reported as not answering.
-pub async fn check_all(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Reach)> {
+/// no host to try is reported as not answering. `None`: nothing can be said,
+/// the server is reached through a `ProxyCommand` and not directly.
+pub async fn check_all(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Option<Reach>)> {
     let checks = profiles.iter().map(|p| {
         let id = p.id;
         let target = p.reach_target();
+        let proxied = p.ssh.as_ref().and_then(crate::ssh::way_in).is_some_and(|w| w.proxied);
         let socket = (p.ssh.is_none() && crate::connect::is_socket_path(&p.host)).then(|| crate::connect::socket_words(p.port));
         async move {
             let reach = match target {
@@ -82,7 +85,7 @@ pub async fn check_all(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Reach
                 }
                 None => Reach::NotAnswering { at: SystemTime::now(), detail: socket.unwrap_or_else(|| "No host to try".into()) },
             };
-            (id, reach)
+            (id, Some(reach).filter(|r| !(proxied && r.is_not_answering())))
         }
     });
     futures::future::join_all(checks).await
@@ -104,7 +107,8 @@ pub async fn check_by_itself(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid,
     let socket = |p: &ConnectionProfile| p.ssh.is_none() && crate::connect::is_socket_path(&p.host);
     let allowed: Vec<ConnectionProfile> =
         profiles.iter().filter(|p| socket(p) || super::may_knock(p, &listening)).cloned().collect();
-    let mut checked: std::collections::HashMap<uuid::Uuid, Reach> = check_all(&allowed).await.into_iter().collect();
+    let mut checked: std::collections::HashMap<uuid::Uuid, Reach> =
+        check_all(&allowed).await.into_iter().filter_map(|(id, reach)| Some((id, reach?))).collect();
     for p in profiles {
         if local(p).is_some_and(|port| listening.of(port) == super::Listener::Nobody) {
             checked.insert(p.id, Reach::NotAnswering { at: SystemTime::now(), detail: "Connection refused".into() });
@@ -150,7 +154,7 @@ mod tests {
         t.port = 2222;
         p.ssh = Some(t.clone());
         assert_eq!(p.reach_target(), Some(("bastion".into(), 2222)));
-        t.jumps.push(SshHop { host: "jump".into(), port: 22, user: "u".into(), auth: Default::default(), secret: String::new() });
+        t.jumps.push(SshHop { host: "jump".into(), port: 22, port_given: None, user: "u".into(), auth: Default::default(), secret: String::new() });
         p.ssh = Some(t);
         assert_eq!(p.reach_target(), Some(("jump".into(), 22)), "the first hop is what is reached");
         let mut empty = ConnectionProfile::new(Engine::MySql);
@@ -178,7 +182,7 @@ mod tests {
             let all = check_all(&[a.clone(), b.clone()]).await;
             assert_eq!(all.len(), 2);
             assert_eq!(all[0].0, a.id);
-            assert!(all.iter().all(|(_, r)| r.is_not_answering()));
+            assert!(all.iter().all(|(_, r)| r.as_ref().is_some_and(Reach::is_not_answering)));
         });
     }
 

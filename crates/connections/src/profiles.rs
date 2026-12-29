@@ -218,8 +218,8 @@ fn secret_clears(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<jnana_
         (Some(o), Some(n)) => {
             let kept = n.hops();
             for hop in o.hops().into_iter().filter(|h| !h.secret.is_empty()) {
-                let label = hop.label();
-                if !kept.iter().any(|k| k.label() == label && !k.secret.is_empty()) {
+                let label = hop.secret_key();
+                if !kept.iter().any(|k| k.secret_key() == label && !k.secret.is_empty()) {
                     out.push(SecretClear::Ssh(new.id, label));
                 }
             }

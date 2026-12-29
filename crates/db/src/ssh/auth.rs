@@ -70,7 +70,8 @@ pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env) -
         used.push(with);
         let step: Step = match with {
             With::Password => handle.authenticate_password(user.clone(), hop.secret.clone()).await.map_err(|e| e.to_string())?.into(),
-            With::Interactive => interactive(handle, hop, env, password).await?,
+            // A saved password is sent once: not again as an answer.
+            With::Interactive => interactive(handle, hop, env, password.filter(|_| !used[..used.len() - 1].contains(&With::Password))).await?,
             With::KeyFile => key_file(handle, hop).await?,
             With::Keys => agent::offer(handle, hop).await?,
         };
@@ -79,7 +80,7 @@ pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env) -
             With::Interactive if password.is_some() => "the password",
             With::Interactive => "the answers",
             With::KeyFile => "the key",
-            With::Keys if hop.agent.is_some() => "every key in the SSH agent",
+            With::Keys if !hop.agents.is_empty() => "every key in the SSH agent",
             With::Keys => "every key",
         };
         match step {
@@ -138,7 +139,9 @@ async fn interactive(handle: &mut Handle<Client>, hop: &Hop, env: &Env, password
     let shown = &hop.shown;
     let mut reply =
         handle.authenticate_keyboard_interactive_start(hop.user.clone(), None::<String>).await.map_err(|e| e.to_string())?;
-    let mut sent = false;
+    // Whether anything has been asked: the saved password answers the first
+    // question only.
+    let (mut sent, mut asked_before) = (false, false);
     for _ in 0..8 {
         let answers = match reply {
             KeyboardInteractiveAuthResponse::Success => return Ok(Step::Done),
@@ -147,15 +150,14 @@ async fn interactive(handle: &mut Handle<Client>, hop: &Hop, env: &Env, password
             }
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => match (prompts.as_slice(), password) {
                 ([], _) => Vec::new(),
-                ([one], Some(password)) if !one.echo && asks_password(&one.prompt) => {
-                    // Asked again: the first answer was wrong.
-                    if sent {
-                        return Ok(Step::Refused(MethodSet::empty()));
-                    }
-                    sent = true;
+                ([one], Some(password)) if !asked_before && !one.echo && asks_password(&one.prompt) => {
+                    (sent, asked_before) = (true, true);
                     vec![password.to_string()]
                 }
+                // Asked for the password again: the first answer was wrong.
+                ([one], Some(_)) if sent && asks_password(&one.prompt) => return Ok(Step::Refused(MethodSet::empty())),
                 _ => {
+                    asked_before = true;
                     let asked: String = prompts.first().map(|p| p.prompt.trim().chars().take(80).collect()).unwrap_or_default();
                     let cant = || format!("{shown} asks for “{asked}”, {CANT_ANSWER}.");
                     let Some(ask) = &env.ask else { return Err(cant()) };

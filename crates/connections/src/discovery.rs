@@ -630,7 +630,7 @@ impl Discovery {
         self.checking += 1;
         let task = jnana_ui::on_tokio(&(), async move {
             if asked {
-                found::reach::check_all(&profiles).await.into_iter().map(|(id, reach)| (id, Some(reach))).collect()
+                found::reach::check_all(&profiles).await
             } else {
                 found::reach::check_by_itself(&profiles).await
             }

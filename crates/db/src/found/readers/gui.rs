@@ -872,6 +872,7 @@ fn beekeeper_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
                 t.jumps.push(crate::SshHop {
                     host: b,
                     port: col("sshBastionHostPort").and_then(|v| v.parse().ok()).unwrap_or(22),
+                    port_given: None,
                     user: col("sshBastionUsername").unwrap_or_default(),
                     auth: auth(col("sshBastionMode"), col("sshBastionKeyfile")),
                     secret: String::new(),

@@ -32,6 +32,7 @@ use tokio::net::TcpListener;
 use super::{SshAuth, SshHop, SshTunnel};
 use known_hosts::{KnownHosts, Verdict};
 pub use reason::ssh_reason;
+pub(crate) use reason::tunnel_trouble;
 use reason::COULD_NOT_REACH;
 use route::Hop;
 
@@ -249,13 +250,52 @@ fn forward_error(from: &str, target: &str, e: russh::Error) -> String {
     }
 }
 
+/// Where a tunnel's first connection goes, as [`route`] resolves it.
+pub(crate) struct WayIn {
+    pub host: String,
+    pub port: u16,
+    /// The config reaches it through a `ProxyCommand`: that the address
+    /// doesn't answer says nothing about the server.
+    pub proxied: bool,
+}
+
+/// `None` without a host to try.
+pub(crate) fn way_in(ssh: &SshTunnel) -> Option<WayIn> {
+    way_in_with(ssh, &Env::of_this_computer())
+}
+
+fn way_in_with(ssh: &SshTunnel, env: &Env) -> Option<WayIn> {
+    let first = match route::route(ssh, env) {
+        Ok(hops) => hops.into_iter().next().map(|h| WayIn { host: h.host, port: h.port, proxied: h.proxy_command }),
+        // A config that can't be read says so when connecting.
+        Err(_) => ssh.hops().into_iter().next().map(|h| WayIn { host: h.host.trim().to_string(), port: h.port, proxied: false }),
+    };
+    first.filter(|w| !w.host.is_empty())
+}
+
+/// What is said of a host only a command reaches, once the direct way failed.
+fn needs_its_command(shown: &str) -> String {
+    format!("{shown} is reached by a ProxyCommand in ~/.ssh/config, which Jnana doesn’t run yet. Use ProxyJump, or open the tunnel yourself.")
+}
+
+/// How long the direct way is tried for a host that has a `ProxyCommand`.
+const DIRECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Reaches `hop` (directly, or through `prev`) and signs in.
 async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>) -> Result<(Handle<Client>, Option<String>), String> {
     let at = host_port(&hop.host, hop.port);
     let work = async {
         match prev {
             None => {
-                let tcp = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port)).await.map_err(|e| reach_error(&hop.host, &at, &e))?;
+                let connect = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port));
+                let tcp = if hop.proxy_command {
+                    match tokio::time::timeout(DIRECT_TIMEOUT, connect).await {
+                        Ok(Ok(tcp)) => tcp,
+                        _ => return Err(needs_its_command(&hop.shown)),
+                    }
+                } else {
+                    connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?
+                };
                 let _ = tcp.set_nodelay(true);
                 sign_in(hop, env, tcp).await
             }

@@ -1080,7 +1080,9 @@ impl ConnectionDialog {
         set(&i.port, p.port.to_string(), window, cx);
         let ssh = p.ssh.clone();
         set(&i.ssh_host, ssh.as_ref().map(|s| s.host.clone()).unwrap_or_default(), window, cx);
-        set(&i.ssh_port, ssh.as_ref().map(|s| s.port.to_string()).unwrap_or_else(|| "22".into()), window, cx);
+        // Empty (the placeholder says 22) unless the person set it, or it is another.
+        let port = ssh.as_ref().filter(|s| s.port != 22 || s.port_given == Some(true)).map(|s| s.port.to_string());
+        set(&i.ssh_port, port.unwrap_or_default(), window, cx);
         set(&i.ssh_user, ssh.as_ref().map(|s| s.user.clone()).unwrap_or_default(), window, cx);
         let key = match ssh.as_ref().map(|s| &s.auth) {
             Some(SshAuth::KeyFile(path)) => core_api::tilde(path),
@@ -1181,10 +1183,13 @@ impl ConnectionDialog {
         }
         p.ssh = if self.ssh_on {
             let ssh_port = Self::value(&i.ssh_port, cx);
-            let port = if ssh_port.is_empty() {
-                22
+            // An empty field is "not set", apart from 22 typed. A profile
+            // saved before that was kept, left as it was, stays as it was.
+            let (port, port_given) = if ssh_port.is_empty() {
+                let before = self.profile.ssh.as_ref().filter(|s| s.port == 22 && s.port_given != Some(true));
+                (22, before.map_or(Some(false), |s| s.port_given))
             } else {
-                ssh_port.parse::<u16>().map_err(|_| (Focus::SshHost, format!("“{ssh_port}” isn’t an SSH port.")))?
+                (ssh_port.parse::<u16>().map_err(|_| (Focus::SshHost, format!("“{ssh_port}” isn’t an SSH port.")))?, Some(true))
             };
             let auth = match self.ssh_kind {
                 SshKind::KeyFile => SshAuth::KeyFile(
@@ -1196,6 +1201,7 @@ impl ConnectionDialog {
             Some(SshTunnel {
                 host: Self::value(&i.ssh_host, cx),
                 port,
+                port_given,
                 user: Self::value(&i.ssh_user, cx),
                 auth,
                 secret: i.ssh_secret.read(cx).value().to_string(),
@@ -1383,7 +1389,8 @@ impl ConnectionDialog {
                 return;
             }
         };
-        self.jumps.push(SshHop { host, port: port.unwrap_or(22), user, auth: SshAuth::Agent, secret: String::new() });
+        let port_given = Some(port.is_some());
+        self.jumps.push(SshHop { host, port: port.unwrap_or(22), port_given, user, auth: SshAuth::Agent, secret: String::new() });
         self.inputs.jump.update(cx, |s, cx| s.set_value("", window, cx));
         self.adding_jump = false;
         self.on_field_changed(cx);

@@ -23,7 +23,10 @@ pub(super) struct Hop {
     pub secret: String,
     pub identity_files: Vec<PathBuf>,
     pub identities_only: bool,
-    pub agent: Option<PathBuf>,
+    /// The agents' sockets, the one to try first first.
+    pub agents: Vec<PathBuf>,
+    /// The config reaches it through a command, which isn't run.
+    pub proxy_command: bool,
     /// `~/.ssh`, where the keys ssh tries by itself are.
     pub ssh_dir: Option<PathBuf>,
     /// The name its key is recorded under.
@@ -77,13 +80,11 @@ fn lead_to(
                 out.push(resolve(&jump, declared, true, config, env).0);
             }
         }
-    } else if found.proxy_command.is_some() {
-        return Err(format!(
-            "{} is reached by a ProxyCommand in ~/.ssh/config, which Jnana doesn’t run yet. Use ProxyJump, or open the tunnel yourself.",
-            hop.host
-        ));
     }
-    out.push(resolved);
+    // Named only if the direct way fails: a host saved before the config
+    // was read may well be reached without it.
+    let proxy_command = found.proxy_jump.is_none() && found.proxy_command.is_some();
+    out.push(Hop { proxy_command, ..resolved });
     Ok(())
 }
 
@@ -91,11 +92,22 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
     let typed = hop.host.trim().trim_start_matches('[').trim_end_matches(']').to_string();
     let found = config.lookup(&typed, &hop.user);
     let host = found.host_name.clone().unwrap_or_else(|| typed.clone());
-    // 22 is the form's default: taken as not said.
-    let port = if hop.port != 22 { hop.port } else { found.port.unwrap_or(22) };
+    // A name that only means something in the config: one it gives another
+    // address, or a short name it declares. A host typed in full is not one.
+    let alias = !host.eq_ignore_ascii_case(&typed)
+        || (config.declares(&typed) && !typed.contains('.') && typed.parse::<std::net::IpAddr>().is_err());
+    // What the person set wins. 22 saved before it was kept whether they set
+    // it stays 22 for a host typed in full.
+    let port = match hop.port_given {
+        _ if hop.port != 22 => hop.port,
+        Some(true) => 22,
+        None if !alias => 22,
+        _ => found.port.unwrap_or(22),
+    };
+    // Likewise the user: a saved sign-in without one went as this computer's.
     let user = match (&hop.user, &found.user) {
         (typed, _) if !typed.is_empty() => typed.clone(),
-        (_, Some(user)) => user.clone(),
+        (_, Some(user)) if alias || hop.port_given.is_some() => user.clone(),
         _ => env.user.clone(),
     };
     let home = env.home.clone().unwrap_or_default();
@@ -112,14 +124,23 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         SshAuth::KeyFile(p) => SshAuth::KeyFile(expand(&home, &p.to_string_lossy())),
         other => other.clone(),
     };
-    let agent = match found.identity_agent.as_deref() {
+    let mut agents: Vec<PathBuf> = match found.identity_agent.as_deref() {
         None | Some("SSH_AUTH_SOCK") => env.auth_sock.clone(),
         Some(v) if v.eq_ignore_ascii_case("none") => None,
         Some(v) => match v.strip_prefix('$') {
             Some(name) => std::env::var_os(name.trim_matches(['{', '}'])).map(PathBuf::from),
             None => Some(path(v)),
         },
-    };
+    }
+    .into_iter()
+    .collect();
+    // For a host typed in full, this computer's agent still counts.
+    if !alias
+        && let Some(own) = env.auth_sock.clone()
+        && !agents.contains(&own)
+    {
+        agents.push(own);
+    }
     let mut known_hosts: Vec<PathBuf> = if !found.known_hosts.is_empty() {
         found.known_hosts.iter().map(|f| path(f)).collect()
     } else if env.home.is_some() {
@@ -133,8 +154,9 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         shown: typed,
         known_as: found.host_key_alias.clone().unwrap_or_else(|| host.clone()),
         identity_files: found.identity_files.iter().map(|f| path(f)).collect(),
-        identities_only: found.identities_only,
-        agent,
+        identities_only: found.identities_only && alias,
+        agents,
+        proxy_command: false,
         ssh_dir: env.home.as_ref().map(|h| h.join(".ssh")),
         known_hosts,
         host,

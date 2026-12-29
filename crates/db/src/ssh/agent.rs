@@ -79,21 +79,25 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
     use russh::keys::agent::AgentIdentity;
     use russh::keys::agent::client::AgentClient;
 
-    let mut agent = None;
-    let mut held: Vec<AgentIdentity> = Vec::new();
-    let mut why = None;
-    match &hop.agent {
-        None => why = Some("No SSH agent is running (SSH_AUTH_SOCK is not set).".to_string()),
-        Some(socket) => match AgentClient::connect_uds(socket).await {
-            Err(_) => why = Some(format!("No SSH agent answers on {}.", socket.display())),
+    let mut agents = Vec::new();
+    // Each key with the agent that holds it.
+    let mut held: Vec<(usize, AgentIdentity)> = Vec::new();
+    let mut why = hop.agents.is_empty().then(|| "No SSH agent is running (SSH_AUTH_SOCK is not set).".to_string());
+    for socket in &hop.agents {
+        match AgentClient::connect_uds(socket).await {
+            Err(_) => why = why.or_else(|| Some(format!("No SSH agent answers on {}.", socket.display()))),
             Ok(mut client) => match client.request_identities().await {
                 Ok(identities) => {
-                    held = identities;
-                    agent = Some(client);
+                    held.extend(identities.into_iter().map(|id| (agents.len(), id)));
+                    agents.push(client);
                 }
-                Err(e) => why = Some(format!("The SSH agent did not answer: {e}.")),
+                Err(e) => why = why.or_else(|| Some(format!("The SSH agent did not answer: {e}."))),
             },
-        },
+        }
+    }
+    // One that answered with nothing is no trouble to report beside another.
+    if !agents.is_empty() {
+        why = None;
     }
 
     // What the config names comes first, from the agent where it holds it.
@@ -110,7 +114,7 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
         let public = russh::keys::load_public_key(std::path::Path::new(&public))
             .ok()
             .or_else(|| keys::load(path, None).ok().map(|k| k.public_key().clone()));
-        let at = public.and_then(|p| held.iter().position(|id| id.public_key().key_data() == p.key_data()));
+        let at = public.and_then(|p| held.iter().position(|(_, id)| id.public_key().key_data() == p.key_data()));
         match at {
             Some(at) if !used[at] => {
                 used[at] = true;
@@ -147,9 +151,10 @@ pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop) -> Result<Step
         let result: Result<Step, String> = match candidate {
             Candidate::File(path, key) => offer_file(handle, &hop.user, &path, key).await.map_err(|e| e.to_string()),
             Candidate::Held(at) => {
-                let Some(signer) = agent.as_mut() else { continue };
+                let (from, identity) = &held[at];
+                let Some(signer) = agents.get_mut(*from) else { continue };
                 let hash = handle.best_supported_rsa_hash().await.map_err(|e| e.to_string())?.flatten();
-                match &held[at] {
+                match identity {
                     AgentIdentity::PublicKey { key, .. } => {
                         let hash = hash.filter(|_| key.algorithm().is_rsa());
                         handle.authenticate_publickey_with(hop.user.clone(), key.clone(), hash, signer).await

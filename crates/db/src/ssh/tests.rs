@@ -99,6 +99,8 @@ struct TestServer {
     certificate_only: bool,
     /// The password is right, and the key is wanted too.
     then_key: bool,
+    /// The password is right, and a keyboard-interactive answer is wanted too.
+    then_prompt: bool,
     /// keyboard-interactive's one prompt, answered by `pw`.
     prompt: Option<(&'static str, bool)>,
     forbid: bool,
@@ -113,6 +115,10 @@ impl russh::server::Handler for TestServer {
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
         Ok(match password {
+            "pw" if self.then_prompt => russh::server::Auth::Reject {
+                proceed_with_methods: Some(only(&[MethodKind::KeyboardInteractive])),
+                partial_success: true,
+            },
             "pw" if self.then_key => russh::server::Auth::Reject {
                 proceed_with_methods: Some(only(&[MethodKind::PublicKey])),
                 partial_success: true,
@@ -231,7 +237,7 @@ async fn echo_server() -> u16 {
 }
 
 fn hop(port: u16, password: &str) -> SshHop {
-    SshHop { host: "127.0.0.1".into(), port, user: "me".into(), auth: SshAuth::Password, secret: password.into() }
+    SshHop { host: "127.0.0.1".into(), port, port_given: None, user: "me".into(), auth: SshAuth::Password, secret: password.into() }
 }
 
 fn tunnel(port: u16, auth: SshAuth, secret: &str) -> SshTunnel {
@@ -301,7 +307,7 @@ fn tunnels_through_a_jump_host() {
 /// What the steps of a connect say of a hop that refuses.
 #[test]
 fn a_refused_hop_is_said_by_its_reason() {
-    let (seen, short, message) = run(async {
+    let (seen, short, title, message) = run(async {
         let (jump, bastion) = (ssh_server(TestServer::default()).await, ssh_server(TestServer::default()).await);
         let mut p = crate::ConnectionProfile::new(crate::Engine::Postgres);
         let mut ssh = tunnel(bastion, SshAuth::Password, "nope");
@@ -314,9 +320,10 @@ fn a_refused_hop_is_said_by_its_reason() {
             .err()
             .expect("the second hop refuses");
         let seen = seen.lock().clone();
-        (seen, error.short(), error.message)
+        (seen, error.short(), error.title, error.message)
     });
     assert_eq!(short, "Password refused");
+    assert!(title.ends_with("refused the sign-in."), "{title}");
     assert!(!message.contains("nope"));
     let failed = seen.iter().find_map(|(s, st)| match st {
         crate::StageState::Failed { detail, .. } => Some((s.label(crate::Engine::Postgres), detail.clone())),
@@ -333,7 +340,7 @@ fn refused_port_is_reported_per_hop() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut ssh = SshTunnel::new("127.0.0.1", "me");
     ssh.port = port;
-    ssh.jumps.push(SshHop { host: "127.0.0.1".into(), port, user: "j".into(), auth: SshAuth::Agent, secret: String::new() });
+    ssh.jumps.push(SshHop { host: "127.0.0.1".into(), port, port_given: None, user: "j".into(), auth: SshAuth::Agent, secret: String::new() });
     let r = run(test(&ssh, &home.env(), Some(("db.internal", 5432))));
     assert_eq!(r.len(), 3);
     assert_eq!(r[0].label, format!("j@127.0.0.1:{port}"));
@@ -593,6 +600,60 @@ fn a_handshake_with_nothing_in_common_names_what_the_server_offers() {
         assert!(said.contains("share no cipher") && said.contains("aes256-cbc"), "{said}");
         assert_eq!(ssh_reason(&said), "No shared algorithm");
     });
+}
+
+/// A saved password answers one hidden question, once.
+#[test]
+fn a_saved_password_is_never_shown_nor_sent_twice() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+        config.methods = only(&[MethodKind::KeyboardInteractive]);
+        let shown = TestServer { prompt: Some(("Password:", true)), ..TestServer::default() };
+        let port = serve("127.0.0.1", config, shown).await;
+        let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("echoed");
+        assert_eq!(ssh_reason(&said), "Asks a question", "{said}");
+
+        let again = TestServer { then_prompt: true, prompt: Some(("Password:", false)), ..TestServer::default() };
+        let port = ssh_server(again).await;
+        let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("asked again");
+        assert_eq!(ssh_reason(&said), "Asks a question", "{said}");
+    });
+}
+
+/// What the profile sets wins over the config, and a profile saved before the
+/// config was read goes where it went.
+#[test]
+fn what_the_person_set_wins_over_the_config() {
+    let home = Home::new();
+    let env = home.env();
+    home.write(
+        ".ssh/config",
+        "Host work\n  HostName real.example.net\n  Port 2222\nHost db.example.com\n  Port 2200\n  ProxyCommand nc %h %p\n",
+    );
+    let way = |host: &str, port: u16, given: Option<bool>| {
+        let mut ssh = SshTunnel::new(host, "");
+        ssh.port = port;
+        ssh.port_given = given;
+        let w = way_in_with(&ssh, &env).expect("a host");
+        (w.host, w.port, w.proxied)
+    };
+    let real = || "real.example.net".to_string();
+    assert_eq!(way("work", 22, None), (real(), 2222, false), "an alias saved before");
+    assert_eq!(way("work", 22, Some(false)), (real(), 2222, false), "left empty");
+    assert_eq!(way("work", 22, Some(true)), (real(), 22, false), "22 typed");
+    assert_eq!(way("work", 2022, None), (real(), 2022, false));
+    let full = || "db.example.com".to_string();
+    assert_eq!(way("db.example.com", 22, None), (full(), 22, true), "typed in full, saved before");
+    assert_eq!(way("db.example.com", 22, Some(false)), (full(), 2200, true));
+}
+
+#[test]
+fn an_ipv6_hop_is_shown_in_brackets_and_keeps_its_secrets_name() {
+    let hop = SshHop { host: "::1".into(), port: 22, port_given: None, user: "me".into(), auth: SshAuth::Password, secret: String::new() };
+    assert_eq!(hop.label(), "me@[::1]:22");
+    assert_eq!(hop.secret_key(), "me@::1:22");
 }
 
 #[cfg(unix)]
