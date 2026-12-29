@@ -37,7 +37,9 @@ pub mod txn;
 pub mod views;
 
 pub use agent_cut::cut_for_agent;
-pub use export::ExportFormat;
+#[cfg(feature = "test-support")]
+pub use export::begin_export_for_test;
+pub use export::{ExportFormat, abandon_exports, running_exports};
 pub use formats::{FormatOptions, ResultRows, TextFormat, not_shown_note};
 pub use grid::{EmptyNote, EmptyText, Follow, FollowEvent, FollowHandler, FollowKey, GridRequest, RequestHandler, ResultsGrid};
 pub use plan::{PlanGrid, PlanNode};

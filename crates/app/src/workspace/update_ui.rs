@@ -215,6 +215,7 @@ impl Workspace {
                 ends.push((format!("A statement is running on {}, in {}", name(*id), t.title()), RUNNING));
             }
         }
+        ends.extend(Self::exporting_now(cx));
         #[cfg(unix)]
         if let Some(runs) = crate::agents::code::run::CodeRuns::try_global(cx) {
             for run in runs.read(cx).live() {

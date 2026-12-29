@@ -617,6 +617,7 @@ impl Workspace {
             // quit rolled back (14j), then write nothing more.
             cx.on_app_quit(|this, cx| {
                 this.save_for_leaving(cx);
+                jnana_query::abandon_exports(cx);
                 this.leaving = true;
                 // A statement still at its server is in History as sent, its
                 // end unknown. Only the local file is waited for.

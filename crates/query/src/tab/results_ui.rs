@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::export::{began, ended, part_of, write_whole};
 
 const COPY_STOPPED: &str = "Copy stopped: something else was copied";
 
@@ -524,50 +525,36 @@ impl QueryTab {
         self.exporting = true;
         let count = rows.written(format.text_format());
         let told = rows.not_shown(format.text_format()).map(|told| format!("; {told}")).unwrap_or_default();
+        let rows_words = format!("{} row{}", fmt::count(count as u64), if count == 1 { "" } else { "s" });
+        // The tab may be closed before this ends: the window says how it went.
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match path.await {
-                Ok(Ok(Some(path))) => {
-                    let written = cx
-                        .background_spawn(async move {
-                            std::fs::write(&path, format.render(&rows)).map(|()| path)
-                        })
-                        .await;
-                    Some(match written {
-                        Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}{uncommitted}{told}",
-                            fmt::count(count as u64),
-                            if count == 1 { "" } else { "s" },
-                            path.display()
-                        )),
-                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
-                    })
-                }
+            let chosen = match path.await {
+                Ok(Ok(Some(path))) => Some(path),
                 // No save dialog on this system (e.g. Linux without a desktop
                 // portal): save next to the user's other downloads instead.
-                Ok(Err(_)) => {
-                    let written = cx
-                        .background_spawn(async move {
-                            let path = fallback_export_path(&directory, &name);
-                            std::fs::write(&path, format.render(&rows)).map(|()| path)
-                        })
-                        .await;
-                    Some(match written {
-                        Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}{uncommitted}{told}",
-                            fmt::count(count as u64),
-                            if count == 1 { "" } else { "s" },
-                            path.display()
-                        )),
-                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
-                    })
-                }
+                Ok(Err(_)) => Some(cx.background_spawn(async move { fallback_export_path(&directory, &name) }).await),
                 _ => None, // cancelled
             };
-            _ = this.update_in(cx, |this, window, cx| {
-                this.exporting = false;
-                if let Some(note) = outcome {
-                    window.push_notification(note, cx);
+            if let Some(chosen) = chosen {
+                let (path, temp) = cx.background_spawn(async move { part_of(&chosen) }).await;
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let what = format!("Exporting {rows_words} to {file}");
+                if cx.update(|_, cx| began(temp.clone(), what, cx)).is_ok() {
+                    let (to, part) = (path.clone(), temp.clone());
+                    let written = cx.background_spawn(async move { write_whole(&to, &part, format.render(&rows).as_bytes()) }).await;
+                    let (failed, said) = match written {
+                        Ok(()) => (false, format!("Exported {rows_words} to {}{uncommitted}{told}", path.display())),
+                        Err(e) => (true, format!("Couldn’t export {rows_words} to {}: {e}", path.display())),
+                    };
+                    _ = cx.update(|window, cx| {
+                        ended(&temp, &said, cx);
+                        let note = if failed { Notification::error(said) } else { Notification::success(said) };
+                        window.push_notification(note, cx);
+                    });
                 }
+            }
+            _ = this.update(cx, |this, cx| {
+                this.exporting = false;
                 cx.notify();
             });
         })

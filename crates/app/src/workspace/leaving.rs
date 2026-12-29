@@ -111,6 +111,7 @@ impl Workspace {
         let mut lost = self.applying_ends(cx);
         lost.extend(self.save_for_leaving(cx));
         lost.extend(self.running_now(cx));
+        lost.extend(Self::exporting_now(cx));
         lost.extend(self.unapplied_edits(cx));
         if lost.is_empty() {
             self.leave(asking, window, cx);
@@ -198,6 +199,7 @@ impl Workspace {
             Box::new(move |_, go_on, _, cx| {
                 let _asking = asking;
                 if go_on {
+                    jnana_query::abandon_exports(cx);
                     cx.set_global(Quitting);
                     cx.quit();
                 }
@@ -259,6 +261,11 @@ impl Workspace {
             }
         }
         ends
+    }
+
+    /// Results being written to files, their tabs closed or not.
+    pub(super) fn exporting_now(cx: &App) -> Vec<Ends> {
+        jnana_query::running_exports(cx).into_iter().map(|what| (what, "It stops: the file is not written.")).collect()
     }
 
     /// Grid edits not committed: those that ran roll back, those kept after a

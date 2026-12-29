@@ -2530,6 +2530,63 @@ mod query_results {
         assert!(said(&vcx).is_some_and(|s| s.starts_with("Copied ")), "{:?}", said(&vcx));
     }
 
+    /// The window's root, holding a tab that can be closed.
+    struct Held(Option<Entity<QueryTab>>);
+
+    impl gpui_kit::Render for Held {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{ParentElement as _, Styled as _};
+            gpui_kit::div().size_full().children(self.0.clone())
+        }
+    }
+
+    /// An export outlives its tab and the window says how it ended; one that
+    /// fails leaves what was there, and no part of a file.
+    #[gpui_kit::test]
+    fn a_closed_tabs_export_still_says_how_it_ended(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        setup(cx);
+        let folder = std::env::temp_dir().join(format!("jnana-export-test-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("taken.csv")).expect("a folder where the file is to go");
+        for (at, name) in ["orders.csv", "taken.csv"].into_iter().enumerate() {
+            let (handle, held) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                        let tab = cx.new(|cx| QueryTab::new(None, FILE.into(), false, window, cx));
+                        cx.new(|_| Held(Some(tab)))
+                    })
+                })
+                .expect("open the test window");
+            let mut vcx = VisualTestContext::from_window(handle, cx);
+            vcx.run_until_parked();
+            let tab = held.read_with(&vcx, |h, _| h.0.clone()).expect("the tab");
+            let events = rows(0, "SELECT a FROM t;", &[("a", "text")], &[&[Some("1")]], false);
+            tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+            vcx.run_until_parked();
+            tab.update_in(&mut vcx, |t, window, cx| t.export(crate::ExportFormat::Csv, window, cx));
+            let path = folder.join(name);
+            let chosen = path.clone();
+            vcx.simulate_new_path_selection(move |_| Some(chosen));
+            held.update(&mut vcx, |h, cx| {
+                h.0 = None;
+                cx.notify();
+            });
+            drop(tab);
+            vcx.run_until_parked();
+            let said = vcx.update(|_, cx| crate::export::said_for_test(cx));
+            let expected = if at == 0 { "Exported 1 row to " } else { "Couldn’t export 1 row to " };
+            assert!(said.last().is_some_and(|s| s.starts_with(expected)), "{said:?}");
+            assert_eq!(vcx.update(|window, cx| window.notifications(cx).len()), 1, "from the window");
+            assert!(vcx.update(|_, cx| crate::running_exports(cx)).is_empty());
+        }
+        assert!(std::fs::read_to_string(folder.join("orders.csv")).is_ok_and(|t| t.starts_with('a')));
+        assert!(folder.join("taken.csv").is_dir(), "what was there stays");
+        let mut left: Vec<_> = std::fs::read_dir(&folder).expect("the folder").flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["orders.csv", "taken.csv"], "no part of a file");
+        std::fs::remove_dir_all(&folder).expect("tidy up");
+    }
+
     /// Closing a tab mid-run cancels in the user's name; an agent's run is
     /// still heard out, so the agent can be told how it ended.
     #[gpui_kit::test]

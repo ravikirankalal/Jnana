@@ -276,6 +276,22 @@ fn a_run_in_flight_keeps_the_tab_and_is_named_by_close_connection(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn quitting_names_an_export_under_way_and_drops_its_part(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let part = std::env::temp_dir().join(format!("jnana-quit-export-{}.part", std::process::id()));
+    std::fs::write(&part, "half").expect("a part file");
+    cx.update(|cx| jnana_query::begin_export_for_test(part.clone(), "Exporting 3 rows to orders.csv", cx));
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(ui.look(cx, |w, _| shown(w, "quit-warning")), "it asks");
+    ui.click(cx, "quit-warning-quiet");
+    assert!(part.exists() && !cx.update(|cx| jnana::quit_requested(cx)), "Cancel lets it finish");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    ui.click(cx, "quit-warning-primary");
+    cx.run_until_parked();
+    assert!(cx.update(|cx| jnana::quit_requested(cx)) && !part.exists());
+}
+
+#[gpui_kit::test]
 fn quitting_names_a_run_in_flight_and_waits_no_longer_than_its_limit(cx: &mut TestAppContext) {
     let ui = boot(cx);
     edit(&ui, cx, "orders");

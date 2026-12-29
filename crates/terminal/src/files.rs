@@ -33,6 +33,24 @@ pub fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// An export's file (`\copy … to`, an agent's export): written beside and
+/// renamed over `path`, so a write that fails leaves what was there, never a
+/// part that looks whole.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    // A device or a pipe is written to directly.
+    if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        return std::fs::write(path, text);
+    }
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let part = path.with_file_name(format!(".{name}.{}.part", uuid::Uuid::new_v4().simple()));
+    let written = write_text(&part, text).and_then(|()| std::fs::rename(&part, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
 /// Starts an output file for `\o`, `tee`, `SPOOL`: emptied, or kept and
 /// added to (`append`: mysql `tee`, `SPOOL … APPEND`).
 pub fn start_output(path: &Path, append: bool) -> std::io::Result<()> {

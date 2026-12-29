@@ -581,7 +581,7 @@ async fn run_file(
                     match path.map(|p| resolve(&p)) {
                         // `to stdout`: the data in the block.
                         None => lines.extend(c.text.lines().map(Line::out)),
-                        Some(path) => match files::write_text(&path, &c.text) {
+                        Some(path) => match files::write_whole(&path, &c.text) {
                             Err(e) => {
                                 push(this, id, failed(&path, e), Mark::Error, cx)?;
                                 return Some(Flow::Stop);
