@@ -32,6 +32,16 @@ pub const KEYCHAIN_WAIT: &str = "Waiting for the system keyring (answer its prom
 /// How often a connect checks whether the saved passwords have loaded.
 const PASSWORDS_POLL: Duration = Duration::from_millis(50);
 
+/// Who asks for a connect. A secret a server refused is sent again only for
+/// the person ([`jnana_db::send_again`]), so every caller says which it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// The person's own Connect, Try again or Reconnect.
+    ByPerson,
+    /// A run, an agent's call, a restore: anything Jnana does by itself.
+    ByItself,
+}
+
 /// Where a profile's session stands, as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnStatus {
@@ -281,7 +291,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
     // Pick up where the user left off: open the first saved connection.
     entity.update(cx, |this, cx| {
         if let Some(id) = this.active.filter(|_| restore) {
-            this.connect(id, cx);
+            this.connect(id, Asked::ByItself, cx);
         }
     });
     entity
@@ -305,7 +315,7 @@ pub fn init(cx: &mut App) {
         ProfileStore::global(cx).update(cx, |s, cx| s.insert_unsaved(profile, cx));
         entity.update(cx, |this, cx| {
             this.active = Some(id);
-            this.connect(id, cx);
+            this.connect(id, Asked::ByItself, cx);
         });
     }
 }
@@ -745,7 +755,7 @@ impl ConnectionRegistry {
             return;
         }
         if !self.hold.remove(&id) && !matches!(self.sessions.get(&id), Some(Session::Connected(_) | Session::Connecting)) {
-            self.connect(id, cx);
+            self.connect(id, Asked::ByItself, cx);
         }
         if self.active != Some(id) {
             self.active = Some(id);
@@ -818,7 +828,7 @@ impl ConnectionRegistry {
         self.keychain_waits.contains(&id) && matches!(self.sessions.get(&id), Some(Session::Connecting))
     }
 
-    pub fn connect(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    pub fn connect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
         self.sync_profiles(cx);
         let Some(profile) = self.profile(id).cloned() else { return };
         if matches!(self.sessions.get(&id), Some(Session::Connecting)) {
@@ -870,6 +880,10 @@ impl ConnectionRegistry {
             let opened = match cx.update(|cx| ProfileStore::global(cx).read(cx).password_unavailable(&profile)) {
                 Some(why) => Err(anyhow::anyhow!(why)),
                 None => {
+                    // Here, where the password is the loaded one.
+                    if asked == Asked::ByPerson {
+                        jnana_db::send_again(&profile);
+                    }
                     on_tokio(cx, async move {
                         let conn = Connection::open(profile, log).await?;
                         // Every statement the user runs on this session is recorded.
@@ -1078,11 +1092,14 @@ impl ConnectionRegistry {
     /// Reconnects every lost session of the connection (the status bar's
     /// Reconnect), keeping the same connection object so open tabs keep
     /// working; connects one that has no connection.
-    pub fn reconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    pub fn reconnect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
         let Some(Session::Connected(conn)) = self.sessions.get(&id) else {
-            self.connect(id, cx);
+            self.connect(id, asked, cx);
             return;
         };
+        if asked == Asked::ByPerson {
+            self.send_again(id);
+        }
         // Already reconnecting: the session says so as soon as it starts.
         if self.link(id) == Some(Link::Reconnecting) {
             return;
@@ -1380,7 +1397,7 @@ mod tests {
         let p = ConnectionProfile::new(jnana_db::Engine::Postgres);
         let id = p.id;
         cx.update(|cx| profiles.update(cx, |s, cx| s.save(p, cx)));
-        cx.update(|cx| registry.update(cx, |r, cx| r.connect(id, cx)));
+        cx.update(|cx| registry.update(cx, |r, cx| r.connect(id, Asked::ByItself, cx)));
         cx.update(|cx| assert_eq!(registry.read(cx).status(id), ConnStatus::Connecting));
         cx.run_until_parked();
         cx.update(|cx| {

@@ -114,7 +114,6 @@ impl Workspace {
     pub(super) fn reconnect_now(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.release_held(id, cx);
         let connections = ConnectionRegistry::global(cx);
-        connections.read(cx).send_again(id);
         let replaces_all = self.apply_pending.contains(&id) || connections.read(cx).connection(id).is_none();
         if replaces_all {
             txn::forget_connection(id, cx);
@@ -124,12 +123,12 @@ impl Workspace {
             self.apply_dismissed.remove(&id);
             connections.update(cx, |c, cx| {
                 c.disconnect(id, cx);
-                c.connect(id, cx);
+                c.connect(id, jnana_connections::Asked::ByPerson, cx);
             });
         } else if connections.read(cx).connection(id).is_some() {
-            connections.update(cx, |c, cx| c.reconnect(id, cx));
+            connections.update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx));
         } else {
-            connections.update(cx, |c, cx| c.connect(id, cx));
+            connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByPerson, cx));
         }
         cx.notify();
     }

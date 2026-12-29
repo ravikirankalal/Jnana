@@ -225,8 +225,7 @@ impl EditSchemaTab {
     fn connect(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection;
         ConnectionRegistry::global(cx).update(cx, |registry, cx| {
-            registry.send_again(connection);
-            registry.connect(connection, cx)
+            registry.connect(connection, jnana_connections::Asked::ByPerson, cx)
         });
     }
 

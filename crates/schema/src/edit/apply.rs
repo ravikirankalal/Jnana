@@ -217,7 +217,7 @@ impl EditSchemaTab {
             self.applying.waiting = true;
             self.applying.said = None;
             let connection = self.connection;
-            ConnectionRegistry::global(cx).update(cx, |registry, cx| registry.connect(connection, cx));
+            ConnectionRegistry::global(cx).update(cx, |registry, cx| registry.connect(connection, jnana_connections::Asked::ByItself, cx));
             return cx.notify();
         }
         self.start(cx);

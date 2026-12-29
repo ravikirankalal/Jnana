@@ -160,14 +160,14 @@ impl QueryTab {
                     // One row for the connection's state: it becomes
                     // "Reconnected", or the driver's failure (phase 23).
                     self.push_not_sent(not_sent::reconnecting(&e), cx);
-                    connections.update(cx, |c, cx| c.connect(id, cx));
+                    connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
                 }
                 _ => {
                     if self.hold_run(kind, id, cx) {
                         return;
                     }
                     self.pending = Some(kind);
-                    connections.update(cx, |c, cx| c.connect(id, cx));
+                    connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
                 }
             }
             cx.notify();

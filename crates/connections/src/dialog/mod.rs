@@ -2103,11 +2103,10 @@ impl ConnectionDialog {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
-        jnana_db::send_again(&profile);
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if open {
                 c.disconnect(id, cx);
-                c.connect(id, cx);
+                c.connect(id, crate::Asked::ByPerson, cx);
             }
         });
         window.close_dialog(cx);

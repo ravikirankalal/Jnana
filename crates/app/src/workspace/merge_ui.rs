@@ -222,7 +222,7 @@ impl Workspace {
         let was_open = matches!(registry.read(cx).status(dropped), ConnStatus::Connected | ConnStatus::Connecting);
         let wanted = was_open || (was_front && !dropped_held && !waits && matches!(registry.read(cx).status(kept), ConnStatus::Idle));
         if had_tab && wanted && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
-            registry.update(cx, |r, cx| r.connect(kept, cx));
+            registry.update(cx, |r, cx| r.connect(kept, jnana_connections::Asked::ByItself, cx));
         }
         self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, schemas, edits, folders, pins, remembered, had_tab, duplicates, panels: (theirs, ours), closed });
         self.sync_scratch_titles(cx);

@@ -393,8 +393,7 @@ impl StartView {
             State::SigningIn => {}
             State::Lost => {
                 ConnectionRegistry::global(cx).update(cx, |c, cx| {
-                    c.send_again(id);
-                    c.reconnect(id, cx)
+                    c.reconnect(id, crate::Asked::ByPerson, cx)
                 });
                 cx.emit(Intent::OpenConnection(id));
             }

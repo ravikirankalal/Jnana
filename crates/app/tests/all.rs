@@ -45,6 +45,7 @@ mod palette_focus;
 mod panels;
 mod panels_cached;
 mod reconnect;
+mod refused_buttons;
 mod reporting;
 mod reopen_tabs;
 mod schema_tab;

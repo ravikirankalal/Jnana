@@ -237,7 +237,7 @@ fn a_dropped_connection_through_a_dead_proxy_is_not_called_connected(cx: &mut Te
         p.password = "jnana".into();
         p.environment = None;
     });
-    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByItself, cx)));
     let connected = pump_until(cx, 30, |cx| cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)) == ConnStatus::Connected);
     assert!(connected, "connects through the proxy: {:?}", cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)));
 

@@ -163,10 +163,7 @@ impl SchemaTab {
 
     pub(crate) fn connect(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection;
-        ConnectionRegistry::global(cx).update(cx, |c, cx| {
-            c.send_again(connection);
-            c.connect(connection, cx)
-        });
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(connection, jnana_connections::Asked::ByPerson, cx));
     }
 
     pub(crate) fn open(&mut self, table: &SharedString, cx: &mut Context<Self>) {

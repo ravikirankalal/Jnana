@@ -120,6 +120,9 @@ struct TestServer {
     forbid: bool,
     /// The one port it forwards to, as `PermitOpen` has it.
     permit: Option<u32>,
+    /// How many passwords, and signed keys, reached it.
+    passwords: Arc<AtomicUsize>,
+    keys: Arc<AtomicUsize>,
 }
 
 fn only(methods: &[MethodKind]) -> MethodSet {
@@ -130,6 +133,7 @@ impl russh::server::Handler for TestServer {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
+        self.passwords.fetch_add(1, Ordering::SeqCst);
         Ok(match password {
             "pw" if self.then_prompt => russh::server::Auth::Reject {
                 proceed_with_methods: Some(only(&[MethodKind::KeyboardInteractive])),
@@ -145,6 +149,7 @@ impl russh::server::Handler for TestServer {
     }
 
     async fn auth_publickey(&mut self, _user: &str, key: russh::server::VerifiedPublicKey<'_>) -> Result<russh::server::Auth, Self::Error> {
+        self.keys.fetch_add(1, Ordering::SeqCst);
         let right = self.key.as_ref().is_some_and(|k| k.key_data() == key.public_key.key_data());
         Ok(match right && !self.certificate_only {
             true if self.then_password => russh::server::Auth::Reject {
@@ -324,6 +329,77 @@ fn tunnels_through_a_jump_host() {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let results = test(&ssh, &env, Some(("127.0.0.1", closed))).await;
         assert_eq!(ssh_reason(results[2].error.as_deref().unwrap()), "Not reachable", "{results:?}");
+    });
+}
+
+/// The profile whose tunnel is `ssh`, for the person's Try again.
+fn profile_with(ssh: &SshTunnel) -> crate::ConnectionProfile {
+    let mut profile = crate::ConnectionProfile::new(crate::Engine::Postgres);
+    profile.ssh = Some(ssh.clone());
+    profile
+}
+
+/// Every connect, reconnect, run and agent's call signs in by this same way.
+#[test]
+fn a_refused_ssh_password_reaches_the_server_once_until_it_changes_or_is_asked_for() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer::default();
+        let asked = server.passwords.clone();
+        let port = ssh_server(server).await;
+        let count = || asked.load(Ordering::SeqCst);
+
+        let mut ssh = tunnel(port, SshAuth::Password, "stale");
+        let first = refused(&ssh, &env).await.expect("refused");
+        assert!(!first.contains("hasn’t sent it again"), "{first}");
+        for _ in 0..4 {
+            let again = refused(&ssh, &env).await.expect("refused");
+            assert!(again.contains("refused the password") && again.contains("hasn’t sent it again"), "{again}");
+        }
+        assert_eq!(count(), 1);
+        // Another profile of the same account on the same server: the same.
+        refused(&tunnel(port, SshAuth::Password, "stale"), &env).await.expect("refused");
+        assert_eq!(count(), 1);
+        // Another user is another account.
+        let mut other = ssh.clone();
+        other.user = "you".into();
+        refused(&other, &env).await.expect("refused");
+        assert_eq!(count(), 2);
+
+        // Try again: once more, exactly once.
+        crate::send_again(&profile_with(&ssh));
+        refused(&ssh, &env).await.expect("refused");
+        refused(&ssh, &env).await.expect("refused");
+        assert_eq!(count(), 3);
+
+        // A changed one goes at once, and that it works clears the refusal.
+        ssh.secret = "pw".into();
+        assert_eq!(refused(&ssh, &env).await, None);
+        assert_eq!(count(), 4);
+        ssh.secret = "stale".into();
+        refused(&ssh, &env).await.expect("refused");
+        assert_eq!(count(), 5, "tried again, not remembered");
+    });
+}
+
+#[test]
+fn a_passphrase_that_does_not_open_the_key_is_not_a_refusal_by_the_server() {
+    run(async {
+        let home = Home::new();
+        let server = taking(public(KEY_ENCRYPTED, Some("hunter42")));
+        let asked = server.keys.clone();
+        let port = ssh_server(server).await;
+        let key = home.write("key", KEY_ENCRYPTED);
+        let mut ssh = tunnel(port, SshAuth::KeyFile(key), "wrong");
+        for _ in 0..2 {
+            let said = refused(&ssh, &home.env()).await.expect("no key");
+            assert_eq!(ssh_reason(&said), "Wrong passphrase", "{said}");
+            assert!(!said.contains("hasn’t sent it again"), "nothing was sent: {said}");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        ssh.secret = "hunter42".into();
+        assert_eq!(refused(&ssh, &home.env()).await, None);
     });
 }
 

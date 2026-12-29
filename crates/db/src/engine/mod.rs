@@ -416,16 +416,20 @@ pub(crate) async fn open_control(
 /// again, with nothing sent ([`crate::refused`]).
 async fn signed_in<T>(p: &ConnectionProfile, open: impl std::future::Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
     let ssh = p.ssh.as_ref().map(|s| s.host.as_str()).unwrap_or_default();
-    let to = format!("{:?} {}@{}:{}/{} via {ssh}", p.engine, p.user, p.host, p.port, p.database);
+    // By user and server: the account is what a server locks.
+    let to = format!("{:?} {}@{}:{} via {ssh}", p.engine, p.user, p.host, p.port);
     let sent = crate::refused::Sent::new(to, (), &p.password);
     if let Some(words) = sent.refused_before() {
         anyhow::bail!(words);
     }
     let opened = open.await;
-    if let Err(e) = &opened {
-        let said = format!("{e:#}");
-        if crate::connect::classify(p, &said).kind == crate::ConnectErrorKind::AuthFailed {
-            sent.refused(&said);
+    match &opened {
+        Ok(_) => sent.accepted(),
+        Err(e) => {
+            let said = format!("{e:#}");
+            if crate::connect::classify(p, &said).kind == crate::ConnectErrorKind::AuthFailed {
+                sent.refused(&said);
+            }
         }
     }
     opened

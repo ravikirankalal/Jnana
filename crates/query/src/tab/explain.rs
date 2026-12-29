@@ -54,7 +54,7 @@ impl QueryTab {
         if connections.read(cx).connection(id).is_none() {
             self.show_problem("Not connected", Some("Connect, then explain again.".into()), cx);
             if !matches!(connections.read(cx).status(id), ConnStatus::Connecting) {
-                connections.update(cx, |c, cx| c.connect(id, cx));
+                connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
             }
             return;
         }

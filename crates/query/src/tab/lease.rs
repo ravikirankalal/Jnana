@@ -297,10 +297,7 @@ impl QueryTab {
         }
         let Some(id) = self.connection(cx) else { return };
         self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
-        ConnectionRegistry::global(cx).update(cx, |c, cx| {
-            c.send_again(id);
-            c.reconnect(id, cx)
-        });
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx));
         cx.notify();
     }
 }

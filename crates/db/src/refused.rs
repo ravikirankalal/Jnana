@@ -46,8 +46,13 @@ impl Sent {
         REFUSED.lock().get(&(self.to.clone(), self.sent)).map(|r| format!("{}\n{HELD}", r.words))
     }
 
-    pub(crate) fn refused(self, words: &str) {
-        REFUSED.lock().insert((self.to, self.sent), Refusal { secret: self.secret, words: words.to_string() });
+    pub(crate) fn refused(&self, words: &str) {
+        REFUSED.lock().insert((self.to.clone(), self.sent), Refusal { secret: self.secret, words: words.to_string() });
+    }
+
+    /// Signed in there: what was refused before is history.
+    pub(crate) fn accepted(&self) {
+        REFUSED.lock().retain(|(to, _), _| *to != self.to);
     }
 }
 

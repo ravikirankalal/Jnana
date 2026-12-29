@@ -650,8 +650,9 @@ async fn climb(
         );
         let connected = match sent.refused_before() {
             Some(words) => Err(words),
-            None => connect_hop(hop, env, prev).await.inspect_err(|e| {
-                if refused_sign_in(e) {
+            None => connect_hop(hop, env, prev).await.inspect(|_| sent.accepted()).inspect_err(|e| {
+                // A passphrase that doesn't open the key sends nothing.
+                if refused_sign_in(e) && ssh_reason(e) != "Wrong passphrase" {
                     sent.refused(e);
                 }
             }),

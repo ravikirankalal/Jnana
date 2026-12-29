@@ -979,7 +979,7 @@ impl ResultsControls {
             && let Some(id) = self.connection
             && ConnectionRegistry::global(cx).read(cx).connection(id).is_none()
         {
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, cx));
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
             self.edits.reconnecting = true;
             cx.notify();
             return;

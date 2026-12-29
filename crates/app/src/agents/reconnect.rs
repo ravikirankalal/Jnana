@@ -713,7 +713,7 @@ pub(super) async fn reconnect_connection_now(agent: &str, id: Uuid, why: &str, c
 /// Connects `id` once and waits for how it ends: its pid, or the error.
 async fn connection_attempt(id: Uuid, cx: &mut AsyncApp) -> Result<String, String> {
     let before = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).failed_at(id));
-    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByItself, cx)));
     let begun = std::time::Instant::now();
     while begun.elapsed() < ATTEMPT_TIMEOUT {
         let state = cx.update(|cx| {

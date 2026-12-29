@@ -501,7 +501,7 @@ async fn connect(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
             // A Production connection opens held: this call asked to connect.
             ConnStatus::Idle if !nudged && started.elapsed() > Duration::from_millis(200) => {
                 nudged = true;
-                cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+                cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByItself, cx)));
             }
             _ => {}
         }

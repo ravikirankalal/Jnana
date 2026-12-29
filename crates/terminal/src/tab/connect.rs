@@ -136,7 +136,7 @@ impl TerminalTab {
         let Some(conn) = registry.read(cx).connection(self.connection) else {
             if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
                 let id = self.connection;
-                registry.update(cx, |r, cx| r.connect(id, cx));
+                registry.update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByItself, cx));
             }
             self.link = Link::Waiting;
             self.watch_connect(fresh, cx);
