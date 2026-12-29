@@ -68,6 +68,26 @@ A first start is tried in every combination that makes a difference, each in a h
 | The first minutes | the first query, the first table, an empty database, a database with 20,000 tables, the first mistake in SQL, the first edit and Commit, where is my result, quit and start again |
 | The Mac | light and dark, a small screen, a second screen, full screen, large text, reduced motion, Low Power Mode, VoiceOver, no network, macOS 11 to the newest, questions by macOS (Keychain, network, folders) at a moment when they make sense |
 
+## Data types (a separate effort)
+
+"Each database might offer slightly different data types, and even though sometimes the names are the same, they might offer different functionalities." (the user, 29 Dec 2026)
+
+**No type is forgotten.** The test asks each server for its own list of types and fails for one that has no row in our table. So a new version of a database shows its new types by itself.
+
+**Every type, on every database and version,** with its ordinary value, NULL, the smallest and largest, the empty one, the most precise, and the odd ones (NaN and infinity, year 0 and 9999, BC, the hour that comes twice in autumn, trailing spaces, emoji, a zero byte, nested arrays). Each goes through every way a value takes in Jnana:
+
+| Way | Right means |
+|---|---|
+| Shown in the grid, in Raw, in the terminal, to an agent | the same text as the database's own client, or it is said what is left out |
+| Copied, exported to CSV, JSON and SQL | read back, it is the same value |
+| Edited in the grid, undone, and the row found again | the same value is written, and only that row |
+| Filtered, sorted, followed as a foreign key | as the server compares |
+| In Table details and Edit schema | the type's real name with its length, precision and options; the list of types that fit is right |
+
+**Same name, not the same thing.** Each of these is a case of its own: DATE (Oracle keeps a time), TIMESTAMP (MySQL converts by the time zone, PostgreSQL and Oracle don't), BOOLEAN (a number in MySQL, none in Oracle before 23), an empty text (NULL in Oracle), CHAR and trailing spaces, FLOAT and REAL and their precision, NUMERIC without a precision, JSON (text in MariaDB, its own type in MySQL, two in PostgreSQL), BIT, TIME beyond 24 hours (MySQL), INTERVAL, UUID, ENUM and SET, unsigned numbers, zero dates (MySQL), generated and identity columns.
+
+The result is a table: type × way × database and version. It is written here when the first run is through.
+
 ## Areas
 
 Connections and the first page · New connection, TLS, SSH · Database panel and search · Query tabs and files · Completion and formatting · Results: scroll, sort, filter, find, copy, export · Editing rows, commit and roll back · Table details · Foreign keys · Schema map · Edit schema · Terminal · Activity and history · ⌘K · Scripts · Preferences and themes · Agents · Transactions and Production safety · Restore after restart · Updates, reports, quitting
