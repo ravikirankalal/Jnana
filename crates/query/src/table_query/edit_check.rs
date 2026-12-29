@@ -159,6 +159,10 @@ impl ResultsControls {
             ),
             TableMeta::Ready { .. } => EditAvailability::Enabled,
             TableMeta::Failed(e) => EditAvailability::Disabled(format!("Couldn’t read the columns of {name}: {e}").into()),
+            // Nothing came to check: said so, not "Checking…" for good.
+            TableMeta::Unknown if self.shown.is_none() && !self.edits.reading => {
+                EditAvailability::Disabled(format!("{name} isn’t loaded, so its rows can’t be edited yet.").into())
+            }
             TableMeta::Unknown | TableMeta::Loading => {
                 EditAvailability::Disabled(format!("Checking whether {name} can be edited…").into())
             }

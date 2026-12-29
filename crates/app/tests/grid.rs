@@ -350,6 +350,7 @@ fn on_oracle_stop_is_offered_only_once_the_break_went_unanswered(cx: &mut TestAp
     };
     let said = |cx: &mut TestAppContext| ui.look(cx, |w, _| shown(w, "edit-note").then(|| w.find("edit-note").label().map(str::to_string)).flatten());
 
+    ui.look(cx, |w, _| assert!(!shown(w, "edit-open"), "nothing of undoing while it commits"));
     wait(cx, 3);
     assert_eq!(said(cx), None, "Esc would end nothing yet");
     esc(cx);
@@ -363,6 +364,24 @@ fn on_oracle_stop_is_offered_only_once_the_break_went_unanswered(cx: &mut TestAp
     );
     esc(cx);
     assert_eq!(stops(&db), 2, "{:?}", db.calls());
+}
+
+/// A table query whose connection closed before it was sent (a reconnect)
+/// is said, with Try again: never an empty tab that checks for ever.
+#[gpui_kit::test]
+fn a_table_whose_query_was_never_sent_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.simulate_never_sent(cx)));
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "table-load-problem") && shown(w, "table-retry"));
+    });
+    let problem = tab.read_with(cx, |t, _| t.load_problem()).expect("said");
+    assert_eq!(problem.error.as_deref(), Some("The connection was closed before the query was sent"));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let availability = controls.read_with(cx, |c, cx| c.edit_availability(cx));
+    assert!(matches!(&availability, jnana_query::EditAvailability::Disabled(why) if why.contains("isn’t loaded")), "{availability:?}");
 }
 
 /// Nothing runs behind an open question: with the question over a table tab,

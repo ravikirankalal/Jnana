@@ -286,6 +286,11 @@ impl ResultsControls {
     /// Who waits, and for how long, while the transaction is open.
     fn render_open_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.edits.txn?;
+        // Its COMMIT or ROLLBACK is on the way: nothing is left to say of
+        // waiting or of undoing.
+        if self.edits.ending.is_some() || self.edits.journal.is_committing() {
+            return None;
+        }
         let transactions = Transactions::try_global(cx);
         let left = open.key.zip(transactions.as_ref()).and_then(|(key, t)| {
             t.read(cx).open(key).filter(|p| p.id() == open.id).and_then(|p| p.remaining(Instant::now()))

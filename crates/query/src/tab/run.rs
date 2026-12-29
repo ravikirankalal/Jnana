@@ -400,10 +400,19 @@ impl QueryTab {
                     return;
                 }
             }
-            // A run that never started (its handle dropped while it waited)
-            // ends like one that ran nothing.
-            let gated = work.await.unwrap_or(Gated::Ran(()));
-            _ = this.update_in(cx, |this, window, cx| this.in_stop(stop, cx, |this, cx| this.finish_gated(gated, relaunch, window, cx)));
+            // A run that never started ends like one that ran nothing, and
+            // says so unless the user stopped it.
+            let ended = work.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.in_stop(stop, cx, |this, cx| {
+                    let unsent = ended.is_err();
+                    let unsent = unsent && this.running.as_ref().is_some_and(|r| !r.cancelling) && this.left.is_none();
+                    this.finish_gated(ended.unwrap_or(Gated::Ran(())), relaunch, window, cx);
+                    if unsent {
+                        this.say_never_sent(cx);
+                    }
+                })
+            });
         });
         let ticker = cx.spawn(async move |this, cx| {
             loop {
@@ -476,6 +485,20 @@ impl QueryTab {
     /// The end of a run, as the gate let it go: it ran (its results are
     /// shown already), it waits for a yes (asked now; yes sends it again
     /// with the token), or it was refused (nothing was sent).
+    /// The run ended without being started: its connection was closed under
+    /// it (a reconnect) before anything was sent. Said, with Try again on a
+    /// table tab: never an empty tab.
+    pub(super) fn say_never_sent(&mut self, cx: &mut Context<Self>) {
+        const TITLE: &str = "The connection was closed before the query was sent";
+        if self.is_table_tab() {
+            self.messages.push(Message::new(Tone::Error, TITLE, None).with_problem(messages::Problem::Lost));
+            self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+        } else {
+            self.show_problem(TITLE, Some("Nothing was sent. Run it again.".into()), cx);
+        }
+        cx.notify();
+    }
+
     fn finish_gated(&mut self, gated: Gated<()>, relaunch: Relaunch, window: &mut Window, cx: &mut Context<Self>) {
         match gated {
             Gated::Ran(()) => self.finish(relaunch.total, window, cx),

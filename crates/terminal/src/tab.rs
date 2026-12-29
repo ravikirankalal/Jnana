@@ -1207,7 +1207,11 @@ impl TerminalTab {
         if self.simulated_rollback_in.is_some() {
             return self.simulated_rollback_in;
         }
-        self.session().and_then(|s| s.auto_rollback_in())
+        // Not while its COMMIT or ROLLBACK is on the way.
+        if self.running.is_some() && self.end_by_bar.is_some() {
+            return None;
+        }
+        self.session().filter(|s| !s.is_committing()).and_then(|s| s.auto_rollback_in())
     }
 
     /// The transaction at the prompt as the transaction line reads it: a

@@ -951,6 +951,8 @@ impl QueryTab {
             let summary = if empty || aborted { pending.empty_summary(&label) } else { pending.summary(&label) };
             (pending.id(), summary, pending.remaining(Instant::now()), profile.auto_rollback, t.is_busy(id), empty, aborted)
         };
+        // Also while the grid, the editor or another tab ends it.
+        let busy = busy || txn::commit_under_way(id, cx) || self.results_ui.read(cx).is_ending_edits();
         // "Not committed yet: …" heads a bar with writes; one without says
         // only what it is.
         let head = if empty && !aborted {

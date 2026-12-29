@@ -250,8 +250,18 @@ async fn run_sql(
             this.update(cx, |t, _| t.add_answered(id, sent.elapsed(), answer.as_ref().ok(), clock.marks(), resumed)).ok()?;
             match answer {
                 Ok(g) => g,
-                // The run was dropped before it finished (the tab closed).
-                Err(_) => return Some(Flow::Stop),
+                // Dropped before it finished: the tab closed, Stop, or its
+                // connection closed under it (a reconnect), which is said.
+                Err(_) => {
+                    this.update(cx, |t, cx| {
+                        if t.running.as_ref().is_some_and(|r| r.block == id && !r.cancelling) {
+                            let line = Line::new(LineKind::Refused, "Not run: the connection was closed before the statement was sent.");
+                            t.push_lines(id, vec![line], Mark::Refused, cx);
+                        }
+                    })
+                    .ok()?;
+                    return Some(Flow::Stop);
+                }
             }
         }
         None => {

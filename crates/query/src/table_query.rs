@@ -375,6 +375,11 @@ impl ResultsControls {
     pub(crate) fn table_run_sent(&mut self, cx: &mut Context<Self>) {
         // Until it ends, no edit is sent ([`Self::read_done`]).
         self.edits.reading = true;
+        // An edit check that failed (a server that didn't answer) is asked
+        // again with the rows.
+        if matches!(self.meta, TableMeta::Failed(_)) {
+            self.meta = TableMeta::Unknown;
+        }
         self.applied = self.query.clone();
         self.ran = true;
         cx.notify();

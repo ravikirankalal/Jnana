@@ -73,6 +73,15 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Ends the tab's run as one whose connection was closed before it was
+    /// sent (a reconnect under it): what `launch` does then.
+    pub fn simulate_never_sent(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.running = None;
+        self.messages.clear();
+        self.say_never_sent(cx);
+    }
+
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. `cancel_off`: the connection can't cancel.
     pub fn simulate_running(&mut self, handle: jnana_db::RunHandle, cancel_off: bool, cx: &mut Context<Self>) {

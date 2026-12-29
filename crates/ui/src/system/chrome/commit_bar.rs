@@ -239,11 +239,12 @@ impl RenderOnce for CommitBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let failed = self.on_commit.is_none();
         let spoken: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
-        let clock = self.left.map(|left| {
+        // With its Commit or Roll back on the way, nothing is left to undo.
+        let clock = self.left.filter(|_| !self.busy).map(|left| {
             let clock = RollbackClock::new(Self::clock_id(&self.id), left);
             // A failed transaction can't be committed.
             let clock = if failed { clock } else { clock.if_left_open() };
-            match self.keep.filter(|_| !failed && !self.busy) {
+            match self.keep.filter(|_| !failed) {
                 Some((limit, handler)) => clock.keeps(limit, move |e, w, cx| handler(e, w, cx)),
                 None => clock,
             }
@@ -400,7 +401,7 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert!(window.try_find("busy-clock-keep").is_none());
+            assert!(window.try_find("busy-clock").is_none() && window.try_find("busy-clock-keep").is_none(), "nothing about undoing");
             assert!(window.try_find("due-clock").is_some() && window.try_find("due-clock-keep").is_none());
         });
         harness::act(cx, window, |window, cx| window.click("busy-commit", cx));
