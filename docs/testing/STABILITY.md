@@ -93,6 +93,13 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 6. ⇧F10 opens the right-click menu everywhere.
 7. Sessions keep the server's time zone, unless the connection sets one. Jnana sets none by itself.
 
+29 Dec 2026, on first use, "All as suggested":
+
+8. The Commit bar: "Not committed yet: only you can see this. INSERT changed 1 row in shop." and "Undone in 4:32 unless you commit"; no pid.
+9. Nothing found: "No databases found on this computer. Jnana opens databases that are already running. Start one and look again, or paste the address you were given."
+10. The search log folds to its one line when the search ends, unless a place couldn't be read.
+11. The empty results panel offers "Open table or view…" first. A new Oracle connection starts on TNS alias when aliases were found.
+
 ## Findings
 
 | # | Round | Area | Database | What | Weight | State |
