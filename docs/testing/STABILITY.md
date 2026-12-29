@@ -114,4 +114,11 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 | 15 | read | Terminal | all | Saves copy every block after each statement; blocks and `\watch` grow without limit; ten redraws a second while a statement runs | slow | open |
 | 16 | read | ⌘K and ⌃R | all | History is read from disk while opening and on every key | slow | open |
 | 17 | read | Words and looks | all | 15 inconsistencies in words, icons, hand-drawn states and the shortcut list | rough edge | being fixed |
+| 19 | first use | Contact | all | Found servers on other computers are contacted by themselves, and a forwarded local port counts as this computer; the page promises otherwise | runs unasked | needs a decision |
+| 20 | first use | Sign-in | all | A found connection without a password is tried again at every start; an account may lock | runs unasked | needs a decision |
+| 21 | first use | Keychain | all | When the Keychain is refused, passwords are kept in a plain file | safety | needs a decision |
+| 22 | first use | Search | all | Files in other encodings, in use, huge, more than 500 connections, slow places, sockets, container names: found wrongly or lost without a word | untrue | being fixed |
+| 23 | first use | Addresses | all | Common addresses taken for Oracle or refused | rough edge | being fixed |
+| 24 | first use | First page and form | all | Eight places where a newcomer hesitates or misreads | rough edge | being fixed |
+| 25 | first use | Start | all | No message when the window can't open; no scratch tab and no reason when the data folder can't be written; ~/Documents read before it's needed | fails | open |
 | 18 | read | Words and keys | all | Six choices: trying again, the results panel, showing rows and schema, looking for databases, stopping a connect, ⇧F10 | rough edge | needs a decision |
