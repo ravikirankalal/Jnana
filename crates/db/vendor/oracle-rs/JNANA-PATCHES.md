@@ -352,3 +352,18 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
 45. **A zone by region** (`connection.rs`, `REGION_MARK`). A TIMESTAMP WITH
     TIME ZONE with a region now carries its id and its moment in UTC, for the
     caller to name; an undecodable value's words carry Jnana's stand-in mark.
+46. **Out-of-band breaks** (`Config::oob`, `ConnectMessage`,
+    `Connection::connect_with_config`, `BreakHandle`,
+    `ConnectionInner::drop_late_break`), after python-oracledb 26.2.0
+    (`connection.pyx`, `thin/protocol.pyx`). Asked for by the caller and only on
+    plain TCP, CONNECT offers attention; where ACCEPT takes it and asks for the
+    check, one urgent byte and a RESET marker go. Nothing answers the check, so
+    the protocol negotiation after it must come within 5 s: else the
+    connection is made again without. Patch 9's hang was the `!` written as
+    ordinary data; it goes with `MSG_OOB` now. A break is the urgent byte
+    (where taken) and the in-band INTERRUPT marker, so it still arrives where
+    urgent data is dropped on the way. A break the server handles only after
+    the call's answer is read and thrown away before the next request (5 s,
+    or 200 ms when the call already met the server's marker), so the next
+    statement never gets its ORA-01013. Not verified against a server: Jnana
+    turns it on only with `JNANA_ORACLE_BREAK=1`.

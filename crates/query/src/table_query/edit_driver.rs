@@ -458,7 +458,19 @@ impl ResultsControls {
     /// Cancels the edit statement running on the server.
     fn stop_statement(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
-        cx.spawn(async move |_, cx| _ = call(&db, db.stop(open.id), cx).await).detach();
+        cx.spawn(async move |this, cx| {
+            // A stop that can't go is said; the band keeps its Stop.
+            if let Err(failure) = call(&db, db.stop(open.id), cx).await {
+                _ = this.update(cx, |this, cx| {
+                    if this.edits.busy {
+                        this.edits.stop_failed = Some(failure.error);
+                        cx.notify();
+                        this.tab_changed(cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn answered(&mut self, answer: Answer, cx: &mut Context<Self>) {

@@ -563,7 +563,9 @@ impl RunCancel {
                 s.told_cannot = Some(run);
                 again.then_some(run)
             };
-            let Some(run) = again else { return Err(CancelError::Unavailable(u)) };
+            let Some(run) = again else {
+                return Err(if session.is_committing() { CancelError::UnavailableCommitting(u) } else { CancelError::Unavailable(u) });
+            };
             self.shared.give_up(run);
             return Ok(());
         }

@@ -236,6 +236,14 @@ fn profile(engine: Engine) -> ConnectionProfile {
         Engine::Oracle => {
             p.user = "jnana".into();
             p.database = "FREEPDB1".into();
+            // `host:port` to reach it another way than the local forward
+            // (the server itself, a tunnel's end), for the break's tests.
+            if let Ok(addr) = std::env::var("JNANA_ORACLE_ADDR")
+                && let Some((host, port)) = addr.rsplit_once(':')
+                && let Ok(port) = port.parse()
+            {
+                (p.host, p.port) = (host.into(), port);
+            }
         }
     }
     p.password = "jnana".into();
@@ -769,9 +777,13 @@ fn live_mysql() {
 
 /// Whether the Oracle container answers; its tests are skipped otherwise.
 fn oracle_up() -> bool {
-    let up = std::net::TcpStream::connect_timeout(&"127.0.0.1:1521".parse().unwrap(), Duration::from_secs(1)).is_ok();
+    let p = profile(Engine::Oracle);
+    let up = std::net::ToSocketAddrs::to_socket_addrs(&(p.host.as_str(), p.port))
+        .ok()
+        .and_then(|mut a| a.next())
+        .is_some_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(1)).is_ok());
     if !up {
-        eprintln!("skipped: Oracle is not running on localhost:1521 (docker start oracle)");
+        eprintln!("skipped: Oracle is not running on {}:{} (docker start oracle)", p.host, p.port);
     }
     up
 }
@@ -1098,7 +1110,7 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
 
     // A stop rolls back; a transaction that isn't an edit's is refused.
     let txn = step("begin", user.begin_edits(None)).await.expect("begin");
-    step("stop", user.stop_edits(txn)).await;
+    step("stop", user.stop_edits(txn)).await.expect("nothing to cancel");
     let stopped = step("stopped", user.run_edits(txn, &plan(update("1", "no")).await, None, None)).await.expect_err("stopped");
     assert_eq!(stopped.kind, EditFailureKind::Stopped);
     assert!(!conn.in_transaction());
@@ -1215,7 +1227,7 @@ async fn edit_transaction_hard_cases(s: Scratch) {
     let blocked = plan(vec![set("3", 1, "waits")]).await;
     let (stopped, ()) = tokio::join!(step("blocked", user.run_edits(txn, &blocked, None, None)), async {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        user.stop_edits(txn).await;
+        user.stop_edits(txn).await.expect("cancelled");
     });
     assert_eq!(stopped.expect_err("stopped").kind, EditFailureKind::Stopped);
     assert!(!conn.in_transaction());

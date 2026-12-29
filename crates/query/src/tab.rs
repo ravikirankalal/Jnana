@@ -460,8 +460,6 @@ struct Running {
     /// The table tab's stop it was started on: its events go there
     /// (0 in a query tab).
     stop: u64,
-    /// The connection can't cancel: Cancel is off, Esc does nothing.
-    cancel_off: bool,
     cancelling: bool,
     /// Oracle's break went unanswered long enough that another Stop ends the
     /// wait.

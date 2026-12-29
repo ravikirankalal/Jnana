@@ -76,8 +76,10 @@ impl EditDb for SessionDb {
     fn stop(&self, txn: TxnId) -> Call<()> {
         let session = self.0.clone();
         Box::pin(async move {
-            session.stop_edits(txn).await;
-            Ok(())
+            match session.stop_edits(txn).await {
+                Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
+                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.to_string(), change: None }),
+            }
         })
     }
 

@@ -314,7 +314,9 @@ impl ResultsControls {
         }
         if let Some(why) = &self.edits.stop_failed {
             let words = "Couldn’t cancel the statement".to_string();
-            return Some(Said { words, detail: Some(why.clone()), tone: Tone::Warning, act: None });
+            // A statement still on its way can be stopped again.
+            let act = (self.edits.busy && self.edits.slow.is_some()).then_some(BandAct::Stop);
+            return Some(Said { words, detail: Some(why.clone()), tone: Tone::Warning, act });
         }
         if let Some(stop) = self.edits.journal.stop() {
             let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);

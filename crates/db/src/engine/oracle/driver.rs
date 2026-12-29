@@ -279,7 +279,12 @@ impl OraSession {
             .clobs_as_long(true)
             // TCP keep-alive on both sessions: idle ones (the metadata side
             // above all) were dropped by a firewall after ~10 minutes.
-            .tcp_keepalive(Some(TCP_KEEPALIVE));
+            .tcp_keepalive(Some(TCP_KEEPALIVE))
+            // Breaks by urgent data, while they are being tried: never through
+            // an SSH tunnel, whose channel carries none (TLS rules it out in
+            // the driver). The driver falls back by itself where the check
+            // of it gets nowhere.
+            .out_of_band(crate::control::oracle_break_trusted() && ep.dial.is_none());
         if p.tls_mode.requires_tls() || o.wallet.is_some() {
             let mut tls = oracle_rs::TlsConfig::new().with_server_name(ep.host.trim_matches(|c| c == '[' || c == ']'));
             if let Some(ca) = &p.ca_cert {

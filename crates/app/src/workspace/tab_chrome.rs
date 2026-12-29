@@ -301,35 +301,31 @@ impl Workspace {
         } else {
             None
         };
-        // The connection can't stop statements: Cancel is drawn off, and
-        // its tooltip says why (approved `CancelUnavailable`).
-        let cancel_off = self.active_tab().and_then(|t| {
+        // The server can't be told to stop: Cancel still works (the first
+        // press says so, the second closes the connection), and its tooltip
+        // says why.
+        let cannot = self.active_tab().and_then(|t| {
             let t = t.read(cx);
             let why = t.cancel_unavailable(cx)?;
             let name = t.connection(cx).and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()))?;
             Some(jnana_query::cancel_unavailable_copy(&name, &why))
         });
-        let off_button = |id: &'static str| {
-            let (title, lines) = cancel_off.clone().unwrap_or_default();
-            // The name carries what the tooltip says, in plain words.
-            let name = SharedString::from(format!("Cancel, unavailable. {title}. {}", lines.join(" ")));
-            IconButton::new(id, AppIcon::Stop, "Cancel")
-                .disabled_because("unavailable")
-                .tooltip_lines(title, lines.into_iter().map(SharedString::from))
-                .named(name)
-                .into_any_element()
-        };
         // Plain while something runs: the blue belongs to starting a run.
         let cancel = |id: &'static str, tip: &'static str, cx: &mut Context<Self>| {
-            IconButton::in_bar(id, AppIcon::StopFile, "Cancel")
-                .tooltip(tip)
+            let button = IconButton::in_bar(id, AppIcon::StopFile, "Cancel")
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
-                .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
-                .into_any_element()
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)));
+            match cannot.clone() {
+                // The name carries what the tooltip says, in plain words.
+                Some((title, lines)) => {
+                    let name = SharedString::from(format!("Cancel. {title}. {}", lines.join(" ")));
+                    button.tooltip_lines(title, lines.into_iter().map(SharedString::from)).named(name)
+                }
+                None => button.tooltip(tip),
+            }
+            .into_any_element()
         };
-        let run = if running && !running_file && cancel_off.is_some() {
-            off_button("cancel-statement-off")
-        } else if running && !running_file {
+        let run = if running && !running_file {
             cancel("cancel-statement", "Cancel the statement", cx)
         } else {
             IconButton::in_bar("run-statement", AppIcon::Run, "Run")
@@ -340,9 +336,7 @@ impl Workspace {
                 .on_click(self.listener_for(ShellCommand::RunStatement, cx))
                 .into_any_element()
         };
-        let run_file = if running_file && cancel_off.is_some() {
-            off_button("cancel-run-off")
-        } else if running_file {
+        let run_file = if running_file {
             cancel("cancel-run", "Cancel the file run", cx)
         } else {
             // As filled as Run, in a file's colour: a pair that tells apart.

@@ -115,24 +115,38 @@ pub(crate) enum Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelError {
     Unavailable(CancelUnavailable),
+    /// [`CancelError::Unavailable`] while a COMMIT is on its way, which
+    /// closing the connection doesn't undo.
+    UnavailableCommitting(CancelUnavailable),
     /// Nothing of this run is running.
     NotRunning,
     Failed(String),
 }
 
+/// Why this user's Stop can't reach the server.
+fn cannot(why: &CancelUnavailable) -> String {
+    match why {
+        CancelUnavailable::NoPrivilege { user, .. } | CancelUnavailable::SessionIdUnknown { user } => {
+            format!("{user} may not cancel on this server.")
+        }
+        _ => "This server can’t be told to cancel.".to_string(),
+    }
+}
+
 impl std::fmt::Display for CancelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CancelError::Unavailable(CancelUnavailable::NoPrivilege { user, .. }) => write!(
-                f,
-                "The server can’t be told to stop: {user} may not cancel. Stop again to close the connection; the server undoes the open transaction."
-            ),
             CancelError::Unavailable(CancelUnavailable::LaneFailed { message }) => {
                 write!(f, "The server couldn’t be told to stop: {message}")
             }
-            CancelError::Unavailable(u) => write!(
+            // The words of the first Stop, wherever it was pressed.
+            CancelError::Unavailable(u) => {
+                write!(f, "{} Press Stop again to close the connection: the server undoes the open transaction.", cannot(u))
+            }
+            CancelError::UnavailableCommitting(u) => write!(
                 f,
-                "The server can’t be told to stop ({u:?}). Stop again to close the connection; the server undoes the open transaction."
+                "{} Press Stop again to close the connection: whether the COMMIT went through is then unknown.",
+                cannot(u)
             ),
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::Failed(e) => f.write_str(e),

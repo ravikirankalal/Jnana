@@ -261,13 +261,9 @@ impl QueryTab {
             if let Some(agent) = &self.run_by {
                 label.push_str(&format!(" This is {agent}’s run."));
             }
-            label.push_str(if running.cancel_off {
-                " Nothing else runs until it ends."
-            } else {
-                " Nothing else runs until it ends (Esc stops it)."
-            });
+            label.push_str(" Nothing else runs until it ends (Esc stops it).");
         }
-        let cancel = (waits && !running.cancel_off).then(|| {
+        let cancel = waits.then(|| {
             jnana_ui::IconButton::labelled("lock-wait-cancel", AppIcon::Stop, "Cancel")
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))

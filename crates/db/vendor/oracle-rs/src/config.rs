@@ -141,6 +141,11 @@ pub struct Config {
     /// jnana patch: TCP keep-alive on the socket, probing after this much
     /// idle time (python-oracledb's `expire_time`); `None` leaves it off.
     pub tcp_keepalive: Option<Duration>,
+    /// jnana patch 46: ask for out-of-band attention (TCP urgent data) for
+    /// breaks, on plain TCP. Leave it off where urgent data can't pass (an
+    /// SSH tunnel). A server that doesn't answer the check is connected to
+    /// again without it.
+    pub oob: bool,
 }
 
 impl Config {
@@ -168,6 +173,7 @@ impl Config {
             sysdba: false,
             clobs_as_long: false,
             tcp_keepalive: None,
+            oob: false,
         }
     }
 
@@ -195,6 +201,7 @@ impl Config {
             sysdba: false,
             clobs_as_long: false,
             tcp_keepalive: None,
+            oob: false,
         }
     }
 
@@ -208,6 +215,12 @@ impl Config {
     pub fn tls_config(mut self, config: TlsConfig) -> Self {
         self.tls_config = Some(config);
         self.tls_mode = TlsMode::Require;
+        self
+    }
+
+    /// Asks for out-of-band attention ([`Config::oob`], jnana patch 46).
+    pub fn out_of_band(mut self, oob: bool) -> Self {
+        self.oob = oob;
         self
     }
 
@@ -420,6 +433,7 @@ impl Default for Config {
             sysdba: false,
             clobs_as_long: false,
             tcp_keepalive: None,
+            oob: false,
         }
     }
 }

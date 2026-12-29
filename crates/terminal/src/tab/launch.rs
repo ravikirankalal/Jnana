@@ -299,7 +299,7 @@ impl TerminalTab {
                 cx.spawn(async move |this, cx| {
                     // Where the server can't be told, the block says so: a
                     // second stop closes the connection.
-                    if let Err(e @ jnana_db::CancelError::Unavailable(_)) = request.await {
+                    if let Err(e @ (jnana_db::CancelError::Unavailable(_) | jnana_db::CancelError::UnavailableCommitting(_))) = request.await {
                         _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.to_string())], Mark::Ok, cx));
                     }
                 })

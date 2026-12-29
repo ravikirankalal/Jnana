@@ -431,12 +431,10 @@ impl QueryTab {
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, RunKind::Script | RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
-        let cancel_off = self.cancel_unavailable(cx).is_some();
         self.running = Some(Running {
             engine: connection.engine(),
             handle: Some(handle),
             stop,
-            cancel_off,
             cancelling: false,
             stop_again: false,
             asked: 0,

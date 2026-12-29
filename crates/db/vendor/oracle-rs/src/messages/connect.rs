@@ -70,15 +70,17 @@ impl ConnectMessage {
     pub fn from_config(config: &Config) -> Self {
         let connect_data = config.build_connect_string();
 
-        // jnana patch: do not advertise out-of-band (OOB) support. The driver
-        // has no way to send TCP urgent data on this path: the OOB check wrote
-        // the `!` byte in-band, which a server that does support OOB (Oracle
-        // 19c on Linux) reads as the start of a packet, so the handshake hung
-        // or desynchronised. Oracle Free 23ai never asked for the check, which
-        // is why it went unnoticed. python-oracledb's asyncio mode makes the
-        // same choice (`supports_oob = False`).
-        let service_opts = service_options::DONT_CARE;
-        let connect_flags_2 = 0u32;
+        // jnana patch 46: out-of-band (OOB) support is offered only when asked
+        // for and on plain TCP, where the check is now sent as TCP urgent data
+        // (patch 9: in-band it hung the handshake of a server that does
+        // support OOB). As python-oracledb's `ConnectMessage.send`.
+        let oob = config.oob && !config.is_tls_enabled();
+        let mut service_opts = service_options::DONT_CARE;
+        let mut connect_flags_2 = 0u32;
+        if oob {
+            service_opts |= service_options::CAN_RECV_ATTENTION;
+            connect_flags_2 |= connection::CHECK_OOB;
+        }
 
         Self {
             version_desired: version::DESIRED,
@@ -91,7 +93,7 @@ impl ConnectMessage {
             connect_flags_1: 0,
             connect_flags_2,
             connect_data,
-            supports_oob: false,
+            supports_oob: oob,
         }
     }
 
@@ -276,7 +278,18 @@ mod tests {
         assert!(msg.connect_data.contains("localhost"));
     }
 
-    // jnana patch: the driver cannot send urgent data, so it must not offer OOB.
+    // jnana patch 46: offered only when asked for.
+    #[test]
+    fn test_connect_message_advertises_oob_when_asked() {
+        let config = Config::new("localhost", 1521, "ORCLPDB1", "user", "pass").out_of_band(true);
+        let msg = ConnectMessage::from_config(&config);
+
+        assert!(msg.supports_oob);
+        assert_ne!(msg.service_options & service_options::CAN_RECV_ATTENTION, 0);
+        assert_ne!(msg.connect_flags_2 & connection::CHECK_OOB, 0);
+    }
+
+    // jnana patch: and by default not at all.
     #[test]
     fn test_connect_message_does_not_advertise_oob() {
         let config = Config::new("localhost", 1521, "ORCLPDB1", "user", "pass");

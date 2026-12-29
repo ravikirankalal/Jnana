@@ -356,7 +356,7 @@ impl UserSession {
     /// running now is cancelled on the server. The action that was running
     /// (or the next one asked for) rolls everything back and fails as
     /// [`EditFailureKind::Stopped`].
-    pub async fn stop_edits(&self, txn: TxnId) {
+    pub async fn stop_edits(&self, txn: TxnId) -> Result<(), CancelError> {
         let running = {
             let mut edits = self.edits.lock();
             edits.stopped = Some(txn);
@@ -364,8 +364,9 @@ impl UserSession {
         };
         // Only the edit's own statement: cancelling a read in the same
         // transaction would abort it on PostgreSQL.
-        if running {
-            let _ = self.stop().await;
+        match running {
+            true => self.stop().await,
+            false => Ok(()),
         }
     }
 

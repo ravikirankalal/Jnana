@@ -356,6 +356,13 @@ struct ConnectionInner {
     /// A request went out and its answer is not read to its end (jnana
     /// patch 30, see [`Call`]).
     unanswered: bool,
+    /// The server takes urgent data for breaks, and wants the check of it
+    /// at connect (jnana patch 46).
+    oob: bool,
+    oob_check: bool,
+    /// The server's BREAK marker was met and reset since the last call began
+    /// (jnana patch 46).
+    break_seen: bool,
 }
 
 /// One call's hold on the connection, from its request to the end of its
@@ -498,7 +505,36 @@ impl ConnectionInner {
             cursors_to_close: Vec::new(),
             last_rows: std::collections::HashMap::new(),
             unanswered: false,
+            oob: false,
+            oob_check: false,
+            break_seen: false,
         }
+    }
+
+    /// jnana patch 46: a break was sent and the call it was meant for has
+    /// ended. What the server still says of it (a BREAK marker, the reset,
+    /// ORA-01013) is read and thrown away, so that the next statement never
+    /// gets it. Nothing left over is waited for briefly when the call itself
+    /// already met the marker. `Err`: the exchange was left part-read.
+    async fn drop_late_break(&mut self) -> Result<()> {
+        let Some(OracleStream::Plain(tcp)) = &self.stream else { return Ok(()) };
+        let wait = if self.break_seen { LEFTOVER_AFTER_RESET } else { LEFTOVER_WAIT };
+        // Peeked, so that giving up takes no byte from the stream.
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(wait, tcp.peek(&mut byte)).await {
+            Err(_) => return Ok(()),
+            Ok(Ok(n)) if n > 0 => {}
+            Ok(_) => return Err(Error::ConnectionClosed),
+        }
+        tokio::time::timeout(LEFTOVER_WAIT, async {
+            let packet = self.receive().await?;
+            if packet.len() <= 4 || packet[4] != PacketType::Marker as u8 {
+                return Err(Error::Protocol("unexpected data after a break".to_string()));
+            }
+            self.handle_marker_reset(&packet).await.map(drop)
+        })
+        .await
+        .map_err(|_| Error::ConnectionClosed)?
     }
 
     /// Ends the connection for good, without a logoff (jnana patch 30). A
@@ -894,6 +930,8 @@ impl ConnectionInner {
     async fn handle_marker_reset(&mut self, trigger: &[u8]) -> Result<bytes::Bytes> {
         const MARKER_TYPE_RESET: u8 = 2;
 
+        self.break_seen = true;
+
         // Send reset marker
         self.send_marker(MARKER_TYPE_RESET).await?;
 
@@ -1002,6 +1040,8 @@ pub struct Connection {
     /// Second handle on the socket for interrupting a running call without the
     /// connection lock (jnana patch). Only for plain TCP connections.
     break_handle: std::sync::OnceLock<BreakHandle>,
+    /// A break went out since the last call began (jnana patch 46).
+    break_sent: Arc<AtomicBool>,
     /// TTC field version agreed with the server, copied from the capabilities
     /// after protocol negotiation so the synchronous response parsers can
     /// read it without the connection lock (jnana patch).
@@ -1019,15 +1059,28 @@ pub struct Connection {
     implicit_results: std::sync::Mutex<Vec<ImplicitResult>>,
 }
 
-/// Sends an in-band INTERRUPT marker on a connection's socket, like
-/// python-oracledb's `_break_external` when out-of-band breaks are not
-/// supported (jnana patch).
+/// How long the server has to answer a break that reached it after the
+/// call's answer, and how long when that call already met its marker.
+const LEFTOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const LEFTOVER_AFTER_RESET: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// How long the first exchange after the urgent-data check may take before
+/// the connection is made again without out-of-band breaks.
+const OOB_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The connect error that says the check of urgent data got nowhere.
+const OOB_CHECK_UNANSWERED: &str = "the server didn't answer after the out-of-band check";
+
+/// Interrupts the call running on a connection's socket, as python-oracledb's
+/// `_break_external`: an urgent (out-of-band) byte where the server took the
+/// check of it, and the in-band INTERRUPT marker (jnana patches 6 and 44).
+/// The marker alone still goes where urgent data is lost on the way.
 ///
-/// EXPERIMENTAL, behind Jnana's `control::ORACLE_BREAK_VERIFIED` (false).
+/// EXPERIMENTAL, behind Jnana's `control::oracle_break_trusted`.
 ///
 /// - Verified: nothing yet against a live server. Earlier, against Oracle
-///   Free 23ai, the server ignored the marker during DBMS_SESSION.SLEEP, and
-///   with an added urgent (OOB) byte the session hung on its next call.
+///   Free 23ai without OOB offered, the server ignored the marker during
+///   DBMS_SESSION.SLEEP, and with an urgent byte sent unasked the session
+///   hung on its next call.
 /// - The reset handshake is on the reading side: a call that receives the
 ///   server's BREAK marker sends RESET, reads until the server's RESET, then
 ///   returns the ORA-01013 data packet as the call's error, so the session
@@ -1041,6 +1094,8 @@ pub struct Connection {
 pub struct BreakHandle {
     socket: socket2::Socket,
     large_sdu: bool,
+    oob: bool,
+    sent: Arc<AtomicBool>,
 }
 
 impl BreakHandle {
@@ -1066,6 +1121,11 @@ impl BreakHandle {
             packet.extend_from_slice(&[0, 0]);
         }
         packet.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, MARKER_TYPE_INTERRUPT]);
+        // Before anything goes: the next call looks for what is left of it.
+        self.sent.store(true, Ordering::SeqCst);
+        if self.oob {
+            send_urgent(&self.socket)?;
+        }
         // The socket is in non-blocking mode (shared with tokio); the packet is
         // tiny, so retry briefly on WouldBlock.
         let mut written = 0;
@@ -1088,6 +1148,22 @@ impl BreakHandle {
     /// and the call then fails.
     pub fn shutdown(&self) -> std::io::Result<()> {
         self.socket.shutdown(std::net::Shutdown::Both)
+    }
+}
+
+/// Sends the one urgent byte of an out-of-band break (python-oracledb's
+/// `send_oob_break`).
+fn send_urgent(socket: &socket2::Socket) -> std::io::Result<()> {
+    let mut spins = 0;
+    loop {
+        match socket.send_out_of_band(b"!") {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && spins < 100 => {
+                spins += 1;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -1140,12 +1216,23 @@ impl Connection {
         // socket and then went quiet made this wait forever. A zero duration
         // disables the limit. On expiry the half-open connection is dropped.
         let limit = config.connect_timeout;
-        if limit.is_zero() {
-            return Self::connect_unbounded(config).await;
-        }
-        match tokio::time::timeout(limit, Self::connect_unbounded(config)).await {
-            Ok(result) => result,
-            Err(_) => Err(Error::ConnectionTimeout(limit)),
+        let again = config.oob.then(|| config.clone().out_of_band(false));
+        let attempt = |config: Config| async move {
+            if limit.is_zero() {
+                return Self::connect_unbounded(config).await;
+            }
+            match tokio::time::timeout(limit, Self::connect_unbounded(config)).await {
+                Ok(result) => result,
+                Err(_) => Err(Error::ConnectionTimeout(limit)),
+            }
+        };
+        // jnana patch 46: urgent data that doesn't pass (a port forward that
+        // drops it or puts it in the stream) leaves the server unable to read
+        // what follows the check: connect again without it. Nothing has been
+        // signed in yet, so no failed login is counted.
+        match (attempt(config).await, again) {
+            (Err(Error::Protocol(m)), Some(plain)) if m == OOB_CHECK_UNANSWERED => attempt(plain).await,
+            (result, _) => result,
         }
     }
 
@@ -1201,6 +1288,7 @@ impl Connection {
             closed: AtomicBool::new(false),
             id,
             break_handle: std::sync::OnceLock::new(),
+            break_sent: Default::default(),
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
@@ -1215,7 +1303,8 @@ impl Connection {
             let inner = conn.inner.lock().await;
             if let Some(OracleStream::Plain(tcp)) = &inner.stream {
                 if let Ok(socket) = socket2::SockRef::from(tcp).try_clone() {
-                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu });
+                    let sent = conn.break_sent.clone();
+                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent });
                 }
             }
         }
@@ -1266,9 +1355,23 @@ impl Connection {
     /// Takes the connection for one exchange with the server (jnana patch
     /// 30): every call that sends a request holds it this way.
     async fn call(&self) -> Call<'_> {
-        let mut inner = self.inner.lock().await;
-        inner.unanswered = false;
-        Call { inner, closed: &self.closed }
+        let inner = self.inner.lock().await;
+        let mut call = Call { inner, closed: &self.closed };
+        call.unanswered = false;
+        // jnana patch 46: what is left of a break for the call before.
+        if self.break_sent.swap(false, Ordering::SeqCst) {
+            // Let go part-way, the connection is cut as any call's is.
+            call.unanswered = true;
+            match call.drop_late_break().await {
+                Ok(()) => call.unanswered = false,
+                Err(_) => {
+                    call.cut();
+                    self.closed.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        call.break_seen = false;
+        call
     }
 
     /// Helper to mark connection as closed if the result is a connection error
@@ -1317,22 +1420,26 @@ impl Connection {
         // Step 1: Send CONNECT packet and parse ACCEPT response
         self.send_connect_packet().await?;
 
-        // Step 2: OOB check (required for protocol version >= 318 AND server supports OOB)
-        // Both conditions must be met - server must have indicated OOB support in ACCEPT
-        // jnana patch: and only when the client advertised OOB in CONNECT, which
-        // it no longer does (see ConnectMessage::from_config).
-        let needs_oob_check = {
+        // Step 2: OOB check, when both sides take urgent data and the server
+        // asks for it (jnana patch 46). The server answers nothing to it: the
+        // next exchange answering is what says it passed.
+        let check = {
             let inner = self.inner.lock().await;
-            inner.server_info.protocol_version >= crate::constants::version::MIN_OOB_CHECK
-                && inner.server_info.supports_oob
-                && ConnectMessage::from_config(&self.config).supports_oob
+            inner.oob && inner.oob_check
         };
-        if needs_oob_check {
+        if check {
             self.send_oob_check().await?;
         }
 
         // Step 3: Protocol negotiation
-        self.negotiate_protocol().await?;
+        if check {
+            match tokio::time::timeout(OOB_CHECK_WAIT, self.negotiate_protocol()).await {
+                Ok(Ok(())) => {}
+                _ => return Err(Error::Protocol(OOB_CHECK_UNANSWERED.to_string())),
+            }
+        } else {
+            self.negotiate_protocol().await?;
+        }
 
         // Step 4: Data types negotiation
         self.negotiate_data_types().await?;
@@ -1343,44 +1450,13 @@ impl Connection {
         Ok(())
     }
 
-    /// Send OOB (Out of Band) check
-    /// Required for protocol version >= 318
+    /// The check of urgent data, as python-oracledb's `_connect_phase_two`:
+    /// one urgent byte, then a RESET marker. No answer comes for it.
     async fn send_oob_check(&self) -> Result<()> {
         let mut inner = self.inner.lock().await;
-        let large_sdu = inner.large_sdu;
-
-        // Step 1: Send raw byte "!" (0x21) for OOB check
-        inner.send(&[0x21]).await?;
-
-        // Step 2: Send MARKER packet with Reset
-        let marker_payload = [1u8, 0u8, crate::constants::MarkerType::Reset as u8];
-        let mut packet_buf = WriteBuffer::new();
-
-        if large_sdu {
-            packet_buf.write_u32_be((PACKET_HEADER_SIZE + marker_payload.len()) as u32)?;
-        } else {
-            packet_buf.write_u16_be((PACKET_HEADER_SIZE + marker_payload.len()) as u16)?;
-            packet_buf.write_u16_be(0)?; // Checksum
-        }
-        packet_buf.write_u8(PacketType::Marker as u8)?;
-        packet_buf.write_u8(0)?; // Flags
-        packet_buf.write_u16_be(0)?; // Header checksum
-        packet_buf.write_bytes(&marker_payload)?;
-
-        inner.send(&packet_buf.freeze()).await?;
-
-        // Step 3: Wait for OOB reset response
-        // The server sends back a MARKER packet or reset acknowledgment
-        let response = inner.receive().await?;
-
-        // Validate response - should be a MARKER packet type (12)
-        if response.len() > 4 && response[4] == PacketType::Marker as u8 {
-            Ok(())
-        } else {
-            // Server might just acknowledge without a specific packet
-            // This is acceptable in some Oracle versions
-            Ok(())
-        }
+        let Some(OracleStream::Plain(tcp)) = &inner.stream else { return Ok(()) };
+        send_urgent(&socket2::SockRef::from(tcp))?;
+        inner.send_marker(crate::constants::MarkerType::Reset as u8).await
     }
 
     /// Send the initial CONNECT packet
@@ -1428,6 +1504,8 @@ impl Connection {
                     // Update server info
                     inner.server_info.protocol_version = accept.protocol_version;
                     inner.server_info.supports_oob = accept.supports_oob;
+                    inner.oob = connect_msg.supports_oob && accept.supports_oob;
+                    inner.oob_check = accept.supports_oob_check;
                     inner.sdu_size = accept.sdu.min(65535) as u16;
 
                     inner.state = ConnectionState::Connected;
@@ -2098,6 +2176,7 @@ impl Connection {
         };
 
         if marker_type == 1 {
+            inner.break_seen = true;
             // BREAK marker - send RESET and wait for response
             self.send_marker(inner, 2).await?;
 
@@ -6531,6 +6610,7 @@ mod tests {
             closed: AtomicBool::new(false),
             id: 0,
             break_handle: std::sync::OnceLock::new(),
+            break_sent: Default::default(),
             ttc_field_version: AtomicU8::new(12),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
@@ -6610,6 +6690,34 @@ mod tests {
         });
         assert!(conn.execute("UPDATE t SET a = 1", &[]).await.is_err());
         assert!(conn.is_closed());
+        served.await.unwrap();
+    }
+
+    /// A MARKER packet of `kind` (1 BREAK, 2 RESET).
+    fn marker(kind: u8) -> Vec<u8> {
+        let mut p = (PACKET_HEADER_SIZE as u32 + 3).to_be_bytes().to_vec();
+        p.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, kind]);
+        p
+    }
+
+    // jnana patch 46: a break the server handled after the answer.
+    #[tokio::test]
+    async fn test_what_is_left_of_a_break_never_reaches_the_next_call() {
+        let (conn, mut server) = stand_in().await;
+        conn.break_sent.store(true, Ordering::SeqCst);
+        let served = tokio::spawn(async move {
+            server.write_all(&marker(1)).await.unwrap();
+            // The client's RESET.
+            read_request(&mut server).await;
+            server.write_all(&marker(2)).await.unwrap();
+            server.write_all(&answer(&[99])).await.unwrap();
+            // Then the next statement, answered as its own.
+            read_request(&mut server).await;
+            server.write_all(&answer(&DONE)).await.unwrap();
+            server
+        });
+        conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
+        assert!(!conn.is_closed());
         served.await.unwrap();
     }
 
