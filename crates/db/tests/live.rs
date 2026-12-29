@@ -607,8 +607,12 @@ async fn exercise(case: Case) -> Arc<Connection> {
     }
     if case.engine != Engine::Oracle {
         // Measuring a DML runs it: in Jnana's transaction, which waits.
-        let plan = explain(&conn, "DELETE FROM customers WHERE 1 = 0", true).await.expect("analyze DML");
-        assert!(plan.analyzed);
+        match explain(&conn, "DELETE FROM customers WHERE 1 = 0", true).await {
+            Ok(plan) => assert!(plan.analyzed),
+            // MySQL 8 analyzes only what its iterator runs: not a write.
+            // MariaDB (the same engine here) measures it.
+            Err(e) => assert!(case.engine == Engine::MySql && e.to_string().contains("can’t Explain Analyze"), "analyze DML: {e}"),
+        }
         if let Some(t) = conn.snapshot().txn {
             step("rollback", conn.rollback(t.id)).await.expect("rollback");
         }

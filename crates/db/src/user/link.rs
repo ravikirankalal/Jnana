@@ -24,7 +24,7 @@ impl UserSession {
             CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => None,
             CancelPath::Unavailable(u) => Some(u),
             _ => {
-                if let Target::OracleSidSerial(s) = &*self.address.read()
+                if let Target::OracleSidSerial(s, _) = &*self.address.read()
                     && s.is_empty()
                     && self.shared.control.path() == CancelPath::ControlSession
                 {

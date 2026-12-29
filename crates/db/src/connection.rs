@@ -21,6 +21,9 @@ pub(crate) struct CodeCache {
     catalog: Option<(Instant, Arc<Vec<unproven::UserCode>>)>,
     /// The list is being read again in the background.
     reloading: bool,
+    /// Held while the list is read for want of one, so that a statement waits
+    /// for the read under way and doesn't ask a second.
+    loading: Arc<tokio::sync::Mutex<()>>,
     answers: std::collections::HashMap<(String, String), unproven::Answer>,
 }
 
@@ -307,8 +310,9 @@ impl Shared {
 
     async fn why_not_a_read(&self, statement: &str, schema: &str) -> Result<Option<String>, meta::MetaError> {
         let engine = self.profile.engine;
-        // What its words alone decide asks nothing.
-        if let unproven::Judgement::Write(why) = unproven::judge(statement, engine, schema, &[]) {
+        // What its words alone decide asks nothing. Not a judgement with an
+        // empty list: that called another schema's package a method.
+        if let Some(why) = unproven::by_words_alone(statement, engine) {
             return Ok(Some(why));
         }
         if engine == Engine::MySql {
@@ -323,6 +327,7 @@ impl Shared {
         self.forget_changed(&reached).await?;
         for call in reached {
             let key = (call.object.owner.clone(), call.object.name.clone());
+            let root = call.object.clone();
             let known = self.code.lock().answers.get(&key).map(|a| a.verdict.clone());
             let verdict = match known {
                 Some(verdict) => verdict,
@@ -334,7 +339,7 @@ impl Shared {
                 }
             };
             if let Some(opaque) = verdict {
-                return Ok(Some(unproven::words(&call.written, &opaque)));
+                return Ok(Some(unproven::words_of(&call.written, &root, &opaque)));
             }
         }
         Ok(None)
@@ -383,7 +388,16 @@ impl Shared {
             code.reloading |= reload;
             held.map(|(_, catalog)| (catalog, reload))
         };
-        let Some((catalog, reload)) = held else { return self.read_catalog().await };
+        let Some((catalog, reload)) = held else {
+            let loading = self.code.lock().loading.clone();
+            let _one = loading.lock().await;
+            // Read while this one waited.
+            let read = self.code.lock().catalog.clone();
+            return match read {
+                Some((when, catalog)) if unproven::list_use(when.elapsed()) != unproven::ListUse::Wait => Ok(catalog),
+                _ => self.read_catalog().await,
+            };
+        };
         if reload {
             match self.owner.get().and_then(std::sync::Weak::upgrade) {
                 Some(connection) => {
@@ -708,6 +722,16 @@ impl Connection {
         conn.shared.pool_step(|_| Vec::new());
         conn.start_lane_upkeep();
         conn.start_reaper();
+        // A read-only connection's first read wants the list of the user's
+        // code ([`crate::unproven`]): read ahead, so that it seldom waits.
+        if conn.profile.read_only && conn.profile.engine != Engine::MySql {
+            let connection = conn.clone();
+            crate::spawn(async move {
+                if let Err(e) = connection.shared.user_catalog().await {
+                    log::warn!("reading the user's code ahead: {e}");
+                }
+            });
+        }
         Ok(conn)
     }
 

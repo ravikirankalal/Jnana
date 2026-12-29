@@ -3,6 +3,8 @@
 //! zoned ones.
 
 pub(crate) mod alter;
+mod cancel;
+pub(crate) use cancel::{cancel_refused, cancel_statement, session_lookup, session_now};
 pub(crate) mod catalog;
 pub(crate) mod dialect;
 pub(crate) mod driver;

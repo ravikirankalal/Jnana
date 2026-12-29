@@ -366,6 +366,9 @@ struct ConnectionInner {
     /// The server's BREAK marker was met and reset since the last call began
     /// (jnana patch 46).
     break_seen: bool,
+    /// The last DATA packet read ended its response: flagged so, or not
+    /// full (jnana patch 50).
+    response_ended: bool,
 }
 
 /// One call's hold on the connection, from its request to the end of its
@@ -395,9 +398,13 @@ impl std::ops::DerefMut for Call<'_> {
 
 impl Call<'_> {
     /// Passes `result` on. Rows, or the server's own error, mean the whole
-    /// answer was read; anything else leaves the exchange open.
+    /// answer was read; so does a message the driver doesn't know in a
+    /// response whose last packet was read (jnana patch 50). Anything else
+    /// leaves the exchange open.
     fn answered<T>(&mut self, result: Result<T>) -> Result<T> {
-        if matches!(result, Ok(_) | Err(Error::OracleError { .. })) {
+        let read = matches!(result, Ok(_) | Err(Error::OracleError { .. }))
+            || matches!(result, Err(Error::UnknownMessage(_))) && self.inner.response_ended;
+        if read {
             self.inner.unanswered = false;
         }
         result
@@ -512,6 +519,7 @@ impl ConnectionInner {
             oob_check: false,
             redirect_data: None,
             break_seen: false,
+            response_ended: false,
         }
     }
 
@@ -697,6 +705,13 @@ impl ConnectionInner {
             let mut full_packet = header_buf.clone();
             full_packet.extend(payload_buf);
 
+            // jnana patch 50.
+            if full_packet[4] == PacketType::Data as u8 && full_packet.len() >= PACKET_HEADER_SIZE + 2 {
+                use crate::constants::data_flags::{END_OF_RESPONSE, EOF};
+                let flags = u16::from_be_bytes([full_packet[PACKET_HEADER_SIZE], full_packet[PACKET_HEADER_SIZE + 1]]);
+                self.response_ended = flags & (END_OF_RESPONSE | EOF) != 0 || full_packet.len() + 64 < self.sdu_size as usize;
+            }
+
             Ok(bytes::Bytes::from(full_packet))
         } else {
             Err(Error::ConnectionClosed)
@@ -863,11 +878,6 @@ impl ConnectionInner {
                 return true;
             }
 
-            // STATUS message also indicates end of response
-            if msg_type == MessageType::Status as u8 {
-                return true;
-            }
-
             // LOB_DATA message - skip the data
             if msg_type == MessageType::LobData as u8 {
                 // Read length-prefixed data and skip it
@@ -901,8 +911,14 @@ impl ConnectionInner {
                 return false;
             }
 
-            // For other unknown message types, we can't determine the end
-            return false;
+            // What may stand before them (jnana patch 50): without this a
+            // piggyback ahead of the data made the read wait for more.
+            match read_aside(msg_type, &mut buf) {
+                Ok(Aside::End | Aside::CallStatus) => return true,
+                Ok(Aside::Read) => continue,
+                // For other unknown message types, we can't determine the end
+                Err(_) => return false,
+            }
         }
 
         false
@@ -1766,8 +1782,10 @@ impl Connection {
     fn auth_error(&self, payload: &[u8]) -> Option<Error> {
         let mut buf = ReadBuffer::from_slice(payload);
         buf.skip(2).ok()?;
-        if buf.read_u8().ok()? != MessageType::Error as u8 {
-            return None;
+        let mut kind = buf.read_u8().ok()?;
+        while kind != MessageType::Error as u8 {
+            read_aside(kind, &mut buf).ok()?;
+            kind = buf.read_u8().ok()?;
         }
         let (code, message, _) = self.parse_error_info(&mut buf).ok()?;
         (code != 0).then(|| Error::oracle(code, message.unwrap_or_default()))
@@ -2448,12 +2466,6 @@ impl Connection {
                     }
                 }
 
-                // Status (9) - call status
-                x if x == MessageType::Status as u8 => {
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                }
-
                 // BitVector (21)
                 21 => {
                     let _num_columns_sent = buf.read_ub2()?;
@@ -2462,19 +2474,10 @@ impl Connection {
                     }
                 }
 
-                // End of Response (29) - explicit end marker
-                29 => {
-                    end_of_response = true;
-                }
-
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
-                _ => {
-                    // Unknown message type - continue processing
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        end_of_response = true;
+                    }
                 }
             }
         }
@@ -2859,25 +2862,6 @@ impl Connection {
                     complete = true;
                     break; // Error message marks end of response
                 }
-                x if x == MessageType::Status as u8 => {
-                    // Status message - usually marks end
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    if buf.remaining() == 0 {
-                        complete = true;
-                        break;
-                    }
-                }
-                x if x == MessageType::EndOfResponse as u8 => {
-                    complete = true;
-                    break;
-                }
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
                 // jnana patch 40: a fetch sent as an execute (a returned
                 // cursor's) answers with return parameters before the status.
                 // Stopping there read as "no more rows".
@@ -2888,12 +2872,18 @@ impl Connection {
                     buf.skip_raw_bytes_chunked()?;
                     self.parse_describe_info(&mut buf, caps.ttc_field_version)?;
                 }
-                x if x == MessageType::Warning as u8 => skip_warning(&mut buf)?,
-                x if x == MessageType::Token as u8 => {
-                    buf.read_ub8()?;
-                }
-
-                other => return Err(unknown_message(other)),
+                other => match read_aside(other, &mut buf)? {
+                    // A status usually marks the end.
+                    Aside::CallStatus if buf.remaining() == 0 => {
+                        complete = true;
+                        break;
+                    }
+                    Aside::End => {
+                        complete = true;
+                        break;
+                    }
+                    _ => {}
+                },
             }
         }
         if !complete {
@@ -3652,15 +3642,6 @@ impl Connection {
                     self.parse_return_parameters(&mut buf)?;
                 }
 
-                // Status (9) - call status
-                x if x == MessageType::Status as u8 => {
-                    // Read call status and end-to-end seq number
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    // Note: end_of_response only if supports_end_of_response is false
-                    // For now, we assume it's not the end
-                }
-
                 // BitVector (21) - column presence bitmap for sparse results
                 // Bit=1 means actual data is sent, bit=0 means duplicate from previous row
                 21 => {
@@ -3674,21 +3655,13 @@ impl Connection {
                     }
                 }
 
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
+                // jnana patch 40: rows after an unknown message would be
+                // lost without a word, so it is an error.
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        end_of_response = true;
+                    }
                 }
-
-                x if x == MessageType::Warning as u8 => skip_warning(&mut buf)?,
-                x if x == MessageType::Token as u8 => {
-                    buf.read_ub8()?;
-                }
-                x if x == MessageType::EndOfResponse as u8 => end_of_response = true,
-
-                // jnana patch 40: rows after this would be lost without a
-                // word, so it is an error.
-                other => return Err(unknown_message(other)),
             }
         }
         if !end_of_response {
@@ -3732,11 +3705,9 @@ impl Connection {
         let mut row_count: u64 = 0;
         let mut cursor_id: Option<u16> = None;
         let mut end_of_response = false;
-        // jnana patch: a Status message or a message type this parser does
-        // not know (e.g. End of response) also ends the response; without
-        // any of them the response continues in the next packet.
+        // jnana patch: a Status message or End of response also ends the
+        // response; without either the response continues in the next packet.
         let mut call_status = false;
-        let mut stopped = false;
         let mut implicit_results = ImplicitResults::new();
 
         // Create column infos for OUT params based on their oracle types
@@ -3793,12 +3764,6 @@ impl Connection {
                     let _ = cursor_columns; // For now, just skip
                 }
 
-                // FlushOutBinds (19) - signals end of OUT bind data
-                x if x == MessageType::FlushOutBinds as u8 => {
-                    // This indicates that OUT bind data is done
-                    // Just continue to get the error/completion status
-                }
-
                 // Error (4) - completion or error
                 x if x == MessageType::Error as u8 => {
                     let (error_code, error_msg, _cid, rc) = self.parse_error_info_with_rowcount(&mut buf)?;
@@ -3817,34 +3782,22 @@ impl Connection {
                     self.parse_return_parameters(&mut buf)?;
                 }
 
-                // Status (9): the call's status (jnana patch: noted, so the
-                // response counts as complete when the data ends here)
-                x if x == MessageType::Status as u8 => {
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    call_status = true;
-                }
-
                 // ImplicitResultset (27) - result sets from DBMS_SQL.RETURN_RESULT
                 x if x == MessageType::ImplicitResultset as u8 => {
                     let parsed_results = self.parse_implicit_results(&mut buf, caps)?;
                     implicit_results = parsed_results;
                 }
 
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
-                _ => {
-                    // Unknown message type - break to avoid parsing errors
-                    stopped = true;
-                    break;
-                }
+                other => match read_aside(other, &mut buf)? {
+                    // The call's status (jnana patch): the response counts
+                    // as complete when the data ends here.
+                    Aside::CallStatus => call_status = true,
+                    Aside::End => end_of_response = true,
+                    Aside::Read => {}
+                },
             }
         }
-        if !end_of_response && !call_status && !stopped {
+        if !end_of_response && !call_status {
             // The data ended before the call's status: more packets follow
             // (execute_plsql reads the next one and parses again).
             return Err(Error::BufferUnderflow { needed: 1, available: 0 });
@@ -4625,11 +4578,19 @@ impl Connection {
         // Skip data flags
         buf.skip(2)?;
 
-        // Read message type
-        let msg_type = buf.read_u8()?;
+        // The error (4), and what may stand before it (jnana patch 50): a
+        // shared server puts a piggyback there.
+        let mut msg_type = buf.read_u8()?;
+        while msg_type != MessageType::Error as u8 {
+            if msg_type == MessageType::Parameter as u8 {
+                self.parse_return_parameters(&mut buf)?;
+            } else if read_aside(msg_type, &mut buf)? == Aside::End {
+                return Err(Error::Protocol("Oracle's error response ended without the error".to_string()));
+            }
+            msg_type = buf.read_u8()?;
+        }
 
-        // Check for error message type (4)
-        if msg_type == MessageType::Error as u8 {
+        {
             // Parse error info per Python's _process_error_info
             let _call_status = buf.read_ub4()?;  // end of call status
             buf.skip_ub2()?;  // end to end seq#
@@ -4716,12 +4677,6 @@ impl Connection {
                 message: error_msg.unwrap_or_else(|| format!("ORA-{:05}", error_num)),
             });
         }
-
-        // If not an error message type, return generic error
-        Err(Error::Protocol(format!(
-            "Expected error message type 4, got {}",
-            msg_type
-        )))
     }
 
     /// Parse DML response to extract rows affected
@@ -4769,13 +4724,6 @@ impl Connection {
                     self.parse_return_parameters(&mut buf)?;
                 }
 
-                // Status (9) - call status
-                x if x == MessageType::Status as u8 => {
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    call_status = true;
-                }
-
                 // BitVector (21)
                 21 => {
                     let _num_columns_sent = buf.read_ub2()?;
@@ -4795,20 +4743,11 @@ impl Connection {
                     }
                 }
 
-                // End of Response (29) - explicit end marker
-                29 => {
-                    end_of_response = true;
-                }
-
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
-                _ => {
-                    // Unknown message type - continue processing
-                }
+                other => match read_aside(other, &mut buf)? {
+                    Aside::CallStatus => call_status = true,
+                    Aside::End => end_of_response = true,
+                    Aside::Read => {}
+                },
             }
         }
 
@@ -5486,15 +5425,10 @@ impl Connection {
                     }
                 }
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
-                }
-
-                // Skip other message types
-                _ => {
-                    // Try to skip unknown messages
-                    continue;
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        break;
+                    }
                 }
             }
         }
@@ -5611,7 +5545,7 @@ impl Connection {
         }
 
         // Parse response to check for errors
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator, false);
         inner.answered(parsed)
     }
 
@@ -5714,7 +5648,7 @@ impl Connection {
         }
 
         // Parse response to check for errors
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator, true);
         inner.answered(parsed)
     }
 
@@ -5813,12 +5747,18 @@ impl Connection {
                     }
                 }
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
+                // What follows the locator (its amount) isn't read above.
+                other if locator_bytes.is_some() && other != MessageType::ServerSidePiggyback as u8 => {
+                    if other == MessageType::EndOfResponse as u8 {
+                        break;
+                    }
                 }
 
-                _ => continue,
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        break;
+                    }
+                }
             }
         }
 
@@ -5915,7 +5855,7 @@ impl Connection {
             return inner.answered(parsed);
         }
 
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator, true);
         inner.answered(parsed)
     }
 
@@ -5952,7 +5892,7 @@ impl Connection {
             return inner.answered(parsed);
         }
 
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator, false);
         inner.answered(parsed)
     }
 
@@ -6053,20 +5993,21 @@ impl Connection {
                     }
                 }
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        break;
+                    }
                 }
-
-                _ => continue,
             }
         }
 
         Ok(bool_result)
     }
 
-    /// Parse a simple LOB operation response (write, trim)
-    fn parse_lob_simple_response(&self, payload: &[u8], locator: &LobLocator) -> Result<()> {
+    /// Parse a simple LOB operation response (write, trim, a BFILE's open
+    /// and close). `amount_follows`: the request sent an amount, so the
+    /// answer's locator is followed by one.
+    fn parse_lob_simple_response(&self, payload: &[u8], locator: &LobLocator, amount_follows: bool) -> Result<()> {
         use crate::buffer::ReadBuffer;
 
         let mut buf = ReadBuffer::from_slice(payload);
@@ -6080,8 +6021,9 @@ impl Connection {
                 x if x == MessageType::Parameter as u8 => {
                     let locator_len = locator.locator_bytes().len();
                     buf.skip(locator_len)?;
-                    // After locator, there may be amount (ub8) if send_amount was true
-                    // We just skip any remaining bytes until we hit Error or EndOfResponse
+                    if amount_follows {
+                        buf.read_ub8()?;
+                    }
                 }
 
                 // Error/Status message (4) - code 0 means success
@@ -6094,12 +6036,11 @@ impl Connection {
                     }
                 }
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        break;
+                    }
                 }
-
-                _ => continue,
             }
         }
 
@@ -6136,12 +6077,11 @@ impl Connection {
                     }
                 }
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        break;
+                    }
                 }
-
-                _ => continue,
             }
         }
 
@@ -6150,6 +6090,13 @@ impl Connection {
 
     /// Parse LOB error response
     fn parse_lob_error<T>(&self, buf: &mut crate::buffer::ReadBuffer) -> Result<T> {
+        // jnana patch 50: the message's type byte, and what may stand before
+        // it (it was read as the start of the error's fields).
+        let mut message = buf.read_u8()?;
+        while message != MessageType::Error as u8 {
+            read_aside(message, buf)?;
+            message = buf.read_u8()?;
+        }
         // Try to extract error info
         if let Ok((code, msg, _)) = self.parse_error_info(buf) {
             let message = msg.unwrap_or_else(|| "Unknown LOB error".to_string());
@@ -6528,9 +6475,40 @@ fn skip_warning(buf: &mut ReadBuffer) -> Result<()> {
     Ok(())
 }
 
-/// jnana patch 40: a message the row parsers don't know.
-fn unknown_message(message: u8) -> Error {
-    Error::Protocol(format!("Oracle's response holds a message ({message}) this driver can't read"))
+/// What [`read_aside`] read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Aside {
+    /// Nothing the caller has to act on.
+    Read,
+    /// The call's status (9).
+    CallStatus,
+    /// The end of the response (29).
+    End,
+}
+
+/// jnana patch 50: the one reader of the messages that may stand before or
+/// between a response's own, after their type byte: a server-side piggyback
+/// (23; a shared server sends one with most answers), a status (9), a
+/// warning (15), flush-out-binds (19), the end of the response (29) and a
+/// token (33). Every response parser gives it what it doesn't read itself;
+/// any other type is [`Error::UnknownMessage`].
+pub(crate) fn read_aside(message: u8, buf: &mut ReadBuffer) -> Result<Aside> {
+    match message {
+        x if x == MessageType::ServerSidePiggyback as u8 => skip_server_side_piggyback(buf)?,
+        x if x == MessageType::Status as u8 => {
+            buf.read_ub4()?; // call status
+            buf.read_ub2()?; // end-to-end sequence number
+            return Ok(Aside::CallStatus);
+        }
+        x if x == MessageType::Warning as u8 => skip_warning(buf)?,
+        x if x == MessageType::FlushOutBinds as u8 => {}
+        x if x == MessageType::Token as u8 => {
+            buf.read_ub8()?;
+        }
+        x if x == MessageType::EndOfResponse as u8 => return Ok(Aside::End),
+        other => return Err(Error::UnknownMessage(other)),
+    }
+    Ok(Aside::Read)
 }
 
 /// Skips a server-side piggyback message (type 23) after its type byte
@@ -6884,12 +6862,107 @@ mod tests {
         let (conn, mut server) = stand_in().await;
         let served = tokio::spawn(async move {
             read_request(&mut server).await;
-            server.write_all(&answer(&[99])).await.unwrap();
+            server.write_all(&answer(&[MessageType::EndOfResponse as u8])).await.unwrap();
             server
         });
         assert!(conn.execute("UPDATE t SET a = 1", &[]).await.is_err());
         assert!(conn.is_closed());
         served.await.unwrap();
+    }
+
+    /// A server-side piggyback (23) with nothing to it: TRACE_EVENT.
+    const PIGGYBACK: [u8; 2] = [MessageType::ServerSidePiggyback as u8, 3];
+
+    /// An error message (4) saying ORA-00942, as a server before 20c sends it.
+    fn missing_table() -> Vec<u8> {
+        // Call status, sequence, row, error number, two array errors,
+        // cursor, position; six single bytes; the rowid's five; OS error,
+        // statement, call, padding, iterations; no oerrdd, no batch errors.
+        let mut m = vec![MessageType::Error as u8];
+        m.extend([0; 8 + 6 + 5 + 5 + 4]);
+        m.extend([2, 0x03, 0xAE, 0]); // the error number, the row count
+        let text = b"ORA-00942: table or view does not exist";
+        m.push(text.len() as u8);
+        m.extend_from_slice(text);
+        m
+    }
+
+    // jnana patch 50: what a shared server sends.
+    #[tokio::test]
+    async fn test_a_piggyback_before_the_status_or_the_error_is_read_past() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&[&PIGGYBACK[..], &DONE[..]].concat())).await.unwrap();
+            // An error behind a MARKER: BREAK, the client's RESET, RESET,
+            // then the piggyback and the error.
+            read_request(&mut server).await;
+            server.write_all(&marker(1)).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&marker(2)).await.unwrap();
+            server.write_all(&answer(&[&PIGGYBACK[..], &missing_table()[..]].concat())).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&DONE)).await.unwrap();
+            server
+        });
+        conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
+        let error = conn.query("SELECT * FROM nothing", &[]).await.unwrap_err();
+        assert!(matches!(error, Error::OracleError { code: 942, .. }), "{error}");
+        assert!(!conn.is_closed());
+        conn.execute("UPDATE t SET a = 2", &[]).await.unwrap();
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_an_unknown_message_fails_the_statement_and_keeps_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&[99])).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&DONE)).await.unwrap();
+            server
+        });
+        let error = conn.execute("UPDATE t SET a = 1", &[]).await.unwrap_err();
+        assert!(matches!(error, Error::UnknownMessage(99)), "{error}");
+        assert!(!conn.is_closed());
+        conn.execute("UPDATE t SET a = 2", &[]).await.unwrap();
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_an_unknown_message_with_more_to_come_cuts_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            // A full packet with no end flag: where it ends isn't known.
+            let mut full = vec![0u8; 8200];
+            full[0] = 99;
+            server.write_all(&answer(&full)).await.unwrap();
+            server
+        });
+        assert!(conn.execute("UPDATE t SET a = 1", &[]).await.is_err());
+        assert!(conn.is_closed());
+        served.await.unwrap();
+    }
+
+    #[test]
+    fn test_the_messages_that_may_stand_between() {
+        for (message, body, read) in [
+            (9u8, &[0u8, 0][..], Aside::CallStatus),
+            (15, &[0, 0, 0][..], Aside::Read),
+            (19, &[][..], Aside::Read),
+            (23, &[3][..], Aside::Read),
+            (29, &[][..], Aside::End),
+            (33, &[0][..], Aside::Read),
+        ] {
+            let data = [body, &[77]].concat();
+            let mut buf = ReadBuffer::from_slice(&data);
+            assert_eq!(read_aside(message, &mut buf).unwrap(), read, "message {message}");
+            assert_eq!(buf.remaining_slice(), &[77], "message {message}");
+        }
+        let unknown = read_aside(99, &mut ReadBuffer::from_slice(&[]));
+        assert!(matches!(unknown, Err(Error::UnknownMessage(99))));
     }
 
     /// A MARKER packet of `kind` (1 BREAK, 2 RESET).

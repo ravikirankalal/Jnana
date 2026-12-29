@@ -106,9 +106,10 @@ fn cancel_path_verified(break_usable: bool) -> bool {
 pub(crate) enum Target {
     Pid(i32),
     Thread(u64),
-    /// `sid,serial`; empty when unknown. (A break goes on the user
-    /// session's own socket instead.)
-    OracleSidSerial(String),
+    /// `sid,serial` as read at connect, empty when unknown, and the session's
+    /// audsid, by which the lane reads them again before a cancel. (A break
+    /// goes on the user session's own socket instead.)
+    OracleSidSerial(String, Option<u64>),
 }
 
 /// Why a cancel did not reach the server.
@@ -423,12 +424,12 @@ impl ControlLane {
         let sql = match target {
             Target::Pid(pid) => format!("SELECT pg_cancel_backend({pid})"),
             Target::Thread(id) => format!("KILL QUERY {id}"),
-            Target::OracleSidSerial(s) if s.is_empty() => {
+            Target::OracleSidSerial(s, _) if s.is_empty() => {
                 let user = to.profile.user.clone();
                 return Err(CancelError::Unavailable(CancelUnavailable::SessionIdUnknown { user }));
             }
             // Oracle 18c+; requires ALTER SYSTEM.
-            Target::OracleSidSerial(s) => format!("ALTER SYSTEM CANCEL SQL '{s}'"),
+            Target::OracleSidSerial(s, _) => crate::engine::oracle::cancel_statement(s),
         };
         // A lane found dead (by its ping or a cancel) was emptied: reopen.
         if !reopened && self.conn.lock().await.is_none() {
@@ -441,8 +442,30 @@ impl ControlLane {
                 }
             }
         }
-        let started = Instant::now();
+        let mut sql = sql;
         let mut conn = self.conn.lock().await;
+        // Oracle: the session's sid and serial as they are now (a shared
+        // server's aren't always what it said at connect). Where the user
+        // may not read V$SESSION, what it said then.
+        if let Target::OracleSidSerial(known, Some(audsid)) = target
+            && let Some(c) = conn.as_mut()
+        {
+            let ask = crate::engine::oracle::session_lookup(*audsid);
+            let asked = Instant::now();
+            let answer = tokio::time::timeout(LANE_IO, c.texts(&ask)).await;
+            match answer {
+                Ok(Ok(rows)) => {
+                    tracer.record(Origin::Internal, &ask, asked, Ok(format!("{} row(s)", rows.len())));
+                    sql = crate::engine::oracle::cancel_statement(crate::engine::oracle::session_now(known, &rows));
+                }
+                Ok(Err(e)) => tracer.record(Origin::Internal, &ask, asked, Err(e)),
+                Err(_) => {
+                    conn.take();
+                    return Err(CancelError::Failed(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())));
+                }
+            }
+        }
+        let started = Instant::now();
         if !still() {
             return Err(CancelError::NotRunning);
         }
@@ -469,6 +492,10 @@ impl ControlLane {
             started,
             r.clone().map(|signalled| if signalled { "cancel requested" } else { "nothing to cancel" }.into()),
         );
+        let r = r.map_err(|e| match target {
+            Target::OracleSidSerial(..) => crate::engine::oracle::cancel_refused(&e),
+            _ => e,
+        });
         if !r.map_err(CancelError::Failed)? {
             return Err(CancelError::NotRunning);
         }

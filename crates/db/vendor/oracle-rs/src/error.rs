@@ -39,6 +39,12 @@ pub enum Error {
     #[error("server protocol version {0} not supported (minimum: {1})")]
     ProtocolVersionNotSupported(u16, u16),
 
+    /// jnana patch 50: a response holds a message type this driver doesn't
+    /// know. The statement it answers has no known outcome; the session
+    /// goes on where the response was read to its end.
+    #[error("Oracle's response to this statement holds a message ({0}) this driver can't read: what the statement did isn't known")]
+    UnknownMessage(u8),
+
     /// General protocol error
     #[error("protocol error: {0}")]
     Protocol(String),

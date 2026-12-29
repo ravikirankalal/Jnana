@@ -80,6 +80,19 @@ fn code_that_could_change_something_says_why() {
 }
 
 #[test]
+fn what_commits_in_a_package_is_told_of_the_package() {
+    use jnana_db::unproven::words_of;
+    assert_eq!(
+        words_of("lp.clean", &object("LP", "PACKAGE"), &Opaque::Commits),
+        "lp.clean: its package LP commits by itself in places, which read-only doesn’t stop."
+    );
+    assert_eq!(words_of("f", &object("F", "FUNCTION"), &Opaque::Commits), words("f", &Opaque::Commits));
+    // Another schema's package, listed, is looked at.
+    let catalog = [code("LAB", "LP", "PACKAGE")];
+    assert!(matches!(oracle("SELECT lab.lp.clean() FROM dual", &catalog), Judgement::Look(_)));
+}
+
+#[test]
 fn a_remembered_answer_does_not_outlive_a_change() {
     let stamp = |name: &str, kind: &str, changed: &str| Stamp { owner: "APP".into(), name: name.into(), kind: kind.into(), changed: changed.into() };
     let reached = vec![("APP".to_string(), "PKG".to_string())];

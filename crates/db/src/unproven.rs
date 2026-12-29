@@ -179,6 +179,21 @@ pub fn words(written: &str, opaque: &Opaque) -> String {
     }
 }
 
+/// [`words`] for a call that reached `object`: what commits in a package is
+/// not told of the one member the statement calls, which may be harmless.
+pub fn words_of(written: &str, object: &Object, opaque: &Opaque) -> String {
+    if object.kind == "PACKAGE" && *opaque == Opaque::Commits {
+        return format!("{written}: its package {} commits by itself in places, which read-only doesn’t stop.", object.name);
+    }
+    words(written, opaque)
+}
+
+/// Why `stmt`, a read by its words, can't be one whatever code the user has:
+/// what needs no dictionary.
+pub(crate) fn by_words_alone(stmt: &str, engine: Engine) -> Option<String> {
+    by_words(stmt, engine, &chains(stmt, engine))
+}
+
 /// A name as a text writes it: `a.b.c`, and whether `(` follows.
 struct Chain {
     /// As the dictionary stores them (upper case on Oracle, lower on
@@ -359,9 +374,10 @@ pub fn judge(stmt: &str, engine: Engine, schema: &str, catalog: &[UserCode]) -> 
             for c in &chains {
                 match reaches(c, schema, catalog) {
                     Some(code) => found.push(Reached { written: c.written.clone(), object: object(code) }),
-                    // `alias.column.method()`: an object type's method.
+                    // `alias.column.method()`: an object type's method. Or a
+                    // package of a schema this user may not see.
                     None if c.called && c.parts.len() > 2 && supplied(&c.parts) != Some(true) => {
-                        return Judgement::Write(words(&c.written, &Opaque::Unseen("a method of an object".into())));
+                        return Judgement::Write(words(&c.written, &Opaque::Unseen("a method of an object, or code you can’t see".into())));
                     }
                     None => {}
                 }

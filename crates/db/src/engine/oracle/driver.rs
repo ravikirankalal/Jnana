@@ -34,6 +34,9 @@ pub struct OraSession {
     /// `sid,serial` for the control lane (see `control`); empty when the serial
     /// could not be read (DBMS_DEBUG_JDWP not available).
     sid_serial: String,
+    /// The session's auditing id (`V$SESSION.AUDSID`), by which the control
+    /// lane finds it again before a cancel; `None` where there is none.
+    audsid: Option<u64>,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
     /// How to open another connection, for the time zone regions' names, and
@@ -322,27 +325,29 @@ impl OraSession {
         // cannot read: that cost every connect a logged ORA-00942. The fallback
         // is for databases that revoked the package from PUBLIC.
         let sql = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'),
-       DBMS_DEBUG_JDWP.CURRENT_SESSION_SERIAL
+       DBMS_DEBUG_JDWP.CURRENT_SESSION_SERIAL, SYS_CONTEXT('USERENV', 'SESSIONID')
 FROM dual";
         let started = Instant::now();
-        let (db, user, sid, serial) = match session.query(sql, &[]).await {
+        let (db, user, sid, serial, audsid) = match session.query(sql, &[]).await {
             Ok(r) => {
                 tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
                 let row = r.rows.first();
                 let g = |i| row.and_then(|r| r.get(i)).filter(|v| !v.is_null()).map(|v| v.to_string()).unwrap_or_default();
-                (g(0), g(1), g(2), g(3))
+                (g(0), g(1), g(2), g(3), g(4))
             }
             Err(e) => {
                 tracer.record(Origin::Internal, sql, started, Err(describe_error(&e)));
-                let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID') FROM dual";
+                let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'), SYS_CONTEXT('USERENV', 'SESSIONID') FROM dual";
                 let started = Instant::now();
                 let r = session.query(fallback, &[]).await.map_err(|e| anyhow!(describe_error(&e)))?;
                 tracer.record(Origin::Internal, fallback, started, Ok("1 row".into()));
                 let row = r.rows.first();
                 let g = |i| row.and_then(|r| r.get(i)).map(|v| v.to_string()).unwrap_or_default();
-                (g(0), g(1), g(2), String::new())
+                (g(0), g(1), g(2), String::new(), g(3))
             }
         };
+        // 0 is every internal session's: it finds nothing.
+        let audsid = audsid.parse::<u64>().ok().filter(|n| *n != 0);
         let server = session.server_info().await;
         // The driver leaves its version empty: read it from the server
         // (PRODUCT_COMPONENT_VERSION is PUBLIC), so the major version that
@@ -377,6 +382,7 @@ FROM dual";
         let backend = Self {
             session,
             sid_serial,
+            audsid,
             running: AtomicBool::new(false),
             again: (p.clone(), ep.clone()),
             regions: tokio::sync::OnceCell::new(),
@@ -776,7 +782,7 @@ impl crate::engine::SessionDriver for OraSession {
     }
 
     fn target(&self) -> crate::control::Target {
-        crate::control::Target::OracleSidSerial(self.sid_serial().to_string())
+        crate::control::Target::OracleSidSerial(self.sid_serial().to_string(), self.audsid)
     }
 
     fn is_cut(&self) -> bool {

@@ -396,3 +396,14 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     names can only be reached by the tunnel's last hop. The caller gives the
     address to connect to in their place, one for each connection, or says
     why there is none; TLS and the connect data are unchanged.
+50. **What stands between a response's messages** (`connection.rs`,
+    `read_aside` and every response parser; `messages/auth.rs`; `error.rs`).
+    A shared server puts a server-side piggyback (23) before most answers,
+    errors included: an ordinary ORA-00942 read as "Expected error message
+    type 4, got 23" and the connection was given up. One reader now takes the
+    piggyback, status (9), warning (15), flush-out-binds (19), end of response
+    (29) and token (33) wherever a response is read. Any other type is
+    `Error::UnknownMessage` in every parser (batch, DML, PL/SQL and LOB ones
+    skipped it byte by byte or stopped without a word); the connection is kept
+    when the response's last packet was read. Not yet verified against a
+    server.
