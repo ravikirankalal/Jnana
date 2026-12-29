@@ -149,13 +149,18 @@ fn live_lab_results_fetch_in_time() {
         return;
     }
     block_on(async {
-        let mut slow = time_tables(Engine::Postgres, &LAB, "lab.").await;
-        // MariaDB and Oracle: only once their lab seeds are applied (the
-        // grants in dev/seed_lab_*_grant.sql are the user's to run).
+        // Each only once its lab seed is applied (the grants in
+        // dev/seed_lab_*_grant.sql are the user's to run).
+        let mut slow = Vec::new();
+        if lab_exists_postgres().await {
+            slow.extend(time_tables(Engine::Postgres, &LAB, "lab.").await);
+        } else {
+            eprintln!("skipped PostgreSQL: timing needs the lab seed (dev/seed_lab_postgres.sql).");
+        }
         if lab_exists_mysql().await {
             slow.extend(time_tables(Engine::MySql, &LAB, "").await);
         } else {
-            eprintln!("skipped MariaDB: no `lab` database (dev/seed_lab_mysql_grant.sql, then dev/seed_lab_mysql.sql)");
+            eprintln!("skipped MariaDB and MySQL: timing needs the lab seed (dev/seed_lab_mysql_grant.sql, then dev/seed_lab_mysql.sql, or dev/seed_lab_mysql8.sql for MySQL).");
         }
         if lab_exists_oracle().await {
             slow.extend(time_tables(Engine::Oracle, &LAB, "lab.").await);
@@ -166,10 +171,35 @@ fn live_lab_results_fetch_in_time() {
     });
 }
 
+/// Whether `count` (one row, one value) finds all four lab tables.
+async fn lab_has_tables(engine: Engine, count: &str) -> bool {
+    let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(10), Connection::open(profile(engine), ActivityLog::default())).await
+    else {
+        return false;
+    };
+    let Ok(t) = conn.open_terminal(Borrower(9103), &ConsoleDefaults::native(engine)).await else { return false };
+    let (r, _) = run(&t, count).await;
+    let found = matches!(&r.outcome, Outcome::Rows(rs) if rs.cell(0, 0) == Some("4"));
+    drop(t);
+    conn.close().await;
+    found
+}
+
+async fn lab_exists_postgres() -> bool {
+    lab_has_tables(
+        Engine::Postgres,
+        "select count(*) from pg_tables where schemaname = 'lab' and tablename in ('cart_lines', 'reviews', 'catalog_items', 'payments')",
+    )
+    .await
+}
+
 async fn lab_exists_mysql() -> bool {
-    tokio::time::timeout(Duration::from_secs(10), Connection::open(profile(Engine::MySql), ActivityLog::default()))
-        .await
-        .is_ok_and(|c| c.is_ok())
+    lab_has_tables(
+        Engine::MySql,
+        "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'lab' \
+         AND TABLE_NAME IN ('cart_lines', 'reviews', 'catalog_items', 'payments')",
+    )
+    .await
 }
 
 async fn lab_exists_oracle() -> bool {

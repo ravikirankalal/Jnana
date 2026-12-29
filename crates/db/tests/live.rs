@@ -2197,7 +2197,15 @@ fn live_mysql_read_only_and_confirm_commits() {
         let admin = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
         scratch(&admin, Engine::MySql, "jnana_my").await;
         let _ = step("drop f", admin.run_script("DROP FUNCTION IF EXISTS jnana_my_f", 0, RunRequest::default())).await;
-        apply(&admin, "CREATE FUNCTION jnana_my_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_my VALUES (9, 9); RETURN 1; END").await;
+        let made = apply(&admin, "CREATE FUNCTION jnana_my_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_my VALUES (9, 9); RETURN 1; END").await;
+        // With binary logging on (MySQL's default), a function that writes
+        // may only be created by SUPER or where the server trusts creators.
+        let function = !matches!(&made.outcome, Outcome::Error(e) if e.contains("1419"));
+        if function {
+            assert!(!matches!(made.outcome, Outcome::Error(_)), "{made:?}");
+        } else {
+            eprintln!("skipped the writing function: this server needs log_bin_trust_function_creators = 1 (or SUPER) to create one.");
+        }
 
         // Read-only.
         let mut p = profile(Engine::MySql);
@@ -2205,8 +2213,10 @@ fn live_mysql_read_only_and_confirm_commits() {
         let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
         let var = mysql_read_only_var(&conn);
         assert_eq!(count(&conn, var).await, "1");
-        let r = one(&conn, "SELECT jnana_my_f()", 10).await;
-        assert!(error(&r).contains("1792"), "{r:?}");
+        if function {
+            let r = one(&conn, "SELECT jnana_my_f()", 10).await;
+            assert!(error(&r).contains("1792"), "{r:?}");
+        }
         assert_eq!(refusal(gated(&conn, "/*!50000 DELETE FROM jnana_my */").await), RefuseReason::ReadOnly);
         step("reconnect", conn.reconnect()).await.expect("reconnect");
         assert_eq!(count(&conn, var).await, "1");
@@ -2228,7 +2238,9 @@ fn live_mysql_read_only_and_confirm_commits() {
             other => panic!("{other:?}"),
         }
         step("close", conn.close()).await;
-        apply(&admin, "DROP FUNCTION jnana_my_f").await;
+        if function {
+            apply(&admin, "DROP FUNCTION jnana_my_f").await;
+        }
         apply(&admin, "DROP TABLE jnana_my").await;
         step("close", admin.close()).await;
     });
