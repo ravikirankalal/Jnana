@@ -64,3 +64,6 @@ keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "
 # The in-process SSH server of the tunnel tests needs a host key; the same
 # rand russh already builds.
 rand = { version = "0.10", features = ["thread_rng"] }
+# The data type check reads back what export writes (tests/types_live.rs). A
+# dev-only cycle: jnana-query itself depends on this crate.
+jnana-query = { path = "../query" }

@@ -4565,6 +4565,7 @@ dependencies = [
  "chrono",
  "dirs 7.0.0",
  "futures",
+ "jnana-query",
  "jnana-report",
  "keyring",
  "libc",
