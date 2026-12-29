@@ -4,10 +4,7 @@
 //! Not here: the case's computer and checks (`first.rs`). Each states what is
 //! right, whether or not the app does it yet.
 
-use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::json;
@@ -17,8 +14,12 @@ use crate::app::CallError;
 use crate::ctx::{Step, Stop, expect, failed};
 use crate::databases::Database;
 use crate::first_home::folders;
+use crate::stand_in::Server;
 
-pub const CASES: [&str; 16] = [
+pub const CASES: [&str; 19] = [
+    "stranger-listens",
+    "proxy-listens",
+    "nobody-listens",
     "wrong-login",
     "no-password-x4",
     "old-passwords",
@@ -41,62 +42,23 @@ fn io(what: &str) -> impl Fn(std::io::Error) -> Stop + '_ {
     move |e| failed(what, e.to_string())
 }
 
-/// A PostgreSQL that turns every password away, counting what reaches it.
-struct Server {
-    port: u16,
-    connections: Arc<AtomicUsize>,
-    sign_ins: Arc<AtomicUsize>,
+/// The name a stand-in takes to pass for a database server: the app contacts
+/// by itself only what listens under such a name (`found/listening.rs`).
+const DATABASE: &str = "postgres";
+
+fn stand_in(case: &Case, name: &str, port: u16) -> Step<Server> {
+    Server::start(&case.dir, name, port).map_err(|e| failed("a stand-in server", format!("{e:#}")))
 }
 
-impl Server {
-    /// Listens on `port` of 127.0.0.1; 0 for any.
-    fn on(port: u16) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", port))?;
-        let server = Self { port: listener.local_addr()?.port(), connections: Arc::default(), sign_ins: Arc::default() };
-        let (connections, sign_ins) = (server.connections.clone(), server.sign_ins.clone());
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                connections.fetch_add(1, Ordering::SeqCst);
-                let sign_ins = sign_ins.clone();
-                std::thread::spawn(move || {
-                    loop {
-                        let mut length = [0u8; 4];
-                        if stream.read_exact(&mut length).is_err() {
-                            return;
-                        }
-                        let mut body = vec![0u8; (u32::from_be_bytes(length) as usize).saturating_sub(4).min(4096)];
-                        if stream.read_exact(&mut body).is_err() {
-                            return;
-                        }
-                        // An SSLRequest: no TLS here.
-                        if body == [0x04, 0xD2, 0x16, 0x2F] {
-                            let _ = stream.write_all(b"N");
-                            continue;
-                        }
-                        // A start-up message (protocol 3.0): a sign-in.
-                        if body.starts_with(&[0, 3, 0, 0]) {
-                            sign_ins.fetch_add(1, Ordering::SeqCst);
-                        }
-                        let fields = "SFATAL\0VFATAL\0C28P01\0Mpassword authentication failed\0\0";
-                        let mut reply = vec![b'E'];
-                        reply.extend((fields.len() as u32 + 4).to_be_bytes());
-                        reply.extend(fields.as_bytes());
-                        let _ = stream.write_all(&reply);
-                        return;
-                    }
-                });
-            }
-        });
-        Ok(server)
-    }
-
-    fn connections(&self) -> usize {
-        self.connections.load(Ordering::SeqCst)
-    }
-
-    fn sign_ins(&self) -> usize {
-        self.sign_ins.load(Ordering::SeqCst)
-    }
+/// A found server where something that is no database listens: listed, and
+/// never contacted.
+fn left_alone(case: &mut Case, listener: &str) -> Step {
+    let server = stand_in(case, listener, 0)?;
+    case.write("code/x/.env", format!("DATABASE_URL=postgres://app:fixture-pw@127.0.0.1:{}/shop\n", server.port))?;
+    case.start()?;
+    case.settle()?;
+    one_found(case)?;
+    expect(server.connections() == 0, "no connection to it", format!("{} connections, {} sign-ins", server.connections(), server.sign_ins()))
 }
 
 /// One found connection, however many places know it.
@@ -126,10 +88,22 @@ const TNS: &str = "SALES =\n  (DESCRIPTION =\n    (ADDRESS = (PROTOCOL = TCP)(HO
 
 pub fn run(case: &mut Case, name: &str) -> Step {
     match name {
+        "stranger-listens" => left_alone(case, "jnana-stranger"),
+        // As the cloud's proxy is called: the system cuts the name short.
+        "proxy-listens" => left_alone(case, "cloud-sql-proxy.linux.amd64"),
+        "nobody-listens" => {
+            let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(io("a port"))?.port();
+            case.write("code/x/.env", format!("DATABASE_URL=postgres://app:fixture-pw@127.0.0.1:{port}/shop\n"))?;
+            case.start()?;
+            case.settle()?;
+            let found = one_found(case)?;
+            let said = &found["origin"]["last_sign_in"];
+            expect(said.is_null(), "no sign-in", said)
+        }
         "wrong-login" => {
-            let server = match Server::on(15432) {
+            let server = match Server::start(&case.dir, DATABASE, 15432) {
                 Ok(server) => server,
-                Err(e) => return Err(Stop::NotPossible(format!("port 15432 is taken: {e}"))),
+                Err(e) => return Err(Stop::NotPossible(format!("port 15432 is taken: {e:#}"))),
             };
             case.write("code/x/.env", "DATABASE_URL=postgres://a:b@127.0.0.1:15432/x\n")?;
             case.start()?;
@@ -138,7 +112,7 @@ pub fn run(case: &mut Case, name: &str) -> Step {
             expect(server.sign_ins() == 1, "one sign-in", server.sign_ins())
         }
         "no-password-x4" => {
-            let server = Server::on(0).map_err(io("a stand-in server"))?;
+            let server = stand_in(case, DATABASE, 0)?;
             case.write("code/x/.env", format!("DATABASE_URL=postgres://app@127.0.0.1:{}/shop\n", server.port))?;
             for _ in 0..4 {
                 case.start()?;
@@ -148,7 +122,7 @@ pub fn run(case: &mut Case, name: &str) -> Step {
             expect(server.sign_ins() <= 1, "at most one sign-in in four starts", server.sign_ins())
         }
         "old-passwords" => {
-            let server = Server::on(0).map_err(io("a stand-in server"))?;
+            let server = stand_in(case, DATABASE, 0)?;
             let port = server.port;
             case.write(folders().pgpass, format!("127.0.0.1:{port}:shop:app:old-one\n"))?;
             case.write(".pg_service.conf", format!("[shop]\nhost=127.0.0.1\nport={port}\ndbname=shop\nuser=app\npassword=old-two\n"))?;
@@ -159,7 +133,7 @@ pub fn run(case: &mut Case, name: &str) -> Step {
             expect(server.sign_ins() <= 1, "at most one try", server.sign_ins())
         }
         "pgpass-refused" => {
-            let server = Server::on(0).map_err(io("a stand-in server"))?;
+            let server = stand_in(case, DATABASE, 0)?;
             case.write(folders().pgpass, format!("127.0.0.1:{}:shop:app:wrong\n", server.port))?;
             case.start()?;
             case.settle()?;
@@ -238,7 +212,8 @@ pub fn run(case: &mut Case, name: &str) -> Step {
 }
 
 /// Two found servers that don't answer; "Check again" on one knocks there
-/// alone, and never signs in.
+/// alone, and never signs in. The button is pressed: ↵ on the row connects,
+/// which signs in because the user asks.
 fn check_again(case: &mut Case) -> Step {
     let free = || TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(io("a port"));
     let (a, b) = (free()?, free()?);
@@ -247,14 +222,21 @@ fn check_again(case: &mut Case) -> Step {
     }
     case.start()?;
     case.settle()?;
-    let a = Server::on(a).map_err(io("a stand-in server"))?;
-    let b = Server::on(b).map_err(io("a stand-in server"))?;
-    // The find field lights the row it names; ↵ does the row's one action.
-    case.enter("far_a")?;
+    let a = stand_in(case, DATABASE, a)?;
+    let b = stand_in(case, DATABASE, b)?;
+    let app = case.app.as_mut().ok_or_else(|| failed("a running app", "none"))?;
+    // The first of the two rows' buttons.
+    match app.call("click", json!({ "label": "Check again" }), Duration::from_secs(10)) {
+        Ok(_) => {}
+        Err(CallError::Tool(why)) => return Err(Stop::NotPossible(format!("the button can't be pressed here: {why}"))),
+        Err(e) => return Err(failed("click to answer", e.to_string())),
+    }
     std::thread::sleep(Duration::from_secs(3));
     case.answers()?;
-    let got = format!("{} and {} connections, {} sign-ins", a.connections(), b.connections(), a.sign_ins() + b.sign_ins());
-    expect(a.connections() == 1 && b.connections() == 0 && a.sign_ins() == 0, "one knock at the one asked for", got)
+    let mut knocked = [a.connections(), b.connections()];
+    knocked.sort_unstable();
+    let got = format!("{knocked:?} connections, {} sign-ins", a.sign_ins() + b.sign_ins());
+    expect(knocked == [0, 1] && a.sign_ins() + b.sign_ins() == 0, "one knock, at one server, and no sign-in", got)
 }
 
 /// pgAdmin's database in WAL mode, held open by a writer: read, and its folder

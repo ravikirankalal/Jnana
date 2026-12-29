@@ -20,6 +20,8 @@ pub enum DriverEdit {
     /// `condition` the check).
     AddKey { kind: String, columns: Vec<String>, name: Option<String>, condition: Option<String> },
     DropKey { name: String },
+    /// The Discard button: the draft is the table again.
+    Discard,
     Apply,
 }
 
@@ -42,6 +44,10 @@ impl EditSchemaTab {
     pub fn driver_edit(&mut self, edit: DriverEdit, cx: &mut Context<Self>) -> Result<(), String> {
         if matches!(edit, DriverEdit::Apply) {
             self.press_apply(cx);
+            return Ok(());
+        }
+        if matches!(edit, DriverEdit::Discard) {
+            self.discard(cx);
             return Ok(());
         }
         if !self.editable() {
@@ -106,7 +112,7 @@ impl EditSchemaTab {
                     .ok_or_else(|| format!("no key or index {name}"))?;
                 self.change(cx, |draft| draft.drop_key(id));
             }
-            DriverEdit::Apply => {}
+            DriverEdit::Discard | DriverEdit::Apply => {}
         }
         Ok(())
     }

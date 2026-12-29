@@ -7,7 +7,8 @@
 //! app process and its socket (`app.rs`), a scenario's steps and waits
 //! (`ctx.rs`), the scenarios (`scenarios.rs`, `hangs.rs`), the numbers
 //! (`speed.rs`), the first use (`first.rs`, `first_home.rs`), the table
-//! (`report.rs`), pictures of the window (`shots.rs`).
+//! (`report.rs`), pictures of the window (`shots.rs`), the stand-in server
+//! (`stand_in.rs`).
 //!
 //! ```text
 //! cargo build -p jnana -p jnana-e2e
@@ -30,6 +31,7 @@ mod report;
 mod scenarios;
 mod shots;
 mod speed;
+mod stand_in;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -139,6 +141,15 @@ fn run() -> anyhow::Result<bool> {
 }
 
 fn main() -> ExitCode {
+    // A copy of this program started as a stand-in server does only that.
+    let mut words = std::env::args().skip(1);
+    if words.next().as_deref() == Some(stand_in::ARGUMENT) {
+        let (port, log) = (words.next().and_then(|p| p.parse::<u16>().ok()), words.next().map(PathBuf::from));
+        return match port.zip(log).map(|(port, log)| stand_in::serve(port, &log)) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

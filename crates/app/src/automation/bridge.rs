@@ -358,7 +358,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_schema",
-            "description": "Acts on the Edit schema tab in front as its sheets do. action: read, add_column (name, type), change_column (column; name, type, nullable), drop_column (column), add_key (kind primary|unique|index|check; columns, name, condition), add_index (columns, name), drop_key (name), apply (the ⌘↵ key: the first one shows What runs, the next sends; a question it asks is left to the user). Returns changes, statements, script, question, blocked, applying, said, reviewed.",
+            "description": "Acts on the Edit schema tab in front as its sheets do. action: read, add_column (name, type), change_column (column; name, type, nullable), drop_column (column), add_key (kind primary|unique|index|check; columns, name, condition), add_index (columns, name), drop_key (name), discard, apply (the ⌘↵ key: the first one shows What runs, the next sends; a question it asks is left to the user). Returns changes, statements, script, question, blocked, applying, said, reviewed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

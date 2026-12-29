@@ -91,7 +91,7 @@ impl Home {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, bytes)?;
-        Ok(())
+        as_its_tool_writes(&path)
     }
 
     /// Puts the fixture (a file or a folder) at `rel`.
@@ -108,6 +108,7 @@ impl Home {
                     std::fs::create_dir_all(parent)?;
                 }
                 std::fs::copy(from, to)?;
+                as_its_tool_writes(to)?;
             }
             Ok(())
         }
@@ -186,6 +187,17 @@ impl Home {
             other => anyhow::bail!("no tool {other}"),
         }
     }
+}
+
+/// Password files are the user's alone, as the tools write them: a reader may
+/// pass over one that others can read.
+fn as_its_tool_writes(path: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if matches!(name, ".pgpass" | ".mylogin.cnf") {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn fixtures() -> PathBuf {

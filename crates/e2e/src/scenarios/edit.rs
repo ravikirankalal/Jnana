@@ -168,6 +168,8 @@ fn schema(ctx: &mut Ctx) -> Step {
         server_says(ctx, &count_of(&remark), "0")?;
         ctx.gap("Edit schema: the question before a column is dropped is answered by a click only");
     }
+    // Nothing is left to be asked about at a close or a quit.
+    ctx.call("edit_schema", json!({ "action": "discard" }))?;
     Ok(())
 }
 

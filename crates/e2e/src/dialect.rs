@@ -166,9 +166,10 @@ impl Dialect {
         }
     }
 
-    /// Ends a script's insert where the engine keeps it open.
+    /// Ends a script that writes: every write waits for a COMMIT, on every
+    /// database, and one left open would be asked about at quit.
     pub fn script_end(&self) -> &'static str {
-        if self.engine == Engine::Oracle { ";\nCOMMIT" } else { "" }
+        ";\nCOMMIT"
     }
 
     fn fill_rows(&self, table: &str) -> String {

@@ -452,7 +452,7 @@ fn typos(case: &mut Case, db: &Database) -> Step {
 
 /// One found server in a given state: listed once, with what became of the
 /// sign-in kept.
-fn found_server(case: &mut Case, db: &Database, port: u16, password: Option<&str>, kind: &str) -> Step {
+fn found_server(case: &mut Case, db: &Database, port: u16, password: Option<&str>, kind: Option<&str>) -> Step {
     let engine = match db.engine {
         Engine::Postgres => "postgres",
         Engine::MySql => "mysql",
@@ -468,7 +468,9 @@ fn found_server(case: &mut Case, db: &Database, port: u16, password: Option<&str
     let found = case.found();
     expect(found.len() == 1, "one found connection", found.len())?;
     let said = found[0].2["origin"]["last_sign_in"][0].clone();
-    expect(said == kind, format!("the sign-in kept as {kind}").as_str(), &said)?;
+    // None: nothing was contacted, so no sign-in is kept.
+    let as_expected = kind.map_or_else(|| said.is_null(), |kind| said == kind);
+    expect(as_expected, format!("the sign-in kept as {kind:?}").as_str(), &said)?;
     case.answers().map(|_| ())
 }
 
@@ -536,9 +538,11 @@ fn on_server(case: &mut Case, name: &str, db: &Database, side: &Side) -> Step {
     match name {
         "paste" => paste(&case.bin.clone(), &case.dir.clone(), db),
         "typos" => typos(case, db),
-        "switched-off" => found_server(case, db, 1, Some(&db.password), "unreachable"),
-        "refused" => found_server(case, db, db.port, Some("not-the-password"), "refused"),
-        "asks" => found_server(case, db, db.port, None, "no_password"),
+        // Nobody listens: known without contact, so no sign-in is tried (the
+        // row says "Not answering", which only the window shows).
+        "switched-off" => found_server(case, db, 1, Some(&db.password), None),
+        "refused" => found_server(case, db, db.port, Some("not-the-password"), Some("refused")),
+        "asks" => found_server(case, db, db.port, None, Some("no_password")),
         "empty-database" => empty_database(case, db, side),
         "first-run" => first_run(case, db, side),
         "read-only-open" => {
@@ -589,6 +593,7 @@ fn record(report: &mut Report, name: &str, column: &str, bin: &Path, run: impl F
 pub fn run(runtime: &Runtime, bin: &Path, databases: &[&Database], only: &[String], report: &mut Report) {
     report.gap("first use: whether the page has a next step is not read (no tool reads the start page off macOS)".into());
     report.gap("first use: a deleted connection staying deleted (Delete is in a row's right-click menu only)".into());
+    report.gap("first use: a row's \"Not answering\" words are not read (no tool reads the start page off macOS)".into());
     for name in names(only) {
         if SERVER_CASES.contains(&name.as_str()) {
             for db in databases {

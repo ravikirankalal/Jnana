@@ -56,8 +56,9 @@ pub(super) async fn edit_schema(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
             condition: text("condition"),
         }),
         "drop_key" => Some(DriverEdit::DropKey { name: required(args, "name")?.into() }),
+        "discard" => Some(DriverEdit::Discard),
         "apply" => Some(DriverEdit::Apply),
-        other => return Err(format!("action {other}: use read, add_column, change_column, drop_column, add_key, add_index, drop_key or apply")),
+        other => return Err(format!("action {other}: use read, add_column, change_column, drop_column, add_key, add_index, drop_key, discard or apply")),
     };
     let applying = matches!(edit, Some(DriverEdit::Apply));
     if let Some(edit) = edit {
