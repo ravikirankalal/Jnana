@@ -86,7 +86,7 @@ pub fn load_problem(table: &str, messages: &[Message]) -> Option<LoadProblem> {
                 // ([`crate::messages::for_unknown`]).
                 title: {
                     let told = m.detail.as_ref().map_or("", |d| d.title.as_str());
-                    [SessionEnd::Stop, SessionEnd::TimeLimit].iter().map(SessionEnd::cut).find(|cut| told.starts_with(cut)).unwrap_or("The connection was lost").into()
+                    [SessionEnd::Stop, SessionEnd::AgentStop(String::new()), SessionEnd::TimeLimit].iter().map(SessionEnd::cut).find(|cut| told.starts_with(cut)).unwrap_or("The connection was lost").into()
                 },
                 line: format!("{table} didn’t load · {}", at(m)),
                 error: body(m).or_else(|| Some(m.title.clone())),

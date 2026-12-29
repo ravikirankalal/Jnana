@@ -649,7 +649,7 @@ fn terminal_shortcuts() -> Vec<(&'static str, Box<dyn gpui_kit::Action>, Option<
         ("Show suggestions (terminal)", Box::new(t::SuggestOpen), prompt),
         ("Take the suggestion at the line’s end (terminal)", Box::new(t::SuggestRight), prompt),
         ("Take the whole suggestion (terminal)", Box::new(t::SuggestTakeAll), prompt),
-        ("Stop or clear (terminal)", Box::new(t::Interrupt), tab),
+        ("Cancel or clear (terminal)", Box::new(t::Interrupt), tab),
         ("Previous block (terminal)", Box::new(t::PrevBlock), tab),
         ("Next block (terminal)", Box::new(t::NextBlock), tab),
         ("Block menu (terminal)", Box::new(t::OpenBlockMenu), tab),

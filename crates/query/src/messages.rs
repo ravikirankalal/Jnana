@@ -475,10 +475,10 @@ mod tests {
         );
         let m = for_unknown("COMMIT", dropped, None, None, true);
         assert_eq!(m.detail.unwrap().title, "The connection dropped while COMMIT ran.");
-        // Stop closed it: said so, from why the session ended.
+        // Cancelling closed it: said so, from why the session ended.
         let stopped = jnana_db::commit_cut_by(Some(&jnana_db::SessionEnd::Stop));
         let m = for_unknown("COMMIT", stopped, None, None, false);
-        assert_eq!(m.detail.unwrap().title, "Stop closed the connection while COMMIT ran.");
+        assert_eq!(m.detail.unwrap().title, "Cancelling closed the connection while COMMIT ran.");
         let txn = jnana_db::TxnId::for_test(7);
         let rolled = InFlight::RolledBack { statement: "update t set a = 1".into(), txn };
         let m = for_unknown("update t set a = 1", dropped, Some(&rolled), Some((3, 42)), true);

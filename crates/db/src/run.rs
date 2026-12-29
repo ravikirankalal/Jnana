@@ -57,6 +57,8 @@ pub(crate) struct RunState {
     broke: Option<(RunId, std::time::Instant)>,
     /// A Stop was told that nothing can tell the server to stop `RunId`.
     told_cannot: Option<RunId>,
+    /// Who asked for the wait to be ended.
+    ended_by: Option<CancelledBy>,
     /// The wait for `RunId` was ended for that reason.
     given_up: Option<(RunId, crate::control::CancelUnavailable)>,
 }
@@ -321,6 +323,11 @@ impl RunShared {
         self.state.lock().given_up.as_ref().filter(|(r, _)| *r == run).map(|(_, why)| why.clone())
     }
 
+    /// Who asked for the wait to be ended, when a cancel did that.
+    pub(crate) fn ended_by(&self) -> Option<CancelledBy> {
+        self.state.lock().ended_by.clone()
+    }
+
     /// See [`RunState::broke`].
     pub(crate) fn broke(&self, run: RunId) -> bool {
         self.state.lock().broke(run)
@@ -551,6 +558,7 @@ impl RunCancel {
             if matches!(u, crate::control::CancelUnavailable::LaneFailed { .. }) {
                 let running = self.shared.state.lock().running;
                 if let Some(run) = running {
+                    self.shared.state.lock().ended_by = by;
                     self.shared.stop_by(run, std::time::Instant::now());
                 }
                 return Err(CancelError::Unavailable(u));
@@ -567,6 +575,7 @@ impl RunCancel {
             let Some(run) = again else {
                 return Err(CancelError::Refused { why: u, costs: session.closing_costs() });
             };
+            self.shared.state.lock().ended_by = by;
             self.shared.give_up(run, u);
             return Ok(());
         }
@@ -575,12 +584,15 @@ impl RunCancel {
             if s.running.is_none() {
                 return Err(CancelError::NotRunning);
             }
-            match s.cancel(true, by) {
+            match s.cancel(true, by.clone()) {
                 Some(run) => run,
                 // Already requested for this statement. A second Stop ends
                 // the wait for a break nothing answered.
                 None => {
                     let ended = s.second_stop(std::time::Instant::now());
+                    if ended {
+                        s.ended_by = by;
+                    }
                     drop(s);
                     if ended {
                         self.shared.stop.notify_waiters();

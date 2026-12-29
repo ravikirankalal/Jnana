@@ -752,7 +752,7 @@ fn the_band_says_what_ended_the_session(cx: &mut TestAppContext) {
     db.fail_next("commit", EditFailureKind::CommitUnknown, "early eof");
     click(&mut vcx, "edit-commit");
     let words = label(&mut vcx, "edit-band-words");
-    assert!(words.contains("Stop closed the connection during COMMIT"), "{words}");
+    assert!(words.contains("Cancelling closed the connection during COMMIT"), "{words}");
 }
 
 /// A table tab whose first `lost` reads find the session gone before they are

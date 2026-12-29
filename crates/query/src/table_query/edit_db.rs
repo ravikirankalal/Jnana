@@ -83,7 +83,7 @@ impl EditDb for SessionDb {
             match session.stop_edits(txn).await {
                 Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
                 // The band's button, which Esc presses too.
-                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.naming("“Stop and roll back”"), change: None, end: None }),
+                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.naming("“Cancel and roll back”"), change: None, end: None }),
             }
         })
     }

@@ -486,7 +486,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                 Band::sub_header("ef-lock-band")
                     .tone(Tone::Warning)
                     .words("Waiting for a lock held by another session.", None)
-                    .child(Button::new("ef-lock-stop").outline().xsmall().flex_none().label("Stop and roll back"))
+                    .child(Button::new("ef-lock-stop").outline().xsmall().flex_none().label("Cancel and roll back"))
                     .into_any_element(),
             ],
             cx,

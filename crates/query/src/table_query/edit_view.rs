@@ -365,7 +365,7 @@ impl ResultsControls {
             let label = match act {
                 BandAct::AddAnyway(_) => "Add it anyway",
                 BandAct::DropWrong => "Drop it",
-                BandAct::Stop => "Stop and roll back",
+                BandAct::Stop => "Cancel and roll back",
                 BandAct::Reload => "Reload",
             };
             Button::new("edit-band-act").outline().xsmall().flex_none().label(label).on_click(cx.listener(move |this, _, window, cx| match act {

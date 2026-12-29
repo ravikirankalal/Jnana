@@ -103,7 +103,8 @@ fn a_closed_connection_is_said_plainly_and_the_drivers_words_are_details() {
 #[test]
 fn the_end_of_a_session_is_told_one_way() {
     for (end, cut, why) in [
-        (SessionEnd::Stop, "Stop closed the connection", "Stop closed it"),
+        (SessionEnd::Stop, "Cancelling closed the connection", "cancelling closed it"),
+        (SessionEnd::AgentStop("LedgerBot".into()), "An agent’s Stop closed the connection", "LedgerBot’s Stop closed it"),
         (SessionEnd::TimeLimit, "The time limit closed the connection", "the statement’s time limit closed it"),
         (SessionEnd::Closed, "The connection was closed", "it was closed"),
         (SessionEnd::LinkLost, "The network connection was lost", "the network connection was lost"),
@@ -117,7 +118,7 @@ fn the_end_of_a_session_is_told_one_way() {
     }
     let server = SessionEnd::Server(Some("FATAL 57P01: terminating connection".into()));
     assert_eq!(server.why(), "the server ended it: FATAL 57P01: terminating connection");
-    // Words that mention Stop don't make it Stop.
+    // Words that mention a stop don't make it one.
     let said = CommitUnknown { error: "Stopped waiting: …".into(), end: None }.to_string();
     assert!(said.starts_with("Outcome unknown. The connection dropped while COMMIT ran"), "{said}");
 }

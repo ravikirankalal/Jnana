@@ -9,9 +9,11 @@ use crate::{DbError, Engine};
 /// Why a server session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEnd {
-    /// Stop closed the connection: nothing could stop the statement on the
-    /// server, or the server didn't answer.
+    /// The person's cancelling closed the connection: nothing could cancel
+    /// the statement on the server, or the server didn't answer.
     Stop,
+    /// The same by an agent's Stop: the agent's name.
+    AgentStop(String),
     /// The statement's time limit closed it, the same way.
     TimeLimit,
     /// The person closed or disconnected it, or replaced it (Reconnect).
@@ -50,7 +52,8 @@ impl SessionEnd {
     /// "…, so the server rolled back".
     pub fn cut(&self) -> &'static str {
         match self {
-            SessionEnd::Stop => "Stop closed the connection",
+            SessionEnd::Stop => "Cancelling closed the connection",
+            SessionEnd::AgentStop(_) => "An agent’s Stop closed the connection",
             SessionEnd::TimeLimit => "The time limit closed the connection",
             SessionEnd::Closed => "The connection was closed",
             SessionEnd::UnknownCommit | SessionEnd::SetAside => "Jnana closed the connection",
@@ -63,7 +66,8 @@ impl SessionEnd {
     /// The end as it follows "the session was lost".
     pub fn why(&self) -> String {
         match self {
-            SessionEnd::Stop => "Stop closed it".into(),
+            SessionEnd::Stop => "cancelling closed it".into(),
+            SessionEnd::AgentStop(agent) => format!("{agent}’s Stop closed it"),
             SessionEnd::TimeLimit => "the statement’s time limit closed it".into(),
             SessionEnd::Closed => "it was closed".into(),
             SessionEnd::UnknownCommit => "Jnana closed it after a COMMIT whose outcome is unknown".into(),

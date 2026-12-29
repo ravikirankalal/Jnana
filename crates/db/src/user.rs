@@ -958,7 +958,7 @@ impl UserSession {
             });
             let _ = RUN.try_with(|r| r.statement_ended());
             let message = format!("Not run: {} didn’t answer, so the connection was closed.", self.profile().display_name());
-            return (StreamOutcome::Error(self.set_aside(message, session::SessionEnd::Stop)), Some(ErrorKind::SessionLost));
+            return (StreamOutcome::Error(self.set_aside(message, cancelled_end(stop.as_ref()))), Some(ErrorKind::SessionLost));
         }
         let exec = exec.flatten();
         let gave_up = exec.is_none();
@@ -1321,7 +1321,7 @@ impl UserSession {
                 said.note = in_flight.as_ref().map(crate::lost_note);
                 // Why, as far as it is known: said before the loss is.
                 let end = if gave_up {
-                    if timer_fired.load(Ordering::SeqCst) { session::SessionEnd::TimeLimit } else { session::SessionEnd::Stop }
+                    if timer_fired.load(Ordering::SeqCst) { session::SessionEnd::TimeLimit } else { cancelled_end(stop.as_ref()) }
                 } else if !self.shared.transport_alive() {
                     session::SessionEnd::LinkLost
                 } else {
@@ -1755,6 +1755,14 @@ fn commit_words(engine: Engine, verdict: CommitVerdict, error: &str) -> String {
         CommitVerdict::RolledBack if stopped => format!("{COMMIT_STOPPED}\n{error}"),
         CommitVerdict::RolledBack if engine == Engine::MySql => format!("The commit failed; the server rolled the changes back.\n{error}"),
         CommitVerdict::RolledBack | CommitVerdict::StillOpen => error.to_string(),
+    }
+}
+
+/// Why a session whose wait a cancel ended was lost: by whose.
+fn cancelled_end(run: Option<&Arc<crate::run::RunShared>>) -> session::SessionEnd {
+    match run.and_then(|r| r.ended_by()) {
+        Some(crate::CancelledBy::Agent(agent)) => session::SessionEnd::AgentStop(agent),
+        _ => session::SessionEnd::Stop,
     }
 }
 
