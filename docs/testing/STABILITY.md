@@ -52,6 +52,22 @@ Each round runs on one commit. It ends when its findings are fixed and the faili
 6. **Data safety.** Files that can't be read or written, a full disk, two windows, a crash in the middle of a write, an update from every alpha since 18.
 7. **On the Mac.** Everything above that Linux can't show: menus, Keychain, full screen, sleep, VoiceOver, installing and updating.
 
+## First use (the user's special focus)
+
+"There are many ways in which a new user could start using the app, and it should seamlessly start and scan existing connections and work, and never, especially never break for a new user." (29 Dec 2026)
+
+A first start is tried in every combination that makes a difference, each in a home folder made for it, with made-up settings of other tools. In every one: the window is there within 2 s, never empty, never stuck, never a crash; what was found is right and said truthfully; there is always one clear next step.
+
+| Part | Cases |
+|---|---|
+| How it was installed | the zip from a browser, opened from Downloads, moved to Applications, an update from an older alpha, two copies, a folder it can't write to |
+| What is on the computer | nothing; each of the tools we read, alone; all together; the same database in several; hundreds of connections; files that are broken, empty, locked, huge, from very old or very new versions, or in another language |
+| Where the server is | on this computer (installed, Homebrew, Docker, an app like Postgres.app or DBngin), switched off, another port, a socket only, behind SSH, behind a VPN that's off, in the cloud with TLS only |
+| Signing in | no password, saved elsewhere, asked for, wrong, expired, Keychain refused or ignored, a certificate, a user without rights |
+| What the person does | connects to what was found, pastes an address (every common form, with typing mistakes), fills in the form, picks a file with SQL, presses Esc, closes the window, quits in the middle of the search, does nothing |
+| The first minutes | the first query, the first table, an empty database, a database with 20,000 tables, the first mistake in SQL, the first edit and Commit, where is my result, quit and start again |
+| The Mac | light and dark, a small screen, a second screen, full screen, large text, reduced motion, Low Power Mode, VoiceOver, no network, macOS 11 to the newest, questions by macOS (Keychain, network, folders) at a moment when they make sense |
+
 ## Areas
 
 Connections and the first page · New connection, TLS, SSH · Database panel and search · Query tabs and files · Completion and formatting · Results: scroll, sort, filter, find, copy, export · Editing rows, commit and roll back · Table details · Foreign keys · Schema map · Edit schema · Terminal · Activity and history · ⌘K · Scripts · Preferences and themes · Agents · Transactions and Production safety · Restore after restart · Updates, reports, quitting
@@ -62,6 +78,7 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 - Every area has been driven on every database, with no open defect that loses data, runs something unasked, says something untrue, hangs, or crashes.
 - No action keeps the window from answering for more than 100 ms, and every wait can be cancelled or ends by itself.
 - The speed numbers of round 4 are written down here, and the release candidate is no slower.
+- Every first start in "First use" works, and the program repeats them before each release.
 - One week of the user's own daily use without a new serious defect.
 
 ## Decided by the user
