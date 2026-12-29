@@ -589,6 +589,30 @@ fn the_tab_lines_take_the_front_environment_colour(cx: &mut TestAppContext) {
     });
 }
 
+/// The Connections panel: "Production" stays whole and the name gives way;
+/// a narrow panel says "Prod", so that the name keeps its room.
+#[gpui_kit::test]
+fn a_narrow_connections_panel_shortens_the_environment_word(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let prod = add_prod(cx);
+    ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    let word = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.workspace.update(cx, |_, cx| cx.notify());
+        ui.look(cx, |w, _| {
+            let env = w.find(gpui_kit::ElementId::Name(format!("connections-page-conn-{prod}-env").into()));
+            assert_eq!(env.label(), Some("Production"), "always its full name for assistive technology");
+            env.bounds().size.width
+        })
+    };
+    cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(300.))));
+    let whole = word(&ui, cx);
+    cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(200.))));
+    let short = word(&ui, cx);
+    assert!(short < whole * 0.7, "{short:?} narrow, {whole:?} wide");
+    cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(300.))));
+}
+
 /// Board LN2: your own transaction, nobody waiting: header line 2 shows
 /// the ring and "Transaction open 0:00 · 1 write", no pause mark, no
 /// agent; narrow "Txn open"; a click brings its tab forward (the status

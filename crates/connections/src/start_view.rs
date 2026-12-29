@@ -15,7 +15,8 @@
 //!
 //! Children: `head.rs` (title), `scan_log.rs` (the scan and its places),
 //! `rows.rs` (one row, its state, words and menu), `order.rs` (the order and
-//! when it is taken).
+//! when it is taken), `trouble.rs` (what is told of connections that couldn't
+//! be read or saved).
 //!
 //! Not here: scanning and signing in (`crate::discovery`), and when the page
 //! shows over open tabs (the shell's `workspace/start_page.rs`).
@@ -24,6 +25,9 @@ mod head;
 mod order;
 mod rows;
 mod scan_log;
+mod trouble;
+
+pub use trouble::{status_words, trouble_count};
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
@@ -559,26 +563,30 @@ impl StartView {
             .into_any_element()
     }
 
-    /// Nothing found: the two ways to say where the database is.
-    fn render_nothing(&self, cx: &mut Context<Self>) -> AnyElement {
-        let none = if crate::discovery::scanning_off() {
-            format!("{LOOKING_OFF} {WAYS}")
-        } else {
-            format!("No databases found on this computer. {WAYS}")
-        };
+    /// Nothing found: the two ways to say where the database is. Where saved
+    /// connections couldn't be read (`told`), no word says there are none.
+    fn render_nothing(&self, told: bool, cx: &mut Context<Self>) -> AnyElement {
+        let none = (!told).then(|| {
+            if crate::discovery::scanning_off() {
+                format!("{LOOKING_OFF} {WAYS}")
+            } else {
+                format!("No databases found on this computer. {WAYS}")
+            }
+        });
+        let new = if told { new_connection().outline() } else { new_connection().primary() };
         let ways = h_flex()
             .w_full()
             .gap_2()
             .items_center()
             .child(Input::new(&self.paste).id("start-paste").flex_1().h(rems(2.)).aria_label("Paste a connection string"))
-            .child(new_connection().primary());
+            .child(new);
         let danger = cx.theme().danger;
         v_flex()
             .id("start-nothing")
             .test_support()
             .w_full()
             .gap(rems(0.75))
-            .child(Label::new(none).id("start-none").text_sm())
+            .children(none.map(|none| Label::new(none).id("start-none").text_sm()))
             .child(ways)
             .children(self.paste_error.clone().map(|e| Label::new(e).id("start-paste-error").text_xs().text_color(danger)))
             .into_any_element()
@@ -615,8 +623,12 @@ impl Render for StartView {
 
         self.keep_typing(window, cx);
         let mut parts = vec![head::title()];
+        // Over the list, because it is about the list.
+        let note = trouble::note(cx);
+        let told = note.is_some();
+        parts.extend(note);
         if Self::nothing(cx) {
-            parts.push(self.render_nothing(cx));
+            parts.push(self.render_nothing(told, cx));
         } else {
             parts.push(self.render_list(all, cx));
             parts.extend(self.saved_twice(cx));

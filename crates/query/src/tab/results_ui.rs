@@ -102,6 +102,13 @@ impl QueryTab {
         self.selected_table()
     }
 
+    /// Whether the last statement of the last run ended by a cancel someone
+    /// asked for, rather than failing: what a file run's `not_run` says of
+    /// the statements after it.
+    pub fn run_was_stopped(&self) -> bool {
+        self.outputs.last().is_some_and(|o| o.stopped)
+    }
+
     /// Each statement's output of the last run, as its receipt tells it, and
     /// which one is shown (read by the automation driver).
     pub fn output_receipts(&self, cx: &App) -> (Vec<OutputReceipt>, usize) {

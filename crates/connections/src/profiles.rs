@@ -3,7 +3,8 @@
 //! [`crate::ConnectionRegistry`] follows it through [`ProfileEvent`].
 //!
 //! Children: `list.rs` (the list and which profiles share a target),
-//! `merging.rs` (twins, merge, keep both, undo).
+//! `merging.rs` (twins, merge, keep both, undo), `trouble.rs` (what is wrong
+//! with the saved file, Try again, Hide).
 //!
 //! Not here: live sessions (`crate::model`).
 
@@ -38,6 +39,9 @@ const GROUPS_FILE: &str = "groups.txt";
 
 mod list;
 mod merging;
+mod trouble;
+#[cfg(test)]
+mod trouble_tests;
 use list::List;
 pub use merging::{OpenStateHook, PassOutcome};
 
@@ -125,6 +129,8 @@ pub struct ProfileStore {
     /// Saves run off the main thread too (the keychain item is written);
     /// a save older than one already written is dropped.
     saves: std::sync::Arc<SaveOrder>,
+    /// What is wrong with the files, and what the user hid of it.
+    told: trouble::Told,
     /// Phase 15: pairs the user kept both of, and merged ids (dropped ->
     /// kept), in `connection-links.json`.
     links: jnana_db::store::ConnectionLinks,
@@ -167,6 +173,12 @@ impl SaveOrder {
         *written = ticket;
         Some(save())
     }
+
+    /// Runs `read` while no save does.
+    fn alone<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        read()
+    }
 }
 
 /// What a connect needing a saved password says after the keychain
@@ -207,9 +219,15 @@ fn secret_clears(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<jnana_
 
 /// The saved profiles as the file has them, without the keychain (its
 /// secrets come later, from [`Store::load_profiles`] off the main thread).
-/// With passwords kept in the file they are already here.
+/// With passwords kept in the file they are already here. Empty when the file
+/// can't be read, which the store keeps a copy of before it writes over it.
 fn read_plain(store: &Store) -> Vec<ConnectionProfile> {
-    std::fs::read(store.connections_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    store.listed_profiles().unwrap_or_default()
+}
+
+/// What the user should know about the saved file, for `store_error`.
+fn file_notice(store: &Store) -> Option<SharedString> {
+    store.connections_notice().map(SharedString::from)
 }
 
 /// The full list once the keychain answered: an untouched profile is the
@@ -255,6 +273,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         profiles: profiles.into(),
         store: store.clone(),
         store_error: None,
+        told: Default::default(),
         deleted: Vec::new(),
         groups,
         folded,
@@ -274,6 +293,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         secret_clears: Vec::new(),
     };
     this.sync_groups();
+    this.settle();
     let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
     entity.update(cx, |this, cx| this.start_load(cx));
@@ -441,6 +461,7 @@ impl ProfileStore {
         self.profiles.retain(|p| p.id != id);
         self.session_passwords.remove(&id);
         self.forget_secrets.push(id);
+        self.told.removed.insert(id);
         self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
@@ -626,9 +647,13 @@ impl ProfileStore {
             return;
         }
         match std::fs::create_dir_all(store.dir()).and_then(|_| std::fs::write(store.dir().join(GROUPS_FILE), &text)) {
-            Ok(()) => self.groups_written = Some(text),
-            Err(e) => self.store_error = Some(format!("Couldn’t save groups: {e}").into()),
+            Ok(()) => {
+                self.groups_written = Some(text);
+                self.told.groups = None;
+            }
+            Err(e) => self.told.groups = Some(format!("Couldn’t save groups: {e}").into()),
         }
+        self.compose();
     }
 
     /// Deletes a profile as the user asked (Delete connection), keeping its
@@ -692,25 +717,27 @@ impl ProfileStore {
         // tunnel taken out): only these go; an empty copy in memory
         // never removes a saved one.
         let cleared = std::mem::take(&mut self.secret_clears);
+        // Whatever else the file holds stays: the window may not have it all.
+        let removed: std::collections::BTreeSet<Uuid> =
+            self.told.removed.iter().filter(|id| self.profile(**id).is_none()).copied().collect();
         let saves = self.saves.clone();
         let ticket = saves.ticket();
         let save = cx.background_spawn(async move {
             saves.write(ticket, || {
-                store.save_profiles_clearing(&profiles, &cleared)?;
-                // The profile is out of the file already: this removes only
-                // its keychain entries.
-                for id in forget {
-                    store.delete_profile(id)?;
-                }
-                anyhow::Ok(())
+                let result = store.save_profiles_keeping(&profiles, &cleared, &removed).and_then(|()| {
+                    // The profile is out of the file already: this removes
+                    // only its keychain entries.
+                    for id in &forget {
+                        store.delete_profile(*id)?;
+                    }
+                    Ok(())
+                });
+                (result, forget, cleared)
             })
         });
         cx.spawn(async move |this, cx| {
-            if let Some(result) = save.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.store_error = result.err().map(|e| format!("Couldn’t save connections: {e:#}").into());
-                    cx.notify();
-                });
+            if let Some((result, forget, cleared)) = save.await {
+                let _ = this.update(cx, |this, cx| this.saved(result, forget, cleared, cx));
             }
         })
         .detach();
@@ -736,10 +763,11 @@ impl ProfileStore {
             Err(e) => {
                 let why = format!("Couldn’t read saved connections: {e:#}");
                 self.load_error = Some(why.clone());
-                self.store_error = Some(why.into());
+                self.told.connections = Some(why.into());
             }
         }
         self.sync_groups();
+        self.settle();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
         // Phase 15b: at launch, once the secrets are in (the password pick
@@ -953,6 +981,35 @@ mod tests {
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].id, id);
         assert_eq!(read[0].name, "shop (renamed)");
+    }
+
+    /// An entry this version can't read shows nowhere, is written back by a
+    /// save, and stays told about.
+    #[gpui_kit::test]
+    fn an_unreadable_connection_is_told_about_after_a_save(cx: &mut TestAppContext) {
+        let store = temp_store();
+        let dir_store = store.clone();
+        let good = serde_json::to_value(named("shop", "db.internal", 5432)).expect("json");
+        let bad = serde_json::json!({ "id": Uuid::new_v4(), "engine": "made-up-engine" });
+        std::fs::write(store.connections_path(), serde_json::json!([good, bad]).to_string()).expect("written");
+        let profiles = cx.update(|cx| install(cx, Some(store)));
+        let told = "1 saved connection couldn't be read. It is kept in connections.json.";
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.profiles().len(), 1, "the good one, at once");
+            assert_eq!(s.store_error().map(|e| e.as_ref()), Some(told));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(named("new", "db.internal", 5433), cx)));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.profiles().len(), 2);
+            assert_eq!(s.store_error().map(|e| e.as_ref()), Some(told), "a save that worked says it still");
+        });
+        assert_eq!(dir_store.load_profiles().expect("reads").len(), 2);
+        let file: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(dir_store.connections_path()).expect("the file")).expect("a list");
+        assert!(file.contains(&bad));
     }
 
     #[gpui_kit::test]

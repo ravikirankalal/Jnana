@@ -22,6 +22,17 @@ pub fn environment_color(env: jnana_db::Environment, theme: &Theme) -> gpui_kit:
     }
 }
 
+/// The environment's word, shortened in a narrow panel (phase 21, decision
+/// 16): the warning stays whole and leaves the name its room.
+pub fn environment_word(env: jnana_db::Environment, narrow: bool) -> &'static str {
+    use jnana_db::Environment;
+    match (env, narrow) {
+        (Environment::Production, true) => "Prod",
+        (Environment::Staging, true) => "Stg",
+        (env, _) => env.label(),
+    }
+}
+
 /// The approved type: Inter for the interface, JetBrains Mono for SQL, data,
 /// identifiers and timings. Embedded so every platform draws the same letters
 /// (both under the SIL Open Font License; texts beside the files).

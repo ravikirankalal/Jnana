@@ -8,7 +8,8 @@
 //! many connections are saved. The item is read once per process and cached.
 //! `connections.json` stores the passwords empty. Without a usable keychain
 //! (e.g. a headless Linux box without a Secret Service) they stay in the file,
-//! which [`Store::password_storage`] reports so the UI can say so.
+//! which [`Store::password_storage`] reports so the UI can say so. An entry of
+//! it that can't be read is never dropped by a save (`connections_file`).
 //! [`PasswordSource::AskEachTime`] profiles store no password anywhere.
 //!
 //! Files are written atomically (temp file + rename) and, on Unix, with mode
@@ -21,15 +22,18 @@
 //! - `preferences`: the preferences types and the suggestion-key counts.
 //! - `pins_favorites`: the pinned result columns and the favourite tables.
 //! - `profiles`: the saved connections, their secrets, recent hosts and links.
+//! - `connections_file`: how `connections.json` is read and written.
 //! - [`vault`] (inline below): the one keychain item that holds every secret.
 //!
 //! Not here: what the connections do once loaded (`connect.rs`), the history
 //! database (`history/`).
 
+mod connections_file;
 mod pins_favorites;
 mod preferences;
 mod profiles;
 
+pub use connections_file::{ConnectionsTrouble, FileWhy};
 pub use pins_favorites::*;
 pub use preferences::*;
 pub use profiles::*;
@@ -91,6 +95,8 @@ pub struct Store {
     /// The secrets come from [`Store::with_secret_store`]: `JNANA_NO_KEYCHAIN`
     /// (which tests set for their whole process) does not apply to them.
     explicit_secrets: bool,
+    /// What could not be read of `connections.json`; shared by the clones.
+    file: std::sync::Arc<parking_lot::Mutex<connections_file::FileState>>,
 }
 
 /// Whether `JNANA_NO_KEYCHAIN=1` asks for File storage. Tests can say so
@@ -140,7 +146,7 @@ impl Store {
 
     /// A store at an explicit directory (created on first save).
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), passwords: Default::default(), vault: Vault::os(), explicit_secrets: false }
+        Self { dir: dir.into(), passwords: Default::default(), vault: Vault::os(), explicit_secrets: false, file: Default::default() }
     }
 
     /// Forces where passwords go instead of probing the keychain (tests, or a

@@ -436,6 +436,7 @@ pub struct ConnectionsPage {
     open: Vec<OpenConnection>,
     /// The start view is beside it: that page says when Jnana looked.
     beside_start: bool,
+    narrow: bool,
     selected: Option<Sel>,
     renaming: Option<(Renaming, Entity<InputState>)>,
     /// The row whose menu was opened last: its tooltip stays off.
@@ -501,6 +502,7 @@ impl ConnectionsPage {
             panel_filter,
             open: Vec::new(),
             beside_start: false,
+            narrow: false,
             selected: None,
             renaming: None,
             menu_row: None,
@@ -516,6 +518,16 @@ impl ConnectionsPage {
     pub fn set_open(&mut self, open: Vec<OpenConnection>, cx: &mut Context<Self>) {
         if open != self.open {
             self.open = open;
+            self.stale = true;
+            cx.notify();
+        }
+    }
+
+    /// Whether the panel is narrow (the shell says): its rows shorten the
+    /// environment's word and leave out the tab count, for the name.
+    pub fn set_narrow(&mut self, narrow: bool, cx: &mut Context<Self>) {
+        if self.narrow != narrow {
+            self.narrow = narrow;
             self.stale = true;
             cx.notify();
         }
@@ -866,7 +878,10 @@ impl ConnectionsPage {
                 Self::render_section("connections-page-section-open", "Open", Some(tabs_text(*tabs)), format!("Open connections, {}", tabs_text(*tabs)))
             }
             Line::AllHeader { connections, groups } => {
-                let meta = all_meta(*connections, *groups);
+                // What the list leaves out, or won't keep, is said where it
+                // is counted.
+                let trouble = jnana_connections::trouble_count(ProfileStore::global(cx).read(cx).trouble(), *connections);
+                let meta = trouble.unwrap_or_else(|| all_meta(*connections, *groups));
                 Self::render_section("connections-page-section-all", "All connections", Some(meta.clone()), format!("All connections, {meta}"))
             }
             Line::LooseHeader => Self::render_section("connections-page-section-loose", "No group", None, "In no group".to_string()),
@@ -1036,8 +1051,10 @@ impl ConnectionsPage {
             Place::Open { .. } => (0u8, None),
         };
         // Open's words, before the edge column; the state mark is the edge's.
+        // A narrow panel keeps its room for the name.
+        let narrow = self.narrow;
         let right: Option<AnyElement> = match place {
-            Place::Open { tabs, current } => Some(
+            Place::Open { tabs, current } if !narrow => Some(
                 h_flex()
                     .flex_none()
                     .gap_2()
@@ -1046,7 +1063,7 @@ impl ConnectionsPage {
                     .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
                     .into_any_element(),
             ),
-            Place::List { .. } => None,
+            _ => None,
         };
         // The right-edge column holds the state: the green dot of a live
         // session, else a warning (a mark, its words in the tooltip: the
@@ -1062,7 +1079,8 @@ impl ConnectionsPage {
             profile.environment.filter(|e| e.is_marked()).map(|e| format!(", {}", e.label())).unwrap_or_default(),
             if live { "connected" } else { "closed" }
         );
-        // The name first, the environment in its own colour after it, the
+        // The name first, the environment in its own colour after it (whole:
+        // a long name gives way, a warning doesn't), the
         // engine mark in the first mark column (its brand colour in every
         // state: open, selected or closed).
         let line = ListRow::new(format!("{element_id}-line"), name.clone())
@@ -1071,7 +1089,16 @@ impl ConnectionsPage {
             .leading(ObjectMark::engine(mark));
         let line = match (renaming, env) {
             (Some(input), _) => line.editing(Input::new(&input).xsmall()),
-            (None, Some(e)) => line.after_title(div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())),
+            (None, Some(e)) => line.after_title(
+                div()
+                    .id(ElementId::Name(format!("{element_id}-env").into()))
+                    .test_support()
+                    .aria_label(e.label())
+                    .flex_none()
+                    .text_xs()
+                    .text_color(env_color(e, theme))
+                    .child(jnana_ui::environment_word(e, narrow)),
+            ),
             (None, None) => line,
         };
         let line = match right {

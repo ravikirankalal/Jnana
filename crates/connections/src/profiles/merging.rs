@@ -135,6 +135,7 @@ impl ProfileStore {
         self.profiles.retain(|p| p.id != drop);
         // Its secrets go with it; Undo saves them again from `dropped`.
         self.forget_secrets.push(drop);
+        self.told.removed.insert(drop);
         self.sync_groups();
         self.persist(cx);
         let undo = MergeUndo { kept_before, kept_after, dropped, dropped_index, was_kept_both, history, automatic };
@@ -349,9 +350,8 @@ impl ProfileStore {
 
     fn save_links(&mut self) {
         let Some(store) = &self.store else { return };
-        if let Err(e) = store.save_links(&self.links) {
-            self.store_error = Some(format!("Couldn’t save connection links: {e}").into());
-        }
+        self.told.links = store.save_links(&self.links).err().map(|e| format!("Couldn’t save connection links: {e}").into());
+        self.compose();
     }
 }
 

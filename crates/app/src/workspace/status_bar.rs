@@ -69,6 +69,23 @@ impl Workspace {
         )
     }
 
+    /// Saved connections that couldn't be read or saved, in a few words while
+    /// the first page's note is out of sight; a press shows the page over the
+    /// tabs.
+    fn render_connections_trouble(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.start_view_showing() {
+            return None;
+        }
+        let (tone, words) = jnana_connections::status_words(ProfileStore::global(cx).read(cx).trouble()?);
+        let icon = if tone == jnana_ui::Tone::Danger { AppIcon::Error } else { AppIcon::Warning };
+        Some(
+            IconButton::labelled("status-connections", icon, words)
+                .tone(tone)
+                .on_click(cx.listener(|this, _, window, cx| this.show_start_page(window, cx)))
+                .into_any_element(),
+        )
+    }
+
     /// While Jnana looks for databases: a spinner, "Finding databases · 9 of
     /// 17 · 19 found" and a small bar (`ScanStrip`, compact); a click opens
     /// the palette at Connections, the progress at its top.
@@ -424,6 +441,10 @@ impl Workspace {
         }
         if let Some(status) = self.render_save_status(cx) {
             bar = bar.right(status);
+        }
+        // After a file's save, before the quiet hints.
+        if let Some(trouble) = self.render_connections_trouble(cx) {
+            bar = bar.right(trouble);
         }
         if let Some(note) = self.render_closed_note(cx) {
             bar = bar.right(note);

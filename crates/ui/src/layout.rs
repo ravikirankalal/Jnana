@@ -162,6 +162,12 @@ impl PaneLayout {
         size(self.sidebar_width)
     }
 
+    /// Whether the left panel is narrow (phase 21, decision 16; its minimum
+    /// is 188px): its lines shorten their words.
+    pub fn is_sidebar_narrow(&self) -> bool {
+        self.sidebar_width().is_some_and(|w| w < gpui_kit::px(220.))
+    }
+
     pub fn set_sidebar_width(&mut self, width: Pixels) {
         if let Some(w) = keep(width) {
             self.sidebar_width = Some(w);

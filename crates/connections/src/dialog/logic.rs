@@ -677,7 +677,8 @@ pub struct ErrorCopy {
     pub said: Option<(&'static str, String)>,
     /// The button beside it, with its label.
     pub fix: Option<(LogFix, String)>,
-    /// Unreachable: offer "Save without connecting".
+    /// Unreachable, or nothing listens there (the server may just be
+    /// switched off): offer "Save without connecting".
     pub offer_save: bool,
     /// The few words beside the failed step's name.
     pub detail: String,
@@ -741,7 +742,8 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
         _ => "The server said",
     };
     let said = (!own).then(|| (who, e.message.clone()));
-    ErrorCopy { place, page, title, body, said, fix, offer_save: unreachable, detail }
+    let offer_save = unreachable || matches!(e.kind, ConnectErrorKind::PortClosed { .. });
+    ErrorCopy { place, page, title, body, said, fix, offer_save, detail }
 }
 
 /// What "Copy details" puts on the clipboard: core's report, no password.
@@ -981,7 +983,7 @@ mod tests {
             Some(Fix::UsePort(5432)),
         );
         let c = error_copy(&e, &p);
-        assert_eq!((c.place, c.offer_save), (ErrorPlace::Host, false));
+        assert_eq!((c.place, c.offer_save), (ErrorPlace::Host, true), "it may just be switched off");
         assert_eq!(c.fix.map(|f| f.1).as_deref(), Some("Use port 5432 and retry"));
         let e = error(Stage::SignIn { user: "jnana".into() }, ConnectErrorKind::AuthFailed, "Rejected for user jnana.", "Check the password.", None);
         assert_eq!(error_copy(&e, &p).place, ErrorPlace::Password);

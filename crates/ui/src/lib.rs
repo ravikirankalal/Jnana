@@ -26,6 +26,8 @@ pub use popup_trigger::PopupTrigger;
 mod prefs;
 mod query_row;
 mod renamed;
+mod reveal;
+pub use reveal::reveal_label;
 pub mod sql_hl;
 mod suggest;
 pub mod system;
@@ -66,7 +68,7 @@ pub use suggest::{
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, BAR_CHEVRON, BAR_ICON, TAB_CLOSE_ICON, TAB_HEIGHT, TITLE_BAR_HEIGHT, TAB_ICON, TAB_INSET, TAB_LABEL_SIZE, TAB_STATE_SLOT, TAB_BORDER, TAB_CLOSE_ROOM, TAB_CLOSE_ROOM_MARKED, TAB_ICON_EXTENT, TabKind, TabMenuEntry,
     active_tab_line_color, bar_chevron_button, bar_icon_button, tab_close_button, tab_icon, tab_icon_box, tab_icon_size, bar_glyph_size, tab_kind_icon, tab_label, tab_line_env_color, tab_overflow_menu, tab_prefix, tab_state_slot, tab_suffix, tab_title_mark,
 };
-pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode, environment_color};
+pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode, environment_color, environment_word};
 
 /// The height of every header row that sits beside a tab bar: the kit's
 /// default tab bar is a fixed 32px (independent of the text size), so rows

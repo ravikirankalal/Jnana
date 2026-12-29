@@ -331,14 +331,12 @@ fn affected_title(verb: &str, n: u64, elapsed: Duration) -> String {
     }
 }
 
-/// The note after a script stopped at a failing statement.
-pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
+/// The note after a script stopped at a statement that failed, or, with
+/// `by_request`, that someone cancelled.
+pub fn script_stopped(ran: usize, total: usize, by_request: bool) -> Option<Message> {
     (ran < total).then(|| {
-        Message::new(
-            Tone::Info,
-            format!("Script stopped after statement {ran} of {total}"),
-            Some("Statements after the error were not sent.".into()),
-        )
+        let after = if by_request { crate::Unsent::Stopped.sentence().to_string() } else { "Statements after the error were not sent.".into() };
+        Message::new(Tone::Info, format!("Script stopped after statement {ran} of {total}"), Some(after))
     })
 }
 
@@ -376,10 +374,12 @@ mod tests {
 
     #[test]
     fn a_stopped_script_says_where_and_a_leading_comment_is_not_the_verb() {
-        let m = script_stopped(2, 5).expect("stopped early");
+        let m = script_stopped(2, 5, false).expect("stopped early");
         assert_eq!(m.title, "Script stopped after statement 2 of 5");
         assert_eq!(m.body.as_deref(), Some("Statements after the error were not sent."));
-        assert!(script_stopped(5, 5).is_none(), "a finished script has no note");
+        let m = script_stopped(2, 5, true).expect("stopped early");
+        assert_eq!(m.body.as_deref(), Some("Not sent: the run was stopped before its turn."));
+        assert!(script_stopped(5, 5, false).is_none(), "a finished script has no note");
         assert_eq!(verb("-- monthly\n/* v2 */ delete from t"), "DELETE");
         assert_eq!(verb("(select 1)"), "SELECT");
         assert_eq!(verb("   "), "Statement");

@@ -1327,6 +1327,34 @@ mod tests {
             assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![3, 4, 5], vec![3, 4, 5]));
         }
 
+        /// A statement cancelled by someone ends with an error that is no
+        /// failure: both sides say "stopped". The same error nobody asked
+        /// for (a server's own statement timeout) is a failure.
+        #[gpui_kit::test]
+        fn a_cancelled_statement_is_told_as_stopped_and_a_timeout_as_failed(cx: &mut TestAppContext) {
+            let (tab, mut vcx, _sent, _window) = file_tab(cx);
+            let cancelled = super::super::Ran {
+                statement: Some(0),
+                sql: String::new(),
+                elapsed_ms: 0,
+                body: "error",
+                rows: None,
+                affected: None,
+                error_text: Some("ERROR 57014".into()),
+                position: None,
+                result: None,
+                printed: None,
+            };
+            let all = FileRun { unsent: Some(2), ran: vec![cancelled.clone()], stopped: true, ..FileRun::default() };
+            assert_eq!(super::super::unsent_cause(&all, &[]), jnana_query::Unsent::Stopped);
+            let agent = agent_side(&tab, &mut vcx, &all);
+            assert!(agent.iter().all(|v| v["why"] == serde_json::json!("not sent: the file run was stopped before its turn")), "{agent:?}");
+            assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![2, 3, 4, 5], vec![2, 3, 4, 5]));
+
+            let timed_out = FileRun { unsent: Some(2), ran: vec![cancelled], ..FileRun::default() };
+            assert_eq!(super::super::unsent_cause(&timed_out, &[]), jnana_query::Unsent::Failed);
+        }
+
         /// What didn't run, as each side says it: the statement numbers
         /// (1-based) of the agent's `not_run`, and of the tab's "Not run"
         /// rows in its Activity, both in order.

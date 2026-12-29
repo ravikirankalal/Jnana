@@ -49,6 +49,9 @@ pub(super) struct FileRun {
     pub(super) sqlplus: Option<jnana_query::SqlPlusStop>,
     /// The user closed the tab (or disconnected) while this run went on.
     pub(super) left: Option<jnana_query::Left>,
+    /// The last statement run ended by a cancel someone asked for: its
+    /// error is no failure.
+    pub(super) stopped: bool,
     /// The tab opened its own question after all (statement, 1-based, and
     /// the user's answer): never expected, said as it happened.
     pub(super) dialog: Option<(usize, Asked)>,
@@ -74,6 +77,10 @@ impl FileRun {
     pub(super) fn add(&mut self, next: FileRun) {
         self.timed_out |= next.timed_out;
         let shown = next.ran.get(next.shown_ix).map(|r| r.statement);
+        // As the latest part that ran anything ended.
+        if !next.ran.is_empty() {
+            self.stopped = next.stopped;
+        }
         let mut fresh = Vec::new();
         for r in next.ran {
             if r.statement.is_none() || !self.ran.iter().any(|old| old.statement == r.statement) {
