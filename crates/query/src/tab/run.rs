@@ -468,6 +468,7 @@ impl QueryTab {
         self.rows_commit_unknown = false;
         self.outputs.clear();
         self.run_sent = 0;
+        self.table_unread = false;
         self.selected_output = 0;
         self.selected_set = 0;
         self.table_subscription = None;
@@ -602,6 +603,7 @@ impl QueryTab {
                 };
                 message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
                 if message.session_lost {
+                    self.table_unread |= !summary.sent && self.run_kind == Some(RunKind::Table) && self.run_by.is_none();
                     message.problem = Some(messages::Problem::Lost);
                 } else if summary.error_kind == Some(ErrorKind::Refused) {
                     message.problem = Some(messages::Problem::Refused);
@@ -968,6 +970,15 @@ impl QueryTab {
         self.after_run(cx);
         if next.is_none() {
             self.stmt_offset = 0;
+        }
+        // A table tab's own read that never left is sent again by itself,
+        // once, on the session the reconnect opened.
+        let unread = std::mem::take(&mut self.table_unread);
+        let again = unread && !self.table_reread && self.reconnects_itself(cx);
+        self.table_reread = again;
+        if again {
+            self.notice = None;
+            self.queue_table_run(window, cx);
         }
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();

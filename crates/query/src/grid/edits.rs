@@ -21,6 +21,8 @@ pub(crate) struct CellMark {
     /// server's, once the change has run).
     pub typed: Option<Option<String>>,
     pub look: EditLook,
+    /// Drawn as kept, and said differently: its COMMIT may have gone through.
+    pub unknown: bool,
 }
 
 /// Where a row's delete or insert stands.
@@ -32,6 +34,8 @@ pub(crate) enum RowState {
     /// Kept, in no transaction.
     NotRun,
     Refused,
+    /// Kept, and its COMMIT may or may not have gone through.
+    Unknown,
 }
 
 /// What is open over a whole row.

@@ -440,12 +440,12 @@ impl TableDelegate for ResultsGrid {
         let new_look = row_mark.and_then(|m| m.insert).filter(|_| self.is_given(r, c)).and_then(|state| match state {
             RowState::Ran => None,
             RowState::OnItsWay => Some(EditLook::OnItsWay),
-            RowState::NotRun => Some(EditLook::NotRun),
+            RowState::NotRun | RowState::Unknown => Some(EditLook::NotRun),
             RowState::Refused => Some(EditLook::Refused),
         });
         // A new row's value its column can't take, before anything is sent.
         let unfit = self.is_new(r)
-            && row_mark.is_none_or(|m| matches!(m.insert, None | Some(RowState::NotRun)))
+            && row_mark.is_none_or(|m| matches!(m.insert, None | Some(RowState::NotRun | RowState::Unknown)))
             && self.is_given(r, c)
             && self.misfit(c, self.cell(r, c)).is_some();
         // A deleted row's values are struck, whatever was open over them.
@@ -590,6 +590,8 @@ impl TableDelegate for ResultsGrid {
                 RowMark { delete: Some(RowState::Ran), .. } => Some("deleted, not committed"),
                 RowMark { delete: Some(RowState::OnItsWay), .. } => Some("delete on its way"),
                 RowMark { delete: Some(RowState::NotRun | RowState::Refused), .. } => Some("delete not run"),
+                RowMark { delete: Some(RowState::Unknown), .. } => Some("delete may or may not have committed"),
+                RowMark { insert: Some(RowState::Unknown), .. } => Some("new, may or may not have committed"),
                 RowMark { insert: Some(RowState::Ran), .. } => Some("new, not committed"),
                 _ if self.is_new(r) => Some("new, not run"),
                 _ => None,
@@ -619,6 +621,7 @@ impl TableDelegate for ResultsGrid {
                 let state = self.data_row(row_ix).and_then(|r| match self.mark(r, c) {
                     Some(mark) => Some(match mark.look {
                         EditLook::OnItsWay => "on its way",
+                        EditLook::NotRun if mark.unknown => "may or may not have committed",
                         EditLook::NotRun => "not run",
                         // A value the column can't take was never sent.
                         EditLook::Refused if mark.typed.as_ref().is_some_and(|v| self.misfit(c, v.as_deref()).is_some()) => "can’t be sent",

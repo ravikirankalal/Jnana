@@ -99,6 +99,7 @@ fn open_changes(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext)
                 PendingState::Ran => "ran",
                 PendingState::Running => "running",
                 PendingState::NotRun => "not run",
+                PendingState::Unknown => "unknown",
             };
             let value = |v: &Option<String>| v.clone().unwrap_or_else(|| "NULL".into());
             format!("{} {} {}>{} {state}", c.row.unwrap_or_default(), c.column.as_deref().unwrap_or(c.kind), value(&c.old), value(&c.new))
@@ -401,6 +402,19 @@ fn a_new_row_is_inserted_when_it_is_left(cx: &mut TestAppContext) {
     assert!(sent.len() == 2 && sent[1].starts_with("UPDATE") && sent[1].contains("id = 9"), "{sent:?}");
     click(&mut vcx, "edit-rollback");
     assert_eq!(shown(&controls, &mut vcx).len(), 3, "the new row goes");
+}
+
+#[gpui_kit::test]
+fn undoing_an_added_row_leaves_the_selection_on_a_row(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    click(&mut vcx, "edit-add-row");
+    type_in(&mut vcx, "9");
+    press(&mut vcx, "enter");
+    select(&tab, &mut vcx, 3, NAME);
+    press(&mut vcx, UNDO);
+    assert_eq!(shown(&controls, &mut vcx).len(), 3, "the added row is gone");
+    let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((2, NAME)));
 }
 
 #[gpui_kit::test]
@@ -723,7 +737,11 @@ fn a_lost_commit_offers_reload(cx: &mut TestAppContext) {
     click(&mut vcx, "edit-band-act");
     assert_eq!(runs(&tab, &mut vcx), before + 1);
     assert_eq!(db.statements().len(), sent, "reading sends no change");
-    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>A not run"]);
+    // The cell, and what an agent is told, say what the band says.
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>A unknown"]);
+    let grid = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    let cell = grid.read_with(&vcx, |t, cx| gpui_kit::component::table::TableDelegate::cell_label(t.delegate(), 0, NAME, cx));
+    assert!(cell.as_ref().is_some_and(|c| c.contains("may or may not have committed") && !c.contains("not run")), "{cell:?}");
 }
 
 #[gpui_kit::test]
@@ -735,6 +753,52 @@ fn the_band_says_what_ended_the_session(cx: &mut TestAppContext) {
     click(&mut vcx, "edit-commit");
     let words = label(&mut vcx, "edit-band-words");
     assert!(words.contains("Stop closed the connection during COMMIT"), "{words}");
+}
+
+/// A table tab whose first `lost` reads find the session gone before they are
+/// sent; the reads after them answer.
+fn opened_on_a_lost_session(cx: &mut TestAppContext, lost: usize) -> (Entity<QueryTab>, VisualTestContext) {
+    setup(cx);
+    let profile = ConnectionProfile::new(Engine::Oracle);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                    let asked = std::cell::Cell::new(0);
+                    tab.simulate(std::rc::Rc::new(move |script: &str, _, _| {
+                        asked.set(asked.get() + 1);
+                        Some(jnana_db::Gated::Ran(if asked.get() <= lost {
+                            super::test_support::not_sent(0, script)
+                        } else {
+                            rows(0, script, COLUMNS, &[&[Some("1"), Some("a"), Some("x")]], false)
+                        }))
+                    }));
+                    tab
+                })
+            })
+        })
+        .expect("open the test window");
+    let vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    (tab, vcx)
+}
+
+#[gpui_kit::test]
+fn a_table_read_never_sent_is_sent_again_after_the_reconnect(cx: &mut TestAppContext) {
+    let (tab, mut vcx) = opened_on_a_lost_session(cx, 1);
+    assert_eq!(runs(&tab, &mut vcx), 2);
+    let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+    assert_eq!(shown(&controls, &mut vcx), ["1,a,x"]);
+    assert_eq!(tab.read_with(&vcx, |t, _| t.session_notice().cloned()), None);
+}
+
+#[gpui_kit::test]
+fn a_table_read_is_sent_again_only_once(cx: &mut TestAppContext) {
+    let (tab, mut vcx) = opened_on_a_lost_session(cx, usize::MAX);
+    assert_eq!(runs(&tab, &mut vcx), 2);
 }
 
 /// ⌘Z (Ctrl elsewhere).

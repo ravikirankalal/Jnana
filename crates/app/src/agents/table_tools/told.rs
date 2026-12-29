@@ -107,6 +107,7 @@ pub(super) fn pending_json(changes: &[PendingChange], me: &str) -> Value {
                     PendingState::Ran => "ran",
                     PendingState::Running => "running",
                     PendingState::NotRun => "not_run",
+                    PendingState::Unknown => "unknown",
                 },
             });
             if let Some(id) = p.new_row {

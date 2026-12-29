@@ -721,6 +721,7 @@ impl ResultsControls {
                         ActionState::Open | ActionState::Wrong => None,
                         ActionState::Waiting | ActionState::Running => Some(RowState::OnItsWay),
                         ActionState::Ran => Some(RowState::Ran),
+                        ActionState::NotRun if action.unknown => Some(RowState::Unknown),
                         ActionState::NotRun => Some(RowState::NotRun),
                         ActionState::Failed => Some(RowState::Refused),
                     };
@@ -734,7 +735,7 @@ impl ResultsControls {
                                     ActionState::NotRun => (Some(value.clone()), EditLook::NotRun),
                                     ActionState::Failed | ActionState::Wrong => (Some(value.clone()), EditLook::Refused),
                                 };
-                                marks.insert((row, *column), CellMark { typed, look });
+                                marks.insert((row, *column), CellMark { typed, look, unknown: action.unknown });
                             }
                             Change::Delete { row } => {
                                 if let Some(row) = row_of(delegate, *row) {

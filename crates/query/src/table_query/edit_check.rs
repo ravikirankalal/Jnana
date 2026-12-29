@@ -113,6 +113,12 @@ impl ResultsControls {
                         this.meta_superseded = true;
                         TableMeta::Unknown
                     }
+                    // A read of ours, lost with a connection that may be
+                    // back already: the next render asks once more.
+                    Err(_) if !this.meta_asked_again => {
+                        this.meta_asked_again = true;
+                        TableMeta::Unknown
+                    }
                     Err(e) => TableMeta::Failed(e.to_string()),
                 };
                 cx.notify();

@@ -801,6 +801,11 @@ pub struct QueryTab {
     lost_temp: Vec<String>,
     /// Statements of the current (or last) run that reached the server.
     run_sent: usize,
+    /// The run's table query was never sent: the session was found lost.
+    table_unread: bool,
+    /// The table query on its way is the one sent again after that, so it is
+    /// not sent a third time.
+    table_reread: bool,
     /// Restored at launch: runs wait for the window to connect.
     held: bool,
     /// A restored table tab: its table query runs when the tab is first
@@ -1047,6 +1052,8 @@ impl QueryTab {
             lost_writes: None,
             lost_temp: Vec::new(),
             run_sent: 0,
+            table_unread: false,
+            table_reread: false,
             held: false,
             run_when_shown: false,
             table_run_queued: false,

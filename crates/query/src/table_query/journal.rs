@@ -90,6 +90,8 @@ pub(crate) struct Action {
     pub by: Option<Author>,
     /// It ran, an earlier change was undone, and it runs again.
     pub replay: bool,
+    /// It was in a COMMIT whose answer never came: it may be written.
+    pub unknown: bool,
 }
 
 impl Action {
@@ -224,7 +226,7 @@ impl Journal {
         let id = (!accepted.is_empty()).then(|| {
             self.last_id += 1;
             let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
-            self.actions.push(Action { id: self.last_id, changes: accepted, state, by, replay: false });
+            self.actions.push(Action { id: self.last_id, changes: accepted, state, by, replay: false, unknown: false });
             self.last_id
         });
         self.recount();
@@ -290,7 +292,7 @@ impl Journal {
         self.settle_stop();
         self.last_id += 1;
         let changes = vec![Change::Cell { row, column, value, was }];
-        self.actions.push(Action { id: self.last_id, changes, state: ActionState::Wrong, by: None, replay: false });
+        self.actions.push(Action { id: self.last_id, changes, state: ActionState::Wrong, by: None, replay: false, unknown: false });
         self.recount();
     }
 
@@ -316,7 +318,7 @@ impl Journal {
             return false;
         }
         self.last_id += 1;
-        self.actions.push(Action { id: self.last_id, changes: vec![Change::Insert { new_id }], state: ActionState::Open, by: None, replay: false });
+        self.actions.push(Action { id: self.last_id, changes: vec![Change::Insert { new_id }], state: ActionState::Open, by: None, replay: false, unknown: false });
         self.recount();
         true
     }
@@ -820,6 +822,7 @@ impl Journal {
         // A row still being typed, or a value never to be sent, was in no
         // transaction: it stays as it is.
         for action in self.actions.iter_mut().filter(|a| !matches!(a.state, ActionState::Open | ActionState::Wrong)) {
+            action.unknown |= stop.cause == StopCause::CommitUnknown && action.state == ActionState::Ran;
             action.state = if Some(action.id) == refused && stop.cause == StopCause::Refused { ActionState::Failed } else { ActionState::NotRun };
         }
         self.commit_upto = None;
@@ -861,6 +864,7 @@ impl Journal {
         self.stop = None;
         for action in self.actions.iter_mut().filter(|a| a.state.unsent() && !matches!(a.state, ActionState::Open | ActionState::Wrong)) {
             action.state = ActionState::Waiting;
+            action.unknown = false;
         }
         self.recount();
         true

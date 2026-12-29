@@ -198,6 +198,9 @@ impl ResultsControls {
                 .not_run(self.edits.journal.kept())
                 .on_again(act(|this, window, cx| this.run_edits_again(window, cx)))
                 .on_forget(act(|this, _, cx| this.forget_kept_edits(cx)));
+            if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::CommitUnknown) {
+                strip = strip.may_have_committed();
+            }
             if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::ConnectionLost) {
                 strip = strip.reconnects();
             }

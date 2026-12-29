@@ -370,6 +370,8 @@ pub enum PendingState {
     Running,
     /// Typed and kept, in no transaction.
     NotRun,
+    /// Kept, and its COMMIT may or may not have gone through.
+    Unknown,
 }
 
 /// One uncommitted change, for an agent.
@@ -581,6 +583,7 @@ impl ResultsControls {
             let state = match action.state {
                 ActionState::Ran => PendingState::Ran,
                 ActionState::Running | ActionState::Waiting => PendingState::Running,
+                _ if action.unknown => PendingState::Unknown,
                 _ => PendingState::NotRun,
             };
             let by = action.by.as_ref().map(|a| named(&a.note).to_string());
@@ -1161,6 +1164,7 @@ impl ResultsControls {
                 _ if line.committed => ((self.editing && actions.is_empty()).then(|| line.did.words(Tense::Committed))?, Some((MarkKind::Committed, "Committed"))),
                 (None, Some(action)) => match action.state {
                     ActionState::Ran => (line.did.words(Tense::Done), Some((MarkKind::Uncommitted, "Not committed"))),
+                    ActionState::NotRun if action.unknown => (line.did.words(Tense::Done), Some((MarkKind::Failed, "Outcome unknown"))),
                     ActionState::NotRun | ActionState::Failed => (line.did.words(Tense::Done), Some((MarkKind::NotRun, "Not run"))),
                     _ => (line.did.words(Tense::Sending), None),
                 },

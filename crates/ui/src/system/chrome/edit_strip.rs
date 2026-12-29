@@ -47,6 +47,7 @@ pub struct EditStrip {
     note: Option<(SharedString, Tone)>,
     hidden: usize,
     not_run: Option<usize>,
+    unknown: bool,
     reconnects: bool,
     committing: bool,
     narrow: bool,
@@ -84,6 +85,7 @@ impl EditStrip {
             note: None,
             hidden: 0,
             not_run: None,
+            unknown: false,
             reconnects: false,
             committing: false,
             narrow: false,
@@ -129,6 +131,19 @@ impl EditStrip {
     pub fn not_run(mut self, changes: usize) -> Self {
         self.not_run = Some(changes);
         self
+    }
+
+    /// The kept changes went with a COMMIT whose answer never came: the count
+    /// says they may have committed, never that they did not run.
+    pub fn may_have_committed(mut self) -> Self {
+        self.unknown = true;
+        self
+    }
+
+    fn kept_words(&self, changes: usize) -> String {
+        let noun = if changes == 1 { "change" } else { "changes" };
+        let state = if self.unknown { "may have committed" } else { "not run" };
+        format!("{changes} {noun} {state}")
     }
 
     /// The connection dropped: Run again brings it back first, and says so.
@@ -212,7 +227,7 @@ impl EditStrip {
             buttons += 2;
         }
         if let Some(n) = self.not_run {
-            words.extend([format!("{n} changes not run"), "Forget them".into(), if self.reconnects { "Reconnect and run again" } else { "Run again" }.into()]);
+            words.extend([self.kept_words(n), "Forget them".into(), if self.reconnects { "Reconnect and run again" } else { "Run again" }.into()]);
             buttons += 3;
             if self.on_rollback.is_some() {
                 words.push("Roll back".into());
@@ -260,7 +275,11 @@ impl RenderOnce for EditStrip {
         }
         if let Some(n) = self.not_run {
             end = end
-                .child(div().font_weight(FontWeight::MEDIUM).child(format!("{n} {} not run", if n == 1 { "change" } else { "changes" })))
+                .child({
+                    let words = self.kept_words(n);
+                    let said = words.clone();
+                    div().id(SharedString::from(format!("{id}-kept-words"))).test_support().role(Role::Label).aria_label(said).font_weight(FontWeight::MEDIUM).child(words)
+                })
                 .child(button(&id, "forget", &self.on_forget).ghost().label("Forget them"))
                 // While what ran before is still open, it can be rolled back.
                 .children(self.on_rollback.is_some().then(|| button(&id, "rollback", &self.on_rollback).ghost().label("Roll back")))
@@ -455,6 +474,21 @@ mod tests {
             harness::act(cx, window, |window, cx| window.click(click, cx));
         }
         assert_eq!(*said.borrow(), ["delete", "done", "rollback", "commit", "again", "forget", "rollback"], "nothing answers while it commits");
+    }
+
+    /// What a lost COMMIT took is never said to be not run.
+    #[gpui_kit::test]
+    fn kept_changes_say_whether_they_may_have_committed(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 900., 200., |_, _| {
+            v_flex()
+                .child(EditStrip::new("kept", "public.orders").not_run(1))
+                .child(EditStrip::new("lost", "public.orders").not_run(2).may_have_committed())
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("kept-kept-words").label(), Some("1 change not run"));
+            assert_eq!(window.find("lost-kept-words").label(), Some("2 changes may have committed"));
+        });
     }
 
     /// Where the words don't fit, the strip goes narrow by itself and keeps

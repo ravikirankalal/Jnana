@@ -244,6 +244,8 @@ pub struct ResultsControls {
     /// The last edit check was replaced in the metadata queue by another
     /// table tab's (it runs again when this tab is in front).
     meta_superseded: bool,
+    /// The edit check failed once and is being asked again.
+    meta_asked_again: bool,
     /// An agent's note under the grid (phase 9c): its name and the note.
     agent_note: Option<(String, String)>,
     /// The table query as an agent last set it (17l): while the bar still
@@ -321,6 +323,7 @@ impl ResultsControls {
             page_stopped: None,
             unread: None,
             meta_superseded: false,
+            meta_asked_again: false,
             agent_note: None,
             agent_set: None,
             stale: None,
@@ -379,6 +382,7 @@ impl ResultsControls {
         // again with the rows.
         if matches!(self.meta, TableMeta::Failed(_)) {
             self.meta = TableMeta::Unknown;
+            self.meta_asked_again = false;
         }
         self.applied = self.query.clone();
         self.ran = true;

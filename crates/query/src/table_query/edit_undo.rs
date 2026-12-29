@@ -177,9 +177,6 @@ impl ResultsControls {
     /// Takes the new rows `ids` out of the grid.
     pub(super) fn drop_rows(&mut self, ids: &[usize], cx: &mut Context<Self>) {
         let Some(grid) = self.edits.grid.clone().filter(|_| !ids.is_empty()) else { return };
-        grid.update(cx, |t, cx| {
-            t.delegate_mut().drop_new_rows(|id| !ids.contains(&id));
-            cx.notify();
-        });
+        grid.update(cx, |t, cx| ResultsGrid::drop_new_shown(t, |id| !ids.contains(&id), cx));
     }
 }

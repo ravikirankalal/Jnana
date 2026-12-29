@@ -367,7 +367,9 @@ impl QueryTab {
                     expanded: false,
                     replay: Replay::Idle,
                 });
-                if refused_run {
+                // A table tab's read is sent again by itself: there is
+                // nothing for the user to run again.
+                if refused_run && (manual || !self.is_table_tab()) {
                     self.note_reconnected(&name, cx);
                 }
             }
@@ -388,6 +390,15 @@ impl QueryTab {
             }
         }
         cx.notify();
+    }
+
+    /// Whether a lost session was replaced without the user's Reconnect:
+    /// not on a Manual profile, nor when the reconnect failed.
+    pub(super) fn reconnects_itself(&self, cx: &Context<Self>) -> bool {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let manual = self.connection(cx).and_then(|id| registry.profile(id)).is_some_and(|p| p.reconnect == ReconnectMode::Manual);
+        let link = self.session_key_or_primary(cx).and_then(|key| registry.user_session(key)).map(|s| s.snapshot().link);
+        !manual && !matches!(link, Some(jnana_db::Link::Lost | jnana_db::Link::Closed))
     }
 
     /// Why the tab's session ended, when one of its server sessions did.
