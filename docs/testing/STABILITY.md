@@ -147,7 +147,7 @@ States below: "in code" means written and read, not yet run; "fixed" means a tes
 | 10 | read | Timeout | MySQL | The statement timeout stops only SELECT | untrue | fixed |
 | 11 | read | Sign-in | MySQL 8+ | caching_sha2_password without TLS fails; MariaDB's ed25519 and parsec too | fails | the message says so; signing in that way is open |
 | 12 | read | Other | per database | Stale row counts (MySQL 8+), BEGIN ATOMIC split (PostgreSQL 14+), large values cut (Oracle, MySQL, MariaDB), no error position (all but PostgreSQL), cancel told as done (MySQL), escaped quotes in Edit schema (MySQL) | mixed | BEGIN ATOMIC and error position fixed; the others in code |
-| 13 | read | Frozen server | all | No time limit on quitting with open edits, COMMIT and ROLLBACK, catalog reads, the steps after sign-in, reconnecting, closing | hangs | in code |
+| 13 | read | Frozen server | all | No time limit on quitting with open edits, COMMIT and ROLLBACK, catalog reads, the steps after sign-in, reconnecting, closing | hangs | fixed; an Oracle user who may not cancel is finding 41 |
 | 14 | read | Large results | all | Sort, find and Raw work again over all rows with each arriving part, and on the main thread | slow | in code |
 | 15 | read | Terminal | all | Saves copy every block after each statement; blocks and `\watch` grow without limit; ten redraws a second while a statement runs | slow | in code |
 | 16 | read | ⌘K and ⌃R | all | History is read from disk while opening and on every key | slow | in code |
@@ -159,14 +159,46 @@ States below: "in code" means written and read, not yet run; "fixed" means a tes
 | 23 | first use | Addresses | all | Common addresses taken for Oracle or refused | rough edge | in code |
 | 24 | first use | First page and form | all | Eight places where a newcomer hesitates or misreads | rough edge | in code |
 | 26 | read | Agents | all | Agent steps (`agent_steps.rs`) grow without limit: a cap needs rows identified by something other than their position, which many places, some async, use today | slow | open |
-| 27 | types | Edit data | PostgreSQL | Editing a `char(n)` or `bit(n)` column cut the value to one character or bit, and such a key could find another row | wrong data | fixed in code (0c6b3c4b), to be tested |
+| 27 | types | Edit data | PostgreSQL | Editing a `char(n)` or `bit(n)` column cut the value to one character or bit, and such a key could find another row | wrong data | fixed (alpha.27) |
 | 28 | types | Filters and export | PostgreSQL, MySQL | Backslashes doubled or not by a fixed rule instead of the session's setting; `money`, `NaN` and enums with "int" in the name can't be filtered; "is" offered where a type has no `=` | wrong or refused | in code |
 | 25 | first use | Start | all | No message when the window can't open; no scratch tab and no reason when the data folder can't be written; ~/Documents read before it's needed | fails | in code |
 | 18 | read | Words and keys | all | Six choices: trying again, the results panel, showing rows and schema, looking for databases, stopping a connect, ⇧F10 | rough edge | in code (1 to 6) |
-| 29 | types | Edit data | MySQL, MariaDB | Text in a `_bin` collation that looks like `0x41` is taken for bytes: an edit writes `A`, a key finds the row `A` | wrong data | in code |
-| 30 | types | Results, Edit data | Oracle | `TIMESTAMP(7)` to `(9)` cut to six digits; as a key it could find another row | wrong data | in code |
-| 31 | types | Edit data | MySQL, MariaDB | A `TIMESTAMP` key in the hour that comes twice can mean another row | wrong data | in code: refused with the reason. A typed value, an exported INSERT or a filter can still mean the other moment |
+| 29 | types | Edit data | MySQL, MariaDB | Text in a `_bin` collation that looks like `0x41` is taken for bytes: an edit writes `A`, a key finds the row `A` | wrong data | fixed on the branch, not in alpha.27 |
+| 30 | types | Results, Edit data | Oracle | `TIMESTAMP(7)` to `(9)` cut to six digits; as a key it could find another row | wrong data | fixed |
+| 31 | types | Edit data | MySQL, MariaDB | A `TIMESTAMP` key in the hour that comes twice can mean another row | wrong data | fixed: refused with the reason. A typed value, an exported INSERT or a filter can still mean the other moment |
 | 32 | types | Results | all | Bytes over 512 cut with "…" and used as if whole | untrue | in code: whole within 64 MiB a result, else "not shown" |
 | 33 | types | Results | all | Long text (text, JSON, XML) has no limit in memory | slow | open: needs a mark per cell that a value isn't whole |
-| 34 | read | Safety | all | Writes taken for reads: `WITH … SELECT … INTO`, `EXPLAIN ANALYZE EXECUTE`, `#` in a MySQL name, numbers like `0x1E--`; `RESET MASTER` and `SET GLOBAL` for a read-only agent; a crash on `:année`; a needless question about WHERE | runs unasked | in code |
+| 34 | read | Safety | all | Writes taken for reads: `WITH … SELECT … INTO`, `EXPLAIN ANALYZE EXECUTE`, `#` in a MySQL name, numbers like `0x1E--`; `RESET MASTER` and `SET GLOBAL` for a read-only agent; a crash on `:année`; a needless question about WHERE | runs unasked | fixed |
 | 35 | read | Quit | all | Quitting during a COMMIT said that the changes roll back | untrue | in code |
+| 36 | types | Edit data | Oracle | A bound number below 0.1 with an odd count of zeros after its point was stored ten times too large (0.05 as 0.5), and as a key reached another row (a DELETE for 0.0005 removed 0.005). In every version up to alpha.27: 1,181 of 6,511 random numbers wrong | wrong data | fixed: 6,511 of 6,511 byte for byte as python-oracledb |
+| 37 | types | Edit data | Oracle | Values over 252 bytes can't be saved from a grid (ORA-01461), a new row waits without an end; BLOBs over 16,383 bytes | fails, hangs | fixed; BLOBs in code |
+| 38 | rough | Results, export | MySQL, MariaDB | A row whose first value is 16 MiB or more is taken for the end: "0 rows", an empty export, or a hang | untrue, loses data | fixed |
+| 39 | rough | Commit | MySQL, MariaDB | A COMMIT stopped midway is rolled back by the server and told as still open; the next Commit says OK and the rows are gone. A stopped ALTER after an UPDATE: the UPDATE is committed | untrue | in code |
+| 40 | rough | Terminal | all | Programs cut at an inner `;` and their pieces sent: `WITH FUNCTION` (Oracle), `BEGIN ATOMIC` (PostgreSQL), columns named `end` (MySQL); a name `begin` hides the question about a missing WHERE | runs unasked | in code |
+| 41 | rough | Stop | Oracle | A user without ALTER SYSTEM can't stop anything; no wait ends | hangs | in code: the second Stop closes the connection; the driver's own break waits for its live tests |
+| 42 | rough | Export | MySQL, MariaDB, Oracle | INSERT files: BIT as text (5 loads as 53), geometry refused, Oracle dates in the session's format, long CLOBs, `&`, national text, no character set named | wrong data | in code |
+| 43 | rough | Safety | Oracle | Read-only doesn't stop `SELECT f()` where `f` commits by itself, nor FOR UPDATE | runs unasked | open, being fixed |
+| 44 | rough | Sign-in | Oracle | Expired password, locked account and full session limit arrive as a wrong password | untrue | open, being fixed |
+| 45 | rough | Lost connection | all | An import cut off said its rows were loaded; the driver's sentence and link were shown | untrue | fixed |
+| 46 | types | Results | Oracle | A time with a named zone can't be shown; an empty LOB is NULL | untrue | in code |
+| 47 | speed | Database panel | MariaDB | 20,000 tables take 4.3 s to list | slow | in code: names first, sizes after |
+| 48 | rough | Queries | MySQL 8.0, 26.10, MariaDB 13.1 | EXPLAIN's new format, EXPLAIN ANALYZE of a write, the time-limit error's new words | untrue | in code |
+
+## Speed
+
+29 Dec 2026, debug build, a cloud machine of 4 cores, servers on the same machine, median of 3, 20,000 tables. In ms, memory in MB. A release is measured the same way before it is called no slower.
+
+| | PostgreSQL 16 | MySQL 8.4 | MariaDB 11.4 | Oracle Free |
+|---|---|---|---|---|
+| Start to the first answer | 697 | 725 | 846 | 766 |
+| Connect | 306 | 182 | 194 | 417 |
+| Tables listed | 398 | 486 | 4253 | 765 |
+| First rows | 385 | 388 | 430 | 448 |
+| Open a table | 353 | 371 | 390 | 411 |
+| 100,000 rows loaded | 445 | 510 | 573 | 782 |
+| Find in 100,000 | 247 | 228 | 317 | 502 |
+| 1,000,000 rows loaded | 2099 | 2774 | 3035 | 5490 |
+| Find in 1,000,000 | 1367 | 1443 | 1680 | 4861 |
+| Memory at the end | 485 | 483 | 489 | 490 |
+
+Sorting is measured again: the first numbers were taken before the rows were in order.
