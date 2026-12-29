@@ -14,8 +14,24 @@ pub enum Listener {
     /// The port leads elsewhere: an SSH forward (running or configured),
     /// `kubectl port-forward`, a cloud proxy.
     Forward,
+    /// Docker or Podman lists it as published by a container of a database
+    /// image: of this computer, also when `ssh` carries it (Colima, Lima).
+    Database,
+    /// Published by a container of another image (a proxy, say).
+    Container,
     /// Nothing listens, or whose it is can't be seen.
     Unknown,
+}
+
+/// Whether a container of `image` holds the database itself, not a proxy or a
+/// tool in front of one.
+fn database_image(image: &str) -> bool {
+    let name = image.rsplit('/').next().unwrap_or(image);
+    let name = name.split([':', '@']).next().unwrap_or(name).to_ascii_lowercase();
+    const NOT: [&str; 8] = ["proxy", "bouncer", "exporter", "admin", "client", "backup", "router", "pool"];
+    const DATABASES: [&str; 8] = ["postgres", "postgis", "pgvector", "timescale", "mysql", "mariadb", "percona", "oracle"];
+    // Oracle's own image is `…/database/free`.
+    !NOT.iter().any(|n| name.contains(n)) && (name == "free" || DATABASES.iter().any(|d| name.contains(d)))
 }
 
 /// The listeners seen, by port.
@@ -27,14 +43,24 @@ impl Listening {
         self.0.get(&port).copied().unwrap_or(Listener::Unknown)
     }
 
-    /// Notes `what` for `port`; a forward is never taken back.
+    /// `self` with `what` noted for `port` too: what a container engine
+    /// publishes outranks what carries it, and a forward is never taken back
+    /// for a server.
+    pub fn noting(mut self, port: u16, what: Listener) -> Self {
+        self.note(port, what);
+        self
+    }
+
     fn note(&mut self, port: u16, what: Listener) {
-        if what == Listener::Unknown {
-            return;
-        }
-        let at = self.0.entry(port).or_insert(what);
-        if what == Listener::Forward {
-            *at = what;
+        let rank = |l: Listener| match l {
+            Listener::Unknown => 0,
+            Listener::Server => 1,
+            Listener::Forward => 2,
+            Listener::Container => 3,
+            Listener::Database => 4,
+        };
+        if rank(what) > rank(self.of(port)) {
+            self.0.insert(port, what);
         }
     }
 }
@@ -43,13 +69,14 @@ impl Listening {
 fn of_process(name: &str) -> Listener {
     const SERVERS: [&str; 10] =
         ["postgres", "postmaster", "mysqld", "mariadbd", "tnslsnr", "com.docker.backend", "vpnkit", "docker-proxy", "gvproxy", "rootlessport"];
-    const FORWARDS: [&str; 14] = [
-        "ssh", "autossh", "kubectl", "socat", "cloud-sql-proxy", "cloud_sql_proxy", "tsh", "session-manager-plugin",
-        "session-manager", "cloudflared", "boundary", "teleport", "nc", "ncat",
-    ];
+    const FORWARDS: [&str; 6] = ["ssh", "autossh", "tsh", "nc", "ncat", "socat"];
+    // Matched by how the name starts: `cloud-sql-proxy.darwin.arm64`, and
+    // names the system cuts short.
+    const STARTS: [&str; 8] =
+        ["cloud-sql-proxy", "cloud_sql_proxy", "alloydb-auth-", "session-manager", "kubectl", "cloudflared", "boundary", "teleport"];
     if SERVERS.contains(&name) {
         Listener::Server
-    } else if FORWARDS.contains(&name) {
+    } else if FORWARDS.contains(&name) || STARTS.iter().any(|s| name.starts_with(s)) {
         Listener::Forward
     } else {
         Listener::Unknown
@@ -63,7 +90,24 @@ pub(crate) fn now(home: &Path) -> Listening {
     for port in super::readers::local::forwarded_ports(home) {
         all.note(port, Listener::Forward);
     }
+    published(home, &mut all);
     all
+}
+
+/// The ports this computer's Docker and Podman publish (a client pointed at
+/// another computer lists none).
+fn published(home: &Path, all: &mut Listening) {
+    use super::readers::docker::{State, client_dirs, list};
+    let dirs = client_dirs(home);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    for program in ["docker", "podman"] {
+        if let State::Running(containers) = list(program, home, &dirs, until) {
+            for c in containers {
+                let what = if database_image(&c.image) { Listener::Database } else { Listener::Container };
+                all.note(c.found.port, what);
+            }
+        }
+    }
 }
 
 /// From `/proc`: the socket's user says it for a server run by its own

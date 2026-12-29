@@ -52,6 +52,41 @@ fn names(profiles: &[ConnectionProfile]) -> Vec<&str> {
     profiles.iter().map(|p| p.name.as_str()).collect()
 }
 
+/// A keychain that takes what it is given.
+#[derive(Default)]
+struct Taking(Mutex<HashMap<String, String>>);
+
+impl SecretStore for Taking {
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().expect("the items").get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.0.lock().expect("the items").insert(account.into(), secret.into());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), String> {
+        self.0.lock().expect("the items").remove(account);
+        Ok(())
+    }
+}
+
+/// The copy made for a newer Jnana's fields holds no password the keychain
+/// has.
+#[test]
+fn a_copy_for_unknown_fields_keeps_no_password() {
+    let dir = folder();
+    let mut entry = value(&named("newer"));
+    entry["password"] = json!("made-up-secret");
+    entry["a_newer_setting"] = json!(true);
+    write(&dir, &[entry]);
+    let store = Store::at(&dir).with_secret_store(Arc::new(Taking::default()));
+    let all = store.load_profiles().expect("loads");
+    store.save_profiles(&all).expect("saved");
+    let copy = std::fs::read_to_string(dir.join("connections-newer.json")).expect("the copy");
+    assert!(copy.contains("a_newer_setting") && !copy.contains("made-up-secret"), "no password in it");
+    assert_eq!(store.connections_notice(), None, "it was read: nothing to tell");
+}
+
 #[test]
 fn an_entry_that_cant_be_read_is_kept_by_every_save() {
     let dir = folder();

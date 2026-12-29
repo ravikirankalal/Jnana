@@ -111,8 +111,10 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     written
 }
 
-/// The newest copies of one file that are kept.
+/// The copies of one damaged file that are kept.
 const COPIES: usize = 10;
+/// The copies of one newer file that are kept.
+const NEWER: usize = 3;
 
 /// The files copied since Jnana started because a save would have dropped
 /// fields of theirs.
@@ -142,27 +144,43 @@ pub fn save_keeping_fields<T: Serialize + DeserializeOwned>(
             && serde_json::from_slice::<T>(&old).is_ok()
             && !keeps_every_field::<T>(&old)
         {
-            keep_beside(path)?;
+            keep_newer(path, &old)?;
             field_copy_made(path);
         }
         write()
     })
 }
 
-/// Copies the file, byte for byte and mode 0600, to `<name>-unreadable`
-/// beside it (then `-2`, `-3`…); the copy's name. An identical newest copy
-/// serves, and only the newest [`COPIES`] stay: a limit never stops a save.
+/// Copies the damaged file, byte for byte and mode 0600, to
+/// `<name>-unreadable` beside it (then `-2`, `-3`…); the copy's name. The
+/// first copy and the newest others stay, [`COPIES`] in all.
 pub fn keep_beside(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).with_context(|| cant_keep(path))?;
+    keep(path, "unreadable", &bytes, COPIES, true)
+}
+
+/// Copies what a newer Jnana wrote, as `bytes` (secrets the keychain holds
+/// left blank by the caller), to `<name>-newer`; the newest [`NEWER`] stay.
+pub(crate) fn keep_newer(path: &Path, bytes: &[u8]) -> Result<String> {
+    keep(path, "newer", bytes, NEWER, false)
+}
+
+fn cant_keep(path: &Path) -> String {
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("the old {file} couldn’t be kept, so it was not replaced")
+}
+
+/// A copy of `path` holding `bytes`, numbered after the last one of its
+/// `tag`; an identical newest copy serves. A limit never stops a save.
+fn keep(path: &Path, tag: &str, bytes: &[u8], limit: usize, keep_first: bool) -> Result<String> {
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let kind = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let failed = || format!("the old {file} couldn’t be kept, so it was not replaced");
-    let bytes = fs::read(path).with_context(failed)?;
+    let failed = || cant_keep(path);
     let named = |n: u32| match n {
-        1 => format!("{stem}-unreadable{kind}"),
-        n => format!("{stem}-unreadable-{n}{kind}"),
+        1 => format!("{stem}-{tag}{kind}"),
+        n => format!("{stem}-{tag}-{n}{kind}"),
     };
-    let mut numbers = copy_numbers(path, &stem, &kind);
+    let mut numbers = copy_numbers(path, &format!("{stem}-{tag}"), &kind);
     numbers.sort_unstable();
     let newest = numbers.last().copied();
     if let Some(n) = newest
@@ -181,29 +199,29 @@ pub fn keep_beside(path: &Path) -> Result<String> {
         options.mode(0o600);
     }
     let mut out = options.open(&copy).with_context(failed)?;
-    if let Err(e) = out.write_all(&bytes).and_then(|()| out.sync_all()) {
+    if let Err(e) = out.write_all(bytes).and_then(|()| out.sync_all()) {
         drop(out);
         let _ = fs::remove_file(&copy);
         return Err(e).with_context(failed);
     }
     // Older copies go, oldest (lowest number) first.
-    for n in numbers.iter().take((numbers.len() + 1).saturating_sub(COPIES)) {
+    let over = (numbers.len() + 1).saturating_sub(limit);
+    for n in numbers.iter().skip(usize::from(keep_first)).take(over) {
         let _ = fs::remove_file(path.with_file_name(named(*n)));
     }
     Ok(name)
 }
 
-/// The numbers of the copies of `path` beside it.
-fn copy_numbers(path: &Path, stem: &str, kind: &str) -> Vec<u32> {
+/// The numbers of the copies named `first…` beside `path`.
+fn copy_numbers(path: &Path, first: &str, kind: &str) -> Vec<u32> {
     let Some(dir) = path.parent() else { return Vec::new() };
-    let first = format!("{stem}-unreadable");
     fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let rest = name.strip_prefix(&first)?.strip_suffix(kind)?;
+            let rest = name.strip_prefix(first)?.strip_suffix(kind)?;
             if rest.is_empty() { Some(1) } else { rest.strip_prefix('-')?.parse().ok() }
         })
         .collect()

@@ -92,6 +92,12 @@ pub trait Dialect: Send + Sync + 'static {
     fn txn_effect(&self, stmt: &str) -> TxnEffect;
     fn txn_step(&self, stmt: &str, autocommit_off: bool) -> TxnStep;
     fn implicit_commit(&self, stmt: &str) -> bool;
+    /// The verb of a statement that changes the server at once and is no
+    /// part of a transaction, without committing the open one (MySQL's `SET
+    /// GLOBAL`, `KILL`).
+    fn at_once_verb(&self, _stmt: &str) -> Option<String> {
+        None
+    }
     fn outside_transaction_verb(&self, _stmt: &str) -> Option<String> {
         None
     }

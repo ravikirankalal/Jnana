@@ -268,6 +268,8 @@ fn classify_words(stmt: &str, rules: &LexRules, class: ClassRules) -> StatementC
                 StatementClass::Read
             }
         }
+        // MySQL: `TABLE t INTO OUTFILE`, and `VALUES` the same.
+        "VALUES" | "TABLE" if class.select_into_writes && w.iter().any(|x| x == "INTO") => StatementClass::Write,
         "VALUES" | "TABLE" | "SHOW" | "PRAGMA" | "HELP" | "FETCH" => StatementClass::Read,
         // EXPLAIN ANALYZE (MySQL also DESCRIBE and DESC) runs the statement:
         // a read only when that is plainly one.
@@ -401,7 +403,8 @@ pub fn session_pin(stmt: &str) -> Option<String> {
     match upper(0).as_str() {
         "SET" => {
             let i = match upper(1).as_str() {
-                "TRANSACTION" | "LOCAL" | "" => return None,
+                // MariaDB's `SET STATEMENT … FOR` lasts one statement.
+                "TRANSACTION" | "LOCAL" | "STATEMENT" | "" => return None,
                 "SESSION" if upper(2) == "CHARACTERISTICS" => return Some("SET SESSION CHARACTERISTICS".into()),
                 "SESSION" if upper(2) == "TRANSACTION" => return None,
                 // MySQL `SET GLOBAL`: the server's, not this session's.

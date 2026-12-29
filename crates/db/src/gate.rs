@@ -111,6 +111,9 @@ impl GateState {
 /// open (the client's own copy then: "commits at once on X").
 pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Option<String> {
     let (writes, uncounted) = open?;
+    if leaves_transaction_open(verb) {
+        return Some(format!("{verb} takes effect at once and can’t be rolled back; the open transaction stays open."));
+    }
     let what = if uncounted {
         "writes not counted".to_string()
     } else {
@@ -546,10 +549,21 @@ pub fn refusal_for(
 /// `CREATE INDEX CONCURRENTLY`, `CREATE DATABASE`…).
 pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
     if safety::implicit_commit(stmt, engine) {
-        Some(implicit_commit_verb(stmt))
+        let run = match engine {
+            Engine::MySql => crate::engine::mysql::dialect::run_by(stmt).unwrap_or(stmt),
+            _ => stmt,
+        };
+        Some(implicit_commit_verb(run))
     } else {
-        safety::outside_transaction_verb(stmt, engine)
+        safety::outside_transaction_verb(stmt, engine).or_else(|| engine.dialect().at_once_verb(stmt))
     }
+}
+
+/// Whether `verb` (of [`takes_effect_at_once`]) takes effect with no
+/// transaction of its own and commits none: the words say "takes effect at
+/// once", not that it commits.
+pub fn leaves_transaction_open(verb: &str) -> bool {
+    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART")
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
@@ -755,7 +769,18 @@ pub fn unbounded_write_in(stmt: &str, engine: Engine, settings: Option<sql::Serv
     // is not what the server runs (`'it\'s'` read without escapes).
     let finished: Vec<sql::LexRules> = all.iter().filter(|rules| sql::finished(stmt, rules)).copied().collect();
     let asked = if finished.is_empty() { &all } else { &finished };
-    asked.iter().find_map(|rules| unbounded_by(stmt, rules))
+    asked.iter().find_map(|rules| {
+        // Every statement the server would read in the text, not the first
+        // alone.
+        sql::split_ranges(stmt, rules).into_iter().find_map(|at| {
+            let piece = &stmt[at];
+            let run = match engine {
+                Engine::MySql => crate::engine::mysql::dialect::run_by(piece).unwrap_or(piece),
+                _ => piece,
+            };
+            unbounded_by(run, rules)
+        })
+    })
 }
 
 fn unbounded_by(stmt: &str, rules: &sql::LexRules) -> Option<(String, Option<String>)> {

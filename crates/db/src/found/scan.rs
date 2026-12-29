@@ -41,7 +41,9 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
         let opts = opts.clone();
         jobs.push(Box::pin(async move {
             tx.send(ScanEvent::PlaceStarted(r.id)).await.ok()?;
-            Some((r, read_place(r, opts).await))
+            let mut timed_out = false;
+            let read = read_place(r, opts, &mut timed_out).await;
+            Some((r, read, timed_out))
         }));
     }
     let mut done = futures::stream::iter(jobs).buffer_unordered(AT_ONCE);
@@ -51,7 +53,10 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
     let mut weak: Vec<Hit> = Vec::new();
     while let Some(next) = done.next().await {
         // The receiver is gone: stop.
-        let Some((r, mut read)) = next else { return };
+        let Some((r, mut read, timed_out)) = next else { return };
+        if timed_out && tx.send(ScanEvent::PlaceTimedOut { place: r.id }).await.is_err() {
+            return;
+        }
         if read.hits.len() > MAX_HITS {
             let cut = format!("{MAX_HITS} of {}", read.hits.len());
             read.note = Some(read.note.map_or_else(|| cut.clone(), |note| format!("{note} · {cut}")));
@@ -87,7 +92,7 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
 }
 
 /// One place, bounded in time; a panic or a timeout becomes its note.
-async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>) -> Read {
+async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>, timed_out: &mut bool) -> Read {
     if r.id == "shell_history" && !opts.shell_history {
         return Read::note("Switched off");
     }
@@ -107,6 +112,7 @@ async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>) -> Read {
                     Read::note("Couldn't be read")
                 }
                 Err(_) => {
+                    *timed_out = true;
                     let hits = std::mem::take(&mut *kept.lock());
                     Read { hits, found: None, note: Some(format!("stopped after {} s", limit.as_secs())) }
                 }
@@ -116,11 +122,16 @@ async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>) -> Read {
     }
 }
 
-/// Probes the localhost ports (each probe has its own short limit), leaving
-/// out those that lead elsewhere (SSH forwards).
+/// Probes the localhost ports (each probe has its own short limit) whose
+/// owner is known to be of this computer: a greeting read through a forward
+/// would come from another.
 async fn ports(home: std::path::PathBuf) -> Read {
+    use super::Listener;
     let listening = tokio::task::spawn_blocking(move || super::listening_now(&home)).await.unwrap_or_default();
-    let here = readers::PORTS.iter().copied().filter(|&p| listening.of(p) != super::Listener::Forward);
+    let here = readers::PORTS
+        .iter()
+        .copied()
+        .filter(|&p| matches!(listening.of(p), Listener::Server | Listener::Database | Listener::Container));
     let probes = futures::future::join_all(here.map(|p| async move {
         let _turn = super::reach::CONTACTS.acquire().await;
         crate::discover::probe_port("127.0.0.1", p).await

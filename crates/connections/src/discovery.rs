@@ -102,6 +102,8 @@ pub struct PlaceStatus {
     pub note: Option<String>,
     /// Where it reads (the first is the usual one), for Where Jnana looks.
     pub paths: Vec<PathBuf>,
+    /// It was not read to its end in its time.
+    pub timed_out: bool,
 }
 
 /// The scan's progress, for the start view, the palette and the status bar.
@@ -255,6 +257,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
                     p.state = PlaceState::Done;
                     p.found = *found;
                     p.note = note.clone().filter(|n| !n.is_empty());
+                    p.timed_out = state.timed_out.contains(id);
                 }
             }
             this.progress.done = this.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
@@ -729,6 +732,11 @@ impl Discovery {
                 }
             }
             ScanEvent::Found(candidate) => self.import(candidate, cx),
+            ScanEvent::PlaceTimedOut { place } => {
+                if let Some(p) = self.place_mut(place) {
+                    p.timed_out = true;
+                }
+            }
             ScanEvent::PlaceDone { place, found, note } => {
                 let dbeaver = place == "dbeaver";
                 if dbeaver {
@@ -1115,6 +1123,9 @@ impl Discovery {
                 let note = p.note.as_deref().map(|n| n.replace('\n', " ")).unwrap_or_default();
                 text.push_str(&format!("place {} {} {note}\n", p.id, p.found).trim_end());
                 text.push('\n');
+                if p.timed_out {
+                    text.push_str(&format!("timed_out {}\n", p.id));
+                }
             }
         }
         let mut tried: Vec<(&String, &(Uuid, String))> = self.tried.iter().collect();
@@ -1154,6 +1165,8 @@ struct State {
     forgotten: HashSet<String>,
     brought: HashSet<String>,
     tried: HashMap<String, (Uuid, String)>,
+    /// The places of the last run that were not read to their end.
+    timed_out: HashSet<String>,
     /// The last run's result per place: (id, found, note).
     places: Vec<(String, usize, Option<String>)>,
     finished_at: Option<SystemTime>,
@@ -1162,7 +1175,7 @@ struct State {
 /// Whether every line of the state file is one this version reads.
 fn state_whole(bytes: &[u8]) -> bool {
     const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
-    const STARTS: [&str; 6] = ["forget ", "brought ", "dbeaver_workspace ", "place ", "finished_at ", "tried\t"];
+    const STARTS: [&str; 7] = ["forget ", "brought ", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
     std::str::from_utf8(bytes).is_ok_and(|text| {
         text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
     })
@@ -1192,6 +1205,8 @@ fn load_state(dir: &std::path::Path) -> State {
                     {
                         state.tried.insert(account.to_string(), (id, mark.to_string()));
                     }
+                } else if let Some(id) = line.strip_prefix("timed_out ") {
+                    state.timed_out.insert(id.to_string());
                 } else if let Some(key) = line.strip_prefix("forget ") {
                     state.forgotten.insert(key.to_string());
                 } else if let Some(rest) = line.strip_prefix("dbeaver_workspace ") {
@@ -1240,7 +1255,7 @@ fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
 }
 
 fn waiting(p: found::Place) -> PlaceStatus {
-    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None, paths: p.paths }
+    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None, paths: p.paths, timed_out: false }
 }
 
 /// Phase 15e: `candidate`'s places, scripts and history counted on the

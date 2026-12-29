@@ -142,6 +142,49 @@ fn a_write_behind_with_or_explain_analyze_is_a_write() {
     }
 }
 
+/// MariaDB's `SET STATEMENT … FOR` runs what follows `FOR`.
+#[test]
+fn what_follows_set_statement_for_is_judged() {
+    let wrapped = |s: &str| format!("SET STATEMENT max_statement_time = 1 FOR {s}");
+    assert!(!is_write(&wrapped("SELECT 1"), Engine::MySql));
+    assert!(is_write(&wrapped("DELETE FROM t WHERE id = 1"), Engine::MySql));
+    assert!(commits_implicitly(&wrapped("DROP TABLE t"), Engine::MySql));
+    assert!(unbounded_write_on(&wrapped("DELETE FROM t"), Engine::MySql).is_some());
+    assert_eq!(unbounded_write_on(&wrapped("DELETE FROM t WHERE id = 1"), Engine::MySql), None);
+    // No statement to be found: a write.
+    assert!(is_write("SET STATEMENT max_statement_time = 1", Engine::MySql));
+}
+
+#[test]
+fn what_changes_the_server_at_once_opens_no_transaction() {
+    for sql in ["SET GLOBAL max_connections = 10", "SET PERSIST max_connections = 10", "KILL 12", "RESET PERSIST"] {
+        let verb = jnana_db::gate::takes_effect_at_once(sql, Engine::MySql).expect(sql);
+        assert!(jnana_db::gate::leaves_transaction_open(&verb), "{sql}: {verb}");
+        assert_eq!(jnana_db::session::TxnStep::with(sql, Engine::MySql, true), jnana_db::session::TxnStep::None, "{sql}");
+        assert!(!commits_implicitly(sql, Engine::MySql), "{sql}");
+    }
+}
+
+/// The session's own reading ends the statement: under `NO_BACKSLASH_ESCAPES`
+/// the string ends at `\'`, and what follows is a statement of its own.
+#[test]
+fn a_script_is_cut_as_the_session_reads_it() {
+    let script = r"INSERT INTO t VALUES ('C:\'); DELETE FROM u";
+    let known = Some(ServerSettings { backslash_escapes: false, ansi_quotes: false });
+    assert_eq!(jnana_db::sql::split_statements_in(script, Engine::MySql, known).len(), 2);
+    assert_eq!(split_statements(script, Engine::MySql).len(), 1);
+    // The WHERE check looks at every statement the server could read there.
+    assert!(unbounded_write_on(script, Engine::MySql).is_some());
+}
+
+#[test]
+fn table_and_values_into_a_file_write() {
+    for sql in ["TABLE t INTO OUTFILE '/tmp/x'", "VALUES ROW(1) INTO OUTFILE '/tmp/x'"] {
+        assert!(is_write(sql, Engine::MySql), "{sql}");
+    }
+    assert!(!is_write("TABLE t", Engine::MySql));
+}
+
 #[test]
 fn a_hash_is_part_of_a_name_only_on_oracle() {
     let script = "SELECT a#it's the id\n, b FROM t; DELETE FROM u";

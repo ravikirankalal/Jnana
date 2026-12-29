@@ -194,7 +194,7 @@ fn engine_name(mark: jnana_db::EngineMark) -> &'static str {
 pub fn check_sql(args: &Value, sql: &str, rules: Rules) -> Result<Vec<Value>, AgentError> {
     let named = super::names::fill(args, sql, rules.engine)?;
     let nameable = super::names::nameable(sql, rules.engine);
-    Ok(jnana_db::sql::split_with_ranges(sql, rules.engine)
+    Ok(jnana_db::sql::split_with_ranges_in(sql, rules.engine, rules.gate.settings)
         .into_iter()
         .map(|r| {
             let stmt = sql.get(r.clone()).unwrap_or_default().trim();

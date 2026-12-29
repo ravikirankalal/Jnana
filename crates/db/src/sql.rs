@@ -645,6 +645,38 @@ pub fn delimiter_at(src: &str, offset: usize, engine: Engine) -> Option<String> 
     Some(delimiter::split(before, rules).1).filter(|d| d != ";")
 }
 
+/// `engine`'s rules as a session with `settings` reads its text; the server's
+/// defaults where nothing is known.
+fn session_rules(engine: Engine, settings: Option<ServerSettings>) -> LexRules {
+    let mut rules = *engine.dialect().lex_rules();
+    if let Some(known) = settings
+        && (rules.executable_comments || rules.e_strings)
+    {
+        rules.backslash_escapes = known.backslash_escapes;
+        rules.ansi_quotes = rules.executable_comments && known.ansi_quotes;
+    }
+    rules
+}
+
+/// [`split_with_ranges`] as a session with `settings` reads `src`: what is
+/// sent there is cut where its server ends a statement.
+pub fn split_with_ranges_in(src: &str, engine: Engine, settings: Option<ServerSettings>) -> Vec<std::ops::Range<usize>> {
+    match settings {
+        None => split_with_ranges(src, engine),
+        Some(_) => split_ranges(src, &session_rules(engine, settings)),
+    }
+}
+
+/// [`split_statements`] as a session with `settings` reads `src`.
+pub fn split_statements_in(src: &str, engine: Engine, settings: Option<ServerSettings>) -> Vec<String> {
+    split_with_ranges_in(src, engine, settings).into_iter().map(|r| src[r].trim().to_string()).collect()
+}
+
+/// [`statement_at`] as a session with `settings` reads `src`.
+pub fn statement_at_in(src: &str, cursor: usize, engine: Engine, settings: Option<ServerSettings>) -> Option<std::ops::Range<usize>> {
+    statement_in(split_with_ranges_in(src, engine, settings), cursor)
+}
+
 /// Splits at `;` (and at a line's `/` where the dialect has it).
 fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
     let tokens = lex(src, rules);

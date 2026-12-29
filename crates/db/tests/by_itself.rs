@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jnana_db::found::{Listener, Listening, Origin, SourceRef, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in};
+use jnana_db::found::{Listener, Listening, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in};
 use jnana_db::{ConnectionProfile, Engine, Environment, SshTunnel};
 
 /// A listener on this computer and how many connections it took.
@@ -36,18 +36,6 @@ fn local(port: u16) -> ConnectionProfile {
     p
 }
 
-fn in_a_container(mut p: ConnectionProfile) -> ConnectionProfile {
-    p.origin = Some(Origin {
-        key: "made-up".into(),
-        sources: vec![SourceRef { place: "docker", label: "Docker".into(), detail: None, has_password: false }],
-        imported_at: std::time::SystemTime::now(),
-        last_sign_in: None,
-        scripts: 0,
-        history: 0,
-    });
-    p
-}
-
 #[test]
 fn a_server_behind_a_tunnel_is_contacted_only_when_asked() {
     let (port, taken) = counting();
@@ -71,23 +59,33 @@ fn another_computer_is_never_contacted_by_itself() {
     let mut far = local(5432);
     far.host = "db.example.com".into();
     assert!(!ends_here(&far));
-    assert!(!may_knock(&far, &Listening::default()));
-    assert!(!may_sign_in(&in_a_container(far), &Listening::default()));
+    let here = Listening::default().noting(5432, Listener::Database);
+    assert!(!may_knock(&far, &here));
+    assert!(!may_sign_in(&far, &here));
 }
 
 #[test]
-fn a_sign_in_by_itself_needs_a_known_owner() {
+fn a_port_is_left_alone_until_its_owner_is_known() {
     let unknown = Listening::default();
     let p = local(1);
-    assert!(may_knock(&p, &unknown));
-    assert!(!may_sign_in(&p, &unknown), "nobody knows who listens");
-    assert!(may_sign_in(&in_a_container(p.clone()), &unknown));
-    let mut production = in_a_container(p.clone());
+    assert!(!may_knock(&p, &unknown), "nobody knows who listens");
+    assert!(!may_sign_in(&p, &unknown));
+    // What a container engine publishes is local also when ssh carries it.
+    for seen in [Listener::Server, Listener::Database] {
+        let known = Listening::default().noting(1, Listener::Forward).noting(1, seen);
+        assert_eq!(may_knock(&p, &known), seen == Listener::Database, "{seen:?}");
+    }
+    let database = Listening::default().noting(1, Listener::Database);
+    assert!(may_sign_in(&p, &database));
+    let proxy = Listening::default().noting(1, Listener::Container);
+    assert!(may_knock(&p, &proxy));
+    assert!(!may_sign_in(&p, &proxy), "a proxy's image is no database");
+    let mut production = p.clone();
     production.environment = Some(Environment::Production);
-    assert!(!may_sign_in(&production, &unknown));
-    let mut oracle = in_a_container(p);
+    assert!(!may_sign_in(&production, &database));
+    let mut oracle = p;
     oracle.engine = Engine::Oracle;
-    assert!(!may_sign_in(&oracle, &unknown), "Oracle never without a password");
+    assert!(!may_sign_in(&oracle, &database), "Oracle never without a password");
 }
 
 #[test]
@@ -98,6 +96,6 @@ fn a_port_an_ssh_forward_names_is_left_alone() {
     let listening = listening_now(&home);
     assert_eq!(listening.of(15432), Listener::Forward);
     assert!(!may_knock(&local(15432), &listening));
-    assert!(!may_sign_in(&in_a_container(local(15432)), &listening));
+    assert!(!may_sign_in(&local(15432), &listening));
     std::fs::remove_dir_all(&home).unwrap();
 }

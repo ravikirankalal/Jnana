@@ -4,7 +4,7 @@
 use crate::bind::Bind;
 use crate::engine::{Dialect, LiteralStyle, common_literal, single_quoted};
 use crate::gate::{Guard, assigns, has_pair, switch_words};
-use crate::safety::{ClassRules, SafetyCheck, StatementClass, classify_by, lexemes, mariadb_before_11_1, quote, words};
+use crate::safety::{ClassRules, Lexeme, SafetyCheck, StatementClass, classify_by, lexemes, mariadb_before_11_1, quote, words};
 use crate::session::TxnStep;
 use crate::sql::{self, LexRules, TxnEffect};
 use crate::{ConnectionProfile, Engine, Plan, ValueKind};
@@ -55,6 +55,8 @@ impl Dialect for MyDialect {
     }
 
     fn classify(&self, stmt: &str) -> StatementClass {
+        // A `SET STATEMENT` whose statement can't be found: a write.
+        let Some(stmt) = run_by(stmt) else { return StatementClass::Write };
         let class = classify_by(stmt, &LEX, CLASS);
         if !class.writes() && changes_the_server(stmt) { StatementClass::Write } else { class }
     }
@@ -62,6 +64,7 @@ impl Dialect for MyDialect {
     /// Autocommit: `BEGIN` / `START TRANSACTION` open a transaction; what
     /// [`Self::implicit_commit`] names closes it.
     fn txn_effect(&self, stmt: &str) -> TxnEffect {
+        let Some(stmt) = run_by(stmt) else { return TxnEffect::None };
         let (common, first, second) = sql::txn_effect_common(stmt);
         if let Some(e) = common {
             return e;
@@ -80,6 +83,13 @@ impl Dialect for MyDialect {
     /// confirm-commits connection, decision D8) a write, or a session
     /// statement that reads tables (`SET @x = (SELECT f())`), opens one too.
     fn txn_step(&self, stmt: &str, autocommit_off: bool) -> TxnStep {
+        // Changes the server and no transaction: it opens none.
+        if at_once_without_commit(stmt).is_some() {
+            return TxnStep::None;
+        }
+        let Some(stmt) = run_by(stmt) else {
+            return if autocommit_off { TxnStep::Opens } else { TxnStep::None };
+        };
         let effect = self.txn_effect(stmt);
         let begin_commits = effect == TxnEffect::Opens && self.classify(stmt) == StatementClass::Transaction;
         let step = TxnStep::explicit(stmt, effect, begin_commits, true);
@@ -100,7 +110,12 @@ impl Dialect for MyDialect {
     /// accounts and grants, `LOCK` / `UNLOCK TABLES`, table maintenance,
     /// `FLUSH`, `RESET`, `CACHE INDEX`, `LOAD INDEX`, plugins. A temporary
     /// table's `CREATE` or `DROP` commits nothing.
+    fn at_once_verb(&self, stmt: &str) -> Option<String> {
+        at_once_without_commit(stmt).map(str::to_string)
+    }
+
     fn implicit_commit(&self, stmt: &str) -> bool {
+        let Some(stmt) = run_by(stmt) else { return false };
         let w = words(stmt, Engine::MySql);
         let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
         match at(0) {
@@ -301,6 +316,86 @@ impl Dialect for MyDialect {
     }
 }
 
+/// MariaDB's `SET STATEMENT var = value[, …] FOR <statement>` runs what
+/// follows `FOR`, which is what there is to judge. `None`: not such a
+/// statement. `Some(None)`: one, with no statement to be found.
+pub(crate) fn set_statement_body(stmt: &str) -> Option<Option<&str>> {
+    let tokens: Vec<_> = sql::lex(stmt, &LEX)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, sql::TokenKind::Whitespace | sql::TokenKind::Comment))
+        .collect();
+    let is = |i: usize, word: &str| tokens.get(i).is_some_and(|t| stmt[t.start..t.end].eq_ignore_ascii_case(word));
+    if !(is(0, "SET") && is(1, "STATEMENT")) {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, t) in tokens.iter().enumerate().skip(2) {
+        match &stmt[t.start..t.end] {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ if depth == 0 && is(i, "FOR") => {
+                let body = stmt[t.end..].trim();
+                return Some((!body.is_empty()).then_some(body));
+            }
+            _ => {}
+        }
+    }
+    Some(None)
+}
+
+/// The statement `stmt` runs: itself, or what a `SET STATEMENT … FOR` wraps
+/// (`None` when that can't be found).
+pub(crate) fn run_by(stmt: &str) -> Option<&str> {
+    let mut run = stmt;
+    loop {
+        match set_statement_body(run) {
+            None => return Some(run),
+            Some(body) => run = body?,
+        }
+    }
+}
+
+/// The verb of a statement that changes the server at once, outside any
+/// transaction and without ending the open one: `SET GLOBAL`, `SET
+/// PERSIST`, `RESET PERSIST`, `KILL`, `SHUTDOWN`, `RESTART`.
+fn at_once_without_commit(stmt: &str) -> Option<&'static str> {
+    let all = lexemes(run_by(stmt)?, Engine::MySql);
+    let text = |i: usize| all.get(i).map(|l| l.text.as_str()).unwrap_or("");
+    match text(0) {
+        "KILL" => Some("KILL"),
+        "SHUTDOWN" => Some("SHUTDOWN"),
+        "RESTART" => Some("RESTART"),
+        "RESET" if text(1) == "PERSIST" => Some("RESET PERSIST"),
+        "SET" => match server_wide_set(&all) {
+            Some("PERSIST" | "PERSIST_ONLY") => Some("SET PERSIST"),
+            Some("GLOBAL") => Some("SET GLOBAL"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Which of `GLOBAL`, `PERSIST`, `PERSIST_ONLY` or `PASSWORD` a `SET` assigns
+/// to: what each assignment names, up to its `=` (reading a global value into
+/// a variable changes nothing).
+fn server_wide_set(all: &[Lexeme]) -> Option<&str> {
+    let (mut naming, mut depth) = (true, 0i32);
+    for l in all.iter().skip(1) {
+        match l.text.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            "," if depth == 0 => naming = true,
+            t if l.kind == sql::TokenKind::Operator && t.contains('=') => naming = false,
+            _ => {}
+        }
+        let name = l.text.trim_start_matches('@');
+        if naming && matches!(name, "GLOBAL" | "PERSIST" | "PERSIST_ONLY" | "PASSWORD") {
+            return Some(name);
+        }
+    }
+    None
+}
+
 /// Whether `stmt` may leave the session with another `sql_mode`: a `SET` that
 /// names it, or a prepared statement, whose text isn't seen. (A stored
 /// program's own `SET` of it is undone when it returns.)
@@ -318,21 +413,7 @@ fn changes_the_server(stmt: &str) -> bool {
     match text(0) {
         "RESET" => matches!(text(1), "MASTER" | "REPLICA" | "SLAVE" | "BINARY"),
         "START" | "STOP" => matches!(text(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
-        "SET" => {
-            // What each assignment names, up to its `=`: reading a global
-            // value into a variable changes nothing.
-            let (mut naming, mut depth) = (true, 0i32);
-            all.iter().skip(1).any(|l| {
-                match l.text.as_str() {
-                    "(" => depth += 1,
-                    ")" => depth -= 1,
-                    "," if depth == 0 => naming = true,
-                    t if l.kind == sql::TokenKind::Operator && t.contains('=') => naming = false,
-                    _ => {}
-                }
-                naming && matches!(l.text.trim_start_matches('@'), "GLOBAL" | "PERSIST" | "PERSIST_ONLY" | "PASSWORD")
-            })
-        }
+        "SET" => server_wide_set(&all).is_some(),
         _ => false,
     }
 }

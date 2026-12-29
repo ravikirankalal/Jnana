@@ -219,7 +219,10 @@ pub fn no_terminator_text(engine: Engine) -> String {
 /// while a transaction is open (it would commit those writes first), else
 /// that it can't be rolled back.
 pub(super) fn implicit_commit_text(verb: &str, name: &str, open: Option<(usize, bool)>) -> String {
-    jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| format!("{verb} commits at once on {name}; it can’t be rolled back."))
+    jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| {
+        let takes = if jnana_db::gate::leaves_transaction_open(verb) { "takes effect" } else { "commits" };
+        format!("{verb} {takes} at once on {name}; it can’t be rolled back.")
+    })
 }
 
 pub(super) fn is_truncate(verb: &str) -> bool {

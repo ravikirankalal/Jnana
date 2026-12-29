@@ -253,6 +253,9 @@ pub enum ScanEvent {
     /// `found`: connections the place gave (open ports for Ports). `note`:
     /// "Not installed", "2 open", "Switched off", or what went wrong.
     PlaceDone { place: &'static str, found: usize, note: Option<String> },
+    /// The place was not read to its end in its time (said before its
+    /// `PlaceDone`; what it gave is kept).
+    PlaceTimedOut { place: &'static str },
     Finished,
 }
 

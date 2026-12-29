@@ -88,7 +88,8 @@ fn fields_a_save_would_drop_are_copied_first() {
     let dir = folder();
     let store = store(&dir);
     let path = store.preferences_path();
-    let copy = dir.join("preferences-unreadable.json");
+    // A name of its own: it is not a damaged file's.
+    let copy = dir.join("preferences-newer.json");
     store.save_preferences(&Preferences::default()).expect("saved");
     store.save_preferences(&Preferences::default()).expect("saved again");
     assert!(!copy.exists(), "nothing would be lost");
@@ -103,10 +104,11 @@ fn fields_a_save_would_drop_are_copied_first() {
 
     std::fs::write(&path, newer.to_string()).expect("written again");
     store.save_preferences(&prefs).expect("saved");
-    assert!(!dir.join("preferences-unreadable-2.json").exists(), "once a run");
+    assert!(!dir.join("preferences-newer-2.json").exists(), "once a run");
 }
 
-/// The newest ten copies stay, and there is no number at which saving stops.
+/// Ten copies stay, the first always among them, and there is no number at
+/// which saving stops.
 #[test]
 fn only_the_newest_ten_copies_are_kept() {
     let dir = folder();
@@ -124,6 +126,7 @@ fn only_the_newest_ten_copies_are_kept() {
     kept.sort();
     assert_eq!(kept.len(), 10, "{kept:?}");
     assert_eq!(std::fs::read_to_string(dir.join("notes-unreadable-25.json")).expect("the newest"), "broken 24");
+    assert_eq!(std::fs::read_to_string(dir.join("notes-unreadable.json")).expect("the first"), "broken 0");
 }
 
 #[test]

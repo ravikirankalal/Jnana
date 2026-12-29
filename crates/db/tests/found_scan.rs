@@ -682,13 +682,27 @@ fn a_place_that_is_too_slow_keeps_what_it_gave() {
     home.write("bin/podman", b"#!/bin/sh\nsleep 30\n");
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(home.0.join("bin/podman"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut opts = ScanOptions::new(home.0.clone());
-    opts.container_clients = Some(clients);
-    opts.variables = Some(Default::default());
-    opts.place_limit = Some(std::time::Duration::from_secs(2));
-    let (found, notes) = scanned_as(opts);
+    let options = |clients: Vec<PathBuf>| {
+        let mut opts = ScanOptions::new(home.0.clone());
+        opts.container_clients = Some(clients);
+        opts.variables = Some(Default::default());
+        opts.place_limit = Some(std::time::Duration::from_secs(2));
+        opts
+    };
+    let (found, notes) = scanned_as(options(clients.clone()));
     assert!(found.values().any(|c| c.profile.port == 5499), "{:?}", found.keys());
     assert_eq!(notes.get("docker").map(String::as_str), Some("stopped after 2 s"));
+    // Said as a state too, not only in words.
+    let mut rx = scan(options(clients));
+    let mut slow = Vec::new();
+    loop {
+        match rx.blocking_recv().expect("the scan ends with Finished") {
+            ScanEvent::PlaceTimedOut { place } => slow.push(place),
+            ScanEvent::Finished => break,
+            _ => {}
+        }
+    }
+    assert!(slow.contains(&"docker"), "{slow:?}");
 }
 
 /// Every file beside `dir`'s, with its size and time.
@@ -749,13 +763,14 @@ fn a_fifo_is_never_opened() {
 }
 
 #[test]
-fn a_host_only_a_container_knows_is_left_out_and_said() {
+fn a_short_host_the_hosts_file_lacks_is_listed_and_said() {
     let home = Home::new();
     home.write("code/app/.env", b"DATABASE_URL=postgres://u:made-up@jnana-no-such-host:5432/x\nOTHER_URL=postgres://u@localhost:5432/kept\n");
     let (found, notes) = scanned_with(&home, Vec::new());
     assert!(found.contains_key("postgres://u@localhost:5432/kept"), "{:?}", found.keys());
-    assert!(!found.keys().any(|k| k.contains("jnana-no-such-host")));
-    assert!(notes.get("projects").is_some_and(|n| n.contains("jnana-no-such-host")), "{:?}", notes.get("projects"));
+    assert!(found.keys().any(|k| k.contains("jnana-no-such-host")), "{:?}", found.keys());
+    let note = notes.get("projects").map(String::as_str).unwrap_or_default();
+    assert!(note.contains("jnana-no-such-host isn’t in this computer’s hosts file"), "{note}");
 }
 
 #[test]

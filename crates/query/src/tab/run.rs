@@ -21,9 +21,23 @@ pub(super) fn run_text(
     engine: Engine,
     numbered: impl Fn(usize) -> Option<std::ops::Range<usize>>,
 ) -> (Option<std::ops::Range<usize>>, String) {
+    run_text_in(kind, text, selection, cursor, engine, None, numbered)
+}
+
+/// [`run_text`] for a session whose `settings` are known: the statement at
+/// the cursor ends where its server ends it.
+fn run_text_in(
+    kind: RunKind,
+    text: &str,
+    selection: std::ops::Range<usize>,
+    cursor: usize,
+    engine: Engine,
+    settings: Option<jnana_db::sql::ServerSettings>,
+    numbered: impl Fn(usize) -> Option<std::ops::Range<usize>>,
+) -> (Option<std::ops::Range<usize>>, String) {
     let ran = match kind {
         RunKind::Statement if !selection.is_empty() => Some(selection),
-        RunKind::Statement => jnana_db::sql::statement_at(text, cursor, engine),
+        RunKind::Statement => jnana_db::sql::statement_at_in(text, cursor, engine, settings),
         RunKind::Numbered(ix) => numbered(ix),
         RunKind::Range(first, last) => numbered(first).zip(numbered(last)).map(|(a, b)| a.start..b.end),
         RunKind::Script | RunKind::Table => None,
@@ -289,7 +303,8 @@ impl QueryTab {
         let text = editor.value().to_string();
         let selection = editor.selected_range();
         let cursor = editor.cursor();
-        let (ran, script) = run_text(kind, &text, selection.clone(), cursor, connection.engine(), |ix| {
+        let settings = connection.server_settings();
+        let (ran, script) = run_text_in(kind, &text, selection.clone(), cursor, connection.engine(), settings, |ix| {
             self.statements.get(ix).map(|s| s.range().clone())
         });
         // Which file statement the run starts at, to number its results and
@@ -310,7 +325,7 @@ impl QueryTab {
         }
 
         let script = self.before_sqlplus(kind, script);
-        let statements = jnana_db::sql::split_statements(&script, connection.engine());
+        let statements = jnana_db::sql::split_statements_in(&script, connection.engine(), connection.server_settings());
         let total = statements.len();
         if total == 0 {
             self.next_run_source = None;

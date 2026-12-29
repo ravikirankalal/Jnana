@@ -240,7 +240,7 @@ impl QueryTab {
         let connection: Arc<UserSession> = (*lease).clone();
         self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
-        let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
+        let total = jnana_db::sql::split_statements_in(&script, connection.engine(), connection.server_settings()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }

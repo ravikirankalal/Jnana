@@ -974,6 +974,13 @@ impl UserSession {
             Some(program::Changed::Nothing) => (StatementClass::Read, session::TxnStep::None),
             _ => (class, step),
         };
+        // What changed the server at once (SET GLOBAL, KILL) is no write of
+        // a transaction: none is opened, and an open one doesn't count it.
+        let (class, step) = if engine.dialect().at_once_verb(stmt).is_some() {
+            (StatementClass::Read, session::TxnStep::None)
+        } else {
+            (class, step)
+        };
         // Phase 14n: what the server says about the transaction now.
         let server = if lost || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
             None
@@ -1275,7 +1282,7 @@ impl UserSession {
         req: RunRequest,
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> Gated<()> {
-        let statements = sql::split_statements(script, self.engine());
+        let statements = sql::split_statements_in(script, self.engine(), self.server_settings());
         let approved = match self.gated_run(source, &statements, req).await {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
@@ -1320,7 +1327,7 @@ impl UserSession {
     }
 
     pub(crate) async fn script_as(&self, source: gate::Source, script: &str, row_limit: usize, req: RunRequest) -> Gated<Vec<StatementResult>> {
-        let statements = sql::split_statements(script, self.engine());
+        let statements = sql::split_statements_in(script, self.engine(), self.server_settings());
         let approved = match self.gated_run(source, &statements, req).await {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
@@ -1355,7 +1362,7 @@ impl UserSession {
         row_limit: usize,
         req: RunRequest,
     ) -> Gated<Option<(Range<usize>, StatementResult)>> {
-        let Some(range) = sql::statement_at(src, cursor, self.engine()) else { return Gated::Ran(None) };
+        let Some(range) = sql::statement_at_in(src, cursor, self.engine(), self.server_settings()) else { return Gated::Ran(None) };
         let stmt = src[range.clone()].trim().to_string();
         let approved = match self.gated_run(gate::Source::Typed, std::slice::from_ref(&stmt), req).await {
             Ok(epoch) => epoch,
@@ -1373,7 +1380,7 @@ impl UserSession {
     /// of History. Oracle's `EXPLAIN PLAN` runs on the metadata lane (a
     /// `Now` job that is never shared).
     pub(crate) async fn explain(&self, sql_text: &str, analyze: bool, req: RunRequest) -> Result<Gated<Plan>> {
-        let mut stmts = sql::split_statements(sql_text, self.engine());
+        let mut stmts = sql::split_statements_in(sql_text, self.engine(), self.server_settings());
         if stmts.len() != 1 {
             anyhow::bail!("Explain needs exactly one statement, got {}.", stmts.len());
         }

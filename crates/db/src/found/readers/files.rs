@@ -307,13 +307,11 @@ pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> R
         for mut h in named {
             let host = h.profile.host.clone();
             let Some((_, s)) = services.iter().find(|(_, s)| s.name.eq_ignore_ascii_case(&host)) else {
-                // With no compose file, a bare name is often one only a
-                // container knows: kept only if this computer knows it.
-                if services.is_empty() && !known_here(&host, &names_here) {
-                    if !unknown.contains(&host) {
-                        unknown.push(host);
-                    }
-                    continue;
+                // With no compose file, a bare name the hosts file doesn't
+                // have may be one only a container knows, or one a company's
+                // network resolves: listed, and said.
+                if services.is_empty() && !known_here(&host, &names_here) && !unknown.contains(&host) {
+                    unknown.push(host);
                 }
                 hits.push(h);
                 continue;
@@ -354,7 +352,8 @@ pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> R
         if more > 0 {
             what.push_str(&format!(" and {more} more"));
         }
-        notes.push(format!("left out, this computer doesn’t know the host: {what}"));
+        let are = if unknown.len() + more == 1 { "isn’t" } else { "aren’t" };
+        notes.push(format!("{what} {are} in this computer’s hosts file"));
     }
     if !unpublished.is_empty() {
         let more = unpublished.len().saturating_sub(NAMED_UNPUBLISHED);

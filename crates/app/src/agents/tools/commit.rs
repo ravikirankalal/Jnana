@@ -272,7 +272,7 @@ pub(in crate::agents) fn terminal_question(tab: &Entity<TerminalTab>, sql: &str,
         .or_else(|| registry.primary(t.connection()))
         .and_then(|k| registry.user_session(k))
         .and_then(|s| s.server_settings());
-    let statements = jnana_db::sql::split_statements(sql, engine);
+    let statements = jnana_db::sql::split_statements_in(sql, engine, state.settings);
     crate::agents::file_tools::first_confirm(&statements, engine, mode, jnana_db::gate::prefs(), state).map(|(_, r)| r)
 }
 
