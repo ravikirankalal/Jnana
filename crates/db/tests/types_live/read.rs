@@ -42,7 +42,7 @@ pub async fn shown(f: &Fixture<'_>, variant: &str, report: &mut Report) -> Optio
         let value = format!("{} ({variant})", f.label(id));
         if got == want {
             report.ok(ty, Way::Shown);
-        } else if got.is_some_and(is_unshown) {
+        } else if got.is_some_and(|g| is_unshown(g) || (g.starts_with("0x") && g.ends_with('…'))) {
             report.cant(ty, Way::Shown, &value, quoted(want), quoted(got));
         } else {
             report.differs(ty, Way::Shown, &value, quoted(want), quoted(got));
@@ -67,7 +67,7 @@ pub async fn literals(f: &Fixture<'_>, variant: &str, read: &Shown, report: &mut
             let literal = dialect.literal(&read.column.type_name, v.as_deref(), style);
             let condition = match v {
                 Some(_) => (f.spec.same)(f.ty, "v", &literal),
-                None => "v IS NOT DISTINCT FROM NULL".to_string(),
+                None => "v IS NULL".to_string(),
             };
             let sql = format!("SELECT id, CASE WHEN {condition} THEN 1 ELSE 0 END FROM {} WHERE id = {id}", f.name());
             (*id, literal, sql)
@@ -106,7 +106,7 @@ pub async fn names(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
     };
     match f.db.conn.list_columns(&f.target.schema, &f.target.name, MetaRequest::soon()).await {
         Ok(columns) => match columns.iter().find(|c| c.name.eq_ignore_ascii_case("v")) {
-            Some(c) if c.data_type == full => report.ok(ty, Way::Name),
+            Some(c) if (f.spec.name_is)(&full, &c.data_type) => report.ok(ty, Way::Name),
             Some(c) => report.differs(ty, Way::Name, "details", full.clone(), c.data_type.clone()),
             None => report.differs(ty, Way::Name, "details", full.clone(), "no column"),
         },
@@ -114,7 +114,7 @@ pub async fn names(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
     }
     match f.db.conn.table_schema(&f.target.schema, &f.target.name, MetaRequest::now(None)).await {
         Ok(table) => match table.columns.iter().find(|c| c.name.eq_ignore_ascii_case("v")) {
-            Some(c) if c.type_sql == full => report.ok(ty, Way::Name),
+            Some(c) if (f.spec.name_is)(&full, &c.type_sql) => report.ok(ty, Way::Name),
             Some(c) => report.differs(ty, Way::Name, "edit schema", full.clone(), c.type_sql.clone()),
             None => report.differs(ty, Way::Name, "edit schema", full.clone(), "no column"),
         },

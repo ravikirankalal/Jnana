@@ -4,7 +4,8 @@
 //!
 //! `JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test types_live -- --nocapture`
 //!
-//! The server is `JNANA_TYPES_ENGINE` (`postgres`, the default) with
+//! The server is `JNANA_TYPES_ENGINE` (`postgres`, the default, `mysql`,
+//! `mariadb` or `oracle`) with
 //! `JNANA_TYPES_HOST`, `_PORT`, `_USER`, `_PASSWORD` and `_DATABASE`; what is
 //! left out is the local test server of that engine. It makes only tables
 //! and types whose names start `jnana_ty_`, and drops them.
@@ -13,7 +14,8 @@
 //! `db` (the one session), `report` (the table and the list), `run` (the order
 //! of the ways), `read` (shown, literal, type names), `write` (edits, undo,
 //! keys), `out` (export), `query` (filter, sort), `catalog` (completeness,
-//! offered types, same names), and `postgres` (its types).
+//! offered types, same names), and `postgres`, `mysql`, `mariadb` and
+//! `oracle` (their types).
 //!
 //! Not here: how values travel (`crates/db/src`, `crates/query`); the other
 //! live tests (`live.rs`).
@@ -24,6 +26,12 @@ mod catalog;
 mod db;
 #[path = "types_live/env.rs"]
 mod env;
+#[path = "types_live/mariadb.rs"]
+mod mariadb;
+#[path = "types_live/mysql.rs"]
+mod mysql;
+#[path = "types_live/oracle.rs"]
+mod oracle;
 #[path = "types_live/out.rs"]
 mod out;
 #[path = "types_live/postgres.rs"]
@@ -66,6 +74,9 @@ fn live_data_types() {
 fn spec_for(engine: &str) -> Option<spec::Spec> {
     match engine {
         "postgres" => Some(postgres::spec()),
+        "mysql" => Some(mysql::spec()),
+        "mariadb" => Some(mariadb::spec()),
+        "oracle" => Some(oracle::spec()),
         _ => None,
     }
 }

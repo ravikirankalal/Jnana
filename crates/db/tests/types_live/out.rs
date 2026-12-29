@@ -33,7 +33,7 @@ pub async fn sql(f: &Fixture<'_>, variant: &str, report: &mut Report) {
     let ty = f.ty.label;
     let copy = format!("{}.{}", f.target.schema, (f.spec.stored)(&format!("jnana_ty_c_{}", f.ty.slug())));
     let _ = f.db.run(&(f.spec.drop_table)(&copy)).await;
-    if let Err(e) = f.db.run(&format!("CREATE TABLE {copy} (id int PRIMARY KEY, v {})", f.ty.sql)).await {
+    if let Err(e) = f.db.run(&f.create(&copy, &format!("id int PRIMARY KEY, v {}", f.ty.sql))).await {
         report.trouble.push(format!("{ty}: the copy table: {e}"));
         return;
     }
@@ -61,7 +61,7 @@ pub async fn sql(f: &Fixture<'_>, variant: &str, report: &mut Report) {
             continue;
         }
         let condition = if id == 0 {
-            "v IS NOT DISTINCT FROM NULL".to_string()
+            "v IS NULL".to_string()
         } else {
             (f.spec.same)(f.ty, "v", &f.value_of(id))
         };
@@ -152,8 +152,12 @@ pub async fn csv_and_json(f: &Fixture<'_>, report: &mut Report) {
             (Some(w), Some(_)) => matches!(kind, ValueKind::Number | ValueKind::Json) && text.contains(&format!("\"v\": {w}}}")),
             (_, None) => false,
         };
+        // A JSON null is written as null; the export has to say so.
+        let told = want == Some("null") && rows.not_shown(ExportFormat::Json.text_format()).is_some_and(|t| t.contains("JSON null"));
         if same {
             report.ok(ty, Way::Json);
+        } else if told {
+            report.cant(ty, Way::Json, f.label(id), quoted(want), "written as null, and said");
         } else {
             report.differs(ty, Way::Json, f.label(id), quoted(want), got.map(|g| short(&g.to_string())).unwrap_or_else(|| "nothing".into()));
         }

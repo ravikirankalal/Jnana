@@ -217,20 +217,35 @@ impl ResultRows {
         }
     }
 
-    /// What to say after writing these rows as `format`, when values could
-    /// not be shown.
+    /// The `null`s a JSON column holds as values: the JSON format writes them
+    /// as it writes SQL NULL.
+    fn json_nulls(&self) -> usize {
+        self.rows()
+            .flat_map(|row| row.iter().zip(&self.columns))
+            .filter(|(v, c)| c.kind == ValueKind::Json && v.as_deref().is_some_and(|v| v.trim() == "null"))
+            .count()
+    }
+
+    /// What to say after writing these rows as `format`: values that could
+    /// not be shown, and what the format can't tell apart.
     pub fn not_shown(&self, format: TextFormat) -> Option<String> {
+        let nulls = if format == TextFormat::Json { self.json_nulls() } else { 0 };
+        let nulls = (nulls > 0).then(|| format!("{nulls} JSON null{} written as null, like NULL", if nulls == 1 { "" } else { "s" }));
         let n = self.unshown();
         if n == 0 {
-            return None;
+            return nulls;
         }
         let values = format!("{n} value{} not shown", if n == 1 { "" } else { "s" });
-        Some(match format {
+        let told = match format {
             TextFormat::SqlInsert => {
                 let rows = self.left_out();
                 format!("{rows} row{} left out, {values}", if rows == 1 { "" } else { "s" })
             }
             _ => values,
+        };
+        Some(match nulls {
+            Some(nulls) => format!("{told}, {nulls}"),
+            None => told,
         })
     }
 
@@ -531,11 +546,12 @@ fn binary_hex(v: &str, engine: Option<Engine>) -> Option<String> {
 }
 
 /// A binary literal of `hex` that inserts the bytes, not their text:
-/// PostgreSQL `'\xDEADBEEF'::bytea`, MySQL `X'DEADBEEF'`, Oracle
+/// PostgreSQL `E'\\xDEADBEEF'::bytea` (an `E` string, which reads the same
+/// with `standard_conforming_strings` on or off), MySQL `X'DEADBEEF'`, Oracle
 /// `HEXTORAW('DEADBEEF')`; standard SQL `X'…'` with no engine.
 fn binary_literal(hex: &str, engine: Option<Engine>) -> String {
     match engine {
-        Some(Engine::Postgres) => format!("'\\x{hex}'::bytea"),
+        Some(Engine::Postgres) => format!("E'\\\\x{hex}'::bytea"),
         Some(Engine::Oracle) => format!("HEXTORAW('{hex}')"),
         Some(Engine::MySql) | None => format!("X'{hex}'"),
     }
@@ -730,7 +746,7 @@ mod tests {
                 .with_source(Some("blobs".into()), engine)
                 .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() })
         };
-        assert_eq!(one("\\xdeadbeef", Engine::Postgres), "INSERT INTO blobs VALUES\n  ('\\xDEADBEEF'::bytea);");
+        assert_eq!(one("\\xdeadbeef", Engine::Postgres), "INSERT INTO blobs VALUES\n  (E'\\\\xDEADBEEF'::bytea);");
         let mysql = ResultRows::new(vec![Column::new("data", "BLOB")], Arc::new(vec![Some("0xDEADBEEF".into())]), Arc::new(vec![0]))
             .with_source(Some("blobs".into()), Engine::MySql)
             .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() });
@@ -779,6 +795,17 @@ mod tests {
         assert_eq!(rows.not_shown(TextFormat::SqlInsert).as_deref(), Some("1 row left out, 1 value not shown"));
         assert_eq!(rows.not_shown(TextFormat::Csv).as_deref(), Some("1 value not shown"));
         assert!(rows.render(TextFormat::Csv, &opts()).contains("<not shown: CLOB of 9 characters>"));
+    }
+
+    /// A `jsonb` value of `null` and SQL NULL look alike in a JSON file, so
+    /// writing one says so.
+    #[test]
+    fn json_says_how_many_json_nulls_it_wrote_as_null() {
+        let columns = vec![Column::new("doc", "JSONB"), Column::new("note", "TEXT")];
+        let cells = vec![Some("null".into()), Some("null".into()), None, None];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1]));
+        assert_eq!(rows.not_shown(TextFormat::Json).as_deref(), Some("1 JSON null written as null, like NULL"));
+        assert_eq!(rows.not_shown(TextFormat::Csv), None);
     }
 
     #[test]

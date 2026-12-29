@@ -28,9 +28,18 @@ impl ValueKind {
     pub fn from_type_name(name: &str) -> Self {
         let n = name.to_ascii_uppercase();
         let n = n.as_str();
+        // A type of the database's own (`lab.point_state`): the words in its
+        // name say nothing about its values. `citext` is text by what it is.
+        if is_own_type(n) {
+            return if n.ends_with(".CITEXT") { ValueKind::Text } else { ValueKind::Other };
+        }
+        // MySQL's catalog writes an enum's labels into the type's name.
+        if n.starts_with("ENUM(") || n.starts_with("SET(") {
+            return ValueKind::Text;
+        }
         // An array, a range or a point is written as text, whatever its
-        // name contains (`INT4[]`, `INT4RANGE`, `POINT`).
-        if n.ends_with("[]") || n.contains("RANGE") || n == "POINT" {
+        // name contains (`INT4[]`, `INT4RANGE`, `POINT`, `INT2VECTOR`).
+        if n.ends_with("[]") || n.contains("RANGE") || n == "POINT" || n == "INT2VECTOR" {
             ValueKind::Other
         } else if n.starts_with("INTERVAL") {
             ValueKind::Temporal
@@ -61,6 +70,12 @@ impl ValueKind {
     pub fn right_aligned(self) -> bool {
         matches!(self, ValueKind::Number)
     }
+}
+
+/// Whether `name` is a type the database defines: those are named by their
+/// schema (`lab.point_state`), the server's built-in ones never are.
+pub(crate) fn is_own_type(name: &str) -> bool {
+    name.split('(').next().is_some_and(|base| base.contains('.'))
 }
 
 #[derive(Debug, Clone)]

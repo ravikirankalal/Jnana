@@ -9,6 +9,7 @@ pub fn spec() -> Spec {
     Spec {
         types: TYPES,
         excluded: EXCLUDED,
+        documented: &[],
         catalog_types: "SELECT typname FROM pg_type WHERE typnamespace = 'pg_catalog'::regnamespace \
                         AND typtype IN ('b', 'r', 'm') AND typname NOT LIKE '\\_%' ORDER BY 1",
         major_version: "SELECT current_setting('server_version_num')::int / 10000",
@@ -30,20 +31,36 @@ pub fn spec() -> Spec {
             "DROP TYPE IF EXISTS jnana_ty_frange CASCADE",
             "DROP TYPE IF EXISTS jnana_ty_point_state CASCADE",
         ],
+        fixture_set: &[],
+        fixture_reset: &[],
         variants: &[
-            Variant { name: "default", set: &[], reset: &[] },
+            Variant { name: "default", set: &[], reset: &[], sql: false, keys: false },
             Variant {
                 name: "strings",
                 set: &["SET standard_conforming_strings = off"],
                 reset: &["SET standard_conforming_strings = on"],
+                sql: true,
+                keys: false,
             },
             Variant {
                 name: "dates",
                 set: &["SET DateStyle = 'SQL, DMY'", "SET IntervalStyle = 'sql_standard'", "SET TimeZone = 'Europe/London'"],
                 reset: &["RESET DateStyle", "RESET IntervalStyle", "RESET TimeZone"],
+                sql: true,
+                keys: true,
             },
-            Variant { name: "bytes", set: &["SET bytea_output = 'escape'"], reset: &["RESET bytea_output"] },
+            Variant { name: "bytes", set: &["SET bytea_output = 'escape'"], reset: &["RESET bytea_output"], sql: false, keys: false },
         ],
+        misfits: &[
+            ("numeric(10,2)", "1.005"),
+            ("char(5)", "abcdefgh"),
+            ("varchar(40)", "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"),
+            ("timestamp", "2026-01-02 03:04:05.1234567"),
+            ("bit(8)", "1"),
+            ("int2", "40000"),
+        ],
+        name_is: |server, said| server == said,
+        offered_is: |server, offered| server == offered,
         same_name_setup: &["SET TimeZone = 'UTC'"],
         same_names: SAME_NAMES,
         expected: EXPECTED,
@@ -64,8 +81,9 @@ fn text(v: &str) -> String {
 
 fn same(ty: &Type, column: &str, other: &str) -> String {
     match ty.same {
-        Same::Value => format!("{column} IS NOT DISTINCT FROM {other}"),
         Same::Text => format!("format('%s', {column}) IS NOT DISTINCT FROM format('%s', CAST({other} AS {}))", ty.sql),
+        // No PostgreSQL type is compared another way.
+        Same::Value | Same::Json | Same::Lob => format!("{column} IS NOT DISTINCT FROM {other}"),
     }
 }
 
@@ -191,6 +209,7 @@ const TYPES: &[Type] = &[
         .covers("bpchar")
         .by_text(),
     ty("char(3)[]", &[("two", "ARRAY['abc', 'd']::char(3)[]")]).covers("bpchar").by_text(),
+    ty("bit(4)[]", &[("two", "ARRAY[B'1010', B'0001']::bit(4)[]"), ("one", "ARRAY[B'1000']::bit(4)[]")]).covers("bit"),
     // A name holding INT: the kind of a value is guessed from the type's name.
     ty("enum named point", &[("on", "'on'"), ("off", "'off'")]).written("jnana_ty_point_state").covers("jnana_ty_point_state"),
     ty("\"char\"", &[("letter", "'a'"), ("quote", "''''"), ("backslash", "'\\'")]).covers("char"),
@@ -199,7 +218,8 @@ const TYPES: &[Type] = &[
         "bytea",
         &[
             ("empty", "'\\x'::bytea"), ("zero byte", "'\\x00'::bytea"), ("odd bytes", "'\\x00ff275c0a22'::bytea"),
-            ("letters", "'\\x414243'::bytea"), ("huge", "decode(repeat('ab', 100000), 'hex')"),
+            // Under standard_conforming_strings off, the export's INSERT must still load these.
+            ("letters", "'\\x414243'::bytea"), ("backslash bytes", "'\\x5c5c275c'::bytea"),("huge", "decode(repeat('ab', 100000), 'hex')"),
         ],
     ),
     ty(

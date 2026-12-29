@@ -8,7 +8,8 @@ use jnana_db::{AppliedEdits, Column, MetaRequest, is_unshown};
 
 use super::report::{Report, Way, short, shown as quoted};
 use super::read::Shown;
-use super::run::Fixture;
+use super::run::{Fixture, set_back, set_up};
+use super::spec::Variant;
 
 /// Updated rows are `UPDATED + id`, inserted ones `INSERTED + id`.
 const UPDATED: i64 = 1000;
@@ -70,7 +71,10 @@ pub async fn edits(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
     for &id in &ids {
         let from = if id == 0 { filled } else { 0 };
         let sql = format!("INSERT INTO {name} (id, v) SELECT {}, v FROM {name} WHERE id = {from}", UPDATED + id);
-        if let Err(e) = f.db.run(&sql).await {
+        // Where a value can't be copied by SELECT (a LOB's kind), a NULL row.
+        if f.db.run(&sql).await.is_err()
+            && let Err(e) = f.db.run(&format!("INSERT INTO {name} (id) VALUES ({})", UPDATED + id)).await
+        {
             report.trouble.push(format!("{ty}: the row to edit: {e}"));
         }
     }
@@ -138,7 +142,7 @@ pub async fn edits(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
 
     // What the server holds now, asked by the server.
     for (id, at) in written {
-        let condition = if id == 0 { "v IS NOT DISTINCT FROM NULL".to_string() } else { (f.spec.same)(f.ty, "v", &f.value_of(id)) };
+        let condition = if id == 0 { "v IS NULL".to_string() } else { (f.spec.same)(f.ty, "v", &f.value_of(id)) };
         let value = format!("{} into row {at}", f.label(id));
         match f.db.column(&format!("SELECT CASE WHEN {condition} THEN 1 ELSE 0 END FROM {name} WHERE id = {at}")).await {
             Ok(v) if v.first().is_some_and(|v| v == "1") => report.ok(ty, Way::Edit),
@@ -155,37 +159,90 @@ pub async fn edits(f: &Fixture<'_>, read: &Shown, report: &mut Report) {
     }
 }
 
+/// Texts the column can't hold as typed, written into a new row: a refusal is
+/// right; what the server stored instead without one is noted.
+pub async fn misfits(f: &Fixture<'_>, mode: &str, report: &mut Report) {
+    let ty = f.ty.label;
+    let name = f.name();
+    let columns = vec![Column::new("id", "int4"), Column::new("v", "")];
+    for (i, (_, typed)) in f.spec.misfits.iter().filter(|(label, _)| *label == ty).enumerate() {
+        let id = 3000 + i as i64;
+        let _ = f.db.run(&format!("DELETE FROM {name} WHERE id = {id}")).await;
+        if let Err(e) = f.db.run(&format!("INSERT INTO {name} (id) VALUES ({id})")).await {
+            report.trouble.push(format!("{ty}: the row to edit: {e}"));
+            continue;
+        }
+        // The column's type as the grid has it.
+        let result = f.db.run(&format!("SELECT v FROM {name} WHERE id = {id}")).await;
+        let mut columns = columns.clone();
+        if let Ok(rs) = &result {
+            columns[1] = rs.columns[0].clone();
+        }
+        let columns = match edit_columns(f, &f.target, &columns).await {
+            Ok(c) => c,
+            Err(e) => {
+                report.trouble.push(format!("{ty}: columns: {e}"));
+                return;
+            }
+        };
+        let change = RowChange::Update { key: vec![Some(id.to_string())], values: vec![(1, Some(typed.to_string()))] };
+        match apply(f, &f.target, &columns, &[0], &[change], Keep::Commit).await {
+            Ok(applied) => {
+                let stored = applied.saved.first().and_then(|s| s.cells.as_ref()).and_then(|c| c.get(1)).and_then(|c| c.as_deref());
+                if stored != Some(*typed) {
+                    report.notes.push(format!("written ({mode}): {ty}: typed {}, stored {}", quoted(Some(typed)), quoted(stored)));
+                }
+                report.ok(ty, Way::Edit);
+            }
+            Err(e) => report.notes.push(format!("refused ({mode}): {ty}: typed {}: {e}", quoted(Some(typed)))),
+        }
+        let _ = f.db.run(&format!("DELETE FROM {name} WHERE id = {id}")).await;
+    }
+}
+
 /// Way c, keys: rows of a table keyed by the type, updated and deleted by the
-/// key as shown.
-pub async fn keys(f: &Fixture<'_>, report: &mut Report) {
+/// key as shown, in a session set up as `variant` does.
+pub async fn keys(f: &Fixture<'_>, variant: &Variant, report: &mut Report) {
     let ty = f.ty.label;
     let table = TableRef::new(f.target.schema.clone(), (f.spec.stored)(&format!("jnana_ty_k_{}", f.ty.slug())));
     let name = format!("{}.{}", table.schema, table.name);
     let _ = f.db.run(&(f.spec.drop_table)(&name)).await;
-    if let Err(e) = f.db.run(&format!("CREATE TABLE {name} (k {} PRIMARY KEY, n int, id int)", f.ty.sql)).await {
+    if let Err(e) = f.db.run(&f.create(&name, &format!("k {} PRIMARY KEY, n int, id int", f.ty.sql))).await {
         report.notes.push(format!("{ty}: can't be a primary key here: {e}"));
         report.not_applicable(ty, Way::Key);
         return;
     }
-    let mut ids = Vec::new();
+    for sql in f.spec.fixture_set {
+        let _ = f.db.run(sql).await;
+    }
     for (i, (label, expression)) in f.ty.values.iter().enumerate() {
         if label.starts_with("huge") {
             continue;
         }
         let id = i as i64 + 1;
         // Values equal to one another can't both be keys: left out.
-        if f.db.run(&format!("INSERT INTO {name} (k, n, id) VALUES ({expression}, 0, {id})")).await.is_ok() {
-            ids.push(id);
-        }
+        let _ = f.db.run(&format!("INSERT INTO {name} (k, n, id) VALUES ({expression}, 0, {id})")).await;
     }
+    set_back(f.db, f.spec.fixture_reset).await;
+    if set_up(f.db, variant, report).await {
+        by_key(f, &table, variant.name, report).await;
+        set_back(f.db, variant.reset).await;
+    }
+    let _ = f.db.run(&(f.spec.drop_table)(&name)).await;
+}
+
+/// Every row of the keyed table, changed by its key as this session shows it.
+async fn by_key(f: &Fixture<'_>, table: &TableRef, variant: &str, report: &mut Report) {
+    let ty = f.ty.label;
+    let name = format!("{}.{}", table.schema, table.name);
     let read = match f.db.run(&format!("SELECT k, n, id FROM {name} ORDER BY id")).await {
         Ok(rs) => rs,
         Err(e) => {
-            report.cant(ty, Way::Key, "all", "rows", e);
+            report.cant(ty, Way::Key, variant, "rows", e);
             return;
         }
     };
-    let columns = match edit_columns(f, &table, &read.columns).await {
+    let columns = match edit_columns(f, table, &read.columns).await {
         Ok(c) => c,
         Err(e) => {
             report.trouble.push(format!("{ty}: key columns: {e}"));
@@ -196,9 +253,9 @@ pub async fn keys(f: &Fixture<'_>, report: &mut Report) {
     for r in 0..read.row_count() {
         let id: i64 = read.cell(r, 2).and_then(|i| i.parse().ok()).unwrap_or(-1);
         let Some(key) = read.cell(r, 0) else { continue };
-        let value = f.label(id);
+        let value = &format!("{} ({variant})", f.label(id));
         let change = RowChange::Update { key: vec![Some(key.to_string())], values: vec![(1, Some((100 + id).to_string()))] };
-        match apply(f, &table, &columns, &[0], &[change], Keep::Commit).await {
+        match apply(f, table, &columns, &[0], &[change], Keep::Commit).await {
             Ok(applied) => {
                 // The server's own word for which row has the new number.
                 let at = f.db.column(&format!("SELECT id FROM {name} WHERE n = {}", 100 + id)).await.unwrap_or_default();
@@ -217,10 +274,9 @@ pub async fn keys(f: &Fixture<'_>, report: &mut Report) {
     // Several rows go in one DELETE by their keys; undone, so all come back.
     if found.len() > 1 {
         let deletes: Vec<RowChange> = found.iter().map(|k| RowChange::Delete { key: vec![Some(k.clone())] }).collect();
-        match apply(f, &table, &columns, &[0], &deletes, Keep::Undo).await {
+        match apply(f, table, &columns, &[0], &deletes, Keep::Undo).await {
             Ok(_) => report.ok(ty, Way::Key),
-            Err(e) => report.cant(ty, Way::Key, "delete several", format!("{} rows deleted", found.len()), e),
+            Err(e) => report.cant(ty, Way::Key, "delete several", format!("{} rows deleted ({variant})", found.len()), e),
         }
     }
-    let _ = f.db.run(&(f.spec.drop_table)(&name)).await;
 }

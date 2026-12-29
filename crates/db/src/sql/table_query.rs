@@ -63,12 +63,41 @@ pub enum FilterKind {
     Number,
     Temporal,
     Bool,
-    /// Uuid, JSON, binary and the rest: compared as written.
+    /// JSON, binary and the rest: compared as written.
     Other,
+    /// Types with no equality, or one that is not "the same value" (`json`,
+    /// `xml`, `point`, a `box` by its area): no "is" is offered.
+    Unequal,
+}
+
+/// Whether the server's `=` can't say two values of `type_name` are the same.
+fn has_no_equality(type_name: &str) -> bool {
+    let name = type_name.to_ascii_lowercase();
+    matches!(
+        name.trim_end_matches("[]"),
+        "json" | "xml" | "point" | "polygon" | "path" | "box" | "circle" | "jsonpath" | "pg_snapshot" | "txid_snapshot"
+    )
+}
+
+/// The value of `col` as its text, to compare a type with no equality.
+fn as_text(engine: Engine, col: &str) -> String {
+    match engine {
+        Engine::Postgres => format!("CAST({col} AS TEXT)"),
+        Engine::MySql => format!("CAST({col} AS CHAR)"),
+        Engine::Oracle => format!("JSON_SERIALIZE({col})"),
+    }
 }
 
 impl FilterKind {
     pub fn of(type_name: &str) -> Self {
+        if has_no_equality(type_name) {
+            return Self::Unequal;
+        }
+        // An enum (or another type of the database's own) is written and
+        // matched as text, whatever its name contains.
+        if crate::results::is_own_type(type_name) && !type_name.ends_with("[]") {
+            return Self::Text;
+        }
         match ValueKind::from_type_name(type_name) {
             // A uuid reads and filters like text (cast for the LIKE operators).
             ValueKind::Text | ValueKind::Uuid => Self::Text,
@@ -86,7 +115,7 @@ impl FilterKind {
             Self::Number => "#",
             Self::Temporal => "◷",
             Self::Bool => "◐",
-            Self::Other => "{}",
+            Self::Other | Self::Unequal => "{}",
         }
     }
 
@@ -110,6 +139,7 @@ impl FilterKind {
             }
             Self::Bool => &[Some(IsTrue), Some(IsFalse), None, Some(IsNull), Some(IsNotNull)],
             Self::Other => &[Some(Eq), Some(Ne), Some(Contains), None, Some(IsNull), Some(IsNotNull)],
+            Self::Unequal => &[Some(Contains), Some(NotContains), None, Some(IsNull), Some(IsNotNull)],
         }
     }
 
@@ -117,6 +147,7 @@ impl FilterKind {
     pub fn default_op(self) -> FilterOp {
         match self {
             Self::Bool => FilterOp::IsTrue,
+            Self::Unequal => FilterOp::Contains,
             _ => FilterOp::Eq,
         }
     }
@@ -126,7 +157,7 @@ impl FilterOp {
     /// The operator as the bar and the popover show it: words for text
     /// (`is`, `contains`), symbols for numbers and dates (`=`, `>`).
     pub fn label(self, kind: FilterKind) -> &'static str {
-        let words = matches!(kind, FilterKind::Text | FilterKind::Other);
+        let words = matches!(kind, FilterKind::Text | FilterKind::Other | FilterKind::Unequal);
         match self {
             Self::Eq if words => "is",
             Self::Ne if words => "is not",
@@ -401,6 +432,19 @@ fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
     let d = engine.dialect();
     let col = d.quote_ident(&f.column);
     let lit = |v: &str| d.literal(&f.type_name, Some(v), style);
+    // A `money` value is quoted also when it reads as a number (which needs
+    // no escaping): PostgreSQL has no `money = integer`.
+    let money = f.type_name.eq_ignore_ascii_case("money");
+    let lit = |v: &str| {
+        let written = lit(v);
+        if money && !written.starts_with('\'') { format!("'{written}'") } else { written }
+    };
+    // "is" on a type with no equality (from a cell's menu or a saved view)
+    // compares the value's text, which is what was shown.
+    let compared = match f.kind() {
+        FilterKind::Unequal => as_text(engine, &col),
+        _ => col.clone(),
+    };
     // LIKE patterns: case-insensitive, `!` escapes the wildcards.
     let like = |pattern: String, negate: bool| {
         let pattern = d.quote_literal(&pattern, style);
@@ -409,8 +453,8 @@ fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
     };
     let escaped = escape_like(&f.value);
     match f.op {
-        FilterOp::Eq => format!("{col} = {}", lit(&f.value)),
-        FilterOp::Ne => format!("{col} <> {}", lit(&f.value)),
+        FilterOp::Eq => format!("{compared} = {}", lit(&f.value)),
+        FilterOp::Ne => format!("{compared} <> {}", lit(&f.value)),
         FilterOp::Gt => format!("{col} > {}", lit(&f.value)),
         FilterOp::Lt => format!("{col} < {}", lit(&f.value)),
         FilterOp::Ge => format!("{col} >= {}", lit(&f.value)),
@@ -455,12 +499,27 @@ pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
 /// `column` and what it needs.
 pub fn check_value(column: &str, type_name: &str, value: &str) -> Result<(), String> {
     match ValueKind::from_type_name(type_name) {
-        ValueKind::Number if !is_number(value) && !is_binary_float_value(type_name, value) => {
+        ValueKind::Number
+            if !is_number(value) && !is_binary_float_value(type_name, value) && !is_postgres_number(type_name, value) =>
+        {
             Err(format!("{column} needs a number"))
         }
         ValueKind::Bool if parse_bool(value).is_none() => Err(format!("{column} needs true or false")),
         _ => Ok(()),
     }
+}
+
+/// Whether PostgreSQL reads `value`, which is not plain digits, as a number of
+/// `type_name`: `money` as the server writes it (`$1,234.50`), and `NaN` and
+/// the infinities of `numeric` and the float types. No other engine names a
+/// column by these.
+fn is_postgres_number(type_name: &str, value: &str) -> bool {
+    let upper = type_name.to_ascii_uppercase();
+    if upper == "MONEY" {
+        return value.chars().any(|c| c.is_ascii_digit());
+    }
+    matches!(upper.split('(').next(), Some("NUMERIC" | "FLOAT4" | "FLOAT8"))
+        && matches!(value.trim().to_ascii_lowercase().as_str(), "nan" | "infinity" | "-infinity")
 }
 
 /// Whether `value` is one an Oracle BINARY_FLOAT or BINARY_DOUBLE column
@@ -765,6 +824,45 @@ mod tests {
         assert_eq!(Filter::new("total", "numeric", FilterOp::Gt, "").problem().as_deref(), Some("total needs a value"));
         assert!(Filter::new("total", "numeric", FilterOp::IsNull, "").problem().is_none());
         assert!(Filter::new("note", "text", FilterOp::Eq, "").problem().is_none());
+    }
+
+    /// What PostgreSQL writes in a number column is a value to filter by.
+    #[test]
+    fn money_nan_and_infinity_are_filter_values() {
+        for (ty, v) in [("MONEY", "$1,234.50"), ("MONEY", "-$0.01"), ("NUMERIC", "NaN"), ("FLOAT8", "-Infinity"), ("FLOAT4", "Infinity")] {
+            assert_eq!(Filter::new("n", ty, FilterOp::Eq, v).problem(), None, "{ty} {v}");
+        }
+        for (ty, v) in [("INT4", "NaN"), ("DECIMAL", "Infinity"), ("MONEY", "abc"), ("NUMERIC", "abc")] {
+            assert!(Filter::new("n", ty, FilterOp::Eq, v).problem().is_some(), "{ty} {v}");
+        }
+        assert_eq!(condition(Engine::Postgres, &Filter::new("n", "MONEY", FilterOp::Gt, "5")), "n > '5'");
+        assert_eq!(condition(Engine::Postgres, &Filter::new("n", "NUMERIC", FilterOp::Eq, "NaN")), "n = 'NaN'");
+    }
+
+    #[test]
+    fn a_type_of_the_databases_own_is_not_judged_by_its_name() {
+        for name in ["public.point_state", "lab.print_job", "interval_lab.mood"] {
+            assert_eq!(FilterKind::of(name), FilterKind::Text, "{name}");
+        }
+        let f = Filter::new("state", "public.point_state", FilterOp::Eq, "1");
+        assert_eq!(f.problem(), None);
+        assert_eq!(condition(Engine::Postgres, &f), "state = '1'");
+        let f = Filter::new("state", "public.point_state", FilterOp::Contains, "on");
+        assert_eq!(condition(Engine::Postgres, &f), "CAST(state AS TEXT) ILIKE '%on%' ESCAPE '!'");
+    }
+
+    #[test]
+    fn no_is_is_offered_where_the_type_has_no_equality() {
+        for name in ["JSON", "xml", "POINT", "BOX", "POLYGON[]"] {
+            let kind = FilterKind::of(name);
+            assert_eq!(kind.default_op(), FilterOp::Contains, "{name}");
+            assert!(!kind.operators().contains(&Some(FilterOp::Eq)) && !kind.operators().contains(&Some(FilterOp::Ne)), "{name}");
+        }
+        assert!(FilterKind::of("JSONB").operators().contains(&Some(FilterOp::Eq)));
+        // "Filter by this value" on such a column compares its text.
+        let f = Filter::new("doc", "JSON", FilterOp::Eq, "{}");
+        assert_eq!(condition(Engine::Postgres, &f), "CAST(doc AS TEXT) = '{}'");
+        assert_eq!(condition(Engine::MySql, &f), "CAST(`doc` AS CHAR) = '{}'");
     }
 
     #[test]

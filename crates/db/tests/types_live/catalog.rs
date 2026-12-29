@@ -13,9 +13,13 @@ use super::spec::Spec;
 
 /// The server's built-in types against the table.
 pub async fn completeness(db: &Db, spec: &Spec, report: &mut Report) {
-    match db.column(spec.catalog_types).await {
+    let names: Result<Vec<String>, String> = match spec.catalog_types {
+        "" => Ok(spec.documented.iter().map(|n| n.to_string()).collect()),
+        query => db.column(query).await,
+    };
+    match names {
         Ok(names) => {
-            report.notes.push(format!("{} built-in types in the server's catalog", names.len()));
+            report.notes.push(format!("{} built-in types to cover", names.len()));
             for name in names {
                 let covered = spec.types.iter().any(|t| t.server_name.eq_ignore_ascii_case(&name));
                 let excluded = spec.excluded.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name));
@@ -47,7 +51,8 @@ pub async fn offered_types(db: &Db, spec: &Spec, schema: &str, version: &str, re
             let server = db.run(&(spec.column_type)(schema, &table, "v")).await.ok().and_then(|r| r.cell(0, 0).map(str::to_string));
             let details = db.conn.list_columns(schema, &table, MetaRequest::now(None).fresh()).await;
             let jnana = details.ok().and_then(|c| c.first().map(|c| c.data_type.clone()));
-            if server.as_deref() == Some(form) && jnana == server {
+            let as_offered = server.as_deref().is_some_and(|s| (spec.offered_is)(s, form));
+            if as_offered && server.as_deref().zip(jnana.as_deref()).is_some_and(|(s, j)| (spec.name_is)(s, j)) {
                 report.ok(&row, Way::Name);
             } else {
                 report.differs(&row, Way::Name, form, quoted(server.as_deref()), format!("offered {form}, shows {}", quoted(jnana.as_deref())));

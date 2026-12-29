@@ -49,7 +49,11 @@ pub async fn filters_and_sorts(f: &Fixture<'_>, read: &Shown, report: &mut Repor
     let present: Vec<(i64, &str)> =
         read.values.iter().filter_map(|(id, v)| v.as_deref().filter(|v| !is_unshown(v)).map(|v| (*id, v))).collect();
 
-    check(f, "is null", filter(FilterOp::IsNull, ""), vec![0], report).await;
+    // The server's word for what is NULL: a row of NULL fields is, too.
+    match server_ids(f, "v IS NULL").await {
+        Ok(wanted) => check(f, "is null", filter(FilterOp::IsNull, ""), wanted, report).await,
+        Err(e) => report.trouble.push(format!("{ty}: IS NULL: {e}")),
+    }
     if offered(FilterOp::IsTrue) {
         for op in [FilterOp::IsTrue, FilterOp::IsFalse] {
             let word = if op == FilterOp::IsTrue { "true" } else { "false" };
@@ -63,8 +67,14 @@ pub async fn filters_and_sorts(f: &Fixture<'_>, read: &Shown, report: &mut Repor
             let condition = (f.spec.same)(f.ty, "v", &f.value_of(id));
             match server_ids(f, &condition).await {
                 Ok(wanted) => check(f, &format!("is {}", f.label(id)), filter(FilterOp::Eq, v), wanted, report).await,
-                Err(e) => report.trouble.push(format!("{ty}: the server's own comparison: {e}")),
+                Err(e) => report.notes.push(format!("{ty}: the server can't compare {}: {e}", f.label(id))),
             }
+        }
+    } else if kind == FilterKind::Unequal {
+        // No "is" is offered; a cell's menu still asks for it, by the text.
+        for &(id, v) in &present {
+            let wanted = present.iter().filter(|(_, other)| *other == v).map(|(i, _)| *i).collect();
+            check(f, &format!("filter by value {}", f.label(id)), filter(FilterOp::Eq, v), wanted, report).await;
         }
     }
     // More than, and between, where the server orders the type.
@@ -93,7 +103,8 @@ pub async fn filters_and_sorts(f: &Fixture<'_>, read: &Shown, report: &mut Repor
     for desc in [false, true] {
         let q = TableQuery { sorts: vec![("v".into(), desc)], limit: None, ..TableQuery::default() };
         let sql = table_query(f.db.session().engine(), &f.target, &q);
-        let server = format!("SELECT {} FROM {} ORDER BY v{}", f.text("v"), f.name(), if desc { " DESC" } else { "" });
+        // The same column read the same way: only the order is compared.
+        let server = format!("SELECT v FROM {} ORDER BY v{}", f.name(), if desc { " DESC" } else { "" });
         match (f.db.run(&server).await, f.db.run(&sql).await) {
             (Err(_), Err(e)) => report.cant(ty, Way::Sort, if desc { "descending" } else { "ascending" }, "the server can't order it", e),
             (Ok(want), Ok(got)) => {
