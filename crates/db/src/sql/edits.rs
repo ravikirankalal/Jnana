@@ -101,8 +101,9 @@ pub const DELETE_BATCH: usize = 1000;
 
 /// The plan for `changes`: updates, then deletes, then inserts; an update
 /// that sets nothing is skipped. Two or more deletes go by key in statements
-/// of up to [`DELETE_BATCH`] rows. A value the engine can't bind is an error
-/// before anything is sent.
+/// of up to [`DELETE_BATCH`] rows, except where a key is matched by its shown
+/// text ([`by_shown_text`]). A value the engine can't bind is an error before
+/// anything is sent.
 pub fn edit_plan(
     engine: Engine,
     target: &TableRef,
@@ -113,7 +114,11 @@ pub fn edit_plan(
     let mut steps = Vec::with_capacity(changes.len());
     let order = edit_order(changes);
     let deletes: Vec<usize> = order.iter().copied().filter(|&i| matches!(changes[i], RowChange::Delete { .. })).collect();
-    let batched = deletes.len() > 1;
+    // A key matched by its shown text can fit two rows, so a total over
+    // several could be right with an unpicked row among them: one statement a
+    // row then, each checked for exactly one.
+    let by_text = key_columns.iter().any(|&k| columns.get(k).is_some_and(|c| by_shown_text(engine, &c.type_name)));
+    let batched = deletes.len() > 1 && !by_text;
     for i in order {
         if batched && matches!(changes[i], RowChange::Delete { .. }) {
             // All of them, where the first one falls.
@@ -191,12 +196,18 @@ fn stands_in(b: &Bind) -> bool {
     (!characters && crate::is_unshown(v)) || (b.kind == ValueKind::Binary && v.ends_with('…'))
 }
 
+/// Whether a key of this type is matched by the text the server shows it as,
+/// which two rows may share: a MySQL `FLOAT`.
+fn by_shown_text(engine: Engine, type_name: &str) -> bool {
+    engine == Engine::MySql && type_name.eq_ignore_ascii_case("FLOAT")
+}
+
 /// The condition for a MySQL `FLOAT` key. The server shows one rounded to six
 /// digits, so `k = 0.1` finds nothing: it is matched by the text the server
 /// shows (`rhs` stands for `shown`), within a range the key's index can walk.
-/// Two rows shown alike both match, and the edit's row count refuses that.
+/// Two rows shown alike both match, and the statement's row count refuses that.
 fn float_match(engine: Engine, type_name: &str, col: &str, shown: &str, rhs: &str) -> Option<String> {
-    if engine != Engine::MySql || !type_name.eq_ignore_ascii_case("FLOAT") {
+    if !by_shown_text(engine, type_name) {
         return None;
     }
     let v: f64 = shown.trim().parse().ok()?;
@@ -215,11 +226,8 @@ fn delete_batch(
 ) -> Result<BoundStatement, BindError> {
     let d = engine.dialect();
     let name = |i: usize| columns.get(i).map(|c| d.quote_ident(&c.name)).unwrap_or_default();
-    let type_of = |i: usize| columns.get(i).map(|c| c.type_name.as_str()).unwrap_or_default();
     let mut binds = Vec::new();
-    // A MySQL FLOAT key has a condition of its own for each row ([`float_match`]).
-    let float = engine == Engine::MySql && key_columns.iter().any(|&i| type_of(i).eq_ignore_ascii_case("FLOAT"));
-    let single = !float && key_columns.len() == 1 && keys.iter().all(|k| k.first().is_some_and(Option::is_some));
+    let single = key_columns.len() == 1 && keys.iter().all(|k| k.first().is_some_and(Option::is_some));
     let w = if single {
         let i = key_columns[0];
         let mut list = Vec::with_capacity(keys.len());
@@ -233,10 +241,7 @@ fn delete_batch(
             let mut parts = Vec::with_capacity(key.len());
             for (&i, v) in key_columns.iter().zip(key.iter()) {
                 parts.push(match v {
-                    Some(v) => {
-                        let p = placeholder(engine, columns, i, Some(v), &mut binds)?;
-                        float_match(engine, type_of(i), &name(i), v, &p).unwrap_or_else(|| format!("{} = {p}", name(i)))
-                    }
+                    Some(v) => format!("{} = {}", name(i), placeholder(engine, columns, i, Some(v), &mut binds)?),
                     None => format!("{} IS NULL", name(i)),
                 });
             }
@@ -534,6 +539,19 @@ mod tests {
         let step = one(Engine::MySql, &TableRef::new("shop", "t"), &columns, &[0], change).expect("a statement");
         assert!(step.sql.contains("WHERE `r` BETWEEN 4.9999") && step.sql.ends_with("AND CAST(`r` AS CHAR) = ?"), "{}", step.sql);
         assert_eq!(step.binds.len(), 2);
+    }
+
+    /// Two rows may show the same FLOAT, so a total over several deletes could
+    /// be right with an unpicked row in it: each goes alone.
+    #[test]
+    fn deletes_by_a_mysql_float_key_go_one_row_each() {
+        let columns = vec![EditColumn::new("r", "FLOAT", None)];
+        let changes = [RowChange::Delete { key: vec![Some("0.1".into())] }, RowChange::Delete { key: vec![Some("0.2".into())] }];
+        let t = TableRef::new("shop", "t");
+        let p = plan(Engine::MySql, &t, &columns, &[0], &changes);
+        assert_eq!(p.steps.iter().map(|s| s.rows).collect::<Vec<_>>(), [1, 1]);
+        let ints = vec![EditColumn::new("r", "INT", None)];
+        assert_eq!(plan(Engine::MySql, &t, &ints, &[0], &changes).steps.iter().map(|s| s.rows).collect::<Vec<_>>(), [2]);
     }
 
     /// Types that only look numeric by their names, and MariaDB's bits and

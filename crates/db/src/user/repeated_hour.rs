@@ -38,7 +38,7 @@ impl UserSession {
             Outcome::Rows(rs) => Ok(rs.cell(0, 0).map(|v| {
                 format!(
                     "Not changed: the time {v} comes twice in this session's time zone, where the clocks go back, so as a key it may mean another row. \
-                     Run SET time_zone = '+00:00', open the table again and repeat the change."
+                     To change it, set the connection’s Session time zone to +00:00 (Edit connection), then open the table again."
                 )
             })),
             Outcome::Error(e) | Outcome::Unknown(e) => Err(e),
