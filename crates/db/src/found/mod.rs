@@ -381,12 +381,34 @@ pub struct AlsoIn {
 /// - A TNS alias counts as its host, port and service when the reader
 ///   filled them, else as the alias (aliases ignore case).
 /// - The password, the name and TLS are not part of it ([`tls_differs`]).
+///
+/// The tunnel host is what `~/.ssh/config` makes of it, so that an alias and
+/// the full name are one; its port is part of it when it isn't 22.
 pub fn key(p: &ConnectionProfile) -> String {
+    key_in(p, dirs::home_dir().as_deref())
+}
+
+/// [`key`] with the SSH config of the home a scan reads.
+pub(crate) fn key_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> String {
+    key_with(p, home, true)
+}
+
+/// [`key_with`] without the tunnel's port: the form of a key stored before
+/// the port was part of it (a deleted found connection is remembered by it).
+pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tunnel_port: bool) -> String {
     KEYS_BUILT.with(|n| n.set(n.get() + 1));
     let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal") || h.starts_with("127.");
     let host = p.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     let host = match &p.ssh {
-        Some(ssh) if loopback(&host) => format!("{}~ssh", ssh.host.trim().to_ascii_lowercase()),
+        Some(ssh) if loopback(&host) => {
+            let (tunnel, port) = crate::ssh::identity(ssh, home);
+            let tunnel = tunnel.to_ascii_lowercase();
+            if tunnel_port && port != 22 {
+                format!("{}~ssh", crate::connect::host_port(&tunnel, port))
+            } else {
+                format!("{tunnel}~ssh")
+            }
+        }
         _ if loopback(&host) => "localhost".to_string(),
         _ => host,
     };

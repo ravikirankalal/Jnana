@@ -131,7 +131,16 @@ fn lead_to(
     Ok(())
 }
 
-fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: &Env) -> (Hop, HostConfig) {
+/// Where the config puts a hop as written.
+pub(super) struct Address {
+    pub typed: String,
+    pub host: String,
+    pub port: u16,
+    /// The host as written means something only in the config.
+    pub alias: bool,
+}
+
+pub(super) fn address(hop: &SshHop, config: &SshConfig) -> (Address, HostConfig) {
     let typed = hop.host.trim().trim_start_matches('[').trim_end_matches(']').to_string();
     let found = config.lookup(&typed, &hop.user);
     let host = found.host_name.clone().unwrap_or_else(|| typed.clone());
@@ -147,6 +156,11 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         None if !alias => 22,
         _ => found.port.unwrap_or(22),
     };
+    (Address { typed, host, port, alias }, found)
+}
+
+fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: &Env) -> (Hop, HostConfig) {
+    let (Address { typed, host, port, alias }, found) = address(hop, config);
     // Likewise the user: a saved sign-in without one went as this computer's.
     let user = match (&hop.user, &found.user) {
         (typed, _) if !typed.is_empty() => typed.clone(),

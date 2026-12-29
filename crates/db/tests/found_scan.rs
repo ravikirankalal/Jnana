@@ -214,7 +214,7 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("mysql://blog@maria.example.com:3306/blog", &["dbeaver"]),
         ("oracle://sales@ora.example.com:1521/sales", &["dbeaver"]),
         ("postgres://shop_ro@db.example.com:5433/shop", &["dbeaver", "shell_history"]),
-        ("mysql://root@game.example.net~ssh:42069/levels", &["jetbrains"]),
+        ("mysql://root@game.example.net:2022~ssh:42069/levels", &["jetbrains"]),
         ("postgres://orders_ro@orders-db.example.com:5433/orders", &["pgadmin"]),
         ("postgres://postgres@localhost:5432/postgres", &["pgadmin", "usql"]),
         ("mysql://root@localhost:3306/", &["mysql", "usql", "workbench"]),
@@ -262,7 +262,8 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("postgres://postgres@localhost:5432/shop_test", &["projects"]),
         ("postgres://shop@localhost:5432/shop_production", &["projects"]),
         ("postgres://postgres@db.internal.example.com:5432/postgres", &["ssh"]),
-        ("mysql://root@bastion.example.com~ssh:3306/", &["ssh"]),
+        // The alias `bastion`, as the host and port the config gives it.
+        ("mysql://root@bastion.example.com:2222~ssh:3306/", &["ssh"]),
         ("postgres://postgres@warehouse.internal.example.com:5433/postgres", &["ssh"]),
     ];
     let got: BTreeMap<String, Vec<&str>> = found
@@ -296,7 +297,7 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("bastion.example.com", 2222, "ops"));
     assert_eq!(t.auth, SshAuth::KeyFile("/home/someone/.ssh/id_ed25519".into()));
     // DataGrip: the IDE's SSH configuration.
-    let game = p("mysql://root@game.example.net~ssh:42069/levels");
+    let game = p("mysql://root@game.example.net:2022~ssh:42069/levels");
     assert_eq!((game.name.as_str(), game.ssh.as_ref().unwrap().port), ("game-db", 2022));
     // mysql_config_editor's file, quoted password with a space and a `#`.
     assert_eq!(p("mysql://app@db-staging.example.com:3307/").password, "fixture#pw with space");

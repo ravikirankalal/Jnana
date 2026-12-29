@@ -617,6 +617,10 @@ fn a_server_that_forbids_forwarding_is_said_to() {
 
 #[test]
 fn a_hop_is_reached_over_ipv6() {
+    if let Err(e) = std::net::TcpListener::bind("[::1]:0") {
+        eprintln!("skipped: ::1 can't be bound here ({e})");
+        return;
+    }
     run(async {
         let home = Home::new();
         let port = serve("::1", server_config(vec![new_key(Algorithm::Ed25519)]), TestServer::default()).await;

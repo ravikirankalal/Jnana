@@ -413,6 +413,32 @@ where
     Ok((handle, new_key))
 }
 
+/// How long [`identity`] goes by the config it read last.
+const CONFIG_KEPT: Duration = Duration::from_secs(2);
+
+/// The host and port the SSH config in `home` leads the tunnel's own host
+/// to: what tells two profiles' tunnels apart, however each names it. Nothing
+/// saved changes. Asked for many profiles at a time, so the file is read at
+/// most every [`CONFIG_KEPT`]; a config that can't be read says nothing.
+pub(crate) fn identity(ssh: &SshTunnel, home: Option<&std::path::Path>) -> (String, u16) {
+    type Kept = (PathBuf, Instant, Arc<config::SshConfig>);
+    static LAST: Mutex<Option<Kept>> = Mutex::new(None);
+    let config = home.map(|home| {
+        let mut last = LAST.lock();
+        match last.as_ref() {
+            Some((read_in, at, config)) if read_in == home && at.elapsed() < CONFIG_KEPT => config.clone(),
+            _ => {
+                let config = Arc::new(config::SshConfig::load(home).ok().flatten().unwrap_or_default());
+                *last = Some((home.to_path_buf(), Instant::now(), config.clone()));
+                config
+            }
+        }
+    });
+    let hop = ssh.hops().pop().expect("the tunnel's own host");
+    let (address, _) = route::address(&hop, &config.unwrap_or_default());
+    (address.host, address.port)
+}
+
 /// The server ended the connection while signing in, saying `why`.
 fn ended(shown: &str, why: &str) -> String {
     let said = format!("{shown} ended the connection: “{}”.", why.trim().trim_end_matches('.'));

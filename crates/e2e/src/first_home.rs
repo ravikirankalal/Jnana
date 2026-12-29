@@ -17,7 +17,7 @@ const ALL: &[(&str, &[&str])] = &[
     ("mysql://blog@maria.example.com:3306/blog", &["dbeaver"]),
     ("oracle://sales@ora.example.com:1521/sales", &["dbeaver"]),
     ("postgres://shop_ro@db.example.com:5433/shop", &["dbeaver", "shell_history"]),
-    ("mysql://root@game.example.net~ssh:42069/levels", &["jetbrains"]),
+    ("mysql://root@game.example.net:2022~ssh:42069/levels", &["jetbrains"]),
     ("postgres://orders_ro@orders-db.example.com:5433/orders", &["pgadmin"]),
     ("postgres://postgres@localhost:5432/postgres", &["pgadmin", "usql"]),
     ("mysql://root@localhost:3306/", &["mysql", "usql", "workbench"]),
@@ -63,7 +63,7 @@ const ALL: &[(&str, &[&str])] = &[
     ("postgres://postgres@localhost:5432/shop_test", &["projects"]),
     ("postgres://shop@localhost:5432/shop_production", &["projects"]),
     ("postgres://postgres@db.internal.example.com:5432/postgres", &["ssh"]),
-    ("mysql://root@bastion.example.com~ssh:3306/", &["ssh"]),
+    ("mysql://root@bastion.example.com:2222~ssh:3306/", &["ssh"]),
     ("postgres://postgres@warehouse.internal.example.com:5433/postgres", &["ssh"]),
 ];
 

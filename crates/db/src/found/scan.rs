@@ -8,7 +8,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use super::readers::{self, Hit, Kind, Read, Reader};
-use super::{Candidate, Origin, ScanEvent, ScanOptions, key};
+use super::{Candidate, Origin, ScanEvent, ScanOptions, key_in, key_with};
 use crate::{Engine, Environment};
 
 /// Places read at the same time.
@@ -47,7 +47,7 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
         }));
     }
     let mut done = futures::stream::iter(jobs).buffer_unordered(AT_ONCE);
-    let mut merge = Merge::new(opts.forgotten.clone());
+    let mut merge = Merge::new(opts.forgotten.clone(), Some(opts.home.clone()));
     // Ports only confirm what was found elsewhere, or add what nothing
     // else knew: merged after every other place.
     let mut weak: Vec<Hit> = Vec::new();
@@ -148,11 +148,13 @@ async fn ports(home: std::path::PathBuf) -> Read {
 pub(crate) struct Merge {
     by_key: HashMap<String, Candidate>,
     forgotten: HashSet<String>,
+    /// Where the scan reads: its SSH config says what a tunnel's host is.
+    home: Option<std::path::PathBuf>,
 }
 
 impl Merge {
-    pub(crate) fn new(forgotten: HashSet<String>) -> Self {
-        Self { by_key: HashMap::new(), forgotten }
+    pub(crate) fn new(forgotten: HashSet<String>, home: Option<std::path::PathBuf>) -> Self {
+        Self { by_key: HashMap::new(), forgotten, home }
     }
 
     /// Adds `h`; the candidate as it now stands, or `None` when its key was
@@ -167,11 +169,13 @@ impl Merge {
         if p.name.trim().is_empty() {
             p.name = p.suggested_name();
         }
-        let mut k = key(&p);
+        let mut k = key_in(&p, self.home.as_deref());
+        // Deleted when the key had no tunnel port: still deleted.
+        let before = key_with(&p, self.home.as_deref(), false);
         if weak && let Some(existing) = self.by_key.values().find(|c| same_server(c, p.engine, p.port)) {
             k = existing.key.clone();
         }
-        if self.forgotten.contains(&k) {
+        if self.forgotten.contains(&k) || self.forgotten.contains(&before) {
             return None;
         }
         let c = self.by_key.entry(k.clone()).or_insert_with(|| Candidate {
