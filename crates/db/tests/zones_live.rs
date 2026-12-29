@@ -113,5 +113,14 @@ fn live_mysql_times_follow_the_servers_zone_and_the_users() {
         let update = format!("UPDATE jnana_zone SET n = 1 WHERE at = '{}'", shown[0]);
         assert!(matches!(run(&session, &update).await, Outcome::Affected(1)), "{update}");
         run(&session, "DROP TABLE jnana_zone").await;
+
+        // What is typed is what runs: `2--1` is 3.
+        run(&session, "DROP TABLE IF EXISTS jnana_dash").await;
+        run(&session, "CREATE TABLE jnana_dash (v int)").await;
+        run(&session, "INSERT INTO jnana_dash VALUES (1), (2)").await;
+        assert!(matches!(run(&session, "DELETE FROM jnana_dash WHERE v = 2--1").await, Outcome::Affected(0)));
+        assert!(matches!(run(&session, "UPDATE jnana_dash SET v = 10--1 WHERE v = 2").await, Outcome::Affected(1)));
+        assert_eq!(row(&session, "SELECT GROUP_CONCAT(v ORDER BY v) FROM jnana_dash").await, ["1,11"]);
+        run(&session, "DROP TABLE jnana_dash").await;
     });
 }

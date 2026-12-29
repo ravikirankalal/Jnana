@@ -809,6 +809,15 @@ impl ProfileStore {
         self.load_error.as_deref()
     }
 
+    /// What the keychain said when it didn't take or give the passwords; a
+    /// save it refused later is known here too. `None` while it loads.
+    pub fn keychain_error(&self) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
+        self.store.as_ref().and_then(|s| s.keychain_error())
+    }
+
     /// Try again: asks the keychain again (macOS shows its prompt again)
     /// after it was denied, and reloads the secrets off the main thread.
     /// False when there was no keychain failure to retry.

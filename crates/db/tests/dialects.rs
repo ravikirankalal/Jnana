@@ -28,6 +28,32 @@ fn two_dashes_are_a_comment_to_mysql_only_before_a_space() {
     }
 }
 
+/// Every way to a server cuts its statements here (query tab, terminal,
+/// agents' runs, Explain, Fetch more): what is sent is what was typed. A
+/// `--1` once cut a `DELETE` short, and another row went.
+#[test]
+fn what_is_sent_is_the_users_text_whole() {
+    for sql in [
+        "DELETE FROM t WHERE v = 2--1",
+        "UPDATE t SET v = 10--1 WHERE v = 2",
+        "SELECT * FROM t WHERE v = 2--1 LIMIT 10",
+        "DELETE FROM t WHERE v = 2 --1",
+    ] {
+        let script = format!("{sql};\nSELECT 1; -- done");
+        assert_eq!(split_statements(&script, Engine::MySql), [sql, "SELECT 1"], "{sql}");
+        let at = jnana_db::sql::statement_at(&script, 3, Engine::MySql).expect("a statement");
+        assert_eq!(&script[at], sql);
+    }
+}
+
+#[test]
+fn analyze_table_is_asked_about_before_it_commits() {
+    for sql in ["ANALYZE TABLE t", "ANALYZE NO_WRITE_TO_BINLOG TABLE t", "OPTIMIZE TABLE t", "FLUSH TABLES"] {
+        assert!(jnana_db::gate::takes_effect_at_once(sql, Engine::MySql).is_some(), "{sql}");
+    }
+    assert_eq!(jnana_db::gate::takes_effect_at_once("CREATE TEMPORARY TABLE x (i int)", Engine::MySql), None);
+}
+
 #[test]
 fn a_comment_right_after_an_operator_is_still_a_comment() {
     for engine in Engine::ALL {

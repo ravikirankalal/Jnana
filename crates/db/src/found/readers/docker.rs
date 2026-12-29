@@ -209,7 +209,7 @@ fn docker_elsewhere(client: &Path, home: &Path, until: Instant) -> Option<State>
     // A client without contexts: only its plain local socket will do.
     let chosen = std::env::var_os("DOCKER_HOST").is_some()
         || std::env::var_os("DOCKER_CONTEXT").is_some()
-        || std::fs::read_to_string(home.join(".docker/config.json")).is_ok_and(|c| c.contains("\"currentContext\""));
+        || super::util::read_text(&home.join(".docker/config.json")).is_ok_and(|c| c.is_some_and(|c| c.contains("\"currentContext\"")));
     chosen.then_some(State::Failed)
 }
 

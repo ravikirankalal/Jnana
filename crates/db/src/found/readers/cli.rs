@@ -300,16 +300,16 @@ pub(crate) fn mysql(home: &Path, vars: &Vars) -> Read {
     for path in [home.join(".mylogin.cnf"), home.join(".myclirc"), home.join(".config/mycli/myclirc")] {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if name == ".mylogin.cnf" {
-            match std::fs::read(&path) {
-                Ok(bytes) if bytes.len() as u64 <= super::util::MAX_FILE => {
+            match super::util::read_bytes(&path) {
+                Ok(Some(bytes)) => {
                     any = true;
                     match mylogin_decrypt(&bytes) {
                         Some(text) => hits.extend(my_cnf_parse("~/.mylogin.cnf", &text, true)),
                         None => errors.push("~/.mylogin.cnf couldn't be read".to_string()),
                     }
                 }
-                Ok(_) => errors.push("~/.mylogin.cnf is too large to read".into()),
-                Err(_) => {}
+                Ok(None) => {}
+                Err(e) => errors.push(e),
             }
             continue;
         }
@@ -443,19 +443,10 @@ pub(crate) fn mylogin_decrypt(bytes: &[u8]) -> Option<String> {
 // sqlplus and SQLcl
 // ---------------------------------------------------------------------------
 
-/// Where `tnsnames.ora` can be: `$TNS_ADMIN`, `~/oracle/network/admin`,
-/// `$ORACLE_HOME/network/admin`, `~/.oracle`.
+/// The `tnsnames.ora` files, as connecting looks for them too.
 fn tns_paths(home: &Path, vars: &Vars) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(dir) = variable(vars, "TNS_ADMIN") {
-        out.push(PathBuf::from(dir).join("tnsnames.ora"));
-    }
-    out.push(home.join("oracle/network/admin/tnsnames.ora"));
-    if let Some(dir) = variable(vars, "ORACLE_HOME") {
-        out.push(PathBuf::from(dir).join("network/admin/tnsnames.ora"));
-    }
-    out.push(home.join(".oracle/tnsnames.ora"));
-    out
+    let dir = |name: &str| variable(vars, name).map(Path::new);
+    crate::tns::candidate_paths(dir("TNS_ADMIN"), Some(home), dir("ORACLE_HOME"))
 }
 
 pub(crate) fn oracle_paths(home: &Path, vars: &Vars) -> Vec<PathBuf> {
@@ -468,12 +459,15 @@ pub(crate) fn oracle(home: &Path, vars: &Vars) -> Read {
     let mut hits: Vec<Hit> = Vec::new();
     let mut any = false;
     let mut aliases = 0;
+    let mut problems = Vec::new();
     for path in tns_paths(home, vars) {
-        if !path.is_file() {
+        if !path.exists() {
             continue;
         }
         any = true;
-        for a in crate::tns::aliases(Some(&path)) {
+        let (found, why) = crate::tns::read(Some(&path));
+        problems.extend(why);
+        for a in found {
             if hits.iter().any(|h| matches!(&h.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(n) if n.eq_ignore_ascii_case(&a.name))) {
                 continue;
             }
@@ -499,6 +493,7 @@ pub(crate) fn oracle(home: &Path, vars: &Vars) -> Read {
     } else {
         None
     };
+    let note = if problems.is_empty() { note } else { Some(problems.join("; ")) };
     Read { hits, found: None, note }
 }
 

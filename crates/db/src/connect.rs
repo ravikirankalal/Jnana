@@ -40,6 +40,18 @@ impl Endpoint {
     }
 }
 
+const SOCKET_TITLE: &str = "Jnana can’t use a socket yet.";
+
+/// Whether the host field holds a Unix socket's path (`/var/run/postgresql`).
+pub(crate) fn is_socket_path(host: &str) -> bool {
+    host.trim_start().starts_with('/')
+}
+
+/// What a connection with a socket for its host is told.
+pub(crate) fn socket_words(port: u16) -> String {
+    format!("{SOCKET_TITLE} Try localhost:{port}.")
+}
+
 pub(crate) fn host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
@@ -581,6 +593,14 @@ async fn transport(
             let stage = Stage::Reach { host: p.host.clone(), port: p.port };
             progress(stage.clone(), StageState::Running);
             let t = Instant::now();
+            // A socket's path is not a host name: never dialled.
+            if is_socket_path(&p.host) {
+                let words = socket_words(p.port);
+                let e = ConnectError::new(stage.clone(), ConnectErrorKind::Other, SOCKET_TITLE, format!("Try localhost:{}.", p.port), words);
+                fail(stage, t, &e);
+                skip_rest(true);
+                return Err(e);
+            }
             match reach(&p.host, p.port, Some(p.engine)).await {
                 Ok((s, looked)) => {
                     reach_elapsed = t.elapsed();

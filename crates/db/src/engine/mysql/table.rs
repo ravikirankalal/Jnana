@@ -49,10 +49,7 @@ fn default_sql(mariadb: bool, raw: Option<String>, type_sql: &str, extra: &str, 
         return (Some(raw), false);
     }
     if extra.contains("DEFAULT_GENERATED") {
-        // verify: MySQL lists an expression's quotes escaped; such a one
-        // isn't restated.
-        let unclear = raw.contains("\\'");
-        return (Some(format!("({raw})")), unclear);
+        return (Some(format!("({})", super::catalog::listed_expression(&raw))), false);
     }
     let number = ["tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double", "year"]
         .iter()
@@ -355,16 +352,14 @@ ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY'), tc.C
         }
     }
     for r in checks.iter().filter(|r| cell(r, 2) != "Column") {
-        let clause = cell(r, 1);
-        // verify: MySQL lists a clause's quotes escaped.
-        let drop_only = clause.contains("\\'").then(|| clause.clone());
+        let clause = if mariadb { cell(r, 1) } else { super::catalog::listed_expression(&cell(r, 1)) };
         let columns = table
             .columns
             .iter()
             .filter(|c| clause.contains(&format!("`{}`", c.name)))
             .map(|c| KeyColumn { name: c.name.clone(), descending: false })
             .collect();
-        keys.push(SchemaKey { name: cell(r, 0), kind: KeyKind::Check(clause), columns, drop_only });
+        keys.push(SchemaKey { name: cell(r, 0), kind: KeyKind::Check(clause), columns, drop_only: None });
     }
     let backing: Vec<String> =
         keys.iter().filter(|k| matches!(k.kind, KeyKind::Primary | KeyKind::Unique)).map(|k| k.name.clone()).collect();

@@ -178,7 +178,7 @@ fn jetbrains_2025_projects_use_the_ides_ssh_configs() {
     // No authType but a key: a key file, `$USER_HOME$` filled in.
     assert_eq!(tunnel(game), Some(("game.example.net", 2022, "ec2-user", SshAuth::KeyFile(home.0.join(".ssh/id_rsa")))));
     assert!(project.join(".idea/dataSources.xml").is_file());
-    assert_eq!(read.note.as_deref(), Some("passwords in keyring"));
+    assert_eq!(read.note.as_deref(), Some("passwords stay in DataGrip; type them once"));
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn pgadmin_4_columns_and_groups() {
     assert_eq!(orders.profile.tls_mode, TlsMode::VerifyFull);
     assert_eq!(orders.profile.group.as_deref(), Some("Clients-EU"));
     assert_eq!(tunnel(orders), Some(("bastion.example.com", 2222, "ops", SshAuth::KeyFile("/home/someone/.ssh/id_rsa".into()))));
-    assert_eq!(read.note.as_deref(), Some("passwords locked by pgAdmin"));
+    assert_eq!(read.note.as_deref(), Some("passwords stay in pgAdmin; type them once"));
 }
 
 #[test]

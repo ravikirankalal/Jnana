@@ -12,6 +12,10 @@ use crate::{ConnectionProfile, Engine, OracleConnectBy};
 /// The limit of each check in [`check_all`].
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How many servers are contacted at once, checks, sign-ins and the scan's
+/// port probes together.
+pub(crate) static CONTACTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
 /// What a check found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Reach {
@@ -48,7 +52,7 @@ impl ConnectionProfile {
             return Some((a.host, a.port));
         }
         let host = self.host.trim().trim_start_matches('[').trim_end_matches(']');
-        (!host.is_empty()).then(|| (host.to_string(), self.port))
+        (!host.is_empty() && !crate::connect::is_socket_path(host)).then(|| (host.to_string(), self.port))
     }
 }
 
@@ -69,15 +73,32 @@ pub async fn check_all(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Reach
     let checks = profiles.iter().map(|p| {
         let id = p.id;
         let target = p.reach_target();
+        let socket = (p.ssh.is_none() && crate::connect::is_socket_path(&p.host)).then(|| crate::connect::socket_words(p.port));
         async move {
             let reach = match target {
-                Some((host, port)) => check(&host, port, TIMEOUT).await,
-                None => Reach::NotAnswering { at: SystemTime::now(), detail: "No host to try".into() },
+                Some((host, port)) => {
+                    let _turn = CONTACTS.acquire().await;
+                    check(&host, port, TIMEOUT).await
+                }
+                None => Reach::NotAnswering { at: SystemTime::now(), detail: socket.unwrap_or_else(|| "No host to try".into()) },
             };
             (id, reach)
         }
     });
     futures::future::join_all(checks).await
+}
+
+/// The check nobody asked for (at launch, after a scan or an import): only
+/// servers [`super::may_knock`] allows are contacted; the others get `None`
+/// and their rows say nothing. A socket's row says why it is not dialled.
+pub async fn check_by_itself(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Option<Reach>)> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let listening = tokio::task::spawn_blocking(move || super::listening_now(&home)).await.unwrap_or_default();
+    let socket = |p: &ConnectionProfile| p.ssh.is_none() && crate::connect::is_socket_path(&p.host);
+    let allowed: Vec<ConnectionProfile> =
+        profiles.iter().filter(|p| socket(p) || super::may_knock(p, &listening)).cloned().collect();
+    let mut checked: std::collections::HashMap<uuid::Uuid, Reach> = check_all(&allowed).await.into_iter().collect();
+    profiles.iter().map(|p| (p.id, checked.remove(&p.id))).collect()
 }
 
 /// The error in plain words, without the OS error number.

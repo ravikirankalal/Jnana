@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::util::{El, config_dir, damaged, data_dir, expand, hit, read_text, strip_jsonc, subdirs, tilde, xml_broken, xml_elements};
+use super::util::{El, config_dir, damaged, data_dir, expand, hit, keep, read_text, sqlite_copy, strip_jsonc, subdirs, tilde, xml_broken, xml_elements};
 use super::{Hit, Read};
 use crate::import::dbeaver;
 use crate::{ConnectionProfile, Engine, OracleConnectBy, SshAuth, SshTunnel, TlsMode};
@@ -150,6 +150,7 @@ pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
             errors.push(damaged(home, &dir.join("dataSources.xml"), !found.is_empty()));
         }
         hits.extend(found);
+        keep(&hits);
     }
     let with = hits.iter().filter(|h| h.source.has_password).count();
     let note = if hits.is_empty() && errors.is_empty() {
@@ -157,9 +158,9 @@ pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
     } else if !errors.is_empty() {
         Some(errors.join("; "))
     } else if with > 0 {
-        Some(format!("{with} with passwords · others in keyring"))
+        Some(format!("{with} with passwords · the others stay in DataGrip; type them once"))
     } else {
-        Some("passwords in keyring".into())
+        Some("passwords stay in DataGrip; type them once".into())
     };
     Read { hits, found: None, note }
 }
@@ -355,25 +356,29 @@ pub(crate) fn pgadmin(home: &Path) -> Read {
         return Read::note("Not installed");
     }
     match pgadmin_read(&path) {
-        Ok((hits, locked)) => {
-            let note = if hits.is_empty() {
-                "None saved"
+        Ok((hits, locked, whole)) => {
+            let note = if !whole {
+                damaged(home, &path, !hits.is_empty())
+            } else if hits.is_empty() {
+                "None saved".into()
             } else if locked {
-                "passwords locked by pgAdmin"
+                "passwords stay in pgAdmin; type them once".into()
             } else {
-                "no passwords saved"
+                "no passwords saved".into()
             };
-            Read { hits, found: None, note: Some(note.into()) }
+            Read { hits, found: None, note: Some(note) }
         }
         Err(e) => Read::note(e),
     }
 }
 
-fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
-    use rusqlite::{OpenFlags, types::Value as V};
-    let conn = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .map_err(|e| format!("couldn't open pgAdmin's settings ({e})"))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+/// The connections, whether any has a saved password, and whether all of the
+/// file could be read.
+fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool, bool), String> {
+    use rusqlite::types::Value as V;
+    let copy = sqlite_copy(path, "pgAdmin's settings")?;
+    let conn = &copy.conn;
+    let mut whole = copy.sound;
     // Server groups; "Servers" is the one every install starts with.
     let groups: std::collections::HashMap<i64, String> = conn
         .prepare("SELECT id, name FROM servergroup")
@@ -384,7 +389,15 @@ fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
     let mut rows = stmt.query([]).map_err(|e| format!("couldn't read pgAdmin's servers ({e})"))?;
     let mut hits = Vec::new();
     let mut locked = false;
-    while let Ok(Some(row)) = rows.next() {
+    loop {
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(_) => {
+                whole = false;
+                break;
+            }
+        };
         let col = |name: &str| -> Option<String> {
             let i = names.iter().position(|n| n == name)?;
             match row.get::<_, V>(i).ok()? {
@@ -440,7 +453,7 @@ fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
         let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host)).or_else(|| p.group.clone());
         hits.push(hit("pgadmin", "pgAdmin 4", detail, p));
     }
-    Ok((hits, locked))
+    Ok((hits, locked, whole))
 }
 
 // ---------------------------------------------------------------------------
@@ -468,7 +481,7 @@ pub(crate) fn workbench(home: &Path) -> Read {
             } else if hits.is_empty() {
                 "None saved".into()
             } else {
-                "passwords in keyring".into()
+                "passwords stay in MySQL Workbench; type them once".into()
             };
             Read { hits, found: None, note: Some(note) }
         }
@@ -592,6 +605,7 @@ pub(crate) fn sqldeveloper(home: &Path) -> Read {
                 }
                 saved += s;
                 hits.extend(h);
+                keep(&hits);
             }
             Ok(None) => {}
             Err(e) => errors.push(e),
@@ -757,7 +771,13 @@ pub(crate) fn others(home: &Path) -> Read {
     let mut errors = Vec::new();
     if beekeeper.is_file() {
         match beekeeper_read(&beekeeper) {
-            Ok(h) => hits.extend(h),
+            Ok((h, whole)) => {
+                if !whole {
+                    errors.push(damaged(home, &beekeeper, !h.is_empty()));
+                }
+                hits.extend(h);
+                keep(&hits);
+            }
             Err(e) => errors.push(e),
         }
     }
@@ -781,11 +801,11 @@ pub(crate) fn others(home: &Path) -> Read {
 /// Beekeeper Studio's `app.db`: the `saved_connection` table (columns as
 /// its migrations name them), folders in `connection_folder`. Passwords are
 /// encrypted with Beekeeper's key; not read.
-fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
-    use rusqlite::{OpenFlags, types::Value as V};
-    let conn = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .map_err(|e| format!("couldn't open Beekeeper Studio's settings ({e})"))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+fn beekeeper_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
+    use rusqlite::types::Value as V;
+    let copy = sqlite_copy(path, "Beekeeper Studio's settings")?;
+    let conn = &copy.conn;
+    let mut whole = copy.sound;
     // Folders came later (2022); an older file has no such table.
     let folders: std::collections::HashMap<i64, String> = conn
         .prepare("SELECT id, name FROM connection_folder")
@@ -795,7 +815,15 @@ fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
     let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
     let mut rows = stmt.query([]).map_err(|e| format!("couldn't read Beekeeper Studio's connections ({e})"))?;
     let mut out = Vec::new();
-    while let Ok(Some(row)) = rows.next() {
+    loop {
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(_) => {
+                whole = false;
+                break;
+            }
+        };
         let col = |name: &str| -> Option<String> {
             let i = names.iter().position(|n| n == name)?;
             match row.get::<_, V>(i).ok()? {
@@ -856,7 +884,7 @@ fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
         let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host)).or_else(|| p.group.clone());
         out.push(hit("gui_others", "Beekeeper Studio", detail, p));
     }
-    Ok(out)
+    Ok((out, whole))
 }
 
 /// DbVisualizer's `dbvis.xml`: `<Database>` entries under `<Databases>`

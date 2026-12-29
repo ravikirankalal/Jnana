@@ -754,14 +754,22 @@ impl UserSession {
             // Dropped since the last check: nothing is sent.
             return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
         }
-        // Oracle has no session statement timeout: cancel from here, through
-        // the control lane (only its timer is ever aborted).
+        // Oracle has no session statement timeout, and MySQL's stops only a
+        // SELECT: cancel from here, through the control lane (only its timer
+        // is ever aborted). MariaDB's server stops every statement, so here
+        // the timer is the net under it, later, and the message is the
+        // server's.
+        // Set once the timer asked the server to stop the statement.
+        let timer_fired = Arc::new(AtomicBool::new(false));
         let watchdog = match (caps.server_statement_timeout, self.profile().statement_timeout) {
             (false, Some(limit)) => {
+                let grace = if self.server_info().version.starts_with("MariaDB") { MARIADB_TIMER_GRACE } else { Duration::ZERO };
                 let me = self.shared.session(self.id);
+                let fired = timer_fired.clone();
                 Some(tokio::spawn(async move {
-                    tokio::time::sleep(limit).await;
+                    tokio::time::sleep(limit + grace).await;
                     if let Some(me) = me {
+                        fired.store(true, Ordering::SeqCst);
                         me.timeout_cancel(run).await;
                     }
                 }))
@@ -782,6 +790,7 @@ impl UserSession {
         let program = safety::runs_a_program(stmt, engine);
         let mariadb = engine == Engine::MySql && self.server_info().version.to_ascii_lowercase().contains("mariadb");
         let written_before = if program && mariadb { self.rows_written().await } else { None };
+        let sent = Instant::now();
         let exec = match &stop {
             Some(r) => tokio::select! {
                 biased;
@@ -809,6 +818,22 @@ impl UserSession {
             Some(Err(e)) => StreamOutcome::Error(format!("{e:#}")),
             None => StreamOutcome::Error(cancel_unreached_message(&self.profile().display_name())),
         };
+        // MySQL's SLEEP answers 1 when interrupted, with no error: a read that
+        // was stopped is never told as done. (A write it was part of did
+        // happen, and stays told as it is.)
+        if engine == Engine::MySql
+            && !mariadb
+            && !matches!(outcome, StreamOutcome::Error(_))
+            && !safety::is_write(stmt, engine)
+            && crate::engine::mysql::dialect::calls_sleep(stmt)
+        {
+            let limit = self.profile().statement_timeout;
+            if timer_fired.load(Ordering::SeqCst) || limit.is_some_and(|l| sent.elapsed() >= l) {
+                outcome = StreamOutcome::Error(MYSQL_TIMED_OUT.into());
+            } else if stop.as_ref().is_some_and(|r| r.cancel_asked(run)) {
+                outcome = StreamOutcome::Error(MYSQL_INTERRUPTED.into());
+            }
+        }
         let failed = matches!(outcome, StreamOutcome::Error(_));
         // A failure on a link that no longer answers is the link's loss. The
         // check is bounded: a dead link that is not yet closed never holds
@@ -1369,6 +1394,12 @@ pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled
 /// How long the link check after a failed statement may take: a link that
 /// doesn't answer within it is lost.
 const PING_AFTER_FAILURE: Duration = Duration::from_secs(5);
+/// How long after MariaDB's own statement limit Jnana's timer fires.
+const MARIADB_TIMER_GRACE: Duration = Duration::from_secs(2);
+/// MySQL's own words for a statement stopped by `KILL QUERY` and by its time
+/// limit.
+const MYSQL_INTERRUPTED: &str = "ERROR 1317 (70100): Query execution was interrupted";
+const MYSQL_TIMED_OUT: &str = "ERROR 3024 (HY000): Query execution was interrupted, maximum statement execution time exceeded";
 
 /// A statement whose cancel could not reach the server: the wait was
 /// stopped and the session's connection closed. Its outcome is unknown.

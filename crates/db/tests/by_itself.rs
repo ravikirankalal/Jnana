@@ -1,0 +1,103 @@
+//! What Jnana contacts without being asked: only databases of this computer,
+//! and signs in only where the port's owner is known.
+//!
+//! Not here: that it happens once per server and user
+//! (`connections::discovery`).
+
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use jnana_db::found::{Listener, Listening, Origin, SourceRef, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in};
+use jnana_db::{ConnectionProfile, Engine, Environment, SshTunnel};
+
+/// A listener on this computer and how many connections it took.
+fn counting() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = taken.clone();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            if socket.is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    (port, taken)
+}
+
+fn local(port: u16) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.host = "127.0.0.1".into();
+    p.port = port;
+    p.user = "u".into();
+    p
+}
+
+fn in_a_container(mut p: ConnectionProfile) -> ConnectionProfile {
+    p.origin = Some(Origin {
+        key: "made-up".into(),
+        sources: vec![SourceRef { place: "docker", label: "Docker".into(), detail: None, has_password: false }],
+        imported_at: std::time::SystemTime::now(),
+        last_sign_in: None,
+        scripts: 0,
+        history: 0,
+    });
+    p
+}
+
+#[test]
+fn a_server_behind_a_tunnel_is_contacted_only_when_asked() {
+    let (port, taken) = counting();
+    let mut p = local(port);
+    // The hop is what a check reaches: here, so that it can be counted.
+    let mut hop = SshTunnel::new("127.0.0.1", "ops");
+    hop.port = port;
+    p.ssh = Some(hop);
+    jnana_db::runtime().block_on(async {
+        let silent = check_by_itself(std::slice::from_ref(&p)).await;
+        assert_eq!(silent, [(p.id, None)], "its row says nothing");
+        assert_eq!(taken.load(Ordering::SeqCst), 0);
+        check_all(std::slice::from_ref(&p)).await;
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(taken.load(Ordering::SeqCst), 1, "Check again knocks");
+}
+
+#[test]
+fn another_computer_is_never_contacted_by_itself() {
+    let mut far = local(5432);
+    far.host = "db.example.com".into();
+    assert!(!ends_here(&far));
+    assert!(!may_knock(&far, &Listening::default()));
+    assert!(!may_sign_in(&in_a_container(far), &Listening::default()));
+}
+
+#[test]
+fn a_sign_in_by_itself_needs_a_known_owner() {
+    let unknown = Listening::default();
+    let p = local(1);
+    assert!(may_knock(&p, &unknown));
+    assert!(!may_sign_in(&p, &unknown), "nobody knows who listens");
+    assert!(may_sign_in(&in_a_container(p.clone()), &unknown));
+    let mut production = in_a_container(p.clone());
+    production.environment = Some(Environment::Production);
+    assert!(!may_sign_in(&production, &unknown));
+    let mut oracle = in_a_container(p);
+    oracle.engine = Engine::Oracle;
+    assert!(!may_sign_in(&oracle, &unknown), "Oracle never without a password");
+}
+
+#[test]
+fn a_port_an_ssh_forward_names_is_left_alone() {
+    let home: PathBuf = std::env::temp_dir().join(format!("jnana-forward-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/config"), "Host bastion\n  LocalForward 127.0.0.1:15432 db.internal:5432\n").unwrap();
+    let listening = listening_now(&home);
+    assert_eq!(listening.of(15432), Listener::Forward);
+    assert!(!may_knock(&local(15432), &listening));
+    assert!(!may_sign_in(&in_a_container(local(15432)), &listening));
+    std::fs::remove_dir_all(&home).unwrap();
+}

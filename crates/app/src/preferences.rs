@@ -479,10 +479,16 @@ impl PreferencesView {
         };
         let profiles = jnana_connections::ProfileStore::global(cx).read(cx);
         // The keychain refused: say why, and offer Try again (it asks again).
-        let keychain_failed = profiles.load_error().is_some() && profiles.password_storage() == Some(PasswordStorage::File);
+        let refused = profiles.keychain_error();
+        let keychain_failed = refused.is_some();
         let passwords = match profiles.password_storage() {
             _ if profiles.is_loading() => "Loading from the keychain…".to_string(),
-            _ if keychain_failed => profiles.load_error().unwrap_or_default().to_string(),
+            Some(PasswordStorage::File) if keychain_failed => profiles.load_error().unwrap_or_default().to_string(),
+            _ if keychain_failed => format!(
+                "Kept until you quit Jnana, never written to a file: {}",
+                refused.unwrap_or_default()
+            ),
+            Some(PasswordStorage::ThisRun) => "Kept until you quit Jnana, never written to a file".to_string(),
             Some(PasswordStorage::Keychain) => format!("In {}", PasswordStorage::Keychain.label()),
             Some(PasswordStorage::File) => "In the connections file, readable only by your user".to_string(),
             None => "Not saved: the settings folder is unavailable".to_string(),

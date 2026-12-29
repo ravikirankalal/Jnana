@@ -295,6 +295,12 @@ impl Dialect for MyDialect {
     }
 }
 
+/// Whether `stmt` calls `SLEEP`, which answers `1` without an error when the
+/// statement is interrupted.
+pub(crate) fn calls_sleep(stmt: &str) -> bool {
+    lexemes(stmt, Engine::MySql).windows(2).any(|w| w[0].text == "SLEEP" && w[1].text == "(")
+}
+
 /// What a `SET` does to the session's autocommit: `None` when it assigns no
 /// session `autocommit`; `Some(Some(on))` for a literal value (`1`, `ON`,
 /// `TRUE` / `0`, `OFF`, `FALSE`); `Some(None)` for another value (`DEFAULT`,

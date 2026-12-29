@@ -643,6 +643,148 @@ fn a_word_from_a_newer_build_leaves_the_list_readable() {
     assert_eq!(kinds, [SignInKind::Untried, SignInKind::NeedsYou, SignInKind::Ok]);
 }
 
+// ---------------------------------------------------------------------------
+// First starts: what a file or a client can do to the scan.
+// ---------------------------------------------------------------------------
+
+fn alias(name: &str, host: &str) -> String {
+    format!("{name}=(DESCRIPTION=(ADDRESS=(HOST={host})(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=s)))\n")
+}
+
+#[test]
+fn a_tnsnames_with_a_letter_that_is_not_utf8_is_read_and_so_is_every_file() {
+    let home = Home::new();
+    let mut latin = b"# caf\xe9\n".to_vec();
+    latin.extend_from_slice(alias("latin", "ora-latin.example").as_bytes());
+    home.write("oracle/network/admin/tnsnames.ora", &latin);
+    home.write(".oracle/tnsnames.ora", alias("second", "ora-second.example").as_bytes());
+    let (found, _) = scanned_with(&home, Vec::new());
+    for key in ["oracle://@ora-latin.example:1521/s", "oracle://@ora-second.example:1521/s"] {
+        assert!(found.contains_key(key), "{key} in {:?}", found.keys());
+    }
+}
+
+#[test]
+fn a_place_that_gives_more_than_the_list_takes_says_so() {
+    let home = Home::new();
+    let many: String = (0..2005).map(|i| alias(&format!("a{i}"), &format!("h{i}.example"))).collect();
+    home.write(".oracle/tnsnames.ora", many.as_bytes());
+    let (_, notes) = scanned_with(&home, Vec::new());
+    assert!(notes.get("oracle").is_some_and(|n| n.ends_with("2000 of 2005")), "{:?}", notes.get("oracle"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_place_that_is_too_slow_keeps_what_it_gave() {
+    let home = Home::new();
+    let docker = local_docker("printf 'kept\\tpostgres:16\\t0.0.0.0:5499->5432/tcp\\n'", "true");
+    let clients = stand_in(&home, &docker);
+    home.write("bin/podman", b"#!/bin/sh\nsleep 30\n");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(home.0.join("bin/podman"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut opts = ScanOptions::new(home.0.clone());
+    opts.container_clients = Some(clients);
+    opts.variables = Some(Default::default());
+    opts.place_limit = Some(std::time::Duration::from_secs(2));
+    let (found, notes) = scanned_as(opts);
+    assert!(found.values().any(|c| c.profile.port == 5499), "{:?}", found.keys());
+    assert_eq!(notes.get("docker").map(String::as_str), Some("stopped after 2 s"));
+}
+
+/// Every file beside `dir`'s, with its size and time.
+fn listing(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let m = e.metadata().unwrap();
+            (e.file_name().to_string_lossy().into_owned(), m.len(), m.modified().unwrap())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_database_in_use_is_read_and_nothing_beside_it_is_touched() {
+    let home = Home::new();
+    let folder = home.0.join(".pgadmin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let writer = rusqlite::Connection::open(folder.join("pgadmin4.db")).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE server (name TEXT, host TEXT, port INTEGER, username TEXT, maintenance_db TEXT);
+             INSERT INTO server VALUES ('held', 'pgadmin.example', 5432, 'u', 'd');",
+        )
+        .unwrap();
+    let before = listing(&folder);
+    let (found, _) = scanned_with(&home, Vec::new());
+    assert!(found.contains_key("postgres://u@pgadmin.example:5432/d"), "{:?}", found.keys());
+    assert_eq!(listing(&folder), before);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_damaged_database_is_said() {
+    let home = Home::new();
+    home.write(".pgadmin/pgadmin4.db", b"not a database, but long enough to be taken for one: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789");
+    let (_, notes) = scanned_with(&home, Vec::new());
+    assert!(notes.get("pgadmin").is_some_and(|n| n.contains("couldn't read")), "{:?}", notes.get("pgadmin"));
+}
+
+/// A FIFO where a settings file belongs would hold a reader for ever.
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_never_opened() {
+    let home = Home::new();
+    for rel in [".bash_history", ".oracle/tnsnames.ora", ".mylogin.cnf", ".pgpass"] {
+        let path = home.0.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    }
+    // It ends.
+    let _ = scanned_with(&home, Vec::new());
+}
+
+#[test]
+fn a_host_only_a_container_knows_is_left_out_and_said() {
+    let home = Home::new();
+    home.write("code/app/.env", b"DATABASE_URL=postgres://u:made-up@jnana-no-such-host:5432/x\nOTHER_URL=postgres://u@localhost:5432/kept\n");
+    let (found, notes) = scanned_with(&home, Vec::new());
+    assert!(found.contains_key("postgres://u@localhost:5432/kept"), "{:?}", found.keys());
+    assert!(!found.keys().any(|k| k.contains("jnana-no-such-host")));
+    assert!(notes.get("projects").is_some_and(|n| n.contains("jnana-no-such-host")), "{:?}", notes.get("projects"));
+}
+
+#[test]
+fn a_socket_is_said_and_never_dialled() {
+    let home = Home::new();
+    home.write(".pg_service.conf", b"[local]\nhost=/var/run/postgresql\nuser=u\ndbname=d\n");
+    let (found, _) = scanned_with(&home, Vec::new());
+    let c = found.values().find(|c| c.profile.host.starts_with('/')).expect("found");
+    assert!(c.needs_you.contains(&"Jnana can’t use a socket yet. Try localhost:5432.".to_string()), "{:?}", c.needs_you);
+    assert_eq!(c.profile.reach_target(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_client_jnana_cant_read_is_named() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.0.join("Applications/TablePlus.app")).unwrap();
+    let (_, notes) = scanned_with(&home, Vec::new());
+    let note = notes.get("native_clients").expect("listed");
+    assert!(note.starts_with("Jnana can’t read TablePlus"), "{note}");
+}
+
+#[test]
+fn the_url_schemes_a_paste_takes_are_the_ones_a_url_takes() {
+    for url in ["pgsql://u@db.example/d", "mysqlx://u@db.example/d"] {
+        assert!(ConnectionProfile::from_url(url).is_ok(), "{url}");
+    }
+}
+
 /// The same sentences for what only the other engines say.
 #[test]
 fn a_kept_sign_in_reads_back_in_each_engines_words() {

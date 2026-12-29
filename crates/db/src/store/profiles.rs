@@ -21,7 +21,25 @@ impl Store {
     /// moved into the item and removed from the file.
     pub fn load_profiles(&self) -> Result<Vec<ConnectionProfile>> {
         let mut profiles = self.listed_profiles()?;
-        if self.password_storage() == PasswordStorage::Keychain {
+        let storage = self.password_storage();
+        // What the keychain didn't take is what counts.
+        if storage != PasswordStorage::File {
+            let held = self.held.lock();
+            for p in &mut profiles {
+                if let Some(pw) = held.get(&p.id.to_string()) {
+                    p.password = pw.clone();
+                }
+                let id = p.id;
+                if let Some(ssh) = &mut p.ssh {
+                    for (hop, secret) in ssh.secrets_mut() {
+                        if let Some(s) = held.get(&ssh_key(id, &hop)) {
+                            *secret = s.clone();
+                        }
+                    }
+                }
+            }
+        }
+        if storage == PasswordStorage::Keychain {
             if self.vault.needs_migration() {
                 // An unread entry's old item moves too: this runs only once.
                 let mut ids: Vec<uuid::Uuid> = profiles.iter().map(|p| p.id).collect();
@@ -114,8 +132,13 @@ impl Store {
                 p.password.clear();
             }
         }
-        if self.password_storage() == PasswordStorage::File {
-            return self.write_keeping(&stored, &keeping);
+        match self.password_storage() {
+            PasswordStorage::File => return self.write_keeping(&stored, &keeping),
+            PasswordStorage::ThisRun => {
+                self.keep_for_the_run(&mut stored, cleared)?;
+                return self.write_keeping(&stored, &keeping);
+            }
+            PasswordStorage::Keychain => {}
         }
         let in_keychain = self.vault.update(|map| {
             let kept = |id: &uuid::Uuid| !keeping.held.contains(id);
@@ -151,6 +174,8 @@ impl Store {
             }
         });
         if in_keychain {
+            self.held.lock().clear();
+            *self.refused.lock() = None;
             for p in &mut stored {
                 p.password.clear();
                 if let Some(ssh) = &mut p.ssh {
@@ -159,8 +184,79 @@ impl Store {
                     }
                 }
             }
+        } else if self.run_only {
+            *self.refused.lock() = Some("the keychain didn't save them".into());
+            self.keep_for_the_run(&mut stored, cleared)?;
         }
         self.write_keeping(&stored, &keeping)
+    }
+
+    /// The keychain takes nothing now: new and changed secrets are held in
+    /// memory, and `stored` gets for the file only what the file already had
+    /// (an older version's, kept until the keychain takes it), less what was
+    /// removed or replaced.
+    fn keep_for_the_run(&self, stored: &mut [ConnectionProfile], cleared: &[SecretClear]) -> Result<()> {
+        let mut file = self.listed_profiles()?;
+        let mut held = self.held.lock();
+        for clear in cleared {
+            let id = *clear.id();
+            let was = file.iter_mut().find(|p| p.id == id);
+            match clear {
+                SecretClear::Password(_) => {
+                    held.remove(&id.to_string());
+                    if let Some(p) = was {
+                        p.password.clear();
+                    }
+                }
+                SecretClear::Ssh(_, hop) => {
+                    held.remove(&ssh_key(id, hop));
+                    if let Some(ssh) = was.and_then(|p| p.ssh.as_mut()) {
+                        for (h, secret) in ssh.secrets_mut() {
+                            if ssh_key(id, &h) == ssh_key(id, hop) {
+                                secret.clear();
+                            }
+                        }
+                    }
+                }
+                SecretClear::AllSsh(_) => {
+                    let prefix = format!("{id}/ssh/");
+                    held.retain(|k, _| !k.starts_with(&prefix));
+                    if let Some(ssh) = was.and_then(|p| p.ssh.as_mut()) {
+                        for (_, secret) in ssh.secrets_mut() {
+                            secret.clear();
+                        }
+                    }
+                }
+            }
+        }
+        for p in stored {
+            let id = p.id;
+            let mut was = file.iter().find(|f| f.id == id).cloned();
+            let old = was.as_ref().map(|f| f.password.clone()).unwrap_or_default();
+            if p.password_source == PasswordSource::AskEachTime {
+                held.remove(&id.to_string());
+            } else if p.password.is_empty() {
+                p.password = old;
+            } else if p.password != old {
+                held.insert(id.to_string(), std::mem::take(&mut p.password));
+            }
+            let Some(ssh) = &mut p.ssh else { continue };
+            let olds: Vec<(String, String)> = was
+                .as_mut()
+                .and_then(|f| f.ssh.as_mut())
+                .map(|s| s.secrets_mut().into_iter().map(|(hop, secret)| (ssh_key(id, &hop), secret.clone())).collect())
+                .unwrap_or_default();
+            for (hop, secret) in ssh.secrets_mut() {
+                let key = ssh_key(id, &hop);
+                let old = olds.iter().find(|(k, _)| *k == key).map(|(_, s)| s.clone()).unwrap_or_default();
+                if secret.is_empty() {
+                    *secret = old;
+                } else if *secret != old {
+                    held.insert(key, std::mem::take(secret));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Inserts `profile`, or replaces the saved profile with the same id in place.
@@ -184,6 +280,8 @@ impl Store {
         if all.len() != before {
             self.save_profiles(&all)?;
         }
+        let gone = id.to_string();
+        self.held.lock().retain(|k, _| *k != gone && !k.starts_with(&format!("{gone}/")));
         // An entry the file still holds unread keeps its secrets.
         if self.password_storage() == PasswordStorage::Keychain && !self.unread_ids().contains(&id) {
             let key = id.to_string();

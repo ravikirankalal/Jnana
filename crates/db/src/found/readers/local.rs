@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::docker::{State, list};
-use super::util::{expand, hit, read_text};
+use super::util::{expand, hit, keep, read_text};
 use super::{Hit, Read};
 use crate::{ConnectionProfile, Engine, SshAuth, SshHop, SshTunnel};
 
@@ -43,6 +43,7 @@ pub(crate) fn containers(home: &Path, clients: &[PathBuf]) -> Read {
                 }
             }
         }
+        keep(&hits);
     }
     let mut notes = Vec::new();
     if !installed {
@@ -60,14 +61,9 @@ pub(crate) fn ssh_config_path(home: &Path) -> PathBuf {
     home.join(".ssh/config")
 }
 
-pub(crate) fn ssh(home: &Path) -> Read {
-    let path = ssh_config_path(home);
-    let text = match read_text(&path) {
-        Ok(Some(t)) => t,
-        Ok(None) => return Read::note("No SSH config"),
-        Err(e) => return Read::note(e),
-    };
-    let mut text = text;
+/// `~/.ssh/config` with what it includes; `None` without one.
+fn config_text(home: &Path) -> Result<Option<String>, String> {
+    let Some(mut text) = read_text(&ssh_config_path(home))? else { return Ok(None) };
     // `Include` once; relative paths are under ~/.ssh, and a `*` in the file
     // name (`config.d/*`) is expanded.
     let includes: Vec<String> = text
@@ -87,6 +83,32 @@ pub(crate) fn ssh(home: &Path) -> Read {
             }
         }
     }
+    Ok(Some(text))
+}
+
+/// The local ports the configuration's `LocalForward`s take, whatever they
+/// lead to.
+pub(crate) fn forwarded_ports(home: &Path) -> Vec<u16> {
+    let text = config_text(home).ok().flatten().unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let (k, v) = line.trim().split_once(|c: char| c.is_whitespace() || c == '=')?;
+            if !k.eq_ignore_ascii_case("localforward") {
+                return None;
+            }
+            // `[bind:]port host:hostport`
+            let local = v.trim().trim_start_matches('=').trim().split_whitespace().next()?;
+            local.rsplit([':', '/']).next()?.parse().ok()
+        })
+        .collect()
+}
+
+pub(crate) fn ssh(home: &Path) -> Read {
+    let text = match config_text(home) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Read::note("No SSH config"),
+        Err(e) => return Read::note(e),
+    };
     let hits = ssh_config_parse(home, &text);
     let n = hits.len();
     let note = Some(if n == 0 { "No forwards to a database port".to_string() } else { format!("{n} forward{} to a database port", if n == 1 { "" } else { "s" }) });

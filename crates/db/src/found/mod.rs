@@ -11,6 +11,8 @@
 pub mod reach;
 mod readers;
 mod scan;
+mod by_itself;
+mod listening;
 mod signin;
 mod trouble;
 #[cfg(test)]
@@ -26,7 +28,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ConnectionProfile, Engine, OracleConnectBy};
 
-pub use reach::{Reach, check, check_all};
+pub(crate) use readers::util::read_text;
+pub use by_itself::{ends_here, is_local, listening_now, may_knock, may_sign_in, may_sign_in_now};
+pub use listening::{Listener, Listening};
+pub use reach::{Reach, check, check_all, check_by_itself};
 pub use scan::scan;
 pub use signin::try_sign_in;
 
@@ -96,13 +101,16 @@ pub struct ScanOptions {
     /// The environment variables to read instead of this process's (tests).
     /// `None` by default.
     pub variables: Option<std::collections::BTreeMap<String, String>>,
+    /// How long one place may take instead of ten seconds (tests). `None`
+    /// by default.
+    pub place_limit: Option<std::time::Duration>,
 }
 
 impl ScanOptions {
     /// Everything on, in `home`, with the usual project folders.
     pub fn new(home: PathBuf) -> Self {
         let project_dirs = default_project_dirs(&home);
-        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new(), dbeaver_data: None, container_clients: None, variables: None }
+        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new(), dbeaver_data: None, container_clients: None, variables: None, place_limit: None }
     }
 
     /// [`ScanOptions::new`] for the user's home folder.

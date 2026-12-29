@@ -436,7 +436,7 @@ fn reads_pgadmin_servers() {
     let p = &read.hits[0].profile;
     assert_eq!((p.host.as_str(), p.port, p.database.as_str(), p.user.as_str(), p.tls_mode), ("db.internal", 5433, "reports", "rep", TlsMode::Require));
     assert_eq!(p.ssh.as_ref().unwrap().auth, SshAuth::KeyFile("/k".into()));
-    assert_eq!(read.note.as_deref(), Some("passwords locked by pgAdmin"));
+    assert_eq!(read.note.as_deref(), Some("passwords stay in pgAdmin; type them once"));
 }
 
 #[test]

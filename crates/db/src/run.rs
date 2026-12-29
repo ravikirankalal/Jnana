@@ -275,6 +275,12 @@ impl RunShared {
         self.state.lock().may_send()
     }
 
+    /// Whether a cancel of statement `run` was asked for (by anyone) and not
+    /// withdrawn as undelivered.
+    pub(crate) fn cancel_asked(&self, run: RunId) -> bool {
+        self.state.lock().cancelled == Some(run)
+    }
+
     /// See [`RunState::stopped_by`].
     pub(crate) fn stopped_by(&self, run: RunId) -> Option<CancelledBy> {
         self.state.lock().stopped_by(run)

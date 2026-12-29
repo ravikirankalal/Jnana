@@ -236,6 +236,15 @@ impl ImportDialog {
             if self.sign_ins.contains_key(&ix) || row.imported.profile.password.is_empty() || !row.imported.needs_you.is_empty() {
                 continue;
             }
+            // The same gate as the scan's: this computer only, once.
+            let profile = &row.imported.profile;
+            let take = match Discovery::try_global(cx) {
+                Some(d) => d.update(cx, |d, _| d.claim_sign_in(profile)),
+                None => jnana_db::found::ends_here(profile) && profile.environment != Some(Environment::Production),
+            };
+            if !take {
+                continue;
+            }
             self.sign_ins.insert(ix, SignIn::Trying);
             self.queue.push_back(ix);
         }
@@ -248,10 +257,27 @@ impl ImportDialog {
             let Some(profile) = self.plan.get(key).map(|r| r.imported.profile.clone()) else { continue };
             let k = key;
             let task = cx.spawn(async move |this, cx| {
-                let result = jnana_ui::on_tokio(&(), async move { jnana_db::found::try_sign_in(&profile).await }).await;
+                let tried = profile.clone();
+                let result = jnana_ui::on_tokio(&(), async move {
+                    if !jnana_db::found::may_sign_in_now(&profile).await {
+                        return None;
+                    }
+                    Some(jnana_db::found::try_sign_in(&profile).await)
+                })
+                .await;
                 _ = this.update(cx, |this, cx| {
                     this.trying.remove(&k);
-                    this.sign_ins.insert(k, result);
+                    match result {
+                        Some(result) => {
+                            this.sign_ins.insert(k, result);
+                        }
+                        None => {
+                            this.sign_ins.remove(&k);
+                            if let Some(d) = Discovery::try_global(cx) {
+                                d.update(cx, |d, _| d.release_sign_in(&tried));
+                            }
+                        }
+                    }
                     this.pump(cx);
                     cx.notify();
                 });
@@ -674,7 +700,7 @@ impl ImportDialog {
                         false,
                         "Saved passwords",
                         format!("{with} of {}", plural(n, "connection")),
-                        "Your keychain. Jnana tries each one first, read only, so the next step shows which still sign in. Off: Jnana asks the first time you connect.",
+                        "Your keychain. Jnana tries those of databases on this computer first, read only; others wait until you connect. Off: Jnana asks the first time you connect.",
                         |b, on| b.passwords = on,
                     ))
                     .child(row(
@@ -901,7 +927,7 @@ impl ImportDialog {
                     .children(rows),
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Jnana tried each saved password read only and closed the session at once; nothing ran. Refused and unreachable ones still import: fix them later in Edit connection.",
+                "Jnana tried saved passwords of databases on this computer, read only, and closed each session at once; nothing ran. The others wait until you connect.",
             ))
             .into_any_element()
     }

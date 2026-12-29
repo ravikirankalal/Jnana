@@ -13,10 +13,12 @@ use crate::{Engine, Environment};
 
 /// Places read at the same time.
 const AT_ONCE: usize = 4;
-/// The longest one place may take; a slower one is left behind with a note.
+/// The longest one place may take; a slower one is left behind with what it
+/// gave and a note.
 const PLACE_LIMIT: Duration = Duration::from_secs(10);
-/// The most connections one place may give (a generated file can't flood the list).
-const MAX_HITS: usize = 500;
+/// The most connections one place may give (a generated file can't flood the
+/// list); what is over is said.
+const MAX_HITS: usize = 2000;
 
 /// Runs every place, a few at a time, on tokio; events as they happen.
 /// Dropping the receiver stops it.
@@ -50,7 +52,11 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
     while let Some(next) = done.next().await {
         // The receiver is gone: stop.
         let Some((r, mut read)) = next else { return };
-        read.hits.truncate(MAX_HITS);
+        if read.hits.len() > MAX_HITS {
+            let cut = format!("{MAX_HITS} of {}", read.hits.len());
+            read.note = Some(read.note.map_or_else(|| cut.clone(), |note| format!("{note} · {cut}")));
+            read.hits.truncate(MAX_HITS);
+        }
         let mut keys = HashSet::new();
         if matches!(r.kind, Kind::Ports) {
             weak.append(&mut read.hits);
@@ -90,23 +96,35 @@ async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>) -> Read {
     }
     match r.kind {
         Kind::Blocking(f) => {
-            let task = tokio::task::spawn_blocking(move || f(&opts));
-            match tokio::time::timeout(PLACE_LIMIT, task).await {
+            let limit = opts.place_limit.unwrap_or(PLACE_LIMIT);
+            let kept = readers::util::Kept::default();
+            let into = kept.clone();
+            let task = tokio::task::spawn_blocking(move || readers::util::keeping_in(into, || f(&opts)));
+            match tokio::time::timeout(limit, task).await {
                 Ok(Ok(read)) => read,
                 Ok(Err(e)) => {
                     log::warn!(target: "jnana::db", "reading {} failed: {e}", r.id);
                     Read::note("Couldn't be read")
                 }
-                Err(_) => Read::note(format!("Took longer than {} s; skipped", PLACE_LIMIT.as_secs())),
+                Err(_) => {
+                    let hits = std::mem::take(&mut *kept.lock());
+                    Read { hits, found: None, note: Some(format!("stopped after {} s", limit.as_secs())) }
+                }
             }
         }
-        Kind::Ports => ports().await,
+        Kind::Ports => ports(opts.home.clone()).await,
     }
 }
 
-/// Probes the localhost ports at once (each probe has its own short limit).
-async fn ports() -> Read {
-    let probes = futures::future::join_all(readers::PORTS.iter().map(|&p| crate::discover::probe_port("127.0.0.1", p)));
+/// Probes the localhost ports (each probe has its own short limit), leaving
+/// out those that lead elsewhere (SSH forwards).
+async fn ports(home: std::path::PathBuf) -> Read {
+    let listening = tokio::task::spawn_blocking(move || super::listening_now(&home)).await.unwrap_or_default();
+    let here = readers::PORTS.iter().copied().filter(|&p| listening.of(p) != super::Listener::Forward);
+    let probes = futures::future::join_all(here.map(|p| async move {
+        let _turn = super::reach::CONTACTS.acquire().await;
+        crate::discover::probe_port("127.0.0.1", p).await
+    }));
     let open: Vec<crate::discover::Found> = probes.await.into_iter().flatten().collect();
     let n = open.len();
     let hits = open
@@ -178,6 +196,13 @@ impl Merge {
         for n in h.needs_you {
             if !c.needs_you.contains(&n) {
                 c.needs_you.push(n);
+            }
+        }
+        // A socket's path is never dialled: the row says so.
+        if c.profile.ssh.is_none() && crate::connect::is_socket_path(&c.profile.host) {
+            let words = crate::connect::socket_words(c.profile.port);
+            if !c.needs_you.contains(&words) {
+                c.needs_you.push(words);
             }
         }
         // A password from anywhere answers "Enter the password"-style needs.

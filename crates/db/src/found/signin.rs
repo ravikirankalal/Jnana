@@ -18,6 +18,7 @@ pub async fn try_sign_in(p: &ConnectionProfile) -> SignIn {
     if p.user.trim().is_empty() {
         return SignIn::NeedsYou { what: "Enter the user name".into() };
     }
+    let _turn = super::reach::CONTACTS.acquire().await;
     match tokio::time::timeout(LIMIT, attempt(p)).await {
         Ok(s) => s,
         Err(_) => SignIn::Unreachable { message: format!("No answer within {} s.", LIMIT.as_secs()) },

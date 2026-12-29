@@ -26,8 +26,8 @@ impl ConnectionProfile {
             bail!("This has no scheme. {SCHEMES_HINT}, or choose the engine and enter host:port/database.");
         };
         let (engine, tls) = match scheme.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" => (Engine::Postgres, false),
-            "mysql" | "mariadb" => (Engine::MySql, false),
+            "postgres" | "postgresql" | "pgsql" => (Engine::Postgres, false),
+            "mysql" | "mariadb" | "mysqlx" => (Engine::MySql, false),
             "oracle" | "tcp" => (Engine::Oracle, false),
             "tcps" => (Engine::Oracle, true),
             other => bail!("Unknown scheme “{other}”. {SCHEMES_HINT}."),
