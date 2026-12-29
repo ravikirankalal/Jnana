@@ -556,7 +556,7 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
     }
     if [
         "53300", "too many clients", "too many connections", "remaining connection slots", "error 1040", "error 1203",
-        "max_user_connections", "ora-00018", "ora-00020", "ora-12516", "ora-12519", "ora-12520",
+        "max_user_connections", "ora-00018", "ora-00020", "ora-02391", "ora-12516", "ora-12519", "ora-12520",
     ]
     .iter()
     .any(|sign| has(sign))

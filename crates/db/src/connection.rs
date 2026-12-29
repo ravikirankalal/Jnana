@@ -8,6 +8,7 @@
 //! one session's state machine (`session.rs`), the pool's rules (`pool.rs`).
 
 use super::*;
+use crate::unproven;
 
 // ---------------------------------------------------------------------------
 // The connection
@@ -240,6 +241,72 @@ impl Shared {
     /// Oracle `EXPLAIN PLAN` on the metadata lane (a `Now` job, never shared).
     /// `schema`: the tab session's current schema, so unqualified names
     /// resolve as they would in the tab.
+    /// The statements that read by their words and can't be proven to only
+    /// read where the session may only read ([`crate::unproven`]), each with
+    /// why. `schema`: the session's current one. A lookup that fails proves
+    /// nothing.
+    pub(crate) async fn unproven_reads(&self, statements: &[String], schema: Option<&str>) -> Vec<unproven::HiddenWrite> {
+        let engine = self.profile.engine;
+        let schema = schema.map(str::to_string).unwrap_or_else(|| match engine {
+            Engine::Oracle => self.profile.user.to_uppercase(),
+            _ => String::new(),
+        });
+        let mut out = Vec::new();
+        for statement in statements {
+            let names = unproven::names_to_look_up(statement, engine);
+            let mut found = Vec::new();
+            let mut failed = None;
+            // Oracle takes 1000 values in a list.
+            for chunk in names.chunks(900) {
+                match self.user_code(unproven::lookup_sql(engine, chunk)).await {
+                    Ok(rows) => found.extend(rows),
+                    Err(e) => failed = Some(e),
+                }
+            }
+            let why = match failed {
+                Some(e) => Some(format!("Jnana couldn’t check what this statement calls ({e}), so it may change data.")),
+                None => unproven::why_not_a_read(statement, engine, &schema, &found),
+            };
+            if let Some(why) = why {
+                out.push(unproven::HiddenWrite { statement: statement.clone(), why });
+            }
+        }
+        out
+    }
+
+    async fn user_code(&self, sql: String) -> Result<Vec<unproven::UserCode>, meta::MetaError> {
+        let tracer = self.tracer.clone();
+        let key = meta::MetaKey::Calls(sql.clone());
+        let work: meta::JobFn = Arc::new(move |b| {
+            let (tracer, sql) = (tracer.clone(), sql.clone());
+            Box::pin(async move {
+                let rows = match &*b {
+                    meta::MetaBackend::Oracle(m) => m.meta_query(&sql, &tracer).await?,
+                    meta::MetaBackend::Postgres(m) => m.meta_query(&sql, &tracer).await?,
+                    _ => Vec::new(),
+                };
+                Ok(meta::MetaOutput::Rows(Arc::new(rows)))
+            })
+        });
+        let map: fn(meta::MetaOutput) -> Option<Arc<Vec<Vec<Option<String>>>>> = |o| match o {
+            meta::MetaOutput::Rows(rows) => Some(rows),
+            _ => None,
+        };
+        let rows = self.meta.submit(key, MetaRequest::now(None), work, map).await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let at = |i: usize| r.get(i).cloned().flatten();
+                unproven::UserCode {
+                    owner: at(0).unwrap_or_default(),
+                    name: at(1).unwrap_or_default(),
+                    kind: at(2).unwrap_or_default(),
+                    synonym_for: at(3),
+                }
+            })
+            .collect())
+    }
+
     pub(crate) async fn oracle_explain(&self, stmt: &str, schema: Option<String>) -> Result<Arc<Plan>, meta::MetaError> {
         let tracer = self.tracer.clone();
         let stmt = stmt.to_string();
@@ -834,6 +901,12 @@ impl Connection {
         let tracer = self.tracer.clone();
         let work: meta::JobFn = Arc::new(move |b| work(b, tracer.clone()));
         self.shared.meta.submit(key, r, work, map)
+    }
+
+    /// The statements that read by their words and may still change something
+    /// ([`crate::unproven`]): what an agent asks its write card for.
+    pub async fn unproven_writes(&self, statements: &[String], schema: Option<&str>) -> Vec<unproven::HiddenWrite> {
+        self.shared.unproven_reads(statements, schema).await
     }
 
     /// Whether a list of objects is worth reading in two steps: MariaDB

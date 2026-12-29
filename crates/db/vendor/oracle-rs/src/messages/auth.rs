@@ -451,7 +451,19 @@ impl AuthMessage {
         buf.skip(2)?;
 
         // Read message type
-        let msg_type = buf.read_u8()?;
+        let mut msg_type = buf.read_u8()?;
+        // jnana patch 47: a warning before the parameters (ORA-28002, the
+        // password expires soon; 28011) is read past: number, length, flags
+        // and the message.
+        while msg_type == MessageType::Warning as u8 {
+            let number = buf.read_ub2()?;
+            let length = buf.read_ub2()?;
+            buf.skip_ub2()?;
+            if number != 0 && length > 0 {
+                buf.read_string_with_length()?;
+            }
+            msg_type = buf.read_u8()?;
+        }
         if msg_type == MessageType::Error as u8 {
             return Err(Error::AuthenticationFailed("Server returned error".to_string()));
         }

@@ -1649,6 +1649,29 @@ impl Connection {
         }
     }
 
+    /// jnana patch 47: the server's error that a sign-in answer's payload
+    /// (data flags, then messages) carries; a warning before it (the
+    /// password expires soon) is none.
+    fn auth_error(&self, payload: &[u8]) -> Option<Error> {
+        let mut buf = ReadBuffer::from_slice(payload);
+        buf.skip(2).ok()?;
+        if buf.read_u8().ok()? != MessageType::Error as u8 {
+            return None;
+        }
+        let (code, message, _) = self.parse_error_info(&mut buf).ok()?;
+        (code != 0).then(|| Error::oracle(code, message.unwrap_or_default()))
+    }
+
+    /// jnana patch 47: the error behind a MARKER during sign-in, as
+    /// python-oracledb reads it: RESET both ways, then the error packet.
+    async fn auth_rejection(&self, inner: &mut ConnectionInner, marker: &[u8]) -> Error {
+        let no_details = || Error::AuthenticationFailed("Server sent MARKER - authentication rejected".to_string());
+        match inner.handle_marker_reset(marker).await {
+            Ok(packet) if packet.len() > PACKET_HEADER_SIZE => self.auth_error(&packet[PACKET_HEADER_SIZE..]).unwrap_or_else(no_details),
+            _ => no_details(),
+        }
+    }
+
     /// Perform authentication
     async fn authenticate(&self) -> Result<()> {
 
@@ -1679,14 +1702,13 @@ impl Connection {
                 return Err(Error::Protocol("Empty auth response".to_string()));
             }
 
-            // Check for error message type
-            if response.len() > PACKET_HEADER_SIZE + 2 {
-                let msg_type = response[PACKET_HEADER_SIZE + 2];
-                if msg_type == MessageType::Error as u8 {
-                    return Err(Error::AuthenticationFailed(
-                        "Server rejected authentication phase one".to_string(),
-                    ));
-                }
+            // jnana patch 47: a refusal (a locked account, no free session)
+            // may come already here, as an error or behind a MARKER.
+            if response[4] == PacketType::Marker as u8 {
+                return Err(self.auth_rejection(&mut inner, &response).await);
+            }
+            if let Some(refused) = self.auth_error(&response[PACKET_HEADER_SIZE..]) {
+                return Err(refused);
             }
 
             auth.parse_response(&response[PACKET_HEADER_SIZE..])?;
@@ -1705,17 +1727,13 @@ impl Connection {
             }
 
             // Check for error message type or marker
-            let packet_type = response[4];
-            if packet_type == 12 {
-                // Marker - authentication failed
-                return Err(Error::AuthenticationFailed("Server sent MARKER - authentication rejected".to_string()));
+            // jnana patch 47: the MARKER says only that there is an error;
+            // which one (28000, 28001, 2391, 01017…) follows the RESET.
+            if response[4] == PacketType::Marker as u8 {
+                return Err(self.auth_rejection(&mut inner, &response).await);
             }
-
-            if response.len() > PACKET_HEADER_SIZE + 2 {
-                let msg_type = response[PACKET_HEADER_SIZE + 2];
-                if msg_type == MessageType::Error as u8 {
-                    return Err(Error::InvalidCredentials);
-                }
+            if let Some(refused) = self.auth_error(&response[PACKET_HEADER_SIZE..]) {
+                return Err(refused);
             }
 
             auth.parse_response(&response[PACKET_HEADER_SIZE..])?;

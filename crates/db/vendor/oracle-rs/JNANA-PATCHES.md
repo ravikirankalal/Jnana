@@ -370,3 +370,13 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     still stops the statement: its next `fetch_more` answers ORA-01013
     without asking the server. Not verified against a server: Jnana turns it
     on only with `JNANA_ORACLE_BREAK=1`.
+
+47. **The sign-in's own error** (`connection.rs`, `auth_error`,
+    `auth_rejection`; `messages/auth.rs`). A MARKER in the second logon phase
+    was reported as a wrong password whatever the server's reason: an expired
+    password (28001), a locked account (28000) and a full session limit (2391,
+    18, 20) all read as ORA-01017. As python-oracledb, the driver now does the
+    RESET and reads the error packet; an error message in either phase's
+    answer is read the same way, and a warning before the parameters (28002,
+    28011) is skipped. A server that answers 01017 on purpose still does.
+    Not yet verified against a server.

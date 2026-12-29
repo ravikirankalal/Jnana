@@ -114,7 +114,20 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             // ask about: the server's error comes back (live MariaDB retest).
             // Nor is ROLLBACK / COMMIT (transaction control; COMMIT still
             // waits under Confirm commits, by the tab's rules).
-            let asks = |s: &str| !jnana_db::gate::is_plain_read(s, engine) && !crate::agents::approval::unparsable(s, engine) && !crate::agents::approval::transaction_control(s, engine);
+            // Reads by their words that may still change something ask too.
+            let connection = cx.update(|cx| file.read(cx).connection(cx).and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).connection(id)));
+            let hidden: Vec<String> = match connection {
+                Some(connection) => {
+                    let statements: Vec<String> = chosen.iter().map(|s| s.to_string()).collect();
+                    let found = jnana_ui::on_tokio(cx, async move { connection.unproven_writes(&statements, None).await }).await;
+                    found.into_iter().map(|h| h.statement).collect()
+                }
+                None => Vec::new(),
+            };
+            let asks = |s: &str| {
+                hidden.iter().any(|h| h.as_str() == s)
+                    || !jnana_db::gate::is_plain_read(s, engine) && !crate::agents::approval::unparsable(s, engine) && !crate::agents::approval::transaction_control(s, engine)
+            };
             // Jnana's own questions (no WHERE, TRUNCATE, one that commits by
             // itself) never apply to an agent's statement: the one card
             // covers every write chosen, and the file runs to its end.

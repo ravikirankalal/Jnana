@@ -65,6 +65,7 @@ pub mod suggest;
 pub mod stream;
 pub mod tns;
 pub mod tls;
+pub mod unproven;
 pub mod safety;
 pub mod session;
 pub mod ssh;

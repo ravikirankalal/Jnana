@@ -123,6 +123,8 @@ pub(crate) enum MetaKey {
     /// Unique: never shared.
     Explain(u64),
     Ping,
+    /// The user's own code among a statement's names, by the query.
+    Calls(String),
 }
 
 impl MetaKey {
@@ -443,6 +445,7 @@ pub(crate) enum MetaOutput {
     Schemas(Arc<Vec<SchemaInfo>>),
     Plan(Arc<Plan>),
     Ping(bool),
+    Rows(Arc<Vec<Vec<Option<String>>>>),
 }
 
 /// One job's work, run on the metadata session; called again once after a
