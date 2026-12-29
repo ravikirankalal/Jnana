@@ -649,8 +649,16 @@ impl Connection {
             self.session_limit()
         );
         let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
-        let (backend, info) =
-            opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {})).await.map_err(OpenSessionError::Connect)?;
+        // A further session refused for want of room: the open ones go on.
+        let others = !open.is_empty();
+        let (backend, info) = opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {}))
+            .await
+            .map_err(|mut e| {
+                if others && e.title.starts_with(connect::NO_FREE_CONNECTION) {
+                    e.hint = format!("The connection already open keeps working. {}", e.hint);
+                }
+                OpenSessionError::Connect(e)
+            })?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
         // Bounded: this open holds the open lock.
         if let Err(e) = first_reads(&user).await {

@@ -4,6 +4,7 @@
 
 use std::io::{BufWriter, Write};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -285,6 +286,44 @@ impl<W: Write> CopyFile<'_, W> {
     }
 }
 
+/// Where the session stands after a load stopped at an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterLoad {
+    /// The connection was lost with the rows in its open transaction.
+    Lost,
+    /// Lost on a connection that commits each statement by itself.
+    LostCommitting,
+    /// The transaction failed: it can only be rolled back (PostgreSQL).
+    Failed,
+    /// The transaction is open and holds the rows.
+    Open,
+    /// No transaction is open: the server rolled it back.
+    RolledBack,
+    /// No transaction is open: each statement committed by itself.
+    Committed,
+}
+
+/// What became of the `loaded` rows that went in before the error; `None`
+/// when none did.
+pub fn after_failed_load(loaded: u64, engine: Engine, after: AfterLoad) -> Option<String> {
+    if loaded == 0 {
+        return None;
+    }
+    let rows = if loaded == 1 { "1 row".to_string() } else { format!("{loaded} rows") };
+    Some(match after {
+        AfterLoad::Lost => {
+            // A table without transactions keeps what it was given.
+            let unless = if engine == Engine::MySql { ", unless the table has no transactions (MyISAM)" } else { "" };
+            format!("None of the {rows} already sent were kept: the server undoes them with the lost connection{unless}.")
+        }
+        AfterLoad::LostCommitting => format!("{rows} were committed before this. Whether the next rows were saved is unknown."),
+        AfterLoad::Failed => format!("None of the {rows} already sent are kept: the error failed the transaction, which can only be rolled back."),
+        AfterLoad::Open => format!("{rows} are loaded and not committed yet."),
+        AfterLoad::RolledBack => format!("None of the {rows} already sent were kept: the server rolled the transaction back."),
+        AfterLoad::Committed => format!("{rows} were loaded and committed before this error."),
+    })
+}
+
 /// Loads `data` (a file's text in `format`) into `table` (`columns`, or
 /// all of them; with [`Header::Names`] the header names them) with INSERT
 /// statements, through the Production gate like any write: psql `\copy …
@@ -337,6 +376,8 @@ pub async fn copy_in(
         }
     }
     let script = statements.join(";\n");
+    // In a transaction already open, nothing commits by itself.
+    let was_open = session.snapshot().txn.is_some();
     let (handle, done) = session.start_script_unrecorded(&script, 0, req);
     let r = done.await;
     drop(handle);
@@ -347,11 +388,24 @@ pub async fn copy_in(
     };
     let mut loaded = 0u64;
     for r in results {
+        let lost = matches!(r.outcome, Outcome::Unknown(_));
         match r.outcome {
             Outcome::Affected(n) => loaded += n,
             Outcome::Rows(_) => {}
             Outcome::Error(e) | Outcome::Unknown(e) => {
-                bail!("{e}\n{loaded} rows were loaded before this error.")
+                let commits = !was_open && !session.shared.confirms_commits() && !session.shared.confirm_commits.load(Ordering::Relaxed);
+                let after = match session.snapshot().txn {
+                    _ if lost && commits => AfterLoad::LostCommitting,
+                    _ if lost => AfterLoad::Lost,
+                    Some(txn) if txn.aborted() => AfterLoad::Failed,
+                    Some(_) => AfterLoad::Open,
+                    None if commits => AfterLoad::Committed,
+                    None => AfterLoad::RolledBack,
+                };
+                match after_failed_load(loaded, engine, after) {
+                    Some(said) => bail!("{e}\n{said}"),
+                    None => bail!("{e}"),
+                }
             }
         }
     }

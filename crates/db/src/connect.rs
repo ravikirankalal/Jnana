@@ -191,7 +191,8 @@ pub struct ConnectError {
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.title, self.hint)?;
-        if !self.message.is_empty() && !self.title.contains(&self.message) {
+        // A closed connection's driver words are details, not news.
+        if !self.message.is_empty() && !self.title.contains(&self.message) && self.title != crate::error::SERVER_CLOSED {
             write!(f, "\n{}", self.message)?;
         }
         Ok(())
@@ -231,6 +232,8 @@ impl ConnectError {
             ConnectErrorKind::TlsRequired => "Encryption required",
             ConnectErrorKind::TlsUnavailable => "Not offered",
             ConnectErrorKind::TlsVerify => "Certificate not trusted",
+            ConnectErrorKind::AuthFailed if self.title.starts_with("The account ") => "Account locked",
+            ConnectErrorKind::AuthFailed if self.title.starts_with("The password of ") => "Password expired",
             ConnectErrorKind::AuthFailed => "Password refused",
             ConnectErrorKind::UnknownDatabase => "Not found",
             ConnectErrorKind::TunnelFailed { .. } => super::ssh::ssh_reason(&self.message),
@@ -508,6 +511,9 @@ impl<'a> Classify<'a> {
 
 }
 
+/// What the title of a refusal for want of a free connection starts with.
+pub(crate) const NO_FREE_CONNECTION: &str = "The server has no free connection for";
+
 /// Classifies a driver error from signing in and opening the database.
 pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
     let lower = msg.to_ascii_lowercase();
@@ -540,8 +546,34 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
             msg,
         );
     }
+    let user = &p.user;
+    let account = |title: String, hint: &str| ConnectError::new(sign_in.clone(), ConnectErrorKind::AuthFailed, title, hint, msg);
+    if has("ora-28000") || has("error 3118") || has("account is locked") {
+        return account(format!("The account {user} is locked."), "Ask the administrator to unlock it.");
+    }
+    if has("ora-28001") || has("error 1862") || has("error 1820") || has("password has expired") {
+        return account(format!("The password of {user} has expired."), "Change it, then connect again.");
+    }
+    if [
+        "53300", "too many clients", "too many connections", "remaining connection slots", "error 1040", "error 1203",
+        "max_user_connections", "ora-00018", "ora-00020", "ora-12516", "ora-12519", "ora-12520",
+    ]
+    .iter()
+    .any(|sign| has(sign))
+    {
+        return ConnectError::new(
+            sign_in,
+            ConnectErrorKind::Other,
+            format!("{NO_FREE_CONNECTION} {user}."),
+            "Close other programs’ connections, or raise its limit; then Try again.",
+            msg,
+        );
+    }
     if let Some(e) = crate::engine::classify_connect_error(p, msg) {
         return e;
+    }
+    if crate::error::is_closed_connection(msg) {
+        return ConnectError::new(sign_in, ConnectErrorKind::Other, crate::error::SERVER_CLOSED, "Try again.", msg);
     }
     if has("timed out") || has("timeout") {
         return ConnectError::new(

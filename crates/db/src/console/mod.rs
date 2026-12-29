@@ -38,7 +38,7 @@ use std::time::Duration;
 use crate::{Engine, Outcome, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
-pub use run::{Copied, copy_in, copy_out, describe, server_output};
+pub use run::{AfterLoad, Copied, after_failed_load, copy_in, copy_out, describe, server_output};
 pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, SettingValue, TerminalDefaults, COLOUR_RESULTS_COMMAND};
 pub use terminal::TerminalSession;
 pub(crate) use format::compiled_with_errors;

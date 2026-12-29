@@ -90,16 +90,9 @@ pub(crate) fn classify_connect_error(p: &crate::ConnectionProfile, msg: &str) ->
     let c = Classify::new(p, msg);
     let has = |s: &str| c.has(s);
     let auth = |extra: &str| c.auth(extra);
-    let user = &p.user;
     let open = Stage::Open { target: p.database.clone() };
         if has("ora-01017") || has("ora-01005") || has("ora-01004") {
             return Some(auth(""));
-        }
-        if has("ora-28000") {
-            return Some(auth(&format!("The account {user} is locked. Ask the administrator to unlock it.")));
-        }
-        if has("ora-28001") {
-            return Some(auth(&format!("The password of {user} has expired. Change it, then connect again.")));
         }
         if has("ora-12514") || has("ora-12505") {
             let what = if p.engine_settings.oracle.connect_by == OracleConnectBy::Sid { "SID" } else { "service" };

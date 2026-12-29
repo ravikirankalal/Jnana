@@ -1117,7 +1117,9 @@ impl UserSession {
                         }
                     }
                 }
-                // Said plainly: the link went while the statement ran.
+                // Said plainly: the link went while the statement ran. The
+                // driver's own words for that stay in Activity.
+                let e = if crate::error::is_closed_connection(&e) { crate::error::SERVER_CLOSED.to_string() } else { e };
                 let e = if gave_up {
                     e
                 } else {

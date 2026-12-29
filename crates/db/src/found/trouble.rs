@@ -25,7 +25,7 @@ pub(super) fn of(e: &ConnectError, message: &str) -> Option<SignInKind> {
         SignInKind::TooMany
     } else if any(&["ora-28000", "account is locked", "account has been locked"]) {
         SignInKind::Locked
-    } else if any(&["ora-28001", "password has expired"]) {
+    } else if any(&["ora-28001", "password has expired", "error 1820"]) {
         SignInKind::Expired
     } else if m.contains("role \"") && m.contains("does not exist") {
         SignInKind::NoUser
