@@ -129,7 +129,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("LogStep::passed", &["detail", "end", "time"]),
     ("LogStep::nothing", &["detail", "end", "time"]),
     ("LogStep::left_out", &["detail", "end"]),
-    ("LogStep::running", &["detail", "end", "time"]),
+    ("LogStep::running", &["detail", "end", "time", "help", "said"]),
+    ("LogStep::asking", &["detail", "help", "said", "fix"]),
     ("LogStep::waiting", &["detail", "end"]),
     ("LogStep::not_tried", &["detail", "end"]),
     ("LogStep::failed", &["detail", "end", "time", "help", "said", "fix"]),
@@ -170,8 +171,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SegmentedChoice::new", &["option", "icon_option", "marked_option", "fill", "in_row"]),
     // Board "app-update": the card that offers an action, and the command to
     // copy.
-    ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
-    ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
+    ("ActionCard::popover", &["app_mark", "hero", "line", "shows", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "other", "on_other", "primary", "on_primary", "ready", "working", "progress"]),
+    ("ActionCard::dialog", &["app_mark", "hero", "line", "shows", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "other", "on_other", "primary", "on_primary", "ready", "working", "progress"]),
     // A dialog's words, for a screen reader.
     ("DialogWords::new", &[]),
     ("Answers::new", &[]),
@@ -179,7 +180,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "crash-reports".
     ("IconTiles::new", &["caption", "tile", "never"]),
     ("ExactText::new", &[]),
-    ("CopyLine::new", &[]),
+    ("CopyLine::new", &["what"]),
+    // Board "ssh-server-asks": a server's questions in its own words.
+    ("ServerAsk::new", &["says", "again", "question"]),
+    // Board "edge-sides".
+    ("SideJumps::new", &["left", "right", "narrow", "on_go"]),
     // Phase 29, board "result-activity": a log block and the output's tabs.
     (
         "LogBlock::new",

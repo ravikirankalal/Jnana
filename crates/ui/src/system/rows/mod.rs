@@ -17,6 +17,7 @@
 //! like a grid or, on a page of its own, like a table, `DraftTitle` the name
 //! over it, and `ChangePlan` the statements such a draft runs as. `ColumnRow`
 //! is a column in Table details' list, `ColumnsHeading` the line over a group.
+//! `ServerAsk` is what a server asks while signing in, in its own words.
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -48,6 +49,7 @@ mod number_setting;
 mod open_cell;
 mod schema_map;
 mod section_header;
+mod server_ask;
 mod setting_row;
 mod step_log;
 mod value_row;
@@ -84,6 +86,7 @@ pub use number_setting::NumberSetting;
 pub use open_cell::OpenCell;
 pub use schema_map::{MapColumn, MapPlace, MapRead, MapRelation, MapTable, SchemaMap, Side as MapSide};
 pub use section_header::SectionHeader;
+pub use server_ask::ServerAsk;
 pub use setting_row::{InfoMark, SettingGroup, SettingRow};
 pub use step_log::{LogStep, StepLog};
 pub use value_row::{ValueFooter, ValueRow, ValueState};

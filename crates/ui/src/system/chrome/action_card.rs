@@ -1,7 +1,10 @@
 //! ActionCard: a titled card that says what is about to happen and offers it
 //! (board "app-update", phase 26): a title, plain lines, what the action
 //! would end (each named, with what happens to it), one link out, and at most
-//! two buttons, the quiet one first. Two roles fix its width: a popover's
+//! three buttons, the quiet one first, then another way to do it (`other`,
+//! board "ssh-new-server": "Connect once"), then the primary. What the answer
+//! rests on (a key's fingerprint, a command) is shown between the lines and
+//! the buttons (`shows`). Two roles fix its width: a popover's
 //! body and a confirmation dialog's. In a dialog the quiet button takes the
 //! focus when the card appears, so Return never confirms by accident. A card
 //! about Jnana itself can lead with its mark, large and centred above the
@@ -40,6 +43,7 @@ pub struct ActionCard {
     title: SharedString,
     app_mark: bool,
     hero: Option<(AppIcon, Tone)>,
+    shows: Vec<AnyElement>,
     field: Option<AnyElement>,
     tiles: Option<IconTiles>,
     more: Option<(SharedString, Option<OnClick>)>,
@@ -47,6 +51,7 @@ pub struct ActionCard {
     ends: Vec<(SharedString, SharedString)>,
     link: Option<(SharedString, SharedString)>,
     quiet: Option<(SharedString, Option<OnClick>)>,
+    other: Option<(SharedString, Option<OnClick>)>,
     primary: Option<(SharedString, Option<OnClick>)>,
     ready: bool,
     working: bool,
@@ -57,7 +62,7 @@ impl ActionCard {
     fn new(id: impl Into<SharedString>, place: Place, title: impl Into<SharedString>) -> Self {
         let (id, title) = (id.into(), title.into());
         let (lines, ends) = (Vec::new(), Vec::new());
-        Self { id, place, title, app_mark: false, hero: None, field: None, tiles: None, more: None, lines, ends, link: None, quiet: None, primary: None, ready: true, working: false, progress: None }
+        Self { id, place, title, app_mark: false, hero: None, shows: Vec::new(), field: None, tiles: None, more: None, lines, ends, link: None, quiet: None, other: None, primary: None, ready: true, working: false, progress: None }
     }
 
     /// The body of a popover.
@@ -79,6 +84,14 @@ impl ActionCard {
     /// A large glyph saying what the card is about, over a centred title.
     pub fn hero(mut self, icon: AppIcon, tone: Tone) -> Self {
         self.hero = Some((icon, tone));
+        self
+    }
+
+    /// What the answer rests on, to read and not to fill in (facts, a
+    /// fingerprint, a command), in order under the lines. The quiet button
+    /// keeps the focus.
+    pub fn shows(mut self, content: impl IntoElement) -> Self {
+        self.shows.push(content.into_any_element());
         self
     }
 
@@ -141,6 +154,20 @@ impl ActionCard {
         self
     }
 
+    /// Another way to do it, beside the primary ("Connect once").
+    pub fn other(mut self, label: impl Into<SharedString>) -> Self {
+        self.other = Some((label.into(), None));
+        self
+    }
+
+    /// The other button's click.
+    pub fn on_other(mut self, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        if let Some((_, on)) = &mut self.other {
+            *on = Some(std::rc::Rc::new(handler));
+        }
+        self
+    }
+
     /// The button that does it, named by its verb.
     pub fn primary(mut self, label: impl Into<SharedString>) -> Self {
         self.primary = Some((label.into(), None));
@@ -174,7 +201,7 @@ impl ActionCard {
         self
     }
 
-    /// The id of a part: "{id}-quiet", "{id}-primary", "{id}-title",
+    /// The id of a part: "{id}-quiet", "{id}-other", "{id}-primary", "{id}-title",
     /// "{id}-mark", "{id}-hero", "{id}-more".
     pub fn part(id: &str, part: &str) -> SharedString {
         format!("{id}-{part}").into()
@@ -216,6 +243,9 @@ impl RenderOnce for ActionCard {
                 .label(label)
                 .track_focus(&focus)
                 .when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+        });
+        let other = self.other.map(|(label, on)| {
+            Button::new(part("other")).outline().small().label(label).disabled(self.working).when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
         });
         let (off, working) = (!self.ready, self.working);
         let primary = self.primary.map(|(label, on)| {
@@ -281,12 +311,13 @@ impl RenderOnce for ActionCard {
             .child(heading)
             .children(progress)
             .children(lines.map(|line| div().w_full().when(hero, |d| d.flex().justify_center().text_center()).child(line)))
+            .children(self.shows)
             .children(self.field)
             .children(self.tiles)
             .children(ends)
             .children(link.map(|l| h_flex().when(hero, |d| d.justify_center()).child(l)))
             .children(more.map(|m| h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).child(m)))
-            .child(h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).gap_2().children(quiet).children(primary));
+            .child(h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).gap_2().children(quiet).children(other).children(primary));
         match place {
             // The popover's own keys already leave Enter to its buttons.
             Place::Popover => card.into_any_element(),
@@ -328,6 +359,42 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("ask-more", cx));
         assert_eq!(shown.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn what_it_shows_stands_over_three_answers_and_return_takes_none(cx: &mut TestAppContext) {
+        let taken = Rc::new(Cell::new((0, 0, 0)));
+        let t = taken.clone();
+        let window = harness::mount_sized(cx, 600., 400., move |_, _| {
+            let (quiet, other, primary) = (t.clone(), t.clone(), t.clone());
+            let count = |cell: &Cell<(i32, i32, i32)>, which: usize| {
+                let (a, b, c) = cell.get();
+                cell.set((a + i32::from(which == 0), b + i32::from(which == 1), c + i32::from(which == 2)));
+            };
+            ActionCard::dialog("trust", "Do you trust it?")
+                .line("It is new here.")
+                .shows(words("SHA256:abc").id("trust-key"))
+                .quiet("Cancel")
+                .on_quiet(move |_, _, _| count(&quiet, 0))
+                .other("Connect once")
+                .on_other(move |_, _, _| count(&other, 1))
+                .primary("Trust and remember")
+                .on_primary(move |_, _, _| count(&primary, 2))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(harness::labels(window), ["Do you trust it?", "It is new here.", "SHA256:abc"]);
+            let at = |id: &'static str| window.find(id).bounds();
+            assert!(at("trust-key").bottom() <= at("trust-quiet").top());
+            assert!(at("trust-quiet").right() <= at("trust-other").left() && at("trust-other").right() <= at("trust-primary").left());
+        });
+        harness::act(cx, window, |window, cx| window.press("enter", cx));
+        let (_, other, primary) = taken.get();
+        assert_eq!((other, primary), (0, 0), "Return trusts nothing");
+        harness::act(cx, window, |window, cx| window.click("trust-other", cx));
+        harness::act(cx, window, |window, cx| window.click("trust-primary", cx));
+        let (_, other, primary) = taken.get();
+        assert_eq!((other, primary), (1, 1));
     }
 
     #[gpui_kit::test]
