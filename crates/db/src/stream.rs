@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use super::{Column, ResultSet};
+use super::{Column, ResultBudget, ResultSet};
 
 /// Rows in the first chunk: enough to fill a screen, sent as soon as they arrive.
 pub const FIRST_CHUNK_ROWS: usize = 100;
@@ -98,6 +98,9 @@ pub(crate) struct Sink<'a> {
     reads_output: bool,
     /// MySQL: the AUTO_INCREMENT value an INSERT's reply carries (0: none).
     insert_id: u64,
+    /// The room left for long values, and the column the next cell is of.
+    budget: ResultBudget,
+    at: usize,
 }
 
 /// Something the server said about a statement: a PostgreSQL notice
@@ -153,7 +156,15 @@ impl<'a> Sink<'a> {
             notices: Vec::new(),
             reads_output: false,
             insert_id: 0,
+            budget: ResultBudget::default(),
+            at: 0,
         }
+    }
+
+    /// The statement's room for long values, for a driver that gathers a
+    /// later result set's cells itself.
+    pub fn budget(&mut self) -> &mut ResultBudget {
+        &mut self.budget
     }
 
     pub fn set_insert_id(&mut self, id: u64) {
@@ -294,11 +305,17 @@ impl<'a> Sink<'a> {
     }
 
     pub fn push(&mut self, cell: Option<Box<str>>) {
+        let cell = match self.columns.as_deref().and_then(|c| c.get(self.at)) {
+            Some(column) => self.budget.hold(column, cell),
+            None => cell,
+        };
+        self.at += 1;
         self.cells.push(cell);
     }
 
     pub async fn end_row(&mut self) {
         self.rows += 1;
+        self.at = 0;
         // A collected row with no columns is kept as one empty cell (see
         // [`ResultSet`]); a stream says its count when it is done.
         if self.stream.is_none() && self.columns().is_empty() {

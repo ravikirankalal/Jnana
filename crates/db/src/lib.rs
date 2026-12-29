@@ -10,6 +10,7 @@
 //! feature modules listed in the `mod` block):
 //! - `results`: the result and schema model (`ResultSet`, `Column`, `Outcome`,
 //!   `DbObject`, `SchemaSnapshot`, `ServerInfo`, error kinds).
+//! - `budget`: how much of long binary and LOB values a result holds.
 //! - `activity`: the activity log and everything that tags a row (`ActivityLog`,
 //!   `Tracer`, `AgentTag`, origins, notes) and the task-locals naming who runs.
 //! - `sessions`: session ids, backends and the connection event stream.
@@ -25,6 +26,7 @@ pub mod agents;
 pub mod alter;
 mod bare_read;
 pub mod bind;
+mod budget;
 pub mod catalog;
 pub mod commits;
 pub mod connect;
@@ -69,6 +71,7 @@ pub mod ssh;
 mod url;
 
 pub use activity::*;
+pub use budget::*;
 pub use connection::*;
 pub use results::*;
 pub use sessions::*;

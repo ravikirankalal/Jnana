@@ -2,6 +2,7 @@
 //! results grid, beside each tab's Activity (phase 29): what its runs sent,
 //! their results, and the rows for what never reached a server.
 
+mod agent_cut;
 mod allow;
 mod complete;
 pub mod default_schema;
@@ -35,6 +36,7 @@ mod table_state;
 pub mod txn;
 pub mod views;
 
+pub use agent_cut::cut_for_agent;
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat, not_shown_note};
 pub use grid::{EmptyNote, EmptyText, Follow, FollowEvent, FollowHandler, FollowKey, GridRequest, RequestHandler, ResultsGrid};

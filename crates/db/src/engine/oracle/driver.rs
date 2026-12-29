@@ -442,7 +442,7 @@ FROM dual";
     /// The rows of a set returned with `DBMS_SQL.RETURN_RESULT`, up to
     /// `limit`; `None` when it isn't fetched: a LOB, JSON or VECTOR column
     /// needs a define this cursor never had.
-    async fn implicit_set(&self, set: ImplicitResult, limit: usize) -> Option<MoreResult> {
+    async fn implicit_set(&self, set: ImplicitResult, limit: usize, budget: &mut crate::ResultBudget) -> Option<MoreResult> {
         let id = set.cursor_id;
         if set.columns.iter().any(|c| c.is_lob()) {
             self.session.release_cursor(id).await;
@@ -451,7 +451,7 @@ FROM dual";
         let _running = Running::start(&self.running);
         let cols = set.columns;
         let types: Vec<CellType> = cols.iter().map(CellType::of).collect();
-        let columns = cols.iter().map(column).collect();
+        let columns: Vec<Column> = cols.iter().map(column).collect();
         let cursor = oracle_rs::types::RefCursor::new(id, cols);
         let mut result = match self.session.fetch_cursor_with_size(&cursor, FIRST_FETCH_BATCH).await {
             Ok(r) => r,
@@ -467,7 +467,8 @@ FROM dual";
             truncated = truncated || take < result.rows.len();
             self.localize(&result.rows[..take], &types, &mut zones).await;
             for row in &result.rows[..take] {
-                cells.extend(self.cells(row, &types, &zones).await);
+                let row = self.cells(row, &types, &zones).await;
+                cells.extend(columns.iter().zip(row).map(|(column, cell)| budget.hold(column, cell)));
                 rows += 1;
             }
             if truncated || !result.has_more_rows {
@@ -512,7 +513,8 @@ FROM dual";
             // result, in the order returned.
             let mut unshown = 0;
             for set in self.session.take_implicit_results() {
-                match self.implicit_set(set, sink.limit()).await {
+                let limit = sink.limit();
+                match self.implicit_set(set, limit, sink.budget()).await {
                     Some(result) => sink.push_more(result),
                     None => unshown += 1,
                 }

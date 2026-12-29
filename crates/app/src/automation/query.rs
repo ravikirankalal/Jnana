@@ -229,7 +229,12 @@ fn grid_json(table: &Entity<TableState<ResultsGrid>>, changes: &[PendingChange],
         .collect();
     let rows: Vec<Value> = (offset..grid.row_count().min(offset + count))
         .map(|r| {
-            let cells: Vec<Value> = (0..grid.columns().len()).map(|c| json!(grid.value(r, c))).collect();
+            let cells: Vec<Value> = grid
+                .columns()
+                .iter()
+                .enumerate()
+                .map(|(c, col)| json!(grid.value(r, c).map(|v| jnana_query::cut_for_agent(&col.type_name, v.to_string()))))
+                .collect();
             let mut row = json!({ "row": r, "cells": cells });
             let edits: Vec<Value> = changes
                 .iter()

@@ -195,7 +195,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             let g = grid.read(cx).delegate();
             let rows = g.export_rows();
             let n = rows.len().min(RESULT_ROWS);
-            let shown = rows.only(&(0..n).collect::<Vec<_>>());
+            let shown = rows.only(&(0..n).collect::<Vec<_>>()).for_an_agent();
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             let mut out = json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() });
             if out["truncated"] == json!(true) {

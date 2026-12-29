@@ -534,7 +534,7 @@ impl ResultsControls {
         let not_null = columns.iter().map(|c| not_null_names.iter().any(|n| n.eq_ignore_ascii_case(c))).collect();
         let shown = g.row_count();
         let n = shown.min(max);
-        let rows = (0..n).map(|r| (0..columns.len()).map(|c| g.shown_value(r, c)).collect()).collect();
+        let rows = (0..n).map(|r| (0..columns.len()).map(|c| g.shown_value(r, c).map(|v| crate::cut_for_agent(&types[c], v))).collect()).collect();
         let pending = (0..n).map(|r| g.data_row(r).is_some_and(|d| (0..columns.len()).any(|c| g.mark(d, c).is_some()))).collect();
         let added = (0..n).filter_map(|r| g.data_row(r).filter(|d| g.is_new(*d)).and_then(|d| g.new_row_id(d)).map(|id| (r, id))).collect();
         let empty = (shown == 0).then(|| g.empty_text().title);
@@ -636,7 +636,24 @@ impl ResultsControls {
                 out.insert(at, change);
             }
         }
-        out.into_values().collect()
+        // Long binary values are told as `agent_rows` tells them.
+        let cut = |column: &str, value: Option<String>| {
+            let type_name = g.columns().iter().find(|c| c.name == column).map(|c| c.type_name.as_str()).unwrap_or_default();
+            value.map(|v| crate::cut_for_agent(type_name, v))
+        };
+        out.into_values()
+            .map(|mut change| {
+                if let Some(column) = change.column.clone() {
+                    change.old = cut(&column, change.old.take());
+                    change.new = cut(&column, change.new.take());
+                }
+                change.key = std::mem::take(&mut change.key).into_iter().map(|(name, v)| {
+                    let v = cut(&name, v);
+                    (name, v)
+                }).collect();
+                change
+            })
+            .collect()
     }
 
     /// Whether edit mode is on.

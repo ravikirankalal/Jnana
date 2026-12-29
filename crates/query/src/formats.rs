@@ -181,6 +181,19 @@ impl ResultRows {
         self
     }
 
+    /// These rows with each long binary value cut as an agent is told it
+    /// ([`crate::cut_for_agent`]).
+    pub fn for_an_agent(mut self) -> Self {
+        let cells: Vec<Option<Box<str>>> = self
+            .rows()
+            .flat_map(|row| row.iter().zip(&self.columns))
+            .map(|(v, c)| v.as_deref().map(|v| crate::cut_for_agent(&c.type_name, v.to_string()).into()))
+            .collect();
+        self.order = Arc::new((0..self.order.len()).collect());
+        self.cells = Arc::new(cells);
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.order.len()
     }

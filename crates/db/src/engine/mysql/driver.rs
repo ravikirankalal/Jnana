@@ -305,7 +305,7 @@ impl MySession {
                         *truncated = true;
                     } else {
                         for i in 0..n {
-                            cells.push(cell(&row, i)?);
+                            cells.push(sink.budget().hold(&columns[i], cell(&row, i)?));
                         }
                     }
                 }

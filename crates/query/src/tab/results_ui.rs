@@ -574,6 +574,11 @@ impl QueryTab {
                 None => return,
             },
         };
+        // One cell that only stands in for its value: nothing to copy.
+        if unshown > 0 && state.selected_cell().is_some_and(|(_, col)| grid.data_col(col).is_some()) {
+            self.say_copied("Nothing copied: this value isn’t shown in full".into(), cx);
+            return;
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say_unshown_copied(unshown, cx);
     }
