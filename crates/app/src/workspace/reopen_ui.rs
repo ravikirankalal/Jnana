@@ -26,7 +26,8 @@ pub(crate) enum Closed {
     File { path: PathBuf, title: String },
     /// A file tab closed with text its file never got (the save failed).
     Unsaved { path: PathBuf, title: String, text: String },
-    Text(String),
+    /// An untitled tab's text, and the name the user gave it.
+    Text { text: String, name: Option<String> },
     Table { schema: String, name: String },
     Schema { schema: String, name: String },
     /// An Edit schema tab; a draft discarded with it stays discarded.
@@ -42,7 +43,8 @@ impl Closed {
             Closed::Table { name, .. } => name.clone(),
             Closed::Schema { name, .. } => format!("{name}, schema"),
             Closed::EditSchema { name, .. } => format!("{name}, edit schema"),
-            Closed::Text(text) => {
+            Closed::Text { name: Some(name), .. } => name.clone(),
+            Closed::Text { text, .. } => {
                 let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
                 let short: String = line.chars().take(40).collect();
                 if short.len() < line.len() { format!("{short}…") } else { short }
@@ -70,7 +72,7 @@ impl Workspace {
             if text.trim().is_empty() {
                 return;
             }
-            Closed::Text(text)
+            Closed::Text { text, name: t.custom_title().map(|n| n.to_string()) }
         };
         self.push_closed(connection, tab.entity_id(), closed);
     }
@@ -166,11 +168,17 @@ impl Workspace {
             }
             // The file itself is gone or unreadable: the text still comes
             // back, in an untitled tab.
-            Closed::Unsaved { text, .. } | Closed::Text(text) => {
-                let tab = cx.new(|cx| QueryTab::new(Some(connection), text, false, window, cx));
-                self.add_tab(connection, tab, window, cx);
-            }
+            Closed::Unsaved { text, .. } => self.reopen_text(connection, text, None, window, cx),
+            Closed::Text { text, name } => self.reopen_text(connection, text, name, window, cx),
         }
+    }
+
+    fn reopen_text(&mut self, connection: Uuid, text: String, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = cx.new(|cx| QueryTab::new(Some(connection), text, false, window, cx));
+        if let Some(name) = name {
+            tab.update(cx, |tab, cx| tab.set_custom_title(Some(name.into()), cx));
+        }
+        self.add_tab(connection, tab, window, cx);
     }
 
     /// ⌃⌘N: connection `n` (1-based) in the switcher's order; nothing when

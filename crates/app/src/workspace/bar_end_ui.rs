@@ -303,7 +303,7 @@ fn tab_list_menu(
                 Closed::Schema { .. } => (AppIcon::SchemaMap, TabKind::Schema),
                 Closed::EditSchema { .. } => (AppIcon::Write, TabKind::Schema),
                 Closed::File { .. } | Closed::Unsaved { .. } => (AppIcon::Scripts, TabKind::File),
-                Closed::Text(_) => (AppIcon::Query, TabKind::Query),
+                Closed::Text { .. } => (AppIcon::Query, TabKind::Query),
             };
             let title = SharedString::from(c.title());
             // What ⌘⇧T reopens: its key shows on the last closed only.

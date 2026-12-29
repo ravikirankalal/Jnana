@@ -292,6 +292,9 @@ impl Workspace {
                     Ok(text) => {
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
                         self.leave_drafts.insert(query.entity_id(), path.clone());
+                        if let Some(name) = restore::drafts::name(path) {
+                            query.update(cx, |q, cx| q.set_custom_title(Some(name.into()), cx));
+                        }
                         Some(Made::Query(self.restore_query(id, query, window, cx)))
                     }
                     Err(_) => None,
@@ -470,7 +473,8 @@ impl Workspace {
             let new = if text.trim().is_empty() {
                 None
             } else {
-                Some(restore::drafts::write(id, &text, cx).map_err(|e| format!("The text of {title} couldn\u{2019}t be saved ({e})."))?)
+                let name = tab.custom_title().map(|n| n.to_string());
+                Some(restore::drafts::write(id, &text, name.as_deref(), cx).map_err(|e| format!("The text of {title} couldn\u{2019}t be saved ({e})."))?)
             };
             let old = match new {
                 Some(path) => self.leave_drafts.insert(q.entity_id(), path),
@@ -571,7 +575,8 @@ impl Workspace {
                 continue;
             }
             // The older draft goes only once the new one is written.
-            match restore::drafts::write(connection, &text, cx) {
+            let name = tab.custom_title().map(|n| n.to_string());
+            match restore::drafts::write(connection, &text, name.as_deref(), cx) {
                 Ok(path) => {
                     self.leave_drafts.insert(q.entity_id(), path);
                     if let Some(path) = before {

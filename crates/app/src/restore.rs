@@ -660,13 +660,24 @@ pub mod drafts {
         crate::scratch::dir(cx).with_file_name("drafts").join(connection.to_string())
     }
 
-    /// Writes `text` as a new draft of `connection`.
-    pub fn write(connection: Uuid, text: &str, cx: &App) -> std::io::Result<PathBuf> {
+    /// Writes `text` as a new draft of `connection`; `name`, the one the
+    /// user gave its tab, goes in a file beside it (`<draft>.name`), which
+    /// an older Jnana leaves alone.
+    pub fn write(connection: Uuid, text: &str, name: Option<&str>, cx: &App) -> std::io::Result<PathBuf> {
         let dir = dir(connection, cx);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{}.sql", Uuid::new_v4()));
         std::fs::write(&path, text)?;
+        if let Some(name) = name {
+            std::fs::write(path.with_extension("name"), name)?;
+        }
         Ok(path)
+    }
+
+    /// The name the user gave the tab of the draft at `path`.
+    pub fn name(path: &std::path::Path) -> Option<String> {
+        let name = std::fs::read_to_string(path.with_extension("name")).ok()?;
+        Some(name.trim().to_string()).filter(|n| !n.is_empty())
     }
 
     /// The folder every connection's drafts folder is in.
@@ -684,11 +695,12 @@ pub mod drafts {
             && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<Uuid>().is_ok())
     }
 
-    /// Removes a draft (it came back into a tab, or was forgotten). Only a
-    /// file in a connection's drafts folder is ever removed.
+    /// Removes a draft (it came back into a tab, or was forgotten) and its
+    /// name. Only files in a connection's drafts folder are ever removed.
     pub fn remove(path: &std::path::Path, cx: &App) {
         if is_removable(path, &root(cx)) {
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(path.with_extension("name"));
         }
     }
 

@@ -315,6 +315,34 @@ fn a_tab_named_after_its_query_keeps_that_name_when_it_comes_back(cx: &mut TestA
     assert!(titles.iter().any(|t| t == "Row ids and names"), "after the connection was closed: {titles:?}");
 }
 
+#[gpui_kit::test]
+fn a_name_given_to_a_tab_with_no_file_comes_back_with_it(cx: &mut TestAppContext) {
+    use jnana::scripts::{SaveNewMode, set_save_new_mode};
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| set_save_new_mode(SaveNewMode::Ask, cx));
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.insert_at_cursor("SELECT 1;", window, cx)));
+    ui.press(cx, "f2");
+    ui.type_text(cx, "My report");
+    ui.click(cx, "rename-ok");
+    assert_eq!(ui.title(cx, &tab), "My report");
+
+    ui.press(cx, "secondary-w");
+    ui.click(cx, "unsaved-dont-save");
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(ui.title(cx, &back), "My report", "reopened");
+
+    ask(&ui, cx, id);
+    ui.confirm_close(cx);
+    open(&ui, cx, id);
+    let titles: Vec<String> = ui.tabs(cx).iter().map(|t| ui.title(cx, t)).collect();
+    assert!(titles.iter().any(|t| t == "My report"), "from its draft: {titles:?}");
+    ui.act(cx, |_, cx| set_save_new_mode(SaveNewMode::JnanaFolder, cx));
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 fn closing_a_tab_whose_save_fails_asks_and_loses_nothing(cx: &mut TestAppContext) {
