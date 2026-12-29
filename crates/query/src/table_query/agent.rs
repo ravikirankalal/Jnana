@@ -171,18 +171,18 @@ struct Failed {
 
 /// The band under a failed call's line: the reason in Jnana's words, its
 /// tone, and the server's own text.
-fn failed_words(kind: EditFailureKind, refused: Option<&str>, server: &str) -> (String, Tone, Option<String>) {
+fn failed_words(kind: EditFailureKind, refused: Option<&str>, server: &str, cut: &str) -> (String, Tone, Option<String>) {
     use EditFailureKind as Kind;
     let words = match kind {
         Kind::NotRun => "Not run: nothing of this edit was sent.".to_string(),
         Kind::Refused => format!("{} was refused.", refused.unwrap_or("The change")),
         Kind::Deadlock => "The server ended a deadlock by rolling this back.".to_string(),
         Kind::LockTimeout => "Another session held the row for too long.".to_string(),
-        Kind::ConnectionLost => format!("{}, so the server rolled back.", jnana_db::commit_cut_by(server)),
+        Kind::ConnectionLost => format!("{cut}, so the server rolled back."),
         Kind::Stopped => "Stopped and rolled back.".to_string(),
         Kind::Ended => "The transaction had ended, so nothing of it is changed.".to_string(),
         Kind::CommitRefused => "Commit refused and rolled back.".to_string(),
-        Kind::CommitUnknown => format!("{} during COMMIT. It may or may not have committed.", jnana_db::commit_cut_by(server)),
+        Kind::CommitUnknown => format!("{cut} during COMMIT. It may or may not have committed."),
     };
     let words = match kind {
         Kind::NotRun | Kind::CommitUnknown => words,
@@ -993,7 +993,7 @@ impl ResultsControls {
     /// A step failed: each of `calls` whose work went with it says so, and,
     /// where nothing of the user's was stopped (their band tells it then), a
     /// band gives the reason and the server's words.
-    pub(super) fn agent_calls_failed(&mut self, calls: Vec<(u32, ActionState)>, kind: EditFailureKind, server: &str) {
+    pub(super) fn agent_calls_failed(&mut self, calls: Vec<(u32, ActionState)>, kind: EditFailureKind, server: &str, cut: &str) {
         let journal = &self.edits.journal;
         let gone: Vec<(u32, ActionState)> = calls
             .into_iter()
@@ -1002,7 +1002,7 @@ impl ResultsControls {
         let sending = gone.iter().find(|(_, s)| *s == ActionState::Running).map(|(id, _)| *id);
         let Some(banded) = sending.or_else(|| gone.iter().map(|(id, _)| *id).max()) else { return };
         let after = journal.last_id();
-        let mut band = journal.stop().is_none().then(|| failed_words(kind, self.edits.refused.as_deref(), server));
+        let mut band = journal.stop().is_none().then(|| failed_words(kind, self.edits.refused.as_deref(), server, cut));
         // What had run before the call that failed went with it.
         let earlier = gone.iter().filter(|(id, was)| sending.is_some() && sending != Some(*id) && *was == ActionState::Ran).count();
         if let (Some((words, ..)), Some(line)) = (&mut band, self.edits.agent.lines.iter().find(|l| l.action == banded))

@@ -26,6 +26,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, Context, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, Task, Window, div, rems};
 use jnana_connections::{ConnStatus, ConnectionRegistry};
+use jnana_db::SessionEnd;
 
 use jnana_ui::StatusDot;
 use jnana_ui::status::{ConnAction, ConnState, StatusMark};
@@ -46,13 +47,22 @@ pub enum Offline {
     SessionLost,
 }
 
-/// What the opening lines say for a lost session.
-pub(crate) const SESSION_LOST: &str = "Session lost: the server ended this terminal’s session, or the network dropped. Nothing runs on it; Reconnect opens a new one.";
+/// How every line about a lost session starts.
+const LOST_LEAD: &str = "Session lost: ";
+
+/// What the opening lines say for a session lost as `end` tells.
+pub(crate) fn lost_line(end: Option<&SessionEnd>) -> String {
+    let why = match end {
+        Some(end) if *end != SessionEnd::Unknown => end.why(),
+        _ => "the server ended this terminal’s session, or the network dropped".into(),
+    };
+    format!("{LOST_LEAD}{}. Nothing runs on it; Reconnect opens a new one.", why.trim_end_matches('.'))
+}
 
 impl Offline {
     /// The kind of the open error `error`, as the sidebar tells it.
     pub fn of(error: &str) -> Self {
-        if error == SESSION_LOST {
+        if error.starts_with(LOST_LEAD) {
             Offline::SessionLost
         } else if jnana_ui::status::is_not_answering(error) {
             Offline::NotAnswering
@@ -193,13 +203,21 @@ impl TerminalTab {
         self.offline_error(cx).map(|e| Offline::of(&e))
     }
 
+    /// Why the terminal's session ended, when it has one and one did.
+    pub fn session_end(&self) -> Option<SessionEnd> {
+        match &self.link {
+            Link::Open { session, .. } => session.snapshot().ended,
+            _ => None,
+        }
+    }
+
     fn offline_error(&self, cx: &App) -> Option<String> {
         #[cfg(feature = "test-support")]
         if self.simulated.is_some() {
             return None;
         }
         if self.session_lost() {
-            return Some(SESSION_LOST.to_string());
+            return Some(lost_line(self.session_end().as_ref()));
         }
         match &self.link {
             Link::Failed(m) => Some(m.clone()),

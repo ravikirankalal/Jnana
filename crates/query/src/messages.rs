@@ -319,7 +319,8 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
         StreamOutcome::Error(e) => {
             Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())).with_problem(Problem::Failed)
         }
-        StreamOutcome::Unknown(e) => for_unknown(&r.sql, jnana_db::commit_cut_by(e), None, None, false),
+        // Without its session nothing says why: the tab's own path does.
+        StreamOutcome::Unknown(_) => for_unknown(&r.sql, jnana_db::commit_cut_by(None), None, None, false),
     }
 }
 
@@ -474,8 +475,8 @@ mod tests {
         );
         let m = for_unknown("COMMIT", dropped, None, None, true);
         assert_eq!(m.detail.unwrap().title, "The connection dropped while COMMIT ran.");
-        // Stop closed it: said so, from the words the layer below gave.
-        let stopped = jnana_db::commit_cut_by("Stopped waiting: shop didn’t answer the cancel, so the connection was closed.");
+        // Stop closed it: said so, from why the session ended.
+        let stopped = jnana_db::commit_cut_by(Some(&jnana_db::SessionEnd::Stop));
         let m = for_unknown("COMMIT", stopped, None, None, false);
         assert_eq!(m.detail.unwrap().title, "Stop closed the connection while COMMIT ran.");
         let txn = jnana_db::TxnId::for_test(7);

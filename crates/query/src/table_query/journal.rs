@@ -143,6 +143,8 @@ pub(crate) struct Stop {
     pub cause: StopCause,
     /// The server's words; empty when it said nothing.
     pub words: String,
+    /// Why the session ended, when that is what stopped it.
+    pub end: Option<jnana_db::SessionEnd>,
 }
 
 /// The one thing to send now.
@@ -1018,7 +1020,7 @@ mod tests {
             let id = j.push_by(cell(1, "agent's"), true, Some(Author { note, session: "s1".into() })).expect("an action");
             assert!(matches!(j.take_step(), Some(Step::Run { .. })));
             j.push(cell(2, "mine"), true);
-            let stop = Stop { cause: if sent { StopCause::Refused } else { StopCause::NotSent }, words: "no".into() };
+            let stop = Stop { cause: if sent { StopCause::Refused } else { StopCause::NotSent }, words: "no".into(), end: None };
             if sent { j.failed(stop) } else { j.not_sent(stop) }
             assert_eq!(j.dropped(id).map(|s| s.words.as_str()), Some("no"));
             assert!(j.stop().is_none(), "nothing of the user's is stopped");
@@ -1032,7 +1034,7 @@ mod tests {
     }
 
     fn stop(cause: StopCause) -> Stop {
-        Stop { cause, words: "ERROR: no".into() }
+        Stop { cause, words: "ERROR: no".into(), end: None }
     }
 
     fn run(journal: &mut Journal) -> ActionId {

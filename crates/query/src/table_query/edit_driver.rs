@@ -139,7 +139,7 @@ enum Way {
 }
 
 fn not_run(error: impl Into<String>) -> EditFailure {
-    EditFailure { kind: EditFailureKind::NotRun, error: error.into(), change: None }
+    EditFailure { kind: EditFailureKind::NotRun, error: error.into(), change: None, end: None }
 }
 
 pub(super) async fn call<T: Send + 'static>(db: &Arc<dyn EditDb>, work: Call<T>, cx: &gpui_kit::AsyncApp) -> Result<T, EditFailure> {
@@ -562,9 +562,10 @@ impl ResultsControls {
         let asked_back = self.edits.journal.rollback_asked();
         let calls = self.agent_calls_open();
         let server = failure.error.clone();
+        let cut = jnana_db::commit_cut_by(failure.end.as_ref());
         settle(&mut self.edits.journal, Reply::Failed(failure));
         if !asked_back {
-            self.agent_calls_failed(calls, kind, &server);
+            self.agent_calls_failed(calls, kind, &server, cut);
         }
         if !self.edits.journal.actions().iter().any(|a| a.state == ActionState::Ran) {
             if had_txn {
@@ -943,7 +944,7 @@ impl ResultsControls {
     /// Run the kept changes again. After a lost COMMIT it asks first.
     pub fn run_edits_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(stop) = self.edits.journal.stop().filter(|s| s.cause == StopCause::CommitUnknown) {
-            let cut = jnana_db::commit_cut_by(&stop.words);
+            let cut = jnana_db::commit_cut_by(stop.end.as_ref());
             let me = cx.entity().downgrade();
             edit_leave::open_run_again(
                 cut,
@@ -1000,7 +1001,13 @@ impl ResultsControls {
     pub(crate) fn edit_txn_event(&mut self, event: &TxEvent, cx: &mut Context<Self>) {
         let Some(open) = self.edits.txn else { return };
         let ours = |connection: &SessionKey, txn: &TxnId| *txn == open.id && open.key.is_none_or(|k| k == *connection);
-        let stop = |cause| Stop { cause, words: String::new() };
+        // Why its session ended, where that is how it ended.
+        let session = match event {
+            TxEvent::RolledBack { connection, .. } | TxEvent::OutcomeUnknown { connection, .. } => Some(*connection),
+            _ => None,
+        };
+        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.snapshot().ended);
+        let stop = |cause| Stop { cause, words: String::new(), end: end.clone() };
         match event {
             TxEvent::Committed { connection, txn, .. } if ours(connection, txn) => {
                 let done = self.done_by_commit(cx);

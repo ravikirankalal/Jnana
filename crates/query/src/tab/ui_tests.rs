@@ -1143,7 +1143,7 @@ fn connection_with_writes(cx: &mut TestAppContext, writes: jnana_db::Writes, row
         writes,
         rows_changed,
     };
-    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] };
+    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![], ended: None };
     cx.update(|cx| {
         jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.simulate_session(id, cx);

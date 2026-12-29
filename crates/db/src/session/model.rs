@@ -351,6 +351,9 @@ pub struct SessionSnapshot {
     /// The user's session settings (`SET …`, `USE …`, `ALTER SESSION …`)
     /// the last reconnect did not restore, until replayed or dismissed.
     pub not_restored: Vec<String>,
+    /// Why the newest server session that ended did; `None` while none has.
+    /// Kept after a reconnect, so what that session cut off can still be told.
+    pub ended: Option<super::SessionEnd>,
 }
 
 /// A transaction a lost session took with it (the server rolled it back).
@@ -407,7 +410,7 @@ pub enum SessionEvent {
     /// `TxnRolledBack` / `TxnCommitted`, never with either; before
     /// `SessionLost` when the session was lost. Nothing in `txn` should be
     /// shown as committed or as rolled back.
-    TxnOutcomeUnknown { txn: LostTxn, statement: String },
+    TxnOutcomeUnknown { txn: LostTxn, statement: String, end: super::SessionEnd },
     /// User DDL that succeeded, from its classification at execution.
     DdlExecuted { statement: String },
     /// A statement of this connection entered the `ActivityLog`.
@@ -420,6 +423,7 @@ pub enum SessionEvent {
     /// rollback is published for it). `settings`: the user's session
     /// settings it held; `temp_objects`: its temporary tables.
     SessionLost {
+        end: super::SessionEnd,
         epoch: Epoch,
         txn: Option<LostTxn>,
         in_flight: Option<InFlight>,

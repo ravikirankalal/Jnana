@@ -238,29 +238,13 @@ pub struct StatementResult {
     pub sent: Option<String>,
 }
 
-/// The outcome of a COMMIT the link dropped under (the approved "Outcome
-/// unknown" copy).
-pub(crate) const COMMIT_UNKNOWN: &str =
-    "Outcome unknown. The connection dropped while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
-
-/// The same when it was the user's Stop that closed the connection.
-pub(crate) const COMMIT_STOP_CLOSED: &str =
-    "Outcome unknown. Stop closed the connection while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
-
-/// What cut off a COMMIT whose outcome is unknown, told from the words it
-/// came back in: the person's Stop, which closes the connection, or the link
-/// itself. Every surface takes its reason from here, so that none says the
-/// connection dropped when Stop closed it.
-pub fn commit_cut_by(error: &str) -> &'static str {
-    let by_stop = ["Stop closed the connection", "Stopped waiting:", "Whether the COMMIT went through is unknown."]
-        .iter()
-        .any(|told| error.contains(told));
-    if by_stop { "Stop closed the connection" } else { "The connection dropped" }
-}
-
-/// The "Outcome unknown" words for a COMMIT that came back with `error`.
-pub(crate) fn unknown_commit_words(error: &str) -> &'static str {
-    if commit_cut_by(error) == "The connection dropped" { COMMIT_UNKNOWN } else { COMMIT_STOP_CLOSED }
+/// The "Outcome unknown" words (the approved copy) for a COMMIT whose session
+/// ended as `end` tells.
+pub(crate) fn unknown_commit_words(end: Option<&crate::SessionEnd>) -> String {
+    format!(
+        "Outcome unknown. {} while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.",
+        crate::commit_cut_by(end)
+    )
 }
 
 /// A COMMIT that failed with nothing to say whether the server saved it.
@@ -268,14 +252,21 @@ pub(crate) const COMMIT_UNSURE: &str =
     "The commit failed, and whether it was saved is unknown: check the data before you redo any of it.";
 
 /// The error of grid edits whose COMMIT's outcome never came: they may or may
-/// not be written, so it is never said that nothing was.
+/// not be written, so it is never said that nothing was. `end`: why the
+/// session ended, as it knows.
 #[derive(Debug)]
-pub struct CommitUnknown(pub String);
+pub struct CommitUnknown {
+    pub error: String,
+    pub end: Option<crate::SessionEnd>,
+}
 
 impl std::fmt::Display for CommitUnknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let said = self.0.contains(COMMIT_UNKNOWN) || self.0.contains(COMMIT_STOP_CLOSED);
-        if said { f.write_str(&self.0) } else { write!(f, "{}\n{}", unknown_commit_words(&self.0), self.0) }
+        if self.error.starts_with("Outcome unknown.") {
+            f.write_str(&self.error)
+        } else {
+            write!(f, "{}\n{}", unknown_commit_words(self.end.as_ref()), self.error)
+        }
     }
 }
 

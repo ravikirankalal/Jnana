@@ -7,7 +7,7 @@
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
-use jnana_db::{ConnectionProfile, EditFailureKind, Engine, Environment};
+use jnana_db::{ConnectionProfile, EditFailureKind, Engine, Environment, SessionEnd};
 
 use super::test_support::rows;
 use super::ui_tests::setup;
@@ -724,6 +724,17 @@ fn a_lost_commit_offers_reload(cx: &mut TestAppContext) {
     assert_eq!(runs(&tab, &mut vcx), before + 1);
     assert_eq!(db.statements().len(), sent, "reading sends no change");
     assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>A not run"]);
+}
+
+#[gpui_kit::test]
+fn the_band_says_what_ended_the_session(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    db.session_ends(SessionEnd::Stop);
+    db.fail_next("commit", EditFailureKind::CommitUnknown, "early eof");
+    click(&mut vcx, "edit-commit");
+    let words = label(&mut vcx, "edit-band-words");
+    assert!(words.contains("Stop closed the connection during COMMIT"), "{words}");
 }
 
 /// ⌘Z (Ctrl elsewhere).

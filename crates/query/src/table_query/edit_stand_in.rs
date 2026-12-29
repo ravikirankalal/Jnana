@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use jnana_db::sql::EditPlan;
-use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, LiteralStyle, SavedRow, TxnId};
+use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, LiteralStyle, SavedRow, SessionEnd, TxnId};
 
 use super::edit_db::{Call, EditDb};
 use super::journal::ActionId;
@@ -24,6 +24,7 @@ struct State {
     locked: bool,
     breaks: bool,
     informs: bool,
+    ended: Option<SessionEnd>,
 }
 
 /// The statements of a literal script, each on one line: its own line breaks
@@ -97,6 +98,11 @@ impl StandInEdits {
         self.state().fail.push((call, kind, words.to_string()));
     }
 
+    /// The failures from now on come with a session that ended as `end`.
+    pub fn session_ends(&self, end: SessionEnd) {
+        self.state().ended = Some(end);
+    }
+
     /// Cancels as Oracle does, by a break.
     pub fn cancel_by_break(&self) {
         self.state().breaks = true;
@@ -126,12 +132,13 @@ impl StandInEdits {
             state.waiting.push_back(tx);
             rx
         });
+        let end = state.ended.clone();
         Box::pin(async move {
             if let Some(gate) = gate {
                 _ = gate.await;
             }
             match failure {
-                Some((_, kind, error)) => Err(EditFailure { kind, error, change: (call == "run").then_some(0) }),
+                Some((_, kind, error)) => Err(EditFailure { kind, error, change: (call == "run").then_some(0), end }),
                 None => Ok(value),
             }
         })
@@ -192,7 +199,7 @@ impl EditDb for StandInEdits {
         let failure = state.fail.iter().position(|f| f.0 == "stop end").map(|i| state.fail.remove(i));
         Box::pin(async move {
             match failure {
-                Some((_, kind, error)) => Err(EditFailure { kind, error, change: None }),
+                Some((_, kind, error)) => Err(EditFailure { kind, error, change: None, end: None }),
                 None => Ok(()),
             }
         })

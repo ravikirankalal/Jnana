@@ -111,7 +111,7 @@ pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo,
 pub use safety::{CheckKind, StatementClass, check_kind};
 pub use commits::commits_implicitly;
 pub use session::{
-    Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEvent, SessionEvents, SessionSnapshot,
+    Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes,
 };
 pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};

@@ -20,7 +20,7 @@ use jnana_query::{GutterBadge, QueryTab};
 use uuid::Uuid;
 
 fn snap(rev: u64, link: Link) -> SessionSnapshot {
-    SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] }
+    SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![], ended: None }
 }
 
 /// The test connection, simulated, with `limit` sessions (confirm commits
@@ -228,7 +228,7 @@ fn a_notice_of_s2_goes_to_the_tab_holding_it(cx: &mut TestAppContext) {
     let keys = pool(&ui, cx, id, 4, vec![(None, None), (Some(&b), Some(Pin::Transaction))], vec![]);
     let key2 = keys[1];
     front(&ui, cx, &a);
-    let lost = SessionEvent::SessionLost { epoch: Epoch::FIRST, txn: None, in_flight: None, settings: vec![], temp_objects: vec![] };
+    let lost = SessionEvent::SessionLost { epoch: Epoch::FIRST, txn: None, in_flight: None, settings: vec![], temp_objects: vec![], end: jnana_db::SessionEnd::Unknown };
     ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_events_of(key2, vec![lost], cx)));
     assert!(b.read_with(cx, |t, _| t.lost_strip().is_some()), "S2's tab got the notice");
     assert!(a.read_with(cx, |t, _| t.lost_strip().is_none()), "not the front tab");

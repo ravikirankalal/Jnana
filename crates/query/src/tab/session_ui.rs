@@ -314,7 +314,7 @@ impl QueryTab {
                 });
                 // The statement in flight, if its run already reported it.
                 if let Some(f) = in_flight {
-                    self.restate_in_flight(f, false);
+                    self.restate_in_flight(f, false, cx);
                 }
             }
             SessionNotice::Reconnected { epoch, not_restored } => {
@@ -356,7 +356,7 @@ impl QueryTab {
                     }),
                 }
                 if let Some(f) = self.lost_in_flight.clone() {
-                    self.restate_in_flight(&f, true);
+                    self.restate_in_flight(&f, true, cx);
                 }
                 let temp = std::mem::take(&mut self.lost_temp);
                 self.not_restored = (!not_restored.is_empty() || !temp.is_empty()).then(|| NotRestored {
@@ -390,9 +390,16 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Why the tab's session ended, when one of its server sessions did.
+    pub(super) fn session_end(&self, cx: &Context<Self>) -> Option<jnana_db::SessionEnd> {
+        let key = self.session_key_or_primary(cx)?;
+        ConnectionRegistry::global(cx).read(cx).user_session(key)?.snapshot().ended
+    }
+
     /// Rewrites the "Outcome unknown" entry of the statement the lost
     /// session had in flight, now that the session said what became of it.
-    fn restate_in_flight(&mut self, in_flight: &InFlight, reconnected: bool) {
+    fn restate_in_flight(&mut self, in_flight: &InFlight, reconnected: bool, cx: &Context<Self>) {
+        let cut = jnana_db::commit_cut_by(self.session_end(cx).as_ref());
         let stmt = in_flight_statement(in_flight);
         let writes = self.lost_writes;
         if let Some(m) = self
@@ -402,9 +409,6 @@ impl QueryTab {
             .find(|m| matches!(m.tone, Tone::Unknown | Tone::Muted) && m.sql.as_deref() == Some(stmt))
         {
             let at = m.at;
-            // The session doesn't say what closed it: the entry's own words,
-            // which came from the run, stay.
-            let cut = jnana_db::commit_cut_by(m.detail.as_ref().map_or("", |d| d.title.as_str()));
             *m = messages::for_unknown(stmt, cut, Some(in_flight), writes, reconnected);
             m.at = at;
         }

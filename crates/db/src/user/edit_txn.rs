@@ -65,11 +65,14 @@ pub struct EditFailure {
     /// The change the failed statement was made from
     /// ([`crate::sql::EditStep::change`]).
     pub change: Option<usize>,
+    /// Why the session ended, when the failure is its loss or a COMMIT it
+    /// cut off.
+    pub end: Option<session::SessionEnd>,
 }
 
 impl EditFailure {
     fn new(kind: EditFailureKind, error: impl Into<String>) -> Self {
-        Self { kind, error: error.into(), change: None }
+        Self { kind, error: error.into(), change: None, end: None }
     }
 }
 
@@ -187,12 +190,12 @@ impl UserSession {
                             return Err(EditFailure::new(EditFailureKind::Refused, e));
                         }
                         if let Outcome::Unknown(e) = r.outcome {
-                            return Err(EditFailure::new(EditFailureKind::ConnectionLost, e));
+                            return Err(self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, e)));
                         }
                     } else {
                         self.actor.apply(session::Input::BeginImplicit);
                     }
-                    self.snapshot().txn.map(|t| t.id).ok_or_else(|| EditFailure::new(EditFailureKind::ConnectionLost, SESSION_LOST))
+                    self.snapshot().txn.map(|t| t.id).ok_or_else(|| self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, SESSION_LOST)))
                 })
                 .await
         };
@@ -324,13 +327,18 @@ impl UserSession {
             match self.ask_to_end(txn, session::TxnEnd::Commit) {
                 Ok(()) => {}
                 Err(TxnError::Gone) => return Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
-                Err(e) => return Err(EditFailure::new(EditFailureKind::ConnectionLost, e.to_string())),
+                Err(e) => return Err(self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, e.to_string()))),
             }
             // Told by the outcome itself, never by its words.
             let r = self.exec_end(txn, session::TxnEnd::Commit, Origin::User).await;
             match r.outcome {
-                StreamOutcome::Unknown(e) if e.starts_with(crate::results::COMMIT_UNSURE) => Err(EditFailure::new(EditFailureKind::CommitUnknown, e)),
-                StreamOutcome::Unknown(e) => Err(EditFailure::new(EditFailureKind::CommitUnknown, crate::CommitUnknown(e).to_string())),
+                StreamOutcome::Unknown(e) if e.starts_with(crate::results::COMMIT_UNSURE) => {
+                    Err(self.told_end(EditFailure::new(EditFailureKind::CommitUnknown, e)))
+                }
+                StreamOutcome::Unknown(e) => {
+                    let end = self.snapshot().ended;
+                    Err(self.told_end(EditFailure::new(EditFailureKind::CommitUnknown, crate::CommitUnknown { error: e, end }.to_string())))
+                }
                 StreamOutcome::Error(e) => {
                     self.undo_all(txn).await;
                     Err(EditFailure::new(EditFailureKind::CommitRefused, crate::error::without_position(&e).into_owned()))
@@ -452,7 +460,7 @@ impl UserSession {
                             }
                             let error = crate::error::without_position(&failed.error).into_owned();
                             // A batch can't say which of its rows.
-                            return Err(EditFailure { kind, error, change: (step.rows == 1).then_some(step.change) });
+                            return Err(self.told_end(EditFailure { kind, error, change: (step.rows == 1).then_some(step.change), end: None }));
                         }
                     }
                     self.still(txn)?;
@@ -471,7 +479,7 @@ impl UserSession {
                 if let Some(change) = unchanged.into_iter().find(|c| {
                     applied.unread.is_some() || applied.saved.iter().any(|s| s.change == *c && s.cells.is_none())
                 }) {
-                    return Err(EditFailure { kind: EditFailureKind::Refused, error: GONE_ROW.into(), change: Some(change) });
+                    return Err(EditFailure { kind: EditFailureKind::Refused, error: GONE_ROW.into(), change: Some(change), end: None });
                 }
                 Ok(applied)
             })
@@ -491,9 +499,17 @@ impl UserSession {
         let r = UNLISTED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Internal)).await;
         match r.outcome {
             Outcome::Error(e) => Err(EditFailure::new(kind_of(self.engine(), &e, false), e)),
-            Outcome::Unknown(e) => Err(EditFailure::new(EditFailureKind::ConnectionLost, e)),
+            Outcome::Unknown(e) => Err(self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, e))),
             _ => Ok(()),
         }
+    }
+
+    /// `failure`, with why the session ended when its end is what it tells.
+    fn told_end(&self, mut failure: EditFailure) -> EditFailure {
+        if matches!(failure.kind, EditFailureKind::ConnectionLost | EditFailureKind::CommitUnknown) {
+            failure.end = self.snapshot().ended;
+        }
+        failure
     }
 
     /// Rolls `txn` back if it is still open. Should the ROLLBACK leave it
@@ -507,7 +523,7 @@ impl UserSession {
         if open(self) {
             self.abort_outstanding();
             let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
-            let _ = self.set_aside(String::new());
+            let _ = self.set_aside(String::new(), session::SessionEnd::SetAside);
         }
     }
 }

@@ -170,6 +170,15 @@ impl Projection {
             .or_else(|| aggregate_link(links().map(|(_, l)| l)))
     }
 
+    /// Why the connection's lost session ended, the one the window holds
+    /// first.
+    pub fn lost_end(&self, id: Uuid) -> Option<jnana_db::SessionEnd> {
+        let c = self.conns.get(&id)?;
+        let mut lost: Vec<_> = c.sessions.iter().filter_map(|(sid, (s, _))| s.as_ref().filter(|s| s.link == Link::Lost).map(|s| (!c.held(*sid), *sid, s))).collect();
+        lost.sort_by_key(|(unheld, sid, _)| (*unheld, *sid));
+        lost.first().and_then(|(_, _, s)| s.ended.clone())
+    }
+
     /// Board CS: the connection's own link, not the worst of its sessions:
     /// Connected while any session is; else Reconnecting while one is; else
     /// Lost when every held one is. A lost session among live ones is
@@ -309,7 +318,7 @@ impl Projection {
             // Comes instead of either ending, never with one: announced on
             // the same path so every tab and terminal hears it where it
             // hears the others, as neither.
-            SessionEvent::TxnOutcomeUnknown { txn, statement: _ } => {
+            SessionEvent::TxnOutcomeUnknown { txn, .. } => {
                 changes.txn(session);
                 changes.typed.push((
                     session,
@@ -324,7 +333,7 @@ impl Projection {
             // loss itself ends what held it), or "reconnecting" stays.
             SessionEvent::SessionLost { .. } | SessionEvent::Reconnected { .. } | SessionEvent::ReconnectFailed { .. }
                 if !self.conns.get(&id).is_none_or(|c| c.held(session) || c.told_lost.contains(&session)) => {}
-            SessionEvent::SessionLost { epoch, txn, in_flight, settings, temp_objects } => {
+            SessionEvent::SessionLost { epoch, txn, in_flight, settings, temp_objects, end: _ } => {
                 if let Some(c) = self.conns.get_mut(&id)
                     && !c.told_lost.contains(&session)
                 {
@@ -356,7 +365,7 @@ mod tests {
     const S1: SessionId = SessionId::FIRST;
 
     fn snap(rev: u64, link: Link) -> SessionSnapshot {
-        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] }
+        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![], ended: None }
     }
 
     fn st(session: SessionId, s: SessionSnapshot) -> ConnectionEvent {
@@ -471,6 +480,7 @@ mod tests {
             id,
             vec![
                 ev(S1, SessionEvent::SessionLost {
+                    end: jnana_db::SessionEnd::Unknown,
                     epoch: Epoch::FIRST,
                     txn: None,
                     in_flight: Some(InFlight::Unknown { statement: "SELECT 1".into() }),
@@ -518,7 +528,7 @@ mod tests {
     }
 
     fn lost(epoch: Epoch) -> SessionEvent {
-        SessionEvent::SessionLost { epoch, txn: None, in_flight: None, settings: vec![], temp_objects: vec![] }
+        SessionEvent::SessionLost { epoch, txn: None, in_flight: None, settings: vec![], temp_objects: vec![], end: jnana_db::SessionEnd::Unknown }
     }
 
     #[test]

@@ -316,7 +316,7 @@ fn open_write(ui: &Ui, cx: &mut TestAppContext) {
         writes: Writes::for_test(vec![UPDATE.into()]),
         rows_changed: 1,
     };
-    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] };
+    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
     ui.act(cx, move |_, cx| {
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.simulate_session(id, cx);

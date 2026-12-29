@@ -42,7 +42,7 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
             Some(n) if n > 1 => format!("Rolled back after {n} minutes without activity."),
             _ => "Rolled back: left open too long.".to_string(),
         },
-        StopCause::ConnectionLost => format!("{}, so the server rolled back.", jnana_db::commit_cut_by(&stop.words)),
+        StopCause::ConnectionLost => format!("{}, so the server rolled back.", jnana_db::commit_cut_by(stop.end.as_ref())),
         StopCause::Deadlock => "The server ended a deadlock by rolling this back.".to_string(),
         StopCause::LockTimeout => "Rolled back: another session held the row for too long.".to_string(),
         StopCause::Stopped => "Stopped and rolled back.".to_string(),
@@ -50,7 +50,7 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
         StopCause::NotSent => format!("Not run: {words}."),
         StopCause::CommitRefused => "Commit refused and rolled back.".to_string(),
         StopCause::CommitUnknown => {
-            let said = format!("{} during COMMIT. It may or may not have committed.", jnana_db::commit_cut_by(&stop.words));
+            let said = format!("{} during COMMIT. It may or may not have committed.", jnana_db::commit_cut_by(stop.end.as_ref()));
             return (said, Some("Check the data before you run these again.".to_string()));
         }
     };

@@ -82,7 +82,7 @@ impl EditDb for SessionDb {
         Box::pin(async move {
             match session.stop_edits(txn).await {
                 Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
-                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.to_string(), change: None }),
+                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.to_string(), change: None, end: None }),
             }
         })
     }
@@ -93,7 +93,7 @@ impl EditDb for SessionDb {
             match session.stop().await {
                 // Answered meanwhile: the answer says how it ended.
                 Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
-                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: format!("{e:#}"), change: None }),
+                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: format!("{e:#}"), change: None, end: None }),
             }
         })
     }
@@ -144,7 +144,7 @@ pub(crate) fn settle(journal: &mut Journal, reply: Reply) {
         Reply::Committed => journal.committed(),
         Reply::RolledBack => journal.rolled_back(),
         Reply::Failed(failure) => {
-            let stop = |cause| Stop { cause, words: failure.error.clone() };
+            let stop = |cause| Stop { cause, words: failure.error.clone(), end: failure.end.clone() };
             match failure.kind {
                 // Nothing was sent: what is open stays.
                 EditFailureKind::NotRun => journal.not_sent(stop(StopCause::NotSent)),
@@ -176,7 +176,7 @@ mod tests {
     }
 
     fn failure(kind: EditFailureKind) -> Reply {
-        Reply::Failed(EditFailure { kind, error: "words".into(), change: None })
+        Reply::Failed(EditFailure { kind, error: "words".into(), change: None, end: None })
     }
 
     #[test]

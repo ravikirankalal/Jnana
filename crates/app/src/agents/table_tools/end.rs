@@ -63,7 +63,7 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
                 "not_sent" => jnana_db::EditFailureKind::NotRun,
                 _ => jnana_db::EditFailureKind::CommitRefused,
             };
-            let failure = jnana_db::EditFailure { kind, error: words.clone(), change: None };
+            let failure = jnana_db::EditFailure { kind, error: words.clone(), change: None, end: None };
             let out = table_end::end_answer(commit, Err(&failure));
             if kind != jnana_db::EditFailureKind::CommitUnknown {
                 cx.update(|cx| controls.update(cx, |c, cx| c.agent_drop_failed(&session, cx)));

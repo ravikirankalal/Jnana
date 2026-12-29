@@ -1057,6 +1057,11 @@ impl ConnectionRegistry {
 
     /// Whether the session was found lost ("Session lost"), as last
     /// published. Its status stays `Connected` until a reconnect replaces it.
+    /// Why the connection's lost session ended, as its session knows.
+    pub fn lost_end(&self, id: Uuid) -> Option<jnana_db::SessionEnd> {
+        self.projection.lost_end(id)
+    }
+
     pub fn is_lost(&self, id: Uuid) -> bool {
         self.has_live_session(id) && self.link(id) == Some(Link::Lost)
     }
@@ -1231,7 +1236,7 @@ mod tests {
     use super::*;
 
     fn snap(rev: u64, link: Link) -> SessionSnapshot {
-        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
+        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None }
     }
 
     /// A simulated session's events, the announcements they make and the

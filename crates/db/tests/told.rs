@@ -9,7 +9,7 @@ use std::net::TcpListener;
 
 use jnana_db::console::{AfterLoad, after_failed_load};
 use jnana_db::error::{SERVER_CLOSED, is_closed_connection};
-use jnana_db::{ActivityLog, CommitUnknown, ConnectError, Connection, ConnectionProfile, Engine, TlsMode, commit_cut_by};
+use jnana_db::{ActivityLog, CommitUnknown, ConnectError, Connection, ConnectionProfile, Engine, SessionEnd, TlsMode, commit_cut_by};
 
 /// A server that greets every connection with `reply` and closes it. With
 /// `speaks_first` it doesn't wait to be asked.
@@ -98,24 +98,27 @@ fn a_closed_connection_is_said_plainly_and_the_drivers_words_are_details() {
     assert!(!is_closed_connection("ERROR 42601: syntax error at or near \"early eof\""), "the server answered");
 }
 
-/// The reason every surface gives for a COMMIT whose outcome is unknown:
-/// Stop when Stop closed the connection, else the drop.
+/// The reason every surface gives comes from why the session ended, never
+/// from the words of an error: the same end, the same words.
 #[test]
-fn an_unknown_commit_says_what_cut_it_off() {
-    for stop in [
-        "Stopped waiting: shop didn’t answer the cancel, so the connection was closed.",
-        "Stopped waiting: the cancel couldn’t reach shop, so the connection was closed.",
-        "The connection was closed. Whether the COMMIT went through is unknown.",
-        "Outcome unknown. Stop closed the connection while COMMIT ran: check the data.",
+fn the_end_of_a_session_is_told_one_way() {
+    for (end, cut, why) in [
+        (SessionEnd::Stop, "Stop closed the connection", "Stop closed it"),
+        (SessionEnd::TimeLimit, "The time limit closed the connection", "the statement’s time limit closed it"),
+        (SessionEnd::Closed, "The connection was closed", "it was closed"),
+        (SessionEnd::LinkLost, "The network connection was lost", "the network connection was lost"),
+        (SessionEnd::Server(None), "The server ended the session", "the server ended it"),
+        (SessionEnd::Unknown, "The connection dropped", "the server ended it or the network dropped"),
     ] {
-        assert_eq!(commit_cut_by(stop), "Stop closed the connection", "{stop}");
+        assert_eq!(commit_cut_by(Some(&end)), cut);
+        assert_eq!(end.why(), why);
+        let said = CommitUnknown { error: "early eof".into(), end: Some(end) }.to_string();
+        assert!(said.starts_with(&format!("Outcome unknown. {cut} while COMMIT ran")), "{said}");
     }
-    for dropped in ["early eof", "ORA-03113: end-of-file on communication channel", ""] {
-        assert_eq!(commit_cut_by(dropped), "The connection dropped", "{dropped}");
-    }
-    let said = CommitUnknown("Stopped waiting: shop didn’t answer the cancel.".into()).to_string();
-    assert!(said.starts_with("Outcome unknown. Stop closed the connection while COMMIT ran"), "{said}");
-    let said = CommitUnknown("early eof".into()).to_string();
+    let server = SessionEnd::Server(Some("FATAL 57P01: terminating connection".into()));
+    assert_eq!(server.why(), "the server ended it: FATAL 57P01: terminating connection");
+    // Words that mention Stop don't make it Stop.
+    let said = CommitUnknown { error: "Stopped waiting: …".into(), end: None }.to_string();
     assert!(said.starts_with("Outcome unknown. The connection dropped while COMMIT ran"), "{said}");
 }
 

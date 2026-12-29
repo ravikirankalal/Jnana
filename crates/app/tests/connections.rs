@@ -69,7 +69,7 @@ const CONFIRM_ID: Uuid = Uuid::from_u128(0x7368_6f70_636f_6e66_0000_0000_0000_00
 const UPDATE: &str = "UPDATE orders SET status = 'refunded' WHERE id < 43";
 
 fn snap(rev: u64, txn: Option<TxnInfo>) -> SessionSnapshot {
-    SessionSnapshot { rev, link: Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
+    SessionSnapshot { rev, link: Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None }
 }
 
 fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {

@@ -20,7 +20,7 @@ fn state_label(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> String {
 }
 
 fn snap(rev: u64, link: Link) -> SessionSnapshot {
-    SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
+    SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None }
 }
 
 fn push(ui: &Ui, cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
@@ -90,7 +90,7 @@ fn one_lost_session_is_counted_not_the_connection_s_state(cx: &mut TestAppContex
 }
 
 fn lost(txn: Option<jnana_db::LostTxn>, settings: Vec<String>, temp_objects: Vec<String>) -> SessionEvent {
-    SessionEvent::SessionLost { epoch: jnana_db::Epoch::FIRST, txn, in_flight: None, settings, temp_objects }
+    SessionEvent::SessionLost { epoch: jnana_db::Epoch::FIRST, txn, in_flight: None, settings, temp_objects, end: jnana_db::SessionEnd::Unknown }
 }
 
 fn reconnected(not_restored: Vec<String>) -> SessionEvent {
@@ -273,6 +273,7 @@ fn a_statement_in_flight_when_the_link_dropped_reads_outcome_unknown(cx: &mut Te
         cx,
         id,
         vec![SessionEvent::SessionLost {
+            end: jnana_db::SessionEnd::Unknown,
             epoch: jnana_db::Epoch::FIRST,
             txn: Some(txn),
             in_flight: Some(in_flight),

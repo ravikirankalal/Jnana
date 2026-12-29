@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity};
 use jnana_connections::{ConnStatus, ConnectionRegistry, StatementLog};
 use super::access::{AgentAccess, access_of};
-use jnana_db::{ConnectionProfile, Engine};
+use jnana_db::{ConnectionProfile, Engine, SessionEnd};
 use jnana_terminal::{Block, TerminalTab};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -801,7 +801,7 @@ pub(super) fn not_connected_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &Ap
             "status": "not_connected",
             "connection": name,
             "terminal": t.title().to_string(),
-            "message": format!("{name}: this terminal's session was lost (the server ended it or the network dropped). Nothing was sent. Calling open_terminal or run again opens a new session; an open transaction there was lost with it."),
+            "message": format!("{name}: this terminal's session was lost ({}). Nothing was sent. Calling open_terminal or run again opens a new session; an open transaction there was lost with it.", t.session_end().unwrap_or(SessionEnd::Unknown).why()),
             "retry_after_ms": 1000,
             "not_run": not_run,
         })),
@@ -853,7 +853,7 @@ pub(super) fn connection_not_connected(connection: Uuid, not_run: Value, cx: &Ap
         return Some(json!({
             "status": "not_connected",
             "connection": name,
-            "message": format!("{name}: the connection's session was lost (the server ended it or the network dropped). Nothing was sent. Jnana reconnects it when the user or a call opens it again."),
+            "message": format!("{name}: the connection's session was lost ({}). Nothing was sent. Jnana reconnects it when the user or a call opens it again.", registry.lost_end(connection).unwrap_or(SessionEnd::Unknown).why()),
             "retry_after_ms": 1000,
             "not_run": not_run,
         }));

@@ -823,7 +823,7 @@ async fn commit_in_flight_when_the_session_dies() {
     }
     assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. } | SessionEvent::TxnCommitted(_))), "{seen:?}");
     assert!(
-        seen.iter().any(|e| matches!(e, SessionEvent::TxnOutcomeUnknown { txn: t, statement } if t.id == txn && statement == "COMMIT")),
+        seen.iter().any(|e| matches!(e, SessionEvent::TxnOutcomeUnknown { txn: t, statement, .. } if t.id == txn && statement == "COMMIT")),
         "{seen:?}"
     );
     assert!(seen.iter().any(|e| matches!(e, SessionEvent::SessionLost { .. })), "{seen:?}");

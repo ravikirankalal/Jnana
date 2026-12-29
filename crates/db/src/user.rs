@@ -343,6 +343,7 @@ impl UserSession {
         tokio::spawn(async move {
             let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         });
+        self.actor.apply(session::Input::Ending { end: session::SessionEnd::UnknownCommit, epoch });
         let applied = self.actor.apply(session::Input::LinkLost { in_flight: None, epoch });
         if applied.actions.contains(&session::Action::Reconnect) {
             let _ = Box::pin(self.replace_session(|_, _| {}, true)).await;
@@ -956,7 +957,7 @@ impl UserSession {
             });
             let _ = RUN.try_with(|r| r.statement_ended());
             let message = format!("Not run: {} didn’t answer, so the connection was closed.", self.profile().display_name());
-            return (StreamOutcome::Error(self.set_aside(message)), Some(ErrorKind::SessionLost));
+            return (StreamOutcome::Error(self.set_aside(message, session::SessionEnd::Stop)), Some(ErrorKind::SessionLost));
         }
         let exec = exec.flatten();
         let gave_up = exec.is_none();
@@ -1309,6 +1310,15 @@ impl UserSession {
             StreamOutcome::Error(e) if lost => {
                 let in_flight = (purpose != session::Purpose::Guard).then(|| in_flight_of(stmt, step, purpose, in_txn));
                 said.note = in_flight.as_ref().map(crate::lost_note);
+                // Why, as far as it is known: said before the loss is.
+                let end = if gave_up {
+                    if timer_fired.load(Ordering::SeqCst) { session::SessionEnd::TimeLimit } else { session::SessionEnd::Stop }
+                } else if !self.shared.transport_alive() {
+                    session::SessionEnd::LinkLost
+                } else {
+                    session::SessionEnd::told_by_server(engine, &e)
+                };
+                self.actor.apply(session::Input::Ending { end, epoch });
                 let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
                 if applied.actions.contains(&session::Action::Reconnect) {
                     // Published as Reconnected / ReconnectFailed; the
@@ -1392,7 +1402,7 @@ impl UserSession {
                     return Ok(None);
                 }
                 Ok(v) => v,
-                Err(e) => return Err(self.set_aside(safety::recheck_failed_message(&e))),
+                Err(e) => return Err(self.set_aside(safety::recheck_failed_message(&e), session::SessionEnd::SetAside)),
             };
             if value.trim().eq_ignore_ascii_case(check.expect) {
                 continue;
@@ -1409,7 +1419,7 @@ impl UserSession {
             };
             return match restored {
                 Ok(()) => Ok(Some(safety::drift_message(&check).to_string())),
-                Err(e) => Err(self.set_aside(safety::restore_failed_message(&check, &e))),
+                Err(e) => Err(self.set_aside(safety::restore_failed_message(&check, &e), session::SessionEnd::SetAside)),
             };
         }
         Ok(None)
@@ -1428,8 +1438,9 @@ impl UserSession {
     }
 
     /// Treats the session as lost after a safety check failed. Returns `message`.
-    fn set_aside(&self, message: String) -> String {
+    fn set_aside(&self, message: String, end: session::SessionEnd) -> String {
         let (epoch, ()) = self.actor.current(|| ());
+        let _ = self.actor.apply(session::Input::Ending { end, epoch });
         let _ = self.actor.apply(session::Input::LinkLost { in_flight: None, epoch });
         message
     }
@@ -1439,7 +1450,8 @@ impl UserSession {
     /// told of the loss, and of its transaction, with nothing sent.
     fn notice_cut(&self) {
         if self.actor.usable() && self.backend().is_cut() {
-            self.set_aside(String::new());
+            let end = if self.shared.transport_alive() { session::SessionEnd::Unknown } else { session::SessionEnd::LinkLost };
+            self.set_aside(String::new(), end);
         }
     }
 

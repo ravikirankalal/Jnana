@@ -592,10 +592,11 @@ impl QueryTab {
                 let stmt = stmt + self.stmt_offset;
                 let mut message = match &summary.outcome {
                     // The session may have said already what became of it.
-                    StreamOutcome::Unknown(e) => {
+                    StreamOutcome::Unknown(_) => {
                         let reconnected = self.lost_strip.as_ref().is_some_and(|s| s.reconnected());
                         let in_flight = self.lost_in_flight.as_ref().filter(|f| session_ui::in_flight_statement(f) == summary.sql.trim());
-                        messages::for_unknown(&summary.sql, jnana_db::commit_cut_by(e), in_flight, self.lost_writes, reconnected)
+                        let end = self.session_end(cx);
+                        messages::for_unknown(&summary.sql, jnana_db::commit_cut_by(end.as_ref()), in_flight, self.lost_writes, reconnected)
                     }
                     _ => messages::for_summary(&summary, row_limit),
                 };

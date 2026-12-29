@@ -162,7 +162,7 @@ impl UserSession {
         match r.outcome {
             StreamOutcome::Unknown(e) if matches!(end, session::TxnEnd::Commit) => {
                 let unsure = e.starts_with(crate::results::COMMIT_UNSURE);
-                Err(TxnError::Failed(if unsure { e } else { crate::results::unknown_commit_words(&e).into() }))
+                Err(TxnError::Failed(if unsure { e } else { crate::results::unknown_commit_words(self.snapshot().ended.as_ref()) }))
             }
             StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(TxnError::Failed(e)),
             _ if r.end_gone => Err(TxnError::Gone),
