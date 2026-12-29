@@ -356,6 +356,9 @@ struct ConnectionInner {
     /// A request went out and its answer is not read to its end (jnana
     /// patch 30, see [`Call`]).
     unanswered: bool,
+    /// jnana patch 48: the connect data a REDIRECT gave, sent in place of the
+    /// configuration's, with the packet's redirect flag.
+    redirect_data: Option<String>,
     /// The server takes urgent data for breaks, and wants the check of it
     /// at connect (jnana patch 46).
     oob: bool,
@@ -507,6 +510,7 @@ impl ConnectionInner {
             unanswered: false,
             oob: false,
             oob_check: false,
+            redirect_data: None,
             break_seen: false,
         }
     }
@@ -1268,12 +1272,70 @@ impl Connection {
         }
     }
 
+    /// jnana patch 48: connects, going where a REDIRECT sends it (a few
+    /// hops, never the same one twice).
     async fn connect_unbounded(config: Config) -> Result<Self> {
-        let id = CONNECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+        const MAX_REDIRECTS: usize = 4;
+        let mut addresses = vec![(config.host.clone(), config.port)];
+        let mut redirect: Option<String> = None;
+        let mut seen: Vec<(Vec<(String, u16)>, String)> = Vec::new();
+        loop {
+            let (tcp_stream, host) = Self::reach(&addresses, redirect.is_some()).await?;
+            match Self::connect_over(config.clone(), tcp_stream, &host, redirect.clone()).await {
+                Err(Error::ConnectionRedirect(data)) => {
+                    let (address, connect_data) = data.split_once('\0').unwrap_or((data.as_str(), ""));
+                    let next = redirect_addresses(address);
+                    let Some((to_host, to_port)) = next.first().cloned() else {
+                        return Err(Error::ConnectionRedirected {
+                            address: format!("The listener redirected the connection to an address that can’t be read: {address}"),
+                        });
+                    };
+                    if !config.follow_redirects {
+                        return Err(Error::ConnectionRedirected {
+                            address: format!(
+                                "The listener sends the connection on to {to_host}:{to_port}, which the tunnel doesn’t forward"
+                            ),
+                        });
+                    }
+                    let connect_data = connect_data.trim_end_matches('\0').to_string();
+                    let step = (next.clone(), connect_data.clone());
+                    if seen.len() >= MAX_REDIRECTS || seen.contains(&step) {
+                        return Err(Error::ConnectionRedirected {
+                            address: format!("The listener keeps sending the connection on (last to {to_host}:{to_port}), so Jnana stopped."),
+                        });
+                    }
+                    seen.push(step);
+                    addresses = next;
+                    redirect = Some(connect_data).filter(|d| !d.is_empty()).or(redirect);
+                }
+                other => return other,
+            }
+        }
+    }
 
-        // Create TCP connection
-        let addr = config.socket_addr();
-        let tcp_stream = TcpStream::connect(&addr).await?;
+    /// The first of `addresses` that answers, and its host. `redirected`: a
+    /// failure says where the listener sent the connection.
+    async fn reach(addresses: &[(String, u16)], redirected: bool) -> Result<(TcpStream, String)> {
+        let mut failed = None;
+        for (host, port) in addresses {
+            match TcpStream::connect((host.as_str(), *port)).await {
+                Ok(stream) => return Ok((stream, host.clone())),
+                Err(e) => failed = Some((host, *port, e)),
+            }
+        }
+        match failed {
+            Some((host, port, e)) if redirected => Err(Error::ConnectionRedirected {
+                address: format!(
+                    "The listener sends the connection on to {host}:{port}, which can’t be reached ({e}). Node and VIP names of a cluster often resolve only on the database’s network."
+                ),
+            }),
+            Some((_, _, e)) => Err(e.into()),
+            None => Err(Error::ConnectionClosed),
+        }
+    }
+
+    async fn connect_over(config: Config, tcp_stream: TcpStream, host: &str, redirect: Option<String>) -> Result<Self> {
+        let id = CONNECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
 
         // Set TCP options
         tcp_stream.set_nodelay(true)?;
@@ -1304,13 +1366,16 @@ impl Connection {
                 .cloned()
                 .unwrap_or_else(TlsConfig::new);
 
-            let tls_stream = connect_tls(tcp_stream, &config.host, &tls_config).await?;
+            // The name checked is the profile's where it gives one, else the
+            // host this socket went to.
+            let tls_stream = connect_tls(tcp_stream, host, &tls_config).await?;
             OracleStream::Tls(tls_stream)
         } else {
             OracleStream::Plain(tcp_stream)
         };
 
         let mut inner = ConnectionInner::new_with_cache(config.stmtcachesize);
+        inner.redirect_data = redirect;
         inner.stream = Some(stream);
         inner.state = ConnectionState::Connected;
 
@@ -1498,8 +1563,19 @@ impl Connection {
         let mut inner = self.inner.lock().await;
 
         // Build connect packet using ConnectMessage for proper packet format
-        let connect_msg = ConnectMessage::from_config(&self.config);
-        let (connect_packet, continuation) = connect_msg.build_with_continuation()?;
+        let mut connect_msg = ConnectMessage::from_config(&self.config);
+        // jnana patch 48: after a REDIRECT, its connect data.
+        let redirected = inner.redirect_data.clone();
+        if let Some(data) = &redirected {
+            connect_msg.connect_data = data.clone();
+        }
+        let (mut connect_packet, continuation) = connect_msg.build_with_continuation()?;
+        if redirected.is_some() {
+            // TNS_PACKET_FLAG_REDIRECT, in the header's flags byte.
+            let mut flagged = connect_packet.to_vec();
+            flagged[5] |= 0x04;
+            connect_packet = flagged.into();
+        }
 
         // Send the CONNECT packet
         inner.send(&connect_packet).await?;
@@ -1558,10 +1634,28 @@ impl Connection {
                     return Err(refuse.into_error(Some(target)));
                 }
                 5 => {
-                    // REDIRECT
-                    return Err(Error::ConnectionRedirect(
-                        "redirect not implemented".to_string(),
-                    ));
+                    // jnana patch 48: REDIRECT, as python-oracledb's
+                    // `_connect_phase_one`: two bytes of length, then the
+                    // address and the connect data, NUL between them, in
+                    // this packet or the next.
+                    let mut data = response[PACKET_HEADER_SIZE..].to_vec();
+                    if data.len() < 2 {
+                        return Err(Error::ProtocolError("a REDIRECT without its length".to_string()));
+                    }
+                    let length = u16::from_be_bytes([data[0], data[1]]) as usize;
+                    data.drain(..2);
+                    while data.len() < length {
+                        let next = inner.receive().await?;
+                        // A DATA packet's two flag bytes aren't the redirect's.
+                        let skip = if next.get(4) == Some(&(PacketType::Data as u8)) { 2 } else { 0 };
+                        let body = next.get(PACKET_HEADER_SIZE + skip..).unwrap_or_default();
+                        if body.is_empty() {
+                            return Err(Error::ProtocolError("a REDIRECT cut short".to_string()));
+                        }
+                        data.extend_from_slice(body);
+                    }
+                    data.truncate(length);
+                    return Err(Error::ConnectionRedirect(String::from_utf8_lossy(&data).into_owned()));
                 }
                 11 => {
                     // RESEND - server requests retransmission of the connect packet
@@ -6342,6 +6436,28 @@ impl Connection {
 
         Ok(())
     }
+}
+
+/// jnana patch 48: the (host, port) pairs of a redirect's address, in order:
+/// `(ADDRESS=(PROTOCOL=TCP)(HOST=node1-vip)(PORT=1521))`, or several in an
+/// ADDRESS_LIST.
+fn redirect_addresses(address: &str) -> Vec<(String, u16)> {
+    // ASCII upper-casing keeps the byte positions.
+    let upper = address.to_ascii_uppercase();
+    let value = |from: usize, to: usize, key: &str| -> Option<String> {
+        let at = from + upper[from..to].find(key)? + key.len();
+        let end = at + address[at..to].find(')')?;
+        Some(address[at..end].trim().to_string())
+    };
+    let starts: Vec<usize> = upper.match_indices("(ADDRESS=").map(|(i, _)| i).collect();
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(n, &from)| {
+            let to = starts.get(n + 1).copied().unwrap_or(upper.len());
+            Some((value(from, to, "(HOST=")?, value(from, to, "(PORT=")?.parse().ok()?))
+        })
+        .collect()
 }
 
 impl Drop for Connection {

@@ -39,6 +39,8 @@ impl UserSession {
             Vec::new()
         });
         let in_use = InUse(self.clone());
+        let done = RunDone::new(rx, clock);
+        let fault = done.fault();
         crate::runtime().spawn(async move {
             let in_use = in_use;
             let guard = tokio::select! {
@@ -54,7 +56,18 @@ impl UserSession {
                 return;
             }
             task_clock.mark(|m| m.locked = Some(std::time::Instant::now()));
-            let out = RUN.scope(shared.clone(), work(me.clone())).await;
+            let ran = crate::contained("running this statement", Box::pin(RUN.scope(shared.clone(), work(me.clone())))).await;
+            let out = match ran {
+                Ok(out) => out,
+                Err(said) => {
+                    // Its connection may be half way through an answer: set
+                    // aside, and the run ends with the words.
+                    let _ = fault.set(said.clone().into());
+                    me.set_aside(said, crate::session::SessionEnd::Unknown);
+                    shared.finish();
+                    return;
+                }
+            };
             task_clock.mark(|m| m.worked = Some(std::time::Instant::now()));
             shared.finish();
             // The pool settles the run (not busy; pinned when it left state
@@ -65,7 +78,7 @@ impl UserSession {
             task_clock.mark(|m| m.replied = Some(std::time::Instant::now()));
             let _ = tx.send(out);
         });
-        (handle, RunDone::new(rx, clock))
+        (handle, done)
     }
 
     /// Streams a script typed by the user (see [`UserSession::stream_as`]).

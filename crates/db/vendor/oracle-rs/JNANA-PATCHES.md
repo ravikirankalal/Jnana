@@ -380,3 +380,15 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     answer is read the same way, and a warning before the parameters (28002,
     28011) is skipped. A server that answers 01017 on purpose still does.
     Not yet verified against a server.
+
+48. **REDIRECT** (`connection.rs`, `send_connect_packet`,
+    `connect_unbounded`, `redirect_addresses`; `config.rs`,
+    `follow_redirects`). A listener that sends the connection on (every
+    RAC/SCAN address, shared servers, some connection managers) failed with
+    "redirect not implemented". As python-oracledb's `_connect_phase_one`:
+    the address and connect data are read from the packet or the next, the
+    socket is closed, and the new address (each of an ADDRESS_LIST in turn) is
+    connected to with that connect data and the packet's redirect flag, TLS as
+    before; at most four hops, never the same one twice. With
+    `follow_redirects` off (Jnana: an SSH tunnel) the connect fails naming the
+    address.

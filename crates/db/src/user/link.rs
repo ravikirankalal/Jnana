@@ -105,7 +105,9 @@ impl UserSession {
     /// epoch); its transaction, if any, is gone. Re-establishes the shared
     /// transport first when it is down (a dead tunnel), once.
     pub async fn reconnect_staged(&self, progress: impl Fn(Stage, StageState) + Send + Sync) -> Result<(), ConnectError> {
-        self.replace_session(progress, false).await
+        crate::contained("reconnecting", Box::pin(self.replace_session(progress, false)))
+            .await
+            .unwrap_or_else(|said| Err(crate::connection::internal(self.profile().user.clone(), said)))
     }
 
     /// See [`UserSession::reconnect_staged`]. `announce`: Jnana's own

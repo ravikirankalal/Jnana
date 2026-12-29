@@ -146,6 +146,10 @@ pub struct Config {
     /// SSH tunnel). A server that doesn't answer the check is connected to
     /// again without it.
     pub oob: bool,
+    /// jnana patch 48: go where a listener's REDIRECT sends the connection.
+    /// Leave it off where only the first address can be reached (an SSH
+    /// tunnel): the connect then fails naming the address.
+    pub follow_redirects: bool,
 }
 
 impl Config {
@@ -174,6 +178,7 @@ impl Config {
             clobs_as_long: false,
             tcp_keepalive: None,
             oob: false,
+            follow_redirects: true,
         }
     }
 
@@ -202,6 +207,7 @@ impl Config {
             clobs_as_long: false,
             tcp_keepalive: None,
             oob: false,
+            follow_redirects: true,
         }
     }
 
@@ -215,6 +221,12 @@ impl Config {
     pub fn tls_config(mut self, config: TlsConfig) -> Self {
         self.tls_config = Some(config);
         self.tls_mode = TlsMode::Require;
+        self
+    }
+
+    /// jnana patch 48: see [`Config::follow_redirects`].
+    pub fn follow_redirects(mut self, follow: bool) -> Self {
+        self.follow_redirects = follow;
         self
     }
 
@@ -434,6 +446,7 @@ impl Default for Config {
             clobs_as_long: false,
             tcp_keepalive: None,
             oob: false,
+            follow_redirects: true,
         }
     }
 }

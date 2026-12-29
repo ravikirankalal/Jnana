@@ -151,6 +151,7 @@ use serde::{Deserialize, Serialize};
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
+        tls::install_provider();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("jnana-db")
@@ -161,6 +162,20 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
             .enable_all()
             .build()
             .expect("starting the database runtime")
+    })
+}
+
+/// Runs `work`; a panic in it comes back as the words of an ordinary error,
+/// so a fault of Jnana's own never leaves a wait without an end. The panic
+/// hook records it as any other.
+pub async fn contained<T>(doing: &str, work: impl std::future::Future<Output = T>) -> Result<T, String> {
+    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(work)).await.map_err(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".into());
+        format!("Jnana hit an internal error while {doing}: {what}")
     })
 }
 

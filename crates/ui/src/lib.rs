@@ -131,10 +131,14 @@ where
     async move {
         match handle.await {
             Ok(out) => out,
-            // Carries the task's own panic on, so it is reported once, from
-            // where it happened.
-            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(e) => panic!("database task cancelled: {e}"),
+            // Never carried on into the window, which it would take down. The
+            // panic hook has reported it. Connecting, running, metadata reads
+            // and COMMIT turn their own panics into errors before this; for
+            // what else is left, no answer comes.
+            Err(e) => {
+                log::error!("a database task did not answer: {e}");
+                std::future::pending().await
+            }
         }
     }
 }

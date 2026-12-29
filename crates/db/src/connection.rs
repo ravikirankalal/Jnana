@@ -24,6 +24,11 @@ pub(crate) struct CodeCache {
     answers: std::collections::HashMap<(String, String), unproven::Answer>,
 }
 
+/// The error of a connect that a fault of Jnana's own ended.
+pub(crate) fn internal(user: String, said: String) -> ConnectError {
+    ConnectError::new(connect::Stage::SignIn { user }, connect::ConnectErrorKind::Other, said, "Try again.", "")
+}
+
 /// A dictionary row's column, empty when null.
 fn cell(row: &[Option<String>], at: usize) -> String {
     row.get(at).cloned().flatten().unwrap_or_default()
@@ -584,6 +589,19 @@ impl Connection {
         log: ActivityLog,
         progress: impl Fn(Stage, StageState) + Send + Sync,
     ) -> Result<Arc<Self>, ConnectError> {
+        // Also for a caller on a runtime of its own.
+        tls::install_provider();
+        let user = profile.user.clone();
+        crate::contained("connecting", Box::pin(Self::connect_now(profile, log, progress)))
+            .await
+            .unwrap_or_else(|said| Err(internal(user, said)))
+    }
+
+    async fn connect_now(
+        profile: ConnectionProfile,
+        log: ActivityLog,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+    ) -> Result<Arc<Self>, ConnectError> {
         // The lanes' activity is announced through an open query connection
         // (any: the pool may close any of them).
         let owner: Arc<std::sync::OnceLock<std::sync::Weak<Shared>>> = Arc::default();
@@ -867,7 +885,8 @@ impl Connection {
         tokio::select! {
             biased;
             () = wanted => Err(OpenSessionError::Closed),
-            opened = self.open_session_now() => opened,
+            opened = crate::contained("connecting", Box::pin(self.open_session_now())) => opened
+                .unwrap_or_else(|said| Err(OpenSessionError::Connect(internal(self.profile.user.clone(), said)))),
         }
     }
 

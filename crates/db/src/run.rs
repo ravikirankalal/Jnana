@@ -598,13 +598,17 @@ impl RunCancel {
     }
 }
 
-/// A run's handle was dropped before it delivered (or it never started).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunDropped;
+/// A run's handle was dropped before it delivered (or it never started), or
+/// a fault of Jnana's own ended it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunDropped {
+    /// What ended it, when a fault of Jnana's own did.
+    said: Option<Arc<str>>,
+}
 
 impl std::fmt::Display for RunDropped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The run was stopped before it finished.")
+        f.write_str(self.said.as_deref().unwrap_or("The run was stopped before it finished."))
     }
 }
 
@@ -642,18 +646,23 @@ impl RunClock {
 }
 
 /// A run's result: a plain future, awaitable from any executor.
-pub struct RunDone<T>(oneshot::Receiver<T>, RunClock);
+pub struct RunDone<T>(oneshot::Receiver<T>, RunClock, Arc<std::sync::OnceLock<Arc<str>>>);
 
 impl<T> RunDone<T> {
     pub(crate) fn new(rx: oneshot::Receiver<T>, clock: RunClock) -> Self {
-        Self(rx, clock)
+        Self(rx, clock, Arc::default())
+    }
+
+    /// Where the run's task leaves the words of a fault that ended it.
+    pub(crate) fn fault(&self) -> Arc<std::sync::OnceLock<Arc<str>>> {
+        self.2.clone()
     }
 
     /// A result known at once (tests, or a run refused before it started).
     pub fn ready(value: T) -> Self {
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(value);
-        Self(rx, RunClock::default())
+        Self(rx, RunClock::default(), Arc::default())
     }
 
     /// The run's timing marks, readable after this future was awaited.
@@ -666,7 +675,8 @@ impl<T> Future for RunDone<T> {
     type Output = Result<T, RunDropped>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.0).poll(cx).map(|r| r.map_err(|_| RunDropped))
+        let said = self.2.clone();
+        Pin::new(&mut self.0).poll(cx).map(|r| r.map_err(|_| RunDropped { said: said.get().cloned() }))
     }
 }
 

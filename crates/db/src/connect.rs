@@ -549,8 +549,14 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
             msg,
         );
     }
+    // An Oracle listener that sent the connection on: the words name where.
+    if msg.starts_with("The listener ") {
+        let title = msg.split(". ").next().unwrap_or(msg).trim_end_matches('.');
+        let hint = msg.split_once(". ").map_or("", |(_, rest)| rest);
+        return ConnectError::new(Stage::Reach { host: p.host.clone(), port: p.port }, ConnectErrorKind::Unreachable, format!("{title}."), hint, msg);
+    }
     let user = &p.user;
-    let account = |title: String, hint: &str| ConnectError::new(sign_in.clone(), ConnectErrorKind::AuthFailed, title, hint, msg);
+    let account =|title: String, hint: &str| ConnectError::new(sign_in.clone(), ConnectErrorKind::AuthFailed, title, hint, msg);
     if has("ora-28000") || has("error 3118") || has("account is locked") {
         return account(format!("The account {user} is locked."), "Ask the administrator to unlock it.");
     }

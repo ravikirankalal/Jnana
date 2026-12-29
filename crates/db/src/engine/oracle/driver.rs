@@ -174,6 +174,8 @@ pub(crate) fn describe_error(e: &oracle_rs::Error) -> String {
         oracle_rs::Error::InvalidSid { sid, .. } => {
             format!("ORA-12505: the listener does not know the SID \"{}\".", sid.as_deref().unwrap_or_default())
         }
+        // Where a REDIRECT led, in the driver's words.
+        oracle_rs::Error::ConnectionRedirected { address } => address.clone(),
         oracle_rs::Error::ConnectionRefused { error_code: Some(code), .. } => {
             format!("ORA-{code:05}: the listener refused the connection.")
         }
@@ -284,7 +286,9 @@ impl OraSession {
             // an SSH tunnel, whose channel carries none (TLS rules it out in
             // the driver). The driver falls back by itself where the check
             // of it gets nowhere.
-            .out_of_band(crate::control::oracle_break_trusted() && ep.dial.is_none());
+            .out_of_band(crate::control::oracle_break_trusted() && ep.dial.is_none())
+            // A tunnel forwards to the one address it was opened for.
+            .follow_redirects(ep.dial.is_none());
         if p.tls_mode.requires_tls() || o.wallet.is_some() {
             let mut tls = oracle_rs::TlsConfig::new().with_server_name(ep.host.trim_matches(|c| c == '[' || c == ']'));
             if let Some(ca) = &p.ca_cert {

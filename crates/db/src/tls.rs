@@ -100,6 +100,13 @@ pub(crate) enum Probe {
     VerifyFailed(String, Option<CertInfo>),
 }
 
+/// Makes ring rustls's provider for the whole process. Two are compiled in,
+/// and a driver that names none (sqlx, building its verifier) panics where
+/// none is chosen. One installed already stays.
+pub(crate) fn install_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -107,7 +107,15 @@ impl UserSession {
     pub async fn commit(&self, txn: TxnId) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
         // The strip's button, not a statement typed: Activity, not History.
-        self.stoppable(UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Commit, Origin::User))).await
+        self.ending_safely("committing", self.stoppable(UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Commit, Origin::User)))).await
+    }
+
+    /// `work`, a COMMIT or ROLLBACK; a fault of Jnana's own in it sets the
+    /// connection aside and comes back as a failure.
+    async fn ending_safely(&self, doing: &str, work: impl Future<Output = Result<(), TxnError>>) -> Result<(), TxnError> {
+        crate::contained(doing, Box::pin(work)).await.unwrap_or_else(|said| {
+            Err(TxnError::Failed(self.set_aside(said, session::SessionEnd::Unknown)))
+        })
     }
 
     /// Rolls back transaction `txn` of this session (`ROLLBACK`).
@@ -115,7 +123,7 @@ impl UserSession {
         let _lock = self.run_lock.lock().await;
         // The strip's button, not a statement typed: Activity, not History.
         let end = session::TxnEnd::Rollback(RollbackCause::User);
-        self.stoppable(UNRECORDED.scope((), self.end_txn(txn, end, Origin::User))).await
+        self.ending_safely("rolling back", self.stoppable(UNRECORDED.scope((), self.end_txn(txn, end, Origin::User)))).await
     }
 
     /// Starts `txn`'s automatic-rollback countdown again; nothing is sent to

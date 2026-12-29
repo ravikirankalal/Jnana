@@ -801,7 +801,14 @@ async fn run_worker(shared: Weak<Shared>) {
                     s.state(UiEvent::Busy);
                 }
                 let result = match &work {
-                    Some(w) => run_job(&s, &key, w).await,
+                    // A panic ends the read, never the worker behind it.
+                    Some(w) => match crate::contained("reading the database", Box::pin(run_job(&s, &key, w))).await {
+                        Ok(result) => result,
+                        Err(said) => {
+                            drop_session(&s);
+                            Err(MetaError::Failed(said))
+                        }
+                    },
                     None => Err(MetaError::Failed("lost job".into())),
                 };
                 if counted {
