@@ -115,8 +115,6 @@ struct TestServer {
     then_prompt: bool,
     /// The key is right, and the password is wanted too.
     then_password: bool,
-    /// Once set, no channel is ever opened or refused.
-    frozen: Arc<std::sync::atomic::AtomicBool>,
     /// keyboard-interactive's one prompt, answered by `pw`.
     prompt: Option<(&'static str, bool)>,
     forbid: bool,
@@ -191,9 +189,6 @@ impl russh::server::Handler for TestServer {
         reply: russh::server::ChannelOpenHandle,
         _session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
-        if self.frozen.load(Ordering::SeqCst) {
-            std::future::pending::<()>().await;
-        }
         if self.forbid {
             reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
@@ -863,27 +858,83 @@ fn any_recorded_line_of_the_host_is_enough() {
     });
 }
 
-#[test]
-fn a_tunnel_whose_hop_says_nothing_is_known_and_closes_what_runs_through_it() {
-    run(async {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let home = Home::new();
-        let server = TestServer::default();
-        let frozen = server.frozen.clone();
-        let (hop, db) = (ssh_server(server).await, echo_server().await);
-        let ssh = tunnel(hop, SshAuth::Password, "pw");
-        let tunnel = open_in(&ssh, &home.env(), ("127.0.0.1", db), &mut |_, _| {}).await.expect("tunnel");
-        assert!(tunnel.answers().await);
-        let mut session = tokio::net::TcpStream::connect(tunnel.local).await.unwrap();
-        session.write_all(b"x").await.unwrap();
-        let mut byte = [0u8; 1];
-        session.read_exact(&mut byte).await.unwrap();
+/// A way to the server that can stop carrying what the connections made so
+/// far send, and take it up again; later ones are untouched.
+struct Path {
+    port: u16,
+    made: Arc<AtomicUsize>,
+    /// Connections numbered below this carry nothing.
+    stopped: Arc<AtomicUsize>,
+}
 
-        frozen.store(true, Ordering::SeqCst);
-        assert!(!tunnel.answers().await);
-        drop(tunnel);
-        let end = tokio::time::timeout(Duration::from_secs(5), session.read(&mut byte)).await.expect("closed");
-        assert!(matches!(end, Ok(0) | Err(_)));
+async fn path_to(server: u16) -> Path {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let path = Path { port: listener.local_addr().unwrap().port(), made: Arc::default(), stopped: Arc::default() };
+    let (made, stopped) = (path.made.clone(), path.stopped.clone());
+    tokio::spawn(async move {
+        while let Ok((near, _)) = listener.accept().await {
+            let number = made.fetch_add(1, Ordering::SeqCst);
+            let far = tokio::net::TcpStream::connect(("127.0.0.1", server)).await.unwrap();
+            let ((from_near, to_near), (from_far, to_far)) = (near.into_split(), far.into_split());
+            tokio::spawn(carry(from_near, to_far, number, stopped.clone()));
+            tokio::spawn(carry(from_far, to_near, number, stopped.clone()));
+        }
+    });
+    path
+}
+
+async fn carry(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    number: usize,
+    stopped: Arc<AtomicUsize>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buffer = [0u8; 4096];
+    while let Ok(n @ 1..) = from.read(&mut buffer).await {
+        while number < stopped.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if to.write_all(&buffer[..n]).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// What the echo behind `tunnel` sends back on `session`.
+async fn echoed(session: &mut tokio::net::TcpStream) -> Option<u8> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    session.write_all(b"x").await.ok()?;
+    let mut byte = [0u8; 1];
+    tokio::time::timeout(Duration::from_secs(5), session.read_exact(&mut byte)).await.ok()?.ok()?;
+    Some(byte[0])
+}
+
+#[test]
+fn a_tunnel_that_stops_answering_keeps_its_sessions_while_another_takes_the_new_ones() {
+    run(async {
+        use tokio::io::AsyncReadExt;
+        let home = Home::new();
+        let (hop, db) = (ssh_server(TestServer::default()).await, echo_server().await);
+        let path = path_to(hop).await;
+        let ssh = tunnel(path.port, SshAuth::Password, "pw");
+        let first = open_in(&ssh, &home.env(), ("127.0.0.1", db), &mut |_, _| {}).await.expect("tunnel");
+        assert!(first.answers().await);
+        let mut old = tokio::net::TcpStream::connect(first.local).await.unwrap();
+        assert_eq!(echoed(&mut old).await, Some(b'x'));
+
+        path.stopped.store(path.made.load(Ordering::SeqCst), Ordering::SeqCst);
+        assert!(!first.answers().await);
+        let second = open_in(&ssh, &home.env(), ("127.0.0.1", db), &mut |_, _| {}).await.expect("beside it");
+        first.retire();
+        let mut new = tokio::net::TcpStream::connect(second.local).await.unwrap();
+        assert_eq!(echoed(&mut new).await, Some(b'x'));
+        // The other session is waiting, not closed, and goes on once the hop
+        // answers again.
+        let mut byte = [0u8; 1];
+        assert!(tokio::time::timeout(Duration::from_millis(500), old.read(&mut byte)).await.is_err());
+        path.stopped.store(0, Ordering::SeqCst);
+        assert_eq!(echoed(&mut old).await, Some(b'x'));
     });
 }
 

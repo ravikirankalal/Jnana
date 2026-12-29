@@ -254,8 +254,8 @@ impl Shared {
     ) -> Result<(), ConnectError> {
         let has_tunnel = self.transport.read().tunnel.is_some();
         if (has_tunnel || reuse_direct) && self.transport_alive() {
-            // A tunnel whose last hop says nothing is built anew; dropping it
-            // closes what runs through it, so those sessions are told lost.
+            // Beside a tunnel whose last hop says nothing, a second one is
+            // built for the new session and those after it.
             let asked = self.transport.read().tunnel.as_ref().map(|t| t.answers());
             match asked {
                 Some(answer) if !answer.await => {}
@@ -264,7 +264,10 @@ impl Shared {
         }
         let t = connect::establish_transport(&self.profile, progress).await?;
         let old = std::mem::replace(&mut *self.transport.write(), t);
-        drop(old);
+        // Nobody else's session is closed for a new one.
+        if let Some(tunnel) = old.tunnel {
+            tunnel.retire();
+        }
         Ok(())
     }
 

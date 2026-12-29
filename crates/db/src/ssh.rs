@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -185,11 +185,27 @@ pub(crate) struct Tunnel {
     pub local: SocketAddr,
     handles: Vec<Arc<Handle<Client>>>,
     task: tokio::task::JoinHandle<()>,
-    /// Where it forwards to.
-    target: (String, u16),
+    /// How many connections are being forwarded.
+    carried: Arc<AtomicUsize>,
     /// Dropped with the tunnel: every forwarded connection then closes, also
     /// one stuck on a hop that no longer answers.
     _open: tokio::sync::watch::Sender<()>,
+}
+
+/// One forwarded connection, counted for as long as it lives.
+struct Carried(Arc<AtomicUsize>);
+
+impl Carried {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Carried {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Tunnel {
@@ -198,24 +214,26 @@ impl Tunnel {
         self.handles.last().is_some_and(|h| !h.is_closed()) && !self.task.is_finished()
     }
 
-    /// Whether the last hop still answers: a channel to the target opens, or
-    /// is refused, within [`PROBE_TIMEOUT`]. A frozen hop says nothing, and
-    /// its keep-alives take half a minute to tell.
+    /// Whether the last hop answers a request of its own within
+    /// [`PROBE_TIMEOUT`]. The SSH server answers it by itself, so a slow
+    /// database behind it doesn't count; a frozen or unreachable hop does,
+    /// which its keep-alives take half a minute to tell.
     pub(crate) fn answers(&self) -> impl Future<Output = bool> + Send + use<> {
         let last = self.handles.last().cloned();
-        let (host, port) = self.target.clone();
         async move {
             let Some(last) = last else { return false };
-            let open = last.channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0);
-            match tokio::time::timeout(PROBE_TIMEOUT, open).await {
-                Ok(Ok(channel)) => {
-                    let _ = tokio::time::timeout(PROBE_TIMEOUT, channel.close()).await;
-                    true
-                }
-                Ok(Err(russh::Error::ChannelOpenFailure(_))) => true,
-                _ => false,
-            }
+            matches!(tokio::time::timeout(PROBE_TIMEOUT, last.send_ping()).await, Ok(Ok(()))) && !last.is_closed()
         }
+    }
+
+    /// Another tunnel takes the new sessions: this one stays for those on it,
+    /// until the last has left or its keep-alives have given it up.
+    pub(crate) fn retire(self) {
+        tokio::spawn(async move {
+            while self.carried.load(Ordering::SeqCst) > 0 && self.is_alive() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        });
     }
 }
 
@@ -342,7 +360,7 @@ fn ended(shown: &str, why: &str) -> String {
     }
 }
 
-/// How long a tunnel has to open a channel before it is taken for dead.
+/// How long a tunnel's last hop has to answer before new sessions go another.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `host:port`, an IPv6 address in brackets.
@@ -611,7 +629,8 @@ async fn open_in(
     let local = listener.local_addr().map_err(|e| (i, e.to_string()))?;
     let (host, port) = (target.0.trim_start_matches('[').trim_end_matches(']').to_string(), target.1);
     let (open, watching) = tokio::sync::watch::channel(());
-    let kept = (host.clone(), port);
+    let carried: Arc<AtomicUsize> = Arc::default();
+    let count = carried.clone();
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut socket, peer)) = listener.accept().await else { break };
@@ -621,7 +640,9 @@ async fn open_in(
             let last = last.clone();
             let host = host.clone();
             let mut watching = watching.clone();
+            let one = Carried::new(&count);
             tokio::spawn(async move {
+                let _one = one;
                 let _ = socket.set_nodelay(true);
                 let forward = async {
                     let channel = match last.channel_open_direct_tcpip(host, port as u32, peer.ip().to_string(), peer.port() as u32).await
@@ -643,7 +664,7 @@ async fn open_in(
             });
         }
     });
-    Ok(Tunnel { local, handles, task, target: kept, _open: open })
+    Ok(Tunnel { local, handles, task, carried, _open: open })
 }
 
 /// Tries every hop of `ssh` in turn and reports each, stopping at the first
