@@ -114,6 +114,22 @@ The Result history tab and its `history_read` tool are gone (phase 23): Jnana no
 
 **How the generic tools see the window.** GPUI builds its accessibility tree only while an accessibility client is attached. The first `ui_read`, `click` by element, `menu_*` or `explorer_read` attaches the driver as one: it asks the window's view for its accessibility children through the Objective-C runtime, which is what AccessKit answers by turning GPUI's tree on. From then on every frame builds the tree, and `Window::debug_a11y_tree_json` gives it with each node's element id (debug builds). A press finds the same element through AppKit (by role and label, else its place among its role) and calls `accessibilityPerformPress`. Only elements with an id and a role are in the tree; anything else is clicked by point.
 
+**Reading the tree on Linux.** `ui_read` works once an accessibility client is announced on the session bus. `click` by element still needs macOS; on Linux, click by point.
+
+1. Install `at-spi2-core` and `dbus-x11`.
+2. Start a bus for the session and run everything below, the app included, inside it: `dbus-run-session -- bash`.
+3. Start the accessibility bus: `/usr/libexec/at-spi-bus-launcher --launch-immediately &`.
+4. Turn accessibility on:
+
+   ```sh
+   for p in IsEnabled ScreenReaderEnabled; do
+     gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+       --method org.freedesktop.DBus.Properties.Set org.a11y.Status "$p" '<true>'
+   done
+   ```
+
+5. Start the app in that same shell.
+
 **Screenshots.** GPUI renders a frame to an image only in test builds (`render_to_image` needs `test-support`), so `screenshot` uses macOS `screencapture -l <window number>`, the window as the compositor shows it, at its backing scale. The window number comes from AppKit. It needs Screen Recording permission for the app that started Jnana; without it the picture holds the desktop only.
 
 ## Owner

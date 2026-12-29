@@ -220,7 +220,7 @@ impl Dialect {
             side.execute(&format!("INSERT INTO {edit} VALUES ({id}, 'row {id}')"))?;
         }
         let child = self.table("child");
-        side.execute(&format!("CREATE TABLE {child} (id {int} PRIMARY KEY, parent {int} REFERENCES {rows}(id)){charset}"))?;
+        side.execute(&format!("CREATE TABLE {child} (id {int} PRIMARY KEY, parent {int}, FOREIGN KEY (parent) REFERENCES {rows}(id)){charset}"))?;
         side.execute(&format!("INSERT INTO {child} VALUES (1, 7)"))?;
         Ok(())
     }
@@ -263,8 +263,8 @@ impl Dialect {
     /// The first `n` rows of `table`.
     pub fn first(&self, table: &str, n: usize) -> String {
         match self.engine {
-            Engine::Oracle => format!("SELECT * FROM {table} FETCH FIRST {n} ROWS ONLY"),
-            _ => format!("SELECT * FROM {table} LIMIT {n}"),
+            Engine::Oracle => format!("SELECT * FROM {table} ORDER BY id FETCH FIRST {n} ROWS ONLY"),
+            _ => format!("SELECT * FROM {table} ORDER BY id LIMIT {n}"),
         }
     }
 

@@ -70,14 +70,17 @@ fn edit(ctx: &mut Ctx) -> Step {
     server_says(ctx, &count, "4")?;
     ctx.step("add a row and commit")?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_on" }))?;
-    ctx.call("grid_action", json!({ "query": query, "action": "add_row" }))?;
+    let added = ctx.call("grid_action", json!({ "query": query, "action": "add_row" }))?;
+    // A deleted row is shown until Done: the new one is the last.
+    let last = added["grid"]["row_count"].as_u64().unwrap_or(5).saturating_sub(1);
     // Its first cell opens for typing: closed, then filled.
     ctx.call("press", json!({ "keys": "escape" }))?;
-    ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": 4, "column": 0, "value": "9" }))?;
-    ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": 4, "column": 1, "value": "added" }))?;
+    ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": last, "column": 0, "value": "9" }))?;
+    ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": last, "column": 1, "value": "added" }))?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_commit" }))?;
     server_says(ctx, &count, "5")?;
     server_says(ctx, &format!("SELECT name FROM {table} WHERE id = 9"), "added")?;
+    ctx.call("grid_action", json!({ "query": query, "action": "edit_done" }))?;
     Ok(())
 }
 
@@ -91,10 +94,14 @@ fn follow(ctx: &mut Ctx) -> Step {
     ctx.step("follow the foreign key")?;
     let ends = |v: &Value, name: &str| v["table"].as_str().is_some_and(|t| t.ends_with(name));
     let started = Instant::now();
-    // The keys may still be read: asked again until it goes.
+    // The keys may still be read: asked again until it goes, and never on the
+    // parent, where the key opens the menu of what points here.
     let read = loop {
-        ctx.call("dispatch_action", json!({ "name": "jnana::FollowForeignKey" }))?;
-        let read = ctx.call("query_read", json!({ "query": query }))?;
+        let mut read = ctx.call("query_read", json!({ "query": query }))?;
+        if !ends(&read, &parent) {
+            ctx.call("dispatch_action", json!({ "name": "jnana::FollowForeignKey" }))?;
+            read = ctx.call("query_read", json!({ "query": query }))?;
+        }
         if ends(&read, &parent) && read["running"] == false && read["grid"]["row_count"] == 1 {
             break read;
         }
@@ -130,7 +137,7 @@ fn details(ctx: &mut Ctx) -> Step {
 
 fn schema(ctx: &mut Ctx) -> Step {
     let table = table_name(ctx, "edit");
-    open_table(ctx, &table, 4).or_else(|_| open_table(ctx, &table, 5))?;
+    open_table(ctx, &table, 5).or_else(|_| open_table(ctx, &table, 4))?;
     ctx.step("open Edit schema from the palette")?;
     let command = format!("Edit schema of {table}");
     ctx.call("palette_open", json!({ "scope": "Actions", "query": command }))?;

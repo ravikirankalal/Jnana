@@ -317,8 +317,8 @@ fn read_only(case: &mut Case) -> Step {
     }
     let outcome = (|| {
         case.write("code/late/.env", "DATABASE_URL=postgres://app@localhost:1/late\n")?;
-        case.call("palette_open", json!({ "scope": "Actions", "query": "Scan for databases" }))?;
-        case.call("palette_pick", json!({ "label": "Scan for databases" }))?;
+        case.call("palette_open", json!({ "scope": "Actions", "query": "Look for databases" }))?;
+        case.call("palette_pick", json!({ "label": "Look for databases" }))?;
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(8) {
             case.answers()?;

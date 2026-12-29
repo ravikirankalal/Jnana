@@ -106,6 +106,9 @@ fn one_run(bin: &Path, db: &Database, dialect: &Dialect, dir: &Path, tables: usi
         measures.add(load, ms(started));
         let started = Instant::now();
         call(&mut app, "grid_action", json!({ "query": query, "action": "sort", "column": 1, "desc": true, "rows": 1 }))?;
+        // The tool answers before the rows are in order: the last name first.
+        let last = format!("row {}", n - 1);
+        until(&mut app, "query_read", json!({ "query": query, "rows": 1 }), |v| v["grid"]["rows"][0]["cells"][1] == last.as_str())?;
         measures.add(sort, ms(started));
         let started = Instant::now();
         call(&mut app, "grid_action", json!({ "query": query, "action": "find", "text": "row 99999", "rows": 1 }))?;

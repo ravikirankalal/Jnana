@@ -177,10 +177,14 @@ fn restart(ctx: &mut Ctx) -> Step {
     let id = ctx.connection()?;
     let table = table_name(ctx, "rows");
     open_table(ctx, &table, ROWS)?;
+    // Run or not, a tab its comment names keeps that name.
+    ctx.step("a tab with text run")?;
+    ctx.call("new_query_tab", json!({ "connection": id, "sql": format!("-- ran work\n{}", ctx.dialect.one_value("2")), "run": true }))?;
     ctx.step("a tab with text not run")?;
     let made = ctx.call("new_query_tab", json!({ "connection": id, "sql": "-- unsaved work\nSELECT 1" }))?;
     let work = made["title"].as_str().unwrap_or_default().to_string();
     let before = titles(&ctx.call("app_state", json!({}))?);
+    expect(["ran work", "unsaved work"].iter().all(|name| before.iter().any(|t| t == name)), "tabs named by their comments", format!("{before:?}"))?;
     ctx.step("quit and start again")?;
     let ended = ctx.restart()?;
     expect(ended, "the app to quit by itself", "it did not")?;

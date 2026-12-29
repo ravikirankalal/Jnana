@@ -99,11 +99,18 @@ fn open(ctx: &mut Ctx) -> Step {
     let table = table_name(ctx, "types");
     let schema = ctx.dialect.schema.clone();
     ctx.step("open a table while frozen")?;
+    let mut query = Value::Null;
     frozen(ctx, |ctx| {
-        ctx.call_within("explorer_open", json!({ "connection": id, "schema": schema, "table": table }), LIMIT)?;
+        let opened = ctx.call_within("explorer_open", json!({ "connection": id, "schema": schema, "table": table }), LIMIT)?;
+        query = opened["query"].clone();
         let read = ctx.call("query_read", json!({}))?;
         Ok(state_of_tab(&read))
-    })
+    })?;
+    // Its read is Jnana's own: it loads with nothing pressed, so a tab left
+    // asking for "Try again" fails here.
+    ctx.step("the table loads by itself once woken")?;
+    ctx.wait("the table's row, without Try again", "query_read", json!({ "query": query, "rows": 1 }), |v| v["running"] == false && v["grid"]["row_count"] == 1)?;
+    Ok(())
 }
 
 fn refresh(ctx: &mut Ctx) -> Step {
