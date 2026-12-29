@@ -877,35 +877,32 @@ pub enum GuardReason {
     Leave,
     Reconnect,
     /// The tab moves to another connection, leaving the query connection
-    /// its transaction pins (named by pid in the copy).
+    /// its transaction pins.
     LeaveSession { session: u8 },
 }
 
-/// The guard's title: "Transaction open on pid 25412 of nfs-prod", or
-/// "Transaction open on nfs-prod" while the pid is unknown.
-pub fn guard_title(name: &str, pid: Option<&str>) -> String {
-    match pid {
-        Some(pid) => format!("Transaction open on {pid} of {name}"),
-        None => format!("Transaction open on {name}"),
-    }
+/// The guard's title: "Transaction open on nfs-prod".
+pub fn guard_title(name: &str) -> String {
+    format!("Transaction open on {name}")
 }
 
 /// The guard's body: "Commit or roll back before closing this tab. Cancel
-/// keeps it open. Otherwise it rolls back by itself in 4:32."
-pub fn guard_body(reason: GuardReason, pid: Option<&str>, remaining: Option<Duration>) -> String {
+/// keeps it open. Otherwise it is undone in 4:32 unless you commit." Where
+/// the transaction failed and can't be committed: "… undone in 4:32."
+pub fn guard_body(reason: GuardReason, remaining: Option<Duration>, failed: bool) -> String {
     let mut body = match reason {
         GuardReason::CloseTab => "Commit or roll back before closing this tab. Cancel keeps it open.".to_string(),
         GuardReason::CloseConnection | GuardReason::Leave => {
             "Commit or roll back before closing this connection. Cancel keeps it open.".to_string()
         }
         GuardReason::Reconnect => "Commit or roll back before reconnecting. Cancel keeps this session.".to_string(),
-        GuardReason::LeaveSession { .. } => match pid {
-            Some(pid) => format!("Commit or roll back before this tab leaves {pid}. Cancel keeps it there."),
-            None => "Commit or roll back before this tab leaves its connection. Cancel keeps it there.".to_string(),
-        },
+        GuardReason::LeaveSession { .. } => {
+            "Commit or roll back before this tab leaves its connection. Cancel keeps it there.".to_string()
+        }
     };
     if let Some(left) = remaining {
-        body.push_str(&format!(" Otherwise it rolls back by itself in {}.", countdown(left)));
+        let unless = if failed { "" } else { " unless you commit" };
+        body.push_str(&format!(" Otherwise it is undone in {}{unless}.", countdown(left)));
     }
     body
 }
@@ -922,8 +919,7 @@ pub fn guard(
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     let name = ConnectionRegistry::global(cx).read(cx).profile(connection.connection).map(|p| p.display_name()).unwrap_or_default();
-    let pid = session_pid(connection, cx);
-    let title: SharedString = guard_title(&name, pid.as_deref()).into();
+    let title: SharedString = guard_title(&name).into();
     let transactions = Transactions::ensure(cx);
     // The transaction on screen: the answer ends this one, never a later one.
     let txn = transactions.read(cx).open(connection).map(|p| p.id());
@@ -939,11 +935,9 @@ pub fn guard(
         if first.replace(false) {
             cancel_focus.focus(window, cx);
         }
-        let remaining = transactions
-            .read(cx)
-            .open(connection)
-            .filter(|p| Some(p.id()) == txn)
-            .and_then(|p| p.remaining(Instant::now()));
+        let open = transactions.read(cx).open(connection).filter(|p| Some(p.id()) == txn);
+        let remaining = open.and_then(|p| p.remaining(Instant::now()));
+        let failed = open.is_some_and(|p| p.aborted());
         let answer = |commit: bool| {
             let then = then.clone();
             let transactions = transactions.clone();
@@ -960,7 +954,7 @@ pub fn guard(
             .title(DialogWords::new("tx-guard-title", title.clone()))
             .child(
                 v_flex().child({
-                    let body: SharedString = guard_body(reason, pid.as_deref(), remaining).into();
+                    let body: SharedString = guard_body(reason, remaining, failed).into();
                     div()
                         .id("tx-guard-body")
                         .test_support()
@@ -1324,13 +1318,14 @@ mod tests {
     }
 
     #[test]
-    fn guard_copy_names_the_connection_by_pid() {
-        assert_eq!(guard_title("nfs-prod", Some("pid 25412")), "Transaction open on pid 25412 of nfs-prod");
-        assert_eq!(guard_title("nfs-prod", None), "Transaction open on nfs-prod");
+    fn guard_copy_names_the_connection_and_no_pid() {
+        assert_eq!(guard_title("nfs-prod"), "Transaction open on nfs-prod");
         assert_eq!(
-            guard_body(GuardReason::LeaveSession { session: 2 }, Some("pid 25412"), None),
-            "Commit or roll back before this tab leaves pid 25412. Cancel keeps it there."
+            guard_body(GuardReason::LeaveSession { session: 2 }, None, false),
+            "Commit or roll back before this tab leaves its connection. Cancel keeps it there."
         );
+        let failed = guard_body(GuardReason::CloseTab, Some(Duration::from_secs(272)), true);
+        assert!(failed.ends_with("Otherwise it is undone in 4:32."), "{failed}");
     }
 
     fn tab(n: u64) -> EntityId {
@@ -1539,11 +1534,11 @@ mod tests {
     #[test]
     fn the_guard_says_what_cancel_keeps() {
         assert_eq!(
-            guard_body(GuardReason::CloseTab, None, Some(Duration::from_secs(272))),
-            "Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:32."
+            guard_body(GuardReason::CloseTab, Some(Duration::from_secs(272)), false),
+            "Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it is undone in 4:32 unless you commit."
         );
         assert_eq!(
-            guard_body(GuardReason::Reconnect, None, None),
+            guard_body(GuardReason::Reconnect, None, false),
             "Commit or roll back before reconnecting. Cancel keeps this session."
         );
     }

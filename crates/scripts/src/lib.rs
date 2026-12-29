@@ -48,6 +48,38 @@ pub fn init(cx: &mut App) {
     view::bind_keys(cx);
 }
 
+/// What a version of Jnana leaves in its settings folder once it has run.
+const EARLIER_USE: [&str; 12] = [
+    settings::SETTINGS_FILE,
+    "connections.json",
+    "session.txt",
+    "history.db",
+    "history.jsonl",
+    "preferences.json",
+    "recent-hosts.json",
+    "favorites.json",
+    "column-pins.json",
+    "hint-uses.json",
+    "connection-links.json",
+    "scratch",
+];
+
+/// Call before anything of this run is written in the settings folder `dir`.
+/// A first start (nothing of Jnana's there) is remembered in `scripts.json`,
+/// so the default Jnana folder, in the person's Documents, is left alone
+/// until it is used. Anyone who used Jnana before, and any doubt, reads it as
+/// ever.
+pub fn mark_first_start(dir: &Path) {
+    if EARLIER_USE.iter().any(|sign| !matches!(dir.join(sign).try_exists(), Ok(false))) {
+        return;
+    }
+    let first = settings::Settings { default_root_used: Some(false), ..Default::default() };
+    if let Err(e) = std::fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|()| first.save(dir)) {
+        // Unmarked: read as ever.
+        log::warn!("scripts: couldn’t mark the first start: {e:#}");
+    }
+}
+
 /// What changed in [`Scripts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptsEvent {
@@ -156,14 +188,14 @@ impl Scripts {
     /// the person's Documents, which macOS asks about: it is left alone
     /// until Jnana has written there or the person opened it.
     pub fn may_read(&self, folder: &Path) -> bool {
-        self.settings.default_root_used || !paths::is_inside(folder, &paths::default_root())
+        self.settings.default_root_used != Some(false) || !paths::is_inside(folder, &paths::default_root())
     }
 
     /// `path` was written or opened: when it is in the default Jnana folder,
     /// that folder is in use from now on.
     pub fn use_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
         if !self.may_read(path) {
-            self.settings.default_root_used = true;
+            self.settings.default_root_used = Some(true);
             self.save();
             cx.emit(ScriptsEvent::FoldersChanged(None));
             cx.notify();

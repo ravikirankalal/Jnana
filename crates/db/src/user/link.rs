@@ -67,6 +67,10 @@ impl UserSession {
 
     /// Pings the session and reports the result (a dead one is lost).
     pub async fn check_alive(&self) -> bool {
+        // A ping would wait behind the outstanding answer: not a dead link.
+        if self.read_unanswered() {
+            return true;
+        }
         let (epoch, backend) = self.actor.current(|| self.backend());
         let alive = tokio::time::timeout(limits::PING.get(), backend.ping()).await.unwrap_or(false);
         self.actor.apply(session::Input::Ping { alive, rtt: None, epoch });
@@ -75,6 +79,9 @@ impl UserSession {
 
     /// Pings the session now, reporting liveness and latency. Never reconnects.
     pub async fn ping(&self) -> Option<Duration> {
+        if self.read_unanswered() {
+            return None;
+        }
         let started = Instant::now();
         let (epoch, backend) = self.actor.current(|| self.backend());
         let alive = tokio::time::timeout(Duration::from_secs(10), backend.ping()).await.unwrap_or(false);
@@ -118,7 +125,7 @@ impl UserSession {
         // One end for all of it: the lock above keeps every other session's
         // reconnect and open waiting.
         let started = Instant::now();
-        let deadline = tokio::time::Instant::now() + limits::RECONNECT.get();
+        let deadline = tokio::time::Instant::now() + self.reconnect_limit();
         let opened = tokio::time::timeout_at(deadline, async {
             self.shared.ensure_transport(false, &progress).await?;
             let t = self.shared.transport.read().dial();
@@ -163,7 +170,8 @@ impl UserSession {
         });
         let old = old.expect("swapped");
         // What the old session left unanswered says nothing of this one.
-        *self.unanswered.lock() = None;
+        self.abort_outstanding();
+        self.recheck_due.store(false, Ordering::Relaxed);
         *self.info.write() = info.clone();
         *self.pid.write() = Some(info.session_id.clone()).filter(|s| !s.is_empty());
         // The new server details (pid / thread / SID) for the projection.
@@ -183,6 +191,7 @@ impl UserSession {
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         if !answered {
             // Mid-statement: the new session can't be used either.
+            self.abort_outstanding();
             self.set_aside(String::new());
             let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
             return Err(self.reconnect_silent());
@@ -190,9 +199,16 @@ impl UserSession {
         Ok(())
     }
 
+    /// How long a reconnect may take. The profile's Session setup SQL has its
+    /// own time on top: a connection that opened must be able to reopen.
+    fn reconnect_limit(&self) -> Duration {
+        let own = if self.profile().session_sql.trim().is_empty() { Duration::ZERO } else { limits::SETUP_SQL.get() };
+        limits::RECONNECT.get() + own
+    }
+
     /// The reconnect that did not finish within its limit.
     fn reconnect_silent(&self) -> ConnectError {
-        let secs = limits::RECONNECT.get().as_secs();
+        let secs = self.reconnect_limit().as_secs();
         ConnectError::new(
             Stage::Open { target: self.profile().database.clone() },
             crate::connect::ConnectErrorKind::Timeout,

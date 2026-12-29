@@ -103,6 +103,11 @@ pub async fn server_output(session: &Arc<UserSession>) -> Result<Vec<String>> {
         Engine::MySql => return Ok(Vec::new()),
     }
     let (handle, done) = session.start_owned(|s| async move {
+        // Never behind an answer still outstanding: the lines come with the
+        // next statement's.
+        if s.read_unanswered() {
+            return Ok(Vec::new());
+        }
         let backend = s.backend();
         let SessionBackend::Oracle(o) = &*backend else { return Ok(Vec::new()) };
         let started = std::time::Instant::now();

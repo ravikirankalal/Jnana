@@ -318,6 +318,9 @@ impl UserSession {
                 self.undo_all(txn).await;
                 return Err(EditFailure::new(EditFailureKind::Refused, "A statement in the transaction had failed, so it was rolled back."));
             }
+            if !self.answered().await {
+                return Err(EditFailure::new(EditFailureKind::NotRun, STOPPED));
+            }
             match self.ask_to_end(txn, session::TxnEnd::Commit) {
                 Ok(()) => {}
                 Err(TxnError::Gone) => return Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
@@ -500,6 +503,7 @@ impl UserSession {
             let _ = self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::User).await;
         }
         if open(self) {
+            self.abort_outstanding();
             let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
             let _ = self.set_aside(String::new());
         }

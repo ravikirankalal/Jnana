@@ -57,7 +57,8 @@ impl RollbackClock {
         Self { id: id.into(), left, if_left_open: false, margin: false, keep: None }
     }
 
-    /// "Undone in 4:12 unless you commit", where Commit is on offer.
+    /// "Undone in 4:12 unless you commit", where Commit is possible; without
+    /// it, "Undone in 4:12".
     pub fn if_left_open(mut self) -> Self {
         self.if_left_open = true;
         self
@@ -83,13 +84,9 @@ impl RollbackClock {
 
     fn words(&self) -> String {
         let t = clock_text(self.left);
-        if self.margin {
-            format!("rolls back in {t}")
-        } else if self.if_left_open {
-            format!("Undone in {t} unless you commit")
-        } else {
-            format!("Rolls back in {t}")
-        }
+        let undone = if self.margin { "undone" } else { "Undone" };
+        let unless = if self.if_left_open { " unless you commit" } else { "" };
+        format!("{undone} in {t}{unless}")
     }
 }
 
@@ -244,7 +241,7 @@ impl RenderOnce for CommitBar {
         let spoken: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
         let clock = self.left.map(|left| {
             let clock = RollbackClock::new(Self::clock_id(&self.id), left);
-            // A failed transaction can't be committed: "Rolls back in".
+            // A failed transaction can't be committed.
             let clock = if failed { clock } else { clock.if_left_open() };
             match self.keep.filter(|_| !failed && !self.busy) {
                 Some((limit, handler)) => clock.keeps(limit, move |e, w, cx| handler(e, w, cx)),
@@ -414,7 +411,7 @@ mod tests {
     fn the_margin_clock_says_the_time_and_offers_to_keep_it(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| RollbackClock::new("margin", Duration::from_millis(41_200)).margin().keeps(FIVE, |_, _, _| {}).into_any_element());
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("margin").label(), Some("rolls back in 0:42"));
+            assert_eq!(window.find("margin").label(), Some("undone in 0:42"));
             assert_eq!(window.find("margin-keep").label(), Some("Keep open 5 min"));
         });
     }

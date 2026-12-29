@@ -57,6 +57,8 @@ use gpui_kit::App;
 /// Initializes every Jnana feature after `gpui_kit::init`: themes, preferences,
 /// key bindings, saved connections, the sidebar and the palette.
 pub fn init(cx: &mut App) {
+    // First: it looks at what earlier runs left, before this one writes.
+    scripts::mark_first_start();
     jnana_ui::init(cx);
     jnana_connections::init(cx);
     jnana_query::txn::init(cx);

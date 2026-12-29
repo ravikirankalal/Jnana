@@ -16,6 +16,8 @@
 //! - `edit_txn`: the grid's edit transaction, one action at a time.
 //! - `stop`: Stop for what is sent outside an owned run (COMMIT, ROLLBACK,
 //!   grid edits).
+//! - `outstanding`: Jnana's own statements with an end, and the one still
+//!   unanswered.
 //! - `program`: what a MySQL or MariaDB `CALL` or compound statement changed.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
@@ -25,6 +27,7 @@
 mod edit_txn;
 mod gating;
 mod link;
+mod outstanding;
 mod program;
 mod starts;
 mod state;
@@ -105,9 +108,10 @@ pub struct UserSession {
     runs: Mutex<Vec<Weak<RunShared>>>,
     /// The COMMIT, ROLLBACK or edit under way, for Stop (see `stop`).
     stoppable: Mutex<Option<Arc<RunShared>>>,
-    /// A statement of Jnana's own that got no answer: the connection is
-    /// unusable (see `state`).
-    unanswered: Mutex<Option<String>>,
+    /// A statement of Jnana's own still unanswered (see `outstanding`).
+    unanswered: Arc<Mutex<Option<outstanding::Outstanding>>>,
+    /// The safety check got no answer: run before the next statement.
+    recheck_due: AtomicBool,
     /// Closing: queued runs never start.
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
@@ -170,6 +174,11 @@ pub struct UserSession {
 /// server answers with ROLLBACK.
 pub const COMMIT_ROLLED_BACK: &str =
     "Nothing was committed: an earlier statement failed in this transaction, so the server rolled it back.";
+
+/// A statement held back because the safety check after an earlier one is
+/// still unanswered.
+const SAFETY_UNVERIFIED: &str =
+    "Not run: the server hasn’t answered Jnana’s check of this connection’s safety settings. Run it again in a moment, or reconnect.";
 
 /// The note on a `SET autocommit = 1` that committed the open transaction.
 pub const AUTOCOMMIT_COMMITTED: &str = "Turning autocommit on committed the open transaction.";
@@ -261,7 +270,8 @@ impl UserSession {
             pid,
             runs: Mutex::new(Vec::new()),
             stoppable: Mutex::new(None),
-            unanswered: Mutex::new(None),
+            unanswered: Arc::default(),
+            recheck_due: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
             txn_check_off: AtomicBool::new(false),
@@ -447,6 +457,11 @@ impl UserSession {
                 rewritten: None,
             };
         }
+        // A safety check given up on earlier: before anything of the user's.
+        let unverified = origin == Origin::User
+            && purpose == session::Purpose::Statement
+            && self.recheck_due.load(Ordering::Relaxed)
+            && !self.verify_safety().await;
         // So this statement is told as not run, never "may or may not".
         self.notice_cut();
         let refusal = if source == gate::Source::Internal {
@@ -465,6 +480,8 @@ impl UserSession {
                 let msg = self.recover().await;
                 (StreamOutcome::Error(msg), Some(ErrorKind::SessionLost))
             }
+        } else if unverified {
+            (StreamOutcome::Error(SAFETY_UNVERIFIED.into()), Some(ErrorKind::Refused))
         } else {
             let in_txn = self.in_transaction();
             let guard = if source == gate::Source::Internal {
@@ -697,14 +714,13 @@ impl UserSession {
             let _ = self.refresh_current_schema().await;
         }
         // One of Jnana's own statements after this one got no answer: said
-        // with the result, then the session is marked lost.
+        // with the result.
         if let Some(said) = self.unanswered_note() {
             note = Some(match note.take() {
                 Some(other) => format!("{other}\n{said}"),
                 None => said,
             });
         }
-        self.notice_cut();
         Executed { outcome, elapsed, kind, end_gone, note, sent, rewritten: if sent { rewritten } else { None } }
     }
 
@@ -790,18 +806,44 @@ impl UserSession {
         let program = safety::runs_a_program(stmt, engine);
         let mariadb = engine == Engine::MySql && self.server_info().version.to_ascii_lowercase().contains("mariadb");
         let written_before = if program && mariadb { self.rows_written().await } else { None };
-        let sent = Instant::now();
+        // When the statement was really sent.
+        let went = std::sync::OnceLock::<Instant>::new();
+        let statement = async {
+            // Never behind an answer still outstanding (`outstanding`).
+            if !self.answered().await {
+                return None;
+            }
+            let _ = went.set(Instant::now());
+            Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await)
+        };
         let exec = match &stop {
             Some(r) => tokio::select! {
                 biased;
-                e = backend.execute(stmt, binds, sink, early_stop.as_ref()) => Some(e),
+                e = statement => Some(e),
                 () = r.stop_wanted(run) => None,
             },
-            None => Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await),
+            None => Some(statement.await),
         };
         if let Some(w) = watchdog {
             w.abort();
         }
+        if matches!(exec, Some(None)) {
+            // Stopped while waiting: nothing was sent.
+            let _ = RUN.try_with(|r| r.statement_ended());
+            return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
+        }
+        if exec.is_none() && went.get().is_none() {
+            // Stopped, and the server is out of reach: nothing was sent.
+            self.abort_outstanding();
+            let b = backend.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), b.close()).await;
+            });
+            let _ = RUN.try_with(|r| r.statement_ended());
+            let message = format!("Not run: {} didn’t answer, so the connection was closed.", self.profile().display_name());
+            return (StreamOutcome::Error(self.set_aside(message)), Some(ErrorKind::SessionLost));
+        }
+        let exec = exec.flatten();
         let gave_up = exec.is_none();
         if gave_up {
             // Its socket goes now (half a reply is all it would read).
@@ -828,7 +870,7 @@ impl UserSession {
             && crate::engine::mysql::dialect::calls_sleep(stmt)
         {
             let limit = self.profile().statement_timeout;
-            if timer_fired.load(Ordering::SeqCst) || limit.is_some_and(|l| sent.elapsed() >= l) {
+            if timer_fired.load(Ordering::SeqCst) || limit.is_some_and(|l| went.get().is_some_and(|sent| sent.elapsed() >= l)) {
                 outcome = StreamOutcome::Error(MYSQL_TIMED_OUT.into());
             } else if stop.as_ref().is_some_and(|r| r.cancel_asked(run)) {
                 outcome = StreamOutcome::Error(MYSQL_INTERRUPTED.into());
@@ -1090,8 +1132,11 @@ impl UserSession {
         for check in safety::safety_checks(self.profile(), &version) {
             let value = match read(check.sql).await {
                 // No answer: the statement's result stands and `exec` says
-                // so; the session, unchecked, runs nothing more.
-                Err(_) if self.read_unanswered() => return Ok(None),
+                // so; nothing of the user's runs before the check has.
+                Err(_) if self.read_unanswered() => {
+                    self.recheck_due.store(true, Ordering::Relaxed);
+                    return Ok(None);
+                }
                 Ok(v) => v,
                 Err(e) => return Err(self.set_aside(safety::recheck_failed_message(&e))),
             };
@@ -1116,6 +1161,18 @@ impl UserSession {
         Ok(None)
     }
 
+    /// Runs the safety check that got no answer, once the old one is in.
+    /// False while it still can't be told; a check that fails sets the
+    /// session aside.
+    async fn verify_safety(&self) -> bool {
+        if !self.answered().await {
+            return false;
+        }
+        self.recheck_due.store(false, Ordering::Relaxed);
+        let _ = Box::pin(self.recheck_safety()).await;
+        !self.recheck_due.load(Ordering::Relaxed)
+    }
+
     /// Treats the session as lost after a safety check failed. Returns `message`.
     fn set_aside(&self, message: String) -> String {
         let (epoch, ()) = self.actor.current(|| ());
@@ -1127,7 +1184,7 @@ impl UserSession {
     /// cut part-way). Every call that would send on it asks first, so it is
     /// told of the loss, and of its transaction, with nothing sent.
     fn notice_cut(&self) {
-        if self.actor.usable() && (self.read_unanswered() || self.backend().is_cut()) {
+        if self.actor.usable() && self.backend().is_cut() {
             self.set_aside(String::new());
         }
     }
@@ -1359,6 +1416,8 @@ impl UserSession {
         let started = Instant::now();
         self.abandon_runs();
         let lock = tokio::time::timeout(drain, self.run_lock.lock()).await.ok();
+        // Its connection is going: nothing waits behind it any more.
+        self.abort_outstanding();
         if lock.is_some()
             && self.actor.usable()
             && let Some(t) = self.snapshot().txn

@@ -1161,8 +1161,11 @@ impl TerminalTab {
             && !self.commit_card_shows(cx)
         {
             let mut clock = jnana_ui::system::RollbackClock::new("terminal-txn-countdown", left).margin();
-            if w.txn != TxnShown::Failed && let Some(limit) = self.keep_limit(cx) {
-                clock = clock.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
+            if w.txn != TxnShown::Failed {
+                clock = clock.if_left_open();
+                if let Some(limit) = self.keep_limit(cx) {
+                    clock = clock.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
+                }
             }
             margin.push(clock.into_any_element());
         }

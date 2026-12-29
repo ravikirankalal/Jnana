@@ -281,6 +281,28 @@ impl RunShared {
         self.state.lock().cancelled == Some(run)
     }
 
+    /// Waits for `ready`, unless the run is stopped or its handle dropped
+    /// first (`false`): for what must be in before anything is sent.
+    pub(crate) async fn unless_halted(&self, ready: impl Future<Output = ()>) -> bool {
+        tokio::pin!(ready);
+        loop {
+            let changed = self.stop.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let s = self.state.lock();
+                if s.halted || s.dropped {
+                    return false;
+                }
+            }
+            tokio::select! {
+                () = &mut ready => return true,
+                () = &mut changed => {}
+                () = self.wait_dropped() => return false,
+            }
+        }
+    }
+
     /// See [`RunState::stopped_by`].
     pub(crate) fn stopped_by(&self, run: RunId) -> Option<CancelledBy> {
         self.state.lock().stopped_by(run)
@@ -459,6 +481,7 @@ impl RunCancel {
     /// thread.
     pub fn halt(&self) {
         self.shared.state.lock().halt();
+        self.shared.stop.notify_waiters();
     }
 
     async fn request(&self, by: Option<CancelledBy>) -> Result<(), CancelError> {

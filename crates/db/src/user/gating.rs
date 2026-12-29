@@ -106,6 +106,11 @@ impl UserSession {
             (Engine::MySql, false) => "SET SESSION TRANSACTION READ WRITE",
             _ => return,
         };
+        // Never behind an answer still outstanding; stopped, the run sends
+        // nothing either.
+        if !self.answered().await {
+            return;
+        }
         let backend = self.backend();
         let started = Instant::now();
         let mut sink = crate::stream::Sink::collect(0);

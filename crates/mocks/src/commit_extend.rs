@@ -65,7 +65,7 @@ fn margin(id: &'static str, secs: u64) -> impl IntoElement {
         .w(rems(11.))
         .items_end()
         .child(Caption::new(format!("{id}-count"), "1 write · 42 rows"))
-        .child(RollbackClock::new(id, Duration::from_secs(secs)).margin().keeps(FIVE, |_, _, _| {}))
+        .child(RollbackClock::new(id, Duration::from_secs(secs)).margin().if_left_open().keeps(FIVE, |_, _, _| {}))
 }
 
 fn inset(child: impl IntoElement) -> impl IntoElement {

@@ -278,8 +278,8 @@ fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext)
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
         assert!(
-            body.starts_with("Transaction open on shop (confirm). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:5")
-                || body.ends_with("in 5:00."),
+            body.starts_with("Transaction open on shop (confirm). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it is undone in 4:5")
+                || body.ends_with("in 5:00 unless you commit."),
             "{body}"
         );
         assert_eq!(window.find("tx-guard-cancel").focused(), Some(true), "Cancel has the default focus, never Commit");

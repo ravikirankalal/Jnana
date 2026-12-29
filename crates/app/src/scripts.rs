@@ -13,6 +13,14 @@ use uuid::Uuid;
 
 pub use jnana_scripts::{SaveNewMode, ScriptsView, ScriptsViewEvent};
 
+/// Notes a first start, before this run writes anything in the settings
+/// folder (see [`jnana_scripts::mark_first_start`]).
+pub fn mark_first_start() {
+    if let Ok(dir) = jnana_db::Store::default_dir() {
+        jnana_scripts::mark_first_start(&dir);
+    }
+}
+
 /// Sets up scripts. Call once at startup, after `jnana_connections::init`.
 pub fn init(cx: &mut App) {
     jnana_scripts::init(cx);

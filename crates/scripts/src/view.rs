@@ -551,19 +551,57 @@ mod tests {
         view.read_with(cx, |v, _| v.nodes.contains_key(&id))
     }
 
+    /// A settings folder of its own, holding `files`, as a start finds it.
+    fn settings_with(files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jnana-first-start-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        crate::mark_first_start(&dir);
+        dir
+    }
+
+    // Paths only below: nothing in the person's Documents is touched.
+
     #[gpui_kit::test]
-    fn the_default_folder_is_read_only_once_it_is_in_use(cx: &mut TestAppContext) {
+    fn a_first_start_leaves_the_default_folder_alone_until_it_is_used(cx: &mut TestAppContext) {
         boot(cx);
-        // Paths only: nothing in the person's Documents is touched.
         let folder = Scripts::default_root().join("shop");
         let elsewhere = std::env::temp_dir().join("scripts");
+        let dir = settings_with(&[]);
+        // The second start of the same new person: still not used.
+        std::fs::write(dir.join("session.txt"), "").unwrap();
+        crate::mark_first_start(&dir);
         cx.update(|cx| {
-            let scripts = Scripts::global(cx);
+            let scripts = cx.new(|cx| Scripts::new(Some(dir.clone()), cx));
             assert!(!scripts.read(cx).may_read(&folder));
             assert!(scripts.read(cx).may_read(&elsewhere), "a folder the person chose");
             scripts.update(cx, |s, cx| s.use_folder(&folder.join("Query 1.sql"), cx));
             assert!(scripts.read(cx).may_read(&folder));
+            let again = cx.new(|cx| Scripts::new(Some(dir.clone()), cx));
+            assert!(again.read(cx).may_read(&folder), "remembered");
         });
+    }
+
+    #[gpui_kit::test]
+    fn after_an_update_the_default_folder_is_read_as_before(cx: &mut TestAppContext) {
+        boot(cx);
+        let folder = Scripts::default_root().join("shop");
+        for left in [
+            ("session.txt", ""),
+            ("connections.json", "[]"),
+            ("history.db", ""),
+            ("scripts.json", r#"{"save_new":"ask"}"#),
+            // Unreadable: in doubt, read.
+            ("scripts.json", "not json"),
+        ] {
+            let dir = settings_with(&[left]);
+            cx.update(|cx| {
+                let scripts = cx.new(|cx| Scripts::new(Some(dir), cx));
+                assert!(scripts.read(cx).may_read(&folder), "{left:?}");
+            });
+        }
     }
 
     #[gpui_kit::test]

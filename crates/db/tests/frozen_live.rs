@@ -206,6 +206,30 @@ fn a_schema_switch_nothing_answers_ends_and_a_check_of_the_link_does_too() {
 }
 
 #[test]
+fn a_check_given_up_keeps_the_transaction_and_the_statements_result() {
+    run(async {
+        let (ice, p) = relay().await;
+        let conn = open(p).await;
+        let s1 = begun(&conn).await;
+        let txn = s1.snapshot().txn.expect("open").id;
+        limits::SESSION_STEP.set(Duration::from_secs(2));
+        // The statement is answered; Jnana's schema read after it is not.
+        *ice.on.lock() = Some("current_setting('search_path')");
+        let (handle, done) = s1.start_script("SET search_path TO public", 0, RunRequest::default());
+        let ran = within(20, "the run", done).await.expect("the run ran");
+        drop(handle);
+        limits::SESSION_STEP.set(Duration::from_secs(20));
+        let Gated::Ran(results) = ran else { panic!("not run") };
+        let note = results[0].note.clone().unwrap_or_default();
+        assert!(note.contains("didn’t answer") && note.contains("transaction is kept"), "{note}");
+        assert!(s1.snapshot().txn.is_some_and(|t| t.id == txn));
+        ice.thaw();
+        within(20, "COMMIT", s1.commit(txn)).await.expect("on the same connection");
+        within(40, "close", conn.close()).await;
+    });
+}
+
+#[test]
 fn slow_session_setup_sql_is_named() {
     run(async {
         let (_ice, mut p) = relay().await;

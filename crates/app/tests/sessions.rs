@@ -380,7 +380,7 @@ fn closing_a_tab_holding_a_transaction_asks_and_one_holding_nothing_does_not(cx:
     assert_eq!(ui.tabs(cx).len(), before, "it waits for the answer");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.starts_with("Transaction open on pid 25403 of shop (test)."), "{body}");
+        assert!(body.starts_with("Transaction open on shop (test)."), "{body}");
         assert!(body.contains("before closing this tab"), "{body}");
     });
     // b holds nothing: it closes at once.
@@ -406,6 +406,6 @@ fn moving_a_tab_holding_a_transaction_asks_first(cx: &mut TestAppContext) {
     assert_eq!(b.read_with(cx, |t, cx| t.connection(cx)), Some(id), "Cancel keeps it there until answered");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.contains("Commit or roll back before this tab leaves pid 25402. Cancel keeps it there."), "{body}");
+        assert!(body.contains("Commit or roll back before this tab leaves its connection. Cancel keeps it there."), "{body}");
     });
 }
