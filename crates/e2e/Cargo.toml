@@ -1,0 +1,15 @@
+[package]
+name = "jnana-e2e"
+description = "Drives the built debug app end to end on real databases (docs/testing/STABILITY.md). A test program: not part of the app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+# The databases' own drivers: fixtures are made and dropped without the app.
+jnana-db.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

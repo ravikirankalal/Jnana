@@ -31,18 +31,19 @@ pub struct DbError {
     pub severity: Option<String>,
     /// Where in the statement the server says the error is: a 0-based
     /// character offset into the statement as sent (PostgreSQL's P field,
-    /// which psql's `LINE n:` caret marks). MySQL and Oracle: `None` (the
-    /// MySQL protocol has no position; Oracle's driver drops it).
+    /// which psql's `LINE n:` caret marks). MySQL and MariaDB: where a
+    /// syntax error's "near '…' at line n" is found, else `None`. Oracle:
+    /// `None` (Jnana's driver drops it).
     pub position: Option<usize>,
 }
 
-/// The line the PostgreSQL driver adds to an error's text for its P field
-/// (1-based, in characters, as the server sends it): `POSITION: 15`. Not
-/// for display: [`without_position`] drops it.
+/// The line a driver adds to an error's text for where it is (1-based, in
+/// characters: PostgreSQL's P field, or MySQL's near-text found): `POSITION:
+/// 15`. Not for display: [`without_position`] drops it.
 pub(crate) const POSITION_LINE: &str = "POSITION: ";
 
-/// `text` (a failed statement's error) without the position line the
-/// PostgreSQL driver adds, for display. Other text is returned as it is.
+/// `text` (a failed statement's error) without the position line a driver
+/// adds, for display. Other text is returned as it is.
 pub fn without_position(text: &str) -> std::borrow::Cow<'_, str> {
     match split_position(text) {
         (rest, Some(_)) => std::borrow::Cow::Owned(rest),
@@ -57,10 +58,9 @@ pub fn without_position(text: &str) -> std::borrow::Cow<'_, str> {
 /// A long line is cut to psql's 60 characters around the position, with
 /// `...` where it was cut. Empty when `position` is past the end of `sql`.
 ///
-/// Only for a position the server sent: PostgreSQL's P field. MySQL sends
-/// none and Jnana's Oracle driver keeps none, so their errors have no
-/// excerpt; that is the truth, not a gap to fill by guessing one from the
-/// message.
+/// Only for a position that is the server's own: PostgreSQL's P field, or
+/// the text MySQL quotes, found where it says. Never one guessed from a
+/// name in the message.
 pub fn error_excerpt(sql: &str, position: usize) -> Vec<String> {
     const DISPLAY: usize = 60;
     const RIGHT_CUT: usize = 10;
@@ -138,7 +138,7 @@ fn split_position(text: &str) -> (String, Option<usize>) {
 impl DbError {
     /// Reads `text`, the error a statement on `engine` failed with.
     pub fn parse(engine: Engine, text: &str) -> DbError {
-        let (text, position) = if engine == Engine::Postgres { split_position(text.trim()) } else { (text.trim().to_string(), None) };
+        let (text, position) = if engine == Engine::Oracle { (text.trim().to_string(), None) } else { split_position(text.trim()) };
         let text = text.trim();
         let parsed = match engine {
             Engine::Postgres => parse_pg(text),

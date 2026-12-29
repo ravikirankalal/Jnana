@@ -971,7 +971,10 @@ impl Discovery {
                 text.push('\n');
             }
         }
-        let _ = std::fs::write(dir.join(STATE_FILE), text);
+        let path = dir.join(STATE_FILE);
+        if let Err(e) = jnana_db::files::save(&path, state_whole, || jnana_db::files::replace(&path, text.as_bytes())) {
+            log::warn!("discovery: couldn't save its state: {e:#}");
+        }
     }
 }
 
@@ -994,8 +997,24 @@ struct State {
     finished_at: Option<SystemTime>,
 }
 
+/// Whether every line of the state file is one this version reads.
+fn state_whole(bytes: &[u8]) -> bool {
+    const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
+    const STARTS: [&str; 5] = ["forget ", "brought ", "dbeaver_workspace ", "place ", "finished_at "];
+    std::str::from_utf8(bytes).is_ok_and(|text| {
+        text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
+    })
+}
+
 fn load_state(dir: &std::path::Path) -> State {
-    let text = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap_or_default();
+    let path = dir.join(STATE_FILE);
+    let bytes = std::fs::read(&path);
+    let whole = match &bytes {
+        Ok(bytes) => state_whole(bytes),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    jnana_db::files::note_read(&path, whole);
+    let text = String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned();
     let mut state = State::default();
     for line in text.lines() {
         match line {

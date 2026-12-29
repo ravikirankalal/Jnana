@@ -10,7 +10,7 @@ mod delimiter;
 mod edits;
 mod table_query;
 
-use compound::Compound;
+use compound::{AtomicBody, Compound};
 pub use edits::{EditColumn, EditPlan, EditStep, RowChange, edit_order, edit_plan};
 pub use table_query::{
     Aggregate, DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, aggregate_query,
@@ -131,6 +131,60 @@ pub struct LexRules {
     pub compound_blocks: bool,
     /// `/* … /* … */ … */` nests (PostgreSQL): a comment ends at its own `*/`.
     pub nested_comments: bool,
+    /// `--` starts a comment only before a space, a control character or the
+    /// end (MySQL: `1--1` is two minuses).
+    pub dash_needs_space: bool,
+    /// A lone carriage return ends a `--` comment (PostgreSQL).
+    pub cr_ends_comment: bool,
+    /// `E'…'` is a string with backslash escapes (PostgreSQL).
+    pub e_strings: bool,
+    /// `BEGIN ATOMIC … END`, a SQL function's body, keeps its `;`
+    /// (PostgreSQL 14+).
+    pub atomic_bodies: bool,
+    /// `"…"` is a name, with no backslash escapes (MySQL's `ANSI_QUOTES`):
+    /// only in [`readings`], the server's setting not being known.
+    pub ansi_quotes: bool,
+    /// The content of `/*! … */` is read as code, its markers as blanks:
+    /// only in [`readings`].
+    pub executable_inline: bool,
+}
+
+/// Every way the server may read text written for `rules`: theirs, and those
+/// of the settings Jnana can't be sure of (MySQL's `NO_BACKSLASH_ESCAPES` and
+/// `ANSI_QUOTES`, PostgreSQL's `standard_conforming_strings` off), and with
+/// MySQL's executable comments run as they stand. Where one of them finds a
+/// write, the statement is judged by it.
+pub(crate) fn readings(text: &str, rules: &LexRules) -> Vec<LexRules> {
+    let mut out = vec![*rules];
+    let mut vary = |applies: bool, change: fn(&mut LexRules)| {
+        if !applies {
+            return;
+        }
+        for mut other in out.clone() {
+            change(&mut other);
+            if !out.contains(&other) {
+                out.push(other);
+            }
+        }
+    };
+    let mysql = rules.executable_comments;
+    vary((mysql || rules.e_strings) && text.contains('\\'), |r| r.backslash_escapes = !r.backslash_escapes);
+    vary(mysql && text.contains('"'), |r| r.ansi_quotes = true);
+    vary(mysql && (text.contains("/*!") || text.contains("/*M!")), |r| r.executable_inline = true);
+    out
+}
+
+/// Whether the `--` at `at` starts a comment by `rules`.
+pub(crate) fn dash_comment(bytes: &[u8], at: usize, rules: &LexRules) -> bool {
+    bytes.get(at) == Some(&b'-')
+        && bytes.get(at + 1) == Some(&b'-')
+        && (!rules.dash_needs_space || bytes.get(at + 2).is_none_or(|b| b.is_ascii_whitespace() || b.is_ascii_control()))
+}
+
+/// The end of the line a comment starting at `from` runs to.
+fn line_comment_end(src: &str, from: usize, rules: &LexRules) -> usize {
+    let end = src[from..].find(|c| c == '\n' || (rules.cr_ends_comment && c == '\r'));
+    end.map_or(src.len(), |p| from + p)
 }
 
 impl LexRules {
@@ -147,6 +201,12 @@ impl LexRules {
         executable_comments: false,
         compound_blocks: false,
         nested_comments: true,
+        dash_needs_space: false,
+        cr_ends_comment: true,
+        e_strings: true,
+        atomic_bodies: true,
+        ansi_quotes: false,
+        executable_inline: false,
     };
 
     /// The rules to read `sql` with when the engine is unknown: backticks
@@ -159,6 +219,16 @@ impl LexRules {
 /// Tokenizes `src`. Never fails: unterminated constructs run to end of input.
 pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
     engine.dialect().tokenize(src)
+}
+
+/// Where the quote of `q'…'` or `nq'…'` starting at `at` is.
+fn q_quote(bytes: &[u8], at: usize) -> Option<usize> {
+    let quote = match bytes.get(at)? {
+        b'q' | b'Q' => at + 1,
+        b'n' | b'N' if matches!(bytes.get(at + 1), Some(b'q' | b'Q')) => at + 2,
+        _ => return None,
+    };
+    (bytes.get(quote) == Some(&b'\'')).then_some(quote)
 }
 
 /// The end of the block comment opening at `start` (past its `*/`; the
@@ -213,9 +283,19 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             }
             tokens.push(Token { kind: TokenKind::Whitespace, start, end: i });
             continue;
-        } else if c == '-' && next == b'-' || c == '#' && rules.hash_comments {
-            i = src[i..].find('\n').map_or(src.len(), |p| i + p);
+        } else if c == '-' && dash_comment(bytes, i, rules) || c == '#' && rules.hash_comments {
+            i = line_comment_end(src, i, rules);
             kind = TokenKind::Comment;
+        } else if rules.executable_inline && (src[i..].starts_with("/*!") || src[i..].starts_with("/*M!")) {
+            // The marker and its version number: blank.
+            i += if next == b'*' && bytes.get(i + 2) == Some(&b'M') { 4 } else { 3 };
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            kind = TokenKind::Whitespace;
+        } else if rules.executable_inline && c == '*' && next == b'/' {
+            i += 2;
+            kind = TokenKind::Whitespace;
         } else if c == '/' && next == b'*' {
             i = block_comment_end(src, i, rules.nested_comments);
             kind = TokenKind::Comment;
@@ -226,11 +306,12 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
         } {
             i += 1;
             kind = TokenKind::SlashLine;
-        } else if (c == 'q' || c == 'Q') && rules.q_quotes && next == b'\'' && i + 2 < src.len() {
-            // Oracle alternative quoting: q'[ ... ]'
-            let open = src[i + 2..].chars().next().unwrap();
+        } else if rules.q_quotes && q_quote(bytes, i).is_some_and(|quote| quote + 1 < src.len()) {
+            // Oracle alternative quoting: q'[ ... ]' and nq'[ ... ]'.
+            let quote = q_quote(bytes, i).unwrap_or(i + 1);
+            let open = src[quote + 1..].chars().next().unwrap();
             let close = match open { '[' => ']', '{' => '}', '(' => ')', '<' => '>', o => o };
-            let body = i + 2 + open.len_utf8();
+            let body = quote + 1 + open.len_utf8();
             let pat = format!("{close}'");
             i = src[body..].find(&pat).map_or(src.len(), |p| body + p + pat.len());
             kind = TokenKind::String;
@@ -239,7 +320,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
                 i += 1;
             }
             i += 1;
-            let backslash_escapes = rules.backslash_escapes || c == 'E' || c == 'e';
+            let backslash_escapes = rules.backslash_escapes || rules.e_strings && (c == 'E' || c == 'e');
             while i < src.len() {
                 let b = bytes[i];
                 if backslash_escapes && b == b'\\' {
@@ -259,8 +340,14 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             kind = TokenKind::String;
         } else if c == '"' || c == '`' && rules.backticks {
             let q = c as u8;
+            // MySQL's "…" is a string, escapes and all, unless ANSI_QUOTES.
+            let escapes = q == b'"' && rules.backticks && rules.backslash_escapes && !rules.ansi_quotes;
             i += 1;
             while i < src.len() {
+                if escapes && bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
                 if bytes[i] == q {
                     if bytes.get(i + 1) == Some(&q) {
                         i += 2;
@@ -327,7 +414,13 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             kind = TokenKind::Semicolon;
         } else if "+-*/<>=!|&%^~:@".contains(c) {
             i += c.len_utf8();
-            while i < src.len() && "+-*/<>=!|&%^~:@".contains(bytes[i] as char) && !(bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-')) {
+            // A comment starting here ends the operator, as the servers read it.
+            while i < src.len()
+                && "+-*/<>=!|&%^~:@".contains(bytes[i] as char)
+                && !dash_comment(bytes, i, rules)
+                && !(bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*'))
+                && !(rules.executable_inline && bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/'))
+            {
                 i += 1;
             }
             kind = TokenKind::Operator;
@@ -505,6 +598,7 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
     let mut last_end = 0;
     // A MySQL compound statement: which of its constructs are still open.
     let mut compound = Compound::default();
+    let mut atomic = AtomicBody::default();
     let flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<std::ops::Range<usize>>| {
         if let Some(s) = start.take() {
             out.push(s..end);
@@ -515,7 +609,7 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
             compound.before_semicolon();
         }
         match t.kind {
-            TokenKind::Semicolon if compound.inside() => {}
+            TokenKind::Semicolon if compound.inside() || atomic.inside() => {}
             // MySQL runs an executable comment (`/*! … */`, `/*M!… */`):
             // it is statement text, not a comment to drop.
             TokenKind::Comment if rules.executable_comments && is_executable_comment(&src[t.start..t.end]) => {}
@@ -526,6 +620,7 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
                 flush(&mut start, last_end, &mut out);
                 lead_words.clear();
                 compound = Compound::default();
+                atomic = AtomicBody::default();
                 last_end = t.end;
                 continue;
             }
@@ -551,6 +646,9 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
         }
         if rules.compound_blocks {
             compound.read(t.kind, &src[t.start..t.end]);
+        }
+        if rules.atomic_bodies {
+            atomic.read(t.kind, &src[t.start..t.end]);
         }
         last_end = t.end;
     }

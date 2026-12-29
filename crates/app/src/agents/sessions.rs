@@ -474,26 +474,41 @@ pub fn file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Sessions {
-    file_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    file_path().map(|p| load_from(&p)).unwrap_or_default()
+}
+
+/// The sessions of the file at `path`: every one that can be read.
+pub fn load_from(path: &std::path::Path) -> Sessions {
+    let bytes = std::fs::read(path);
+    let whole = match &bytes {
+        Ok(bytes) => reads_whole(bytes),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    jnana_db::files::note_read(path, whole);
+    bytes
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .map(|v| Sessions::from_json(&v))
         .unwrap_or_default()
+}
+
+fn reads_whole(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| {
+        v.get("sessions").and_then(Value::as_array).is_some_and(|all| all.len() == Sessions::from_json(&v).list.len())
+    })
 }
 
 /// Saves through a temporary file, so a crash never leaves half a file.
 pub fn save(sessions: &Sessions) {
     let Some(path) = file_path() else { return };
-    let write = || -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&sessions.to_json()).unwrap_or_default())?;
-        std::fs::rename(tmp, &path)
-    };
-    if let Err(e) = write() {
-        log::warn!("agents: couldn't save the sessions: {e}");
+    save_to(sessions, &path);
+}
+
+/// Saves to the file at `path`, keeping first what couldn't be read of it.
+pub fn save_to(sessions: &Sessions, path: &std::path::Path) {
+    let text = serde_json::to_string_pretty(&sessions.to_json()).unwrap_or_default();
+    if let Err(e) = jnana_db::files::save(path, reads_whole, || jnana_db::files::replace(path, text.as_bytes())) {
+        log::warn!("agents: couldn't save the sessions: {e:#}");
     }
 }
 

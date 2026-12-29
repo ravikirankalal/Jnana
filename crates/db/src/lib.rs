@@ -37,6 +37,7 @@ pub mod fmt;
 pub mod found;
 pub mod fuzzy;
 pub mod gate;
+pub mod files;
 pub mod history;
 pub mod import;
 pub mod inspect;

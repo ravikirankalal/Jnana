@@ -35,20 +35,29 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    /// Every setting that can be read; an error when the file is not JSON.
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join(SETTINGS_FILE);
-        match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => {
+                jnana_db::files::note_read(&path, false);
+                return Err(e).with_context(|| format!("reading {}", path.display()));
+            }
+        };
+        let read = jnana_db::files::salvage::<Self>(&bytes);
+        jnana_db::files::note_read(&path, read.as_ref().is_some_and(|(_, whole)| *whole));
+        read.map(|(settings, _)| settings).with_context(|| format!("parsing {}", path.display()))
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
         let mut json = serde_json::to_vec_pretty(self)?;
         json.push(b'\n');
         let path = dir.join(SETTINGS_FILE);
-        crate::fsio::write_atomic(&path, &json).with_context(|| format!("writing {}", path.display()))
+        let reads_whole = |old: &[u8]| serde_json::from_slice::<Self>(old).is_ok();
+        jnana_db::files::save(&path, reads_whole, || crate::fsio::write_atomic(&path, &json))
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     pub fn root(&self) -> PathBuf {

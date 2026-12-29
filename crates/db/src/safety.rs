@@ -202,7 +202,42 @@ pub(crate) fn classify_by(stmt: &str, rules: &LexRules, class: ClassRules) -> St
     if matches!(c, StatementClass::Read | StatementClass::Session) && executable_comment_writes(stmt, rules) {
         return StatementClass::Write;
     }
+    if !c.writes() && hides_a_write(stmt, rules, class) {
+        return StatementClass::Write;
+    }
     c
+}
+
+/// Words a statement that does more than read can start with.
+const VERBS: &[&str] = &[
+    "ALTER", "ANALYZE", "BEGIN", "CALL", "CHECK", "COMMIT", "COPY", "CREATE", "DEALLOCATE", "DELETE", "DO", "DROP",
+    "EXECUTE", "FLUSH", "GRANT", "HANDLER", "INSERT", "KILL", "LOAD", "LOCK", "MERGE", "OPTIMIZE", "PREPARE",
+    "PURGE", "RELEASE", "RENAME", "REPAIR", "REPLACE", "RESET", "REVOKE", "ROLLBACK", "SAVEPOINT", "SELECT", "SET",
+    "START", "TRUNCATE", "UNLOCK", "UPDATE", "USE", "VACUUM", "WITH", "XA",
+];
+
+/// Whether the server may read in `stmt` (one statement as Jnana cut it) a
+/// write that Jnana's own reading doesn't show: under one of the [`sql::readings`]
+/// it is several statements, or its own words say more.
+fn hides_a_write(stmt: &str, rules: &LexRules, class: ClassRules) -> bool {
+    // Another statement takes a `;`; a read turned into a write, an INTO.
+    if !stmt.contains(';') && !stmt.to_ascii_uppercase().contains("INTO") {
+        return false;
+    }
+    sql::readings(stmt, rules).iter().any(|reading| {
+        sql::split_ranges(stmt, reading).into_iter().enumerate().any(|(i, at)| {
+            let piece = &stmt[at];
+            let found = classify_words(piece, reading, class);
+            if i == 0 {
+                return found.writes();
+            }
+            // A further statement the server would run: anything but a read,
+            // session settings and COMMIT included. Words that start no
+            // statement are a syntax error there.
+            found != StatementClass::Read
+                && words_by(piece, reading).first().is_some_and(|w| VERBS.contains(&w.as_str()))
+        })
+    })
 }
 
 fn classify_words(stmt: &str, rules: &LexRules, class: ClassRules) -> StatementClass {

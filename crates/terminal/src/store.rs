@@ -96,7 +96,24 @@ fn path(id: Uuid, cx: &App) -> PathBuf {
 }
 
 pub fn load(id: Uuid, cx: &App) -> Saved {
-    std::fs::read(path(id, cx)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    read(&path(id, cx))
+}
+
+/// What of the saved terminal can be read.
+fn read(path: &std::path::Path) -> Saved {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            jnana_db::files::note_read(path, e.kind() == std::io::ErrorKind::NotFound);
+            return Saved::default();
+        }
+    };
+    if let Ok(saved) = serde_json::from_slice(&bytes) {
+        jnana_db::files::note_read(path, true);
+        return saved;
+    }
+    jnana_db::files::note_read(path, false);
+    jnana_db::files::salvage(&bytes).map(|(saved, _)| saved).unwrap_or_default()
 }
 
 /// Writes the finished blocks (a running one is left out) and the
@@ -124,12 +141,12 @@ pub fn write(path: &std::path::Path, saved: &Saved) {
 
 /// [`write`], saying whether it failed: closing a connection stops on it.
 fn try_write(path: &std::path::Path, saved: &Saved) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(saved).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, path)
+    let bytes = serde_json::to_vec(saved).map_err(std::io::Error::other)?;
+    // Judged by the read at load: parsing a long terminal again on every save
+    // would hold the window up.
+    let reads_whole = |_: &[u8]| jnana_db::files::news_of(path).is_none_or(|news| !news.unread);
+    jnana_db::files::save(path, reads_whole, || jnana_db::files::replace(path, &bytes))
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))
 }
 
 /// Whether terminal `id` was saved with text at its prompt that was not run.

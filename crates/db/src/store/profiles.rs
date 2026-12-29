@@ -199,7 +199,7 @@ impl Store {
 
     /// Hosts used recently, most recent first (see [`RecentHosts`]).
     pub fn load_recent_hosts(&self) -> Result<RecentHosts> {
-        Ok(read_json(&self.recent_hosts_path())?.unwrap_or_default())
+        Ok(read_by_entry(&self.recent_hosts_path())?.unwrap_or_default())
     }
 
     /// Records that `profile` connected (or was saved): its host moves to the
@@ -207,7 +207,7 @@ impl Store {
     pub fn note_recent_host(&self, profile: &ConnectionProfile) -> Result<RecentHosts> {
         let mut recent = self.load_recent_hosts().unwrap_or_default();
         recent.note(profile);
-        write_json(&self.dir, RECENT_HOSTS_FILE, &recent)?;
+        save_json(&self.dir, RECENT_HOSTS_FILE, &recent)?;
         Ok(recent)
     }
 
@@ -216,14 +216,14 @@ impl Store {
     }
 
     /// The kept-both pairs and merge aliases (phase 15a); empty when none
-    /// are saved yet. A file that cannot be parsed is an error, so it is
-    /// never silently overwritten.
+    /// are saved yet: every one that can be read. A file that is not JSON is
+    /// an error; a save keeps a copy of what couldn't be read first.
     pub fn load_links(&self) -> Result<ConnectionLinks> {
-        Ok(read_json(&self.links_path())?.unwrap_or_default())
+        Ok(read_by_entry(&self.links_path())?.unwrap_or_default())
     }
 
     pub fn save_links(&self, links: &ConnectionLinks) -> Result<()> {
-        write_json(&self.dir, LINKS_FILE, links)
+        save_json(&self.dir, LINKS_FILE, links)
     }
 
     /// Reads the links, applies `f` and saves them when they changed.

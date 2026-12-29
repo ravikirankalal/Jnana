@@ -24,6 +24,12 @@ pub(crate) static LEX: LexRules = LexRules {
     executable_comments: false,
     compound_blocks: false,
     nested_comments: false,
+    dash_needs_space: false,
+    cr_ends_comment: false,
+    e_strings: false,
+    atomic_bodies: false,
+    ansi_quotes: false,
+    executable_inline: false,
 };
 
 const CLASS: ClassRules = ClassRules { select_into_writes: false, begin_is_block: true };

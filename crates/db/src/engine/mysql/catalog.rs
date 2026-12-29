@@ -21,11 +21,13 @@ pub(crate) struct MyMeta {
     conn: Mutex<MySqlConnection>,
     /// Whether the server is MariaDB, read once (`SELECT VERSION()`).
     mariadb: std::sync::OnceLock<bool>,
+    /// Set once the session asks for statistics that are not cached.
+    fresh: tokio::sync::OnceCell<()>,
 }
 
 impl MyMeta {
     pub(crate) fn new(conn: MySqlConnection) -> Self {
-        Self { conn: Mutex::new(conn), mariadb: std::sync::OnceLock::new() }
+        Self { conn: Mutex::new(conn), mariadb: std::sync::OnceLock::new(), fresh: tokio::sync::OnceCell::new() }
     }
 
     pub(crate) async fn ping(&self) -> bool {
@@ -36,12 +38,26 @@ impl MyMeta {
         if let Some(&m) = self.mariadb.get() {
             return m;
         }
-        let Ok(rows) = self.meta_query("SELECT VERSION()", tracer).await else { return false };
+        let Ok(rows) = self.send("SELECT VERSION()", tracer).await else { return false };
         let m = rows.first().and_then(|r| r.first().cloned().flatten()).is_some_and(|v| v.to_lowercase().contains("mariadb"));
         *self.mariadb.get_or_init(|| m)
     }
 
     pub(crate) async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
+        // MySQL 8 keeps `information_schema`'s row counts and sizes for a
+        // day: this session, which only reads it, asks for them as they are.
+        // An older server has no such variable and says so once.
+        self.fresh
+            .get_or_init(|| async {
+                if !self.is_mariadb(tracer).await {
+                    let _ = self.send("SET SESSION information_schema_stats_expiry = 0", tracer).await;
+                }
+            })
+            .await;
+        self.send(sql, tracer).await
+    }
+
+    async fn send(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
         let started = Instant::now();
         match sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_all(&mut *self.conn.lock().await).await {
             Ok(rows) => {

@@ -76,7 +76,13 @@ fn join(parent: &str, rest: &str) -> String {
 
 fn read_groups(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
     let (mut groups, mut folded) = (Vec::new(), Vec::new());
-    for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+    let bytes = std::fs::read(path);
+    let whole = match &bytes {
+        Ok(bytes) => groups_whole(bytes),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    jnana_db::files::note_read(path, whole);
+    for line in String::from_utf8_lossy(&bytes.unwrap_or_default()).lines() {
         if let Some(g) = line.strip_prefix("group ").and_then(normalize_group) {
             if !groups.contains(&g) {
                 groups.push(g);
@@ -86,6 +92,12 @@ fn read_groups(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
         }
     }
     (groups, folded)
+}
+
+/// Whether every line of `groups.txt` is one this version reads.
+fn groups_whole(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .is_ok_and(|text| text.lines().all(|l| l.trim().is_empty() || l.starts_with("group ") || l.starts_with("folded ")))
 }
 
 /// The saved connection profiles. One entity, stored as a global.
@@ -646,7 +658,8 @@ impl ProfileStore {
         if self.groups_written.as_ref() == Some(&text) {
             return;
         }
-        match std::fs::create_dir_all(store.dir()).and_then(|_| std::fs::write(store.dir().join(GROUPS_FILE), &text)) {
+        let path = store.dir().join(GROUPS_FILE);
+        match jnana_db::files::save(&path, groups_whole, || jnana_db::files::replace(&path, text.as_bytes())) {
             Ok(()) => {
                 self.groups_written = Some(text);
                 self.told.groups = None;

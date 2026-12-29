@@ -204,7 +204,7 @@ impl Store {
     /// reads as today's default, once: a save keeps that it was seen, so a 13
     /// chosen afterwards stays.
     pub fn load_preferences(&self) -> Result<Preferences> {
-        let mut prefs: Preferences = read_json(&self.preferences_path())?.unwrap_or_default();
+        let mut prefs: Preferences = read_by_entry(&self.preferences_path())?.unwrap_or_default();
         if !prefs.editor_size_moved {
             if prefs.editor_font_size == OLD_EDITOR_FONT_SIZE {
                 prefs.editor_font_size = EDITOR_FONT_SIZE;
@@ -215,7 +215,7 @@ impl Store {
     }
 
     pub fn save_preferences(&self, prefs: &Preferences) -> Result<()> {
-        write_json(&self.dir, PREFERENCES_FILE, prefs)
+        save_json(&self.dir, PREFERENCES_FILE, prefs)
     }
 
     pub fn hint_uses_path(&self) -> PathBuf {
@@ -225,7 +225,7 @@ impl Store {
     /// How often each suggestion key was used; zeros when nothing is saved
     /// or the file can't be read (the counts only shorten hints).
     pub fn hint_uses(&self) -> HintUses {
-        read_json(&self.hint_uses_path()).ok().flatten().unwrap_or_default()
+        read_by_entry(&self.hint_uses_path()).ok().flatten().unwrap_or_default()
     }
 
     /// Counts one use of `key` and returns the new counts. Counting stops
@@ -243,7 +243,7 @@ impl Store {
             HintKey::Tab => uses.tab += 1,
             HintKey::TakeAll => uses.take_all += 1,
         }
-        write_json(&self.dir, HINT_USES_FILE, &uses)?;
+        save_json(&self.dir, HINT_USES_FILE, &uses)?;
         Ok(uses)
     }
 }

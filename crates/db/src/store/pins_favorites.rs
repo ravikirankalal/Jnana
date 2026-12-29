@@ -293,24 +293,25 @@ impl Store {
 
     /// Remembered column pins, or none when nothing is saved yet.
     pub fn load_column_pins(&self) -> Result<ColumnPins> {
-        Ok(read_json(&self.column_pins_path())?.unwrap_or_default())
+        Ok(read_by_entry(&self.column_pins_path())?.unwrap_or_default())
     }
 
     pub fn save_column_pins(&self, pins: &ColumnPins) -> Result<()> {
-        write_json(&self.dir, COLUMN_PINS_FILE, pins)
+        save_json(&self.dir, COLUMN_PINS_FILE, pins)
     }
 
     pub fn favorites_path(&self) -> PathBuf {
         self.dir.join(FAVORITES_FILE)
     }
 
-    /// Favorite tables, or none when nothing is saved yet. A file that cannot
-    /// be parsed is an error; callers treat it as no favorites.
+    /// Favorite tables, or none when nothing is saved yet: every one that can
+    /// be read. A file that is not JSON is an error; callers treat it as no
+    /// favorites, and a save keeps a copy of it first.
     pub fn load_favorites(&self) -> Result<FavoriteTables> {
-        Ok(read_json(&self.favorites_path())?.unwrap_or_default())
+        Ok(read_by_entry(&self.favorites_path())?.unwrap_or_default())
     }
 
     pub fn save_favorites(&self, favorites: &FavoriteTables) -> Result<()> {
-        write_json(&self.dir, FAVORITES_FILE, favorites)
+        save_json(&self.dir, FAVORITES_FILE, favorites)
     }
 }

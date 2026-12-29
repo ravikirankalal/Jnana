@@ -288,9 +288,16 @@ impl RecentViews {
 
     /// Loads the file in `dir`; a missing or unreadable file is empty.
     pub fn load(dir: &Path) -> Self {
-        std::fs::read_to_string(path(dir))
+        let file = path(dir);
+        let bytes = std::fs::read(&file);
+        let whole = match &bytes {
+            Ok(bytes) => reads_whole(bytes),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        jnana_db::files::note_read(&file, whole);
+        bytes
             .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .map(|v| Self::from_json(&v))
             .unwrap_or_default()
     }
@@ -298,14 +305,22 @@ impl RecentViews {
     /// Saves the file in `dir` (written beside, then renamed into place).
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(&self.to_json()).map_err(std::io::Error::other)?;
-        let tmp = dir.join(format!("{FILE_NAME}.tmp"));
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(tmp, path(dir))
+        let file = path(dir);
+        jnana_db::files::save(&file, reads_whole, || jnana_db::files::replace(&file, text.as_bytes()))
+            .map_err(|e| std::io::Error::other(format!("{e:#}")))
     }
 }
 
 fn path(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
+}
+
+/// Whether every view in the file is one this version reads.
+fn reads_whole(bytes: &[u8]) -> bool {
+    let Ok(file) = serde_json::from_slice::<Value>(bytes) else { return false };
+    file.get("tables").and_then(Value::as_object).is_some_and(|tables| {
+        tables.values().all(|list| list.as_array().is_some_and(|views| views.iter().all(|v| TableView::from_json(v).is_some())))
+    })
 }
 
 /// Every table's views in the app, loaded from the settings folder on first
