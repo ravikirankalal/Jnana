@@ -109,7 +109,7 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 | 3 | 2 | New connection | all | Test tunnel is half hidden until you scroll | rough edge | open |
 | 4 | 7 | Accessibility | all | Some menu buttons and close buttons have no name or can't be pressed by VoiceOver | rough edge | open |
 | 5 | 2 | Quit | all | Quitting with uncommitted changes doesn't offer Commit | rough edge | open |
-| 6 | read | Safety | MySQL, MariaDB | `--` without a space after it is taken for a comment: `SELECT 1--1; DELETE …` counts as one read | runs unasked | being confirmed |
+| 6 | read, 1 | Safety | MySQL, MariaDB | `--` without a space after it was taken for a comment and cut before sending: `DELETE … WHERE v = 2--1` deleted the row with 2, without a question. Confirmed on real servers, in alpha.26 and before | loses data | fixed, to be tested |
 | 7 | read | Queries | MySQL, MariaDB | Every session gets PIPES_AS_CONCAT: `\|\|` means something else than on the server | untrue | being confirmed |
 | 8 | read | Time zones | PostgreSQL, MySQL, MariaDB | Every session is set to UTC, while the form says "Server's" | untrue | being confirmed, needs a decision |
 | 9 | read | Transactions | MySQL, MariaDB | CREATE/DROP TEMPORARY TABLE is told as a commit; ANALYZE and the like commit without being told | untrue | being confirmed |
