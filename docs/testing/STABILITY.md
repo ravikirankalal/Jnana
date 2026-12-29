@@ -147,5 +147,6 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 | 22 | first use | Search | all | Files in other encodings, in use, huge, more than 500 connections, slow places, sockets, container names: found wrongly or lost without a word | untrue | being fixed |
 | 23 | first use | Addresses | all | Common addresses taken for Oracle or refused | rough edge | being fixed |
 | 24 | first use | First page and form | all | Eight places where a newcomer hesitates or misreads | rough edge | being fixed |
+| 26 | read | Agents | all | Agent steps (`agent_steps.rs`) grow without limit: a cap needs rows identified by something other than their position, which many places, some async, use today | slow | open |
 | 25 | first use | Start | all | No message when the window can't open; no scratch tab and no reason when the data folder can't be written; ~/Documents read before it's needed | fails | open |
 | 18 | read | Words and keys | all | Six choices: trying again, the results panel, showing rows and schema, looking for databases, stopping a connect, ⇧F10 | rough edge | needs a decision |
