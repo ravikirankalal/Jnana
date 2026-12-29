@@ -151,6 +151,10 @@ pub(super) fn show(file: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Re
     cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.show_agent_file(file, window, cx))).map_err(window_gone)
 }
 
+/// The strip over a tab, and over a file, an agent works in.
+const IN_TAB: &str = jnana_ui::system_keys("is working in this tab with you. Its edits are undone with ⌘Z.", "is working in this tab with you. Its edits are undone with Ctrl+Z.");
+const IN_FILE: &str = jnana_ui::system_keys("is working in this file with you. Its edits are undone with ⌘Z.", "is working in this file with you. Its edits are undone with Ctrl+Z.");
+
 /// The file's connection was closed or removed.
 fn file_connection_gone() -> AgentError {
     err(Code::Disconnected, "the file's connection is gone")
@@ -221,7 +225,7 @@ use naming::name_author;
 pub(super) fn calm_strip(client: ClientId, file: &Entity<QueryTab>, step: u32, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let Some(agent) = Hub::global(cx).read(cx).agent_label(client) else { return };
-        file.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), "is working in this file with you. Its edits are undone with ⌘Z.")), cx));
+        file.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), IN_FILE)), cx));
     });
 }
 
@@ -468,7 +472,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     show(&file, t, cx)?;
     let name = cx.update(|cx| name_of(&file, cx));
     let what = if end < start { format!("Inserted at line {start} of {name}") } else if start == end { format!("Edited line {start} of {name}") } else { format!("Edited lines {start}–{end} of {name}") };
-    let (step, ix) = begin_step(client, &file, &what, &reason, "is editing this file with you. ⌘Z undoes its edit.", AgentState::Working("Editing a file".into()), cx)?;
+    let (step, ix) = begin_step(client, &file, &what, &reason, jnana_ui::system_keys("is editing this file with you. ⌘Z undoes its edit.", "is editing this file with you. Ctrl+Z undoes its edit."), AgentState::Working("Editing a file".into()), cx)?;
     // The lines come into view, selected, before they change.
     cx.update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.reveal_lines(start, end.max(start), window, cx))).map_err(window_gone)?;
     sleep(cx, LOOK).await;
@@ -581,11 +585,11 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     show(&file, t, cx)?;
     let name = cx.update(|cx| name_of(&file, cx));
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
-    let (step, ix) = begin_step(client, &file, &format!("Saved {name}"), &reason, "is working in this file with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;
+    let (step, ix) = begin_step(client, &file, &format!("Saved {name}"), &reason, IN_FILE, AgentState::Idle, cx)?;
     let outcome = cx.update(|cx| file.update(cx, |f, cx| f.save_now(cx)));
     let (saved, error) = match outcome {
         SaveOutcome::Saved | SaveOutcome::NothingToSave => (true, None),
-        SaveOutcome::NeedsLocation => (false, Some("the tab has no file yet; the user saves it with ⌘S".to_string())),
+        SaveOutcome::NeedsLocation => (false, Some(jnana_ui::system_keys("the tab has no file yet; the user saves it with ⌘S", "the tab has no file yet; the user saves it with Ctrl+S").to_string())),
         SaveOutcome::Failed(e) => (false, Some(e)),
     };
     finish(&file, ix, Some(if saved { "saved".into() } else { "not saved".into() }), cx);
@@ -713,7 +717,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_file",
-            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name: one for each statement in text (a list for several); Jnana writes it above the query and names any you leave out. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which. saving: autosave's write is pending; unsaved stays true until it lands.",
+            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one undo takes it back, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name: one for each statement in text (a list for several); Jnana writes it above the query and names any you leave out. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which. saving: autosave's write is pending; unsaved stays true until it lands.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "text": { "type": "string" }, "name": super::names::schema(), "reason": reason,
                 "expect_version": { "type": "string", "description": "The version (from read_file) your line numbers come from: refused (bad_args) if the text changed since, so read it again. The answer gives the new version, written (exactly what is there now), added (its lines) and name_lines_added (Jnana's -- jnana: lines among them). Your text is kept as sent: a statement that shares a line with the one before gets no name line." },
@@ -733,7 +737,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "release_file",
-            "description": "Gives a file tab you opened or adopted (the user's scratch, say) back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip gives way to \"Yours · {you} released this file at 15:20. Its edits stay; undo them with ⌘Z.\", the release is a step in Activity (step in the answer), and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
+            "description": "Gives a file tab you opened or adopted (the user's scratch, say) back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip gives way to \"Yours · {you} released this file at 15:20. Its edits stay; undo them with {the undo key}.\", the release is a step in Activity (step in the answer), and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
             "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason }, "required": ["file"] },
         }),
         json!({

@@ -238,7 +238,7 @@ impl TerminalTab {
         if let Some(path) = spool.filter(|_| writes_spool)
             && let Err(e) = files::append_output(&path, &text)
         {
-            self.push_lines(id, vec![Line::new(LineKind::Error, format!("Couldn’t write to {}: {e}", path.display()))], Mark::Ok, cx);
+            self.push_lines(id, vec![Line::new(LineKind::Error, format!("Couldn’t write to {}: {}", path.display(), jnana_ui::io_words(&e)))], Mark::Ok, cx);
         }
         self.last_run = Some((mark, elapsed, now));
         // Once, at the end: its end state and its time (ER5).

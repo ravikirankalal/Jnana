@@ -801,6 +801,32 @@ fn a_table_read_is_sent_again_only_once(cx: &mut TestAppContext) {
     assert_eq!(runs(&tab, &mut vcx), 2);
 }
 
+#[gpui_kit::test]
+fn a_table_that_could_not_be_loaded_says_so_on_the_edit_button(cx: &mut TestAppContext) {
+    setup(cx);
+    let profile = ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                    tab.simulate(std::rc::Rc::new(|script: &str, _, _| {
+                        Some(jnana_db::Gated::Ran(super::test_support::failed(0, script, "permission denied for table users")))
+                    }));
+                    tab
+                })
+            })
+        })
+        .expect("open the test window");
+    let vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+    let said = controls.read_with(&vcx, |c, cx| c.edit_availability(cx));
+    assert_eq!(said, crate::table_query::EditAvailability::Disabled("public.users couldn’t be loaded, so its rows can’t be edited.".into()));
+}
+
 /// ⌘Z (Ctrl elsewhere).
 const UNDO: &str = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
 

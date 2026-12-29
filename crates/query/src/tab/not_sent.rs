@@ -530,6 +530,7 @@ pub(crate) fn transaction_ended(ending: TxnEnding, title: &str, held: &crate::tx
         // The size is unknown, and only the size: what happened is certain.
         // No zero stands in for a number Jnana does not have.
         (_, None) => "Its writes are undone. Jnana couldn’t count them; check the data before you run anything again.".to_string(),
+        (_, Some((0, _))) => String::new(),
         (_, Some((1, rows))) => format!("Its write ({}) is undone.", rows_label(rows)),
         (_, Some((n, rows))) => format!("Its {n} writes ({}) are undone.", rows_label(rows)),
     };

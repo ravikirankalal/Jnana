@@ -80,22 +80,26 @@ impl LostStrip {
                 } else {
                     ""
                 };
+                let with = match writes {
+                    0 => String::new(),
+                    n => format!(", with its {} ({})", messages::plural(*n as u64, "write"), messages::plural(*rows, "row")),
+                };
                 (
                     format!("Transaction {id} may or may not be committed."),
-                    format!(
-                        "{name} lost its session at {at} while COMMIT ran, with its {} ({}). Check the data before you redo any of it.{then}",
-                        messages::plural(*writes as u64, "write"),
-                        messages::plural(*rows, "row")
-                    ),
+                    format!("{name} lost its session at {at} while COMMIT ran{with}. Check the data before you redo any of it.{then}"),
                 )
             }
             LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, run_since, .. } => {
-                let undone = format!(
-                    "its {} ({}) {} undone",
-                    messages::plural(*writes as u64, "write"),
-                    messages::plural(*rows, "row"),
-                    if *writes == 1 { "is" } else { "are" }
-                );
+                // With no writes there is nothing to say was undone.
+                let undone = match writes {
+                    0 => String::new(),
+                    n => format!(
+                        ", so its {} ({}) {} undone",
+                        messages::plural(*n as u64, "write"),
+                        messages::plural(*rows, "row"),
+                        if *n == 1 { "is" } else { "are" }
+                    ),
+                };
                 let then = if *run_since {
                     ""
                 } else if *reconnected {
@@ -106,7 +110,7 @@ impl LostStrip {
                     " Jnana is reconnecting."
                 };
                 let when = if *manual && !*reconnected { String::new() } else { format!(" at {at}") };
-                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}.{then}"))
+                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}{undone}.{then}"))
             }
             LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production, .. } => {
                 let who = if *production { "Production".to_string() } else { name.clone() };
@@ -393,12 +397,17 @@ impl QueryTab {
     }
 
     /// Whether a lost session was replaced without the user's Reconnect:
-    /// not on a Manual profile, nor when the reconnect failed.
+    /// not on a Manual profile, nor when the reconnect failed, nor on a
+    /// connection that is no longer there (nothing connects one for this).
     pub(super) fn reconnects_itself(&self, cx: &Context<Self>) -> bool {
+        let Some(id) = self.connection(cx) else { return false };
         let registry = ConnectionRegistry::global(cx).read(cx);
-        let manual = self.connection(cx).and_then(|id| registry.profile(id)).is_some_and(|p| p.reconnect == ReconnectMode::Manual);
-        let link = self.session_key_or_primary(cx).and_then(|key| registry.user_session(key)).map(|s| s.snapshot().link);
-        !manual && !matches!(link, Some(jnana_db::Link::Lost | jnana_db::Link::Closed))
+        let manual = registry.profile(id).is_some_and(|p| p.reconnect == ReconnectMode::Manual);
+        let lost = self.session_key_or_primary(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
+        let live = registry.connection(id).is_some();
+        #[cfg(any(test, feature = "test-support"))]
+        let live = live || self.simulated.is_some();
+        live && !manual && !lost
     }
 
     /// Why the tab's session ended, when one of its server sessions did.

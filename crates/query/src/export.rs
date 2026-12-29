@@ -75,7 +75,7 @@ pub(crate) fn part_of(path: &Path) -> (PathBuf, PathBuf) {
 pub(crate) fn write_whole(path: &Path, temp: &Path, bytes: &[u8]) -> Result<(), String> {
     let there = std::fs::metadata(path).ok();
     if there.as_ref().is_some_and(|m| !m.is_file() && !m.is_dir()) {
-        return std::fs::write(path, bytes).map_err(|e| e.to_string());
+        return std::fs::write(path, bytes).map_err(|e| jnana_ui::io_words(&e));
     }
     let written = (|| -> std::io::Result<()> {
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(temp)?;
@@ -88,8 +88,8 @@ pub(crate) fn write_whole(path: &Path, temp: &Path, bytes: &[u8]) -> Result<(), 
         std::fs::rename(temp, path)
     })();
     written.map_err(|e| match std::fs::remove_file(temp) {
-        Err(left) if left.kind() != std::io::ErrorKind::NotFound => format!("{e}. A part of it is left at {}", temp.display()),
-        _ => e.to_string(),
+        Err(left) if left.kind() != std::io::ErrorKind::NotFound => format!("{}. A part of it is left at {}", jnana_ui::io_words(&e), temp.display()),
+        _ => jnana_ui::io_words(&e),
     })
 }
 

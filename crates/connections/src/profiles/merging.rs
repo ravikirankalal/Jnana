@@ -350,7 +350,7 @@ impl ProfileStore {
 
     fn save_links(&mut self) {
         let Some(store) = &self.store else { return };
-        self.told.links = store.save_links(&self.links).err().map(|e| format!("Couldn’t save connection links: {e}").into());
+        self.told.links = store.save_links(&self.links).err().map(|e| format!("Couldn’t save connection links: {}", jnana_ui::error_words(&e)).into());
         self.compose();
     }
 }

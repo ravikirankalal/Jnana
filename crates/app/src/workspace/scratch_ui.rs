@@ -63,7 +63,7 @@ impl Workspace {
             return;
         }
         if !tabs.is_empty() {
-            self.show_note(&format!("The scratch file couldn’t be made: {why}."), window, cx);
+            self.show_note(&format!("The scratch file couldn’t be made: {}.", jnana_ui::io_words(why)), window, cx);
             return;
         }
         self.add_query_tab(connection, String::new(), false, window, cx);

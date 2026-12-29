@@ -959,7 +959,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "history_search",
-            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it (user, agent, assisted, jnana) and the query's name.",
+            "description": "Searches the history you share with the user in a terminal (its history search), newest first, each with who ran it (user, agent, assisted, jnana) and the query's name.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

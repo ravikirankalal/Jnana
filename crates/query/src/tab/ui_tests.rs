@@ -460,6 +460,22 @@ fn a_header_for_a_table_that_is_gone_opens_a_query_tab(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_comment_names_a_tab_whose_file_jnana_named(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- monthly sales");
+    cx.run_until_parked();
+    // A later edit, with the file made and never run.
+    cx.simulate_input("\nSELECT 1;");
+    cx.run_until_parked();
+    tab.read_with(cx, |t, _| {
+        assert!(t.needs_name(), "Jnana chose the file's name");
+        assert_eq!(t.title().as_ref(), "monthly sales");
+    });
+}
+
+#[gpui_kit::test]
 fn a_script_jnana_named_asks_for_its_name_and_renaming_moves_pending_text(cx: &mut TestAppContext) {
     let conn = Uuid::new_v4();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));

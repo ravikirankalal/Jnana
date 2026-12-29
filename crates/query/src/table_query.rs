@@ -217,6 +217,8 @@ pub struct ResultsControls {
     last_counted: TableQuery,
 /// `applied` was sent and nothing has refused, cancelled or failed it.
     ran: bool,
+    /// The last table query sent was refused, cancelled or failed.
+    load_failed: bool,
     /// A table tab's query line shows all of its lines.
     query_open: bool,
     /// The table query's SQL, kept until the query changes (the block is
@@ -308,6 +310,7 @@ impl ResultsControls {
             applied: TableQuery::default(),
             last_counted: TableQuery::default(),
             ran: false,
+            load_failed: false,
             query_open: false,
             sql_shown: None,
             edits: Default::default(),
@@ -386,6 +389,7 @@ impl ResultsControls {
         }
         self.applied = self.query.clone();
         self.ran = true;
+        self.load_failed = false;
         cx.notify();
     }
 
@@ -393,6 +397,7 @@ impl ResultsControls {
     /// keeps its "not yet run" dot.
     pub(crate) fn table_run_failed(&mut self, cx: &mut Context<Self>) {
         self.ran = false;
+        self.load_failed = true;
         cx.notify();
     }
 
@@ -419,6 +424,7 @@ impl ResultsControls {
         self.applied = TableQuery::default();
         self.seen_query();
         self.ran = false;
+        self.load_failed = false;
         self.sql_shown = None;
         self.meta = TableMeta::Unknown;
         self.hear_follows(cx);

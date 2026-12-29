@@ -149,6 +149,13 @@ impl ResultsControls {
         if let Some(reason) = self.connection.and_then(|id| read_only_reason(id, cx)) {
             return EditAvailability::Disabled(reason.into());
         }
+        // Nothing on screen to edit: that comes before anything about the
+        // table, whose columns a failed load may not even find.
+        let empty = self.grid().is_none();
+        if empty && self.load_failed {
+            return EditAvailability::Disabled(format!("{name} couldn’t be loaded, so its rows can’t be edited.").into());
+        }
+        let not_loaded = || EditAvailability::Disabled(format!("{name} isn’t loaded, so its rows can’t be edited yet.").into());
         // Counts per value are not rows (Q22-4).
         if let Some(group) = &self.applied.group {
             return EditAvailability::Disabled(format!("Grouped by {group}: double-click a group to edit its rows.").into());
@@ -160,15 +167,14 @@ impl ResultsControls {
             TableMeta::Ready { keys, .. } if keys.is_empty() => {
                 EditAvailability::Disabled(format!("{name} has no primary key, so rows can’t be edited safely.").into())
             }
+            TableMeta::Ready { .. } if empty => not_loaded(),
             TableMeta::Ready { .. } if self.key_columns(cx).is_none() => EditAvailability::Disabled(
                 format!("The results don’t include every primary key column of {name}.").into(),
             ),
             TableMeta::Ready { .. } => EditAvailability::Enabled,
             TableMeta::Failed(e) => EditAvailability::Disabled(format!("Couldn’t read the columns of {name}: {e}").into()),
             // Nothing came to check: said so, not "Checking…" for good.
-            TableMeta::Unknown if self.shown.is_none() && !self.edits.reading => {
-                EditAvailability::Disabled(format!("{name} isn’t loaded, so its rows can’t be edited yet.").into())
-            }
+            TableMeta::Unknown if empty && !self.edits.reading => not_loaded(),
             TableMeta::Unknown | TableMeta::Loading => {
                 EditAvailability::Disabled(format!("Checking whether {name} can be edited…").into())
             }

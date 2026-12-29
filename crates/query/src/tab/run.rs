@@ -407,6 +407,9 @@ impl QueryTab {
                 this.in_stop(stop, cx, |this, cx| {
                     let unsent = ended.is_err();
                     let unsent = unsent && this.running.as_ref().is_some_and(|r| !r.cancelling) && this.left.is_none();
+                    // A table's own read whose connection was closed under it
+                    // (a reconnect) is sent again as the run ends.
+                    this.table_unread |= unsent && relaunch.kind == RunKind::Table && this.run_by.is_none();
                     this.finish_gated(ended.unwrap_or(Gated::Ran(())), relaunch, window, cx);
                     if unsent {
                         this.say_never_sent(cx);

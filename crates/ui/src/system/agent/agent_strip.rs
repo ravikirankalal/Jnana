@@ -25,7 +25,7 @@ use crate::AgentChip;
 
 /// The strip after a release, in words.
 pub fn released_text(agent: &str, at: &str) -> String {
-    format!("{agent} released this file at {at}. Its edits stay; undo them with ⌘Z.")
+    format!("{agent} released this file at {at}. Its edits stay; undo them with {}.", crate::system_keys("⌘Z", "Ctrl+Z"))
 }
 
 #[derive(IntoElement)]
@@ -235,7 +235,8 @@ mod tests {
         let window = harness::mount(cx, |_, _| AgentStrip::released("query-agent", "Claude Code", "15:20").into_any_element());
         harness::look(cx, window, |window, _| {
             assert!(window.try_find("query-agent-released").is_some() && window.try_find("query-agent-strip").is_none());
-            assert_eq!(harness::labels(window), ["Yours", "Claude Code released this file at 15:20. Its edits stay; undo them with ⌘Z."]);
+            let undo = crate::system_keys("⌘Z", "Ctrl+Z");
+            assert_eq!(harness::labels(window), ["Yours".to_string(), format!("Claude Code released this file at 15:20. Its edits stay; undo them with {undo}.")]);
         });
     }
 }

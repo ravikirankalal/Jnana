@@ -228,7 +228,7 @@ impl TerminalTab {
         };
         let button = button
             .pressed(self.sheet.is_some())
-            .tooltip_lines(tip_title.clone(), [SharedString::from("also ⌘K → Terminal settings")])
+            .tooltip_lines(tip_title.clone(), [SharedString::from(jnana_ui::system_keys("also ⌘K → Terminal settings", "also Ctrl+K → Terminal settings"))])
             .named(tip_title)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         let button = if short.is_empty() { button } else { button.badge(short) };

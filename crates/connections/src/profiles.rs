@@ -695,7 +695,7 @@ impl ProfileStore {
                 self.groups_written = Some(text);
                 self.told.groups = None;
             }
-            Err(e) => self.told.groups = Some(format!("Couldn’t save groups: {e}").into()),
+            Err(e) => self.told.groups = Some(format!("Couldn’t save groups: {}", jnana_ui::error_words(&e)).into()),
         }
         self.compose();
     }
@@ -805,7 +805,7 @@ impl ProfileStore {
             // The file couldn't be read (the keychain never fails a load):
             // as before, the error shows and the list is what was read.
             Err(e) => {
-                let why = format!("Couldn’t read saved connections: {e:#}");
+                let why = format!("Couldn’t read saved connections: {}", jnana_ui::error_words(&e));
                 self.load_error = Some(why.clone());
                 self.told.connections = Some(why.into());
             }

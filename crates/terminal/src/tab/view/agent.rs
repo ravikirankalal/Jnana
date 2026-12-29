@@ -63,7 +63,7 @@ impl TerminalTab {
                 .pl_3()
                 .items_center()
                 .text_color(theme.muted_foreground)
-                .child(div().px(rems(0.2667)).border_1().border_color(theme.border).rounded(theme.radius).child("⌃R"))
+                .child(div().px(rems(0.2667)).border_1().border_color(theme.border).rounded(theme.radius).child(jnana_ui::system_keys("⌃R", "Ctrl+R")))
                 .child(format!("from history · {}", by.label(&name)))
         });
         let waits = self.collab.approval.is_some();

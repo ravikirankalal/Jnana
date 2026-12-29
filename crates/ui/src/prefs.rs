@@ -145,7 +145,7 @@ impl AppPrefs {
         if let Some(store) = &self.store
             && let Err(e) = store.save_preferences(&self.prefs)
         {
-            self.load_error = Some(format!("Couldn’t save preferences: {e:#}"));
+            self.load_error = Some(format!("Couldn’t save preferences: {}", crate::error_words(&e)));
         }
     }
 }

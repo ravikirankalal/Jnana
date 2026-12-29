@@ -474,7 +474,7 @@ impl Workspace {
                 None
             } else {
                 let name = tab.custom_title().map(|n| n.to_string());
-                Some(restore::drafts::write(id, &text, name.as_deref(), cx).map_err(|e| format!("The text of {title} couldn\u{2019}t be saved ({e})."))?)
+                Some(restore::drafts::write(id, &text, name.as_deref(), cx).map_err(|e| format!("The text of {title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e)))?)
             };
             let old = match new {
                 Some(path) => self.leave_drafts.insert(q.entity_id(), path),
@@ -486,7 +486,7 @@ impl Workspace {
         }
         for terminal in self.terminals_of(id) {
             let title = self.bar_title_of(&terminal, cx);
-            terminal.update(cx, |t, cx| t.keep_saved(cx)).map_err(|e| format!("{title} couldn\u{2019}t be saved ({e})."))?;
+            terminal.update(cx, |t, cx| t.keep_saved(cx)).map_err(|e| format!("{title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e)))?;
         }
         Ok(())
     }

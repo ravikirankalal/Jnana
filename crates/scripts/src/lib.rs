@@ -392,7 +392,7 @@ pub(crate) fn rename_entry(from: &Path, name: &str) -> Result<PathBuf, String> {
     if to.exists() && !case_only {
         return Err(format!("“{name}” already exists in this folder."));
     }
-    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t rename: {e}"))?;
+    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t rename: {}", jnana_ui::io_words(&e)))?;
     // What Jnana knew of the file is now true of its new path.
     move_contents(from, &to);
     Ok(to)
@@ -416,7 +416,7 @@ pub fn move_script(from: &Path, to_dir: &Path) -> Result<PathBuf, String> {
     if to.exists() {
         return Err(format!("“{shown}” already exists in that folder."));
     }
-    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t move it: {e}"))?;
+    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t move it: {}", jnana_ui::io_words(&e)))?;
     // What Jnana knew of the file is now true of its new path.
     move_contents(from, &to);
     Ok(to)

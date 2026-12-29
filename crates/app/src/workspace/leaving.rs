@@ -334,7 +334,7 @@ impl Workspace {
                 ends.push((format!("{} not run, in {}", changes(kept), t.title()), if kept == 1 { "It is discarded." } else { "They are discarded." }));
             }
             if ran > 0 || kept == 0 {
-                let what = if ran > 0 { format!("{} ran but not committed, in {}", changes(ran), t.title()) } else { format!("Changes not committed, in {}", t.title()) };
+                let what = if ran > 0 { format!("{} ran but {} committed, in {}", changes(ran), if ran == 1 { "isn’t" } else { "aren’t" }, t.title()) } else { format!("Changes not committed, in {}", t.title()) };
                 ends.push((what, if ran == 1 { "It rolls back." } else { "They roll back." }));
             }
         }

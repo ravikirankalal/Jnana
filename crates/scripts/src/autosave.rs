@@ -227,7 +227,7 @@ fn describe_error(e: &std::io::Error) -> String {
         NotFound => "The folder no longer exists".into(),
         StorageFull => "The disk is full".into(),
         ReadOnlyFilesystem => "The disk is read-only".into(),
-        _ => e.to_string(),
+        _ => jnana_ui::io_words(e),
     }
 }
 

@@ -440,7 +440,7 @@ impl Render for HistorySearch {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child("↵ put the SQL at the prompt")
-                    .child("⌃R older matches")
+                    .child(jnana_ui::system_keys("⌃R older matches", "Ctrl+R older matches"))
                     .child("Esc back"),
             )
     }

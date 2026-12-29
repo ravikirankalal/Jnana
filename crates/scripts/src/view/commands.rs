@@ -103,7 +103,7 @@ impl ScriptsView {
                     self.refresh_folder(dir, cx);
                 }
             }
-            Err(e) => fail(window, cx, format!("Couldn’t duplicate {}: {e}", file_name(path))),
+            Err(e) => fail(window, cx, format!("Couldn’t duplicate {}: {}", file_name(path), jnana_ui::io_words(&e))),
         }
     }
 
@@ -262,7 +262,7 @@ impl ScriptsView {
                 .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map(|_| ())),
         };
         if let Err(e) = result {
-            return Err(format!("Couldn’t create it: {e}").into());
+            return Err(format!("Couldn’t create it: {}", jnana_ui::io_words(&e)).into());
         }
         self.scripts.update(cx, |s, cx| s.use_folder(&to, cx));
         if let Some(conn) = self.connection {

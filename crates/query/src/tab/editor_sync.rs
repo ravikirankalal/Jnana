@@ -30,13 +30,19 @@ impl QueryTab {
         if let Some(name) = self.title_from_name() {
             return name;
         }
-        // A script is named after its file.
-        if let Some(name) = self.file.as_ref().and_then(|f| f.file_name()) {
+        // A script is named after its file, unless the name is only the one
+        // Jnana gave it (`Query 6.sql`): then the text's own comment comes
+        // first, as before there was a file, and as after a restart.
+        let file_name = self.file.as_ref().and_then(|f| f.file_name());
+        if !self.needs_name()
+            && let Some(name) = file_name.clone()
+        {
             return name;
         }
-        derive_title(&self.editor.read(cx).value())
-            .unwrap_or_else(|| format!("Query {}", self.number))
-            .into()
+        if let Some(comment) = derive_title(&self.editor.read(cx).value()) {
+            return comment.into();
+        }
+        file_name.unwrap_or_else(|| format!("Query {}", self.number).into())
     }
 
     pub(super) fn update_title(&mut self, cx: &mut Context<Self>) {
