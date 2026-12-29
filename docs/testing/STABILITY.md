@@ -73,3 +73,16 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 | 3 | 2 | New connection | all | Test tunnel is half hidden until you scroll | rough edge | open |
 | 4 | 7 | Accessibility | all | Some menu buttons and close buttons have no name or can't be pressed by VoiceOver | rough edge | open |
 | 5 | 2 | Quit | all | Quitting with uncommitted changes doesn't offer Commit | rough edge | open |
+| 6 | read | Safety | MySQL, MariaDB | `--` without a space after it is taken for a comment: `SELECT 1--1; DELETE …` counts as one read | runs unasked | being confirmed |
+| 7 | read | Queries | MySQL, MariaDB | Every session gets PIPES_AS_CONCAT: `\|\|` means something else than on the server | untrue | being confirmed |
+| 8 | read | Time zones | PostgreSQL, MySQL, MariaDB | Every session is set to UTC, while the form says "Server's" | untrue | being confirmed, needs a decision |
+| 9 | read | Transactions | MySQL, MariaDB | CREATE/DROP TEMPORARY TABLE is told as a commit; ANALYZE and the like commit without being told | untrue | being confirmed |
+| 10 | read | Timeout | MySQL | The statement timeout stops only SELECT | untrue | being confirmed |
+| 11 | read | Sign-in | MySQL 8+ | caching_sha2_password without TLS fails; MariaDB's ed25519 and parsec too | fails | being confirmed |
+| 12 | read | Other | per database | Stale row counts (MySQL 8+), BEGIN ATOMIC split (PostgreSQL 14+), large values cut (Oracle, MySQL, MariaDB), no error position (all but PostgreSQL), cancel told as done (MySQL), escaped quotes in Edit schema (MySQL) | mixed | being confirmed |
+| 13 | read | Frozen server | all | No time limit on quitting with open edits, COMMIT and ROLLBACK, catalog reads, the steps after sign-in, reconnecting, closing | hangs | being fixed |
+| 14 | read | Large results | all | Sort, find and Raw work again over all rows with each arriving part, and on the main thread | slow | open |
+| 15 | read | Terminal | all | Saves copy every block after each statement; blocks and `\watch` grow without limit; ten redraws a second while a statement runs | slow | open |
+| 16 | read | ⌘K and ⌃R | all | History is read from disk while opening and on every key | slow | open |
+| 17 | read | Words and looks | all | 15 inconsistencies in words, icons, hand-drawn states and the shortcut list | rough edge | being fixed |
+| 18 | read | Words and keys | all | Six choices: trying again, the results panel, showing rows and schema, looking for databases, stopping a connect, ⇧F10 | rough edge | needs a decision |
