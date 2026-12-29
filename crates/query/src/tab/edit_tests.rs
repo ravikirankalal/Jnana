@@ -710,7 +710,7 @@ fn a_statement_waiting_for_a_lock_is_said_and_stop_keeps_the_values(cx: &mut Tes
     db.release_all();
     vcx.run_until_parked();
     let words = label(&mut vcx, "edit-band-words");
-    assert!(words.starts_with("Stopped and rolled back.") && words.contains("2 changes are kept"), "{words}");
+    assert!(words.starts_with("Cancelled and rolled back.") && words.contains("2 changes are kept"), "{words}");
 }
 
 #[gpui_kit::test]

@@ -2782,7 +2782,7 @@ mod query_results {
         vcx.run_until_parked();
         assert_eq!(probe.cancels(), 1, "cancelled on the server");
         assert!(!tab.read_with(vcx, |t, cx| t.is_paging(cx)));
-        for words in ["First 1,340 rows", "stopped before the end", "Load 1,000 more"] {
+        for words in ["First 1,340 rows", "cancelled before the end", "Load 1,000 more"] {
             assert!(line_says(vcx, words), "the bottom line says {words:?}");
         }
         let late = arriving(sql, 340).pop().expect("the rows");
@@ -2806,10 +2806,10 @@ mod query_results {
         vcx.run_until_parked();
         assert_eq!(probe.cancels(), 1);
         assert!(!tab.read_with(&vcx, |t, cx| t.is_paging(cx)));
-        assert!(line_says(&mut vcx, "3 rows") && !line_says(&mut vcx, "stopped before the end"));
-        assert!(line_says(&mut vcx, "Load more stopped by you"), "who stopped it, beside the rows loaded");
+        assert!(line_says(&mut vcx, "3 rows") && !line_says(&mut vcx, "before the end"));
+        assert!(line_says(&mut vcx, "Load more cancelled by you"), "who cancelled it, beside the rows loaded");
         tab.read_with(&vcx, |t, _| {
-            assert!(t.messages().iter().any(|m| m.title == "Load more stopped by you: 3 rows are loaded."));
+            assert!(t.messages().iter().any(|m| m.title == "Load more cancelled by you: 3 rows are loaded."));
         });
     }
 

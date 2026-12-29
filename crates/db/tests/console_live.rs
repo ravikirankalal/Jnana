@@ -714,7 +714,7 @@ async fn dead_link_frees_the_terminal() {
     drop(h);
     assert!(waited < Duration::from_secs(8), "freed {waited:?} after Esc");
     match &r.outcome {
-        Outcome::Unknown(e) => assert!(e.contains("Stopped waiting") && e.contains("may or may not have run"), "{e}"),
+        Outcome::Unknown(e) => assert!(e.contains("No longer waiting") && e.contains("may or may not have run"), "{e}"),
         other => panic!("silent link: {other:?}"),
     }
     eprintln!("silent link: freed {waited:?} after Esc");

@@ -1817,7 +1817,7 @@ const MYSQL_TIMED_OUT: &str = "ERROR 3024 (HY000): Query execution was interrupt
 /// stopped and the session's connection closed. Its outcome is unknown.
 pub(crate) fn cancel_unreached_message(name: &str) -> String {
     format!(
-        "Stopped waiting: the cancel couldn’t reach {name}, so the connection was closed. \
+        "No longer waiting: the cancel couldn’t reach {name}, so the connection was closed. \
          The statement may or may not have run; check before you run it again."
     )
 }
@@ -1840,7 +1840,7 @@ fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, changes: 
 /// waiting. Its outcome is unknown.
 fn cancel_unanswered_message(name: &str) -> String {
     format!(
-        "Stopped waiting: {name} didn’t answer the cancel, so the connection was closed. \
+        "No longer waiting: {name} didn’t answer the cancel, so the connection was closed. \
          The statement may or may not have run; check before you run it again."
     )
 }

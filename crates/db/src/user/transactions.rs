@@ -139,7 +139,7 @@ impl UserSession {
     pub(super) async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
         // Waited for before the session is told it is ending.
         if !self.answered().await {
-            return Err(TxnError::Failed("Stopped waiting: nothing was sent, and the transaction is still open.".into()));
+            return Err(TxnError::Failed("No longer waiting: nothing was sent, and the transaction is still open.".into()));
         }
         self.ask_to_end(txn, end)?;
         self.send_end(txn, end, origin).await

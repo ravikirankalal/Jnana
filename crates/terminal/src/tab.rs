@@ -240,6 +240,8 @@ struct Running {
     block: u64,
     handle: Option<RunHandle>,
     cancelling: bool,
+    /// The user was the first to ask for that: said as their cancel.
+    by_user: bool,
     /// A statement's outcome is unknown (the link dropped, or a stop gave
     /// up waiting): never told as cancelled, which says it didn't happen.
     unknown: bool,

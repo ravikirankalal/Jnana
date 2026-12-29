@@ -425,7 +425,7 @@ impl QueryTab {
         let unknown = matches!(e.note, Some((jnana_db::NoteTone::Unknown, _)));
         let read = known.is_some_and(|k| k.1);
         block = if groups::cancelled(e) {
-            block.outcome(MarkKind::NotRun, groups::stopped_label(e.cancelled_by.as_ref()))
+            block.outcome(MarkKind::NotRun, groups::stopped_label(e))
         } else if unknown || ending == Some(TxnEnding::Unknown) {
             block.outcome(MarkKind::Failed, "Outcome unknown")
         } else if e.status.is_err() {

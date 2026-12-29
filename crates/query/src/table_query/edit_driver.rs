@@ -52,6 +52,8 @@ pub(super) struct Driver {
     pub(super) busy: bool,
     /// Roll back was pressed: the statement in flight is to be stopped.
     stop_asked: bool,
+    /// The statement's stop was an agent's Stop, not the user's cancel.
+    pub(super) stopped_by_agent: bool,
     /// The changes of the statement plan in flight, in its order.
     sent: Vec<Sent>,
     /// "Row 5003, total": the statement the server refused.
@@ -273,6 +275,7 @@ impl ResultsControls {
     fn send_run(&mut self, action: ActionId, changes: Vec<Change>, cx: &mut Context<Self>) {
         self.edits.busy = true;
         self.edits.step += 1;
+        self.edits.stopped_by_agent = false;
         let plan = match self.plan_for(&changes, cx) {
             Ok(plan) => plan,
             // A value that can't be bound: nothing is sent, and what had run
@@ -820,11 +823,12 @@ impl ResultsControls {
 
     /// Cancels the edit statement on its way, asking nothing else: the server
     /// rolls the transaction back and every value is kept. False when none is
-    /// (a COMMIT is never cancelled).
+    /// (a COMMIT is never cancelled). Only for an agent's Stop.
     pub(super) fn stop_running_edit(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.edits.busy || self.edits.journal.is_committing() {
             return false;
         }
+        self.edits.stopped_by_agent = true;
         self.edits.stop_asked = true;
         self.stop_statement(cx);
         true
@@ -914,6 +918,7 @@ impl ResultsControls {
     /// every value is kept, a Commit pressed meanwhile with them.
     pub(crate) fn stop_slow(&mut self, cx: &mut Context<Self>) {
         if self.can_stop_slow() {
+            self.edits.stopped_by_agent = false;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }
@@ -929,6 +934,7 @@ impl ResultsControls {
         self.edits.agent.ender = None;
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
+            self.edits.stopped_by_agent = false;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }

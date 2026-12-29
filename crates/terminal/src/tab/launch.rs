@@ -27,6 +27,7 @@ impl TerminalTab {
             block,
             handle: None,
             cancelling: false,
+            by_user: false,
             unknown: false,
             watch: false,
             left: Vec::new(),
@@ -276,6 +277,9 @@ impl TerminalTab {
         }
         let again = self.mark_stopping();
         let Some(running) = self.running.as_mut() else { return };
+        if !again {
+            running.by_user = by == Some(CancelledBy::User);
+        }
         // The statement's answer is here, or being followed up: it ran, and
         // the run ends by itself saying so. A second stop ends it at once.
         let answered = !again && !running.watch && running.sent.is_some();

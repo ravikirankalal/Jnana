@@ -306,7 +306,7 @@ impl EditSchemaTab {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if self.applying.waiting {
             self.applying.waiting = false;
-            self.applying.said = Some((Tone::Muted, "Stopped before anything ran.".into()));
+            self.applying.said = Some((Tone::Muted, "Cancelled before anything ran.".into()));
             cx.emit(EditSchemaEvent::DraftChanged);
             return cx.notify();
         }
@@ -351,7 +351,7 @@ impl EditSchemaTab {
                     (Tone::Warning, "The table changed since your draft was made: nothing ran. Look at the changes and apply again.".into())
                 }
                 NotStarted::Unread(why) | NotStarted::Refused(why) => (Tone::Danger, format!("Nothing ran. {why}")),
-                NotStarted::Stopped => (Tone::Muted, "Stopped before anything ran.".into()),
+                NotStarted::Stopped => (Tone::Muted, "Cancelled before anything ran.".into()),
             },
             ApplyOutcome::Failed { step, lock_timeout, message } => {
                 let lock = lock_timeout.then_some(" It gave up waiting for another session’s lock; apply when it is free.").unwrap_or_default();
@@ -369,8 +369,8 @@ impl EditSchemaTab {
                 }
                 (Tone::Warning, words)
             }
-            ApplyOutcome::Stopped if plan.all_or_nothing || done == 0 => (Tone::Muted, "Stopped: nothing changed.".into()),
-            ApplyOutcome::Stopped => (Tone::Warning, format!("Stopped. {engine} can’t undo what ran: it is done and stays. The rest is still in your draft.")),
+            ApplyOutcome::Stopped if plan.all_or_nothing || done == 0 => (Tone::Muted, "Cancelled: nothing changed.".into()),
+            ApplyOutcome::Stopped => (Tone::Warning, format!("Cancelled. {engine} can’t undo what ran: it is done and stays. The rest is still in your draft.")),
             ApplyOutcome::Unknown { message } => {
                 read_again = true;
                 changed_from = Some(self.name.clone());

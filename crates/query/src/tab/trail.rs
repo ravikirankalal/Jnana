@@ -294,6 +294,8 @@ impl QueryTab {
     /// and says they are not all.
     pub(super) fn drop_table_run(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
         let Some(mut run) = self.running.take() else { return };
+        let own = by == CancelledBy::User && self.run_by.is_none();
+        let word = if own { "Cancelled" } else { "Stopped" };
         if let Some(handle) = run.handle.take() {
             // The drop cancels; Activity names who asked.
             handle.closed_by(by);
@@ -311,10 +313,11 @@ impl QueryTab {
                     }
                     _ => output.body = OutputBody::Error,
                 }
-                output.error = Some("Stopped before the end.".into());
+                output.error = Some(format!("{word} before the end."));
             }
-            this.messages.push(Message::new(Tone::Info, "Stopped", None).with_problem(messages::Problem::CancelRequested));
+            this.messages.push(Message::new(Tone::Info, word, None).with_problem(messages::Problem::CancelRequested));
             this.results_ui.update(cx, |c, cx| {
+                c.own_cancel = own;
                 c.table_run_failed(cx);
                 c.read_done(cx);
             });

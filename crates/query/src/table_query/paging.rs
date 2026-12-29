@@ -52,12 +52,12 @@ impl ResultsControls {
         }
         self.paging = None;
         let what = if self.paging_all { "Load all" } else { "Load more" };
-        let who = match by {
-            jnana_db::CancelledBy::User => "you",
-            jnana_db::CancelledBy::Agent(name) => name,
-            jnana_db::CancelledBy::Jnana => "Jnana",
+        let said = match by {
+            jnana_db::CancelledBy::User => format!("{what} cancelled by you"),
+            jnana_db::CancelledBy::Agent(name) => format!("{what} stopped by {name}"),
+            jnana_db::CancelledBy::Jnana => format!("{what} stopped by Jnana"),
         };
-        let said = format!("{what} stopped by {who}");
+        self.own_cancel = *by == jnana_db::CancelledBy::User;
         self.page_stopped = Some(said.clone());
         let grid = self.grid();
         if let (Some(grid), Some(shown)) = (grid, self.shown.as_mut().filter(|s| s.from_table)) {
@@ -88,6 +88,7 @@ impl ResultsControls {
         let Some(Ok(acquire)) = self.acquire(cx) else { return };
         self.paging_all = all;
         self.page_stopped = None;
+        self.own_cancel = false;
         let fetched = grid.read(cx).delegate().fetched_rows();
         let from_table = shown.from_table;
         // Changed rows may have moved in the server's order: the next page

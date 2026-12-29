@@ -148,7 +148,7 @@ fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
                 .finished("18:41:30")
                 .took("12.0 s")
                 .outcome(MarkKind::NotRun, "Cancelled")
-                .note("Stopped by you")
+                .note("Cancelled by you")
                 .error_line("ERROR:  canceling statement due to user request"),
         )
         .child(

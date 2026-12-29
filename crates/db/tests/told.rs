@@ -119,7 +119,7 @@ fn the_end_of_a_session_is_told_one_way() {
     let server = SessionEnd::Server(Some("FATAL 57P01: terminating connection".into()));
     assert_eq!(server.why(), "the server ended it: FATAL 57P01: terminating connection");
     // Words that mention a stop don't make it one.
-    let said = CommitUnknown { error: "Stopped waiting: …".into(), end: None }.to_string();
+    let said = CommitUnknown { error: "No longer waiting: …".into(), end: None }.to_string();
     assert!(said.starts_with("Outcome unknown. The connection dropped while COMMIT ran"), "{said}");
 }
 

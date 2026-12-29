@@ -21,7 +21,16 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// What the run going is said to have been: "Cancelled" when the user
+    /// cancelled their own statement, "Stopped" for everything else (an agent
+    /// stopped, or its statement was).
+    pub(super) fn cut_word(&self) -> &'static str {
+        let own = self.running.as_ref().is_some_and(|r| r.by_user && self.blocks.iter().any(|b| b.id == r.block && b.run_by != block::RunBy::Agent));
+        if own { "Cancelled" } else { "Stopped" }
+    }
+
     pub(super) fn finish(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let word = self.cut_word();
         let Some(running) = self.running.take_if(|r| r.block == id) else { return };
         let stopped = running.cancelling;
         // A stop that came too late: what was sent answered, so the block
@@ -41,7 +50,7 @@ impl TerminalTab {
         if stopped {
             let left = running.left.len();
             if left > 0 && mark != Mark::Cancelled {
-                let line = format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps"));
+                let line = format!("{word}; the rest of the input was not run ({left} {}).", plural(left, "step", "steps"));
                 self.push_lines(id, vec![Line::muted(line)], Mark::Ok, cx);
             }
             self.collab.stopped_left = Some((id, running.left.clone()));

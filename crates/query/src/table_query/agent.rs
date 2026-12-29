@@ -838,6 +838,7 @@ impl ResultsControls {
     pub fn agent_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
         if self.agent_owns_all(session) {
             self.roll_back_edits(cx);
+            self.edits.stopped_by_agent = true;
             return true;
         }
         let dropped = self.edits.journal.drop_unrun(id);

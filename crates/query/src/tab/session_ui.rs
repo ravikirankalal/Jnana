@@ -438,7 +438,10 @@ impl QueryTab {
     /// stops being so goes, and this one is watched for a lock wait.
     pub(super) fn on_run_sent(&mut self, session: Arc<UserSession>, cx: &mut Context<Self>) {
         self.run_ignored = false;
-        self.results_ui.update(cx, |c, _| c.page_stopped = None);
+        self.results_ui.update(cx, |c, _| {
+            c.page_stopped = None;
+            c.own_cancel = false;
+        });
         self.drop_stale_strip();
         self.watch_lock_wait(session, cx);
     }

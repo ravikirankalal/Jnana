@@ -46,7 +46,8 @@ pub(super) async fn run_queue(
                 let line = if confirming && count > 0 {
                     Some(not_run_line(count))
                 } else if !confirming && left > 0 {
-                    Some(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")))
+                    let word = this.read_with(cx, |t, _| t.cut_word()).unwrap_or("Stopped");
+                    Some(format!("{word}; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")))
                 } else {
                     None
                 };

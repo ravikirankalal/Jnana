@@ -241,6 +241,9 @@ pub struct ResultsControls {
     paging_all: bool,
     /// What the bottom line says of a page the user (or an agent) stopped.
     pub(crate) page_stopped: Option<String>,
+    /// The fetch that ended early was the user's own cancel: the bottom line
+    /// says "cancelled" for it, "stopped" for anything else.
+    pub(crate) own_cancel: bool,
     /// Why the last changed rows weren't read back.
     unread: Option<SharedString>,
     /// The last edit check was replaced in the metadata queue by another
@@ -324,6 +327,7 @@ impl ResultsControls {
             paging: None,
             paging_all: false,
             page_stopped: None,
+            own_cancel: false,
             unread: None,
             meta_superseded: false,
             meta_asked_again: false,

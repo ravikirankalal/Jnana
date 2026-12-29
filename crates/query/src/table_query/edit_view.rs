@@ -26,8 +26,8 @@ struct Said {
 
 /// What the band says after a stop, and the server's words for its second
 /// line. `refused`: "Row 5003, total". `kept`: the changes kept and not run.
-/// `limit`: the idle limit.
-fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Duration>) -> (String, Option<String>) {
+/// `limit`: the idle limit. `agents`: an agent's Stop ended it.
+fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Duration>, agents: bool) -> (String, Option<String>) {
     let words = stop.words.trim().trim_end_matches('.');
     let server = (!words.is_empty()).then(|| stop.words.trim().to_string());
     let yours = match kept {
@@ -45,7 +45,8 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
         StopCause::ConnectionLost => format!("{}, so the server rolled back.", jnana_db::commit_cut_by(stop.end.as_ref())),
         StopCause::Deadlock => "The server ended a deadlock by rolling this back.".to_string(),
         StopCause::LockTimeout => "Rolled back: another session held the row for too long.".to_string(),
-        StopCause::Stopped => "Stopped and rolled back.".to_string(),
+        StopCause::Stopped if agents => "Stopped and rolled back.".to_string(),
+        StopCause::Stopped => "Cancelled and rolled back.".to_string(),
         StopCause::Ended => "The transaction these changes ran in has ended, so nothing of it is changed.".to_string(),
         StopCause::NotSent => format!("Not run: {words}."),
         StopCause::CommitRefused => "Commit refused and rolled back.".to_string(),
@@ -326,7 +327,7 @@ impl ResultsControls {
             let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);
             let tone = if stop.cause == StopCause::Refused || stop.cause == StopCause::CommitRefused { Tone::Danger } else { Tone::Warning };
             let act = (stop.cause == StopCause::CommitUnknown).then_some(BandAct::Reload);
-            let (words, detail) = stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit);
+            let (words, detail) = stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit, self.edits.stopped_by_agent);
             return Some(Said { words, detail, tone, act });
         }
         if let Some(locked) = self.edits.slow {

@@ -213,7 +213,7 @@ impl QueryTab {
     }
 
     /// [`Self::cancel`], saying who asked. Activity then says it on the
-    /// stopped statement's row ("Stopped by you", "Stopped by LedgerBot"),
+    /// stopped statement's row ("Cancelled by you", "Stopped by LedgerBot"),
     /// so a stop is never credited to someone who did not ask for it
     /// (phase 23). The agent's **registered** name, never an MCP client's.
     pub fn cancel_by(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
@@ -276,6 +276,8 @@ impl QueryTab {
         running.cancelling = true;
         running.asked = self.cancel_requests;
         let asked = running.asked;
+        let own = by == CancelledBy::User && self.run_by.is_none();
+        self.results_ui.update(cx, |c, _| c.own_cancel = own);
         let request = jnana_ui::on_tokio(cx, async move { canceller.cancel_by(by).await });
         cx.spawn(async move |this, cx| {
             let result = request.await;
