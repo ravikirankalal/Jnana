@@ -545,42 +545,163 @@ pub fn no_literal(engine: Engine, type_name: &str, value: &str) -> bool {
         && ["BLOB", "RAW", "LONG", "LONG RAW"].iter().any(|t| base.eq_ignore_ascii_case(t))
 }
 
-/// A value in an INSERT handed to be run elsewhere (a file, the clipboard):
-/// [`literal_in`], and for Oracle no `&` in a string, which SQL*Plus and
-/// SQLcl take as a variable and replace or ask about.
+/// A value in an INSERT handed to be run elsewhere (a file, the clipboard),
+/// which each engine's own client must load as it is:
+///
+/// - MySQL and MariaDB: a string that reads otherwise by the loader's mode or
+///   client (a backslash; a CR, which the client drops before a line break; a
+///   NUL, which it refuses) is written as its bytes, `_utf8mb4 X'…'`;
+/// - Oracle: no `&` (SQL*Plus's variable), no line break inside a value, and
+///   no line much over [`ORACLE_CUT`] characters ([`for_a_script`]).
 pub fn insert_literal(engine: Engine, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
     let written = literal_in(engine, type_name, value, style);
-    if engine == Engine::Oracle && written.contains('&') { without_ampersands(&written) } else { written }
+    match engine {
+        Engine::Oracle => for_a_script(&written),
+        Engine::MySql if written.starts_with('\'') => match value.filter(|v| v.contains(['\\', '\r', '\0'])) {
+            Some(v) => {
+                let hex: String = v.bytes().map(|b| format!("{b:02X}")).collect();
+                format!("_utf8mb4 X'{hex}'")
+            }
+            None => written,
+        },
+        _ => written,
+    }
 }
 
-/// Oracle literals with each `&` inside a string written apart: `\0026` in a
-/// `UNISTR` string, else the string cut around `CHR(38)` (`N'…'` stays so).
-/// Plain SQL, where `SET DEFINE OFF` would be one tool's own command.
-fn without_ampersands(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    // What the string being read was opened as.
-    let mut string: Option<(bool, bool)> = None;
-    while let Some(c) = chars.next() {
-        match (string, c) {
-            (None, '\'') => {
-                string = Some((out.ends_with("UNISTR("), out.ends_with('N')));
-                out.push(c);
+/// Where an Oracle line is cut: SQL*Plus refuses one over 4,999 characters.
+const ORACLE_CUT: usize = 1500;
+/// Where a list of columns or values starts its next line.
+const ORACLE_LINE: usize = 2000;
+
+/// An INSERT's column names or values, joined by commas; for Oracle over
+/// lines of about [`ORACLE_LINE`] characters.
+pub fn insert_list(engine: Option<Engine>, items: &[String]) -> String {
+    if engine != Some(Engine::Oracle) {
+        return items.join(", ");
+    }
+    let mut out = String::new();
+    let mut line = 0;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            if line + first_line(item) > ORACLE_LINE {
+                out.push_str(",\n");
+                line = 0;
+            } else {
+                out.push_str(", ");
+                line += 2;
             }
-            (Some(_), '\'') if chars.peek() == Some(&'\'') => {
-                chars.next();
-                out.push_str("''");
-            }
-            (Some(_), '\'') => {
-                string = None;
-                out.push(c);
-            }
-            (Some((true, _)), '&') => out.push_str("\\0026"),
-            (Some((false, national)), '&') => out.push_str(if national { "' || CHR(38) || N'" } else { "' || CHR(38) || '" }),
-            _ => out.push(c),
         }
+        out.push_str(item);
+        line = match item.rfind('\n') {
+            Some(at) => item[at + 1..].chars().count(),
+            None => line + item.chars().count(),
+        };
     }
     out
+}
+
+/// One statement of `head` (`INSERT INTO … VALUES`) and its `tuple`, on
+/// lines SQL*Plus takes.
+pub fn insert_statement(engine: Option<Engine>, head: &str, tuple: &str) -> String {
+    let last = head.rsplit('\n').next().unwrap_or(head).chars().count();
+    let apart = engine == Some(Engine::Oracle) && last + first_line(tuple) > ORACLE_LINE;
+    format!("{head}{}{tuple};", if apart { "\n" } else { " " })
+}
+
+fn first_line(s: &str) -> usize {
+    s.split('\n').next().unwrap_or(s).chars().count()
+}
+
+/// Oracle literals as any client loads them: inside a string an `&`, CR or LF
+/// is written apart (`CHR(38)`, `CHR(13)`, `CHR(10)`; in `UNISTR`, `\0026`,
+/// `\000D`, `\000A`), and a long string is cut and joined. Lines break only
+/// after `||`, so none is empty, ends in `-` or `;`, or starts with `#`.
+/// Plain SQL, where `SET DEFINE OFF` would be one tool's own command.
+fn for_a_script(sql: &str) -> String {
+    fn join(out: &mut String, col: &mut usize) {
+        if *col >= ORACLE_CUT {
+            out.push_str(" ||\n");
+            *col = 0;
+        } else {
+            out.push_str(" || ");
+            *col += 4;
+        }
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    // The characters on the line being written.
+    let mut col = 0;
+    // The string being read: `UNISTR`'s, or `N'…'`.
+    let mut string: Option<(bool, bool)> = None;
+    while let Some(c) = chars.next() {
+        let Some((unistr, national)) = string else {
+            if c == '\'' {
+                string = Some((out.ends_with("UNISTR("), out.ends_with('N')));
+            }
+            // A join already there ends the line when it is long.
+            if c == ' ' && col >= ORACLE_CUT && out.ends_with("||") {
+                out.push('\n');
+                col = 0;
+            } else {
+                out.push(c);
+                col += 1;
+            }
+            continue;
+        };
+        if c == '\'' && chars.peek() != Some(&'\'') {
+            string = None;
+            out.push(c);
+            col += 1;
+            continue;
+        }
+        let reopen = if national { "N'" } else { "'" };
+        if !unistr && matches!(c, '&' | '\r' | '\n') {
+            out.push('\'');
+            join(&mut out, &mut col);
+            let apart = format!("CHR({})", c as u32);
+            col += apart.len();
+            out.push_str(&apart);
+            join(&mut out, &mut col);
+            out.push_str(reopen);
+            col += reopen.len();
+            continue;
+        }
+        // One character as it is written, never cut apart.
+        let token = match c {
+            '\'' => {
+                chars.next();
+                "''".to_string()
+            }
+            '&' | '\r' | '\n' => format!("\\{:04X}", c as u32),
+            '\\' if unistr => escape(&mut chars),
+            c => c.to_string(),
+        };
+        if col >= ORACLE_CUT {
+            out.push_str(if unistr { "')" } else { "'" });
+            join(&mut out, &mut col);
+            out.push_str(if unistr { "UNISTR('" } else { reopen });
+            col += reopen.len();
+        }
+        col += token.chars().count();
+        out.push_str(&token);
+    }
+    out
+}
+
+/// The rest of a `UNISTR` escape whose backslash was read: a backslash, or a
+/// UTF-16 unit, with its pair when it is the first of one.
+fn escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    if chars.next_if_eq(&'\\').is_some() {
+        return "\\\\".into();
+    }
+    let unit: String = chars.by_ref().take(4).collect();
+    let high = u16::from_str_radix(&unit, 16).is_ok_and(|u| (0xD800..0xDC00).contains(&u));
+    let mut token = format!("\\{unit}");
+    if high && chars.next_if_eq(&'\\').is_some() {
+        token.push('\\');
+        token.extend(chars.by_ref().take(4));
+    }
+    token
 }
 
 /// [`literal`] as the session of `style` reads it.

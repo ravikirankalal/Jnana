@@ -361,6 +361,8 @@ fn national(v: &str, lob: bool) -> String {
     for c in v.chars() {
         let (size, wide) = match c {
             '\\' => (2, 1),
+            // Written `\0026`, `\000D`, `\000A` in a script's `UNISTR`.
+            '&' | '\r' | '\n' => (5, 1),
             c if c.is_ascii() => (1, 1),
             c => (5 * c.len_utf16(), c.len_utf16()),
         };

@@ -153,7 +153,7 @@ impl Table {
     /// strings (the client's text is all a terminal has).
     pub fn to_insert(&self, table: &str) -> String {
         let ident = |c: &str| if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') && !c.is_empty() { c.to_string() } else { format!("\"{}\"", c.replace('"', "\"\"")) };
-        let cols = self.columns.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ");
+        let cols = jnana_db::sql::insert_list(self.engine, &self.columns.iter().map(|c| ident(c)).collect::<Vec<_>>());
         // A row holding a stand-in gets no INSERT: it would write its words.
         // Nor one with a value no statement can hold.
         let too_long = |i: usize| {
@@ -174,8 +174,9 @@ impl Table {
             _ => v.map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''"))),
         };
         let inserts = self.rows.iter().enumerate().filter(|(i, _)| whole(*i)).map(|(_, row)| {
-            let vals = row.iter().enumerate().map(|(i, v)| value(i, v.as_deref())).collect::<Vec<_>>().join(", ");
-            format!("INSERT INTO {table} ({cols}) VALUES ({vals});")
+            let vals = row.iter().enumerate().map(|(i, v)| value(i, v.as_deref())).collect::<Vec<_>>();
+            let tuple = format!("({})", jnana_db::sql::insert_list(self.engine, &vals));
+            jnana_db::sql::insert_statement(self.engine, &format!("INSERT INTO {table} ({cols}) VALUES"), &tuple)
         });
         note.into_iter().chain(inserts).collect::<Vec<_>>().join("\n")
     }

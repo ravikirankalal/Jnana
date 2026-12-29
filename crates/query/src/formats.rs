@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use jnana_db::sql::{insert_literal, is_negative_zero, no_literal, quote_ident};
+use jnana_db::sql::{insert_list, insert_literal, insert_statement, is_negative_zero, no_literal, quote_ident};
 use jnana_db::{Column, Engine, LiteralStyle, ValueKind};
 
 use crate::logic::{csv_field, tsv_field};
@@ -382,7 +382,7 @@ impl ResultRows {
         };
         let target = table.split('.').map(quote).collect::<Vec<_>>().join(".");
         let head = if options.header {
-            let columns = self.columns.iter().map(|c| quote(&c.name)).collect::<Vec<_>>().join(", ");
+            let columns = insert_list(engine, &self.columns.iter().map(|c| quote(&c.name)).collect::<Vec<_>>());
             format!("INSERT INTO {target} ({columns}) VALUES")
         } else {
             format!("INSERT INTO {target} VALUES")
@@ -398,7 +398,7 @@ impl ResultRows {
                     None => sql_value(v.as_deref(), col.kind),
                 })
                 .collect();
-            format!("({})", values.join(", "))
+            format!("({})", insert_list(engine, &values))
         };
         // A row holding a marker gets no INSERT: it would write the marker.
         let rows: Vec<_> = self.rows().filter(|row| self.unshown_in(row) == 0 && !self.unwritable_in(row)).collect();
@@ -416,7 +416,7 @@ impl ResultRows {
             lines.push(format!("-- {n} {were} left out: a value in {they} could not be shown, or is too long for a statement (an Oracle BLOB or RAW over 2,000 bytes, a LONG over 4,000), so nothing here writes {they}."));
         }
         if engine.is_some_and(|e| !e.capabilities().multi_row_insert) {
-            lines.extend(rows.into_iter().map(|row| format!("{head} {};", tuple(row))));
+            lines.extend(rows.into_iter().map(|row| insert_statement(engine, &head, &tuple(row))));
             return lines;
         }
         // MySQL and MariaDB refuse a statement over `max_allowed_packet`.
@@ -852,8 +852,9 @@ mod tests {
         };
         assert_eq!(one("NVARCHAR2", "it's".into()), "INSERT INTO T VALUES (N'it''s');");
         assert_eq!(one("NCHAR", "a\\é'😀".into()), "INSERT INTO T VALUES (UNISTR('a\\\\\\00E9''\\D83D\\DE00'));");
-        // 2,500 characters: more than one literal of the national set holds.
-        let long = one("NCLOB", "x".repeat(2500));
+        // 2,500 characters: more than one literal of the national set holds
+        // (and each line is cut at 1,500).
+        let long = one("NCLOB", "x".repeat(2500)).replace("' ||\nN'", "").replace(" ||\n", " || ");
         assert_eq!(long, format!("INSERT INTO T VALUES (TO_NCLOB(N'{}') || TO_NCLOB(N'{}'));", "x".repeat(2000), "x".repeat(500)));
         // 900 letters outside ASCII: 4,500 characters of escapes.
         assert_eq!(one("NCLOB", "é".repeat(900)).matches("TO_NCLOB(UNISTR('").count(), 2);
@@ -869,6 +870,8 @@ mod tests {
         };
         for (ty, made) in [("JSON", "JSON("), ("XMLTYPE", "XMLTYPE("), ("VECTOR", "TO_VECTOR(")] {
             let sql = rows(ty, "1".repeat(4001)).render(TextFormat::SqlInsert, &opts());
+            // Without the cuts that keep lines short.
+            let sql = sql.replace("' ||\n'", "").replace(" ||\n", " || ");
             assert!(sql.contains(&format!("VALUES ({made}TO_CLOB('1")) && sql.contains("') || TO_CLOB('1'))"), "{ty}: {sql}");
         }
         for ty in ["RAW", "LONG", "LONG RAW", "BLOB"] {
@@ -936,6 +939,71 @@ mod tests {
         assert_eq!(one("VARCHAR2", "R&D's"), "INSERT INTO T VALUES ('R' || CHR(38) || 'D''s');");
         assert_eq!(one("NVARCHAR2", "R&D"), "INSERT INTO T VALUES (N'R' || CHR(38) || N'D');");
         assert_eq!(one("NVARCHAR2", "é&"), "INSERT INTO T VALUES (UNISTR('\\00E9\\0026'));");
+    }
+
+    /// What SQL*Plus changed or refused: line breaks, spaces and `-` at a
+    /// line's end, `#`, `/`, `;`. None of it reaches a line of its own.
+    #[test]
+    fn oracle_inserts_keep_a_value_on_one_line() {
+        let one = |ty: &str, value: &str| {
+            ResultRows::new(vec![Column::new("V", ty)], Arc::new(vec![Some(value.into())]), Arc::new(vec![0]))
+                .with_source(Some("T".into()), Engine::Oracle)
+                .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() })
+        };
+        assert_eq!(
+            one("VARCHAR2", "a -\r\n\n#b\n/\nc;"),
+            "INSERT INTO T VALUES ('a -' || CHR(13) || '' || CHR(10) || '' || CHR(10) || '#b' || CHR(10) || '/' || CHR(10) || 'c;');"
+        );
+        assert_eq!(one("NVARCHAR2", "é\r\n"), "INSERT INTO T VALUES (UNISTR('\\00E9\\000D\\000A'));");
+    }
+
+    /// No line of an Oracle INSERT passes what SQL*Plus reads, and the value
+    /// is whole: long strings in two columns, escapes, many line breaks.
+    #[test]
+    fn oracle_inserts_break_their_lines_between_pieces_and_columns() {
+        let columns = vec![Column::new("A", "VARCHAR2"), Column::new("B", "VARCHAR2"), Column::new("C", "NCLOB"), Column::new("D", "CLOB")];
+        let values = ["a".repeat(3000), "b".repeat(3000), "é&".repeat(1500), "x\n".repeat(1500)];
+        let cells = values.iter().map(|v| Some(v.clone().into())).collect();
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0])).with_source(Some("T".into()), Engine::Oracle);
+        let sql = rows.render(TextFormat::SqlInsert, &opts());
+        let longest = sql.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+        assert!(longest <= 2100, "{longest}");
+        assert!(sql.lines().all(|l| !l.is_empty() && !l.starts_with('#') && !l.ends_with(['-', ' '])), "{sql}");
+        assert_eq!(sql.matches('a').count(), 3000);
+        assert_eq!((sql.matches("\\00E9").count(), sql.matches("\\0026").count()), (1500, 1500));
+        assert_eq!(sql.matches("CHR(10)").count(), 1500);
+        // No literal of the national set is over what one holds.
+        assert!(sql.split("UNISTR('").skip(1).all(|s| s.split("')").next().is_some_and(|s| s.len() <= 4000)));
+    }
+
+    /// An empty LOB the grid holds is written as one, not as NULL.
+    #[test]
+    fn oracle_inserts_write_an_empty_lob() {
+        let columns = vec![Column::new("C", "CLOB"), Column::new("N", "NCLOB"), Column::new("B", "BLOB")];
+        let rows = ResultRows::new(columns, Arc::new(vec![Some("".into()), Some("".into()), Some("".into())]), Arc::new(vec![0]))
+            .with_source(Some("T".into()), Engine::Oracle);
+        assert_eq!(rows.render(TextFormat::SqlInsert, &opts()), "INSERT INTO T (C, N, B) VALUES (EMPTY_CLOB(), EMPTY_CLOB(), EMPTY_BLOB());");
+    }
+
+    /// A MySQL string that would load as another one, by the loader's mode or
+    /// client, is written as its bytes.
+    #[test]
+    fn mysql_inserts_write_backslashes_returns_and_nuls_as_bytes() {
+        let one = |ty: &str, value: &str| {
+            ResultRows::new(vec![Column::new("v", ty)], Arc::new(vec![Some(value.into())]), Arc::new(vec![0]))
+                .with_source(Some("t".into()), Engine::MySql)
+                .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() })
+        };
+        for (ty, value, written) in [
+            ("VARCHAR", "a\\b", "_utf8mb4 X'615C62'"),
+            ("TEXT", "a\r\nb", "_utf8mb4 X'610D0A62'"),
+            ("TEXT", "a\0b", "_utf8mb4 X'610062'"),
+            ("JSON", "{\"a\": \"\\n\"}", "_utf8mb4 X'7B2261223A20225C6E227D'"),
+            ("ENUM", "é\\", "_utf8mb4 X'C3A95C'"),
+            ("TEXT", "it's\nfine", "'it''s\nfine'"),
+        ] {
+            assert_eq!(one(ty, value), format!("INSERT INTO `t` VALUES\n  ({written});"), "{value:?}");
+        }
     }
 
     #[test]

@@ -14,8 +14,8 @@ use compound::{AtomicBody, Compound};
 pub use edits::{EditColumn, EditPlan, EditStep, RowChange, edit_order, edit_plan};
 pub use table_query::{
     Aggregate, DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, aggregate_query, can_search,
-    check_value, condition, insert_literal, is_negative_zero, is_number, literal, literal_in, no_literal, table_count_query,
-    table_query, table_query_page, where_clause,
+    check_value, condition, insert_list, insert_literal, insert_statement, is_negative_zero, is_number, literal, literal_in,
+    no_literal, table_count_query, table_query, table_query_page, where_clause,
 };
 pub(crate) use table_query::{is_binary_float_value, is_hex, is_iso_datetime_prefix, oracle_temporal, parse_bool};
 
