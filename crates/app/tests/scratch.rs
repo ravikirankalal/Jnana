@@ -79,8 +79,11 @@ fn a_scratch_file_that_cannot_be_made_leaves_an_unsaved_tab_and_says_so(cx: &mut
     let check = |ui: &Ui, cx: &mut TestAppContext, how: &str| {
         assert_eq!(ui.tabs(cx).len(), 1, "{how}: one tab to type in");
         assert_eq!(ui.front(cx).read_with(cx, |t, _| t.file_path().map(PathBuf::from)), None, "{how}");
+        // Drawn as "Not saved: {reason}"; its accessible name is the whole
+        // sentence, the tooltip's.
         let said = ui.look(cx, |w, _| w.find("save-status").label().map(str::to_string)).unwrap_or_default();
-        assert!(said.starts_with("Not saved: "), "{how}: {said}");
+        assert!(said.starts_with("The scratch file couldn’t be made: "), "{how}: {said}");
+        assert!(said.ends_with("This tab isn’t saved to a file."), "{how}: {said}");
     };
     open(&ui, cx);
     check(&ui, cx, "first open");
@@ -118,7 +121,7 @@ fn a_file_that_cannot_be_written_is_said_for_as_long_and_quitting_asks(cx: &mut 
     cx.executor().advance_clock(std::time::Duration::from_secs(120));
     cx.run_until_parked();
     let said = ui.look(cx, |w, _| w.find("save-status").label().map(str::to_string)).unwrap_or_default();
-    assert!(said.starts_with("Not saved: "), "{said}");
+    assert!(said.starts_with("Couldn’t save ") || said.ends_with("This tab isn’t saved to a file."), "{said}");
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
     ui.look(cx, |w, _| assert!(shown(w, "quit-warning"), "nothing is lost without a word"));
 }

@@ -793,7 +793,10 @@ fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
         one(&other, "SELECT * FROM jnana_alter_b", 10).await;
         one(&conn, "START TRANSACTION", 10).await;
         one(&conn, "INSERT INTO jnana_alter_a VALUES (1)", 10).await;
-        let (handle, done) = conn.s1().start_script("ALTER TABLE jnana_alter_b ADD c int", 10, RunRequest::default());
+        // It commits the open transaction by itself, so it asks first.
+        let alter = "ALTER TABLE jnana_alter_b ADD c int";
+        let Gated::NeedsConfirmation(asked) = gated(&conn, alter).await else { panic!("the ALTER asks first") };
+        let (handle, done) = conn.s1().start_script(alter, 10, RunRequest::with_token(Some(asked.token)));
         tokio::time::sleep(Duration::from_millis(1000)).await;
         step("cancel", handle.cancel()).await.expect("cancel");
         let r = step("stopped", done).await.expect("ran").ran().expect("ran");
