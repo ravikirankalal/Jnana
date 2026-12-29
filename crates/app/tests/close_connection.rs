@@ -292,6 +292,29 @@ fn a_file_whose_edits_cannot_be_saved_is_named(cx: &mut TestAppContext) {
     assert!(is_open(&ui, cx, id));
 }
 
+#[gpui_kit::test]
+fn a_tab_named_after_its_query_keeps_that_name_when_it_comes_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.insert_at_cursor("-- jnana: Row ids and names\nSELECT 1;", window, cx)));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(ui.title(cx, &tab), "Row ids and names");
+
+    ui.press(cx, "secondary-w");
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(ui.title(cx, &back), "Row ids and names", "reopened");
+
+    ask(&ui, cx, id);
+    ui.confirm_close(cx);
+    open(&ui, cx, id);
+    let titles: Vec<String> = ui.tabs(cx).iter().map(|t| ui.title(cx, t)).collect();
+    assert!(titles.iter().any(|t| t == "Row ids and names"), "after the connection was closed: {titles:?}");
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 fn closing_a_tab_whose_save_fails_asks_and_loses_nothing(cx: &mut TestAppContext) {

@@ -59,7 +59,15 @@ impl QueryTab {
             }
             Opened::Query { text, missing } => {
                 let mut this = Self::new(Some(connection), text, false, window, cx);
+                let jnana_named = auto_query_number(&path).is_some()
+                    && Scripts::try_global(cx).is_some_and(|s| path.parent() == Some(s.read(cx).jnana_folder(connection, cx).as_path()));
                 this.attach_file(path, None, cx);
+                // Still the name Jnana gave it (`Query 6.sql`), so the tab
+                // is as it was: named after its query, and ⌘S asks.
+                if jnana_named && let Some(file) = this.file.as_mut() {
+                    file.auto_named = true;
+                    this.update_title(cx);
+                }
                 if let Some(table) = missing {
                     let note = not_found_note(&table);
                     cx.defer_in(window, move |_, window, cx| window.push_notification(Notification::info(note), cx));

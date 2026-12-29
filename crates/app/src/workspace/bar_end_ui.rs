@@ -302,7 +302,7 @@ fn tab_list_menu(
                 Closed::Table { schema, name } => table_mark(connection, &TableTarget::new(schema.clone(), name.clone()), cx),
                 Closed::Schema { .. } => (AppIcon::SchemaMap, TabKind::Schema),
                 Closed::EditSchema { .. } => (AppIcon::Write, TabKind::Schema),
-                Closed::File(_) | Closed::Unsaved { .. } => (AppIcon::Scripts, TabKind::File),
+                Closed::File { .. } | Closed::Unsaved { .. } => (AppIcon::Scripts, TabKind::File),
                 Closed::Text(_) => (AppIcon::Query, TabKind::Query),
             };
             let title = SharedString::from(c.title());

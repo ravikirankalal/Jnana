@@ -22,9 +22,10 @@ const KEPT: usize = 20;
 /// A closed query tab, enough to open it again.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Closed {
-    File(PathBuf),
+    /// A file tab, and the name its tab had.
+    File { path: PathBuf, title: String },
     /// A file tab closed with text its file never got (the save failed).
-    Unsaved { path: PathBuf, text: String },
+    Unsaved { path: PathBuf, title: String, text: String },
     Text(String),
     Table { schema: String, name: String },
     Schema { schema: String, name: String },
@@ -33,11 +34,11 @@ pub(crate) enum Closed {
 }
 
 impl Closed {
-    /// How the tab list names it: the file's name, the table, or the
-    /// untitled text's first line.
+    /// How the tab list names it: the name its file tab had, the table, or
+    /// the untitled text's first line.
     pub(crate) fn title(&self) -> String {
         match self {
-            Closed::File(path) | Closed::Unsaved { path, .. } => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+            Closed::File { title, .. } | Closed::Unsaved { title, .. } => title.clone(),
             Closed::Table { name, .. } => name.clone(),
             Closed::Schema { name, .. } => format!("{name}, schema"),
             Closed::EditSchema { name, .. } => format!("{name}, edit schema"),
@@ -59,9 +60,10 @@ impl Workspace {
         let closed = if let Some(target) = t.home_target() {
             Closed::Table { schema: target.schema().to_string(), name: target.name().to_string() }
         } else if let Some(path) = t.file_path() {
+            let (path, title) = (path.to_path_buf(), t.title().to_string());
             match t.unwritten_text(cx) {
-                Some(text) => Closed::Unsaved { path: path.to_path_buf(), text },
-                None => Closed::File(path.to_path_buf()),
+                Some(text) => Closed::Unsaved { path, title, text },
+                None => Closed::File { path, title },
             }
         } else {
             let text = t.sql(cx);
@@ -150,14 +152,14 @@ impl Workspace {
             Closed::Table { schema, name } => self.open_table(connection, schema.into(), name.into(), window, cx),
             Closed::Schema { schema, name } => self.open_schema_tab(connection, schema.into(), name.into(), window, cx),
             Closed::EditSchema { schema, name } => self.open_edit_schema(connection, schema.into(), name.into(), None, window, cx),
-            Closed::File(path) if path.is_file() => {
+            Closed::File { path, .. } if path.is_file() => {
                 let tab = scripts::open_file_tab(&path, connection, window, cx);
                 self.add_tab(connection, tab, window, cx);
             }
-            Closed::File(path) => {
+            Closed::File { path, .. } => {
                 self.show_note(&format!("{} is no longer there.", path.display()), window, cx);
             }
-            Closed::Unsaved { path, text } if path.is_file() => {
+            Closed::Unsaved { path, text, .. } if path.is_file() => {
                 let tab = scripts::open_file_tab(&path, connection, window, cx);
                 self.add_tab(connection, tab.clone(), window, cx);
                 tab.update(cx, |tab, cx| tab.restore_unwritten(text, window, cx));
