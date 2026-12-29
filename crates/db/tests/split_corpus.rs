@@ -38,6 +38,42 @@ const ORACLE: &[&str] = &[
     "SELECT * FROM t START WITH procedure IS NULL CONNECT BY PRIOR a = b; SELECT 1 FROM dual;",
 ];
 
+/// A program, then a `DELETE` that must stay its own statement: words a
+/// column or an alias may be called (`begin`, `end`, `case`, `loop`), and a
+/// body that is a bare `IF`.
+const PROGRAM_THEN_DELETE: &[(Engine, &str)] = &[
+    (Engine::MySql, "CREATE PROCEDURE p() BEGIN SELECT start, end FROM shifts; DELETE FROM log WHERE id = 1; END;\nDELETE FROM t"),
+    (Engine::MySql, "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW IF NEW.a > 1 THEN SET NEW.a = 1; DELETE FROM log; END IF;\nDELETE FROM t"),
+    (Engine::MySql, "CREATE PROCEDURE p() BEGIN SELECT a AS begin FROM x; END; DELETE FROM t"),
+    (Engine::MySql, "CREATE PROCEDURE p() BEGIN SELECT begin, s.end, s.case, x AS loop FROM s; END; DELETE FROM t"),
+    (Engine::MySql, "CREATE PROCEDURE p() BEGIN SELECT CASE WHEN end > 1 THEN end ELSE begin END FROM s; END; DELETE FROM t"),
+    (Engine::MySql, "CREATE PROCEDURE p() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN SET @e = 1; END; SELECT 1; END; DELETE FROM t"),
+    (Engine::MySql, "CREATE PROCEDURE p() SELECT a begin FROM x; DELETE FROM t"),
+    (Engine::Postgres, "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT begin FROM shifts; END; DELETE FROM t"),
+    (Engine::Postgres, "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1 AS end, 2 AS case, 3 AS begin; END; DELETE FROM t"),
+    (Engine::Oracle, "SELECT begin, x AS declare FROM shifts;\nDELETE FROM t;"),
+    (Engine::Oracle, "CREATE OR REPLACE PROCEDURE p AS BEGIN SELECT end_at INTO x FROM shifts; END;\n/\nDELETE FROM t;"),
+];
+
+#[test]
+fn a_name_like_a_block_word_does_not_join_what_follows() {
+    for (engine, script) in PROGRAM_THEN_DELETE {
+        let cut = split_statements(script, *engine);
+        assert_eq!(cut.len(), 2, "{engine:?}: {script}: {cut:?}");
+        assert!(cut[1].starts_with("DELETE FROM t"), "{cut:?}");
+        assert_eq!(sent(*engine, script), cut, "{engine:?}: {script}");
+    }
+}
+
+#[test]
+fn a_programs_create_is_told_from_other_statements() {
+    use jnana_db::console::creates_program;
+    assert!(creates_program("CREATE DEFINER = `root`@`%` PROCEDURE p() SELECT 1"));
+    assert!(creates_program("CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql RETURN 1"));
+    assert!(!creates_program("CREATE TABLE trigger_log (a int)"));
+    assert!(!creates_program("DROP PROCEDURE p"));
+}
+
 fn sent(engine: Engine, script: &str) -> Vec<String> {
     Console::new(engine)
         .parse_script(script)

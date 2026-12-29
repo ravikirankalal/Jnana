@@ -232,6 +232,8 @@ enum Flow {
     /// Stop: an error under WHENEVER SQLERROR / ON_ERROR_STOP, a
     /// confirmation, a refusal, `\q`.
     Stop,
+    /// Stop: a program's `CREATE` failed, so what came with it isn't sent.
+    NotSent,
 }
 
 struct Running {

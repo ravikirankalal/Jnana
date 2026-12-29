@@ -78,10 +78,13 @@ impl<S: Socket> MySqlStream<S> {
             while self.waiting.front() == Some(&Waiting::Row) {
                 let packet = self.recv_packet().await?;
 
-                if !packet.is_empty() && packet[0] == 0xfe && packet.len() < 9 {
-                    let eof = packet.eof(self.capabilities)?;
+                // jnana: the closing packet as the row loop reads it
+                // (executor.rs): under 0xFFFFFF, an EOF when under 9 bytes,
+                // else an OK (CLIENT_DEPRECATE_EOF).
+                if !packet.is_empty() && packet[0] == 0xfe && packet.len() < 0xFF_FF_FF {
+                    let status = if packet.len() < 9 { packet.eof(self.capabilities)?.status } else { packet.ok()?.status };
 
-                    if eof.status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {
+                    if status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {
                         *self.waiting.front_mut().unwrap() = Waiting::Result;
                     } else {
                         self.waiting.pop_front();

@@ -55,6 +55,16 @@ pub(super) async fn run_queue(
                 }
                 break;
             }
+            Some(Flow::NotSent) => {
+                let mut unsent: Vec<String> = queue.iter().filter_map(|q| if let Step::Sql { text, .. } | Step::Watch { text, .. } = &q.step { Some(text.clone()) } else { None }).collect();
+                unsent.extend(this.update(cx, |t, _| t.drop_rest()).unwrap_or_default());
+                if !unsent.is_empty() {
+                    let mut lines = vec![Line::muted("Not sent, as the CREATE above failed:")];
+                    lines.extend(unsent.iter().map(|sql| Line::muted(format!("  {}", sql.lines().next().unwrap_or_default()))));
+                    _ = this.update(cx, |t, cx| t.push_lines(id, lines, Mark::Ok, cx));
+                }
+                break;
+            }
         }
         if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
             // What a stop leaves unsent is said, not dropped.
@@ -360,7 +370,10 @@ async fn run_sql(
                 };
             }
             push(this, id, lines, mark, cx)?;
+            // A program that wasn't created: nothing pasted with it is sent.
+            let no_program = matches!(r.outcome, jnana_db::Outcome::Error(_) | jnana_db::Outcome::Unknown(_)) && console::creates_program(&r.sql);
             match on_error {
+                OnError::Continue if no_program => Some(Flow::NotSent),
                 OnError::Continue => Some(Flow::Next(Vec::new())),
                 OnError::Stop { then } => {
                     if let (Some(end), Some(session)) = (then, &session) {

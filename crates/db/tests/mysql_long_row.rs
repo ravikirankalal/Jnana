@@ -89,6 +89,57 @@ fn serve(listener: TcpListener, long: usize) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Answers a query with two rows whose closing packet says more than 9
+/// bytes, then a second statement.
+fn serve_two(listener: TcpListener) -> std::io::Result<()> {
+    let (mut socket, _) = listener.accept()?;
+    send(&mut socket, &mut 0, &greeting())?;
+    receive(&mut socket)?;
+    send(&mut socket, &mut 2, &[0, 0, 0, 2, 0, 0, 0])?;
+    receive(&mut socket)?;
+    let mut sequence = 1;
+    send(&mut socket, &mut sequence, &[1])?;
+    send(&mut socket, &mut sequence, &column())?;
+    send(&mut socket, &mut sequence, &[1, b'x'])?;
+    send(&mut socket, &mut sequence, &[1, b'y'])?;
+    let mut closing = vec![0xfe, 0, 0, 2, 0, 0, 0];
+    closing.extend(b"some words about it");
+    send(&mut socket, &mut sequence, &closing)?;
+    receive(&mut socket)?;
+    send(&mut socket, &mut 1, &[0, 0, 0, 2, 0, 0, 0])?;
+    let _ = receive(&mut socket);
+    Ok(())
+}
+
+/// The reader that skips the rest of a result takes the same closing packet.
+#[test]
+fn a_result_left_early_is_drained_to_its_long_closing_packet() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || serve_two(listener));
+    jnana_db::runtime().block_on(async {
+        let mut connection = plain(port).connect().await.expect("connected");
+        let first = sqlx::raw_sql("SELECT a FROM t").fetch_optional(&mut connection).await.expect("a row");
+        assert!(first.is_some());
+        let next = sqlx::raw_sql("DO 1").execute(&mut connection);
+        tokio::time::timeout(std::time::Duration::from_secs(5), next).await.expect("not stuck").expect("done");
+    });
+    server.join().unwrap().unwrap();
+}
+
+/// A connection that sends nothing of its own after signing in.
+fn plain(port: u16) -> MySqlConnectOptions {
+    MySqlConnectOptions::new()
+        .host("127.0.0.1")
+        .port(port)
+        .username("ann")
+        .ssl_mode(MySqlSslMode::Disabled)
+        .pipes_as_concat(false)
+        .no_engine_substitution(false)
+        .timezone(None)
+        .set_names(false)
+}
+
 #[test]
 fn a_first_column_of_16_mib_is_a_row() {
     let long = PART + 2;
@@ -96,16 +147,7 @@ fn a_first_column_of_16_mib_is_a_row() {
     let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || serve(listener, long));
     jnana_db::runtime().block_on(async {
-        let options = MySqlConnectOptions::new()
-            .host("127.0.0.1")
-            .port(port)
-            .username("ann")
-            .ssl_mode(MySqlSslMode::Disabled)
-            .pipes_as_concat(false)
-            .no_engine_substitution(false)
-            .timezone(None)
-            .set_names(false);
-        let mut connection = options.connect().await.expect("connected");
+        let mut connection = plain(port).connect().await.expect("connected");
         let rows = sqlx::raw_sql("SELECT a FROM t").fetch_all(&mut connection).await.expect("rows");
         let lengths: Vec<usize> = rows.iter().map(|r| r.get::<Vec<u8>, _>(0).len()).collect();
         assert_eq!(lengths, [long, 1]);
