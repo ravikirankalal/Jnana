@@ -52,7 +52,7 @@ pub enum CheckWhat {
     /// row (the count is 1, else 0). `refused`: PostgreSQL and Oracle refuse
     /// it; MySQL and MariaDB fill the rows with `0`, `''` or a zero date,
     /// except that MySQL under `NO_ZERO_DATE` refuses a date or time of day
-    /// it would have to make up.
+    /// it would have to make up, and MySQL a geometry.
     NewNotNull { column: String, refused: bool },
     /// A new unique or primary key over new columns that get one value in
     /// every row, and the table has two rows or more (the count is 1, else
@@ -159,7 +159,10 @@ impl Draft {
             if !c.now.nullable && !fills_itself(c.now) && given(c.now).is_none() {
                 let kind = c.now.type_sql.trim().to_ascii_lowercase();
                 let zero_date = self.base.limits.no_zero_date && (kind.starts_with("date") || kind.starts_with("timestamp"));
-                let refused = engine != Engine::MySql || zero_date;
+                // MySQL makes up no geometry either (error 1138).
+                let geometry = !self.base.version.to_ascii_lowercase().contains("mariadb")
+                    && ["geometry", "geomcollection", "point", "linestring", "polygon", "multi"].iter().any(|g| kind.starts_with(g));
+                let refused = engine != Engine::MySql || zero_date || geometry;
                 let what = CheckWhat::NewNotNull { column: c.now.name.clone(), refused };
                 add(&mut out, DraftLine::Column(c.line), what, has_rows(1), None);
             }

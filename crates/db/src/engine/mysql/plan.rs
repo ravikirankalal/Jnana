@@ -14,8 +14,16 @@ use crate::plan::{Plan, PlanNode, num, text};
 
 pub(crate) fn parse_mysql_json(raw: &str, analyzed: bool) -> Result<Plan> {
     let json: Value = serde_json::from_str(raw).context("parsing the MySQL JSON plan")?;
-    let mut nodes = my_children(&json);
-    let root = if nodes.len() == 1 { nodes.remove(0) } else { PlanNode { op: "Plan".into(), children: nodes, ..Default::default() } };
+    // MySQL's second JSON format (`operation`, `inputs`), the default in
+    // newer servers, under `query_plan` or on its own.
+    let second = json.get("query_plan").unwrap_or(&json);
+    let mut nodes = if second.get("operation").is_some() { vec![my_operation(second)] } else { my_children(&json) };
+    let root = match nodes.len() {
+        1 => nodes.remove(0),
+        // A format not known here is never shown as an empty plan.
+        0 => PlanNode::new("This server’s plan format isn’t read: see the plan’s text"),
+        _ => PlanNode { op: "Plan".into(), children: nodes, ..Default::default() },
+    };
     Ok(Plan {
         engine: Engine::MySql,
         analyzed,
@@ -41,6 +49,26 @@ fn humanize(key: &str) -> String {
             }
         }
     }
+}
+
+/// A node of the second format: what it does in `operation` (`Filter: …`),
+/// what feeds it in `inputs`.
+fn my_operation(v: &Value) -> PlanNode {
+    let operation = v.get("operation").map(text).unwrap_or_default();
+    let (op, detail) = match operation.split_once(": ") {
+        Some((op, detail)) => (op.to_string(), detail.to_string()),
+        None => (operation, String::new()),
+    };
+    let mut node = PlanNode { op, detail, ..Default::default() };
+    let loops = num(v.get("actual_loops")).unwrap_or(1.0);
+    node.cost = num(v.get("estimated_total_cost"));
+    node.est_rows = num(v.get("estimated_rows"));
+    node.actual_rows = num(v.get("actual_rows")).map(|r| r * loops);
+    node.time_ms = num(v.get("actual_last_row_ms")).map(|t| t * loops);
+    if let Some(inputs) = v.get("inputs").and_then(Value::as_array) {
+        node.children = inputs.iter().map(my_operation).collect();
+    }
+    node
 }
 
 /// Plan nodes for the structural keys of a JSON object.
@@ -140,6 +168,13 @@ pub(crate) fn parse_mysql_tree(raw: &str) -> Result<Plan> {
                 None => roots.push(node),
             }
         }
+    }
+    // MySQL 8.0 analyzes only what its iterator executor runs: not a write,
+    // which it doesn't run either.
+    if raw.contains("not executable by iterator executor") {
+        return Err(anyhow!(
+            "This server can’t Explain Analyze this statement: nothing was run or measured. Explain shows its plan without running it."
+        ));
     }
     for line in raw.lines() {
         let Some(pos) = line.find("-> ") else { continue };

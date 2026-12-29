@@ -253,9 +253,16 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                 ),
                 CheckWhat::NewNotNull { column, refused: true } if engine == Engine::MySql => {
                     let (table, server) = (&draft.base().name, server_name(engine, &draft.base().version));
-                    format!(
-                        "{table} has rows, and {server} takes no zero date (NO_ZERO_DATE): give {column} a default, or allow it to be empty first, or this will be refused."
-                    )
+                    let kind = draft.columns().iter().find(|c| c.value.name == *column).map(|c| c.value.type_sql.to_ascii_lowercase());
+                    if kind.is_some_and(|k| k.starts_with("date") || k.starts_with("timestamp")) {
+                        format!(
+                            "{table} has rows, and {server} takes no zero date (NO_ZERO_DATE): give {column} a default, or allow it to be empty first, or this will be refused."
+                        )
+                    } else {
+                        format!(
+                            "{table} has rows, and {server} makes up no geometry: allow {column} to be empty first and fill it, or this will be refused."
+                        )
+                    }
                 }
                 CheckWhat::NewNotNull { column, refused: true } => {
                     format!("{} has rows: give {column} a default, or this will be refused.", draft.base().name)
@@ -263,7 +270,11 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                 CheckWhat::NewNotNull { column, refused: false } => {
                     let kind = draft.columns().iter().find(|c| c.value.name == *column).map(|c| c.value.type_sql.as_str());
                     let (table, server) = (&draft.base().name, server_name(engine, &draft.base().version));
-                    let value = kind.map_or("0, '' or a zero date", zero_of);
+                    // MySQL's json is its own type; MariaDB's is text.
+                    let value = match kind {
+                        Some(k) if k.eq_ignore_ascii_case("json") && !server.starts_with("MariaDB") => "JSON null",
+                        kind => kind.map_or("0, '' or a zero date", zero_of),
+                    };
                     format!("{table} has rows: {server} gives them {value} in {column}. Give it a default to choose the value.")
                 }
                 CheckWhat::NewRepeats { columns } => format!("Every row gets the same {}{refused}", columns.join(", ")),

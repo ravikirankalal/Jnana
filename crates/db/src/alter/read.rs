@@ -79,7 +79,12 @@ async fn answer(b: &MetaBackend, version: &str, sql: &str, t: &Tracer) -> anyhow
 
 /// Whether the server stopped the read at its limit.
 fn timed_out(message: &str) -> bool {
-    ["statement timeout", "max_statement_time", "maximum statement execution time"].iter().any(|m| message.contains(m))
+    // By the error number where there is one (MariaDB 1969, MySQL 3024):
+    // the words change between versions.
+    let message = message.to_ascii_lowercase();
+    ["statement timeout", "error 1969", "error 3024", "max_statement_time", "maximum statement execution time"]
+        .iter()
+        .any(|m| message.contains(m))
 }
 
 impl Connection {

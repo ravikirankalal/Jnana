@@ -216,7 +216,8 @@ CREATE TABLE reviews (
 );
 
 -- Data. Every value comes from the row number seq, so each run is the same.
--- UUIDs are MD5s shaped as version 4, as in the MariaDB seed.
+-- UUIDs are hashes shaped as version 4: 32 hex digits of SHA-256, MySQL
+-- 26.10 having no MD5().
 INSERT INTO suppliers (id, code, name, country, rating, is_active, founded, founded_on, contact_email, phone, credit_limit, lead_time, notes, created_at, updated_at)
 SELECT seq,
        CONCAT('SUP', LPAD(seq, 3, '0')),
@@ -299,12 +300,12 @@ SELECT g,
        (g * 389) % 25000,
        g % 3 <> 0,
        IF(g % 4 = 0, NULL, JSON_OBJECT('theme', ELT(1 + g % 2, 'light', 'dark'), 'newsletter', g % 2 = 0, 'sizes', JSON_ARRAY('M', 'L'))),
-       IF(g % 5 = 0, UNHEX(MD5(CONCAT('avatar-', g))), NULL),
+       IF(g % 5 = 0, UNHEX(LEFT(SHA2(CONCAT('avatar-', g), 256), 32)), NULL),
        IF(g % 6 = 0, NULL, CONCAT('10.', g % 250, '.', (g DIV 250) % 250, '.', 1 + g % 200)),
        ELT(1 + g % 6, 'Asia/Kolkata', 'Europe/Berlin', 'America/New_York', 'Asia/Tokyo', 'Europe/London', 'America/Sao_Paulo'),
        TIMESTAMP '2026-06-01 12:00:00' - INTERVAL (g * 13) % 1500 DAY - INTERVAL g * 37 SECOND,
        IF(g % 7 = 0, NULL, TIMESTAMP '2026-06-01 12:00:00' - INTERVAL (g * 5) % 2000 HOUR)
-FROM (SELECT seq AS g, MD5(CONCAT('shopper-', seq)) AS h,
+FROM (SELECT seq AS g, LEFT(SHA2(CONCAT('shopper-', seq), 256), 32) AS h,
              ELT(1 + seq % 12, 'Asha', 'Bruno', 'Chen', 'Divya', 'Elif', 'Farah', 'Gustav', 'Hana', 'Ivan', 'Jaya', 'Kofi', 'Lena') AS f,
              ELT(1 + (seq DIV 12) % 12, 'Rao', 'Silva', 'Wang', 'Iyer', 'Kaya', 'Haddad', 'Berg', 'Sato', 'Petrov', 'Menon', 'Mensah', 'Vogel') AS l
       FROM seq_1_to_1000) s;
@@ -321,7 +322,7 @@ SELECT g,
        IF(g % 3 = 0, NULL, JSON_OBJECT('utm', ELT(1 + g % 4, 'newsletter', 'search', 'social', 'direct'), 'ab', g % 2)),
        c,
        c + INTERVAL (1 + g % 55) MINUTE
-FROM (SELECT seq AS g, MD5(CONCAT('cart-', seq)) AS h,
+FROM (SELECT seq AS g, LEFT(SHA2(CONCAT('cart-', seq), 256), 32) AS h,
              TIMESTAMP '2026-06-01 12:00:00' - INTERVAL seq % 180 DAY - INTERVAL (seq * 11) % 1440 MINUTE AS c
       FROM seq_1_to_2000) s;
 
@@ -344,7 +345,7 @@ SET c.subtotal = l.total, c.discount = IF(c.coupon IS NULL, 0, ROUND(l.total * 0
 INSERT INTO shipments (id, cart_id, warehouse_id, carrier, tracking_no, shipped_on, ship_time, delivered_at, transit_hours, weight_kg, cost, label_printed, flags, signature)
 SELECT s.g, c.id, 1 + (c.id * 13) % 200,
        1 + s.g % 6,
-       CONCAT(UPPER(LEFT(MD5(CONCAT('track-', s.g)), 4)), LPAD(s.g * 7919 % 100000000, 10, '0')),
+       CONCAT(UPPER(LEFT(SHA2(CONCAT('track-', s.g), 256), 4)), LPAD(s.g * 7919 % 100000000, 10, '0')),
        DATE(c.created_at) + INTERVAL 1 DAY,
        TIME '07:00' + INTERVAL (s.g * 17) % 660 MINUTE,
        IF(s.g % 9 = 0, NULL, c.created_at + INTERVAL 2 + s.g % 6 DAY + INTERVAL s.g % 10 HOUR),
@@ -353,7 +354,7 @@ SELECT s.g, c.id, 1 + (c.id * 13) % 200,
        ROUND(4.5 + (s.g * 7 % 2000) / 100, 2),
        s.g % 10 <> 0,
        s.g % 16,
-       IF(s.g % 9 <> 0 AND s.g % 2 = 0, UNHEX(CONCAT(MD5(CONCAT('sig-', s.g)), MD5(CONCAT('sig2-', s.g)))), NULL)
+       IF(s.g % 9 <> 0 AND s.g % 2 = 0, UNHEX(SHA2(CONCAT('sig-', s.g), 256)), NULL)
 FROM (SELECT seq AS g FROM seq_1_to_1500) s
 JOIN carts c ON c.id = (s.g * 4) DIV 3;   -- 3 of every 4 carts ship
 
@@ -370,7 +371,7 @@ SELECT s.g, c.id,
        JSON_OBJECT('gateway', ELT(1 + s.g % 3, 'razorpay', 'adyen', 'stripe'), 'code', IF(s.g % 12 = 0, 'declined', 'ok'), 'risk', s.g % 100),
        c.updated_at + INTERVAL 5 + s.g % 50 SECOND,
        IF(s.g % 12 = 0 OR s.g % 10 = 0, NULL, DATE(c.updated_at) + INTERVAL 2 DAY)
-FROM (SELECT seq AS g, MD5(CONCAT('pay-', seq)) AS h FROM seq_1_to_2000) s
+FROM (SELECT seq AS g, LEFT(SHA2(CONCAT('pay-', seq), 256), 32) AS h FROM seq_1_to_2000) s
 JOIN carts c ON c.id = s.g;
 
 INSERT INTO reviews (id, item_id, shopper_id, stars, title, body, helpful_votes, verified_purchase, lang, photo_urls, sentiment, posted_at, posted_at_utc)

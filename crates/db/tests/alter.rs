@@ -869,6 +869,19 @@ fn a_new_not_null_date_is_refused_where_zero_dates_are() {
 }
 
 #[test]
+fn a_new_not_null_geometry_is_refused_by_mysql() {
+    for (kind, refused) in [("point", true), ("geometry", true), ("multipolygon", true), ("point srid 4326", true), ("json", false)] {
+        let mut d = Draft::of(orders(Engine::MySql));
+        let added = d.add_column();
+        d.set_column_name(added, "place");
+        d.set_column_type(added, kind);
+        d.set_nullable(added, false);
+        let what = CheckWhat::NewNotNull { column: "place".into(), refused };
+        assert!(d.checks().iter().any(|c| c.what == what), "{kind}: {:?}", d.checks());
+    }
+}
+
+#[test]
 fn each_type_of_the_list_says_how_it_suits_the_column() {
     use jnana_db::{FitContext, KeyTarget, Risk, TypeFit, Unfit};
     let none = FitContext::default();

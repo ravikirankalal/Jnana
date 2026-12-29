@@ -192,6 +192,20 @@ pub(crate) fn is_plsql(sql: &str) -> bool {
     ["PROCEDURE", "FUNCTION", "PACKAGE", "TRIGGER", "TYPE", "LIBRARY", "JAVA"].iter().any(|k| r.starts_with(k))
 }
 
+/// Whether only `/` (or `.`) ends `sql`: a block, a unit, or a query with
+/// PL/SQL declarations.
+fn ends_with_slash(sql: &str) -> bool {
+    is_plsql(sql) || crate::sql::is_with_function(sql)
+}
+
+/// A query with declarations is sent without its own `;`.
+fn without_query_semicolon(text: &str) -> &str {
+    match text.strip_suffix(';') {
+        Some(rest) if crate::sql::is_with_function(text) => rest.trim_end(),
+        _ => text,
+    }
+}
+
 /// The PL/SQL unit `sql` creates: (type, name), for SHOW ERRORS.
 pub(crate) fn created_unit(sql: &str) -> Option<(String, String)> {
     let up = scan::squash_upper(skip_leading_comments(sql));
@@ -242,11 +256,11 @@ pub(crate) fn scan(input: &str) -> Scan {
         }
         if st == St::Normal {
             if t == "/" {
-                out.units.push(Unit::Sql { text: buf.trim().to_string(), end: End::Slash });
+                out.units.push(Unit::Sql { text: without_query_semicolon(buf.trim()).to_string(), end: End::Slash });
                 buf.clear();
                 continue;
             }
-            if t == "." || (t.is_empty() && !is_plsql(&buf)) {
+            if t == "." || (t.is_empty() && !ends_with_slash(&buf)) {
                 if !buf.trim().is_empty() {
                     out.units.push(Unit::Kept(buf.trim().to_string()));
                 }
@@ -266,7 +280,7 @@ pub(crate) fn scan(input: &str) -> Scan {
         let mut cut = 0;
         for p in semis {
             let stmt = format!("{head}{}", &line[cut..p]);
-            if is_plsql(&stmt) {
+            if ends_with_slash(&stmt) {
                 break;
             }
             if !stmt.trim().is_empty() {
@@ -288,7 +302,7 @@ pub(crate) fn scan(input: &str) -> Scan {
         };
     }
     out.open = match st {
-        St::Normal if is_plsql(&buf) => Open::Block,
+        St::Normal if ends_with_slash(&buf) => Open::Block,
         St::Normal => Open::None,
         St::Single | St::QQuote(_) => Open::Single,
         St::Double => Open::Double,

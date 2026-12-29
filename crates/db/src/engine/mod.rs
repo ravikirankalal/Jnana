@@ -86,7 +86,16 @@ pub trait Dialect: Send + Sync + 'static {
     /// Read, write or DDL, for presentation (the gutter, the Statements
     /// dialog, a tab's result note), by the statement's leading words.
     fn statement_kind(&self, stmt: &str) -> StatementKind {
-        kind::classify(stmt)
+        let kind = kind::classify(stmt);
+        // Where the leading word reads as harmless and the gate judges a
+        // write (`SET STATEMENT … FOR DELETE`, `WITH … INTO`, `EXPLAIN
+        // ANALYZE EXECUTE`), the label says what the gate says.
+        let may_hide = matches!(crate::sql::first_keyword(stmt).as_str(), "SET" | "WITH" | "EXPLAIN" | "DESCRIBE" | "DESC");
+        match (kind, may_hide.then(|| self.classify(stmt))) {
+            (StatementKind::Read, Some(crate::StatementClass::Write)) => StatementKind::Write,
+            (StatementKind::Read, Some(crate::StatementClass::Ddl)) => StatementKind::Ddl,
+            _ => kind,
+        }
     }
 
     fn txn_effect(&self, stmt: &str) -> TxnEffect;

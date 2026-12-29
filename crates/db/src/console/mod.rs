@@ -44,6 +44,8 @@ pub use terminal::TerminalSession;
 pub(crate) use format::compiled_with_errors;
 pub(crate) use my::statements as mysql_statements;
 pub(crate) use ora::is_plsql;
+/// Said for a script that ends inside a block: none of it is sent.
+const UNCLOSED: &str = "Not sent: the script ends inside a block or a bracket that isn’t closed.";
 pub use ora::sqlplus_command;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;

@@ -1012,6 +1012,9 @@ impl UserSession {
                     || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e))))
             // A deadlock part-way through a CALL's results.
             || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e));
+        // EXPLAIN ANALYZE of a write ran it: its rows are the plan's lines,
+        // not rows changed, and how many changed isn't told.
+        let explained = class == StatementClass::Write && matches!(sql::first_keyword(&statement).as_str(), "EXPLAIN" | "ANALYZE");
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -1026,7 +1029,7 @@ impl UserSession {
                 (Some(program::Changed::Counted(n)), _) => n,
                 (Some(_), _) => 0,
                 (None, StreamOutcome::Affected(n)) => *n,
-                (None, StreamOutcome::Rows { count, .. }) if matches!(class, StatementClass::Write) && !program => *count as u64,
+                (None, StreamOutcome::Rows { count, .. }) if matches!(class, StatementClass::Write) && !program && !explained => *count as u64,
                 _ => 0,
             },
             server_rolled_back,
@@ -1034,7 +1037,7 @@ impl UserSession {
         });
         *end_gone = applied.gone;
         // It may have written and nobody can say how much: no number.
-        if changed == Some(program::Changed::Uncounted) {
+        if changed == Some(program::Changed::Uncounted) || explained && !failed {
             self.actor.apply(session::Input::WritesUncounted);
         }
         // The transaction it ran in (Activity marks its rows with that
@@ -1094,7 +1097,7 @@ impl UserSession {
         // and no error: the statement did not do what it says.
         let refused_commit = aborted
             && engine == Engine::Postgres
-            && purpose == session::Purpose::Statement
+            && matches!(purpose, session::Purpose::Statement | session::Purpose::End { end: session::TxnEnd::Commit, .. })
             && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
         match outcome {
             StreamOutcome::Error(e) if lost => {

@@ -605,10 +605,42 @@ fn is_plsql_block(words: &[String]) -> bool {
         ["BEGIN", ..] | ["DECLARE", ..] => true,
         ["CREATE", rest @ ..] => {
             let rest: Vec<&str> = rest.iter().copied().filter(|x| !matches!(*x, "OR" | "REPLACE" | "EDITIONABLE" | "NONEDITIONABLE")).collect();
-            matches!(rest.first(), Some(&("PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" | "TYPE")))
+            matches!(rest.first(), Some(&("PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" | "TYPE" | "LIBRARY" | "JAVA")))
         }
         _ => false,
     }
+}
+
+/// Whether the words `before`, `last` and `word` begin Oracle's PL/SQL
+/// declarations of a query (`WITH FUNCTION`, `WITH PROCEDURE`), which only
+/// `/` or the end of the text closes. Not `START WITH function`, a column.
+fn declares_in_with(before: &str, last: &str, word: &str) -> bool {
+    last == "WITH" && before != "START" && matches!(word, "FUNCTION" | "PROCEDURE")
+}
+
+/// Whether `statement` (Oracle) is a query with PL/SQL declarations.
+pub(crate) fn is_with_function(statement: &str) -> bool {
+    let (mut before, mut last) = (String::new(), String::new());
+    for t in lex(statement, &crate::engine::oracle::dialect::LEX) {
+        if matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment) {
+            continue;
+        }
+        let word = statement[t.start..t.end].to_ascii_uppercase();
+        if declares_in_with(&before, &last, &word) {
+            return true;
+        }
+        before = std::mem::replace(&mut last, word);
+    }
+    false
+}
+
+/// Whether a `;` after `statement` belongs to it: inside a body
+/// (`BEGIN ATOMIC`, a compound statement), a parenthesis or a PL/SQL block.
+/// The terminal's readers ask this, so they cut where the query tab does.
+pub(crate) fn semicolon_inside(statement: &str, rules: &LexRules) -> bool {
+    // On its own line: a trailing comment must not take it.
+    let text = format!("{statement}\n;");
+    split_plain(&text, rules).last().is_some_and(|r| r.end == text.len())
 }
 
 /// Splits a script into executable statements, dropping empty ones, comments
@@ -688,6 +720,13 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
     // A MySQL compound statement: which of its constructs are still open.
     let mut compound = Compound::default();
     let mut atomic = AtomicBody::default();
+    // PostgreSQL: psql keeps a `;` inside parentheses (`CREATE RULE … DO (…;…)`).
+    let mut parens = 0u32;
+    // The two words before, for `WITH FUNCTION`; and where the statement
+    // ends without a `;` that closes such a query.
+    let (mut before, mut last) = (String::new(), String::new());
+    let mut with_function = false;
+    let mut tail_semicolon: Option<usize> = None;
     let flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<std::ops::Range<usize>>| {
         if let Some(s) = start.take() {
             out.push(s..end);
@@ -698,7 +737,7 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
             compound.before_semicolon();
         }
         match t.kind {
-            TokenKind::Semicolon if compound.inside() || atomic.inside() => {}
+            TokenKind::Semicolon if compound.inside() || atomic.inside() || parens > 0 => {}
             // MySQL runs an executable comment (`/*! … */`, `/*M!… */`):
             // it is statement text, not a comment to drop.
             TokenKind::Comment if rules.executable_comments && is_executable_comment(&src[t.start..t.end]) => {}
@@ -710,14 +749,21 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
                 lead_words.clear();
                 compound = Compound::default();
                 atomic = AtomicBody::default();
+                before.clear();
+                last.clear();
                 last_end = t.end;
                 continue;
             }
             TokenKind::SlashLine => {
-                // In PL/SQL the block keeps its final `END;`.
-                flush(&mut start, last_end, &mut out);
+                // In PL/SQL the block keeps its final `END;`; a query with
+                // declarations loses its own `;`.
+                let end = tail_semicolon.filter(|_| with_function).unwrap_or(last_end);
+                flush(&mut start, end, &mut out);
                 lead_words.clear();
                 plsql = false;
+                with_function = false;
+                before.clear();
+                last.clear();
                 last_end = t.end;
                 continue;
             }
@@ -725,12 +771,30 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
         }
         if start.is_none() {
             start = Some(t.start);
+            // `<<label>>` opens a block.
+            plsql |= rules.slash_blocks && src[t.start..].starts_with("<<");
         }
+        tail_semicolon = (t.kind == TokenKind::Semicolon).then_some(last_end);
         let word = matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function);
-        if lead_words.len() < 4 && word {
+        if lead_words.len() < 6 && word {
             lead_words.push(src[t.start..t.end].to_ascii_uppercase());
             if rules.slash_blocks && is_plsql_block(&lead_words) {
                 plsql = true;
+            }
+        }
+        if rules.slash_blocks {
+            let this = if word { src[t.start..t.end].to_ascii_uppercase() } else { String::new() };
+            if declares_in_with(&before, &last, &this) {
+                plsql = true;
+                with_function = true;
+            }
+            before = std::mem::replace(&mut last, this);
+        }
+        if rules.atomic_bodies {
+            match &src[t.start..t.end] {
+                "(" => parens += 1,
+                ")" => parens = parens.saturating_sub(1),
+                _ => {}
             }
         }
         if rules.compound_blocks {
@@ -741,7 +805,8 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
         }
         last_end = t.end;
     }
-    flush(&mut start, last_end, &mut out);
+    let end = tail_semicolon.filter(|_| with_function).unwrap_or(last_end);
+    flush(&mut start, end, &mut out);
     out.retain(|r| !src[r.clone()].trim().is_empty());
     out
 }

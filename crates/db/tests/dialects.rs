@@ -308,3 +308,31 @@ fn a_begin_atomic_body_is_one_statement_with_its_create() {
     assert_eq!(pieces("BEGIN; SELECT atomic FROM t; COMMIT", Engine::Postgres), 3);
     assert_eq!(pieces("CREATE TABLE t (atomic int); SELECT 1", Engine::Postgres), 2);
 }
+
+#[test]
+fn a_statement_judged_a_write_is_not_labelled_a_read() {
+    use jnana_db::StatementKind;
+    for (engine, sql) in [
+        (Engine::MySql, "SET STATEMENT max_statement_time = 1 FOR DELETE FROM t"),
+        (Engine::Postgres, "WITH x AS (SELECT 1) SELECT * INTO copy FROM x"),
+        (Engine::Postgres, "EXPLAIN ANALYZE EXECUTE stmt"),
+    ] {
+        assert_eq!(engine.dialect().statement_kind(sql), StatementKind::Write, "{sql}");
+    }
+    assert_eq!(Engine::Postgres.dialect().statement_kind("EXPLAIN DELETE FROM t"), StatementKind::Read);
+}
+
+#[test]
+fn a_mysql_plan_in_the_second_format_is_read_and_an_unknown_one_says_so() {
+    let parse = |raw: &str| Engine::MySql.dialect().parse_plan(raw, false, false).unwrap();
+    let plan = parse(
+        r#"{"query_plan":{"operation":"Filter: (t.a > 1)","estimated_rows":3,"estimated_total_cost":0.5,
+            "inputs":[{"operation":"Table scan on t","estimated_rows":9}]},"json_schema_version":"2.0"}"#,
+    );
+    assert_eq!((plan.root.op.as_str(), plan.root.detail.as_str(), plan.root.est_rows), ("Filter", "(t.a > 1)", Some(3.0)));
+    assert_eq!(plan.root.children[0].op, "Table scan on t");
+    assert!(parse(r#"{"something":1}"#).root.op.contains("isn’t read"));
+    // MySQL 8.0's answer to Explain Analyze of a write.
+    let refused = Engine::MySql.dialect().parse_plan("-> <not executable by iterator executor>\n", true, false).unwrap_err();
+    assert!(refused.to_string().contains("can’t Explain Analyze"), "{refused}");
+}
