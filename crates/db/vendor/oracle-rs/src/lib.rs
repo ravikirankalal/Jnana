@@ -198,6 +198,11 @@
 //! - **JSON type**: Oracle 21c
 //! - **VECTOR type**: Oracle 23ai
 
+/// jnana patch: what leads the text of a `TIMESTAMP WITH TIME ZONE` with a
+/// region, `{mark}{region id} {moment in UTC}`: a noncharacter no server's
+/// text holds.
+pub const REGION_MARK: char = '\u{FDD1}';
+
 pub mod batch;
 pub mod buffer;
 pub mod capabilities;

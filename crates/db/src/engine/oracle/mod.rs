@@ -1,11 +1,13 @@
 //! Oracle: dialect, catalog, session driver and capabilities; `zone` shows
-//! local timestamps in the session's time zone.
+//! local timestamps in the session's time zone, `regions` names the zones of
+//! zoned ones.
 
 pub(crate) mod alter;
 pub(crate) mod catalog;
 pub(crate) mod dialect;
 pub(crate) mod driver;
 pub(crate) mod plan;
+mod regions;
 pub(crate) mod table;
 mod zone;
 

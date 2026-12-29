@@ -23,6 +23,10 @@ pub struct Table {
     /// saves and copies is the words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stand_ins: Vec<(usize, usize)>,
+    /// The result's engine, for "Copy as INSERT"; `None` in a block saved
+    /// before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<jnana_db::Engine>,
 }
 
 impl Table {
@@ -34,7 +38,7 @@ impl Table {
             .collect();
         let rows: Vec<Vec<Option<String>>> =
             (0..r.row_count()).map(|i| r.row(i).iter().map(|c| c.as_deref().map(|v| jnana_db::stand_in_words(v).to_string())).collect()).collect();
-        Self { columns, types, rows: rows.into(), stand_ins }
+        Self { columns, types, rows: rows.into(), stand_ins, engine: None }
     }
 
     /// The rows as the grid's own result set (columns with their types).
@@ -151,11 +155,25 @@ impl Table {
         let ident = |c: &str| if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') && !c.is_empty() { c.to_string() } else { format!("\"{}\"", c.replace('"', "\"\"")) };
         let cols = self.columns.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ");
         // A row holding a stand-in gets no INSERT: it would write its words.
-        let whole = |i: usize| !self.stand_ins.iter().any(|(row, _)| *row == i);
+        // Nor one with an Oracle BLOB past what a literal holds.
+        let long_blob = |i: usize| {
+            self.engine == Some(jnana_db::Engine::Oracle)
+                && self.rows.get(i).is_some_and(|row| {
+                    row.iter().zip(&self.types).any(|(v, t)| t.eq_ignore_ascii_case("BLOB") && v.as_ref().is_some_and(|v| v.len() > 4000))
+                })
+        };
+        let whole = |i: usize| !self.stand_ins.iter().any(|(row, _)| *row == i) && !long_blob(i);
         let left = self.rows.len() - (0..self.rows.len()).filter(|i| whole(*i)).count();
-        let note = (left > 0).then(|| format!("-- {left} row{} left out: a value could not be shown.", if left == 1 { " was" } else { "s were" }));
+        let note = (left > 0).then(|| {
+            format!("-- {left} row{} left out: a value could not be shown, or is too long for a statement.", if left == 1 { " was" } else { "s were" })
+        });
+        // The database layer's literal for the column's type, when it is known.
+        let value = |i: usize, v: Option<&str>| match (self.engine, self.types.get(i)) {
+            (Some(engine), Some(type_name)) => jnana_db::sql::literal(engine, type_name, v),
+            _ => v.map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''"))),
+        };
         let inserts = self.rows.iter().enumerate().filter(|(i, _)| whole(*i)).map(|(_, row)| {
-            let vals = row.iter().map(|v| v.as_deref().map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''")))).collect::<Vec<_>>().join(", ");
+            let vals = row.iter().enumerate().map(|(i, v)| value(i, v.as_deref())).collect::<Vec<_>>().join(", ");
             format!("INSERT INTO {table} ({cols}) VALUES ({vals});")
         });
         note.into_iter().chain(inserts).collect::<Vec<_>>().join("\n")

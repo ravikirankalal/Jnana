@@ -608,7 +608,11 @@ impl ResultsControls {
         // or of your own result in a regular tab.
         if from_table || self.table.is_none() {
             let columns = table.read(cx).delegate().columns().to_vec();
-            self.filters.update(cx, |f, _| f.columns = columns);
+            let engine = self.table.as_ref().map(|t| t.engine);
+            self.filters.update(cx, |f, _| {
+                f.columns = columns;
+                f.engine = engine;
+            });
         }
         self.shown = Some(Shown {
             table: table.downgrade(),

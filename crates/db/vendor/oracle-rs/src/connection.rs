@@ -4006,10 +4006,12 @@ impl Connection {
                     // jnana patch: a region's name (Europe/Paris) is not
                     // known here; decoding it failed the whole call.
                     OracleType::TimestampTz if bytes.len() >= 13 && bytes[11] & 0x80 != 0 => {
-                        // The bytes before the zone are the moment in UTC:
-                        // said, since it is what is known of the value.
+                        // The bytes before the zone are the moment in UTC, the
+                        // two after them the region's id: its name is the
+                        // caller's to find.
                         let utc = Value::Timestamp(crate::types::decode_oracle_timestamp(&bytes[..11])?);
-                        Ok(undecodable(&format!("TIMESTAMP WITH TIME ZONE: {utc} UTC, in a region whose name isn't known")))
+                        let region = (u16::from(bytes[11] & 0x7f) << 6) | u16::from(bytes[12] >> 2);
+                        Ok(Value::String(format!("{}{region} {utc}", crate::REGION_MARK)))
                     }
                     OracleType::TimestampTz => {
                         // Oracle TIMESTAMP WITH TIME ZONE - 13 bytes

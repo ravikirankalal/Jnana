@@ -454,8 +454,13 @@ fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
     // LIKE patterns: case-insensitive, `!` escapes the wildcards.
     let like = |pattern: String, negate: bool| {
         let pattern = d.quote_literal(&pattern, style);
-        let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
-        d.like_condition(&col, &pattern, negate, text)
+        match searched_text(engine, &f.type_name, &col, style) {
+            Some(shown) => d.like_condition(&shown, &pattern, negate, true),
+            None => {
+                let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
+                d.like_condition(&col, &pattern, negate, text)
+            }
+        }
     };
     let escaped = escape_like(&f.value);
     // MySQL shows a FLOAT rounded, so `= 0.1` alone finds nothing: the text
@@ -483,6 +488,28 @@ fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
     }
 }
 
+/// The text "contains" searches where the column itself isn't what the grid
+/// shows: bytes as their hex, a MySQL BIT as its number, Oracle's JSON as it
+/// reads. `None`: the column, as the dialect searches it.
+fn searched_text(engine: Engine, type_name: &str, col: &str, style: LiteralStyle) -> Option<String> {
+    let is = |name: &str| type_name.eq_ignore_ascii_case(name);
+    let binary = ValueKind::from_type_name(type_name) == ValueKind::Binary;
+    match engine {
+        Engine::Postgres if is("bytea") => Some(format!("{} || encode({col}, 'hex')", engine.dialect().quote_literal("\\x", style))),
+        Engine::MySql if binary || is("GEOMETRY") || is("VECTOR") => Some(format!("CONCAT('0x', HEX({col}))")),
+        Engine::MySql if is("BIT") => Some(format!("CAST({col} + 0 AS CHAR)")),
+        Engine::Oracle if is("RAW") => Some(format!("RAWTOHEX({col})")),
+        Engine::Oracle if is("JSON") => Some(as_text(engine, col)),
+        _ => None,
+    }
+}
+
+/// Whether "contains" can search a column of type `type_name`: not an Oracle
+/// BLOB or VECTOR, whose shown text no condition can be written against.
+pub fn can_search(engine: Engine, type_name: &str) -> bool {
+    engine != Engine::Oracle || !["BLOB", "VECTOR"].iter().any(|t| type_name.eq_ignore_ascii_case(t))
+}
+
 fn escape_like(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     for c in v.chars() {
@@ -504,7 +531,12 @@ fn escape_like(v: &str) -> String {
 /// - everything else is a quoted string, which PostgreSQL and MySQL convert
 ///   to the column's type.
 pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
-    engine.dialect().literal(type_name, value, LiteralStyle::default())
+    literal_in(engine, type_name, value, LiteralStyle::default())
+}
+
+/// [`literal`] as the session of `style` reads it.
+pub fn literal_in(engine: Engine, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+    engine.dialect().literal(type_name, value, style)
 }
 
 /// Whether `value` suits a column of type `type_name`; the message names
@@ -796,6 +828,18 @@ mod tests {
         assert_eq!(is("public.pair", "(1,a)"), "c = CAST('(1,a)' AS public.pair)");
         assert_eq!(is("public.mood", "sad"), "c = 'sad'");
         assert_eq!(is("FLOAT8", "-0"), "c = '-0'");
+    }
+
+    /// "Contains" searches what the grid shows: bytes as hex, a MySQL BIT as
+    /// its number; an Oracle BLOB can't be searched.
+    #[test]
+    fn contains_searches_the_text_the_grid_shows() {
+        let has = |engine, ty: &str| condition(engine, &Filter::new("c", ty, FilterOp::Contains, "41"));
+        assert_eq!(has(Engine::MySql, "VARBINARY"), "CONCAT('0x', HEX(`c`)) LIKE '%41%' ESCAPE '!'");
+        assert_eq!(has(Engine::MySql, "BIT"), "CAST(`c` + 0 AS CHAR) LIKE '%41%' ESCAPE '!'");
+        assert!(has(Engine::Postgres, "bytea").starts_with("E'\\\\x' || encode(c, 'hex') ILIKE "), "{}", has(Engine::Postgres, "bytea"));
+        assert!(has(Engine::Oracle, "RAW").contains("RAWTOHEX(\"c\")"), "{}", has(Engine::Oracle, "RAW"));
+        assert!(!can_search(Engine::Oracle, "BLOB") && can_search(Engine::MySql, "BLOB"));
     }
 
     #[test]

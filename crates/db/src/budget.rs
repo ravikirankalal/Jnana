@@ -36,8 +36,10 @@ pub(crate) struct ValueMax {
 }
 
 impl ValueMax {
+    // A CLOB read by its locator (an NCLOB) shows as far as one that comes
+    // with its row does.
     const CELL: Self =
-        Self { binary: VALUE_BYTES_MAX, text: VALUE_TEXT_MAX, clob: 256 << 10, blob: 128 << 10, over: "more than a cell holds" };
+        Self { binary: VALUE_BYTES_MAX, text: VALUE_TEXT_MAX, clob: VALUE_TEXT_MAX, blob: 128 << 10, over: "more than a cell holds" };
     const EXPORT: Self = Self {
         binary: EXPORT_VALUE_BYTES_MAX,
         text: EXPORT_VALUE_BYTES_MAX,

@@ -136,6 +136,15 @@ impl Dialect for PgDialect {
     }
 
     fn literal(&self, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+        // Bytes, as an `E` string, which reads the same with
+        // `standard_conforming_strings` on or off.
+        if type_name.eq_ignore_ascii_case("bytea")
+            && let Some(hex) = value.and_then(|v| v.trim().strip_prefix("\\x"))
+            && hex.len() % 2 == 0
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return format!("E'\\\\x{}'::bytea", hex.to_ascii_uppercase());
+        }
         crate::engine::common_literal(self, type_name, value, style, "TRUE", "FALSE")
     }
 

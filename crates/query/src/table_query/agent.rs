@@ -471,6 +471,11 @@ impl ResultsControls {
             let mut built = Vec::new();
             for f in filters {
                 let ty = type_of(&f.column).ok_or_else(|| format!("no column {} in the table", f.column))?;
+                if matches!(f.op, FilterOp::Contains | FilterOp::NotContains)
+                    && self.table.as_ref().is_some_and(|t| !jnana_db::sql::can_search(t.engine, &ty))
+                {
+                    return Err(format!("\"contains\" can't search {} ({ty}): use another condition", f.column));
+                }
                 let mut filter = Filter::new(f.column, ty, f.op, f.value);
                 filter.value2 = f.value2;
                 built.push(filter);

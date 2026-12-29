@@ -389,7 +389,7 @@ impl TerminalTab {
                 b.record_error(r, engine);
             }
             if let Outcome::Rows(rows) = &r.outcome {
-                b.table = Some(Table::from_result(rows));
+                b.table = Some(Table { engine: Some(engine), ..Table::from_result(rows) });
             }
             if let Some(n) = crate::block::rows_changed_by(&r.outcome, &r.sql, engine) {
                 b.affected.push(crate::block::Affected { statement: r.sql.clone(), rows: n });

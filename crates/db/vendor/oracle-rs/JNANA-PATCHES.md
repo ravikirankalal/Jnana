@@ -345,3 +345,10 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     announced over the server's longest string (4000 bytes, or 32767) is
     written after the row's other values, as python-oracledb writes LONG
     binds. Present since the crate was vendored.
+44. **Small NUMBERs** (`types/number.rs`, `encode_oracle_number`). The test
+    for an odd power of ten missed negative ones, so a bound 0.05 was stored
+    as 0.5 (and 0.0001 as 0.001): every value below 0.1 with an odd count of
+    zeros after its point, ten times too large. Present since vendoring.
+45. **A zone by region** (`connection.rs`, `REGION_MARK`). A TIMESTAMP WITH
+    TIME ZONE with a region now carries its id and its moment in UTC, for the
+    caller to name; an undecodable value's words carry Jnana's stand-in mark.

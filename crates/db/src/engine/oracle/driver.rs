@@ -36,6 +36,10 @@ pub struct OraSession {
     sid_serial: String,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
+    /// How to open another connection, for the time zone regions' names, and
+    /// those names once asked.
+    again: (ConnectionProfile, Endpoint),
+    regions: tokio::sync::OnceCell<std::collections::HashMap<u16, String>>,
 }
 
 /// Clears `running` when a call ends, however it ends.
@@ -217,7 +221,7 @@ pub(crate) fn column_type(
             format!("{data_type}({}{})", char_length.unwrap_or_default(), if char_semantics { " CHAR" } else { "" })
         }
         ("NVARCHAR2" | "NCHAR", ..) if char_length.is_some() => format!("{data_type}({})", char_length.unwrap_or_default()),
-        ("RAW", ..) if data_length.is_some() => format!("RAW({})", data_length.unwrap_or_default()),
+        ("RAW" | "UROWID", ..) if data_length.is_some() => format!("{data_type}({})", data_length.unwrap_or_default()),
         ("NUMBER", Some(p), Some(s)) => format!("NUMBER({p},{s})"),
         ("NUMBER", Some(p), None) => format!("NUMBER({p})"),
         ("NUMBER", None, Some(s)) => format!("NUMBER(*,{s})"),
@@ -355,8 +359,30 @@ FROM dual";
             current_user: user.clone(),
             session_id: if sid_serial.is_empty() { sid } else { sid_serial.clone() },
         };
-        let backend = Self { session, sid_serial, running: AtomicBool::new(false) };
+        let backend = Self {
+            session,
+            sid_serial,
+            running: AtomicBool::new(false),
+            again: (p.clone(), ep.clone()),
+            regions: tokio::sync::OnceCell::new(),
+        };
         Ok((backend, info))
+    }
+
+    /// The time zone regions' names, asked once, on a connection of its own.
+    async fn region_names(&self) -> &std::collections::HashMap<u16, String> {
+        self.regions
+            .get_or_init(|| async {
+                let ask = async {
+                    let (p, ep) = &self.again;
+                    let other = Self::open(p, ep).await.ok()?;
+                    let names = super::regions::read(&other).await;
+                    let _ = other.close().await;
+                    Some(names)
+                };
+                tokio::time::timeout(CONNECT_TIMEOUT, ask).await.ok().flatten().unwrap_or_default()
+            })
+            .await
     }
 
     /// Learns how to show the local timestamps of `rows`.
@@ -402,7 +428,10 @@ FROM dual";
         let t = column.oracle_type;
         Some(match v {
             Value::Null | Value::Lob(LobValue::Null) => return None,
-            Value::String(s) => s.as_str().into(),
+            Value::String(s) => match s.strip_prefix(oracle_rs::REGION_MARK) {
+                Some(value) => super::regions::shown(value, self.region_names().await).into(),
+                None => s.as_str().into(),
+            },
             Value::Bytes(_) | Value::Collection(_) if t == OracleType::Object => {
                 crate::undecodable(column.object.as_deref().unwrap_or("OBJECT")).into()
             }
@@ -699,6 +728,12 @@ fn bind_value(b: &Bind) -> Value {
     match b.value.as_deref() {
         None => Value::Null,
         Some(v) if b.kind == crate::ValueKind::Number => Value::Number(oracle_rs::types::OracleNumber::new(v.trim())),
+        // A BLOB's hex as its bytes (the placeholder has no HEXTORAW).
+        Some(v) if b.type_name.eq_ignore_ascii_case("BLOB") && !v.trim().is_empty() && crate::sql::is_hex(v) => {
+            let digits = v.trim().as_bytes();
+            let nibble = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            Value::Bytes(digits.chunks_exact(2).map(|p| nibble(p[0]) << 4 | nibble(p[1])).collect())
+        }
         Some(v) => Value::String(crate::engine::oracle::dialect::bound_text(b, v)),
     }
 }

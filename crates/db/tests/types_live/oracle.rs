@@ -147,6 +147,7 @@ const OBJECT_HEADER: &str = "the protocol names every object OBJECT";
 const INLINE_CLOB: &str = "a CLOB comes with its row, where an empty one can't be told from NULL";
 
 const EXPECTED: &[Expected] = &[
+    Expected { ty: "timestamp tz", way: Way::Shown, value: "region", why: "a zone by region shows its moment in UTC, then the region's name" },
     Expected { ty: "float", way: Way::Grid, value: "header", why: "a FLOAT is sent as NUMBER" },
     Expected { ty: "clob", way: Way::Shown, value: "empty", why: INLINE_CLOB },
     Expected { ty: "clob", way: Way::Literal, value: "empty", why: INLINE_CLOB },
@@ -197,6 +198,8 @@ const TYPES: &[Type] = &[
         &[
             ("zero", "0"), ("negative half", "-0.5"), ("38 digits", "99999999999999999999999999999999999999"),
             ("39 digits", "123456789012345678901234567890.123456789"), ("third", "1/3"), ("1e125", "1e125"), ("1e-130", "1e-130"),
+            // An odd count of zeros after the point.
+            ("hundredths", "0.05"), ("negative small", "-0.0001"),
         ],
     )
     .covers("NUMBER"),

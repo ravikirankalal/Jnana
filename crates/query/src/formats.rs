@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use jnana_db::sql::{is_negative_zero, quote_ident, quote_literal_in};
+use jnana_db::sql::{is_negative_zero, literal_in, quote_ident};
 use jnana_db::{Column, Engine, LiteralStyle, ValueKind};
 
 use crate::logic::{csv_field, tsv_field};
@@ -221,9 +221,17 @@ impl ResultRows {
         self.rows().map(|row| self.unshown_in(row)).sum()
     }
 
-    /// The rows an INSERT leaves out: it would write a marker as the value.
+    /// Whether a value of the row fits no statement: an Oracle BLOB past one
+    /// literal's 4000 hex digits, which nothing can join to the next.
+    fn unwritable_in(&self, row: &[Option<Box<str>>]) -> bool {
+        self.engine == Some(Engine::Oracle)
+            && row.iter().zip(&self.columns).any(|(v, c)| c.type_name.eq_ignore_ascii_case("BLOB") && v.as_ref().is_some_and(|v| v.len() > 4000))
+    }
+
+    /// The rows an INSERT leaves out: it would write a marker as the value,
+    /// or can't be written at all.
     fn left_out(&self) -> usize {
-        self.rows().filter(|row| self.unshown_in(row) > 0).count()
+        self.rows().filter(|row| self.unshown_in(row) > 0 || self.unwritable_in(row)).count()
     }
 
     /// How many rows `format` writes.
@@ -257,11 +265,11 @@ impl ResultRows {
     pub fn not_shown(&self, format: TextFormat) -> Option<String> {
         let mut told = Vec::new();
         let n = self.unshown();
+        let left = if format == TextFormat::SqlInsert { self.left_out() } else { 0 };
+        if left > 0 {
+            told.push(format!("{left} row{} left out", if left == 1 { "" } else { "s" }));
+        }
         if n > 0 {
-            if format == TextFormat::SqlInsert {
-                let rows = self.left_out();
-                told.push(format!("{rows} row{} left out", if rows == 1 { "" } else { "s" }));
-            }
             told.push(format!("{n} value{} not shown", if n == 1 { "" } else { "s" }));
         }
         if self.rounded() {
@@ -377,29 +385,22 @@ impl ResultRows {
             let values: Vec<_> = row
                 .iter()
                 .zip(&self.columns)
+                // With an engine, the database layer's own literal for every
+                // type: a BIT, a geometry, a date are not their text.
                 .map(|(v, col)| match engine {
-                    // Inf and NaN are no literals: the engine's own words.
-                    Some(engine) if matches!(col.type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") => {
-                        jnana_db::sql::literal(engine, &col.type_name, v.as_deref())
-                    }
-                    // Oracle reads a quoted date by the session's format, and
-                    // an empty LOB's '' as NULL: its own literals say what
-                    // the value is.
-                    Some(engine @ Engine::Oracle) if v.is_some() && (col.kind == ValueKind::Temporal || v.as_deref() == Some("")) => {
-                        jnana_db::sql::literal(engine, &col.type_name, v.as_deref())
-                    }
-                    _ => sql_value(v.as_deref(), col.kind, engine, self.style),
+                    Some(engine) => literal_in(engine, &col.type_name, v.as_deref(), self.style),
+                    None => sql_value(v.as_deref(), col.kind),
                 })
                 .collect();
             format!("({})", values.join(", "))
         };
         // A row holding a marker gets no INSERT: it would write the marker.
-        let rows: Vec<_> = self.rows().filter(|row| self.unshown_in(row) == 0).collect();
+        let rows: Vec<_> = self.rows().filter(|row| self.unshown_in(row) == 0 && !self.unwritable_in(row)).collect();
         let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 2);
         let left = self.left_out();
         if left > 0 {
             let (n, were, they) = if left == 1 { ("1 row".to_string(), "was", "it") } else { (format!("{left} rows"), "were", "them") };
-            lines.push(format!("-- {n} {were} left out: a value in {they} could not be shown, so nothing here writes {they}."));
+            lines.push(format!("-- {n} {were} left out: a value in {they} could not be shown, or is too long for a statement (an Oracle BLOB over 2,000 bytes), so nothing here writes {they}."));
         }
         if engine.is_some_and(|e| !e.capabilities().multi_row_insert) {
             lines.extend(rows.into_iter().map(|row| format!("{head} {};", tuple(row))));
@@ -547,45 +548,17 @@ pub fn is_json_number(s: &str) -> bool {
     i == b.len()
 }
 
-/// A value as an SQL literal: NULL, a bare number for number columns, else a
-/// quoted string the server casts to the column's type.
-fn sql_value(value: Option<&str>, kind: ValueKind, engine: Option<Engine>, style: LiteralStyle) -> String {
+/// A value as standard SQL, for rows with no engine: NULL, a bare number for
+/// number columns, `X'…'` for bytes, else a quoted string. With an engine the
+/// database layer writes it ([`literal_in`]).
+fn sql_value(value: Option<&str>, kind: ValueKind) -> String {
     match value {
         None => "NULL".into(),
         Some(v) if kind == ValueKind::Number && is_sql_number(v) && !is_negative_zero(v) => v.to_string(),
-        Some(v) if kind == ValueKind::Binary && binary_hex(v, engine).is_some() => {
-            binary_literal(&binary_hex(v, engine).unwrap_or_default(), engine)
-        }
-        Some(v) => match engine {
-            Some(engine) => quote_literal_in(v, engine, style),
+        Some(v) => match v.strip_prefix("0x").filter(|h| kind == ValueKind::Binary && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            Some(hex) => format!("X'{hex}'"),
             None => jnana_db::sql::quote_literal_standard(v),
         },
-    }
-}
-
-/// The hex digits of a binary value as the engines print it: PostgreSQL
-/// `\xdeadbeef`, MySQL and MariaDB `0xDEADBEEF`, Oracle `DEADBEEF` (bare
-/// hex only there). `None` for anything else (it is then written as text).
-fn binary_hex(v: &str, engine: Option<Engine>) -> Option<String> {
-    let v = v.trim();
-    let prefixed = v.strip_prefix("\\x").or_else(|| v.strip_prefix("0x")).or_else(|| v.strip_prefix("0X"));
-    let digits = match (prefixed, engine) {
-        (Some(d), _) => d,
-        (None, Some(Engine::Oracle)) => v,
-        (None, _) => return None,
-    };
-    (digits.len() % 2 == 0 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then(|| digits.to_ascii_uppercase())
-}
-
-/// A binary literal of `hex` that inserts the bytes, not their text:
-/// PostgreSQL `E'\\xDEADBEEF'::bytea` (an `E` string, which reads the same
-/// with `standard_conforming_strings` on or off), MySQL `X'DEADBEEF'`, Oracle
-/// `HEXTORAW('DEADBEEF')`; standard SQL `X'…'` with no engine.
-fn binary_literal(hex: &str, engine: Option<Engine>) -> String {
-    match engine {
-        Some(Engine::Postgres) => format!("E'\\\\x{hex}'::bytea"),
-        Some(Engine::Oracle) => format!("HEXTORAW('{hex}')"),
-        Some(Engine::MySql) | None => format!("X'{hex}'"),
     }
 }
 
@@ -801,7 +774,28 @@ mod tests {
         assert_eq!(one("DEADBEEF", Engine::Oracle), "INSERT INTO \"blobs\" VALUES (HEXTORAW('DEADBEEF'));");
         // Not hex: written as text rather than guessed at.
         assert_eq!(one("not hex", Engine::Postgres), "INSERT INTO blobs VALUES\n  ('not hex');");
-        assert_eq!(binary_hex("cafe", Some(Engine::MySql)), None, "MySQL binary values carry 0x");
+    }
+
+    /// MySQL's BIT, BOOLEAN and geometry are shown as text that would load as
+    /// something else: each is written as the value it is.
+    #[test]
+    fn mysql_inserts_write_what_a_value_is_not_its_text() {
+        let columns = vec![Column::new("b", "BIT"), Column::new("t", "BOOLEAN"), Column::new("g", "GEOMETRY")];
+        let cells = vec![Some("5".into()), Some("true".into()), Some("0x0000000001".into())];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0])).with_source(Some("t".into()), Engine::MySql);
+        assert_eq!(rows.render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() }), "INSERT INTO `t` VALUES\n  (5, 1, X'0000000001');");
+    }
+
+    /// A BLOB too long for one Oracle literal gets no INSERT, and it is said.
+    #[test]
+    fn oracle_leaves_out_a_row_whose_blob_no_statement_can_hold() {
+        let columns = vec![Column::new("ID", "NUMBER"), Column::new("B", "BLOB")];
+        let long: Box<str> = "AB".repeat(2001).into();
+        let cells = vec![Some("1".into()), Some(long), Some("2".into()), Some("AB".into())];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1])).with_source(Some("T".into()), Engine::Oracle);
+        let sql = rows.render(TextFormat::SqlInsert, &opts());
+        assert!(sql.starts_with("-- 1 row was left out:") && sql.contains("HEXTORAW('AB')") && !sql.contains("ABAB"), "{sql}");
+        assert_eq!(rows.not_shown(TextFormat::SqlInsert).as_deref(), Some("1 row left out"));
     }
 
     /// An INSERT for Oracle writes a date so that any session reads the same

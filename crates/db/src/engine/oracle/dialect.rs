@@ -8,7 +8,7 @@ use crate::engine::{Dialect, LiteralStyle, common_literal, double_quoted, single
 use crate::gate::Guard;
 use crate::safety::{ClassRules, SafetyCheck, StatementClass, classify_by, quote};
 use crate::session::TxnStep;
-use crate::sql::{self, LexRules, TxnEffect, is_binary_float_value, is_hex, oracle_temporal};
+use crate::sql::{self, LexRules, TxnEffect, is_binary_float_value, is_hex, is_iso_datetime_prefix, oracle_temporal};
 use crate::{ConnectionProfile, Engine, Plan, ValueKind};
 
 pub(crate) struct OraDialect;
@@ -120,6 +120,12 @@ impl Dialect for OraDialect {
             if v.is_empty() && let Some(empty) = empty_lob(type_name) {
                 return empty.into();
             }
+            if v.len() > LITERAL_BYTES && let Some(of) = text_lob(type_name) {
+                return pieces(v, |piece| format!("{of}({})", self.quote_literal(piece, style)));
+            }
+            if let Some((moment, region)) = in_region(type_name, v) {
+                return format!("FROM_TZ(TIMESTAMP {}, 'UTC') AT TIME ZONE '{region}'", self.quote_literal(moment, style));
+            }
             match ValueKind::from_type_name(type_name) {
                 ValueKind::Temporal => {
                     // The typed literals take no sign for a year before Christ.
@@ -149,12 +155,20 @@ impl Dialect for OraDialect {
         if let Some((function, _)) = interval(&bind.type_name) {
             return format!("{function}({p})");
         }
+        if let Some((_, region)) = in_region(&bind.type_name, v) {
+            // The moment is the value's text before ` UTC`; the region, which
+            // only its characters can name, is written into the statement.
+            let moment = format!("TO_TIMESTAMP(RTRIM(REGEXP_SUBSTR({p}, '^[^U]+')), 'YYYY-MM-DD HH24:MI:SS.FF')");
+            return format!("FROM_TZ({moment}, 'UTC') AT TIME ZONE '{region}'");
+        }
         match bind.kind {
             ValueKind::Temporal => match temporal_format(&bind.type_name, v) {
                 Some((func, fmt)) => format!("{func}({p}, '{fmt}')"),
                 None => p,
             },
-            ValueKind::Binary if is_hex(v) => format!("HEXTORAW({p})"),
+            // A BLOB's bytes are bound as bytes: as hex text for HEXTORAW,
+            // over 32,767 characters of it were refused (ORA-01461).
+            ValueKind::Binary if is_hex(v) && !bind.type_name.eq_ignore_ascii_case("BLOB") => format!("HEXTORAW({p})"),
             _ => p,
         }
     }
@@ -301,6 +315,45 @@ fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, String)> {
     Some((function, format.to_string()))
 }
 
+/// A zoned value as the grid shows one in a region, `{moment} UTC {region}`,
+/// apart; `None` for any other value, and for a region that is no name.
+fn in_region<'a>(type_name: &str, v: &'a str) -> Option<(&'a str, &'a str)> {
+    if !type_name.to_ascii_uppercase().starts_with("TIMESTAMP") {
+        return None;
+    }
+    let (moment, region) = v.trim().split_once(" UTC ")?;
+    let named = !region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric() || "_/+-".contains(c));
+    (named && moment.is_ascii() && is_iso_datetime_prefix(moment.trim_start_matches('-'))).then_some((moment, region))
+}
+
+/// The most bytes one quoted literal holds (without extended string sizes).
+const LITERAL_BYTES: usize = 4000;
+
+/// What turns a literal into a piece of a text LOB of type `type_name`.
+fn text_lob(type_name: &str) -> Option<&'static str> {
+    match type_name.to_ascii_uppercase().as_str() {
+        "CLOB" => Some("TO_CLOB"),
+        "NCLOB" => Some("TO_NCLOB"),
+        _ => None,
+    }
+}
+
+/// `v` cut into pieces one literal each can hold, between characters, each
+/// written by `write` and joined: the LOB they make is the value.
+fn pieces(mut v: &str, write: impl Fn(&str) -> String) -> String {
+    let mut out = Vec::new();
+    while !v.is_empty() {
+        let mut end = v.len().min(LITERAL_BYTES);
+        while !v.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, rest) = v.split_at(end);
+        out.push(write(piece));
+        v = rest;
+    }
+    out.join(" || ")
+}
+
 /// What an empty value of a LOB column of type `type_name` is written as.
 fn empty_lob(type_name: &str) -> Option<&'static str> {
     match type_name.to_ascii_uppercase().as_str() {
@@ -313,7 +366,8 @@ fn empty_lob(type_name: &str) -> Option<&'static str> {
 /// The value an Oracle bind sends for `v` (see the driver): what a date
 /// wrapper expects (the `T` of ISO times is a space; a DATE takes seconds only).
 pub(crate) fn bound_text(b: &Bind, v: &str) -> String {
-    if b.kind == ValueKind::Temporal {
+    // A zoned value by its region is sent as it is: its `UTC` has a `T`.
+    if b.kind == ValueKind::Temporal && in_region(&b.type_name, v).is_none() {
         let v = v.trim().replacen('T', " ", 1);
         // A year before Christ has a sign: one character more.
         let to_seconds = if v.starts_with('-') { 20 } else { 19 };

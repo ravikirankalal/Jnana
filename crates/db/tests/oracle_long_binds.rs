@@ -94,6 +94,20 @@ async fn all() {
         edit(&s, &columns, &[1, 0], &[RowChange::Update { key, values: vec![(5, Some("k".into()))] }]).await;
         assert_eq!(run(&s, "SELECT b FROM jnana_long_binds WHERE id = 1").await, [Some("k".to_string())], "{n}");
     }
+    // A BLOB's bytes past 16,383 (32,767 characters of hex), and numbers with
+    // an odd count of zeros after the point.
+    let _ = run(&s, "BEGIN EXECUTE IMMEDIATE 'DROP TABLE jnana_long_blob PURGE'; EXCEPTION WHEN OTHERS THEN NULL; END;").await;
+    run(&s, "CREATE TABLE jnana_long_blob (id NUMBER PRIMARY KEY, e BLOB, n NUMBER)").await;
+    let table = TableRef::new("JNANA", "JNANA_LONG_BLOB");
+    let columns = [column("ID", "NUMBER"), column("E", "BLOB"), column("N", "NUMBER")];
+    let values = vec![(0, Some("1".to_string())), (1, long('A', 2 * 100_000)), (2, Some("0.05".to_string()))];
+    let plan = edit_plan(Engine::Oracle, &table, &columns, &[0], &[RowChange::Insert { values }]).expect("plan");
+    let txn = s.begin_edits(None).await.expect("begin");
+    tokio::time::timeout(STEP, s.run_edits(txn, &plan, Some(1), None)).await.expect("no answer").expect("edits");
+    s.commit_edits(txn, None).await.expect("commit");
+    let stored = run(&s, "SELECT DBMS_LOB.GETLENGTH(e), TO_CHAR(n, 'FM0.0000') FROM jnana_long_blob").await;
+    assert_eq!(stored, [Some("100000".to_string()), Some("0.0500".to_string())]);
+    run(&s, "DROP TABLE jnana_long_blob PURGE").await;
     run(&s, "DROP TABLE jnana_long_binds PURGE").await;
     conn.close().await;
 }
