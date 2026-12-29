@@ -27,6 +27,8 @@ mod apply;
 mod change;
 mod checks;
 mod commit;
+#[cfg(debug_assertions)]
+mod driver;
 mod grid;
 mod keys;
 mod offers;
@@ -43,4 +45,6 @@ mod typing;
 mod view;
 mod words;
 
+#[cfg(debug_assertions)]
+pub use driver::{DriverEdit, DriverState};
 pub use tab::{EditSchemaEvent, EditSchemaTab};

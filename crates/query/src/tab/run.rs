@@ -622,7 +622,7 @@ impl QueryTab {
                                     t.refresh(cx);
                                 }
                                 t.delegate_mut().set_truncated(truncated);
-                                t.delegate_mut().set_fetch(Fetch::Whole);
+                                ResultsGrid::end_fetch(t, Fetch::Whole, cx);
                                 // Its fetch completed: the rows are as of now.
                                 t.delegate_mut().mark_loaded(chrono::Local::now());
                                 cx.notify();
@@ -634,7 +634,7 @@ impl QueryTab {
                         match &output.body {
                             OutputBody::Rows(table) if stopping && table.read(cx).delegate().fetched_rows() > 0 => {
                                 table.update(cx, |t, cx| {
-                                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                                    ResultsGrid::end_fetch(t, Fetch::Stopped, cx);
                                     cx.notify();
                                 });
                             }
@@ -780,7 +780,7 @@ impl QueryTab {
                 && table.read(cx).delegate().fetch() == Fetch::Arriving
             {
                 table.update(cx, |t, cx| {
-                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                    ResultsGrid::end_fetch(t, Fetch::Stopped, cx);
                     cx.notify();
                 });
             }

@@ -50,9 +50,8 @@ impl ResultsGrid {
                     None => table.update(cx, |t, cx| {
                         if let GridRequest::Sort(c, desc) = request.clone() {
                             let grid = t.delegate_mut();
-                            grid.sort = desc.map(|d| (c, if d { ColumnSort::Descending } else { ColumnSort::Ascending }));
-                            grid.apply_sort(c, grid.sort.map_or(ColumnSort::Default, |s| s.1));
-                            grid.refresh_find();
+                            let sort = desc.map_or(ColumnSort::Default, |d| if d { ColumnSort::Descending } else { ColumnSort::Ascending });
+                            grid.choose_sort(c, sort, cx);
                             cx.notify();
                         }
                     }),
@@ -164,7 +163,7 @@ impl ResultsGrid {
             .sort(sort, move |window, cx| {
                 _ = sort_t.update(cx, |t, cx| {
                     if !t.delegate().request(GridRequest::CycleSort(c), window, cx) {
-                        t.delegate_mut().cycle_sort(c);
+                        t.delegate_mut().cycle_sort_in(c, cx);
                     }
                     cx.notify();
                 });

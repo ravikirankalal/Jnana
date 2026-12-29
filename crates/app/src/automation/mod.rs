@@ -49,7 +49,7 @@ pub fn app_state_for_test(workspace: &Entity<crate::Workspace>, cx: &App) -> Val
 pub const ENV: &str = "JNANA_AUTOMATION";
 
 /// The tools the driver answers, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 33] = [
+pub const TOOLS: [&str; 34] = [
     "app_state",
     "add_connection",
     "connect",
@@ -72,6 +72,7 @@ pub const TOOLS: [&str; 33] = [
     "explorer_read",
     "explorer_open",
     "inspector_read",
+    "edit_schema",
     // The palette.
     "palette_open",
     "palette_read",
@@ -293,7 +294,7 @@ mod tests {
         let documented = [
             "app_state", "add_connection", "connect", "new_terminal", "focus_terminal", "terminal_type", "terminal_send",
             "terminal_read", "terminal_settings", "press", "dispatch_action", "wait_idle", "new_query_tab", "editor_set",
-            "run", "query_read", "grid_action", "explorer_read", "explorer_open", "inspector_read", "palette_open",
+            "run", "query_read", "grid_action", "explorer_read", "explorer_open", "inspector_read", "edit_schema", "palette_open",
             "palette_read", "palette_pick", "preferences_read", "preferences_set", "activity_read",
             "windows", "ui_read", "click", "type_text", "menu_read", "menu_pick", "screenshot",
         ];

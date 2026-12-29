@@ -305,7 +305,7 @@ impl QueryTab {
                 match &output.body {
                     OutputBody::Rows(table) if table.read(cx).delegate().fetched_rows() > 0 => {
                         table.update(cx, |t, cx| {
-                            t.delegate_mut().set_fetch(Fetch::Stopped);
+                            ResultsGrid::end_fetch(t, Fetch::Stopped, cx);
                             cx.notify();
                         });
                     }

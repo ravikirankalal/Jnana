@@ -705,7 +705,7 @@ impl TerminalTab {
             display,
             autocommit: None,
         });
-        self.blocks.push(b);
+        self.push_block(b);
         self.save(cx);
     }
 

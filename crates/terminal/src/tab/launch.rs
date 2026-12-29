@@ -10,6 +10,17 @@
 use super::*;
 
 impl TerminalTab {
+    /// Adds a block. One older than those a save keeps stays, with its
+    /// statement and outcome, and lets its result's rows go.
+    pub(super) fn push_block(&mut self, block: Block) {
+        self.blocks.push(block);
+        // The new block isn't finished, so a save keeps one more before it.
+        let old = self.blocks.len().saturating_sub(crate::store::KEEP_BLOCKS + 1);
+        for block in &mut self.blocks[..old] {
+            block.drop_rows();
+        }
+    }
+
     pub(super) fn start_running(&mut self, block: u64, task: Task<()>, cx: &mut Context<Self>) {
         let awake = cx.background_executor().prevent_app_nap("Running a terminal statement");
         self.running = Some(Running {
@@ -143,7 +154,7 @@ impl TerminalTab {
             }
         }
         block.name = block_name(&queued);
-        self.blocks.push(block);
+        self.push_block(block);
         self.selected = None;
         self.run_queued(id, queued, window, cx);
     }
@@ -157,7 +168,7 @@ impl TerminalTab {
         block.agent = next.agent;
         block.name = next.name;
         block.at = Some(self.block_at(cx));
-        self.blocks.push(block);
+        self.push_block(block);
         self.selected = None;
         self.run_queued(id, next.steps, window, cx);
     }
@@ -175,7 +186,7 @@ impl TerminalTab {
         let mut block = Block::new(id, self.native_prompt(cx), input);
         self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
-        self.blocks.push(block);
+        self.push_block(block);
         self.selected = None;
         self.run_queued(id, steps.into_iter().map(Queued::typed).collect(), window, cx);
     }

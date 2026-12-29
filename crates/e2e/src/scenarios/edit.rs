@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{Scenario, open_table, scenario, table_name};
-use crate::ctx::{Ctx, Step, Stop, expect, failed};
+use crate::ctx::{Ctx, Step, expect, failed};
 
 pub const SCENARIOS: &[Scenario] = &[scenario("edit", edit), scenario("follow", follow), scenario("details", details), scenario("schema", schema)];
 
@@ -66,7 +66,16 @@ fn edit(ctx: &mut Ctx) -> Step {
     ctx.call("dispatch_action", json!({ "name": "jnana::DeleteRows" }))?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_commit" }))?;
     server_says(ctx, &count, "4")?;
-    ctx.gap("adding a row: no grid_action adds one (the Add row button needs a click)");
+    ctx.step("add a row and commit")?;
+    ctx.call("grid_action", json!({ "query": query, "action": "edit_on" }))?;
+    ctx.call("grid_action", json!({ "query": query, "action": "add_row" }))?;
+    // Its first cell opens for typing: closed, then filled.
+    ctx.call("press", json!({ "keys": "escape" }))?;
+    ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": 4, "column": 0, "value": "9" }))?;
+    ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": 4, "column": 1, "value": "added" }))?;
+    ctx.call("grid_action", json!({ "query": query, "action": "edit_commit" }))?;
+    server_says(ctx, &count, "5")?;
+    server_says(ctx, &format!("SELECT name FROM {table} WHERE id = 9"), "added")?;
     Ok(())
 }
 
@@ -125,6 +134,73 @@ fn schema(ctx: &mut Ctx) -> Step {
     ctx.call("palette_open", json!({ "scope": "Actions", "query": command }))?;
     ctx.call("palette_pick", json!({ "label": command }))?;
     ctx.wait("an Edit schema tab", "app_state", json!({}), |v| v["open"].to_string().contains("edit_schema"))?;
-    ctx.gap("Edit schema: no tool drafts or applies a change (add, change and drop a column, a key, an index)");
-    Err(Stop::NotPossible("the tab opens; drafting and applying need an edit_schema tool".into()))
+    // Oracle folds an unquoted name to capitals.
+    let upper = ctx.dialect.engine == jnana_db::Engine::Oracle;
+    let word = |name: &str| if upper { name.to_uppercase() } else { name.to_string() };
+    let (note, remark, index, check) = (word("note"), word("remark"), word("jnana_e2e_ix"), word("jnana_e2e_ck"));
+    let count_of = |column: &str| format!("SELECT COUNT({column}) FROM {table}");
+
+    ctx.step("add a column")?;
+    drafted(ctx, json!({ "action": "add_column", "name": note, "type": "varchar(40)" }))?;
+    applied(ctx)?;
+    server_says(ctx, &count_of(&note), "0")?;
+    ctx.step("rename it and widen it")?;
+    drafted(ctx, json!({ "action": "change_column", "column": note, "name": remark, "type": "varchar(80)" }))?;
+    applied(ctx)?;
+    server_says(ctx, &count_of(&remark), "0")?;
+    ctx.step("add an index and a check")?;
+    drafted(ctx, json!({ "action": "add_index", "name": index, "columns": [remark] }))?;
+    drafted(ctx, json!({ "action": "add_key", "kind": "check", "name": check, "condition": "id > 0" }))?;
+    applied(ctx)?;
+    let refused = ctx.side.execute(&format!("INSERT INTO {table} (id, name) VALUES (-1, 'no')")).is_err();
+    expect(refused, "the check refusing id -1", "the row went in")?;
+    ctx.step("drop the index")?;
+    drafted(ctx, json!({ "action": "drop_key", "name": index }))?;
+    applied(ctx)?;
+    ctx.step("drop the column")?;
+    drafted(ctx, json!({ "action": "drop_column", "column": remark }))?;
+    let state = applied(ctx)?;
+    if state["question"].is_null() {
+        let gone = ctx.side.value(&count_of(&remark)).is_err();
+        expect(gone, "the column gone", "it is still there")?;
+    } else {
+        // Dropping deletes values: asked, and the driver never answers.
+        server_says(ctx, &count_of(&remark), "0")?;
+        ctx.gap("Edit schema: the question before a column is dropped is answered by a click only");
+    }
+    Ok(())
+}
+
+/// One change to the draft, waiting while the table is still being read.
+fn drafted(ctx: &mut Ctx, args: Value) -> Step<Value> {
+    let started = Instant::now();
+    loop {
+        match ctx.try_call("edit_schema", args.clone())? {
+            Ok(state) => {
+                expect(state["changes"].as_u64().unwrap_or(0) > 0, "a change in the draft", &state)?;
+                return Ok(state);
+            }
+            Err(why) if started.elapsed() > Duration::from_secs(20) => return Err(failed("a draft that takes changes", why)),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// ⌘↵ until the statements are sent (the first press may only show them), then
+/// the table read again; or the question it asked, left open.
+fn applied(ctx: &mut Ctx) -> Step<Value> {
+    let started = Instant::now();
+    loop {
+        let state = ctx.call("edit_schema", json!({ "action": "apply" }))?;
+        if !state["question"].is_null() {
+            return Ok(state);
+        }
+        if state["changes"] == 0 && state["applying"] == false {
+            return Ok(state);
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err(failed("the changes applied", state.to_string()));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }

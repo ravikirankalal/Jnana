@@ -262,6 +262,14 @@ fn grid_json(table: &Entity<TableState<ResultsGrid>>, changes: &[PendingChange],
     out
 }
 
+/// The 1-based line and column of the 0-based character offset `at` in `sql`.
+fn line_col(sql: &str, at: usize) -> Value {
+    let before: Vec<char> = sql.chars().take(at).collect();
+    let line = before.iter().filter(|c| **c == '\n').count() + 1;
+    let col = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
+    json!({ "line": line, "col": col })
+}
+
 fn read_query(tab: &Entity<QueryTab>, args: &Value, cx: &App) -> Value {
     let t = tab.read(cx);
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -296,8 +304,17 @@ fn read_query(tab: &Entity<QueryTab>, args: &Value, cx: &App) -> Value {
         "output": format!("{:?}", t.output_kind()),
         "output_hidden": t.is_output_hidden(),
         "raw": t.is_raw(),
+        // Find in results, over the rows on screen.
+        "find": {
+            "open": controls.find_bar().read(cx).is_open(),
+            "query": controls.find_bar().read(cx).query(cx),
+            "label": t.front_results().and_then(|g| g.read(cx).delegate().find_matches().and_then(|m| m.label())),
+            "current": t.front_results().and_then(|g| g.read(cx).delegate().find_current()).map(|(row, column)| json!({ "row": row, "column": column })),
+        },
         "outputs": receipts.iter().map(|r| json!({
             "sql": r.sql,
+            // Where the server says the error is, within the statement.
+            "error_at": r.error.as_ref().and_then(|e| e.position).map(|at| line_col(&r.sql, at)),
             "statement": r.statement.map(|s| s + 1),
             "elapsed_ms": r.elapsed.as_secs_f64() * 1000.0,
             "body": r.body,
@@ -388,6 +405,45 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
         }
         "edit_done" => {
             in_window(t, cx, |window, cx| controls.update(cx, |c, cx| c.done(window, cx)))?;
+            return Ok(cx.update(|cx| read_query(&tab, args, cx)));
+        }
+        // As "Add row" under the rows.
+        "add_row" => {
+            if !cx.update(|cx| controls.read(cx).is_edit_mode()) {
+                return Err("edit mode is off; edit_on first".into());
+            }
+            in_window(t, cx, |window, cx| controls.update(cx, |c, cx| c.add_row_and_type(window, cx)))?;
+            return Ok(cx.update(|cx| read_query(&tab, args, cx)));
+        }
+        // As "Load more" (all: true, "Load all", which asks what it asks).
+        "load_more" => {
+            let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            in_window(t, cx, |window, cx| controls.update(cx, |c, cx| c.press_load_more(all, window, cx)))?;
+            sleep(cx, Duration::from_millis(100)).await;
+            let started = Instant::now();
+            while cx.update(|cx| tab.read(cx).is_paging(cx)) && started.elapsed() < Duration::from_millis(RUN_TIMEOUT_MS) {
+                sleep(cx, Duration::from_millis(50)).await;
+            }
+            return Ok(cx.update(|cx| read_query(&tab, args, cx)));
+        }
+        // ⌘F with `text` typed into it; the matches are query_read's "find".
+        "find" => {
+            let text = args.get("text").and_then(Value::as_str).ok_or("\"text\" is required")?.to_string();
+            in_window(t, cx, |window, cx| {
+                controls.update(cx, |c, cx| {
+                    c.open_find(window, cx);
+                    c.find_bar().clone().update(cx, |f, cx| f.type_query(&text, window, cx));
+                })
+            })?;
+            // Until the matches are counted.
+            let started = Instant::now();
+            loop {
+                sleep(cx, Duration::from_millis(20)).await;
+                let counted = cx.update(|cx| tab.read(cx).front_results().is_some_and(|g| g.read(cx).delegate().find_matches().is_some_and(|m| m.label().is_some())));
+                if text.is_empty() || counted || started.elapsed() > Duration::from_millis(RUN_TIMEOUT_MS) {
+                    break;
+                }
+            }
             return Ok(cx.update(|cx| read_query(&tab, args, cx)));
         }
         "edit_on" => {
@@ -532,7 +588,7 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
         other => {
             return Err(format!(
                 "action {other}: use sort, filter, exclude, hide, show_all, pin, unpin, unpin_all, copy, export, raw, \
-                 edit_on, edit_set, edit_null, edit_commit, edit_rollback or edit_done"
+                 edit_on, edit_set, edit_null, edit_commit, edit_rollback, edit_done, add_row, load_more or find"
             ));
         }
     }

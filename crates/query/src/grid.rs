@@ -28,6 +28,7 @@
 //! - new_rows: the rows edit mode adds, and the ones that leave the view
 //! - carry: the changed rows taken into the grid of a query run again
 //! - places: where the changes stand among the rows, and going to one
+//! - reorder: a large result's sort and find, off the window's thread
 //! - rules: what each column can take, told before anything is sent
 //! - open: drawing the cell being typed into, and its keys
 //! - field: the open cell's field, of one line or of several that keep breaks
@@ -96,6 +97,8 @@ mod new_rows;
 mod open;
 mod places;
 pub(crate) use places::{Kinds, Places, Spot};
+mod reorder;
+pub(crate) use reorder::BACKGROUND_ROWS;
 mod rows;
 mod rules;
 pub(crate) use rules::{ColumnRule, Takes};
@@ -258,6 +261,17 @@ pub struct ResultsGrid {
     /// The changes' places at a revision (see [`Self::places`]).
     places: RefCell<Option<(u64, Rc<Places>)>>,
     find: Option<FindMatches>,
+    /// The sort or search of a large result under way (`reorder`); a newer
+    /// one drops it.
+    work: Option<gpui_kit::Task<()>>,
+    /// `order` doesn't yet follow `sort`: a background pass is to make it.
+    unsorted: bool,
+    /// Rows arrived that the sort, filter or Find haven't taken in.
+    behind: bool,
+    /// When arriving rows were last sorted or searched.
+    reordered_at: Option<std::time::Instant>,
+    #[cfg(test)]
+    sorts_done: usize,
     edit: Option<GridEdits>,
     editor: Option<CellEditor>,
     /// What is kept of the rows edits changed in this grid.
@@ -355,6 +369,12 @@ impl ResultsGrid {
             revision: 0,
             places: RefCell::default(),
             find: None,
+            work: None,
+            unsorted: false,
+            behind: false,
+            reordered_at: None,
+            #[cfg(test)]
+            sorts_done: 0,
             edit: None,
             editor: None,
             saved: SavedRows::default(),
@@ -796,6 +816,23 @@ mod tests {
         g.set_local_query(None);
         assert_eq!(g.row_count(), 5);
         assert_eq!(g.value(0, 0), Some("3"), "the server's order again");
+    }
+
+    #[test]
+    fn arriving_rows_are_sorted_in_few_passes() {
+        let mut g = grid(&[[Some("1"), Some("a")]]);
+        g.cycle_sort(0);
+        g.cycle_sort(0);
+        let before = g.sorts_done;
+        for n in 2..=20 {
+            g.arrived(vec![Some(n.to_string().into()), Some("x".into())]);
+        }
+        // The first chunk at once; the rest wait.
+        assert!(g.sorts_done - before < 5, "{} passes for 19 chunks", g.sorts_done - before);
+        assert_eq!(g.row_count(), 20, "every row is shown meanwhile");
+        g.catch_up();
+        assert_eq!(g.value(0, 0), Some("20"));
+        assert_eq!(g.value(19, 0), Some("1"));
     }
 
     #[test]

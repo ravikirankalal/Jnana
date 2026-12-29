@@ -4592,6 +4592,7 @@ version = "0.1.0-alpha.27"
 dependencies = [
  "anyhow",
  "jnana-db",
+ "rusqlite",
  "serde_json",
  "tokio",
 ]

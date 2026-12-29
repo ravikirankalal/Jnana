@@ -861,6 +861,11 @@ impl TerminalTab {
         self.running.is_some()
     }
 
+    /// How long the running statement has run.
+    pub fn run_age(&self) -> Option<std::time::Duration> {
+        self.running.as_ref().map(|r| r.started.elapsed())
+    }
+
     /// Whether the running block's statement has been handed to the server:
     /// not while it waits for the connection to open (a password, say) or
     /// for an answer to Jnana's question.

@@ -72,7 +72,7 @@ use jnana_ui::actions::{
 };
 use uuid::Uuid;
 
-use crate::grid::{Fetch, ResultsGrid};
+use crate::grid::{BACKGROUND_ROWS, Fetch, ResultsGrid};
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
@@ -723,6 +723,10 @@ pub struct QueryTab {
     raw_key: Option<RawKey>,
     /// Bytes of the text the Raw view shows.
     raw_bytes: usize,
+    /// A large Raw text or copy being written off the window's thread; a
+    /// newer one replaces it.
+    raw_work: Option<gpui_kit::Task<()>>,
+    copy_work: Option<gpui_kit::Task<()>>,
     /// The format Copy and ⇧⌘C use: the last one chosen.
     copy_format: TextFormat,
     /// Copy takes the selected rows when there are any ("Selected rows"),
@@ -1004,6 +1008,8 @@ impl QueryTab {
             raw_editor: None,
             raw_key: None,
             raw_bytes: 0,
+            raw_work: None,
+            copy_work: None,
             copy_format: TextFormat::Tsv,
             copy_selected: true,
             copy_header: true,

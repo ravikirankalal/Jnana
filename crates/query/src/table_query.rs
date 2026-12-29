@@ -550,9 +550,9 @@ impl ResultsControls {
                 grid.set_header_marks(Some(marks_for(&applied, grid)));
             }
             if local.is_some() {
-                grid.set_local_query(local);
+                grid.query_locally(local, cx);
             }
-            grid.set_find(find.as_deref());
+            grid.search(find.as_deref(), cx);
             cx.notify();
         });
         let limit = if from_table && self.table.is_some() { self.applied.limit } else { self.query.limit };

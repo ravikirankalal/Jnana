@@ -311,7 +311,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "grid_action",
-            "description": "Acts on the shown result as its header and menus do. action: sort (column; desc true/false, null for none, absent cycles like a header click), filter / exclude (column, value; null is NULL), hide, show_all, pin, unpin, unpin_all, copy (format tsv|csv|json|markdown|sql|text, header; to the clipboard, returns the text), export (format csv|json|sql, path; default a temp file), raw (on), edit_on, edit_set (row, column, value; runs at once), edit_null (row, column), edit_commit, edit_rollback, edit_done. Returns query_read.",
+            "description": "Acts on the shown result as its header and menus do. action: sort (column; desc true/false, null for none, absent cycles like a header click), filter / exclude (column, value; null is NULL), hide, show_all, pin, unpin, unpin_all, copy (format tsv|csv|json|markdown|sql|text, header; to the clipboard, returns the text), export (format csv|json|sql, path; default a temp file), raw (on), edit_on, edit_set (row, column, value; runs at once), edit_null (row, column), edit_commit, edit_rollback, edit_done, add_row (edit mode), load_more (all true for Load all), find (text; see query_read's find). Returns query_read.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -326,6 +326,8 @@ pub fn tool_list() -> Vec<Value> {
                     "table": { "type": "string", "description": "The table INSERTs name (default: a table tab's table)." },
                     "on": { "type": "boolean" },
                     "deleted": { "type": "boolean" },
+                    "text": { "type": "string", "description": "find: what is typed into Find." },
+                    "all": { "type": "boolean", "description": "load_more: Load all." },
                     "query": query.clone(),
                 },
                 "required": ["action"],
@@ -353,6 +355,24 @@ pub fn tool_list() -> Vec<Value> {
             "name": "inspector_read",
             "description": "The inspector: visible, the object, from_tab, kept (the user chose the table, so it stays while tabs change), the tab open, why details can't be read, pinned_columns (those the user pinned; an agent can't pin), and the details read so far (parts_read, kind, row_estimate, size_bytes, columns, indexes, constraints, ddl).",
             "inputSchema": { "type": "object", "properties": {} },
+        }),
+        json!({
+            "name": "edit_schema",
+            "description": "Acts on the Edit schema tab in front as its sheets do. action: read, add_column (name, type), change_column (column; name, type, nullable), drop_column (column), add_key (kind primary|unique|index|check; columns, name, condition), add_index (columns, name), drop_key (name), apply (the ⌘↵ key: the first one shows What runs, the next sends; a question it asks is left to the user). Returns changes, statements, script, question, blocked, applying, said, reviewed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string" },
+                    "column": { "type": "string" },
+                    "columns": { "type": "array", "items": { "type": "string" } },
+                    "name": { "type": "string" },
+                    "type": { "type": "string" },
+                    "nullable": { "type": "boolean" },
+                    "kind": { "type": "string" },
+                    "condition": { "type": "string" },
+                },
+                "required": ["action"],
+            },
         }),
         // The palette.
         json!({

@@ -1,11 +1,14 @@
 //! Tools for the views around the tabs: the explorer tree and the
-//! inspector, the ⌘K palette, Preferences and Activity.
+//! inspector, the Edit schema tab, the ⌘K palette, Preferences and Activity.
+//!
+//! Not here: query tabs (`query`), terminals and the window (`tools`).
 
 use std::time::Duration;
 
 use gpui_kit::{App, AsyncApp, Entity};
 use jnana_connections::{CatalogState, ConnectionRegistry, SchemaCatalog, StatementLog};
 use jnana_db::{Lane, Origin, Preferences};
+use jnana_schema::DriverEdit;
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
@@ -17,6 +20,71 @@ use crate::palette::Scope;
 
 /// Objects `explorer_read` lists per schema unless asked for more.
 const OBJECTS_SHOWN: usize = 200;
+
+/// How long `edit_schema apply` waits for the statements to finish.
+const APPLY_WAIT: Duration = Duration::from_secs(30);
+
+// ---------------------------------------------------------------------------
+// The Edit schema tab
+// ---------------------------------------------------------------------------
+
+/// The Edit schema tab in front: reads it, or does what its sheets and ⌘↵ do.
+pub(super) async fn edit_schema(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let action = required(args, "action")?.to_string();
+    let ws = workspace(t, cx)?;
+    let tab = cx
+        .update(|cx| ws.read(cx).front_edit())
+        .ok_or("no Edit schema tab in front; open one (palette: \"Edit schema of <table>\")")?;
+    let text = |key: &str| str_arg(args, key).map(str::to_string);
+    let columns = || -> Vec<String> {
+        args.get("columns").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+    };
+    let edit = match action.as_str() {
+        "read" => None,
+        "add_column" => Some(DriverEdit::AddColumn { name: required(args, "name")?.into(), type_sql: required(args, "type")?.into() }),
+        "change_column" => Some(DriverEdit::ChangeColumn {
+            column: required(args, "column")?.into(),
+            name: text("name"),
+            type_sql: text("type"),
+            nullable: args.get("nullable").and_then(Value::as_bool),
+        }),
+        "drop_column" => Some(DriverEdit::DropColumn { column: required(args, "column")?.into() }),
+        "add_key" | "add_index" => Some(DriverEdit::AddKey {
+            kind: if action == "add_index" { "index".into() } else { required(args, "kind")?.into() },
+            columns: columns(),
+            name: text("name"),
+            condition: text("condition"),
+        }),
+        "drop_key" => Some(DriverEdit::DropKey { name: required(args, "name")?.into() }),
+        "apply" => Some(DriverEdit::Apply),
+        other => return Err(format!("action {other}: use read, add_column, change_column, drop_column, add_key, add_index, drop_key or apply")),
+    };
+    let applying = matches!(edit, Some(DriverEdit::Apply));
+    if let Some(edit) = edit {
+        cx.update(|cx| tab.update(cx, |tab, cx| tab.driver_edit(edit, cx)))?;
+        sleep(cx, Duration::from_millis(300)).await;
+    }
+    let started = std::time::Instant::now();
+    while applying && cx.update(|cx| tab.read(cx).is_applying()) && started.elapsed() < APPLY_WAIT {
+        sleep(cx, Duration::from_millis(100)).await;
+    }
+    Ok(cx.update(|cx| {
+        tab.update(cx, |tab, cx| {
+            let state = tab.driver_state(cx);
+            json!({
+                "title": tab.full_title().to_string(),
+                "changes": state.changes,
+                "statements": tab.statements(),
+                "script": state.script,
+                "question": state.question,
+                "blocked": state.blocked,
+                "applying": state.applying,
+                "said": state.said,
+                "reviewed": state.reviewed,
+            })
+        })
+    }))
+}
 
 // ---------------------------------------------------------------------------
 // Explorer and inspector

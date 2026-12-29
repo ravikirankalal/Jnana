@@ -135,6 +135,11 @@ fn row_mark(part: &str, icon: AppIcon, tab: Option<TabKind>, front: bool, slot: 
 
 type TableKey = (Uuid, SharedString, SharedString);
 
+/// The recent queries the last opening read, for the next one's first frame.
+struct LastRecent(Vec<RecentQuery>);
+
+impl gpui_kit::Global for LastRecent {}
+
 pub struct PaletteView {
     workspace: WeakEntity<Workspace>,
     input: Entity<InputState>,
@@ -179,6 +184,7 @@ pub struct PaletteView {
     jnana_reads: bool,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
+    _recent_task: Option<Task<()>>,
     /// Highlights this frame may still make (`sql_hl` keeps them); the
     /// rest show plain until a later frame.
     hl: sql_hl::Budget,
@@ -216,10 +222,10 @@ impl PaletteView {
         let memory = memory::memory(cx);
         let now = memory::now_secs();
         let commands = Rc::new(commands);
-        // One indexed read per query, a few hundred at most: fast enough to
-        // have the Recent view whole on the first frame.
+        // The first frame has what the last opening read; History is read
+        // again in the background.
         let history = sources::history(cx);
-        let queries = history.as_deref().map(|h| sources::recent_queries(h, sources::QUERIES)).unwrap_or_default();
+        let queries = cx.try_global::<LastRecent>().map(|last| last.0.clone()).unwrap_or_default();
         let mut items = sources::gather(&open, &commands, &queries, &sources::Spots::new(), &memory, now, cx);
         sources::front_only(&mut items, open.active);
         let tabs = open.connections.iter().flat_map(|c| c.tabs.iter()).map(|t| (t.entity_id(), t.clone())).collect();
@@ -314,6 +320,12 @@ impl PaletteView {
                 this.rebuild_items(cx);
             });
         });
+        let recent_task = history.clone().map(|history| {
+            cx.spawn(async move |this, cx| {
+                let found = cx.background_spawn(async move { sources::recent_queries(&history, sources::QUERIES) }).await;
+                _ = this.update(cx, |this, cx| this.take_recent(found, cx));
+            })
+        });
         let mut this = Self {
             workspace,
             input,
@@ -343,6 +355,7 @@ impl PaletteView {
             jnana_reads: false,
             text_task: None,
             _files_task: Some(files_task),
+            _recent_task: recent_task,
             hl: sql_hl::Budget::default(),
             text_hl: RefCell::default(),
             preview_scroll: ScrollHandle::new(),
@@ -430,6 +443,20 @@ impl PaletteView {
     // ------------------------------------------------------------------
     // State
     // ------------------------------------------------------------------
+
+    /// The recent queries, read: a row the user moved to stays selected.
+    fn take_recent(&mut self, found: Vec<RecentQuery>, cx: &mut Context<Self>) {
+        let untouched = self.selected == index::first_pick(&self.items, &self.rows, &self.selectable);
+        cx.set_global(LastRecent(found.clone()));
+        self.queries = found;
+        self.searched.clear();
+        self.rebuild_items(cx);
+        if untouched {
+            self.rebuild_rows(None, cx);
+        }
+        self.read_spots(cx);
+        self.search_history(cx);
+    }
 
     /// Everything again (a catalog arrived, the files were found), keeping
     /// the selected item selected.

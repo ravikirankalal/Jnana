@@ -1328,27 +1328,31 @@ impl Workspace {
     }
 
     /// A statement started in a terminal: the panel's running clocks (and
-    /// the pill's) tick every 100 ms while any statement runs, then stop.
+    /// the pill's) tick while any statement runs, then stop: every 100 ms in
+    /// a statement's first second, once a second after.
     pub(super) fn ensure_agent_run_tick(&mut self, cx: &mut Context<Self>) {
         if self.agent_log.ticking {
             return;
         }
         self.agent_log.ticking = true;
         cx.spawn(async move |this, cx| {
+            let mut wait = RUN_TICK;
             loop {
-                cx.background_executor().timer(RUN_TICK).await;
-                let go_on = this
+                cx.background_executor().timer(wait).await;
+                let next = this
                     .update(cx, |this, cx| {
-                        let running = this.terminal_tabs().iter().any(|t| t.read(cx).is_running());
+                        let youngest = this.terminal_tabs().iter().filter_map(|t| t.read(cx).run_age()).min();
                         cx.notify();
-                        if !running {
+                        if youngest.is_none() {
                             this.agent_log.ticking = false;
                         }
-                        running
+                        youngest.map(|age| if age < std::time::Duration::from_secs(1) { RUN_TICK } else { std::time::Duration::from_secs(1) })
                     })
-                    .unwrap_or(false);
-                if !go_on {
-                    break;
+                    .ok()
+                    .flatten();
+                match next {
+                    Some(next) => wait = next,
+                    None => break,
                 }
             }
         })

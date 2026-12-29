@@ -5693,6 +5693,25 @@ mod temporal_widths {
         assert_eq!(widths(&table, &mut vcx).1, want);
     }
 
+    /// A large result is sorted off the window's thread: the rows follow, and
+    /// the chosen row goes with its data.
+    #[gpui_kit::test]
+    fn a_large_result_sorts_in_the_background(cx: &mut TestAppContext) {
+        setup(cx);
+        let last = crate::grid::BACKGROUND_ROWS;
+        let (table, mut vcx) = window(cx, vec![SHORT; last + 1]);
+        table.update(&mut vcx, |t, cx| {
+            t.set_selected_row(0, cx);
+            t.delegate_mut().choose_sort(0, gpui_kit::component::table::ColumnSort::Descending, cx);
+            assert_eq!(t.delegate().value(0, 0), Some("0"), "not on the window's thread");
+        });
+        vcx.run_until_parked();
+        table.read_with(&vcx, |t, _| {
+            assert_eq!(t.delegate().value(0, 0), Some(last.to_string().as_str()));
+            assert_eq!(t.selected_row(), Some(last), "the same row");
+        });
+    }
+
     #[gpui_kit::test]
     fn a_column_the_user_dragged_narrower_stays(cx: &mut TestAppContext) {
         setup(cx);

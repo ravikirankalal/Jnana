@@ -17,7 +17,7 @@ pub struct Table {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<String>,
     /// Row-major; `None` is NULL.
-    pub rows: Vec<Vec<Option<String>>>,
+    pub rows: super::Shared<Vec<Vec<Option<String>>>>,
 }
 
 impl Table {

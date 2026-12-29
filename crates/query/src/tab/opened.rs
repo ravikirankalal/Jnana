@@ -234,7 +234,7 @@ impl QueryTab {
             match event {
                 FindEvent::Changed(query) => {
                     let at = searched.update(cx, |t, cx| {
-                        t.delegate_mut().set_find(Some(query));
+                        t.delegate_mut().search(Some(query), cx);
                         cx.notify();
                         t.delegate().find_current()
                     });
@@ -260,7 +260,15 @@ impl QueryTab {
             find.update(cx, |f, cx| f.set_label(label, cx));
             cx.notify();
         });
-        Opened { seq, rows, from: from.into(), grid: table, find, _subscriptions: [watch, finding] }
+        // A large result's matches are counted in the background.
+        let counted = cx.observe(&table, {
+            let find = find.clone();
+            move |_, table, cx| {
+                let label = table.read(cx).delegate().find_matches().and_then(|m| m.label());
+                find.update(cx, |f, cx| f.set_label(label, cx));
+            }
+        });
+        Opened { seq, rows, from: from.into(), grid: table, find, _subscriptions: [watch, finding, counted] }
     }
 
     /// ⌘F over an opened tab: its own find field.

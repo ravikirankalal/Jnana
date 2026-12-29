@@ -63,6 +63,7 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
         "explorer_read" => views::explorer_read(args, t, cx).await,
         "explorer_open" => views::explorer_open(args, t, cx).await,
         "inspector_read" => views::inspector_read(t, cx),
+        "edit_schema" => views::edit_schema(args, t, cx).await,
         "palette_open" => views::palette_open(args, t, cx).await,
         "palette_read" => views::palette_read(cx),
         "palette_pick" => views::palette_pick(args, t, cx).await,

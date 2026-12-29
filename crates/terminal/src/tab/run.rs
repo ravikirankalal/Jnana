@@ -413,6 +413,12 @@ async fn run_watch(
             return Some(Flow::Stop);
         }
         push(this, id, vec![Line::out("")], Mark::Ok, cx)?;
+        this.update(cx, |t, _| {
+            if let Some(b) = t.block_mut(id) {
+                b.keep_last_lines(crate::block::WATCH_LINES);
+            }
+        })
+        .ok()?;
         cx.background_executor().timer(every).await;
         if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling || r.block != id)).unwrap_or(true) {
             return Some(Flow::Stop);

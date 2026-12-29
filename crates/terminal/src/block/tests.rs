@@ -149,10 +149,10 @@ fn a_transaction_s_blocks_keep_how_it_ended() {
 fn data_rows_skip_headings_rules_and_footer() {
     let mut b = Block::new(1, "shop=>".into(), "SELECT".into());
     let out = |t: &str| Line { kind: LineKind::Out, text: t.into(), link: None, look: Look::Plain, spans: vec![], shown_only: false };
-    b.lines = vec![out(" a | b"), Line { look: Look::HeaderRule, ..out("---+---") }, out(" 1 | x"), out(" 2 | y"), out("(2 rows)")];
+    b.lines = vec![out(" a | b"), Line { look: Look::HeaderRule, ..out("---+---") }, out(" 1 | x"), out(" 2 | y"), out("(2 rows)")].into();
     assert_eq!(b.data_rows(), vec![2, 3]);
     let border = |t: &str| Line { look: Look::Border, ..out(t) };
-    b.lines = vec![border("+---+"), out("| a |"), border("+---+"), out("| 1 |"), border("+---+"), out("1 row in set (0.00 sec)")];
+    b.lines = vec![border("+---+"), out("| a |"), border("+---+"), out("| 1 |"), border("+---+"), out("1 row in set (0.00 sec)")].into();
     assert_eq!(b.data_rows(), vec![3]);
 }
 
@@ -217,7 +217,7 @@ fn table() -> Table {
     Table {
         columns: vec!["id".into(), "name".into()],
         types: Vec::new(),
-        rows: vec![vec![Some("1".into()), Some("a, \"b\"".into())], vec![Some("2".into()), None]],
+        rows: vec![vec![Some("1".into()), Some("a, \"b\"".into())], vec![Some("2".into()), None]].into(),
     }
 }
 
@@ -251,9 +251,44 @@ fn copy_formats() {
 }
 
 #[test]
+fn an_old_result_lets_its_rows_go_and_keeps_its_outcome() {
+    let mut b = Block::new(1, "shop=>".into(), "SELECT".into());
+    b.mark = Mark::Ok;
+    b.statements = vec!["SELECT".into()];
+    b.lines = vec![Line::out(" ?column? "), Line::out("(1 row)")].into();
+    b.table = Some(table());
+    let outcome = b.outcome_word();
+    b.drop_rows();
+    assert!(b.table.is_none());
+    assert_eq!(b.outcome_word(), outcome);
+    assert_eq!(b.statements, ["SELECT"]);
+    let copied = b.copy(CopyPart::Result(CopyFormat::Tsv));
+    assert!(copied.contains("gone to save memory") && !copied.contains("?column?"), "{copied}");
+    // Once: the line isn't added again.
+    let lines = b.lines.len();
+    b.drop_rows();
+    assert_eq!(b.lines.len(), lines);
+}
+
+#[test]
+fn a_long_watch_keeps_its_latest_lines_and_says_so() {
+    let mut b = Block::new(1, "shop=>".into(), "SELECT 1 \\watch".into());
+    b.lines = (0..10).map(|i| Line::out(i.to_string())).collect();
+    b.keep_last_lines(3);
+    b.lines.push(Line::out("10"));
+    b.keep_last_lines(3);
+    let text: Vec<&str> = b.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(text[0].contains("not kept"), "{text:?}");
+    assert_eq!(&text[1..], ["8", "9", "10"]);
+    // A copy shares the lines until one of them changes.
+    let copy = b.clone();
+    assert!(std::ptr::eq(b.lines.as_slice(), copy.lines.as_slice()));
+}
+
+#[test]
 fn copy_parts() {
     let mut b = Block::new(1, "nfs=>".into(), "select 1;\n".into());
-    b.lines = vec![Line::out(" ?column? "), Line::out("(1 row)")];
+    b.lines = vec![Line::out(" ?column? "), Line::out("(1 row)")].into();
     b.table = Some(table());
     assert_eq!(b.copy(CopyPart::Statement), "select 1;");
     assert_eq!(b.copy(CopyPart::Result(CopyFormat::Text)), " ?column? \n(1 row)");
@@ -399,7 +434,7 @@ fn the_copy_formats_and_the_header_toggle() {
     // Phase 19: the result's copy split button.
     let mut b = Block::new(1, String::new(), "select id, note from orders where id < 3;".into());
     b.statements = vec![b.input.clone()];
-    b.table = Some(Table { columns: vec!["id".into(), "note".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), Some("it's".into())], vec![Some("2".into()), None]] });
+    b.table = Some(Table { columns: vec!["id".into(), "note".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), Some("it's".into())], vec![Some("2".into()), None]].into() });
     let r = |f| CopyPart::Result(f);
     assert_eq!(CopyFormat::default(), CopyFormat::Tsv, "TSV is the default");
     assert_eq!(b.copy_with(r(CopyFormat::Tsv), true), "id\tnote\n1\tit's\n2\t");
@@ -433,7 +468,7 @@ fn block_navigation() {
 }
 
 fn show_as_table() -> Table {
-    Table { columns: vec!["id".into(), "c".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]] }
+    Table { columns: vec!["id".into(), "c".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]].into() }
 }
 
 #[test]

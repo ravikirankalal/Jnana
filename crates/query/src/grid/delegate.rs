@@ -133,11 +133,9 @@ impl TableDelegate for ResultsGrid {
         self.refresh_find();
     }
 
-    fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
+    fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
         let Some(c) = self.data_col(col_ix) else { return };
-        self.sort = (sort != ColumnSort::Default).then_some((c, sort));
-        self.apply_sort(c, sort);
-        self.refresh_find();
+        self.choose_sort(c, sort, cx);
     }
 
     fn fit_column(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<Pixels> {
@@ -295,7 +293,7 @@ impl TableDelegate for ResultsGrid {
             .on_click(cx.listener(move |table, _, window, cx| {
                 let handled = table.delegate().request(GridRequest::CycleSort(c), window, cx);
                 if !handled {
-                    table.delegate_mut().cycle_sort(c);
+                    table.delegate_mut().cycle_sort_in(c, cx);
                 }
                 cx.notify();
             }))

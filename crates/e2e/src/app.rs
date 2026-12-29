@@ -35,7 +35,19 @@ impl std::fmt::Display for CallError {
     }
 }
 
+/// A start as a new user's: discovery on, nothing of this process's
+/// environment but the display, and only the made-up HOME to read.
+#[derive(Clone)]
+pub struct FirstUse {
+    /// The app's whole PATH.
+    pub path: String,
+    /// Points `docker` at another computer, so this one's containers are
+    /// never listed (PATH alone doesn't keep the system's client out).
+    pub docker_elsewhere: bool,
+}
+
 pub struct App {
+    first_use: Option<FirstUse>,
     child: Child,
     reader: BufReader<UnixStream>,
     writer: UnixStream,
@@ -63,7 +75,6 @@ impl App {
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
             .env("JNANA_NO_KEYCHAIN", "1")
-            .env("JNANA_NO_DISCOVERY", "1")
             .env("JNANA_AUTOMATION", "1")
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
@@ -85,7 +96,7 @@ impl App {
             std::thread::sleep(POLL);
         };
         let writer = stream.try_clone()?;
-        let mut app = Self { child, reader: BufReader::new(stream), writer, next: 0, log, bin: bin.to_path_buf(), dir: dir.to_path_buf(), broken: false };
+        let mut app = Self { first_use, child, reader: BufReader::new(stream), writer, next: 0, log, bin: bin.to_path_buf(), dir: dir.to_path_buf(), broken: false };
         // The window is up once it answers.
         loop {
             match app.call("app_state", json!({}), Duration::from_secs(10)) {
@@ -163,7 +174,7 @@ impl App {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        *self = Self::start(&self.bin.clone(), &self.dir.clone())?;
+        *self = Self::start_as(&self.bin.clone(), &self.dir.clone(), self.first_use.clone())?;
         Ok(ended)
     }
 
@@ -186,6 +197,16 @@ impl Drop for App {
             let _ = self.child.wait();
         }
     }
+}
+
+/// Refuses a HOME that isn't one made for the run: a first-use start reads
+/// everything under it.
+fn made_up_home(home: &Path) -> anyhow::Result<()> {
+    let made = home.canonicalize()?;
+    let temp = std::env::temp_dir().canonicalize()?;
+    let real = std::env::var_os("HOME").and_then(|h| Path::new(&h).canonicalize().ok());
+    anyhow::ensure!(made.starts_with(&temp) && real.is_none_or(|r| r != made), "{} is not a made-up home: not started", made.display());
+    Ok(())
 }
 
 fn tail(path: &Path, lines: usize) -> String {

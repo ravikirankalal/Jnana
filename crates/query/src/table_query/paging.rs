@@ -64,7 +64,7 @@ impl ResultsControls {
             shown.paged = true;
             shown.has_more = true;
             grid.update(cx, |t, cx| {
-                t.delegate_mut().set_fetch(Fetch::Stopped);
+                ResultsGrid::end_fetch(t, Fetch::Stopped, cx);
                 cx.notify();
             });
         }
@@ -72,6 +72,12 @@ impl ResultsControls {
         let rows = self.grid().map_or(0, |g| g.read(cx).delegate().fetched_rows());
         let rows = format!("{} row{}", jnana_db::fmt::count(rows as u64), if rows == 1 { " is" } else { "s are" });
         Some(format!("{said}: {rows} loaded."))
+    }
+
+    /// The automation driver's click on "Load more" or "Load all".
+    #[cfg(debug_assertions)]
+    pub fn press_load_more(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_more(all, None, window, cx);
     }
 
     pub(super) fn load_more(&mut self, all: bool, agent: Option<jnana_db::AgentNote>, window: &mut Window, cx: &mut Context<Self>) {
@@ -237,11 +243,12 @@ impl ResultsControls {
         match event {
             StreamEvent::Rows { cells, .. } => grid.update(cx, |t, cx| ResultsGrid::add_arrived(t, cells, cx)),
             StreamEvent::Done { summary, .. } => {
+                grid.update(cx, ResultsGrid::settle_arrived);
                 self.paging = None;
                 let has_more = match summary.outcome {
                     StreamOutcome::Rows { count, .. } => {
                         grid.update(cx, |t, cx| {
-                            t.delegate_mut().set_fetch(Fetch::Whole);
+                            ResultsGrid::end_fetch(t, Fetch::Whole, cx);
                             cx.notify();
                         });
                         Self::fetch_completed(&grid, cx);

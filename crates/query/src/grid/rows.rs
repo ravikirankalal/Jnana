@@ -7,6 +7,46 @@
 
 use super::*;
 
+/// While rows arrive, a sort or an open Find is redone no oftener.
+const RESORT_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Puts the data rows of `order` in the order `sort` says; `None` and
+/// [`ColumnSort::Default`] are the server's.
+pub(super) fn sorted(cells: &[Option<Box<str>>], columns: &[jnana_db::Column], order: &mut [usize], sort: Option<(usize, ColumnSort)>) {
+    let n = columns.len();
+    let at = |row: usize, col: usize| cells.get(row * n + col).and_then(|c| c.as_deref());
+    match sort {
+        None | Some((_, ColumnSort::Default)) => order.sort_unstable(),
+        Some((col, direction)) => {
+            let kind = columns[col].kind;
+            match direction {
+                ColumnSort::Descending => order.sort_by(|a, b| compare_cells(at(*b, col), at(*a, col), kind)),
+                _ => order.sort_by(|a, b| compare_cells(at(*a, col), at(*b, col), kind)),
+            }
+        }
+    }
+}
+
+/// Fills `find` with the matches among the data rows of `order`, in the
+/// columns of `view`.
+pub(super) fn find_in(cells: &[Option<Box<str>>], columns: &[jnana_db::Column], order: &[usize], view: &[usize], find: &mut FindMatches) {
+    let n = columns.len();
+    let (mut hits, mut unshown) = (Vec::new(), 0);
+    for &r in order {
+        for &c in view {
+            let value = cells.get(r * n + c).and_then(|v| v.as_deref());
+            // A marker is not searched as the value.
+            if crate::formats::unshown(&columns[c], value) {
+                unshown += 1;
+            } else if find.matches(value) {
+                hits.push((r, c));
+            }
+        }
+    }
+    find.set_hits(hits);
+    find.set_unsearched(unshown);
+}
+
 impl ResultsGrid {
     /// The rows shown (fetched rows the local filter keeps).
     pub fn row_count(&self) -> usize {
@@ -28,7 +68,7 @@ impl ResultsGrid {
         }
         self.cells = Arc::new(vec![None; rows]);
         self.compact.get_or_insert(rows > COMPACT_OVER);
-        self.rebuild_order();
+        self.rebuild_order(false);
     }
 
     /// Whether a local filter hides rows of this grid, or could.
@@ -76,6 +116,30 @@ impl ResultsGrid {
     /// on the table afterwards, not `refresh`, so scroll position and
     /// selection stay.
     pub fn append_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
+        self.append(cells, truncated, false);
+    }
+
+    /// Rows still arriving: a sort or an open Find is redone at most twice a
+    /// second, and once more when the fetch ends ([`Self::catch_up`]).
+    pub(crate) fn arrived(&mut self, cells: Vec<Option<Box<str>>>) {
+        self.append(cells, false, true);
+    }
+
+    /// The sort and find that waited while rows arrived.
+    pub(crate) fn catch_up(&mut self) {
+        if !std::mem::take(&mut self.behind) {
+            return;
+        }
+        if self.is_filtered() {
+            return self.rebuild_order(false);
+        }
+        if let Some((col, sort)) = self.sort {
+            self.apply_sort(col, sort);
+        }
+        self.refresh_find();
+    }
+
+    fn append(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool, arriving: bool) {
         let n = self.columns.len().max(1);
         let first = self.cells.len() / n;
         let cells = self.claim_off(cells);
@@ -87,13 +151,27 @@ impl ResultsGrid {
             self.compact = Some(last > COMPACT_OVER);
         }
         self.truncated = truncated;
-        if self.local.as_ref().is_some_and(|q| !q.filters.is_empty()) {
-            self.rebuild_order();
-            return;
+        let costly = self.sort.is_some() || self.find.is_some();
+        let wait = arriving && costly && self.reordered_at.is_some_and(|at| at.elapsed() < RESORT_EVERY);
+        if self.is_filtered() {
+            // Filtered rows come into view with the next pass.
+            if wait {
+                self.behind = true;
+                return;
+            }
+            self.behind = false;
+            self.reordered_at = costly.then(std::time::Instant::now);
+            return self.rebuild_order(false);
         }
         Arc::make_mut(&mut self.order).extend(first..last);
         self.added_last();
         self.revision += 1;
+        if wait {
+            self.behind = true;
+            return;
+        }
+        self.behind = false;
+        self.reordered_at = costly.then(std::time::Instant::now);
         if let Some((col, sort)) = self.sort {
             self.apply_sort(col, sort);
         }
@@ -104,23 +182,7 @@ impl ResultsGrid {
     /// fetched rows they slot in, so the chosen row or cell goes with its
     /// data; nothing scrolls.
     pub(crate) fn add_arrived(table: &mut TableState<Self>, cells: Vec<Option<Box<str>>>, cx: &mut Context<TableState<Self>>) {
-        let grid = table.delegate();
-        let cell = table.selected_cell().and_then(|(row, col)| Some((grid.data_row(row)?, col)));
-        let row = table.selected_row().and_then(|row| grid.data_row(row));
-        table.delegate_mut().append_rows(cells, false);
-        if let Some((data, col)) = cell
-            && let Some(at) = table.delegate().view_row(data)
-            && table.selected_cell() != Some((at, col))
-        {
-            table.set_selected_cell(at, col, cx);
-        }
-        if let Some(data) = row
-            && let Some(at) = table.delegate().view_row(data)
-            && table.selected_row() != Some(at)
-        {
-            table.set_selected_row(at, cx);
-        }
-        cx.notify();
+        Self::keeping_selection(table, cx, |grid| grid.arrived(cells));
     }
 
     /// Replaces every row (a statement fetched again with a larger row
@@ -134,7 +196,7 @@ impl ResultsGrid {
         self.truncated = truncated;
         self.picked.clear();
         self.unticked = None;
-        self.rebuild_order();
+        self.rebuild_order(false);
     }
 
     pub fn set_truncated(&mut self, truncated: bool) {
@@ -150,14 +212,19 @@ impl ResultsGrid {
     /// Header click without a handler: ascending, then descending, then the
     /// server's order.
     pub fn cycle_sort(&mut self, c: usize) {
-        let next = match self.sort {
-            Some((s, ColumnSort::Ascending)) if s == c => ColumnSort::Descending,
-            Some((s, ColumnSort::Descending)) if s == c => ColumnSort::Default,
-            _ => ColumnSort::Ascending,
-        };
+        let next = self.next_sort(c);
         self.sort = (next != ColumnSort::Default).then_some((c, next));
         self.apply_sort(c, next);
         self.refresh_find();
+    }
+
+    /// What a click on data column `c`'s header makes the sort.
+    pub(super) fn next_sort(&self, c: usize) -> ColumnSort {
+        match self.sort {
+            Some((s, ColumnSort::Ascending)) if s == c => ColumnSort::Descending,
+            Some((s, ColumnSort::Descending)) if s == c => ColumnSort::Default,
+            _ => ColumnSort::Ascending,
+        }
     }
 
     /// The sort shown on data column `c`: `Some(true)` descending.
@@ -180,15 +247,20 @@ impl ResultsGrid {
     /// Filters and sorts the fetched rows locally (a regular tab's query
     /// bar); `None` shows them all in the server's order.
     pub fn set_local_query(&mut self, query: Option<TableQuery>) {
+        self.take_local_query(query);
+        self.rebuild_order(false);
+    }
+
+    pub(super) fn take_local_query(&mut self, query: Option<TableQuery>) {
         self.sort = query.as_ref().and_then(|q| q.sorts.first()).and_then(|(name, desc)| {
             let c = self.column_index(name)?;
             Some((c, if *desc { ColumnSort::Descending } else { ColumnSort::Ascending }))
         });
         self.local = query.filter(|q| q.is_refined());
-        self.rebuild_order();
     }
 
-    fn rebuild_order(&mut self) {
+    /// The rows the filter keeps; sorted and searched too unless `later`.
+    pub(super) fn rebuild_order(&mut self, later: bool) {
         let total = self.cells.len() / self.columns.len().max(1);
         let filters: Vec<(usize, &jnana_db::sql::Filter)> = self
             .local
@@ -218,6 +290,9 @@ impl ResultsGrid {
         self.uncompared = uncompared;
         self.order = Arc::new(order);
         self.revision += 1;
+        if later {
+            return;
+        }
         if let Some((col, sort)) = self.sort {
             self.apply_sort(col, sort);
         }
@@ -226,16 +301,12 @@ impl ResultsGrid {
 
     pub(super) fn apply_sort(&mut self, col: usize, sort: ColumnSort) {
         self.revision += 1;
-        let n = self.columns.len();
-        let kind = self.columns[col].kind;
-        let cells = &self.cells;
-        let at = |row: usize| cells[row * n + col].as_deref();
-        let order = Arc::make_mut(&mut self.order);
-        match sort {
-            ColumnSort::Default => order.sort_unstable(),
-            ColumnSort::Ascending => order.sort_by(|a, b| compare_cells(at(*a), at(*b), kind)),
-            ColumnSort::Descending => order.sort_by(|a, b| compare_cells(at(*b), at(*a), kind)),
+        self.unsorted = false;
+        #[cfg(test)]
+        {
+            self.sorts_done += 1;
         }
+        sorted(&self.cells, &self.columns, Arc::make_mut(&mut self.order), Some((col, sort)));
         self.added_last();
     }
 
@@ -406,20 +477,7 @@ impl ResultsGrid {
 
     pub(super) fn refresh_find(&mut self) {
         let Some(mut find) = self.find.take() else { return };
-        let mut hits = Vec::new();
-        let mut unshown = 0;
-        for &r in self.order.iter() {
-            for &c in &self.view {
-                // A marker is not searched as the value.
-                if crate::formats::unshown(&self.columns[c], self.cell(r, c)) {
-                    unshown += 1;
-                } else if find.matches(self.cell(r, c)) {
-                    hits.push((r, c));
-                }
-            }
-        }
-        find.set_hits(hits);
-        find.set_unsearched(unshown);
+        find_in(&self.cells, &self.columns, &self.order, &self.view, &mut find);
         self.find = Some(find);
     }
 

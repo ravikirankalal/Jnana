@@ -309,21 +309,40 @@ impl QueryTab {
             rows
         };
         let rows = rows.without(&struck);
-        let text = rows.render(format, &self.copy_options());
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_copied(&rows, format, cx);
+        self.put_on_clipboard(rows, format, cx);
     }
 
-    fn show_copied(&mut self, rows: &ResultRows, format: TextFormat, cx: &mut Context<Self>) {
+    /// Writes `rows` to the clipboard and says so; a large set is written out
+    /// off the window's thread.
+    fn put_on_clipboard(&mut self, rows: ResultRows, format: TextFormat, cx: &mut Context<Self>) {
+        let options = self.copy_options();
+        let write = move || {
+            let text = rows.render(format, &options);
+            (text, Self::copied_words(&rows, format), rows.len())
+        };
+        self.copy_work = None;
+        let put = |this: &mut Self, (text, words, _): (String, String, usize), cx: &mut Context<Self>| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            this.say_copied(words, cx);
+        };
+        if self.front_table().is_none_or(|t| t.read(cx).delegate().row_count() <= BACKGROUND_ROWS) {
+            return put(self, write(), cx);
+        }
+        self.copy_work = Some(cx.spawn(async move |this, cx| {
+            let written = cx.background_executor().spawn(async move { write() }).await;
+            _ = this.update(cx, |this, cx| put(this, written, cx));
+        }));
+    }
+
+    fn copied_words(rows: &ResultRows, format: TextFormat) -> String {
         let count = rows.written(format);
         let told = rows.not_shown(format).map(|told| format!(" · {told}")).unwrap_or_default();
-        let label = format!(
+        format!(
             "Copied {} row{} as {}{told}",
             fmt::count(count as u64),
             if count == 1 { "" } else { "s" },
             format.short_label()
-        );
-        self.say_copied(label, cx);
+        )
     }
 
     /// The Copy button says `label` for a while.
@@ -419,20 +438,43 @@ impl QueryTab {
         if self.raw_key.as_ref() == Some(&key) {
             return;
         }
+        // Rows still arriving: what is shown stays until the fetch ends.
+        let shows_it = self.raw_key.as_ref().is_some_and(|k| k.table == key.table);
+        if grid.fetch() == Fetch::Arriving && shows_it {
+            return;
+        }
+        let large = grid.row_count() > BACKGROUND_ROWS;
         let Some((rows, _, struck)) = self.shown_rows(false, cx) else { return };
-        let text = rows.without(&struck).render(self.raw_format, &key.options);
-        self.raw_bytes = text.len();
-        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        let (format, options) = (key.format, key.options.clone());
+        let write = move || rows.without(&struck).render(format, &options);
         self.raw_key = Some(key);
+        self.raw_work = None;
+        if !large {
+            let text = write();
+            self.raw_bytes = text.len();
+            editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+            return;
+        }
+        if !shows_it {
+            // Never another result's text while this one is written.
+            self.raw_bytes = 0;
+            editor.update(cx, |editor, cx| editor.set_value("", window, cx));
+        }
+        self.raw_work = Some(cx.spawn_in(window, async move |this, cx| {
+            let text = cx.background_executor().spawn(async move { write() }).await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.raw_bytes = text.len();
+                editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+                cx.notify();
+            });
+        }));
     }
 
     /// Copy all in the Raw view: the text shown.
     pub(super) fn copy_raw(&mut self, cx: &mut Context<Self>) {
         let Some((rows, _, struck)) = self.shown_rows(false, cx) else { return };
         let rows = rows.without(&struck);
-        let format = self.raw_format;
-        cx.write_to_clipboard(ClipboardItem::new_string(rows.render(format, &self.copy_options())));
-        self.show_copied(&rows, format, cx);
+        self.put_on_clipboard(rows, self.raw_format, cx);
     }
 
     /// Asks where to save, then formats and writes the shown result off the

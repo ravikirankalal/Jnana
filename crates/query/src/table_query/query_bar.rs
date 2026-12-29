@@ -115,7 +115,7 @@ impl ResultsControls {
                 let local = Some(self.query.clone());
                 if let Some(grid) = self.grid() {
                     grid.update(cx, |t, cx| {
-                        t.delegate_mut().set_local_query(local);
+                        t.delegate_mut().query_locally(local, cx);
                         cx.notify();
                     });
                 }
@@ -162,7 +162,7 @@ impl ResultsControls {
             FindEvent::Changed(query) => {
                 let query = query.clone();
                 let at = grid.update(cx, |t, cx| {
-                    t.delegate_mut().set_find(Some(&query));
+                    t.delegate_mut().search(Some(&query), cx);
                     cx.notify();
                     t.delegate().find_current()
                 });
