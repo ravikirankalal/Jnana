@@ -85,13 +85,17 @@ ORDER BY 1, 2";
             .collect())
     }
 
+    /// The bind type is asked for with modifier -1, not NULL: NULL names
+    /// `char(n)` and `bit(n)` as `character` and `bit`, which a cast reads as
+    /// one character and one bit, so an edit would cut the value and find
+    /// another row. -1 gives `bpchar` and `"bit"`, of any length.
     pub(crate) async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::Postgres), quote_literal(table, Engine::Postgres));
         let sql = format!(
             "SELECT a.attname, format_type(a.atttypid, a.atttypmod), (NOT a.attnotnull)::text,
        COALESCE(i.indisprimary, false)::text, {PG_DEFAULT},
-       CASE WHEN tn.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
-            WHEN et.oid IS NOT NULL AND en.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
+       CASE WHEN tn.nspname = 'pg_catalog' THEN format_type(a.atttypid, -1)
+            WHEN et.oid IS NOT NULL AND en.nspname = 'pg_catalog' THEN format_type(a.atttypid, -1)
             WHEN et.oid IS NOT NULL THEN quote_ident(en.nspname) || '.' || quote_ident(et.typname) || '[]'
             ELSE quote_ident(tn.nspname) || '.' || quote_ident(t.typname) END,
        {PG_GENERATED}
@@ -176,8 +180,8 @@ WHERE n.nspname = {s} AND c.relname = {t}"
        pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text,
        EXISTS (SELECT 1 FROM pg_index i
                WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY((i.indkey::int2[])[0:i.indnkeyatts - 1]))::text,
-       CASE WHEN tn.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
-            WHEN et.oid IS NOT NULL AND en.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
+       CASE WHEN tn.nspname = 'pg_catalog' THEN format_type(a.atttypid, -1)
+            WHEN et.oid IS NOT NULL AND en.nspname = 'pg_catalog' THEN format_type(a.atttypid, -1)
             WHEN et.oid IS NOT NULL THEN quote_ident(en.nspname) || '.' || quote_ident(et.typname) || '[]'
             ELSE quote_ident(tn.nspname) || '.' || quote_ident(t.typname) END,
        col_description(a.attrelid, a.attnum)
