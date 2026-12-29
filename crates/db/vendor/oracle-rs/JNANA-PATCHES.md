@@ -338,3 +338,10 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     for each one (patch 3), so one read of a LOB of many megabytes did not end.
     The pieces' bytes are joined and decoded once, so a surrogate pair that two
     pieces share is whole.
+43. **Bound values over 252 bytes** (`messages/execute.rs`). A String or RAW
+    value over 252 bytes was written as one chunk with no closing chunk of
+    none: an UPDATE was refused (ORA-01461, ORA-01483) and an INSERT waited
+    without an end. It now goes through `write_bytes_with_length`, and a value
+    announced over the server's longest string (4000 bytes, or 32767) is
+    written after the row's other values, as python-oracledb writes LONG
+    binds. Present since the crate was vendored.

@@ -5,7 +5,8 @@
 //! There is deliberately none for COMMIT: a slow commit is legitimate, so the
 //! user ends it with Stop.
 //!
-//! Not here: a statement's time limit (the profile's statement timeout), a
+//! Not here: a statement's time limit (the profile's statement timeout; only
+//! an Oracle grid edit without one has a limit here), a
 //! cancel's delivery limit (`run.rs`), the Reach, TLS, SSH and Sign in limits
 //! of connecting (`connect.rs`, `ssh.rs`), the control lane's (`control.rs`).
 
@@ -67,6 +68,12 @@ pub static RECONNECT: Limit = Limit::secs(0);
 /// take long, so nothing is cut off by itself; sending the break says nothing
 /// about its arriving.
 pub static BREAK_ANSWER: Limit = Limit::secs(30);
+
+/// One statement of a grid edit on Oracle, whose server stops none by
+/// itself, when the profile sets no statement timeout. It changes a row by
+/// its key, so an answer this late means a row another session holds locked,
+/// or a request the server is still reading: Jnana breaks it off.
+pub static EDIT_ANSWER: Limit = Limit::secs(120);
 
 /// The ROLLBACK of a session being closed. Closing its socket rolls back too.
 pub static CLOSE_ROLLBACK: Limit = Limit::secs(2);

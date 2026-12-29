@@ -786,7 +786,13 @@ impl UserSession {
         // server's.
         // Set once the timer asked the server to stop the statement.
         let timer_fired = Arc::new(AtomicBool::new(false));
-        let watchdog = match (caps.server_statement_timeout, self.profile().statement_timeout) {
+        // A grid edit (bound values) ends by itself on Oracle also without
+        // one: nothing else would end an answer that never comes.
+        let edit_limit = (engine == Engine::Oracle
+            && self.profile().statement_timeout.is_none()
+            && input.bound.is_some_and(|b| !b.binds.is_empty()))
+        .then(|| crate::limits::EDIT_ANSWER.get());
+        let watchdog = match (caps.server_statement_timeout, self.profile().statement_timeout.or(edit_limit)) {
             (false, Some(limit)) => {
                 let grace = if self.server_info().version.starts_with("MariaDB") { MARIADB_TIMER_GRACE } else { Duration::ZERO };
                 let me = self.shared.session(self.id);
@@ -888,6 +894,13 @@ impl UserSession {
             } else if stop.as_ref().is_some_and(|r| r.cancel_asked(run)) {
                 outcome = StreamOutcome::Error(MYSQL_INTERRUPTED.into());
             }
+        }
+        // Jnana's own break, not the user's Stop: said so.
+        if let Some(limit) = edit_limit
+            && timer_fired.load(Ordering::SeqCst)
+            && let StreamOutcome::Error(e) = &mut outcome
+        {
+            *e = format!("No answer within {} seconds (is the row locked by another session?), so Jnana stopped the statement. {e}", limit.as_secs());
         }
         let failed = matches!(outcome, StreamOutcome::Error(_));
         // A failure on a link that no longer answers is the link's loss. The

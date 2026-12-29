@@ -227,7 +227,10 @@ const TYPES: &[Type] = &[
     )
     .written("VARCHAR2(40)")
     .covers("VARCHAR2"),
-    ty("varchar2(4000)", &[("huge", "RPAD('x', 4000, 'x')")]).covers("VARCHAR2"),
+    // Bound values: over 252 bytes they go in chunks, over 1000 characters
+    // each way of announcing them is one.
+    ty("varchar2(4000)", &[("253", "RPAD('a', 253, 'a')"), ("1000", "RPAD('b', 1000, 'b')"), ("huge", "RPAD('x', 4000, 'x')")])
+        .covers("VARCHAR2"),
     ty("nvarchar2(20)", &[("plain", "N'日本'"), ("spaces after", "N'a '")]).covers("NVARCHAR2"),
     ty("raw(2000)", &[("zero", "HEXTORAW('00')"), ("bytes", "HEXTORAW('DEADBEEF00')"), ("huge", "HEXTORAW(RPAD('AB', 4000, 'AB'))")])
         .covers("RAW")
@@ -291,6 +294,7 @@ const TYPES: &[Type] = &[
         &[
             ("empty", "EMPTY_CLOB()"), ("plain", "TO_CLOB('a ''b'' ' || CHR(10) || '😀')"),
             ("huge 100k", "RPAD(TO_CLOB('x'), 100000, 'x')"), ("huge 300k", "RPAD(TO_CLOB('x'), 300000, 'x')"),
+            ("4000", "RPAD(TO_CLOB('y'), 4000, 'y')"), ("32767", "RPAD(TO_CLOB('z'), 32767, 'z')"),
         ],
     )
     .covers("CLOB")
