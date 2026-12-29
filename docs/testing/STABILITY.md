@@ -9,6 +9,9 @@ This file is the plan and the record. A finding goes into the table at the end, 
 - A change fixes a defect, an inconsistency, a hang or a slow path. Anything else waits.
 - A fix that changes what the user sees or reads is shown first, as before.
 - Every fixed defect gets a test at the level where it was seen.
+- Every case is judged by four questions: is what Jnana says true, does nothing run twice, is nothing lost without a word, and is it rendered correctly (the last added by the user)?
+- The testers may do anything to the databases and servers of their own machines (the user: none of them are theirs).
+- All testing agents run on Opus 5.6 (the user).
 - Test data is made up. Only local, throwaway databases and config folders.
 - In this phase sub-agents may take and look at screenshots of the test windows (the user, 29 Dec 2026). Sparingly, to save tokens (the user: "in limitation"): only where a test, the window's tree or the log can't answer; at most 5 looked at per task (10 for the design review); at 1x, cut to the part in question; never the same state twice, never "to be sure". None is committed.
 
