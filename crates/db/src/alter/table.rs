@@ -61,6 +61,10 @@ pub struct Limits {
     /// MySQL: the bytes a character of the table's character set can take.
     #[serde(default)]
     pub char_bytes: Option<u8>,
+    /// MySQL (not MariaDB) with `NO_ZERO_DATE`: the zero date a new NOT NULL
+    /// date without a default would get is refused.
+    #[serde(default)]
+    pub no_zero_date: bool,
     /// MariaDB: the longest key of one column in an index; a longer value is
     /// indexed by its beginning only, with no more than a warning.
     #[serde(default)]

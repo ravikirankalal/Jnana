@@ -90,6 +90,8 @@ fn zero_of(type_sql: &str) -> &'static str {
         "0000-00-00"
     } else if is(&["char", "varchar", "text", "tinytext", "mediumtext", "longtext"]) {
         "''"
+    } else if is(&["enum"]) {
+        "its first value"
     } else {
         "0, '' or a zero date"
     }
@@ -249,6 +251,12 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                     "{} a value in {column}. Oracle changes {from} to {to} only while the column is empty.",
                     rows("has", "have")
                 ),
+                CheckWhat::NewNotNull { column, refused: true } if engine == Engine::MySql => {
+                    let (table, server) = (&draft.base().name, server_name(engine, &draft.base().version));
+                    format!(
+                        "{table} has rows, and {server} takes no zero date (NO_ZERO_DATE): give {column} a default, or allow it to be empty first, or this will be refused."
+                    )
+                }
                 CheckWhat::NewNotNull { column, refused: true } => {
                     format!("{} has rows: give {column} a default, or this will be refused.", draft.base().name)
                 }

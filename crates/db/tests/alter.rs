@@ -850,6 +850,24 @@ fn a_new_column_that_rows_cannot_take_is_checked() {
     assert!(d.checks().is_empty(), "the server numbers the rows");
 }
 
+/// MySQL under `NO_ZERO_DATE` has no value to fill a new NOT NULL date with.
+#[test]
+fn a_new_not_null_date_is_refused_where_zero_dates_are() {
+    for (no_zero_date, kind, refused) in
+        [(true, "date", true), (true, "datetime(6)", true), (true, "timestamp", true), (true, "int", false), (false, "date", false)]
+    {
+        let mut base = orders(Engine::MySql);
+        base.limits.no_zero_date = no_zero_date;
+        let mut d = Draft::of(base);
+        let added = d.add_column();
+        d.set_column_name(added, "day");
+        d.set_column_type(added, kind);
+        d.set_nullable(added, false);
+        let what = CheckWhat::NewNotNull { column: "day".into(), refused };
+        assert!(d.checks().iter().any(|c| c.what == what), "{kind} {no_zero_date}: {:?}", d.checks());
+    }
+}
+
 #[test]
 fn each_type_of_the_list_says_how_it_suits_the_column() {
     use jnana_db::{FitContext, KeyTarget, Risk, TypeFit, Unfit};

@@ -68,14 +68,21 @@ fn on_update(extra: &str) -> Option<String> {
     extra[at + "on update ".len()..].split_whitespace().next().map(str::to_string)
 }
 
-async fn mode(m: &MyMeta, profile_mode: &str, tracer: &Tracer) -> Result<bool> {
+/// The `sql_mode` the user's sessions run under.
+async fn mode(m: &MyMeta, profile_mode: &str, tracer: &Tracer) -> Result<String> {
     let sql_mode = if profile_mode.trim().is_empty() {
         let rows = m.meta_query("SELECT @@SESSION.sql_mode", tracer).await?;
         rows.first().map(|r| cell(r, 0)).unwrap_or_default()
     } else {
         profile_mode.to_string()
     };
-    Ok(LiteralStyle::from_sql_mode(&sql_mode).mysql_backslash_escapes)
+    Ok(sql_mode.to_ascii_uppercase())
+}
+
+/// Whether a zero date is refused (`TRADITIONAL`, as a profile may write it,
+/// has `NO_ZERO_DATE`; MariaDB fills one in all the same). Apply runs strict.
+fn refuses_zero_date(sql_mode: &str, mariadb: bool) -> bool {
+    !mariadb && sql_mode.split(',').any(|m| matches!(m.trim(), "NO_ZERO_DATE" | "TRADITIONAL"))
 }
 
 /// Whether a line of `SHOW GRANTS` gives `privilege` on the table (or the
@@ -146,6 +153,7 @@ pub(crate) async fn read(
     let q = |s: &str| crate::sql::quote_literal(s, Engine::MySql);
     let s = q(schema);
     let mariadb = version.to_ascii_lowercase().contains("mariadb");
+    let sql_mode = mode(m, profile_mode, tracer).await?;
     let mut table = TableSchema {
         engine: Engine::MySql,
         version: version.to_string(),
@@ -158,12 +166,13 @@ pub(crate) async fn read(
         size_bytes: None,
         own_types: Vec::new(),
         rights: Rights::Unknown,
-        backslash_escapes: mode(m, profile_mode, tracer).await?,
+        backslash_escapes: LiteralStyle::from_sql_mode(&sql_mode).mysql_backslash_escapes,
         limits: Limits::default(),
     };
     let style = LiteralStyle { mysql_backslash_escapes: table.backslash_escapes };
     let Some(name) = name else {
         (table.rights, table.limits) = rights(m, mariadb, schema, None, tracer).await;
+        table.limits.no_zero_date = refuses_zero_date(&sql_mode, mariadb);
         return Ok(table);
     };
     table.name = name.to_string();
@@ -186,6 +195,7 @@ FROM information_schema.TABLES WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
     table.comment = opt(&rel, 3);
     let collation = opt(&rel, 4);
     (table.rights, table.limits) = rights(m, mariadb, schema, Some(name), tracer).await;
+    table.limits.no_zero_date = refuses_zero_date(&sql_mode, mariadb);
     table.limits.char_bytes = collation.as_deref().and_then(char_bytes);
     // InnoDB's limit for one column in these row formats.
     if mariadb && cell(&rel, 5) == "InnoDB" && matches!(cell(&rel, 6).as_str(), "Dynamic" | "Compressed") {

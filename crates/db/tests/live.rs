@@ -3135,7 +3135,7 @@ async fn type_decoding(engine: Engine, bad: &mut Vec<String>) {
                 "SELECT NULL AS n, CAST('12345678901234567890.123456789' AS DECIMAL(38,9)) AS big, -0.5 AS neg, \
                  CAST('2026-12-04 18:31:49.407978' AS DATETIME(6)) AS dt, DATE '1000-01-01' AS d, '{UNICODE}' AS u, \
                  X'DEADBEEF' AS b, TRUE AS t, JSON_ARRAY(1, 2) AS j, CAST(18446744073709551615 AS UNSIGNED) AS bigu, \
-                 TIME '-838:59:59' AS tm, '' AS empty, CAST(-128 AS SIGNED) AS neg_int, X'41' AS b_text"
+                 TIME '-838:59:59' AS tm, '' AS blank, CAST(-128 AS SIGNED) AS neg_int, X'41' AS b_text"
             );
             cells_are(&conn, what, &sql, &[
                 ("n", None),
@@ -3149,7 +3149,7 @@ async fn type_decoding(engine: Engine, bad: &mut Vec<String>) {
                 ("j", Some("[1, 2]")),
                 ("bigu", Some("18446744073709551615")),
                 ("tm", Some("-838:59:59")),
-                ("empty", Some("")),
+                ("blank", Some("")),
                 ("neg_int", Some("-128")),
                 // Binary whose bytes happen to be text is still binary.
                 ("b_text", Some("0x41")),
