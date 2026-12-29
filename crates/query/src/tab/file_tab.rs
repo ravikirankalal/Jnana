@@ -327,6 +327,35 @@ impl QueryTab {
         Some((format!("Not saved: {reason}").into(), whole.into()))
     }
 
+    /// Before the tab closes: writes what its file doesn't hold yet. `Some`
+    /// with why it couldn't, so closing would lose it. Not for a file changed
+    /// on disk, which is never written over unasked.
+    pub fn save_for_close(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let file = self.file.as_ref()?;
+        if file.disk_change.is_some() || file.checking || !self.is_unsaved(cx) {
+            return None;
+        }
+        match self.save_now(cx) {
+            SaveOutcome::Failed(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// The text of a tab whose file doesn't hold it, for reopening it.
+    pub fn unwritten_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        let file = self.file.as_ref()?;
+        (file.disk_change.is_none() && !file.checking && self.is_unsaved(cx)).then(|| self.sql(cx))
+    }
+
+    /// A reopened file tab takes back the text its file never got, and tries
+    /// to save it again.
+    pub fn restore_unwritten(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.schedule_save(window, cx);
+        self.update_title(cx);
+        cx.notify();
+    }
+
     /// The file the tab shows, if it has one.
     pub fn file_path(&self) -> Option<&Path> {
         self.file.as_ref().map(|f| f.path.as_path())

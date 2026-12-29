@@ -113,8 +113,15 @@ impl Workspace {
             }
         }
         // Edits that can't reach their file.
-        for tab in queries.iter().filter(|q| q.read(cx).edits_unsavable(cx)) {
-            let words = format!("Your edits to {} are lost", tab.read(cx).title());
+        for tab in &queries {
+            // Tried once more first: a save that works now loses nothing.
+            let failed = tab.update(cx, |t, cx| t.save_for_close(cx));
+            let title = tab.read(cx).title();
+            let words = match failed {
+                Some(reason) => format!("{title} couldn\u{2019}t be saved: {reason}. Its latest edits are lost"),
+                None if tab.read(cx).edits_unsavable(cx) => format!("Your edits to {title} are lost"),
+                None => continue,
+            };
             stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
         }
         // What runs stops.

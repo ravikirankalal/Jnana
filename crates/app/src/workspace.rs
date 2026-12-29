@@ -2281,7 +2281,22 @@ impl Workspace {
 
     fn close_other_tabs_now(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         // Each other tab with unsaved text asks first (Save, Don't save,
-        // Cancel), as closing it alone does.
+        // Cancel), as closing it alone does; before them, each whose save
+        // fails, one at a time.
+        let mut others = self.conns.locate(tab).and_then(|(connection, _)| self.conns.get(connection)).map(|c| c.strip()).unwrap_or_default();
+        others.retain(|q| q != tab && !self.is_scratch_tab(q));
+        for other in others {
+            let Some(reason) = other.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
+            self.conns.show_query(&other);
+            self.focus_front(window, cx);
+            cx.notify();
+            let (kept, close) = (tab.clone(), other.clone());
+            self.ask_over_failed_save(&other, &reason, window, cx, move |this, window, cx| {
+                this.close_query_tab(&close, window, cx);
+                this.close_other_tabs_now(&kept, window, cx);
+            });
+            return;
+        }
         let unsaved: Vec<Entity<QueryTab>> = self
             .conns
             .locate(tab)

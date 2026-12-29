@@ -20,11 +20,11 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, ExternalPaths, Focusable as _, InteractiveElement as _,
     ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems, transparent_black,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
-use jnana_ui::system::{Answers, DialogWords, Question as _};
+use jnana_ui::system::{ActionCard, Answers, DialogWords, Question as _};
 use uuid::Uuid;
 
 use super::{SaveStatus, SidebarView, Workspace};
@@ -496,6 +496,11 @@ impl Workspace {
             });
             return;
         }
+        if let Some(reason) = tab.update(cx, |t, cx| t.save_for_close(cx)) {
+            let close = tab.clone();
+            self.ask_over_failed_save(tab, &reason, window, cx, move |this, window, cx| this.close_query_tab(&close, window, cx));
+            return;
+        }
         if !scripts::needs_close_prompt(tab, cx) {
             self.close_query_tab(tab, window, cx);
             return;
@@ -511,6 +516,42 @@ impl Workspace {
                 }
             }),
         );
+    }
+
+    /// Closing a tab whose save fails: the words quitting uses, Cancel first.
+    /// `then` runs after Close.
+    pub(super) fn ask_over_failed_save(
+        &mut self,
+        tab: &Entity<QueryTab>,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let name = tab.read(cx).title();
+        let title: SharedString = format!("Close {name}?").into();
+        let what = format!("{name} couldn\u{2019}t be saved: {reason}");
+        let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>>>> =
+            Rc::new(RefCell::new(Some(Box::new(then))));
+        let this = cx.entity().downgrade();
+        let width = rems(28.).to_pixels(window.rem_size());
+        let asked = jnana_ui::ask_question(title.clone(), cx);
+        window.open_dialog(cx, move |dialog, _, _| {
+            let _asked = asked.clone();
+            let (then, this) = (then.clone(), this.clone());
+            let card = ActionCard::dialog("close-unsaved", title.clone())
+                .ends(what.clone(), "Its latest edits are lost.")
+                .quiet("Cancel")
+                .on_quiet(|_, window, cx| window.close_dialog(cx))
+                .primary("Close")
+                .on_primary(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    let Some(then) = then.borrow_mut().take() else { return };
+                    _ = this.update(cx, |this, cx| then(this, window, cx));
+                });
+            // The card is its own frame.
+            dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)
+        });
     }
 
     /// "Query 3 isn’t saved yet": Don’t save, Cancel, Save. `then` learns

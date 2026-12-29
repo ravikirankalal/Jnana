@@ -23,6 +23,8 @@ const KEPT: usize = 20;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Closed {
     File(PathBuf),
+    /// A file tab closed with text its file never got (the save failed).
+    Unsaved { path: PathBuf, text: String },
     Text(String),
     Table { schema: String, name: String },
     Schema { schema: String, name: String },
@@ -35,7 +37,7 @@ impl Closed {
     /// untitled text's first line.
     pub(crate) fn title(&self) -> String {
         match self {
-            Closed::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+            Closed::File(path) | Closed::Unsaved { path, .. } => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
             Closed::Table { name, .. } => name.clone(),
             Closed::Schema { name, .. } => format!("{name}, schema"),
             Closed::EditSchema { name, .. } => format!("{name}, edit schema"),
@@ -57,7 +59,10 @@ impl Workspace {
         let closed = if let Some(target) = t.home_target() {
             Closed::Table { schema: target.schema().to_string(), name: target.name().to_string() }
         } else if let Some(path) = t.file_path() {
-            Closed::File(path.to_path_buf())
+            match t.unwritten_text(cx) {
+                Some(text) => Closed::Unsaved { path: path.to_path_buf(), text },
+                None => Closed::File(path.to_path_buf()),
+            }
         } else {
             let text = t.sql(cx);
             if text.trim().is_empty() {
@@ -152,7 +157,14 @@ impl Workspace {
             Closed::File(path) => {
                 self.show_note(&format!("{} is no longer there.", path.display()), window, cx);
             }
-            Closed::Text(text) => {
+            Closed::Unsaved { path, text } if path.is_file() => {
+                let tab = scripts::open_file_tab(&path, connection, window, cx);
+                self.add_tab(connection, tab.clone(), window, cx);
+                tab.update(cx, |tab, cx| tab.restore_unwritten(text, window, cx));
+            }
+            // The file itself is gone or unreadable: the text still comes
+            // back, in an untitled tab.
+            Closed::Unsaved { text, .. } | Closed::Text(text) => {
                 let tab = cx.new(|cx| QueryTab::new(Some(connection), text, false, window, cx));
                 self.add_tab(connection, tab, window, cx);
             }
