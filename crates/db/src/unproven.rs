@@ -15,8 +15,8 @@
 //!
 //! Out of reach: a virtual column, a row-level security policy, a method of
 //! an object column of a view, a view on PostgreSQL, a C extension's function
-//! that isn't named here, and code created or changed since the connection's
-//! last refresh.
+//! that isn't named here, and a name new since the list of the user's code was
+//! read ([`LIST_AGE`], or a Refresh).
 
 mod lookup;
 
@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use crate::sql::{self, TokenKind};
 use crate::{Engine, StatementClass, safety};
 
-pub(crate) use lookup::{catalog_sql, references_sql, source_sql};
+pub(crate) use lookup::{STAMP, catalog_sql, references_sql, source_sql, stamps_sql};
 
 /// A function, package, type, operator or view of a user (not the server's
 /// own), as the dictionary lists it: the views that call such code, and on
@@ -104,6 +104,48 @@ pub struct HiddenWrite {
     pub statement: String,
     pub why: String,
 }
+
+/// When the dictionary last saw one reached object change: a row per kind (a
+/// package has its specification and its body).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stamp {
+    pub owner: String,
+    pub name: String,
+    pub kind: String,
+    pub changed: String,
+}
+
+/// What following one object's code answered, and the state it answered for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Answer {
+    /// `None`: it only reads.
+    pub verdict: Option<Opaque>,
+    /// Everything that was read to answer it: (owner, name).
+    pub objects: Vec<(String, String)>,
+    pub stamps: Vec<Stamp>,
+}
+
+impl Answer {
+    pub fn new(verdict: Option<Opaque>, objects: Vec<(String, String)>, mut stamps: Vec<Stamp>) -> Self {
+        stamps.sort();
+        stamps.dedup();
+        Answer { verdict, objects, stamps }
+    }
+
+    /// Whether nothing it reaches changed: `now` holds the stamps as they are,
+    /// of these objects and maybe others. An object changed, gone or given a
+    /// body since makes the answer old.
+    pub fn holds(&self, now: &[Stamp]) -> bool {
+        let mut own: Vec<&Stamp> = now.iter().filter(|s| self.objects.iter().any(|(o, n)| *o == s.owner && *n == s.name)).collect();
+        own.sort();
+        own.dedup();
+        own.into_iter().eq(self.stamps.iter())
+    }
+}
+
+/// How long the list of the user's code is used before it is read again, in
+/// the background.
+pub const LIST_AGE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// The words for reached code, as the statement writes it.
 pub fn words(written: &str, opaque: &Opaque) -> String {

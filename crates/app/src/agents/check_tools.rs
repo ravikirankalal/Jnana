@@ -402,7 +402,7 @@ fn in_file_verdict(s: &mut Value) {
 /// `batch`'s look ahead (14h): the run steps' statements that would be
 /// refused, as `{step, sql, why}`. A step whose own arguments are wrong is
 /// left to fail when it runs.
-pub(super) fn refused_steps(client: ClientId, steps: &[Value], t: &Target, cx: &mut gpui_kit::AsyncApp) -> Vec<Value> {
+pub(super) async fn refused_steps(client: ClientId, steps: &[Value], t: &Target, cx: &mut gpui_kit::AsyncApp) -> Vec<Value> {
     let mut out = Vec::new();
     for (i, step) in steps.iter().enumerate() {
         if step.get("tool").and_then(Value::as_str) != Some("run") {
@@ -411,7 +411,11 @@ pub(super) fn refused_steps(client: ClientId, steps: &[Value], t: &Target, cx: &
         let args = step.get("args").cloned().unwrap_or_else(|| json!({}));
         let Some(sql) = args.get("sql").and_then(Value::as_str) else { continue };
         let Ok(rules) = rules_of(client, &args, t, cx) else { continue };
-        let Ok(statements) = check_sql(&args, sql, rules) else { continue };
+        let Ok(mut statements) = check_sql(&args, sql, rules) else { continue };
+        // The run's own judgement, so a step it would refuse is refused now.
+        if unproven(&mut statements, rules, client, &args, t, cx).await.is_err() {
+            continue;
+        }
         for s in statements.into_iter().filter(|s| s["allowed"] == json!(false)) {
             out.push(json!({ "step": i, "sql": s["sql"], "code": s["code"], "why": s["why"] }));
         }

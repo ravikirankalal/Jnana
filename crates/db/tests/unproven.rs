@@ -3,7 +3,7 @@
 //! Not here: the refusal and the card (`live.rs`, the app's tests).
 
 use jnana_db::Engine;
-use jnana_db::unproven::{Judgement, Object, Opaque, Reference, Unit, UserCode, Walk, judge, words};
+use jnana_db::unproven::{Answer, Judgement, Object, Opaque, Reference, Stamp, Unit, UserCode, Walk, judge, words};
 
 fn code(owner: &str, name: &str, kind: &str) -> UserCode {
     UserCode { owner: owner.into(), name: name.into(), kind: kind.into(), target: None }
@@ -77,6 +77,19 @@ fn code_that_could_change_something_says_why() {
     }
     // No source the session may see.
     assert!(matches!(walked(object("F", "FUNCTION"), &[], &catalog, &[]), Some(Opaque::Unseen(_))));
+}
+
+#[test]
+fn a_remembered_answer_does_not_outlive_a_change() {
+    let stamp = |name: &str, kind: &str, changed: &str| Stamp { owner: "APP".into(), name: name.into(), kind: kind.into(), changed: changed.into() };
+    let reached = vec![("APP".to_string(), "PKG".to_string())];
+    let answer = Answer::new(None, reached, vec![stamp("PKG", "PACKAGE", "1"), stamp("PKG", "PACKAGE BODY", "1")]);
+    // Another object's row says nothing about this answer.
+    assert!(answer.holds(&[stamp("PKG", "PACKAGE BODY", "1"), stamp("PKG", "PACKAGE", "1"), stamp("OTHER", "FUNCTION", "9")]));
+    // Changed, dropped, or something new under the name.
+    assert!(!answer.holds(&[stamp("PKG", "PACKAGE", "1"), stamp("PKG", "PACKAGE BODY", "2")]));
+    assert!(!answer.holds(&[stamp("PKG", "PACKAGE", "1")]));
+    assert!(!answer.holds(&[stamp("PKG", "PACKAGE", "1"), stamp("PKG", "PACKAGE BODY", "1"), stamp("PKG", "SYNONYM", "1")]));
 }
 
 #[test]

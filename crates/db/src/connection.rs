@@ -17,13 +17,21 @@ use crate::unproven;
 /// The user's code and what each object was seen to do, until a refresh.
 #[derive(Default)]
 pub(crate) struct CodeCache {
-    catalog: Option<Arc<Vec<unproven::UserCode>>>,
-    verdicts: std::collections::HashMap<(String, String), Option<unproven::Opaque>>,
+    /// The list of the user's code, and when it was read.
+    catalog: Option<(Instant, Arc<Vec<unproven::UserCode>>)>,
+    /// The list is being read again in the background.
+    reloading: bool,
+    answers: std::collections::HashMap<(String, String), unproven::Answer>,
 }
 
 /// A dictionary row's column, empty when null.
 fn cell(row: &[Option<String>], at: usize) -> String {
     row.get(at).cloned().flatten().unwrap_or_default()
+}
+
+/// A dictionary row that says when an object changed.
+fn stamp(row: &[Option<String>]) -> unproven::Stamp {
+    unproven::Stamp { owner: cell(row, 0), name: cell(row, 1), kind: cell(row, 2), changed: cell(row, 3) }
 }
 
 /// What every session and lane of a connection shares.
@@ -295,14 +303,16 @@ impl Shared {
             unproven::Judgement::Write(why) => return Ok(Some(why)),
             unproven::Judgement::Look(reached) => reached,
         };
+        self.forget_changed(&reached).await?;
         for call in reached {
             let key = (call.object.owner.clone(), call.object.name.clone());
-            let known = self.code.lock().verdicts.get(&key).cloned();
+            let known = self.code.lock().answers.get(&key).map(|a| a.verdict.clone());
             let verdict = match known {
                 Some(verdict) => verdict,
                 None => {
-                    let verdict = self.follow(call.object, &catalog).await?;
-                    self.code.lock().verdicts.insert(key, verdict.clone());
+                    let answer = self.follow(call.object, &catalog).await?;
+                    let verdict = answer.verdict.clone();
+                    self.code.lock().answers.insert(key, answer);
                     verdict
                 }
             };
@@ -313,11 +323,64 @@ impl Shared {
         Ok(None)
     }
 
-    /// The user's code, read once until a refresh.
-    async fn user_catalog(&self) -> Result<Arc<Vec<unproven::UserCode>>, meta::MetaError> {
-        if let Some(catalog) = self.code.lock().catalog.clone() {
-            return Ok(catalog);
+    /// Drops the remembered answers for `reached` that something changed
+    /// under, by one read of when their objects last changed.
+    async fn forget_changed(&self, reached: &[unproven::Reached]) -> Result<(), meta::MetaError> {
+        let remembered: Vec<((String, String), unproven::Answer)> = {
+            let code = self.code.lock();
+            reached
+                .iter()
+                .filter_map(|call| {
+                    let key = (call.object.owner.clone(), call.object.name.clone());
+                    code.answers.get(&key).map(|answer| (key, answer.clone()))
+                })
+                .collect()
+        };
+        let mut objects: Vec<(String, String)> = remembered.iter().flat_map(|(_, a)| a.objects.iter().cloned()).collect();
+        objects.sort();
+        objects.dedup();
+        let mut now = Vec::new();
+        for chunk in objects.chunks(900) {
+            now.extend(self.dictionary(unproven::stamps_sql(chunk)).await?.iter().map(|r| stamp(r)));
         }
+        let mut code = self.code.lock();
+        for (key, answer) in remembered {
+            if !answer.holds(&now) {
+                code.answers.remove(&key);
+            }
+        }
+        Ok(())
+    }
+
+    /// The user's code. A list older than [`unproven::LIST_AGE`] is used
+    /// once more while it is read again in the background: a statement waits
+    /// only when there is none.
+    async fn user_catalog(&self) -> Result<Arc<Vec<unproven::UserCode>>, meta::MetaError> {
+        let held = {
+            let mut code = self.code.lock();
+            let held = code.catalog.clone();
+            let reload = held.as_ref().is_some_and(|(read, _)| read.elapsed() >= unproven::LIST_AGE) && !code.reloading;
+            code.reloading |= reload;
+            held.map(|(_, catalog)| (catalog, reload))
+        };
+        let Some((catalog, reload)) = held else { return self.read_catalog().await };
+        if reload {
+            match self.owner.get().and_then(std::sync::Weak::upgrade) {
+                Some(connection) => {
+                    crate::spawn(async move {
+                        if let Err(e) = connection.shared.read_catalog().await {
+                            log::warn!("reading the user's code again: {e}");
+                        }
+                        connection.shared.code.lock().reloading = false;
+                    });
+                }
+                None => self.code.lock().reloading = false,
+            }
+        }
+        Ok(catalog)
+    }
+
+    async fn read_catalog(&self) -> Result<Arc<Vec<unproven::UserCode>>, meta::MetaError> {
         let rows = self.dictionary(unproven::catalog_sql(self.profile.engine)).await?;
         let mut found: Vec<unproven::UserCode> = rows
             .iter()
@@ -336,13 +399,14 @@ impl Shared {
             .collect();
         found.retain(|c| c.kind != "VIEW" || c.target.as_ref().is_none_or(|t| views.contains(t)));
         let catalog = Arc::new(found);
-        self.code.lock().catalog = Some(catalog.clone());
+        self.code.lock().catalog = Some((Instant::now(), catalog.clone()));
         Ok(catalog)
     }
 
     /// What `root` reaches, all levels, and whether all of it only reads.
-    async fn follow(&self, root: unproven::Object, catalog: &[unproven::UserCode]) -> Result<Option<unproven::Opaque>, meta::MetaError> {
+    async fn follow(&self, root: unproven::Object, catalog: &[unproven::UserCode]) -> Result<unproven::Answer, meta::MetaError> {
         let mut walk = unproven::Walk::new(root);
+        let (mut read, mut stamps) = (Vec::new(), Vec::new());
         while let Some(batch) = walk.next_batch() {
             let references: Vec<unproven::Reference> = self
                 .dictionary(unproven::references_sql(&batch))
@@ -359,8 +423,13 @@ impl Shared {
                 .collect();
             let objects = walk.expand(batch, &references);
             let mut units: Vec<unproven::Unit> = Vec::new();
+            read.extend(objects.iter().map(|o| (o.owner.clone(), o.name.clone())));
             for line in self.dictionary(unproven::source_sql(&objects)).await?.iter() {
                 let (owner, name, kind, text) = (cell(line, 0), cell(line, 1), cell(line, 2), cell(line, 3));
+                if kind.starts_with(unproven::STAMP) {
+                    stamps.push(stamp(line));
+                    continue;
+                }
                 match units.last_mut().filter(|u| u.owner == owner && u.name == name && u.kind == kind) {
                     Some(unit) => unit.text.push_str(&text),
                     None => units.push(unproven::Unit { owner, name, kind, text }),
@@ -368,7 +437,7 @@ impl Shared {
             }
             walk.read(&objects, &units, catalog);
         }
-        Ok(walk.verdict())
+        Ok(unproven::Answer::new(walk.verdict(), read, stamps))
     }
 
     async fn dictionary(&self, sql: String) -> Result<Arc<Vec<Vec<Option<String>>>>, meta::MetaError> {
@@ -389,7 +458,8 @@ impl Shared {
             meta::MetaOutput::Rows(rows) => Some(rows),
             _ => None,
         };
-        self.meta.submit(key, MetaRequest::now(None), work, map).await
+        // Never an answer from a read that began before this one was asked.
+        self.meta.submit(key, MetaRequest::now(None).fresh(), work, map).await
     }
 
     pub(crate) async fn oracle_explain(&self, stmt: &str, schema: Option<String>) -> Result<Arc<Plan>, meta::MetaError> {

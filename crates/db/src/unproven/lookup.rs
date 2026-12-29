@@ -56,13 +56,31 @@ CONNECT BY NOCYCLE PRIOR referenced_owner = owner AND PRIOR referenced_name = na
     )
 }
 
-/// The source lines of `objects` the session may see: (owner, name, type,
-/// text).
-pub(crate) fn source_sql(objects: &[Object]) -> String {
+/// The kind that marks a row of [`source_sql`] as a stamp.
+pub(crate) const STAMP: &str = "STAMP:";
+
+fn stamp_rows(list: &str) -> String {
     format!(
-        "SELECT owner, name, type, text FROM all_source WHERE (owner, name) IN ({})
-AND type IN ('FUNCTION', 'PROCEDURE', 'PACKAGE', 'PACKAGE BODY', 'TYPE', 'TYPE BODY')
+        "SELECT owner, object_name AS name, '{STAMP}' || object_type AS type,
+TO_CHAR(last_ddl_time, 'YYYYMMDDHH24MISS') AS text, 0 AS line FROM all_objects WHERE (owner, object_name) IN ({list})"
+    )
+}
+
+/// When each of `objects` last changed: (owner, name, `STAMP:` kind, time).
+pub(crate) fn stamps_sql(objects: &[(String, String)]) -> String {
+    let list = objects.iter().map(|(o, n)| format!("({}, {})", lit(o), lit(n))).collect::<Vec<_>>().join(", ");
+    stamp_rows(&list)
+}
+
+/// The source lines of `objects` the session may see, and their stamps, as
+/// one read sees both: (owner, name, type, text).
+pub(crate) fn source_sql(objects: &[Object]) -> String {
+    let list = pairs(objects);
+    format!(
+        "SELECT owner, name, type, text FROM ({} UNION ALL
+SELECT owner, name, type, text, line FROM all_source WHERE (owner, name) IN ({list})
+AND type IN ('FUNCTION', 'PROCEDURE', 'PACKAGE', 'PACKAGE BODY', 'TYPE', 'TYPE BODY'))
 ORDER BY owner, name, type, line",
-        pairs(objects)
+        stamp_rows(&list)
     )
 }
