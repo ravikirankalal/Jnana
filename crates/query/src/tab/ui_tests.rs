@@ -1167,7 +1167,7 @@ fn commit_bar_shows_with_an_agent_strip(cx: &mut TestAppContext, uncounted: bool
         let strip = window.try_find("commit-strip").expect("the Commit bar shows under the agent's strip");
         let label = strip.label().unwrap_or_default().to_string();
         let expected = if uncounted { "writes not counted" } else { "UPDATE changed 1 row" };
-        assert!(label.starts_with("Not committed yet.") && label.contains(expected), "{label}");
+        assert!(label.starts_with("Not committed yet:") && label.contains(expected), "{label}");
         assert!(window.try_find("commit-strip-commit").is_some() && window.try_find("commit-strip-rollback").is_some());
     });
 }
@@ -1256,13 +1256,13 @@ fn the_commit_bar_names_the_agent_waiting_on_it(cx: &mut TestAppContext) {
         })
     };
     let (label, always) = bar(cx);
-    assert!(label.starts_with("Not committed yet.") && !always, "{label}");
+    assert!(label.starts_with("Not committed yet:") && !always, "{label}");
     tab.update(cx, |t, cx| t.set_commit_waiter(Some("Qa21Bot".into()), Some("Bump row 1".into()), cx));
     assert_eq!(bar(cx), ("Qa21Bot is waiting for your Commit or Roll back · Bump row 1".to_string(), false));
     assert_eq!(tab.read_with(cx, |t, _| t.commit_waiter().map(|(a, s)| (a.to_string(), s.map(|s| s.to_string())))), Some(("Qa21Bot".into(), Some("Bump row 1".into()))));
     tab.update(cx, |t, cx| t.set_commit_waiter(None, None, cx));
     let (label, _) = bar(cx);
-    assert!(label.starts_with("Not committed yet."), "{label}");
+    assert!(label.starts_with("Not committed yet:"), "{label}");
 }
 
 /// P0 (Oracle retest): with Confirm commits off, an open transaction with
@@ -1296,7 +1296,7 @@ fn an_open_transaction_shows_the_commit_bar_without_confirm_commits(cx: &mut Tes
         window.render_frame(cx);
         // The deadline is the real clock's, so not to the second.
         let clock = window.find("commit-strip-clock").label().unwrap_or_default().to_string();
-        assert!(clock.starts_with("Rolls back in ") && clock.ends_with(" if left open"), "{clock}");
+        assert!(clock.starts_with("Undone in ") && clock.ends_with(" unless you commit"), "{clock}");
         assert_eq!(window.find("commit-strip-clock-keep").label(), Some("Keep open 5 min"));
     });
     tab.update(cx, |t, cx| t.set_panel(super::PanelSize::Collapsed, cx));

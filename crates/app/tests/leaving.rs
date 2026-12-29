@@ -18,21 +18,39 @@ fn warned(ui: &Ui, cx: &mut TestAppContext) -> bool {
 }
 
 /// A table tab with one cell edited: run in its transaction, not committed.
-fn unapplied_edit(ui: &Ui, cx: &mut TestAppContext) {
+/// Returns the stand-in it ran on.
+fn unapplied_edit(ui: &Ui, cx: &mut TestAppContext) -> jnana_query::StandInEdits {
     let tab = ui.open_table(cx, "public", "orders");
     ui.settle_connection(cx);
     let orders = rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false);
     ui.replay(cx, &tab, 1, orders);
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     let c = controls.clone();
+    let db = jnana_query::StandInEdits::default();
+    let stand_in = db.clone();
     ui.act(cx, move |window, cx| {
         c.update(cx, |c, cx| {
-            c.set_edit_stand_in_for_test(&jnana_query::StandInEdits::default());
+            c.set_edit_stand_in_for_test(&stand_in);
             c.edit_for_test(vec!["id".into()], window, cx);
         })
     });
     ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
     cx.run_until_parked();
+    db
+}
+
+#[gpui_kit::test]
+fn a_rollback_nothing_answers_holds_quitting_for_three_seconds_only(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let db = unapplied_edit(&ui, cx);
+    db.hold();
+    ui.press(cx, "secondary-q");
+    ui.click(cx, "quit-warning-primary");
+    assert_eq!(db.calls().last().map(String::as_str), Some("roll back"));
+    assert!(!quitting(cx), "the answer is given its time");
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(quitting(cx), "the server rolls back when the socket closes");
 }
 
 #[gpui_kit::test]

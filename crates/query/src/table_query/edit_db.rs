@@ -29,6 +29,8 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     fn undo(&self, txn: TxnId, savepoint: ActionId, what: String, by: EditBy) -> Call<()>;
     /// Cancels the edit statement running in `txn`; it then fails.
     fn stop(&self, txn: TxnId) -> Call<()>;
+    /// The user's Stop of the COMMIT or ROLLBACK under way.
+    fn stop_end(&self) -> Call<()>;
     /// Starts the idle limit of `txn` again; nothing is sent.
     fn keep_open(&self, txn: TxnId);
     /// Whether the statement running waits for another session's lock, asked
@@ -74,6 +76,17 @@ impl EditDb for SessionDb {
         Box::pin(async move {
             session.stop_edits(txn).await;
             Ok(())
+        })
+    }
+
+    fn stop_end(&self) -> Call<()> {
+        let session = self.0.clone();
+        Box::pin(async move {
+            match session.stop().await {
+                // Answered meanwhile: the answer says how it ended.
+                Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
+                Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: format!("{e:#}"), change: None }),
+            }
         })
     }
 

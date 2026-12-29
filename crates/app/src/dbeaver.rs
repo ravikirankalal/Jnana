@@ -201,7 +201,12 @@ pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, 
         if !brought.files.is_empty() {
             _ = cx.update(|cx| {
                 if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
-                    scripts.update(cx, |s, cx| s.refresh(conn, cx));
+                    scripts.update(cx, |s, cx| {
+                        for file in &brought.files {
+                            s.use_folder(file, cx);
+                        }
+                        s.refresh(conn, cx);
+                    });
                 }
             });
         }

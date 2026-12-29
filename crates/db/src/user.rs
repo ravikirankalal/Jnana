@@ -14,6 +14,8 @@
 //!   reads on the backend.
 //! - `transactions`: commit, rollback, grid edits and replayed settings.
 //! - `edit_txn`: the grid's edit transaction, one action at a time.
+//! - `stop`: Stop for what is sent outside an owned run (COMMIT, ROLLBACK,
+//!   grid edits).
 //! - `program`: what a MySQL or MariaDB `CALL` or compound statement changed.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
@@ -26,6 +28,7 @@ mod link;
 mod program;
 mod starts;
 mod state;
+mod stop;
 mod transactions;
 
 pub use edit_txn::{EditBy, EditFailure, EditFailureKind};
@@ -45,7 +48,7 @@ use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
     APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNLISTED, UNRECORDED, gate, in_flight_of, safety, sql,
+    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNLISTED, UNRECORDED, gate, in_flight_of, limits, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -100,6 +103,11 @@ pub struct UserSession {
     pid: crate::PidCell,
     /// Runs started on the session (for close).
     runs: Mutex<Vec<Weak<RunShared>>>,
+    /// The COMMIT, ROLLBACK or edit under way, for Stop (see `stop`).
+    stoppable: Mutex<Option<Arc<RunShared>>>,
+    /// A statement of Jnana's own that got no answer: the connection is
+    /// unusable (see `state`).
+    unanswered: Mutex<Option<String>>,
     /// Closing: queued runs never start.
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
@@ -252,6 +260,8 @@ impl UserSession {
             tracer,
             pid,
             runs: Mutex::new(Vec::new()),
+            stoppable: Mutex::new(None),
+            unanswered: Mutex::new(None),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
             txn_check_off: AtomicBool::new(false),
@@ -686,6 +696,15 @@ impl UserSession {
             // Logged after the statement that caused it.
             let _ = self.refresh_current_schema().await;
         }
+        // One of Jnana's own statements after this one got no answer: said
+        // with the result, then the session is marked lost.
+        if let Some(said) = self.unanswered_note() {
+            note = Some(match note.take() {
+                Some(other) => format!("{other}\n{said}"),
+                None => said,
+            });
+        }
+        self.notice_cut();
         Executed { outcome, elapsed, kind, end_gone, note, sent, rewritten: if sent { rewritten } else { None } }
     }
 
@@ -1045,6 +1064,9 @@ impl UserSession {
         };
         for check in safety::safety_checks(self.profile(), &version) {
             let value = match read(check.sql).await {
+                // No answer: the statement's result stands and `exec` says
+                // so; the session, unchecked, runs nothing more.
+                Err(_) if self.read_unanswered() => return Ok(None),
                 Ok(v) => v,
                 Err(e) => return Err(self.set_aside(safety::recheck_failed_message(&e))),
             };
@@ -1080,7 +1102,7 @@ impl UserSession {
     /// cut part-way). Every call that would send on it asks first, so it is
     /// told of the loss, and of its transaction, with nothing sent.
     fn notice_cut(&self) {
-        if self.actor.usable() && self.backend().is_cut() {
+        if self.actor.usable() && (self.read_unanswered() || self.backend().is_cut()) {
             self.set_aside(String::new());
         }
     }
@@ -1316,7 +1338,9 @@ impl UserSession {
             && self.actor.usable()
             && let Some(t) = self.snapshot().txn
         {
-            let _ = self.send_end(t.id, session::TxnEnd::Rollback(RollbackCause::SessionLost), Origin::Internal).await;
+            // With an end: closing the socket below rolls back as well.
+            let rollback = self.send_end(t.id, session::TxnEnd::Rollback(RollbackCause::SessionLost), Origin::Internal);
+            let _ = tokio::time::timeout(limits::CLOSE_ROLLBACK.get(), rollback).await;
         }
         // Past the drain the sockets are closed under the run: the session
         // ends, so nothing can desync.

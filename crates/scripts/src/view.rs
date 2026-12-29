@@ -261,6 +261,10 @@ impl ScriptsView {
                     let query = input.read(cx).value().trim().to_lowercase();
                     if query != this.query {
                         this.query = query;
+                        // Looking for a script is asking to read them.
+                        if !this.query.is_empty() {
+                            this.use_shown_folders(cx);
+                        }
                         this.rebuild(cx);
                     }
                 }
@@ -387,6 +391,16 @@ impl ScriptsView {
             }
             cx.notify();
         }
+    }
+
+    /// The person asked for the connection's folders: they may be read.
+    fn use_shown_folders(&mut self, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection else { return };
+        self.scripts.update(cx, |s, cx| {
+            for folder in s.folders(conn) {
+                s.use_folder(folder.path(), cx);
+            }
+        });
     }
 
     /// Reads the connection's folders from disk again (the header's Refresh,
@@ -535,6 +549,21 @@ mod tests {
 
     fn has(view: &Entity<ScriptsView>, cx: &mut TestAppContext, id: SharedString) -> bool {
         view.read_with(cx, |v, _| v.nodes.contains_key(&id))
+    }
+
+    #[gpui_kit::test]
+    fn the_default_folder_is_read_only_once_it_is_in_use(cx: &mut TestAppContext) {
+        boot(cx);
+        // Paths only: nothing in the person's Documents is touched.
+        let folder = Scripts::default_root().join("shop");
+        let elsewhere = std::env::temp_dir().join("scripts");
+        cx.update(|cx| {
+            let scripts = Scripts::global(cx);
+            assert!(!scripts.read(cx).may_read(&folder));
+            assert!(scripts.read(cx).may_read(&elsewhere), "a folder the person chose");
+            scripts.update(cx, |s, cx| s.use_folder(&folder.join("Query 1.sql"), cx));
+            assert!(scripts.read(cx).may_read(&folder));
+        });
     }
 
     #[gpui_kit::test]

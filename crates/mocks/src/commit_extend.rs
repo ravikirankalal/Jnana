@@ -37,11 +37,11 @@ pub const COMMIT_EXTEND: Board = Board {
 };
 
 const FIVE: Duration = Duration::from_secs(5 * 60);
-const BODY: &str = "UPDATE changed 42 rows in shop on pid 4242.";
+const BODY: &str = "UPDATE changed 42 rows in shop.";
 
 /// The query tab's strip with `secs` left.
 fn strip(id: &'static str, secs: Option<u64>) -> CommitBar {
-    CommitBar::new(id, "Not committed yet.", BODY)
+    CommitBar::new(id, "Not committed yet: only you can see this.", BODY)
         .left(secs.map(Duration::from_secs))
         .keeps(FIVE, |_, _, _| {})
         .on_roll_back(|_, _, _| {})

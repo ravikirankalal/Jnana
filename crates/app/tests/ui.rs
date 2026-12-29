@@ -334,7 +334,9 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.look(cx, |w, _| {
         assert!(shown(w, "start-commands"));
-        assert_eq!(w.find("start-run").label(), Some("Run a statement"));
+        assert_eq!(w.find("start-table").label(), Some("Open table or view…"));
+        assert!(w.find("start-table").bounds().origin.y < w.find("start-run").bounds().origin.y, "a table first");
+        assert_eq!(w.find("start-run").label(), Some("Run the statement at the cursor"));
         assert_eq!(w.find("start-palette").label(), Some("Open a table or command"));
         assert_eq!(w.find("start-history").label(), Some("Queries"));
         assert!(!shown(w, "start-view"));

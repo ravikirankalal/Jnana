@@ -33,8 +33,13 @@ impl ScriptsView {
                     let parent = path.parent().map(paths::display_path).unwrap_or_default();
                     (name.into(), paths::middle_ellipsis(&parent, ROOT_META_CHARS).into())
                 };
-                watched.insert(path.clone());
-                let expanded = filtering || !state.collapsed_roots.contains(&path);
+                // A folder not to be read unasked shows closed: opening it
+                // reads it (see `Scripts::may_read`).
+                let readable = scripts.may_read(&path);
+                if readable {
+                    watched.insert(path.clone());
+                }
+                let expanded = readable && (filtering || !state.collapsed_roots.contains(&path));
                 let children = if !expanded {
                     vec![placeholder(&rid)]
                 } else if filtering {

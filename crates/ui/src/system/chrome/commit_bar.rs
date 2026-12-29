@@ -57,7 +57,7 @@ impl RollbackClock {
         Self { id: id.into(), left, if_left_open: false, margin: false, keep: None }
     }
 
-    /// "Rolls back in 4:12 if left open", the query strip's words.
+    /// "Undone in 4:12 unless you commit", where Commit is on offer.
     pub fn if_left_open(mut self) -> Self {
         self.if_left_open = true;
         self
@@ -86,7 +86,7 @@ impl RollbackClock {
         if self.margin {
             format!("rolls back in {t}")
         } else if self.if_left_open {
-            format!("Rolls back in {t} if left open")
+            format!("Undone in {t} unless you commit")
         } else {
             format!("Rolls back in {t}")
         }
@@ -244,7 +244,8 @@ impl RenderOnce for CommitBar {
         let spoken: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
         let clock = self.left.map(|left| {
             let clock = RollbackClock::new(Self::clock_id(&self.id), left);
-            let clock = if self.prompt { clock } else { clock.if_left_open() };
+            // A failed transaction can't be committed: "Rolls back in".
+            let clock = if failed { clock } else { clock.if_left_open() };
             match self.keep.filter(|_| !failed && !self.busy) {
                 Some((limit, handler)) => clock.keeps(limit, move |e, w, cx| handler(e, w, cx)),
                 None => clock,
@@ -352,7 +353,7 @@ mod tests {
         let (k, e) = (kept.clone(), ended.clone());
         let window = harness::mount_sized(cx, 900., 120., move |_, _| {
             let (k, roll, commit) = (k.clone(), e.clone(), e.clone());
-            CommitBar::new("bar", "Not committed yet.", "UPDATE changed 1 row in shop.")
+            CommitBar::new("bar", "Not committed yet: only you can see this.", "UPDATE changed 1 row in shop.")
                 .left(Some(Duration::from_secs(252)))
                 .keeps(FIVE, move |_, _, _| k.set(k.get() + 1))
                 .on_roll_back(move |_, _, _| roll.set(roll.get() + 1))
@@ -360,8 +361,8 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("bar").label(), Some("Not committed yet. UPDATE changed 1 row in shop."));
-            assert_eq!(window.find("bar-clock").label(), Some("Rolls back in 4:12 if left open"));
+            assert_eq!(window.find("bar").label(), Some("Not committed yet: only you can see this. UPDATE changed 1 row in shop."));
+            assert_eq!(window.find("bar-clock").label(), Some("Undone in 4:12 unless you commit"));
             assert_eq!(window.find("bar-clock-keep").label(), Some("Keep open 5 min"));
             assert_eq!(window.find("bar-rollback").label(), Some("Roll back"), "no time on Roll back");
             assert!(window.find("bar-clock-keep").bounds().origin.x > window.find("bar-commit").bounds().origin.x, "apart from the buttons");

@@ -266,9 +266,12 @@ pub struct Connection {
     pub tracer: Tracer,
     pub(crate) shared: Arc<Shared>,
     pub(crate) sessions: parking_lot::RwLock<Vec<Arc<UserSession>>>,
-    /// One `open_session` at a time; `true` once `close` began (it waits
-    /// for an open under way, so that session is closed with the others).
+    /// One `open_session` at a time; `true` once `close` began (an open
+    /// under way then ends, see `close_wanted`).
     pub(crate) opening: tokio::sync::Mutex<bool>,
+    /// `true` once [`Connection::close`] was asked for: an open under way
+    /// gives up.
+    pub(crate) close_wanted: tokio::sync::watch::Sender<bool>,
     /// The lanes' keep-alive.
     pub(crate) upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Closes idle query connections.
@@ -278,6 +281,34 @@ pub struct Connection {
     /// Terminal ids taken by opens under way (not in `terminals` yet), so
     /// two opens at once never pick the same id.
     pub(crate) terminals_opening: parking_lot::Mutex<Vec<SessionId>>,
+}
+
+/// Jnana's first reads on a new session, each with an end. A read that does
+/// not answer leaves the session mid-statement, so the caller drops it; one
+/// the server refuses only leaves the value unknown.
+async fn first_reads(user: &UserSession) -> Result<(), ConnectError> {
+    let limit = limits::SESSION_STEP.get();
+    let profile = &user.shared.profile;
+    let schema = opening(Opening::First, as_own(OwnKind::ServerCheck, user.refresh_current_schema()));
+    // The read has its own end (`own_exec`): no answer is told by the flag.
+    let _ = schema.await;
+    if user.read_unanswered() {
+        return Err(not_answering(profile, "Reading its current schema", limit));
+    }
+    // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
+    let output = opening(Opening::First, as_own(OwnKind::RestoreSettings, user.enable_tab_output()));
+    tokio::time::timeout(limit, output).await.map_err(|_| not_answering(profile, "Turning on DBMS_OUTPUT", limit))
+}
+
+/// The connect error of a new session that did not answer `what`.
+fn not_answering(profile: &ConnectionProfile, what: &str, limit: Duration) -> ConnectError {
+    ConnectError::new(
+        connect::Stage::Open { target: profile.database.clone() },
+        connect::ConnectErrorKind::Timeout,
+        "The new session didn’t answer.",
+        format!("{what} took longer than {} s. Try again.", limit.as_secs()),
+        "",
+    )
 }
 
 /// The session's link, for the status dot.
@@ -374,12 +405,26 @@ impl Connection {
         let _ = owner.set(Arc::downgrade(&shared));
         shared.registry.write().push(Arc::downgrade(&s1));
         shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
-        // Best effort: a server that refuses the read leaves it unknown.
-        let _ = opening(Opening::First, as_own(OwnKind::ServerCheck, s1.refresh_current_schema())).await;
-        // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
-        opening(Opening::First, as_own(OwnKind::RestoreSettings, s1.enable_tab_output())).await;
         // The cancel connection opens here too (its `-- connect` row).
-        let cancel = opening(Opening::First, detect_cancel(&shared, &s1)).await;
+        let ready = async {
+            first_reads(&s1).await?;
+            // Past the lane's own open limit: only Oracle's read on S1 is left.
+            let limit = connect::SIGN_IN_TIMEOUT + limits::SESSION_STEP.get();
+            let silent = || not_answering(&profile, "Checking how to cancel a statement", limit);
+            let cancel = tokio::time::timeout(limit, opening(Opening::First, detect_cancel(&shared, &s1))).await.map_err(|_| silent())?;
+            if s1.read_unanswered() {
+                return Err(silent());
+            }
+            Ok::<_, ConnectError>(cancel)
+        };
+        let cancel = match ready.await {
+            Ok(cancel) => cancel,
+            Err(e) => {
+                s1.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+                failed(&e);
+                return Err(e);
+            }
+        };
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
         let conn = Arc::new(Self {
@@ -389,6 +434,7 @@ impl Connection {
             shared,
             sessions: parking_lot::RwLock::new(vec![s1]),
             opening: tokio::sync::Mutex::new(false),
+            close_wanted: tokio::sync::watch::Sender::new(false),
             upkeep: Mutex::new(None),
             reaper: Mutex::new(None),
             terminals: parking_lot::RwLock::new(Vec::new()),
@@ -560,12 +606,27 @@ impl Connection {
     /// Opens the next query connection (lowest free id): sign in, setup,
     /// checks, upkeep. Logged "-- connect … (query connection 2 of 4)". The
     /// pool decides when (it keeps the limit); called directly, it opens one
-    /// the pool does not hand out.
+    /// the pool does not hand out. [`Connection::close`] ends an open under
+    /// way instead of waiting for it.
     pub async fn open_session(&self) -> Result<Arc<UserSession>, OpenSessionError> {
+        let mut close_wanted = self.close_wanted.subscribe();
         let closing = self.opening.lock().await;
         if *closing {
             return Err(OpenSessionError::Closed);
         }
+        let wanted = async move {
+            let _ = close_wanted.wait_for(|wanted| *wanted).await;
+        };
+        // A half-open session is dropped with the future: its socket closes.
+        tokio::select! {
+            biased;
+            () = wanted => Err(OpenSessionError::Closed),
+            opened = self.open_session_now() => opened,
+        }
+    }
+
+    /// The open itself; the caller holds the `opening` lock.
+    async fn open_session_now(&self) -> Result<Arc<UserSession>, OpenSessionError> {
         let open: Vec<SessionId> = self.sessions.read().iter().map(|s| s.id).collect();
         let id = next_session_id(&open, *MAX_SESSIONS_RANGE.end())?;
         let dial = {
@@ -584,31 +645,11 @@ impl Connection {
         let (backend, info) =
             opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {})).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
-        // Bounded: this open holds the open lock, which terminals wait on.
-        let schema_read = opening(Opening::First, as_own(OwnKind::ServerCheck, user.refresh_current_schema()));
-        if tokio::time::timeout(Duration::from_secs(20), schema_read).await.is_err() {
-            log::warn!("open session {id}: the current schema read took longer than 20 s");
+        // Bounded: this open holds the open lock.
+        if let Err(e) = first_reads(&user).await {
+            log::warn!("open session {id}: {}", e.hint);
             user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
-            return Err(OpenSessionError::Connect(ConnectError::new(
-                connect::Stage::Open { target: String::new() },
-                connect::ConnectErrorKind::Timeout,
-                "The new session didn’t answer.",
-                "Reading its current schema took longer than 20 s. Try again.",
-                "",
-            )));
-        }
-        // Oracle: DBMS_OUTPUT on (bounded like the schema read).
-        let output_on = opening(Opening::First, as_own(OwnKind::RestoreSettings, user.enable_tab_output()));
-        if tokio::time::timeout(Duration::from_secs(20), output_on).await.is_err() {
-            log::warn!("open session {id}: turning on DBMS_OUTPUT took longer than 20 s");
-            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
-            return Err(OpenSessionError::Connect(ConnectError::new(
-                connect::Stage::Open { target: String::new() },
-                connect::ConnectErrorKind::Timeout,
-                "The new session didn’t answer.",
-                "Turning on DBMS_OUTPUT took longer than 20 s. Try again.",
-                "",
-            )));
+            return Err(OpenSessionError::Connect(e));
         }
         {
             // Opened, then its first State, ahead of any of its events.
@@ -728,7 +769,8 @@ impl Connection {
     /// the lanes. Past the drain, the sockets are closed.
     pub async fn close(&self) {
         let started = Instant::now();
-        // After an open under way; none starts later.
+        // An open under way ends now; none starts later.
+        self.close_wanted.send_replace(true);
         let mut closing = self.opening.lock().await;
         *closing = true;
         self.shared.pool_close();

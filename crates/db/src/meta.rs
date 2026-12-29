@@ -488,6 +488,8 @@ struct Shared {
     /// A session was opened before: the next open is a reopen (Activity
     /// says "reconnected", not "connected").
     opened_before: std::sync::atomic::AtomicBool,
+    /// How long one read may take ([`crate::limits::META_JOB`]).
+    job_limit: Mutex<std::time::Duration>,
 }
 
 impl Shared {
@@ -611,6 +613,7 @@ impl MetaScheduler {
             on_state,
             backend: Mutex::new(None),
             opened_before: std::sync::atomic::AtomicBool::new(false),
+            job_limit: Mutex::new(crate::limits::META_JOB.get()),
         });
         let worker = Arc::downgrade(&shared);
         crate::runtime().spawn(run_worker(worker));
@@ -714,20 +717,46 @@ async fn open_backend(shared: &Shared) -> Result<Arc<MetaBackend>, String> {
     Ok(b)
 }
 
-/// Runs one job: on the open session; if it fails and the session no
-/// longer answers, reopens once and runs it once more.
+/// Closes the open session, if any; the next job opens a new one. The close
+/// runs beside the worker, which a silent server must not hold up.
+fn drop_session(shared: &Shared) {
+    let Some(b) = shared.backend.lock().take() else { return };
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), b.close()).await;
+    });
+    shared.state(UiEvent::Closed);
+}
+
+/// Runs one job within its limit ([`crate::limits`]): a server that does not
+/// answer costs the session, never the jobs behind it.
 async fn run_job(shared: &Shared, key: &MetaKey, work: &JobFn) -> Result<MetaOutput, MetaError> {
     if *key == MetaKey::Ping {
         let b = shared.backend.lock().clone();
         let alive = match b {
-            Some(b) => b.ping().await,
+            Some(b) => tokio::time::timeout(crate::limits::PING.get(), b.ping()).await.unwrap_or(false),
             None => true,
         };
-        if !alive && shared.backend.lock().take().is_some() {
-            shared.state(UiEvent::Closed);
+        if !alive {
+            drop_session(shared);
         }
         return Ok(MetaOutput::Ping(alive));
     }
+    let limit = *shared.job_limit.lock();
+    match tokio::time::timeout(limit, read_job(shared, work)).await {
+        Ok(result) => result,
+        Err(_) => {
+            drop_session(shared);
+            Err(MetaError::Failed(format!(
+                "The server didn\u{2019}t answer within {} s, so this read was given up and the UI connection closed. Try again.",
+                limit.as_secs()
+            )))
+        }
+    }
+}
+
+/// One job's read: on the open session; if it fails and the session no
+/// longer answers, reopens once and runs it once more.
+async fn read_job(shared: &Shared, work: &JobFn) -> Result<MetaOutput, MetaError> {
     let backend = open_backend(shared).await.map_err(MetaError::Failed)?;
     match work(backend.clone()).await {
         Ok(out) => Ok(out),
@@ -861,6 +890,12 @@ impl FakeMeta {
             columns: Mutex::default(),
             columns_error: Arc::default(),
         }
+    }
+
+    /// How long a read may go unanswered from now on, in place of
+    /// [`crate::limits::META_JOB`].
+    pub fn set_job_limit(&self, limit: std::time::Duration) {
+        *self.scheduler.shared.job_limit.lock() = limit;
     }
 
     /// The columns from now on: [`FakeMeta::list_columns`] answers its
@@ -1190,6 +1225,24 @@ mod tests {
         let (j2, _, _) = q.push(k, req(MetaPriority::Now));
         assert_ne!(j1, j2);
         assert_ne!(MetaKey::explain(), MetaKey::explain());
+    }
+
+    /// A read that never answers ends at its limit: the reader is told, the
+    /// session goes, and the read behind it runs on a new one.
+    #[test]
+    fn a_read_the_server_never_answers_ends_and_the_next_one_runs() {
+        crate::runtime().block_on(async {
+            let fake = FakeMeta::new();
+            fake.ungate_objects();
+            fake.set_job_limit(std::time::Duration::from_millis(200));
+            // Held: released by nobody, as from a frozen server.
+            let stuck = fake.list_columns("public", "t", MetaRequest::now(None));
+            let waiting = fake.list_objects(MetaRequest::soon());
+            let e = stuck.await.expect_err("given up").to_string();
+            assert!(e.contains("didn\u{2019}t answer"), "{e}");
+            assert!(waiting.await.is_ok(), "the next read is not blocked");
+            assert!(fake.is_open(), "on a session of its own");
+        });
     }
 
     /// The fake's failure switches for the explorer's error states.

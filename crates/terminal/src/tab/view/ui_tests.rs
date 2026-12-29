@@ -71,7 +71,7 @@ fn the_commit_card_says_when_the_transaction_rolls_back(cx: &mut TestAppContext)
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("terminal-clock").label(), Some("Rolls back in 4:12"));
+        assert_eq!(window.find("terminal-clock").label(), Some("Undone in 4:12 unless you commit"));
         assert_eq!(window.find("terminal-rollback").label(), Some("Roll back"));
         assert!(window.try_find("terminal-commit").is_some());
         assert!(window.try_find("terminal-txn-countdown").is_none(), "said once, on the card");

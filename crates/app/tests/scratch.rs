@@ -65,6 +65,23 @@ fn opening_a_connection_shows_its_scratch_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_scratch_file_that_cannot_be_made_leaves_an_unsaved_tab_and_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_close(cx);
+    // A file where the scratch folder would be.
+    let blocked = config_dir().join(format!("noscratch-{}", Uuid::new_v4()));
+    std::fs::write(&blocked, "in the way").unwrap();
+    ui.act(cx, |_, cx| jnana::scratch::set_dir(blocked.join("scratch"), cx));
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    assert_eq!(ui.tabs(cx).len(), 1, "a tab to type in");
+    assert_eq!(ui.front(cx).read_with(cx, |t, _| t.file_path().map(PathBuf::from)), None);
+    let said = ui.look(cx, |w, _| w.find("save-status").label().map(str::to_string)).unwrap_or_default();
+    assert!(said.starts_with("The scratch file couldn’t be made:"), "{said}");
+}
+
+#[gpui_kit::test]
 fn the_scratch_tab_closes_only_with_its_connection(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let scratch = ui.front(cx);

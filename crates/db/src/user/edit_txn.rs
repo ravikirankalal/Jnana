@@ -134,7 +134,7 @@ impl Drop for Running<'_> {
         if let Some(session) = self.session.shared.session(self.session.id) {
             crate::runtime().spawn(async move {
                 let _lock = session.run_lock.lock().await;
-                crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), session.undo_all(txn))).await;
+                session.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), session.undo_all(txn)))).await;
             });
         }
     }
@@ -196,7 +196,7 @@ impl UserSession {
                 })
                 .await
         };
-        let id = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), begin)).await?;
+        let id = self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), begin))).await?;
         {
             let mut edits = self.edits.lock();
             edits.open = Some((id, false));
@@ -260,7 +260,7 @@ impl UserSession {
             }
             result
         };
-        let result = crate::as_run_of(listed, by.tab, UNRECORDED.scope((), action)).await;
+        let result = self.stoppable(crate::as_run_of(listed, by.tab, UNRECORDED.scope((), action))).await;
         running.done = true;
         result
     }
@@ -295,7 +295,7 @@ impl UserSession {
             }
             result
         };
-        let result = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), undo)).await;
+        let result = self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), undo))).await;
         running.done = true;
         result
     }
@@ -335,7 +335,7 @@ impl UserSession {
                 _ => Ok(()),
             }
         };
-        crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), commit)).await
+        self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), commit))).await
     }
 
     /// Rolls edit transaction `txn` back.
@@ -344,7 +344,7 @@ impl UserSession {
         let agent = by.agent.is_some();
         let _lock = self.run_lock.lock().await;
         self.check_edit_txn_owner(txn, agent)?;
-        crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), self.undo_all(txn))).await;
+        self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), self.undo_all(txn)))).await;
         Ok(())
     }
 
@@ -360,8 +360,8 @@ impl UserSession {
         };
         // Only the edit's own statement: cancelling a read in the same
         // transaction would abort it on PostgreSQL.
-        if running && let Some(run) = self.snapshot().running {
-            let _ = self.cancel_running(run).await;
+        if running {
+            let _ = self.stop().await;
         }
     }
 

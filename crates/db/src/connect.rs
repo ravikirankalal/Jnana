@@ -809,15 +809,14 @@ async fn session(
     progress(open_stage.clone(), StageState::Running);
     let t = Instant::now();
     if let Err(setup) = super::as_own(super::OwnKind::RestoreSettings, super::run_setup(&backend, p, &info, tracer)).await {
-        let e = ConnectError::new(
-            open_stage.clone(),
-            ConnectErrorKind::Other,
-            "The session setup failed.",
-            setup.hint,
-            setup.message,
-        );
+        let (kind, title) = if setup.timed_out {
+            (ConnectErrorKind::Timeout, "The session setup didn’t finish.")
+        } else {
+            (ConnectErrorKind::Other, "The session setup failed.")
+        };
+        let e = ConnectError::new(open_stage.clone(), kind, title, setup.hint, setup.message);
         fail(open_stage, t, &e);
-        backend.close().await;
+        let _ = tokio::time::timeout(super::limits::CLOSE_ROLLBACK.get(), backend.close()).await;
         return Err(e);
     }
     progress(open_stage, StageState::Done { elapsed: t.elapsed(), detail: info.version.clone() });

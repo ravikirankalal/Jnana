@@ -1076,7 +1076,7 @@ pub fn file_roots(open: &OpenTabs, cx: &App) -> Vec<FileRoot> {
             ids.push(p.id);
         }
     }
-    ids.into_iter().map(|id| FileRoot { connection: id, folders: crate::scripts::folders(id, cx) }).collect()
+    ids.into_iter().map(|id| FileRoot { connection: id, folders: crate::scripts::readable_folders(id, cx) }).collect()
 }
 
 /// Walks the folders for `.sql` files (hidden folders skipped, at most

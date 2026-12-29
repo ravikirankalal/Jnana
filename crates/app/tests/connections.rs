@@ -232,7 +232,7 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
         // mark and its words, a click to the Commit bar), not a tab pill.
         assert!(shown(window, "connection-header-txn"), "the connection header shows the open transaction");
         let strip = window.find("commit-strip");
-        assert_eq!(strip.label(), Some("Not committed yet. UPDATE changed 42 rows in shop (confirm)."));
+        assert_eq!(strip.label(), Some("Not committed yet: only you can see this. UPDATE changed 42 rows in shop (confirm)."));
         assert!(has_visible_label(window, "Roll back") || shown(window, "commit-strip-rollback"));
         assert!(shown(window, "commit-strip-commit"));
     });

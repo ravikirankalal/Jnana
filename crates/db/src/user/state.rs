@@ -39,13 +39,14 @@ impl UserSession {
         let sql = if want_off { "SET SESSION autocommit = 0" } else { "SET SESSION autocommit = 1" };
         let started = Instant::now();
         let mut sink = stream::Sink::collect(1);
-        let status = match self.backend().execute(sql, &[], &mut sink, None).await {
-            Ok(Exec::Affected(_) | Exec::Rows) => {
+        let status = match self.own_exec(sql, &mut sink).await {
+            Some(Ok(Exec::Affected(_) | Exec::Rows)) => {
                 self.confirm_applied.store(want_off, Ordering::Relaxed);
                 Ok("done".to_string())
             }
-            Ok(Exec::Error(e)) => Err(e),
-            Err(e) => Err(format!("{e:#}")),
+            Some(Ok(Exec::Error(e))) => Err(e),
+            Some(Err(e)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
         };
         self.tracer.record(Origin::Internal, sql, started, status);
     }
@@ -156,8 +157,24 @@ impl UserSession {
                 GateStop::Confirm(_) => Err(anyhow::anyhow!("Switching the schema needs a confirmation, so it was not run.")),
             };
         }
-        let result = self.run_one(&stmt, 0, Origin::Internal, gate::Source::Generated).await;
-        let _ = self.refresh_current_schema().await;
+        let run = self.run_one(&stmt, 0, Origin::Internal, gate::Source::Generated);
+        let result = tokio::time::timeout(limits::SESSION_STEP.get(), run).await;
+        match &result {
+            Ok(_) => _ = self.refresh_current_schema().await,
+            Err(_) => {
+                self.tracer.record(Origin::Internal, &stmt, Instant::now(), Err(no_answer()));
+                self.give_up_on(&stmt);
+            }
+        }
+        let silent = self.read_unanswered();
+        self.notice_cut();
+        let (false, Ok(result)) = (silent, result) else {
+            // A new session starts on the server's default schema.
+            anyhow::bail!(
+                "The server didn’t answer within {} s, so the connection was closed and the schema is not switched.",
+                limits::SESSION_STEP.get().as_secs()
+            );
+        };
         match result.outcome {
             Outcome::Error(e) | Outcome::Unknown(e) => Err(anyhow::anyhow!(e)),
             _ => {
@@ -204,15 +221,16 @@ impl UserSession {
         }
         let started = Instant::now();
         let mut sink = stream::Sink::collect(1);
-        let exec = self.backend().execute(sql, &[], &mut sink, None).await;
+        let exec = self.own_exec(sql, &mut sink).await;
         let result = match exec {
-            Ok(Exec::Rows) => {
+            Some(Ok(Exec::Rows)) => {
                 let rs = sink.into_result_set();
                 Ok((0..rs.columns.len()).map(|i| rs.cell(0, i).map(str::to_string)).collect::<Vec<_>>())
             }
-            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
-            Ok(Exec::Error(e)) => Err(e),
-            Err(e) => Err(format!("{e:#}")),
+            Some(Ok(Exec::Affected(_))) => Err("no rows".to_string()),
+            Some(Ok(Exec::Error(e))) => Err(e),
+            Some(Err(e)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
         };
         let status = result.as_ref().map(|_| "1 row".to_string()).map_err(Clone::clone);
         self.tracer.record(Origin::Internal, sql, started, status);
@@ -233,7 +251,13 @@ impl UserSession {
         let engine = self.engine();
         let query = session::ServerTxn::query(engine, &self.server_info().version)?;
         let mut sink = stream::Sink::collect(1);
-        match self.backend().execute(query, &[], &mut sink, None).await {
+        let started = Instant::now();
+        let Some(answer) = self.own_exec(query, &mut sink).await else {
+            // Otherwise unlisted: listed when it cost the connection.
+            self.tracer.record(Origin::Internal, query, started, Err(no_answer()));
+            return None;
+        };
+        match answer {
             Ok(Exec::Rows) => {
                 let rs = sink.into_result_set();
                 Some(session::ServerTxn::read(engine, rs.cell(0, 0)))
@@ -330,15 +354,67 @@ impl UserSession {
     pub(super) async fn session_rows(&self, sql: &str) -> Result<crate::ResultSet> {
         let started = Instant::now();
         let mut sink = stream::Sink::collect(usize::MAX);
-        let exec = self.backend().execute(sql, &[], &mut sink, None).await;
+        let exec = self.own_exec(sql, &mut sink).await;
         let result = match exec {
-            Ok(Exec::Rows) => Ok(sink.into_result_set()),
-            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
-            Ok(Exec::Error(e)) => Err(e),
-            Err(e) => Err(format!("{e:#}")),
+            Some(Ok(Exec::Rows)) => Ok(sink.into_result_set()),
+            Some(Ok(Exec::Affected(_))) => Err("no rows".to_string()),
+            Some(Ok(Exec::Error(e))) => Err(e),
+            Some(Err(e)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
         };
         let status = result.as_ref().map(|rs| format!("{} rows", rs.row_count())).map_err(Clone::clone);
         self.tracer.record(Origin::Internal, sql, started, status);
         result.map_err(|e| anyhow::anyhow!(e))
     }
+
+    /// One of Jnana's own statements straight on the backend, with an end
+    /// ([`limits::SESSION_STEP`]). `None`: no answer. The connection is then
+    /// mid statement: nothing more of Jnana's is sent on it, it is closed,
+    /// and the next `notice_cut` marks the session lost. So the caller's
+    /// finished statement is recorded first.
+    async fn own_exec(&self, sql: &str, sink: &mut stream::Sink<'_>) -> Option<Result<Exec>> {
+        if self.read_unanswered() {
+            return None;
+        }
+        let backend = self.backend();
+        let done = tokio::time::timeout(limits::SESSION_STEP.get(), backend.execute(sql, &[], sink, None)).await;
+        if done.is_err() {
+            self.give_up_on(sql);
+        }
+        done.ok()
+    }
+
+    /// `sql` got no answer: see [`Self::own_exec`].
+    fn give_up_on(&self, sql: &str) {
+        *self.unanswered.lock() = Some(sql.to_string());
+        let backend = self.backend();
+        crate::runtime().spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
+        });
+    }
+
+    /// Whether a statement of Jnana's own got no answer on this session.
+    pub(crate) fn read_unanswered(&self) -> bool {
+        self.unanswered.lock().is_some()
+    }
+
+    /// What a finished statement's result says of it, once: which of Jnana's
+    /// own statements got no answer afterwards. `None` when none did, or the
+    /// session was already marked lost.
+    pub(super) fn unanswered_note(&self) -> Option<String> {
+        let sql = self.unanswered.lock().clone().filter(|_| self.actor.usable())?;
+        let mut note = format!(
+            "The server didn’t answer `{sql}` within {} s, so the connection was closed. This statement’s own result stands.",
+            limits::SESSION_STEP.get().as_secs()
+        );
+        if self.in_transaction() {
+            note.push_str(" The open transaction rolls back.");
+        }
+        Some(note)
+    }
+}
+
+/// An unanswered statement's Activity status.
+fn no_answer() -> String {
+    format!("No answer within {} s", limits::SESSION_STEP.get().as_secs())
 }

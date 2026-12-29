@@ -641,9 +641,10 @@ impl QueryTab {
             context: Option<&'static str>,
         }
         let entries = [
-            Entry { id: "start-run", icon: AppIcon::Run, label: "Run a statement", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
-            Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
+            Entry { id: "start-table", icon: AppIcon::Table, label: "Open table or view…", action: Box::new(NewTableTab), context: None },
+            Entry { id: "start-run", icon: AppIcon::Run, label: "Run the statement at the cursor", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-history", icon: AppIcon::History, label: "Queries", action: Box::new(ShowHistory), context: None },
+            Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
             Entry { id: "start-explain", icon: AppIcon::Explain, label: "Explain a statement", action: Box::new(ExplainStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-connection", icon: AppIcon::Add, label: "New connection", action: Box::new(NewConnection), context: None },
         ];

@@ -246,6 +246,10 @@ impl ResultsControls {
                     });
             }
         }
+        // Beside "Committing…", once Esc would act.
+        if self.edits.ending_slow {
+            strip = strip.note(Tone::Muted, "Esc stops waiting");
+        }
         // "Table | Diff table" (the strip offers it only with changes open).
         let chosen = me.clone();
         strip = strip.views(usize::from(self.edits.diff), move |view, _, cx| {
@@ -302,6 +306,10 @@ impl ResultsControls {
         let down = self.connection.is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_connecting(id));
         if self.edits.reconnecting && down && self.edits.journal.stop().is_some() {
             return Some(Said::warning("Reconnecting. Run again once connected.".to_string(), None));
+        }
+        if let Some(why) = &self.edits.stop_failed {
+            let words = "Couldn’t cancel the statement".to_string();
+            return Some(Said { words, detail: Some(why.clone()), tone: Tone::Warning, act: None });
         }
         if let Some(stop) = self.edits.journal.stop() {
             let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);

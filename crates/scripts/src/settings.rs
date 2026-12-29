@@ -32,6 +32,9 @@ pub(crate) struct Settings {
     pub root: Option<PathBuf>,
     /// The folders the user added, per connection, in the order added.
     pub folders: BTreeMap<Uuid, Vec<PathBuf>>,
+    /// Jnana has written in [`paths::default_root`], or the person has
+    /// opened it: only then is it read without being asked for.
+    pub default_root_used: bool,
 }
 
 impl Settings {

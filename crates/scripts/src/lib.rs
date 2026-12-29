@@ -152,6 +152,24 @@ impl Scripts {
     // Folders
     // ---------------------------------------------------------------------
 
+    /// Whether `folder` may be read unasked. The default Jnana folder is in
+    /// the person's Documents, which macOS asks about: it is left alone
+    /// until Jnana has written there or the person opened it.
+    pub fn may_read(&self, folder: &Path) -> bool {
+        self.settings.default_root_used || !paths::is_inside(folder, &paths::default_root())
+    }
+
+    /// `path` was written or opened: when it is in the default Jnana folder,
+    /// that folder is in use from now on.
+    pub fn use_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.may_read(path) {
+            self.settings.default_root_used = true;
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(None));
+            cx.notify();
+        }
+    }
+
     /// The connection's folders: its Jnana folder first, then the folders the
     /// user added, in the order added.
     pub fn folders(&self, conn: Uuid) -> Vec<ScriptFolder> {
@@ -164,6 +182,8 @@ impl Scripts {
     /// the Jnana folder, does nothing.
     pub fn add_folder(&mut self, conn: Uuid, path: PathBuf, cx: &mut Context<Self>) {
         let jnana = self.jnana_folder_of(conn);
+        // The person picked it.
+        self.use_folder(&path, cx);
         if self.settings.add_folder(conn, path, &jnana) {
             self.save();
             cx.emit(ScriptsEvent::FoldersChanged(Some(conn)));
@@ -193,7 +213,7 @@ impl Scripts {
         let mut from_folders = Vec::new();
         if let Some(name) = self.names.get(&from) {
             let own = paths::jnana_folder_in(&self.settings.root(), name);
-            if own.is_dir() {
+            if self.may_read(&own) && own.is_dir() {
                 from_folders.push(own);
             }
         }
@@ -302,7 +322,10 @@ impl Scripts {
 pub fn note_written(path: &Path, cx: &mut App) {
     if let Some(scripts) = Scripts::try_global(cx) {
         let path = path.to_path_buf();
-        scripts.update(cx, |_, cx| cx.emit(ScriptsEvent::FileWritten(path)));
+        scripts.update(cx, |s, cx| {
+            s.use_folder(&path, cx);
+            cx.emit(ScriptsEvent::FileWritten(path));
+        });
     }
 }
 

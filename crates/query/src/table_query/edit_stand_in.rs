@@ -173,6 +173,19 @@ impl EditDb for StandInEdits {
         self.answer("stop", vec!["stop".into()], ())
     }
 
+    // Answered at once, also while the COMMIT is held.
+    fn stop_end(&self) -> Call<()> {
+        let mut state = self.state();
+        state.calls.push("stop end".into());
+        let failure = state.fail.iter().position(|f| f.0 == "stop end").map(|i| state.fail.remove(i));
+        Box::pin(async move {
+            match failure {
+                Some((_, kind, error)) => Err(EditFailure { kind, error, change: None }),
+                None => Ok(()),
+            }
+        })
+    }
+
     fn keep_open(&self, _: TxnId) {
         self.state().calls.push("keep open".into());
     }

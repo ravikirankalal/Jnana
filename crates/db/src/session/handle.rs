@@ -544,7 +544,8 @@ async fn tick_upkeep(weak: Weak<crate::UserSession>) {
             for action in user.actor.apply(Input::Tick).actions {
                 match action {
                     Action::Rollback { txn, cause } => {
-                        let _ = user.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal).await;
+                        // Holds the run lock: Stop ends its wait too.
+                        let _ = user.stoppable(user.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal)).await;
                     }
                     Action::Ping => {
                         user.ping().await;

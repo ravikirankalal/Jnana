@@ -758,6 +758,11 @@ impl ConnectionDialog {
                 self.inputs.port.update(cx, |s, cx| s.set_value("", window, cx));
                 self.step = Step::Form;
                 self.pending_focus = Some(Focus::Host);
+                self.start_on_alias(window, cx);
+                // With the alias picker there is no Host to type in.
+                if matches!(self.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_)) && engine == Engine::Oracle {
+                    self.pending_focus = Some(Focus::Password);
+                }
             }
             Entry::Pasted(parsed) => {
                 let mut profile = ConnectionProfile::new(parsed.engine);
@@ -839,7 +844,22 @@ impl ConnectionDialog {
         }
         self.profile.engine = engine;
         self.set_placeholders(engine, window, cx);
+        self.start_on_alias(window, cx);
         self.on_field_changed(cx);
+    }
+
+    /// A new Oracle connection with no server typed yet starts on the alias
+    /// picker when `tnsnames.ora` has aliases. A pasted or found address is
+    /// written after this and keeps what it says.
+    fn start_on_alias(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = [&self.inputs.host, &self.inputs.database].iter().any(|i| !Self::value(i, cx).is_empty());
+        if !matches!(self.kind, Kind::New) || self.profile.engine != Engine::Oracle || typed {
+            return;
+        }
+        let Some(first) = self.tns_aliases.first().cloned() else { return };
+        self.apply_alias(&first);
+        self.profile.engine_settings.oracle.connect_by = OracleConnectBy::Tns(first.name);
+        self.tns.update(cx, |s, cx| s.set_selected_index(Some(gpui_kit::component::IndexPath::new(0)), window, cx));
     }
 
     fn set_placeholders(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {

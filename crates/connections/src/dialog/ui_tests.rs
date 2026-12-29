@@ -869,6 +869,31 @@ fn mysql_has_an_optional_database_and_no_oracle_choices(cx: &mut TestAppContext)
     assert_eq!((p.port, p.database.as_str()), (3306, "crm"), "the default port");
 }
 
+#[gpui_kit::test]
+fn a_new_oracle_connection_starts_on_tns_alias_when_there_are_aliases(cx: &mut TestAppContext) {
+    use jnana_db::OracleConnectBy;
+    let (window, view) = open(cx, Mode::New);
+    let alias = crate::core_api::TnsAlias {
+        name: "SHOP_PROD".into(),
+        host: "ora.prod.internal".into(),
+        port: 1522,
+        service: Some("SHOPPDB".into()),
+        sid: None,
+        tls: false,
+        descriptor: "(DESCRIPTION=…)".into(),
+        file: PathBuf::from("tnsnames.ora"),
+    };
+    act(cx, window, |window, cx| {
+        view.update(cx, |d, cx| {
+            d.tns_aliases = vec![alias.clone()];
+            d.set_engine(Engine::Oracle, window, cx)
+        })
+    });
+    let p = collected(cx, &view);
+    assert_eq!(p.engine_settings.oracle.connect_by, OracleConnectBy::Tns("SHOP_PROD".into()));
+    look(cx, window, |window, _| assert!(window.try_find("tns-alias").is_some()));
+}
+
 /// Module sweep: Oracle connects by service name, SID or a TNS alias; each
 /// gives its own connect string, and an alias replaces host and service.
 #[gpui_kit::test]

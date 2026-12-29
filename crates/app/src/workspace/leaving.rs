@@ -8,6 +8,7 @@
 //! Not here: writing the files, drafts and session (`files.rs`,
 //! `restore_ui.rs`), the update's restart card (`update_ui.rs`).
 
+use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 use gpui_kit::component::WindowExt as _;
@@ -142,21 +143,49 @@ impl Workspace {
 
     /// The last step: each grid's uncommitted edits roll back (said by the
     /// question before), any other transaction with writes is asked about,
-    /// then quit. `asking` lasts as long as those questions do.
+    /// then quit. `asking` lasts as long as those questions do. A server that
+    /// doesn't answer the ROLLBACK is not waited for past
+    /// [`jnana_db::limits::QUIT_ROLLBACK`]: it rolls back when the socket
+    /// closes.
     fn leave(&mut self, asking: Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
-        let edited = self.every_query_tab().into_iter().find(|t| t.read(cx).has_unapplied_edits(cx));
-        if let Some(tab) = edited {
-            let me = cx.entity().downgrade();
-            tab.update(cx, |tab, cx| {
-                tab.roll_back_edits_then(
-                    move |window, cx| _ = me.update(cx, |this, cx| this.leave(asking, window, cx)),
-                    window,
-                    cx,
-                )
-            });
-            return;
+        // Whoever takes it goes on to the end: the last ROLLBACK's answer, or
+        // the clock.
+        let turn = Rc::new(Cell::new(Some(asking)));
+        if self.every_query_tab().iter().any(|t| t.read(cx).has_unapplied_edits(cx)) {
+            // One clock for every grid together.
+            let wait = cx.background_executor().timer(jnana_db::limits::QUIT_ROLLBACK.get());
+            let clock = turn.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                wait.await;
+                if let Some(asking) = clock.take() {
+                    _ = this.update_in(cx, |this, window, cx| this.finish_leaving(asking, window, cx));
+                }
+            })
+            .detach();
         }
+        self.roll_back_grids(turn, window, cx);
+    }
+
+    /// Rolls back one grid after another, then finishes, unless the clock has.
+    fn roll_back_grids(&mut self, turn: Rc<Cell<Option<Rc<()>>>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asking) = turn.take() else { return };
+        let edited = self.every_query_tab().into_iter().find(|t| t.read(cx).has_unapplied_edits(cx));
+        let Some(tab) = edited else {
+            self.finish_leaving(asking, window, cx);
+            return;
+        };
+        turn.set(Some(asking));
+        let me = cx.entity().downgrade();
+        tab.update(cx, |tab, cx| {
+            tab.roll_back_edits_then(move |window, cx| _ = me.update(cx, |this, cx| this.roll_back_grids(turn, window, cx)), window, cx)
+        });
+    }
+
+    fn finish_leaving(&mut self, asking: Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
+        let given_up: Vec<_> =
+            self.every_query_tab().into_iter().filter(|t| t.read(cx).has_unapplied_edits(cx)).map(|t| t.entity_id()).collect();
         self.flush_before_leaving(
+            &given_up,
             window,
             cx,
             Box::new(move |_, go_on, _, cx| {

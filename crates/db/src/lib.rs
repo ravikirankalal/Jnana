@@ -41,6 +41,7 @@ pub mod files;
 pub mod history;
 pub mod import;
 pub mod inspect;
+pub mod limits;
 pub mod parse;
 pub mod meta;
 pub mod names;

@@ -107,6 +107,13 @@ impl ScriptsView {
             TreeEvent::Expanded(id) => (id, true),
             TreeEvent::Collapsed(id) => (id, false),
         };
+        // Opened by the person: it may be read from now on.
+        if expanded
+            && let Some(Node::Root { folder, .. }) = self.nodes.get(id)
+        {
+            let path = folder.path().to_path_buf();
+            self.scripts.update(cx, |s, cx| s.use_folder(&path, cx));
+        }
         let state = self.states.entry(conn).or_default();
         match self.nodes.get(id) {
             Some(Node::Root { folder, .. }) => {

@@ -238,6 +238,7 @@ impl Workspace {
     /// user goes on: install, then quit and open the new app.
     fn leave_and_install(&mut self, staged: Staged, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_before_leaving(
+            &[],
             window,
             cx,
             Box::new(|this, go_on, window, cx| {
@@ -305,7 +306,7 @@ impl Workspace {
     fn quit_into(&mut self, app: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let keys: Vec<_> = self.conns.tabs().iter().flat_map(|t| super::connection::uncommitted_sessions(t.id, cx)).collect();
         let (system, app) = (updater(cx).read(cx).system(), app.to_path_buf());
-        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::Leave, window, cx, move |window, cx| {
             match system.open_after_exit(std::process::id(), &app) {
                 Ok(()) => cx.quit(),
                 // Installed, but it can't be opened again by itself: stay.

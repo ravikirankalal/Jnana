@@ -321,6 +321,12 @@ impl RunShared {
         self.session.upgrade().is_some_and(|s| s.cancel_available())
     }
 
+    /// Its Stop, without a handle: for what no tab owns as a run (COMMIT,
+    /// ROLLBACK, a grid edit).
+    pub(crate) fn canceller(self: Arc<Self>) -> RunCancel {
+        RunCancel { shared: self }
+    }
+
     /// Marks the run dropped and sends its one cancel (closing a tab or the
     /// connection).
     pub(crate) fn abandon(self: &Arc<Self>) {

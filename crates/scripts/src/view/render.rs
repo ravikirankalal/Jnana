@@ -34,7 +34,10 @@ impl ScriptsView {
                     jnana_ui::bar_icon_button("scripts-refresh", AppIcon::Refresh)
                         .accessibility_label("Refresh")
                         .tooltip_with_action("Refresh", &jnana_ui::actions::RefreshSidebar, None)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.use_shown_folders(cx);
+                            this.refresh(cx);
+                        }))
                         .into_any_element()
                 });
         }

@@ -102,18 +102,20 @@ impl UserSession {
     /// Commits transaction `txn` of this session (`COMMIT`, logged as a
     /// user statement). [`TxnError::Gone`], with nothing sent, when `txn` is
     /// not this session's open transaction (it ended, is ending, or belongs
-    /// to another session). Waits for a run of the session to finish.
+    /// to another session). Waits for a run of the session to finish. It has
+    /// no time limit: [`UserSession::stop`] ends the wait.
     pub async fn commit(&self, txn: TxnId) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
         // The strip's button, not a statement typed: Activity, not History.
-        UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Commit, Origin::User)).await
+        self.stoppable(UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Commit, Origin::User))).await
     }
 
     /// Rolls back transaction `txn` of this session (`ROLLBACK`).
     pub async fn rollback(&self, txn: TxnId) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
         // The strip's button, not a statement typed: Activity, not History.
-        UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::User), Origin::User)).await
+        let end = session::TxnEnd::Rollback(RollbackCause::User);
+        self.stoppable(UNRECORDED.scope((), self.end_txn(txn, end, Origin::User))).await
     }
 
     /// Starts `txn`'s automatic-rollback countdown again; nothing is sent to

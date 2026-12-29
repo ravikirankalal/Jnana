@@ -1105,9 +1105,9 @@ impl Workspace {
         // Opened by the user: saved connections list last used first (not
         // the registry's own first connect at launch, which is dropped).
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
-        if self.open_conn_tab(id, window, cx) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
-            // No scratch file could be made: an empty query tab instead.
-            self.add_query_tab(id, String::new(), false, window, cx);
+        if self.open_conn_tab(id, window, cx) {
+            // Without a scratch file it opens an unsaved tab and says why.
+            self.ensure_scratch_tab(id, false, window, cx);
         }
         // Brought forward by the user: it connects, restored tabs included
         // (a waiting Production connection still waits for its click).

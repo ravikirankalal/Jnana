@@ -920,9 +920,9 @@ impl QueryTab {
         }
     }
 
-    /// The Production strip under the output bar: "Not committed yet. UPDATE
-    /// changed 42 rows in nfs-prod (Production)." with Roll back, Commit and
-    /// "Rolls back in 4:32 if left open".
+    /// The Production strip under the output bar: "Not committed yet: only
+    /// you can see this. UPDATE changed 42 rows in nfs-prod (Production)."
+    /// with Roll back, Commit and "Undone in 4:32 unless you commit".
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.session_key_or_primary(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
@@ -944,21 +944,20 @@ impl QueryTab {
             let aborted = pending.aborted();
             let connections = ConnectionRegistry::global(cx).read(cx);
             let profile = connections.profile(id.connection)?;
-            // The strip names the query connection by its pid.
-            let label = txn::session_label(&txn::connection_label(profile), txn::session_pid(id, cx).as_deref());
+            let label = txn::connection_label(profile);
             // No Always allow (board AC): the user's commits follow the
             // Autocommit tick; an agent's follow its allowed writes.
             let summary = if empty || aborted { pending.empty_summary(&label) } else { pending.summary(&label) };
             (pending.id(), summary, pending.remaining(Instant::now()), profile.auto_rollback, t.is_busy(id), empty, aborted)
         };
-        // "Not committed yet." heads a bar with writes; one without says
+        // "Not committed yet: …" heads a bar with writes; one without says
         // only what it is.
         let head = if empty && !aborted {
             ""
         } else if aborted {
             "Transaction failed."
         } else {
-            "Not committed yet."
+            "Not committed yet: only you can see this."
         };
         // An agent waiting on it (its lock wait, board LK): the bar names
         // it and its step, in bold, instead.
@@ -967,6 +966,11 @@ impl QueryTab {
         let (head, body) = match waiting {
             Some(text) => (text, String::new()),
             None => (head.to_string(), summary),
+        };
+        // Beside its buttons, which wait, once Esc would act.
+        let body = match transactions.read(cx).is_slow_ending(id) {
+            true => format!("{body} Esc stops waiting.").trim_start().to_string(),
+            false => body,
         };
         let rollback = transactions.clone();
         let mut bar = CommitBar::new("commit-strip", head, body)

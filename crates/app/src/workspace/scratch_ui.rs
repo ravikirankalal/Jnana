@@ -32,6 +32,7 @@ impl Workspace {
             Ok(path) => path,
             Err(e) => {
                 log::warn!("couldn’t make the scratch file of {connection}: {e}");
+                self.open_unsaved_instead(connection, &e, window, cx);
                 return None;
             }
         };
@@ -50,6 +51,15 @@ impl Workspace {
         }
         self.wire_tab(&tab, window, cx);
         Some(tab)
+    }
+
+    /// No scratch file: the connection still has a tab to type in, not saved
+    /// to any file, and the status bar says why.
+    fn open_unsaved_instead(&mut self, connection: Uuid, why: &std::io::Error, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conns.get(connection).is_some_and(|c| c.strip().is_empty()) {
+            self.add_query_tab(connection, String::new(), false, window, cx);
+        }
+        self.show_note(&format!("The scratch file couldn’t be made: {why}. This tab isn’t saved to a file."), window, cx);
     }
 
     /// Brings `connection`'s one scratch tab forward, opening the connection

@@ -110,9 +110,11 @@ impl Connection {
         let user = UserSession::new_for(id, self.shared.clone(), backend, info.clone(), Some(dial.reach), agent, display);
         stage("reading the current schema");
         // A session that doesn't answer its first query is not kept.
-        if let Err(e) = bounded("the current schema", STEP_WAIT, user.refresh_current_schema()).await {
+        let read = bounded("the current schema", STEP_WAIT, user.refresh_current_schema()).await;
+        // The read's own end may have come first: the same failure.
+        if read.is_err() || user.read_unanswered() {
             user.close(CLOSE_DRAIN, "-- disconnect: the new terminal session did not answer").await;
-            return Err(e);
+            return Err(read.err().unwrap_or_else(|| did_not_open("the current schema", STEP_WAIT)));
         }
         stage("registering");
         {
@@ -194,16 +196,19 @@ const STEP_WAIT: Duration = Duration::from_secs(20);
 
 /// `f`, or a timeout error naming `what` after `limit`.
 async fn bounded<T>(what: &str, limit: Duration, f: impl std::future::Future<Output = T>) -> Result<T, OpenSessionError> {
-    tokio::time::timeout(limit, f).await.map_err(|_| {
-        log::warn!("open terminal: {what} took longer than {} s", limit.as_secs());
-        OpenSessionError::Connect(connect::ConnectError::new(
-            connect::Stage::Open { target: String::new() },
-            connect::ConnectErrorKind::Timeout,
-            "The terminal’s connection didn’t open.",
-            format!("Waiting for {what} took longer than {} s. Try again.", limit.as_secs()),
-            "",
-        ))
-    })
+    tokio::time::timeout(limit, f).await.map_err(|_| did_not_open(what, limit))
+}
+
+/// The open that waited for `what` longer than `limit`.
+fn did_not_open(what: &str, limit: Duration) -> OpenSessionError {
+    log::warn!("open terminal: {what} took longer than {} s", limit.as_secs());
+    OpenSessionError::Connect(connect::ConnectError::new(
+        connect::Stage::Open { target: String::new() },
+        connect::ConnectErrorKind::Timeout,
+        "The terminal’s connection didn’t open.",
+        format!("Waiting for {what} took longer than {} s. Try again.", limit.as_secs()),
+        "",
+    ))
 }
 
 /// A terminal id an open under way holds; freed when the open ends.

@@ -431,17 +431,19 @@ impl Workspace {
     /// commits on or off, gets the close guard (Commit, Roll back or
     /// Cancel): Oracle commits on a clean disconnect, so leaving would save
     /// writes the user never chose to save. `then` runs unless one was
-    /// cancelled.
-    pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+    /// cancelled. Not asked about: the transactions of the `given_up` tabs,
+    /// whose ROLLBACK the server has not answered (quitting).
+    pub(super) fn flush_before_leaving(&mut self, given_up: &[gpui_kit::EntityId], window: &mut Window, cx: &mut Context<Self>, then: Then) {
         self.save_for_leaving(cx);
         let ids: Vec<uuid::Uuid> = self.conns.tabs().iter().map(|t| t.id).collect();
-        let keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+        let mut keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+        keys.retain(|key| super::connection::uncommitted_tab(*key, cx).is_none_or(|tab| !given_up.contains(&tab)));
         if keys.is_empty() {
             then(self, true, window, cx);
             return;
         }
         let me = cx.entity().downgrade();
-        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::Leave, window, cx, move |window, cx| {
             _ = me.update(cx, |this, cx| then(this, true, window, cx));
         });
     }

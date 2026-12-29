@@ -67,7 +67,7 @@ use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, ProgressBar, Shortcut}
 use jnana_ui::system::{EmptyState, LoadingRow};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
-    NewConnection, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
+    NewConnection, NewTableTab, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
     ShowHistory, ShowSuggestions, TogglePinColumn, ToggleOutput, ToggleRawResults,
 };
 use uuid::Uuid;

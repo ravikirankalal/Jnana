@@ -288,16 +288,6 @@ impl RunWrites {
     }
 }
 
-/// "4:32".
-/// The strip's place name: "nfs-prod (Production) on pid 25412" (Oracle
-/// "SID 123,4567"), else the connection's label while the pid is unknown.
-pub fn session_label(label: &str, pid: Option<&str>) -> String {
-    match pid {
-        Some(pid) => format!("{label} on {pid}"),
-        None => label.to_string(),
-    }
-}
-
 /// The query connection `key` by its server session: "pid 25412", Oracle
 /// "SID 123,4567", MySQL "thread 88"; `None` until it is known.
 pub fn session_pid(key: SessionKey, cx: &App) -> Option<String> {
@@ -307,6 +297,7 @@ pub fn session_pid(key: SessionKey, cx: &App) -> Option<String> {
     Some(jnana_connections::session_id_label(engine, &id).to_string())
 }
 
+/// "4:32".
 pub fn countdown(d: Duration) -> String {
     let secs = d.as_secs();
     format!("{}:{:02}", secs / 60, secs % 60)
@@ -545,9 +536,18 @@ pub struct Transactions {
     /// Repaints the countdown once a second while one shows.
     ticker: Option<Task<()>>,
     /// Commits and rollbacks in flight.
-    busy: HashMap<SessionKey, Task<()>>,
+    busy: HashMap<SessionKey, Ending>,
     _connections: Subscription,
     _profiles: Subscription,
+}
+
+/// One Commit or Roll back in flight.
+struct Ending {
+    _work: Task<()>,
+    /// Marks it `slow` after [`jnana_db::limits::STOP_END`]; dropped with
+    /// it, so it never marks a later one.
+    _clock: Task<()>,
+    slow: bool,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -616,6 +616,12 @@ impl Transactions {
     /// Whether a commit or rollback of `connection` is in flight.
     pub fn is_busy(&self, connection: SessionKey) -> bool {
         self.busy.contains_key(&connection)
+    }
+
+    /// Whether `connection`'s Commit or Roll back has waited long enough
+    /// that Esc stops it.
+    pub fn is_slow_ending(&self, connection: SessionKey) -> bool {
+        self.busy.get(&connection).is_some_and(|e| e.slow)
     }
 
     /// Whether any connection's commit or rollback is in flight.
@@ -805,7 +811,18 @@ impl Transactions {
                 cx.notify();
             });
         });
-        self.busy.insert(connection, task);
+        let wait = cx.background_executor().timer(jnana_db::limits::STOP_END.get());
+        let clock = cx.spawn(async move |this, cx| {
+            wait.await;
+            _ = this.update(cx, |this, cx| {
+                if let Some(ending) = this.busy.get_mut(&connection) {
+                    ending.slow = true;
+                    cx.emit(TxEvent::Changed(connection));
+                    cx.notify();
+                }
+            });
+        });
+        self.busy.insert(connection, Ending { _work: task, _clock: clock, slow: false });
         cx.notify();
     }
 
@@ -853,6 +870,11 @@ pub fn implicit_commit_title(verb: &str, engine: Engine) -> String {
 pub enum GuardReason {
     CloseTab,
     CloseConnection,
+    /// Jnana is quitting (or restarting into an update). Asked in the words
+    /// of closing a connection; a server that doesn't answer is not waited
+    /// for: Roll back goes on after [`jnana_db::limits::QUIT_ROLLBACK`], and
+    /// a Commit whose outcome is unknown takes the quit back.
+    Leave,
     Reconnect,
     /// The tab moves to another connection, leaving the query connection
     /// its transaction pins (named by pid in the copy).
@@ -873,7 +895,9 @@ pub fn guard_title(name: &str, pid: Option<&str>) -> String {
 pub fn guard_body(reason: GuardReason, pid: Option<&str>, remaining: Option<Duration>) -> String {
     let mut body = match reason {
         GuardReason::CloseTab => "Commit or roll back before closing this tab. Cancel keeps it open.".to_string(),
-        GuardReason::CloseConnection => "Commit or roll back before closing this connection. Cancel keeps it open.".to_string(),
+        GuardReason::CloseConnection | GuardReason::Leave => {
+            "Commit or roll back before closing this connection. Cancel keeps it open.".to_string()
+        }
         GuardReason::Reconnect => "Commit or roll back before reconnecting. Cancel keeps this session.".to_string(),
         GuardReason::LeaveSession { .. } => match pid {
             Some(pid) => format!("Commit or roll back before this tab leaves {pid}. Cancel keeps it there."),
@@ -926,7 +950,7 @@ pub fn guard(
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
                 let then = then.borrow_mut().take();
-                finish_then(&transactions, connection, txn, commit, then, window, cx);
+                finish_then(&transactions, connection, txn, commit, reason == GuardReason::Leave, then, window, cx);
             }
         };
         dialog
@@ -995,19 +1019,22 @@ pub fn roll_back_each(mut keys: Vec<SessionKey>, window: &mut Window, cx: &mut A
     let transactions = Transactions::ensure(cx);
     let txn = transactions.read(cx).open(first).map(|p| p.id());
     let next: Box<dyn FnOnce(&mut Window, &mut App)> = Box::new(move |window, cx| roll_back_each(keys, window, cx, then));
-    finish_then(&transactions, first, txn, false, Some(next), window, cx);
+    finish_then(&transactions, first, txn, false, false, Some(next), window, cx);
 }
 
 /// Commits or rolls back `txn` on `connection`, then runs `then` once the
 /// session answered without error. A transaction that already ended, with
 /// none open since, needs no answer: `then` runs at once. If another one
 /// opened meanwhile, the answer was not about it: `then` does not run (the
-/// next close or reconnect asks about that one).
+/// next close or reconnect asks about that one). `leaving`: see
+/// [`GuardReason::Leave`].
+#[allow(clippy::too_many_arguments)]
 fn finish_then(
     transactions: &Entity<Transactions>,
     connection: SessionKey,
     txn: Option<TxnId>,
     commit: bool,
+    leaving: bool,
     then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
     window: &mut Window,
     cx: &mut App,
@@ -1022,13 +1049,34 @@ fn finish_then(
         return;
     };
     let handle = window.window_handle();
-    let then = RefCell::new(then);
+    let then = Rc::new(RefCell::new(then));
+    // Quitting: the server rolls back when the socket closes, so a ROLLBACK
+    // is given only so long.
+    if leaving && !commit {
+        let then = then.clone();
+        let wait = cx.background_executor().timer(jnana_db::limits::QUIT_ROLLBACK.get());
+        window
+            .spawn(cx, async move |cx| {
+                wait.await;
+                let next = then.borrow_mut().take();
+                if let Some(next) = next {
+                    _ = cx.update(|window, cx| next(window, cx));
+                }
+            })
+            .detach();
+    }
     // Waits for this connection's answer once; later events find `then` taken.
     cx.subscribe(transactions, move |_, event: &TxEvent, cx| {
         if event.key() != connection {
             return;
         }
         let done = match event {
+            // Quitting over a COMMIT nobody can vouch for would hide it:
+            // stay, where the tab says so.
+            TxEvent::OutcomeUnknown { .. } if leaving && commit => {
+                then.borrow_mut().take();
+                false
+            }
             // An unknown outcome also ends the wait: the answer is that
             // there is no answer, and waiting longer will not produce one.
             TxEvent::Committed { .. } | TxEvent::RolledBack { .. } | TxEvent::Gone(_) | TxEvent::OutcomeUnknown { .. } => true,
@@ -1270,15 +1318,9 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_names_the_connection_by_pid() {
-        assert_eq!(session_label("nfs-prod (Production)", Some("pid 25412")), "nfs-prod (Production) on pid 25412");
-        assert_eq!(session_label("nfs-prod (Production)", None), "nfs-prod (Production)");
+    fn several_writes_keep_their_facts() {
         let p = open(&[("UPDATE a SET x = 1", 40), ("UPDATE b SET y = 2", 17)]);
-        assert_eq!(
-            p.summary(&session_label("nfs-prod (Production)", Some("pid 25412"))),
-            "2 statements changed 57 rows in nfs-prod (Production) on pid 25412."
-        );
-        assert_eq!(session_label("orafree", Some("SID 123,4567")), "orafree on SID 123,4567");
+        assert_eq!(p.summary("nfs-prod (Production)"), "2 statements changed 57 rows in nfs-prod (Production).");
     }
 
     #[test]

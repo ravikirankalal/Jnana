@@ -1,0 +1,65 @@
+//! How long Jnana waits on a server outside a query run, each limit with its
+//! reason. A frozen server (its host alive, the database process stopped)
+//! never trips TCP keep-alive, so every such wait needs an end of its own.
+//!
+//! There is deliberately none for COMMIT: a slow commit is legitimate, so the
+//! user ends it with Stop.
+//!
+//! Not here: a statement's time limit (the profile's statement timeout), a
+//! cancel's delivery limit (`run.rs`), the Reach, TLS, SSH and Sign in limits
+//! of connecting (`connect.rs`, `ssh.rs`), the control lane's (`control.rs`).
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// One limit. Tests shorten it with [`Limit::set`].
+#[derive(Debug)]
+pub struct Limit(AtomicU64);
+
+impl Limit {
+    const fn secs(s: u64) -> Self {
+        Self(AtomicU64::new(s * 1000))
+    }
+
+    pub fn get(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
+    }
+
+    /// For tests only: it changes the limit for the whole process.
+    #[doc(hidden)]
+    pub fn set(&self, to: Duration) {
+        self.0.store(to.as_millis() as u64, Ordering::Relaxed);
+    }
+}
+
+/// Quitting waits this long for the grids' ROLLBACK. The server rolls back by
+/// itself when the socket closes, so nothing depends on the answer.
+pub static QUIT_ROLLBACK: Limit = Limit::secs(3);
+
+/// One job on the metadata session, its opening included. Every other catalog
+/// read queues behind it; a large dictionary answers well within this.
+pub static META_JOB: Limit = Limit::secs(60);
+
+/// A ping: the metadata session's keep-alive, a session's liveness check.
+pub static PING: Limit = Limit::secs(5);
+
+/// How long a COMMIT or ROLLBACK is under way before Esc stops the wait. A
+/// normal one answers in milliseconds, and a stray key must not turn a quick
+/// COMMIT into an unknown outcome.
+pub static STOP_END: Limit = Limit::secs(3);
+
+/// One of Jnana's own statements on a user session: the settings it sets,
+/// their checks, the schema read and switch, SHOW WARNINGS, the transaction
+/// check, Oracle's DBMS_OUTPUT.
+pub static SESSION_STEP: Limit = Limit::secs(20);
+
+/// The profile's Session setup SQL, all of it: the user wrote it, and it may
+/// rightly take a while.
+pub static SETUP_SQL: Limit = Limit::secs(30);
+
+/// A whole reconnect. It holds the lock every other session's reconnect and
+/// open wait for.
+pub static RECONNECT: Limit = Limit::secs(30);
+
+/// The ROLLBACK of a session being closed. Closing its socket rolls back too.
+pub static CLOSE_ROLLBACK: Limit = Limit::secs(2);

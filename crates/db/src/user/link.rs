@@ -68,7 +68,7 @@ impl UserSession {
     /// Pings the session and reports the result (a dead one is lost).
     pub async fn check_alive(&self) -> bool {
         let (epoch, backend) = self.actor.current(|| self.backend());
-        let alive = backend.ping().await;
+        let alive = tokio::time::timeout(limits::PING.get(), backend.ping()).await.unwrap_or(false);
         self.actor.apply(session::Input::Ping { alive, rtt: None, epoch });
         alive
     }
@@ -115,13 +115,35 @@ impl UserSession {
         let _one_at_a_time = self.shared.reconnecting.lock().await;
         self.actor.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
-        let opened = async {
+        // One end for all of it: the lock above keeps every other session's
+        // reconnect and open waiting.
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + limits::RECONNECT.get();
+        let opened = tokio::time::timeout_at(deadline, async {
             self.shared.ensure_transport(false, &progress).await?;
             let t = self.shared.transport.read().dial();
-            crate::connect::open_session(&t, &self.tracer, &label, &progress).await.map(|r| (r, t.reach))
-        }
-        .await;
-        let ((backend, info), reach) = match opened {
+            let (backend, info) = crate::connect::open_session(&t, &self.tracer, &label, &progress).await?;
+            let mut output_on = false;
+            if !self.closing.load(Ordering::SeqCst) {
+                // A terminal's Oracle session gets DBMS_OUTPUT before it is
+                // swapped in, as when the terminal opened: no statement runs
+                // on it with DBMS_OUTPUT off, so no output is lost.
+                if self.id.is_terminal() && self.engine() == Engine::Oracle {
+                    crate::as_own(OwnKind::RestoreSettings, crate::console::terminal_setup_on(self, &backend)).await;
+                }
+                // A query tab's Oracle session gets it back too (unless the
+                // user turned it off), before any statement runs on it.
+                output_on = crate::as_own(OwnKind::RestoreSettings, self.enable_tab_output_on(&backend)).await;
+            }
+            Ok::<_, ConnectError>((backend, info, t.reach, output_on))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            let e = self.reconnect_silent();
+            self.tracer.record(Origin::Internal, &label, started, Err(e.to_string()));
+            Err(e)
+        });
+        let (backend, info, reach, output_on) = match opened {
             Ok(v) => v,
             Err(e) => {
                 self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), announce });
@@ -133,15 +155,6 @@ impl UserSession {
             let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
             return Ok(());
         }
-        // A terminal's Oracle session gets DBMS_OUTPUT before it is swapped
-        // in, as when the terminal opened: no statement runs on it with
-        // DBMS_OUTPUT off, so no output is lost after a reconnect.
-        if self.id.is_terminal() && self.engine() == Engine::Oracle {
-            crate::as_own(OwnKind::RestoreSettings, crate::console::terminal_setup_on(self, &backend)).await;
-        }
-        // A query tab's Oracle session gets it back too (unless the user
-        // turned it off), before any statement runs on it.
-        let output_on = crate::as_own(OwnKind::RestoreSettings, self.enable_tab_output_on(&backend)).await;
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).
@@ -149,6 +162,8 @@ impl UserSession {
             old = Some(std::mem::replace(&mut *self.backend.write(), Arc::new(backend)));
         });
         let old = old.expect("swapped");
+        // What the old session left unanswered says nothing of this one.
+        *self.unanswered.lock() = None;
         *self.info.write() = info.clone();
         *self.pid.write() = Some(info.session_id.clone()).filter(|s| !s.is_empty());
         // The new server details (pid / thread / SID) for the projection.
@@ -163,9 +178,28 @@ impl UserSession {
         self.confirm_applied.store(p.engine == Engine::MySql && p.engine.capabilities().confirm_commits_turns_autocommit_off && p.confirms_commits(), Ordering::Relaxed);
         self.output_enabled.store(output_on, Ordering::Relaxed);
         self.server_read_only.store(false, Ordering::Relaxed);
-        let _ = crate::as_own(OwnKind::ServerCheck, self.refresh_current_schema()).await;
+        let read = crate::as_own(OwnKind::ServerCheck, self.refresh_current_schema());
+        let answered = tokio::time::timeout_at(deadline, read).await.is_ok() && !self.read_unanswered();
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
+        if !answered {
+            // Mid-statement: the new session can't be used either.
+            self.set_aside(String::new());
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
+            return Err(self.reconnect_silent());
+        }
         Ok(())
+    }
+
+    /// The reconnect that did not finish within its limit.
+    fn reconnect_silent(&self) -> ConnectError {
+        let secs = limits::RECONNECT.get().as_secs();
+        ConnectError::new(
+            Stage::Open { target: self.profile().database.clone() },
+            crate::connect::ConnectErrorKind::Timeout,
+            format!("{} didn’t answer.", self.profile().display_name()),
+            format!("Reconnecting took longer than {secs} s. Check the server, then reconnect."),
+            "",
+        )
     }
 
     /// The session was lost before a statement was sent: reconnect once

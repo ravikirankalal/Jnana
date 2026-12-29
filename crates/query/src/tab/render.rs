@@ -31,7 +31,7 @@ impl QueryTab {
             self.answer_delete(false, cx);
         } else if self.waiting.is_some() {
             self.end_wait(cx);
-        } else if self.running.is_some() || self.pending.is_some() || self.is_paging(cx) {
+        } else if self.running.is_some() || self.pending.is_some() || self.is_paging(cx) || self.is_ending(cx) {
             self.cancel(cx);
         } else {
             cx.propagate();

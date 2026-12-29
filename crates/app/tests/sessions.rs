@@ -358,7 +358,7 @@ fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
     front(&ui, cx, &b);
     ui.look(cx, |window, _| {
         let strip = window.find("commit-strip").label().unwrap_or_default().to_string();
-        assert!(strip.ends_with("in shop (test) on pid 25402."), "{strip}");
+        assert!(strip.ends_with("in shop (test)."), "{strip}");
     });
     ui.click(cx, "commit-strip-commit");
     assert!(!pending(cx, k2), "S2's commit is answered");

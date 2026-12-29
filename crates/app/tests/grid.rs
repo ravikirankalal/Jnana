@@ -278,6 +278,46 @@ fn running_the_table_query_in_edit_mode_keeps_the_changes(cx: &mut TestAppContex
     assert!(pending(cx), "the changes are kept");
 }
 
+/// Esc stops a Commit the server has not answered only once it has waited,
+/// and says so when the cancel can't be sent.
+#[gpui_kit::test]
+fn stop_reaches_a_commit_under_way(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    let stops = |db: &jnana_query::StandInEdits| db.calls().iter().filter(|c| *c == "stop end").count();
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    assert_eq!(stops(&db), 0);
+
+    db.hold();
+    let commit = controls.clone();
+    ui.act(cx, move |_, cx| commit.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    assert_eq!(stops(&db), 0, "a stray Esc leaves a quick Commit alone");
+    ui.look(cx, |w, _| assert!(!shown(w, "edit-note")));
+
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-note").label(), Some("Esc stops waiting")));
+    db.fail_next("stop end", jnana_db::EditFailureKind::NotRun, "no way to reach the server");
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    assert_eq!(stops(&db), 1, "{:?}", db.calls());
+    ui.look(cx, |w, _| assert!(shown(w, "edit-band"), "the failed cancel is said"));
+}
+
 /// Nothing runs behind an open question: with the question over a table tab,
 /// ⌘↵ and ⌘F run nothing, log nothing and open nothing behind it.
 #[gpui_kit::test]

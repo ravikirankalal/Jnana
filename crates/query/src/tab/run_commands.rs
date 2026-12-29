@@ -148,6 +148,51 @@ impl QueryTab {
         self.cursor_statement.map(|ix| ix + 1)
     }
 
+    /// The session whose Commit or Roll back from the strip is under way.
+    fn ending_session(&self, cx: &App) -> Option<SessionKey> {
+        let key = self.session_key_or_primary(cx)?;
+        let transactions = crate::txn::Transactions::try_global(cx)?;
+        transactions.read(cx).is_busy(key).then_some(key)
+    }
+
+    /// Whether a COMMIT or ROLLBACK of the tab's is at the server.
+    pub(super) fn is_ending(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).is_ending_edits() || self.ending_session(cx).is_some()
+    }
+
+    /// Stops the COMMIT or ROLLBACK under way, the grid's or the strip's.
+    /// Its outcome is told as ever: unknown when no answer came.
+    fn stop_ending(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.results_ui.update(cx, |c, cx| c.stop_edit_end(cx)) {
+            return true;
+        }
+        let Some(key) = self.ending_session(cx) else { return false };
+        // Taken and ignored until it has waited: a stray Esc leaves a normal
+        // Commit alone.
+        if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).is_slow_ending(key)) {
+            return true;
+        }
+        let Some(session) = ConnectionRegistry::global(cx).read(cx).user_session(key) else { return false };
+        let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = request.await {
+                // Already answered: its own line says how it ended.
+                if matches!(e, jnana_db::CancelError::NotRunning) {
+                    return;
+                }
+                _ = this.update(cx, |this, cx| {
+                    this.messages.push(
+                        Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}")))
+                            .with_problem(messages::Problem::CancelFailed),
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        true
+    }
+
     /// The user asks to stop the running statement: Esc, the stop button,
     /// the gutter's stop. The run ends when the server answers the statement
     /// with its cancellation error.
@@ -174,6 +219,11 @@ impl QueryTab {
         if self.waiting.is_some() {
             self.confirm_stop = None;
             self.end_wait(cx);
+            return;
+        }
+        // A COMMIT or ROLLBACK under way: the user's Stop ends it as it does
+        // a run. Nobody else's: an agent stops what it started.
+        if by == CancelledBy::User && self.running.is_none() && self.stop_ending(cx) {
             return;
         }
         // A file run between its statements: nothing is on the server to
