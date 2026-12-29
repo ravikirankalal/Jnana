@@ -559,10 +559,10 @@ pub struct TerminalTab {
     simulated: Option<Simulated>,
     /// Headless tests: the prompt reads as in a transaction with one write
     /// (a simulated run has no session to ask).
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     simulated_txn_open: bool,
     /// Headless tests: the time left before the automatic rollback.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     simulated_rollback_in: Option<Duration>,
     /// Headless tests: what `link_state` answers, ahead of `simulated`.
     #[cfg(feature = "test-support")]
@@ -771,9 +771,9 @@ impl TerminalTab {
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             simulated_txn_open: false,
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             simulated_rollback_in: None,
             #[cfg(feature = "test-support")]
             forced_link: None,
@@ -1188,14 +1188,14 @@ impl TerminalTab {
     /// Headless tests: the next blocks start as in an open transaction
     /// (one write), so a COMMIT or ROLLBACK after a write joins it, and an
     /// agent waiting on it gets the Commit bar.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_txn_open(&mut self, open: bool) {
         self.simulated_txn_open = open;
     }
 
     /// Headless tests: the time left before the automatic rollback, which a
     /// simulated transaction has no session to say.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_rollback_in(&mut self, left: Option<Duration>) {
         self.simulated_rollback_in = left;
     }
@@ -1203,7 +1203,7 @@ impl TerminalTab {
     /// Time left before the open transaction rolls back by itself; `None`
     /// with none open or Auto-rollback off.
     pub(crate) fn rollback_in(&self) -> Option<Duration> {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if self.simulated_rollback_in.is_some() {
             return self.simulated_rollback_in;
         }
@@ -1222,9 +1222,9 @@ impl TerminalTab {
     /// Whether a headless test stands in an open transaction (never in
     /// the app).
     fn simulated_txn(&self) -> bool {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         return self.simulated_txn_open;
-        #[cfg(not(feature = "test-support"))]
+        #[cfg(not(any(test, feature = "test-support")))]
         false
     }
 }
