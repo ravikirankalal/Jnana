@@ -764,6 +764,9 @@ pub struct QueryTab {
     run_ignored: bool,
     /// The note under the editor after a run that named its query (phase 12).
     name_note: Option<names_ui::NameNote>,
+    /// The editor is too narrow for the note to float over it
+    /// ([`names_ui::FLOATS_FROM`]), as last drawn.
+    editor_narrow: bool,
     /// The reason an agent gave for the next run (MCP run_file), kept with
     /// its names in History; cleared by that run.
     next_run_reason: Option<String>,
@@ -1037,6 +1040,7 @@ impl QueryTab {
             lock_watch: None,
             run_ignored: false,
             name_note: None,
+            editor_narrow: false,
             next_run_reason: None,
             not_restored: None,
             agent_strip: None,

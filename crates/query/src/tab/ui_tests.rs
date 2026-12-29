@@ -3061,6 +3061,24 @@ mod query_results {
         assert_eq!(run(&mut vcx, RunKind::Range(0, 1)), (true, 2), "a few of them");
     }
 
+    /// Before any run the panel lists what can be done; in a narrow window
+    /// the list takes the panel's width, nothing past its sides.
+    #[gpui_kit::test]
+    fn the_start_commands_stay_inside_a_narrow_panel(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        for width in [1000., 300.] {
+            vcx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.)));
+            settle(&tab, &mut vcx);
+            vcx.update(|window, _| {
+                let panel = window.find("start-commands").bounds();
+                for id in ["start-table", "start-run", "start-history", "start-palette", "start-explain", "start-connection"] {
+                    let at = window.find(id).bounds();
+                    assert!(at.left() >= panel.left() && at.right() <= panel.right(), "{width}: {id} {at:?} in {panel:?}");
+                }
+            });
+        }
+    }
+
     /// Board "table-result-bar", the query tab: the commands stand on the
     /// result's tabs, before the panel's own, and go with Activity; as the
     /// bar narrows Raw and Export, then Copy, move into ⋯.

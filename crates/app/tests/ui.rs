@@ -781,6 +781,29 @@ fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestA
     });
 }
 
+/// The smallest window with both side panels: the path's names keep their
+/// place, and nothing of the path lies under the editor's tools.
+#[gpui_kit::test]
+fn the_path_line_keeps_its_names_in_the_smallest_window(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(880.), gpui_kit::px(560.)));
+    cx.run_until_parked();
+    ui.look(cx, |_, _| {});
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let bar = w.find("path-bar").bounds();
+        let end = w.find("show-schema").bounds();
+        let parts: Vec<_> = ["path-connection", "path-schema", "path-table"].iter().map(|id| w.find(*id).bounds()).collect();
+        for at in &parts {
+            assert!(at.size.width > gpui_kit::px(8.), "still to be seen: {parts:?}");
+            assert!(at.left() >= bar.left() && at.right() <= bar.right(), "inside the bar: {at:?} {bar:?}");
+            assert!(at.bottom() <= end.top() || at.right() <= end.left(), "not under the button: {at:?} {end:?}");
+        }
+        assert!(parts.windows(2).all(|two| two[0].right() <= two[1].left()), "in order: {parts:?}");
+    });
+}
+
 #[gpui_kit::test]
 fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     let ui = boot(cx);

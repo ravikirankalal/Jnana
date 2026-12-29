@@ -6,14 +6,16 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, relative, rems,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_db::Engine;
 use jnana_db::gate::RunName;
@@ -23,6 +25,9 @@ use jnana_ui::{AppIcon, AppPrefs};
 
 use super::{QueryTab, RunKind};
 use crate::naming::{self, Note, Options, Plan};
+
+/// The narrowest editor the note floats over, in rem.
+pub(super) const FLOATS_FROM: f32 = 30.;
 
 /// What [`QueryTab::name_statement_by`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,8 +424,10 @@ impl QueryTab {
         self.statements.get(0).and_then(|s| s.name()).map(|n| SharedString::from(n.to_string()))
     }
 
-    /// The note under the editor after a run that named.
+    /// The note after a run that named: floating over the editor's top
+    /// right, or, in a narrow editor, a row under it that wraps.
     pub(super) fn render_name_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let narrow = self.editor_narrow;
         let current = self.name_note.as_ref()?;
         // The pill is about the text the naming left: any edit since hides it.
         if self.editor.read(cx).value().as_ref() != current.text_after {
@@ -442,10 +449,14 @@ impl QueryTab {
         Some(
             h_flex()
                 .id("query-name-note")
-                .absolute()
-                .top_2()
-                .right_4()
-                .max_w(relative(0.9))
+                .test_support()
+                .map(|this| {
+                    if narrow {
+                        this.w_full().flex_none().flex_wrap().border_t_1()
+                    } else {
+                        this.absolute().top_2().right_4().max_w(relative(0.9)).border_1().rounded(theme.radius).shadow_md().occlude()
+                    }
+                })
                 .pl_2p5()
                 .pr_1()
                 .py_0p5()
@@ -454,15 +465,22 @@ impl QueryTab {
                 .text_size(rems(0.75))
                 .bg(theme.popover)
                 .text_color(theme.popover_foreground)
-                .border_1()
                 .border_color(theme.border)
-                .rounded(theme.radius)
-                .shadow_md()
-                .occlude()
                 // The board's mark for a name Jnana made.
                 .child(div().flex_none().text_color(theme.primary).child("✦"))
-                .child(div().flex_none().child(headline))
-                .when_some(was, |this, was| this.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(was)))
+                .child(div().min_w_0().child(headline))
+                .when_some(was, |this, was| {
+                    let whole = was.clone();
+                    this.child(
+                        div()
+                            .id("name-note-was")
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+                            .child(was),
+                    )
+                })
                 .when_some(start, |this, start| {
                     this.child(action("name-note-rename", "Rename").on_click(cx.listener(move |this, _, window, cx| this.rename_query_at(start, window, cx))))
                 })

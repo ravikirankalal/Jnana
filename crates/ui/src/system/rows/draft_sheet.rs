@@ -1108,7 +1108,9 @@ impl RenderOnce for DraftSheet {
         });
         let nothing = sheet.nothing.filter(|_| count == 0).map(|said| {
             let said = words(said).id(SharedString::from(format!("{id}-nothing")));
-            h_flex().flex_none().w_full().h(rems(height * 1.5)).px_3().items_center().text_color(theme.muted_foreground).child(said)
+            // As high as its words: wrapped, they must not climb over the
+            // headings.
+            h_flex().flex_none().w_full().min_h(rems(height * 1.5)).px_3().py_1().items_center().text_color(theme.muted_foreground).child(div().min_w_0().child(said))
         });
         let (background, border, radius) = (theme.background, theme.border, theme.radius);
         let keeps = KeepsTheField { lines: lines.clone(), scroll: scroll.clone() };
@@ -1144,6 +1146,8 @@ impl RenderOnce for DraftSheet {
                 }
             })
         });
+        // With no lines the headings keep their height, however low the sheet.
+        let table = table.when(count == 0, |table| table.flex_none());
         sheet.text_sm().bg(background).border_1().border_color(border).rounded(radius).overflow_hidden().child(table).children(nothing).children(adds)
     }
 }
@@ -1165,6 +1169,22 @@ mod tests {
 
     fn row(name: &'static str, kind: DraftCell) -> DraftRow {
         DraftRow::new(vec![DraftCell::text(name), kind, DraftCell::tick(name == "id"), DraftCell::empty()])
+    }
+
+    /// The words said in an empty sheet stay under its headings, however
+    /// narrow and low it is.
+    #[gpui_kit::test]
+    fn an_empty_sheets_words_never_lie_over_its_headings(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 260., 90., |_, _| {
+            DraftSheet::new("keys", headings(), Vec::new())
+                .roomy()
+                .nothing("No foreign keys: no column has to match a row of another table.")
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (head, said) = (window.find("keys-head-0").bounds(), window.find("keys-nothing").bounds());
+            assert!(said.top() >= head.bottom(), "{said:?} under {head:?}");
+        });
     }
 
     /// Each line says in words what will happen to it and what it was; only a

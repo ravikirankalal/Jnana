@@ -648,8 +648,9 @@ impl QueryTab {
         let focus = self.editor.focus_handle(cx);
         let muted = cx.theme().muted_foreground;
         div().id("start-commands").test_support().size_full().overflow_y_scroll().child(
-            v_flex().min_h_full().items_center().justify_center().py_4().child(
-                v_flex().w(rems(25.)).gap_0p5().children(entries.into_iter().map(|entry| {
+            v_flex().min_h_full().w_full().items_center().justify_center().py_4().px_1().child(
+                // 25 rem where the panel has it, else the panel's width.
+                v_flex().id("start-command-list").test_support().w_full().max_w(rems(25.)).gap_0p5().children(entries.into_iter().map(|entry| {
                     let action = entry.action.boxed_clone();
                     let focus = focus.clone();
                     Button::new(entry.id)

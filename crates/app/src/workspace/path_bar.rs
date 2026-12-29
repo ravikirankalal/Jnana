@@ -45,20 +45,44 @@ impl Workspace {
         let schema_note = show_schema.then(|| ConnectionRegistry::global(cx).read(cx).schema_note(key)).flatten();
         let last = parts.len() - 1;
         let named = tab.read(cx).location_name().is_some();
-        let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
+        // Short of room the names are cut in turn: the connection first, then
+        // what stands between, the last part last. Under 10 rem the editor's
+        // tools go to a second line instead.
+        let mut path = h_flex().flex_1().min_w(rems(10.)).overflow_hidden().gap_1().items_center();
+        let slash = || div().flex_none().child("/");
+        // A cut name keeps room for its "…" and says itself on the pointer.
+        let name_part = |id: &'static str, name: SharedString, gives: f32| {
+            let whole = name.clone();
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(name.clone())
+                .flex_shrink(gives)
+                .map(|d| if name.chars().count() > 3 { d.min_w(rems(1.5)) } else { d.flex_none() })
+                .truncate()
+                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+                .child(name)
+        };
+        let follows = show_schema || table.is_some() || named;
         for (ix, part) in parts.into_iter().enumerate() {
             if ix > 0 {
-                path = path.child("/");
+                path = path.child(slash());
             }
-            let brightest = ix == last && !show_schema && table.is_none() && !named;
-            path = path.child(div().truncate().when(brightest, |d| d.text_color(theme.foreground)).child(part));
+            let brightest = ix == last && !follows;
+            let (id, gives) = match ix {
+                0 if last > 0 || follows => ("path-connection", 10_000.),
+                0 => ("path-connection", 1.),
+                _ => ("path-database", if follows { 100. } else { 1. }),
+            };
+            path = path.child(name_part(id, part, gives).when(brightest, |d| d.text_color(theme.foreground)));
         }
         if show_schema {
             let label: SharedString = current.clone().unwrap_or_else(|| "Schema".into());
             let workspace = cx.entity().downgrade();
             let hover = self.schema_hover.clone();
-            path = path.child("/").child(
+            path = path.child(slash()).child(
                 Button::new("session-schema")
+                    .flex_none()
                     .ghost()
                     .xsmall()
                     .label(label)
@@ -89,24 +113,20 @@ impl Workspace {
         if let Some(table) = table {
             if let Some((schema, _)) = &target {
                 // Not a button: a table tab's schema is its table's own.
-                path = path.child("/").child(div().id("path-schema").test_support().aria_label(schema.clone()).truncate().child(schema.clone()));
+                path = path.child(slash()).child(name_part("path-schema", schema.clone(), 100.));
             }
-            path = path
-                .child("/")
-                .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
+            path = path.child(slash()).child(name_part("path-table", table, 1.).text_color(theme.foreground));
         } else if let Some(name) = tab.read(cx).location_name() {
             // Phase 12: a query or scratch tab's query name (its only
             // statement's, else the one at the cursor), last and brightest.
-            path = path.child("/").child(
-                div().id("path-query").test_support().aria_label(name.clone()).min_w_0().truncate().text_color(theme.foreground).child(name),
-            );
+            path = path.child(slash()).child(name_part("path-query", name, 1.).text_color(theme.foreground));
         } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
             // A script: its file name, the whole path on hover. Not a scratch
             // tab: its file is named by an id, and the row stays
             // `connection / database` (DESIGN.md, module sweep).
             let name: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
             let full: SharedString = file.display().to_string().into();
-            path = path.child("/").child(
+            path = path.child(slash()).child(
                 div()
                     .id("path-file")
                     .test_support()
@@ -139,11 +159,16 @@ impl Workspace {
         };
         Some(
             h_flex()
+                .id("path-bar")
+                .test_support()
                 .flex_none()
-                .h(jnana_ui::BAR_HEIGHT)
+                // One line wherever it fits.
+                .min_h(jnana_ui::BAR_HEIGHT)
+                .flex_wrap()
+                .justify_end()
                 .pl_3()
                 .pr_1p5()
-                .gap_3()
+                .gap_x_3()
                 .items_center()
                 .text_sm()
                 .text_color(theme.muted_foreground)

@@ -715,10 +715,22 @@ impl Workspace {
                     .xsmall()
                     .min_w_0()
                     .gap(rems(0.375))
+                    .tooltip(SharedString::from(aria.clone()))
                     .accessibility_label(SharedString::from(aria))
                     .child(StateMark::new(MarkKind::Uncommitted).tight())
-                    // A time never ellipsizes (decision 16).
-                    .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
+                    .child({
+                        // A time never ellipsizes (decision 16); what was
+                        // written is what gives way.
+                        let (kept, rest) = match text.find(" · ") {
+                            Some(at) => (text[..at].to_string(), Some(text[at..].to_string())),
+                            None => (text, None),
+                        };
+                        h_flex()
+                            .min_w_0()
+                            .text_color(theme.warning)
+                            .child(div().id("connection-header-txn-time").test_support().flex_none().whitespace_nowrap().child(kept))
+                            .children(rest.map(|rest| div().id("connection-header-txn-writes").test_support().min_w_0().truncate().child(rest)))
+                    });
                 first = keyboard_button(button, activate).min_w_0().into_any_element();
             }
             Some(Lead::AgentTxn { tab, agent, open }) => {
@@ -733,10 +745,12 @@ impl Workspace {
                     .xsmall()
                     .min_w_0()
                     .gap(rems(0.25))
+                    .tooltip(SharedString::from(aria.clone()))
                     .accessibility_label(SharedString::from(aria))
                     .child(div().pr(rems(0.125)).child(StateMark::new(MarkKind::Uncommitted).tight()))
                     .child(bot("connection-header-txn-mark", &agent))
-                    .when_some(name, |b, name| b.child(name_el(name)).child(div().px(rems(0.125)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                    // The agent's name gives way before the time.
+                    .when_some(name, |b, name| b.child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(name)).child(div().px(rems(0.125)).text_color(theme.muted_foreground).child("\u{00B7}")))
                     .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
                 first = keyboard_button(button, activate).min_w_0().into_any_element();
             }

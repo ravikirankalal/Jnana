@@ -17,7 +17,7 @@ use std::time::Duration;
 use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
-use gpui_kit::{App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems};
+use gpui_kit::{AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems};
 
 use crate::AppIcon;
 use crate::system::chrome::room::{keep_width, last_width, words_width};
@@ -264,36 +264,35 @@ impl RenderOnce for EditStrip {
         let hairline = || div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border);
         let (edits, inserts, deletes) = self.changes;
         let total = edits + inserts + deletes;
-        // Narrow, the commands take a second line before any is cut off.
-        let mut end = h_flex().gap_1p5().items_center().when(!narrow, |end| end.flex_none()).when(narrow, |end| end.flex_1().min_w_0().flex_wrap().justify_end());
+        // What can be done, in order. A `None` is a hairline between groups,
+        // which one line has and a wrapping strip leaves out.
+        let mut end: Vec<Option<AnyElement>> = Vec::new();
         if self.selected > 0 {
             let rows = self.selected;
-            end = end
-                .child(button(&id, "delete", &self.on_delete).danger().label(format!("Delete {rows} {}", if rows == 1 { "row" } else { "rows" })))
-                .child(button(&id, "clear", &self.on_clear).ghost().label("Clear selection"))
-                .child(hairline());
+            end.push(Some(button(&id, "delete", &self.on_delete).danger().label(format!("Delete {rows} {}", if rows == 1 { "row" } else { "rows" })).into_any_element()));
+            end.push(Some(button(&id, "clear", &self.on_clear).ghost().label("Clear selection").into_any_element()));
+            end.push(None);
         }
         if let Some(n) = self.not_run {
-            end = end
-                .child({
-                    let words = self.kept_words(n);
-                    let said = words.clone();
-                    div().id(SharedString::from(format!("{id}-kept-words"))).test_support().role(Role::Label).aria_label(said).font_weight(FontWeight::MEDIUM).child(words)
-                })
-                .child(button(&id, "forget", &self.on_forget).ghost().label("Forget them"))
-                // While what ran before is still open, it can be rolled back.
-                .children(self.on_rollback.is_some().then(|| button(&id, "rollback", &self.on_rollback).ghost().label("Roll back")))
-                .child(button(&id, "again", &self.on_again).primary().label(if self.reconnects { "Reconnect and run again" } else { "Run again" }))
-                .child(hairline());
+            end.push(Some({
+                let words = self.kept_words(n);
+                let said = words.clone();
+                div().id(SharedString::from(format!("{id}-kept-words"))).test_support().role(Role::Label).aria_label(said).font_weight(FontWeight::MEDIUM).child(words).into_any_element()
+            }));
+            end.push(Some(button(&id, "forget", &self.on_forget).ghost().label("Forget them").into_any_element()));
+            // While what ran before is still open, it can be rolled back.
+            end.extend(self.on_rollback.is_some().then(|| Some(button(&id, "rollback", &self.on_rollback).ghost().label("Roll back").into_any_element())));
+            end.push(Some(button(&id, "again", &self.on_again).primary().label(if self.reconnects { "Reconnect and run again" } else { "Run again" }).into_any_element()));
+            end.push(None);
         } else if total > 0 {
             let counts = ChangeCounts::new(SharedString::from(format!("{id}-counts")), edits, inserts, deletes);
-            end = end.child(div().font_weight(FontWeight::MEDIUM).child(if narrow { counts.brief() } else { counts }));
+            end.push(Some(div().font_weight(FontWeight::MEDIUM).child(if narrow { counts.brief() } else { counts }).into_any_element()));
             if let Some((words, tone)) = &self.note {
                 let said = words.clone();
-                end = end.child(div().id(SharedString::from(format!("{id}-note"))).test_support().role(Role::Label).aria_label(said).text_color(tone.fg(cx)).child(words.clone()));
+                end.push(Some(div().id(SharedString::from(format!("{id}-note"))).test_support().role(Role::Label).aria_label(said).text_color(tone.fg(cx)).child(words.clone()).into_any_element()));
             }
             if self.hidden > 0 {
-                end = end.child(button(&id, "hidden", &self.on_hidden).ghost().compact().text_color(Tone::Warning.fg(cx)).label(format!("{} in a hidden column", self.hidden)));
+                end.push(Some(button(&id, "hidden", &self.on_hidden).ghost().compact().text_color(Tone::Warning.fg(cx)).label(format!("{} in a hidden column", self.hidden)).into_any_element()));
             }
             let busy = self.committing;
             let commit = Button::new(SharedString::from(format!("{id}-commit")))
@@ -337,9 +336,12 @@ impl RenderOnce for EditStrip {
                     })
                     .into_any_element(),
             };
-            end = end.child(button(&id, "rollback", &self.on_rollback).ghost().label("Roll back").disabled(busy)).child(commit).child(hairline());
+            end.push(Some(button(&id, "rollback", &self.on_rollback).ghost().label("Roll back").disabled(busy).into_any_element()));
+            end.push(Some(commit));
+            end.push(None);
         }
         let done = button(&id, "done", &self.on_done).outline().label("Done").disabled(self.committing);
+        end.push(Some(done.into_any_element()));
         let views = self.views.filter(|_| total > 0 || self.not_run.is_some()).map(|(selected, on_change)| {
             SegmentedChoice::new(SharedString::from(format!("{id}-views")), selected, move |ix, window, cx| on_change(ix, window, cx)).option("Table").option("Diff table")
         });
@@ -366,7 +368,15 @@ impl RenderOnce for EditStrip {
             // The words give way first.
             .child(div().min_w_0().truncate().when(narrow, |words| words.flex_none()).when(!narrow, |words| words.flex_auto()).child(edited))
             .children(views)
-            .child(end.child(done))
+            .map(|strip| {
+                if narrow {
+                    // Words and commands flow as one line that wraps, so no
+                    // empty block is left beside the words.
+                    strip.children(end.into_iter().flatten())
+                } else {
+                    strip.child(h_flex().flex_none().gap_1p5().items_center().children(end.into_iter().map(|part| part.unwrap_or_else(|| hairline().into_any_element()))))
+                }
+            })
     }
 }
 

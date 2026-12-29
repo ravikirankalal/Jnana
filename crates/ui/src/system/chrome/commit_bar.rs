@@ -11,14 +11,16 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
-    div, prelude::FluentBuilder as _, rems,
+    App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 
+use crate::system::chrome::room::{keep_width, last_width, words_width};
 use crate::system::{AgentMark, Band, OnClick, Tone, words};
 use crate::{Accent, AppIcon};
 
@@ -122,7 +124,10 @@ impl RenderOnce for RollbackClock {
             .test_support()
             .aria_label(SharedString::from(text.clone()))
             .flex_none()
-            .map(|d| if self.margin { d.flex().flex_col().items_end() } else { d.flex().flex_row().items_center().gap_2() })
+            // Where the line is too short for both, the control goes under
+            // the words, whole.
+            .max_w_full()
+            .map(|d| if self.margin { d.flex().flex_col().items_end() } else { d.flex().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1() })
             .child(words(text).text_xs().text_color(ink))
             .children(keep)
     }
@@ -235,8 +240,32 @@ impl CommitBar {
     }
 }
 
+impl CommitBar {
+    /// What one line takes beyond the sentence: the buttons, the time and its
+    /// control, and a little of the sentence.
+    fn line_width(&self, window: &mut Window, cx: &App) -> Pixels {
+        let mut said = vec!["Roll back".to_string()];
+        if self.on_commit.is_some() {
+            said.push("Commit".into());
+        }
+        if let Some(left) = self.left.filter(|_| !self.busy) {
+            let clock = RollbackClock::new("", left);
+            said.push(if self.on_commit.is_some() { clock.if_left_open().words() } else { clock.words() });
+            said.extend(self.keep.as_ref().map(|(limit, _)| keep_words(*limit)));
+        }
+        let words = said.iter().fold(px(0.), |sum, w| sum + words_width(w, window, cx));
+        // The buttons' own room, the icon and the gaps, and 6 rem of words.
+        words + rems(12.).to_pixels(window.rem_size())
+    }
+}
+
 impl RenderOnce for CommitBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The strip takes its narrow form by itself where one line can't
+        // hold it; the card does as it is told.
+        let need = self.line_width(window, cx);
+        let (width, seen) = last_width(Self::part(&self.id, "width"), window, cx);
+        let narrow = self.narrow || !self.prompt && seen.is_some_and(|w| w < need);
         let failed = self.on_commit.is_none();
         let spoken: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
         // With its Commit or Roll back on the way, nothing is left to undo.
@@ -269,6 +298,7 @@ impl RenderOnce for CommitBar {
         let root = div()
             .id(self.id.clone())
             .test_support()
+            .on_prepaint(keep_width(width))
             .aria_label(spoken)
             .map(|d| if prompt { d } else { d.role(gpui_kit::Role::Alert) })
             .flex_none()
@@ -278,10 +308,18 @@ impl RenderOnce for CommitBar {
             let head_len = self.head.len();
             let line: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
             let sentence = StyledText::new(line).with_highlights([(0..head_len, HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })]);
-            let words_row = h_flex().min_w_0().gap_2().child(icon).child(div().min_w_0().when(!self.narrow, |d| d.truncate()).child(sentence));
+            let whole: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
+            let said = div()
+                .id(Self::part(&self.id, "sentence"))
+                .test_support()
+                .min_w_0()
+                // Cut on one line, whole on the pointer.
+                .when(!narrow, |d| d.truncate().tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx)))
+                .child(sentence);
+            let words_row = h_flex().min_w_0().gap_2().child(icon).child(said);
             let band = Band::sub_header(Self::part(&self.id, "band")).tone(tone);
             return root
-                .child(if self.narrow {
+                .child(if narrow {
                     band.child(
                         v_flex()
                             .w_full()
@@ -323,7 +361,7 @@ impl RenderOnce for CommitBar {
                             .child(words(what).text_xs().font_weight(FontWeight::MEDIUM).text_color(ink))
                     })),
             );
-        let card = if self.narrow {
+        let card = if narrow {
             v_flex().gap_2().child(text).child(buttons.w_full().justify_end())
         } else {
             h_flex().items_start().gap_3().child(text.flex_1()).child(buttons)
@@ -414,6 +452,28 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("margin").label(), Some("undone in 0:42"));
             assert_eq!(window.find("margin-keep").label(), Some("Keep open 5 min"));
+        });
+    }
+
+    /// The width of the smallest window's middle pane: everything stands
+    /// inside it, unasked.
+    #[gpui_kit::test]
+    fn in_a_narrow_pane_nothing_of_the_strip_is_cut(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 280., 400., |_, _| {
+            CommitBar::new("bar", "Not committed yet: only you can see this.", "UPDATE changed 1,204 rows in shop_production.")
+                .left(Some(Duration::from_secs(298)))
+                .keeps(FIVE, |_, _, _| {})
+                .on_roll_back(|_, _, _| {})
+                .on_commit(|_, _, _| {})
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for part in ["bar-rollback", "bar-commit", "bar-clock", "bar-clock-keep", "bar-sentence"] {
+                let at = window.find(part).bounds();
+                assert!(at.left() >= px(0.) && at.right() <= px(280.5), "{part} inside the pane: {at:?}");
+            }
+            let (keep, commit) = (window.find("bar-clock-keep").bounds(), window.find("bar-commit").bounds());
+            assert!(keep.top() >= commit.bottom(), "the time goes under the buttons: {keep:?} {commit:?}");
         });
     }
 

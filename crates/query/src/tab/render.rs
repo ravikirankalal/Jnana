@@ -8,6 +8,7 @@
 
 use super::*;
 use gpui_kit::AnyElement;
+use gpui_kit::base::ElementExt as _;
 use jnana_ui::system::BottomLine;
 
 impl QueryTab {
@@ -207,6 +208,12 @@ impl QueryTab {
         let gutter = self.render_gutter(window, cx);
         let ghost = self.render_ghost(window, cx);
         let suggestion_list = self.render_suggestion_list(window, cx);
+        // Narrow, the note after a run takes a row under the code instead of
+        // floating over it.
+        let note = self.render_name_note(cx);
+        let narrow = self.editor_narrow;
+        let (over, under) = if narrow { (None, note) } else { (note, None) };
+        let measured = cx.entity().downgrade();
         let editor = v_flex()
             .size_full()
             .children(self.render_merge_note(cx))
@@ -237,8 +244,21 @@ impl QueryTab {
                 .children(ghost)
                 .children(suggestion_list)
                 // The note after a run floats over the editor's top right.
-                .children(self.render_name_note(cx)),
-            );
+                .children(over)
+                .on_prepaint(move |bounds, window, cx| {
+                    let now = bounds.size.width < rems(names_ui::FLOATS_FROM).to_pixels(window.rem_size());
+                    if now != narrow {
+                        let measured = measured.clone();
+                        window.defer(cx, move |_, cx| {
+                            _ = measured.update(cx, |tab, cx| {
+                                tab.editor_narrow = now;
+                                cx.notify();
+                            });
+                        });
+                    }
+                }),
+            )
+            .children(under);
         let layout = PaneLayout::global(cx);
         let dock = layout.output_dock();
         let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));
