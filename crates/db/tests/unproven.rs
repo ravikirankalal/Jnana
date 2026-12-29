@@ -3,29 +3,80 @@
 //! Not here: the refusal and the card (`live.rs`, the app's tests).
 
 use jnana_db::Engine;
-use jnana_db::unproven::{UserCode, names_to_look_up, why_not_a_read};
+use jnana_db::unproven::{Judgement, Object, Opaque, Reference, Unit, UserCode, Walk, judge, words};
 
 fn code(owner: &str, name: &str, kind: &str) -> UserCode {
-    UserCode { owner: owner.into(), name: name.into(), kind: kind.into(), synonym_for: None }
+    UserCode { owner: owner.into(), name: name.into(), kind: kind.into(), target: None }
 }
 
-fn oracle(stmt: &str, found: &[UserCode]) -> Option<String> {
-    why_not_a_read(stmt, Engine::Oracle, "APP", found)
+fn object(name: &str, kind: &str) -> Object {
+    Object { owner: "APP".into(), name: name.into(), kind: kind.into() }
+}
+
+fn unit(name: &str, kind: &str, text: &str) -> Unit {
+    Unit { owner: "APP".into(), name: name.into(), kind: kind.into(), text: text.into() }
+}
+
+/// Walks `root` with nothing below it but what its `units` name.
+fn walked(root: Object, units: &[Unit], catalog: &[UserCode], references: &[Reference]) -> Option<Opaque> {
+    let mut walk = Walk::new(root);
+    while let Some(batch) = walk.next_batch() {
+        let objects = walk.expand(batch, references);
+        walk.read(&objects, units, catalog);
+    }
+    walk.verdict()
+}
+
+fn oracle(stmt: &str, catalog: &[UserCode]) -> Judgement {
+    judge(stmt, Engine::Oracle, "APP", catalog)
 }
 
 #[test]
-fn a_users_function_is_not_proven_to_read_however_it_is_called() {
-    let found = [code("APP", "F", "FUNCTION"), code("APP", "PKG", "PACKAGE"), code("OTHER", "G", "FUNCTION")];
+fn a_users_code_is_looked_at_however_it_is_called() {
+    let catalog = [code("APP", "F", "FUNCTION"), code("APP", "PKG", "PACKAGE"), code("OTHER", "G", "FUNCTION")];
     for stmt in ["SELECT f() FROM dual", "SELECT f FROM dual", "SELECT app.f() FROM dual", "SELECT pkg.run(1) FROM dual", "SELECT * FROM TABLE(pkg.rows())", "SELECT other.g FROM dual"] {
-        let why = oracle(stmt, &found).unwrap_or_else(|| panic!("{stmt}"));
-        assert!(why.contains("may change data: Oracle runs functions with their own transactions"), "{why}");
+        assert!(matches!(oracle(stmt, &catalog), Judgement::Look(_)), "{stmt}");
     }
-    // Another schema's function is not what a bare name calls, and a column
-    // or a built-in is none.
-    for stmt in ["SELECT g FROM dual", "SELECT nvl(a, 0), count(*) FROM t", "SELECT t.f FROM t"] {
-        assert_eq!(oracle(stmt, &found), None, "{stmt}");
+    // Another schema's function is not what a bare name calls, and a column,
+    // a built-in or a table tab's own SELECT names nothing.
+    for stmt in ["SELECT g FROM dual", "SELECT nvl(a, 0), count(*) FROM t", "SELECT t.f FROM t", "SELECT * FROM app.orders"] {
+        assert_eq!(oracle(stmt, &catalog), Judgement::Read, "{stmt}");
     }
-    assert!(names_to_look_up("SELECT app.f FROM dual", Engine::Oracle).contains(&"F".to_string()));
+}
+
+#[test]
+fn code_that_is_seen_and_plain_is_a_read() {
+    let catalog = [code("APP", "F", "FUNCTION"), code("APP", "H", "FUNCTION")];
+    let units = [
+        unit("F", "FUNCTION", "FUNCTION f(n NUMBER) RETURN VARCHAR2 IS BEGIN dbms_output.put_line('x'); RETURN h || TO_CHAR(n); END;"),
+        unit("H", "FUNCTION", "FUNCTION h RETURN VARCHAR2 IS BEGIN RETURN dbms_lob.substr('a', 1); END; -- EXECUTE IMMEDIATE"),
+    ];
+    assert_eq!(walked(object("F", "FUNCTION"), &units, &catalog, &[]), None);
+    let view_refs = [];
+    assert_eq!(walked(object("V", "VIEW"), &[], &catalog, &view_refs), None);
+}
+
+#[test]
+fn code_that_could_change_something_says_why() {
+    let catalog = [code("APP", "F", "FUNCTION"), code("APP", "H", "FUNCTION")];
+    let why = |body: &str| {
+        let units = [unit("F", "FUNCTION", body), unit("H", "FUNCTION", "FUNCTION h RETURN NUMBER IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN RETURN 1; END;")];
+        walked(object("F", "FUNCTION"), &units, &catalog, &[]).map(|o| words("f", &o))
+    };
+    // Its own, or something it calls.
+    assert_eq!(why("FUNCTION f RETURN NUMBER IS BEGIN RETURN h; END;").unwrap(), "f commits by itself, which read-only doesn’t stop.");
+    for (body, said) in [
+        ("FUNCTION f wrapped a000000 1 abcd", "wrapped"),
+        ("FUNCTION f RETURN NUMBER IS BEGIN EXECUTE IMMEDIATE 'x'; RETURN 1; END;", "builds statements"),
+        ("FUNCTION f RETURN NUMBER AS LANGUAGE JAVA NAME 'A.b() return int';", "isn’t PL/SQL"),
+        ("FUNCTION f RETURN NUMBER IS n NUMBER; BEGIN SELECT a INTO n FROM t@far; RETURN n; END;", "database link"),
+        ("FUNCTION f RETURN VARCHAR2 IS BEGIN RETURN utl_http.request('x'); END;", "utl_http.request"),
+    ] {
+        let why = why(body).unwrap_or_else(|| panic!("{body}"));
+        assert!(why.starts_with("Jnana can’t see what f does (") && why.contains(said), "{why}");
+    }
+    // No source the session may see.
+    assert!(matches!(walked(object("F", "FUNCTION"), &[], &catalog, &[]), Some(Opaque::Unseen(_))));
 }
 
 #[test]
@@ -38,19 +89,20 @@ fn oracle_statements_that_change_something_need_no_lookup() {
         "SELECT sys.dbms_xmlgen.getxml('select 1 from dual') FROM dual",
         "SELECT f@remote(1) FROM dual",
     ] {
-        assert!(oracle(stmt, &[]).is_some(), "{stmt}");
+        assert!(matches!(oracle(stmt, &[]), Judgement::Write(_)), "{stmt}");
     }
     for stmt in ["SELECT dbms_lob.substr(body, 10) FROM t", "SELECT dbms_metadata.get_ddl('TABLE', 'T') FROM dual", "SELECT dbms_random.value FROM dual", "SELECT a(+) FROM t"] {
-        assert_eq!(oracle(stmt, &[]), None, "{stmt}");
+        assert_eq!(oracle(stmt, &[]), Judgement::Read, "{stmt}");
     }
 }
 
 #[test]
 fn postgresql_functions_that_act_outside_the_transaction_are_named() {
     for stmt in ["SELECT dblink_exec('dbname=x', 'DELETE FROM t')", "SELECT pg_terminate_backend(1)"] {
-        assert!(why_not_a_read(stmt, Engine::Postgres, "", &[]).is_some(), "{stmt}");
+        assert!(matches!(judge(stmt, Engine::Postgres, "", &[]), Judgement::Write(_)), "{stmt}");
     }
-    let found = [code("", "py_delete", "FUNCTION")];
-    assert!(why_not_a_read("SELECT public.py_delete()", Engine::Postgres, "", &found).is_some());
-    assert_eq!(why_not_a_read("SELECT py_delete FROM t", Engine::Postgres, "", &found), None);
+    let catalog = [code("", "py_delete", "plpython3u")];
+    let Judgement::Write(why) = judge("SELECT public.py_delete()", Engine::Postgres, "", &catalog) else { panic!("a read") };
+    assert_eq!(why, "Jnana can’t see what public.py_delete does (it is written in plpython3u), so it may change data.");
+    assert_eq!(judge("SELECT py_delete FROM t", Engine::Postgres, "", &catalog), Judgement::Read);
 }

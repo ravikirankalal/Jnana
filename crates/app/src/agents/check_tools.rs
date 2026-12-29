@@ -16,7 +16,7 @@ pub const TOOLS: [&str; 1] = ["check"];
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Option<Res> {
     Some(match tool {
-        "check" => check(client, args, t, cx),
+        "check" => check(client, args, t, cx).await,
         _ => return None,
     })
 }
@@ -291,7 +291,78 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
     })
 }
 
-fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Res {
+/// A statement that reads by its words and calls what can't be proven to
+/// only read is no "nothing": judged as its run will judge it, in the same
+/// words (`jnana_db::unproven`).
+async fn unproven(statements: &mut [Value], rules: Rules, client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Result<(), AgentError> {
+    let reads: Vec<String> = statements
+        .iter()
+        .filter(|s| s["allowed"] == json!(true) && s["kind"] == json!("read"))
+        .filter_map(|s| s["sql"].as_str().map(str::to_string))
+        .collect();
+    if reads.is_empty() {
+        return Ok(());
+    }
+    let (connection, schema) = match str_arg(args, "connection") {
+        Some(arg) => {
+            let arg = arg.to_string();
+            let id = cx.update(|cx| resolve_connection(&arg, cx))?.0.id;
+            (cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).connection(id)), None)
+        }
+        None => {
+            let tab = readable_terminal(client, args, t, cx)?;
+            cx.update(|cx| {
+                let tab = tab.read(cx);
+                let connection = jnana_connections::ConnectionRegistry::global(cx).read(cx).connection(tab.connection());
+                (connection, tab.session().and_then(|s| s.current_schema()))
+            })
+        }
+    };
+    let found: Vec<(String, String)> = match connection {
+        Some(connection) => jnana_ui::on_tokio(cx, async move { connection.unproven_writes(&reads, schema.as_deref()).await })
+            .await
+            .into_iter()
+            .map(|hidden| (hidden.statement, hidden.why))
+            .collect(),
+        // Nothing to ask the server yet: what the words alone decide, and a
+        // note where only the server knows.
+        None => {
+            if rules.engine != Engine::MySql {
+                for s in statements.iter_mut().filter(|s| s["kind"] == json!("read") && s["sql"].as_str().is_some_and(|sql| sql.contains('('))) {
+                    s["note"] = json!("Not connected yet: if it calls a function of the database's own users, running it may ask or refuse.");
+                }
+            }
+            reads
+                .iter()
+                .filter_map(|sql| match jnana_db::unproven::judge(sql, rules.engine, "", &[]) {
+                    jnana_db::unproven::Judgement::Write(why) => Some((sql.clone(), why)),
+                    _ => None,
+                })
+                .collect()
+        }
+    };
+    for s in statements.iter_mut() {
+        let Some((_, why)) = found.iter().find(|(sql, _)| s["sql"].as_str() == Some(sql)) else { continue };
+        match rules.access {
+            AgentAccess::ReadOnly => {
+                s["allowed"] = json!(false);
+                s["needs"] = json!("ask_to_run");
+                s["code"] = json!(Code::ReadOnly.word());
+                s["why"] = json!(format!("this connection is read only: your writes are refused here (ask_to_run only if you want the user to run it). {why}"));
+            }
+            AgentAccess::AskWrites if rules.always_writes => {
+                s["why"] = json!(format!("{why} It runs at once: the user always allows your writes here."));
+            }
+            AgentAccess::AskWrites => {
+                s["needs"] = json!("approval");
+                s["why"] = json!(format!("{why} It waits for the user's Allow."));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Res {
     let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
     // As statements of a file (run_file): that file's connection.
     let in_file = args.get("file").is_some_and(|f| !f.is_null());
@@ -303,6 +374,7 @@ fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp
     }
     let rules = rules_of(client, &args, t, cx)?;
     let mut statements = check_sql(&args, &sql, rules)?;
+    unproven(&mut statements, rules, client, &args, t, cx).await?;
     if in_file {
         for s in &mut statements {
             // Under Always allow writes a file's writes run as any write.

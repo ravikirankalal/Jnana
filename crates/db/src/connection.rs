@@ -14,6 +14,18 @@ use crate::unproven;
 // The connection
 // ---------------------------------------------------------------------------
 
+/// The user's code and what each object was seen to do, until a refresh.
+#[derive(Default)]
+pub(crate) struct CodeCache {
+    catalog: Option<Arc<Vec<unproven::UserCode>>>,
+    verdicts: std::collections::HashMap<(String, String), Option<unproven::Opaque>>,
+}
+
+/// A dictionary row's column, empty when null.
+fn cell(row: &[Option<String>], at: usize) -> String {
+    row.get(at).cloned().flatten().unwrap_or_default()
+}
+
 /// What every session and lane of a connection shares.
 pub(crate) struct Shared {
     pub profile: ConnectionProfile,
@@ -36,6 +48,7 @@ pub(crate) struct Shared {
     pub fanout: Fanout,
     pub clock: Arc<dyn Clock>,
     pub meta: meta::MetaScheduler,
+    pub(crate) code: parking_lot::Mutex<CodeCache>,
     /// The open sessions, for lookups from inside (the connection owns them).
     pub(crate) registry: parking_lot::RwLock<Vec<std::sync::Weak<UserSession>>>,
     /// The query connection pool (see [`pool`]).
@@ -253,19 +266,12 @@ impl Shared {
         });
         let mut out = Vec::new();
         for statement in statements {
-            let names = unproven::names_to_look_up(statement, engine);
-            let mut found = Vec::new();
-            let mut failed = None;
-            // Oracle takes 1000 values in a list.
-            for chunk in names.chunks(900) {
-                match self.user_code(unproven::lookup_sql(engine, chunk)).await {
-                    Ok(rows) => found.extend(rows),
-                    Err(e) => failed = Some(e),
-                }
+            if crate::safety::classify(statement, engine) != StatementClass::Read {
+                continue;
             }
-            let why = match failed {
-                Some(e) => Some(format!("Jnana couldn’t check what this statement calls ({e}), so it may change data.")),
-                None => unproven::why_not_a_read(statement, engine, &schema, &found),
+            let why = match self.why_not_a_read(statement, &schema).await {
+                Ok(why) => why,
+                Err(e) => Some(format!("Jnana couldn’t check what this statement calls ({e}), so it may change data.")),
             };
             if let Some(why) = why {
                 out.push(unproven::HiddenWrite { statement: statement.clone(), why });
@@ -274,7 +280,98 @@ impl Shared {
         out
     }
 
-    async fn user_code(&self, sql: String) -> Result<Vec<unproven::UserCode>, meta::MetaError> {
+    async fn why_not_a_read(&self, statement: &str, schema: &str) -> Result<Option<String>, meta::MetaError> {
+        let engine = self.profile.engine;
+        // What its words alone decide asks nothing.
+        if let unproven::Judgement::Write(why) = unproven::judge(statement, engine, schema, &[]) {
+            return Ok(Some(why));
+        }
+        if engine == Engine::MySql {
+            return Ok(None);
+        }
+        let catalog = self.user_catalog().await?;
+        let reached = match unproven::judge(statement, engine, schema, &catalog) {
+            unproven::Judgement::Read => return Ok(None),
+            unproven::Judgement::Write(why) => return Ok(Some(why)),
+            unproven::Judgement::Look(reached) => reached,
+        };
+        for call in reached {
+            let key = (call.object.owner.clone(), call.object.name.clone());
+            let known = self.code.lock().verdicts.get(&key).cloned();
+            let verdict = match known {
+                Some(verdict) => verdict,
+                None => {
+                    let verdict = self.follow(call.object, &catalog).await?;
+                    self.code.lock().verdicts.insert(key, verdict.clone());
+                    verdict
+                }
+            };
+            if let Some(opaque) = verdict {
+                return Ok(Some(unproven::words(&call.written, &opaque)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The user's code, read once until a refresh.
+    async fn user_catalog(&self) -> Result<Arc<Vec<unproven::UserCode>>, meta::MetaError> {
+        if let Some(catalog) = self.code.lock().catalog.clone() {
+            return Ok(catalog);
+        }
+        let rows = self.dictionary(unproven::catalog_sql(self.profile.engine)).await?;
+        let mut found: Vec<unproven::UserCode> = rows
+            .iter()
+            .map(|r| unproven::UserCode {
+                owner: cell(r, 0),
+                name: cell(r, 1),
+                kind: cell(r, 2),
+                target: r.get(3).cloned().flatten().zip(r.get(4).cloned().flatten()),
+            })
+            .collect();
+        // A synonym for a view counts where the view calls something.
+        let views: std::collections::HashSet<(String, String)> = found
+            .iter()
+            .filter(|c| c.kind == "VIEW" && c.target.is_none())
+            .map(|c| (c.owner.clone(), c.name.clone()))
+            .collect();
+        found.retain(|c| c.kind != "VIEW" || c.target.as_ref().is_none_or(|t| views.contains(t)));
+        let catalog = Arc::new(found);
+        self.code.lock().catalog = Some(catalog.clone());
+        Ok(catalog)
+    }
+
+    /// What `root` reaches, all levels, and whether all of it only reads.
+    async fn follow(&self, root: unproven::Object, catalog: &[unproven::UserCode]) -> Result<Option<unproven::Opaque>, meta::MetaError> {
+        let mut walk = unproven::Walk::new(root);
+        while let Some(batch) = walk.next_batch() {
+            let references: Vec<unproven::Reference> = self
+                .dictionary(unproven::references_sql(&batch))
+                .await?
+                .iter()
+                .map(|r| unproven::Reference {
+                    from: cell(r, 0),
+                    owner: cell(r, 1),
+                    name: cell(r, 2),
+                    kind: cell(r, 3),
+                    link: !cell(r, 4).is_empty(),
+                    supplied: cell(r, 5) == "Y",
+                })
+                .collect();
+            let objects = walk.expand(batch, &references);
+            let mut units: Vec<unproven::Unit> = Vec::new();
+            for line in self.dictionary(unproven::source_sql(&objects)).await?.iter() {
+                let (owner, name, kind, text) = (cell(line, 0), cell(line, 1), cell(line, 2), cell(line, 3));
+                match units.last_mut().filter(|u| u.owner == owner && u.name == name && u.kind == kind) {
+                    Some(unit) => unit.text.push_str(&text),
+                    None => units.push(unproven::Unit { owner, name, kind, text }),
+                }
+            }
+            walk.read(&objects, &units, catalog);
+        }
+        Ok(walk.verdict())
+    }
+
+    async fn dictionary(&self, sql: String) -> Result<Arc<Vec<Vec<Option<String>>>>, meta::MetaError> {
         let tracer = self.tracer.clone();
         let key = meta::MetaKey::Calls(sql.clone());
         let work: meta::JobFn = Arc::new(move |b| {
@@ -292,19 +389,7 @@ impl Shared {
             meta::MetaOutput::Rows(rows) => Some(rows),
             _ => None,
         };
-        let rows = self.meta.submit(key, MetaRequest::now(None), work, map).await?;
-        Ok(rows
-            .iter()
-            .map(|r| {
-                let at = |i: usize| r.get(i).cloned().flatten();
-                unproven::UserCode {
-                    owner: at(0).unwrap_or_default(),
-                    name: at(1).unwrap_or_default(),
-                    kind: at(2).unwrap_or_default(),
-                    synonym_for: at(3),
-                }
-            })
-            .collect())
+        self.meta.submit(key, MetaRequest::now(None), work, map).await
     }
 
     pub(crate) async fn oracle_explain(&self, stmt: &str, schema: Option<String>) -> Result<Arc<Plan>, meta::MetaError> {
@@ -467,6 +552,7 @@ impl Connection {
             fanout: Fanout::default(),
             clock: Arc::new(SystemClock),
             meta: meta::MetaScheduler::new(meta_opener(weak.clone()), ui_tracer, ui_label, Some(ui_state(weak.clone()))),
+            code: Default::default(),
             registry: Default::default(),
             pool: Mutex::new(pool::PoolState::new(pool::PoolCore::new(limit))),
             ui: Mutex::new(UiConnection::default()),
@@ -944,6 +1030,10 @@ impl Connection {
 
     /// Tables, views and materialized views outside system schemas.
     pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
+        // A Refresh (and the reload after DDL) forgets what code was seen to do.
+        if r.fresh {
+            *self.shared.code.lock() = Default::default();
+        }
         self.submit(
             meta::MetaKey::Objects,
             r,
