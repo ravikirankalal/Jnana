@@ -120,8 +120,21 @@ impl Dialect for OraDialect {
             if v.is_empty() && let Some(empty) = empty_lob(type_name) {
                 return empty.into();
             }
-            if v.len() > LITERAL_BYTES && let Some(of) = text_lob(type_name) {
-                return pieces(v, |piece| format!("{of}({})", self.quote_literal(piece, style)));
+            let base = base_name(type_name);
+            if !v.is_empty() && matches!(base.as_str(), "NVARCHAR2" | "NCHAR" | "NCLOB") {
+                return national(v, base == "NCLOB");
+            }
+            if v.len() > LITERAL_BYTES {
+                // Too long for one literal: joined from pieces as a CLOB,
+                // which these types are made from.
+                let clob = || pieces(v, |piece| format!("TO_CLOB({})", self.quote_literal(piece, style)));
+                match base.as_str() {
+                    "CLOB" => return clob(),
+                    "JSON" => return format!("JSON({})", clob()),
+                    "XMLTYPE" | "SYS.XMLTYPE" => return format!("XMLTYPE({})", clob()),
+                    "VECTOR" => return format!("TO_VECTOR({})", clob()),
+                    _ => {}
+                }
             }
             if let Some((moment, region)) = in_region(type_name, v) {
                 return format!("FROM_TZ(TIMESTAMP {}, 'UTC') AT TIME ZONE '{region}'", self.quote_literal(moment, style));
@@ -329,13 +342,65 @@ fn in_region<'a>(type_name: &str, v: &'a str) -> Option<(&'a str, &'a str)> {
 /// The most bytes one quoted literal holds (without extended string sizes).
 const LITERAL_BYTES: usize = 4000;
 
-/// What turns a literal into a piece of a text LOB of type `type_name`.
-fn text_lob(type_name: &str) -> Option<&'static str> {
-    match type_name.to_ascii_uppercase().as_str() {
-        "CLOB" => Some("TO_CLOB"),
-        "NCLOB" => Some("TO_NCLOB"),
-        _ => None,
+/// The most UTF-16 units one literal of the national character set holds.
+const NATIONAL_UNITS: usize = 2000;
+
+/// A type's name without its size, in capitals.
+fn base_name(type_name: &str) -> String {
+    type_name.split('(').next().unwrap_or(type_name).trim().to_ascii_uppercase()
+}
+
+/// A value of the national character set, so that the database's own set,
+/// which a plain or `N'…'` literal passes through, can't replace a letter:
+/// `N'…'` for ASCII, else `UNISTR` with every other character as the UTF-16
+/// units `\XXXX` names (and a backslash doubled). In pieces each within one
+/// literal's limits, joined (`lob`: as NCLOBs).
+fn national(v: &str, lob: bool) -> String {
+    let mut parts = Vec::new();
+    let (mut text, mut plain, mut bytes, mut units) = (String::new(), true, 0, 0);
+    for c in v.chars() {
+        let (size, wide) = match c {
+            '\\' => (2, 1),
+            c if c.is_ascii() => (1, 1),
+            c => (5 * c.len_utf16(), c.len_utf16()),
+        };
+        if bytes + size > LITERAL_BYTES || units + wide > NATIONAL_UNITS {
+            parts.push((std::mem::take(&mut text), plain));
+            (plain, bytes, units) = (true, 0, 0);
+        }
+        plain &= c.is_ascii();
+        (bytes, units) = (bytes + size, units + wide);
+        text.push(c);
     }
+    parts.push((text, plain));
+    let many = parts.len() > 1;
+    let written: Vec<String> = parts
+        .into_iter()
+        .map(|(part, plain)| {
+            let literal = if plain { format!("N{}", single_quoted(&part, false)) } else { unistr(&part) };
+            if lob && many { format!("TO_NCLOB({literal})") } else { literal }
+        })
+        .collect();
+    written.join(" || ")
+}
+
+/// `UNISTR('…')` of `v`.
+fn unistr(v: &str) -> String {
+    let mut out = String::from("UNISTR('");
+    for c in v.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("''"),
+            c if c.is_ascii() => out.push(c),
+            c => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\{unit:04X}"));
+                }
+            }
+        }
+    }
+    out.push_str("')");
+    out
 }
 
 /// `v` cut into pieces one literal each can hold, between characters, each

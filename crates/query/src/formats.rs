@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use jnana_db::sql::{is_negative_zero, literal_in, quote_ident};
+use jnana_db::sql::{is_negative_zero, literal_in, no_literal, quote_ident};
 use jnana_db::{Column, Engine, LiteralStyle, ValueKind};
 
 use crate::logic::{csv_field, tsv_field};
@@ -221,11 +221,10 @@ impl ResultRows {
         self.rows().map(|row| self.unshown_in(row)).sum()
     }
 
-    /// Whether a value of the row fits no statement: an Oracle BLOB past one
-    /// literal's 4000 hex digits, which nothing can join to the next.
+    /// Whether a value of the row fits no statement ([`no_literal`]).
     fn unwritable_in(&self, row: &[Option<Box<str>>]) -> bool {
-        self.engine == Some(Engine::Oracle)
-            && row.iter().zip(&self.columns).any(|(v, c)| c.type_name.eq_ignore_ascii_case("BLOB") && v.as_ref().is_some_and(|v| v.len() > 4000))
+        let Some(engine) = self.engine else { return false };
+        row.iter().zip(&self.columns).any(|(v, c)| v.as_ref().is_some_and(|v| no_literal(engine, &c.type_name, v)))
     }
 
     /// The rows an INSERT leaves out: it would write a marker as the value,
@@ -400,7 +399,7 @@ impl ResultRows {
         let left = self.left_out();
         if left > 0 {
             let (n, were, they) = if left == 1 { ("1 row".to_string(), "was", "it") } else { (format!("{left} rows"), "were", "them") };
-            lines.push(format!("-- {n} {were} left out: a value in {they} could not be shown, or is too long for a statement (an Oracle BLOB over 2,000 bytes), so nothing here writes {they}."));
+            lines.push(format!("-- {n} {were} left out: a value in {they} could not be shown, or is too long for a statement (an Oracle BLOB or RAW over 2,000 bytes, a LONG over 4,000), so nothing here writes {they}."));
         }
         if engine.is_some_and(|e| !e.capabilities().multi_row_insert) {
             lines.extend(rows.into_iter().map(|row| format!("{head} {};", tuple(row))));
@@ -807,6 +806,43 @@ mod tests {
         let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0])).with_source(Some("T".into()), Engine::Oracle);
         let sql = rows.render(TextFormat::SqlInsert, &opts());
         assert_eq!(sql, "INSERT INTO T (D, B, C) VALUES (TO_DATE('-0044-03-15 00:00:00', 'SYYYY-MM-DD HH24:MI:SS'), EMPTY_BLOB(), EMPTY_CLOB());");
+    }
+
+    /// National text is written so that the database's own character set
+    /// can't replace a letter of it, in pieces when one literal can't hold it.
+    #[test]
+    fn oracle_inserts_write_national_text_by_its_code_units() {
+        let one = |ty: &str, value: String| {
+            ResultRows::new(vec![Column::new("V", ty)], Arc::new(vec![Some(value.into())]), Arc::new(vec![0]))
+                .with_source(Some("T".into()), Engine::Oracle)
+                .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() })
+        };
+        assert_eq!(one("NVARCHAR2", "it's".into()), "INSERT INTO T VALUES (N'it''s');");
+        assert_eq!(one("NCHAR", "a\\é'😀".into()), "INSERT INTO T VALUES (UNISTR('a\\\\\\00E9''\\D83D\\DE00'));");
+        // 2,500 characters: more than one literal of the national set holds.
+        let long = one("NCLOB", "x".repeat(2500));
+        assert_eq!(long, format!("INSERT INTO T VALUES (TO_NCLOB(N'{}') || TO_NCLOB(N'{}'));", "x".repeat(2000), "x".repeat(500)));
+        // 900 letters outside ASCII: 4,500 characters of escapes.
+        assert_eq!(one("NCLOB", "é".repeat(900)).matches("TO_NCLOB(UNISTR('").count(), 2);
+    }
+
+    /// JSON, XML and a vector past one literal are made from CLOB pieces; a
+    /// RAW or LONG can't be, so its row is left out and said.
+    #[test]
+    fn oracle_inserts_join_long_values_or_leave_the_row_out() {
+        let rows = |ty: &str, value: String| {
+            ResultRows::new(vec![Column::new("V", ty)], Arc::new(vec![Some(value.into())]), Arc::new(vec![0]))
+                .with_source(Some("T".into()), Engine::Oracle)
+        };
+        for (ty, made) in [("JSON", "JSON("), ("XMLTYPE", "XMLTYPE("), ("VECTOR", "TO_VECTOR(")] {
+            let sql = rows(ty, "1".repeat(4001)).render(TextFormat::SqlInsert, &opts());
+            assert!(sql.contains(&format!("VALUES ({made}TO_CLOB('1")) && sql.contains("') || TO_CLOB('1'))"), "{ty}: {sql}");
+        }
+        for ty in ["RAW", "LONG", "LONG RAW", "BLOB"] {
+            let rows = rows(ty, "AB".repeat(2001));
+            assert!(rows.render(TextFormat::SqlInsert, &opts()).starts_with("-- 1 row was left out:"), "{ty}");
+            assert_eq!(rows.not_shown(TextFormat::SqlInsert).as_deref(), Some("1 row left out"), "{ty}");
+        }
     }
 
     #[test]

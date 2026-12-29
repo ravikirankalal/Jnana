@@ -155,14 +155,15 @@ impl Table {
         let ident = |c: &str| if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') && !c.is_empty() { c.to_string() } else { format!("\"{}\"", c.replace('"', "\"\"")) };
         let cols = self.columns.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ");
         // A row holding a stand-in gets no INSERT: it would write its words.
-        // Nor one with an Oracle BLOB past what a literal holds.
-        let long_blob = |i: usize| {
-            self.engine == Some(jnana_db::Engine::Oracle)
-                && self.rows.get(i).is_some_and(|row| {
-                    row.iter().zip(&self.types).any(|(v, t)| t.eq_ignore_ascii_case("BLOB") && v.as_ref().is_some_and(|v| v.len() > 4000))
+        // Nor one with a value no statement can hold.
+        let too_long = |i: usize| {
+            self.engine.is_some_and(|engine| {
+                self.rows.get(i).is_some_and(|row| {
+                    row.iter().zip(&self.types).any(|(v, t)| v.as_ref().is_some_and(|v| jnana_db::sql::no_literal(engine, t, v)))
                 })
+            })
         };
-        let whole = |i: usize| !self.stand_ins.iter().any(|(row, _)| *row == i) && !long_blob(i);
+        let whole = |i: usize| !self.stand_ins.iter().any(|(row, _)| *row == i) && !too_long(i);
         let left = self.rows.len() - (0..self.rows.len()).filter(|i| whole(*i)).count();
         let note = (left > 0).then(|| {
             format!("-- {left} row{} left out: a value could not be shown, or is too long for a statement.", if left == 1 { " was" } else { "s were" })

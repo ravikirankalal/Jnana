@@ -534,6 +534,17 @@ pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
     literal_in(engine, type_name, value, LiteralStyle::default())
 }
 
+/// Whether no statement can hold this value, so a SQL export leaves its row
+/// out and says so: an Oracle BLOB or RAW of more than 2,000 bytes (4,000 hex
+/// digits), or a LONG of more than 4,000 bytes. Nothing joins pieces of them
+/// that loads everywhere.
+pub fn no_literal(engine: Engine, type_name: &str, value: &str) -> bool {
+    let base = type_name.split('(').next().unwrap_or(type_name).trim();
+    engine == Engine::Oracle
+        && value.len() > 4000
+        && ["BLOB", "RAW", "LONG", "LONG RAW"].iter().any(|t| base.eq_ignore_ascii_case(t))
+}
+
 /// [`literal`] as the session of `style` reads it.
 pub fn literal_in(engine: Engine, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
     engine.dialect().literal(type_name, value, style)
