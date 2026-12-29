@@ -598,7 +598,14 @@ pub fn load(cx: &App) -> Option<SavedSession> {
 
 /// Everything the window last saved, remembered connections included.
 pub fn load_file(cx: &App) -> Option<SessionFile> {
-    let text = std::fs::read_to_string(path(cx)?).ok()?;
+    let path = path(cx)?;
+    let bytes = std::fs::read(&path);
+    let whole = match &bytes {
+        Ok(bytes) => reads_whole(bytes),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    jnana_db::files::note_read(&path, whole);
+    let text = String::from_utf8_lossy(&bytes.ok()?).into_owned();
     let mut file = SessionFile::parse(&text);
     // Phase 15c: a record saved before a merge finds the kept connection.
     if let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) {
@@ -699,10 +706,23 @@ pub mod drafts {
     }
 }
 
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("txt.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, path)
+/// Whether every line of `session.txt` is one this version reads.
+pub fn reads_whole(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    text.lines().filter(|line| !line.trim().is_empty()).all(|line| {
+        let Some((kind, rest)) = line.split_once(' ') else { return false };
+        match kind {
+            "front" | "connection" | "remembered" | "front_tab" | "panels" | "history" => true,
+            "file" | "draft" | "table" | "terminal" | "schema" | "edit" => {
+                rest.split_once(' ').is_some_and(|(_, value)| parse_tab(kind, value).is_some())
+            }
+            _ => false,
+        }
+    })
+}
+
+fn write(path: &Path, text: &str) -> anyhow::Result<()> {
+    jnana_db::files::save(path, reads_whole, || jnana_db::files::replace(path, text.as_bytes()))
 }
 
 #[cfg(test)]

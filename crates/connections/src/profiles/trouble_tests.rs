@@ -167,6 +167,17 @@ fn a_hidden_copy_stays_hidden_in_the_next_run(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_groups_file_with_an_unknown_line_is_copied_before_it_is_replaced(cx: &mut TestAppContext) {
+    let dir = folder();
+    let old = "group kept\ncolour kept red\n";
+    std::fs::write(dir.join("groups.txt"), old).expect("written");
+    let profiles = start(&dir, cx);
+    cx.update(|cx| profiles.update(cx, |s, cx| s.add_group("new", cx)));
+    assert_eq!(std::fs::read_to_string(dir.join("groups-unreadable.txt")).expect("the copy"), old);
+    assert_eq!(std::fs::read_to_string(dir.join("groups.txt")).expect("the file"), "group kept\ngroup new\n");
+}
+
+#[gpui_kit::test]
 fn hidden_unread_entries_come_back_next_run(cx: &mut TestAppContext) {
     let dir = folder();
     write(&dir, &[unreadable(&named("Billing"))]);

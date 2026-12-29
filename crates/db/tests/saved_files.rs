@@ -1,0 +1,99 @@
+//! A saved file that can't be read is never emptied by the next save: what
+//! reads is kept, and a copy stands beside it first. Throwaway folders and
+//! made-up entries.
+//!
+//! Not here: `connections.json` (`connections_file.rs`).
+
+use std::path::PathBuf;
+
+use jnana_db::files::{self, FileWhy};
+use jnana_db::store::PasswordStorage;
+use jnana_db::{Preferences, Store};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn folder() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("jnana-saved-files-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    dir
+}
+
+fn store(dir: &PathBuf) -> Store {
+    Store::at(dir).with_password_storage(PasswordStorage::File)
+}
+
+fn read(path: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).expect("the file")).expect("json")
+}
+
+#[test]
+fn one_bad_favorite_costs_neither_the_others_nor_itself() {
+    let dir = folder();
+    let store = store(&dir);
+    let path = store.favorites_path();
+    let favorite = |name: &str, kind: &str| json!({ "connection": Uuid::nil(), "schema": "s", "name": name, "kind": kind });
+    let old = json!({ "favorites": [favorite("first", "table"), favorite("odd", "made-up-kind"), favorite("last", "view")] });
+    std::fs::write(&path, old.to_string()).expect("written");
+
+    let favorites = store.load_favorites().expect("what reads");
+    assert!(files::news_of(&path).is_some_and(|n| n.unread && n.kept.is_none()));
+    store.save_favorites(&favorites).expect("saved");
+
+    let written = read(&path);
+    let names: Vec<&str> = written["favorites"].as_array().expect("a list").iter().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(names, ["first", "last"]);
+    assert_eq!(read(&dir.join("favorites-unreadable.json")), old);
+    let news = files::news_of(&path).expect("still told");
+    assert_eq!((news.unread, news.kept.as_deref()), (false, Some("favorites-unreadable.json")));
+}
+
+#[test]
+fn one_bad_preference_leaves_the_others() {
+    let dir = folder();
+    let store = store(&dir);
+    let path = store.preferences_path();
+    std::fs::write(&path, r#"{"row_limit": 250, "theme": "made-up-theme"}"#).expect("written");
+    let prefs = store.load_preferences().expect("what reads");
+    assert_eq!(prefs.row_limit, 250);
+    assert_eq!(prefs.theme, Preferences::default().theme);
+    store.save_preferences(&prefs).expect("saved");
+    assert!(dir.join("preferences-unreadable.json").exists());
+}
+
+#[test]
+fn a_file_that_is_not_json_is_copied_before_it_is_replaced() {
+    let dir = folder();
+    let store = store(&dir);
+    type Save = fn(&Store) -> anyhow::Result<()>;
+    let all: [(PathBuf, Save); 4] = [
+        (store.links_path(), |s| s.save_links(&Default::default())),
+        (store.column_pins_path(), |s| s.save_column_pins(&Default::default())),
+        (store.favorites_path(), |s| s.save_favorites(&Default::default())),
+        (store.preferences_path(), |s| s.save_preferences(&Default::default())),
+    ];
+    for (path, save) in all {
+        std::fs::write(&path, "{ cut off").expect("written");
+        save(&store).expect("saved");
+        let name = path.file_stem().expect("a name").to_string_lossy().into_owned();
+        let copy = dir.join(format!("{name}-unreadable.json"));
+        assert_eq!(std::fs::read_to_string(&copy).expect("the copy"), "{ cut off", "{name}");
+        read(&path);
+    }
+}
+
+#[test]
+fn a_save_that_fails_is_a_fact_until_one_works() {
+    let dir = folder();
+    let path = dir.join("notes.txt");
+    // A folder where the file belongs: it can be neither copied nor written.
+    std::fs::create_dir(&path).expect("a folder");
+    let save = |text: &str| files::save(&path, |_| true, || files::replace(&path, text.as_bytes()));
+    save("one").expect_err("not saved");
+    assert!(files::news_of(&path).is_some_and(|n| matches!(n.not_saved, Some(FileWhy::Other(_)))));
+    assert!(files::news().iter().any(|n| n.path == path));
+
+    std::fs::remove_dir(&path).expect("removed");
+    save("two").expect("saved");
+    assert_eq!(files::news_of(&path), None);
+    assert_eq!(std::fs::read_to_string(&path).expect("the file"), "two");
+}

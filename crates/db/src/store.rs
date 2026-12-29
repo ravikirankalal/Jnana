@@ -502,12 +502,28 @@ mod keychain {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).with_context(|| format!("parsing {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+/// The entries of a settings file that can be read ([`crate::files`]); `None`
+/// without a file.
+fn read_by_entry<T: Serialize + DeserializeOwned + Default>(path: &Path) -> Result<Option<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            crate::files::note_read(path, false);
+            return Err(e).with_context(|| format!("reading {}", path.display()));
+        }
+    };
+    let read = crate::files::salvage::<T>(&bytes);
+    crate::files::note_read(path, read.as_ref().is_some_and(|(_, whole)| *whole));
+    match read {
+        Some((value, _)) => Ok(Some(value)),
+        None => Err(anyhow!("{} couldn't be read: it is not valid JSON", path.display())),
     }
+}
+
+/// [`write_json`], keeping a copy of a file not all of which could be read.
+fn save_json<T: Serialize + DeserializeOwned>(dir: &Path, name: &str, value: &T) -> Result<()> {
+    crate::files::save(&dir.join(name), |old| serde_json::from_slice::<T>(old).is_ok(), || write_json(dir, name, value))
 }
 
 fn write_json<T: Serialize + ?Sized>(dir: &Path, name: &str, value: &T) -> Result<()> {

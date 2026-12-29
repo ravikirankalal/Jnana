@@ -92,13 +92,23 @@ struct LayoutGlobal {
 
 impl Global for LayoutGlobal {}
 
+/// The saved layout: what of it can be read, else the default.
+fn load(path: &std::path::Path) -> PaneLayout {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            jnana_db::files::note_read(path, e.kind() == std::io::ErrorKind::NotFound);
+            return PaneLayout::default();
+        }
+    };
+    let whole = std::str::from_utf8(&bytes).ok().and_then(PaneLayout::from_json);
+    jnana_db::files::note_read(path, whole.is_some());
+    whole.or_else(|| jnana_db::files::salvage(&bytes).map(|(layout, _)| layout)).unwrap_or_default()
+}
+
 pub(crate) fn init(cx: &mut App) {
     let path = AppPrefs::global(cx).store().map(|s| s.dir().join(LAYOUT_FILE));
-    let layout = path
-        .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| PaneLayout::from_json(&text))
-        .unwrap_or_default();
+    let layout = path.as_deref().map(load).unwrap_or_default();
     cx.set_global(LayoutGlobal { layout, path });
 }
 
@@ -136,9 +146,13 @@ impl PaneLayout {
             return;
         }
         if let Some(path) = &global.path
-            && let Err(e) = write_atomically(path, &global.layout.to_json())
+            && let Err(e) = jnana_db::files::save(
+                path,
+                |old| serde_json::from_slice::<PaneLayout>(old).is_ok(),
+                || write_atomically(path, &global.layout.to_json()),
+            )
         {
-            log::warn!("couldn't save the pane layout to {}: {e}", path.display());
+            log::warn!("couldn't save the pane layout to {}: {e:#}", path.display());
         }
     }
 

@@ -324,47 +324,10 @@ impl Store {
         write_json(&self.dir, CONNECTIONS_FILE, &out)
     }
 
-    /// Copies the file, byte for byte and mode 0600, to a name no earlier copy
-    /// has (an identical earlier copy serves); the copy's name.
     fn keep_copy(&self) -> Result<String> {
-        let path = self.connections_path();
-        let failed = || format!("the old {CONNECTIONS_FILE} couldn't be kept, so it was not replaced");
-        let bytes = fs::read(&path).with_context(failed)?;
-        for n in 1..=1000 {
-            let name = match n {
-                1 => format!("{COPY}.json"),
-                n => format!("{COPY}-{n}.json"),
-            };
-            // A copy made now is news, whatever was hidden under its name.
-            let shown = |name: String| {
-                let _ = fs::remove_file(self.dir.join(marker(&name)));
-                name
-            };
-            let copy = self.dir.join(&name);
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
-            match options.open(&copy) {
-                Ok(mut file) => {
-                    if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-                        drop(file);
-                        let _ = fs::remove_file(&copy);
-                        return Err(e).with_context(failed);
-                    }
-                    return Ok(shown(name));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
-                        return Ok(shown(name));
-                    }
-                }
-                Err(e) => return Err(e).with_context(failed),
-            }
-        }
-        Err(anyhow!(failed()))
+        let name = crate::files::keep_beside(&self.connections_path())?;
+        // A copy made now is news, whatever was hidden under its name.
+        let _ = fs::remove_file(self.dir.join(marker(&name)));
+        Ok(name)
     }
 }

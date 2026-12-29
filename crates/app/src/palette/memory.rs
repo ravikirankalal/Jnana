@@ -137,7 +137,7 @@ fn path(cx: &App) -> Option<PathBuf> {
 /// The palette memory, read from disk the first time.
 pub fn memory(cx: &mut App) -> Memory {
     if cx.try_global::<PaletteMemory>().and_then(|m| m.memory.as_ref()).is_none() {
-        let loaded = path(cx).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Memory::parse(&t)).unwrap_or_default();
+        let loaded = path(cx).map(|p| read(&p)).unwrap_or_default();
         cx.set_global(PaletteMemory { memory: Some(loaded) });
     }
     cx.global::<PaletteMemory>().memory.clone().unwrap_or_default()
@@ -159,10 +159,23 @@ pub fn record(key: &str, cx: &mut App) {
         .detach();
 }
 
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("txt.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, path)
+/// Whether every line of the file is one this version reads.
+fn reads_whole(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| text.lines().all(|l| l.trim().is_empty() || Memory::parse(l).uses.len() == 1))
+}
+
+fn read(path: &Path) -> Memory {
+    let bytes = std::fs::read(path);
+    let whole = match &bytes {
+        Ok(bytes) => reads_whole(bytes),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    jnana_db::files::note_read(path, whole);
+    bytes.ok().map(|b| Memory::parse(&String::from_utf8_lossy(&b))).unwrap_or_default()
+}
+
+fn write(path: &Path, text: &str) -> anyhow::Result<()> {
+    jnana_db::files::save(path, reads_whole, || jnana_db::files::replace(path, text.as_bytes()))
 }
 
 #[cfg(test)]
