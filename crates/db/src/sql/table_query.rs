@@ -411,8 +411,9 @@ pub(crate) fn select_part<D: Dialect + ?Sized>(d: &D, target: &TableRef, q: &Tab
 }
 
 /// The filters as one condition (`a = 1 AND b > 2`, or with `any`
-/// `a = 1 OR b > 2`), `None` without filters. No condition holds an OR of its
-/// own and BETWEEN binds tighter than AND and OR, so none needs parentheses.
+/// `a = 1 OR b > 2`), `None` without filters. A condition with an OR of its own
+/// (a MySQL `FLOAT`'s) is in parentheses, and BETWEEN binds tighter than AND
+/// and OR, so none needs them added here.
 pub fn where_clause(engine: Engine, q: &TableQuery) -> Option<String> {
     if q.filters.is_empty() {
         return None;
@@ -452,7 +453,13 @@ fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
         d.like_condition(&col, &pattern, negate, text)
     };
     let escaped = escape_like(&f.value);
+    // MySQL shows a FLOAT rounded, so `= 0.1` alone finds nothing: the text
+    // the server shows is matched too, beside the value as typed.
+    let float = engine == Engine::MySql && f.type_name.eq_ignore_ascii_case("FLOAT");
+    let shown = || d.quote_literal(&f.value, style);
     match f.op {
+        FilterOp::Eq if float => format!("({col} = {} OR CAST({col} AS CHAR) = {})", lit(&f.value), shown()),
+        FilterOp::Ne if float => format!("({col} <> {} AND CAST({col} AS CHAR) <> {})", lit(&f.value), shown()),
         FilterOp::Eq => format!("{compared} = {}", lit(&f.value)),
         FilterOp::Ne => format!("{compared} <> {}", lit(&f.value)),
         FilterOp::Gt => format!("{col} > {}", lit(&f.value)),
@@ -837,6 +844,14 @@ mod tests {
         }
         assert_eq!(condition(Engine::Postgres, &Filter::new("n", "MONEY", FilterOp::Gt, "5")), "n > '5'");
         assert_eq!(condition(Engine::Postgres, &Filter::new("n", "NUMERIC", FilterOp::Eq, "NaN")), "n = 'NaN'");
+    }
+
+    #[test]
+    fn a_mysql_float_is_also_matched_by_the_text_shown() {
+        let f = |op| condition(Engine::MySql, &Filter::new("r", "FLOAT", op, "0.1"));
+        assert_eq!(f(FilterOp::Eq), "(`r` = 0.1 OR CAST(`r` AS CHAR) = '0.1')");
+        assert_eq!(f(FilterOp::Ne), "(`r` <> 0.1 AND CAST(`r` AS CHAR) <> '0.1')");
+        assert_eq!(condition(Engine::Oracle, &Filter::new("R", "BINARY_FLOAT", FilterOp::Eq, "0.1")), "R = 0.1");
     }
 
     #[test]

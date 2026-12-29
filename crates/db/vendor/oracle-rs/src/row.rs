@@ -275,6 +275,10 @@ impl std::fmt::Display for Value {
                     "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
                     ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second, ts.microsecond
                 )?;
+                // jnana patch: never shortened.
+                if ts.nanos_past_micro > 0 {
+                    write!(f, "{:03}", ts.nanos_past_micro)?;
+                }
                 if ts.has_timezone() {
                     write!(f, " {:+03}:{:02}", ts.tz_hour_offset, ts.tz_minute_offset)?;
                 }

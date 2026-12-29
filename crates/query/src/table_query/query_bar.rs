@@ -36,6 +36,17 @@ pub(crate) fn local_match(filter: &Filter, value: Option<&str>) -> bool {
     }
 }
 
+/// A cell that only stands in for its value can't be compared with: said, and
+/// no filter is made.
+fn refused_as_filter(col: &Column, value: Option<&str>, window: &mut Window, cx: &mut App) -> bool {
+    if !crate::formats::unshown(col, value) {
+        return false;
+    }
+    let words = format!("{} holds a value Jnana can't show in full, so it can't be used as a filter.", col.name);
+    window.push_notification(gpui_kit::component::notification::Notification::warning(words), cx);
+    true
+}
+
 impl ResultsControls {
     /// The grid's header and menus: sort, filter.
     pub(super) fn on_grid_request(&mut self, request: GridRequest, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,6 +92,9 @@ impl ResultsControls {
             // A group's rows: the grouping goes, its value becomes a filter.
             GridRequest::OpenGroup { column: c, value } => {
                 let Some(col) = column(c, cx) else { return };
+                if refused_as_filter(&col, value.as_deref(), window, cx) {
+                    return;
+                }
                 self.query.group = None;
                 let filter = match value {
                     None => Filter::new(&col.name, &col.type_name, FilterOp::IsNull, ""),
@@ -94,6 +108,9 @@ impl ResultsControls {
 
     /// "Filter by this value" / "Exclude this value".
     pub fn filter_by_value(&mut self, col: &Column, value: Option<String>, exclude: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if refused_as_filter(col, value.as_deref(), window, cx) {
+            return;
+        }
         let filter = match value {
             None => Filter::new(&col.name, &col.type_name, if exclude { FilterOp::IsNotNull } else { FilterOp::IsNull }, ""),
             Some(v) => Filter::new(&col.name, &col.type_name, if exclude { FilterOp::Ne } else { FilterOp::Eq }, v),

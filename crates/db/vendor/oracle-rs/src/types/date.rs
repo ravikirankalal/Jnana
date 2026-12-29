@@ -93,6 +93,9 @@ pub struct OracleTimestamp {
     pub second: u8,
     /// Fractional seconds in microseconds (0-999999)
     pub microsecond: u32,
+    /// jnana patch: the nanoseconds past `microsecond` (0-999), which a
+    /// TIMESTAMP(7) to (9) holds.
+    pub nanos_past_micro: u32,
     /// Timezone hour offset (-12 to +14)
     pub tz_hour_offset: i8,
     /// Timezone minute offset (-59 to +59)
@@ -118,6 +121,7 @@ impl OracleTimestamp {
             minute,
             second,
             microsecond,
+            nanos_past_micro: 0, // jnana patch
             tz_hour_offset: 0,
             tz_minute_offset: 0,
         }
@@ -143,6 +147,7 @@ impl OracleTimestamp {
             minute,
             second,
             microsecond,
+            nanos_past_micro: 0, // jnana patch
             tz_hour_offset,
             tz_minute_offset,
         }
@@ -168,7 +173,7 @@ impl OracleTimestamp {
     /// Encode to Oracle wire format (11 bytes for TIMESTAMP)
     pub fn to_oracle_bytes(&self) -> [u8; 11] {
         let date_bytes = self.to_date().to_oracle_bytes();
-        let nanos = self.microsecond * 1000;
+        let nanos = self.microsecond * 1000 + self.nanos_past_micro; // jnana patch
         let nano_bytes = nanos.to_be_bytes();
 
         [
@@ -251,9 +256,9 @@ pub fn decode_oracle_timestamp(data: &[u8]) -> Result<OracleTimestamp> {
     let date = decode_oracle_date(data)?;
 
     // Fractional seconds (bytes 7-10)
-    let fsecond = if data.len() >= 11 {
-        let nanos = u32::from_be_bytes([data[7], data[8], data[9], data[10]]);
-        nanos / 1000 // Convert nanoseconds to microseconds
+    // jnana patch: the nanoseconds past the microsecond are kept too.
+    let nanos = if data.len() >= 11 {
+        u32::from_be_bytes([data[7], data[8], data[9], data[10]])
     } else {
         0
     };
@@ -284,7 +289,8 @@ pub fn decode_oracle_timestamp(data: &[u8]) -> Result<OracleTimestamp> {
         hour: date.hour,
         minute: date.minute,
         second: date.second,
-        microsecond: fsecond,
+        microsecond: nanos / 1000,
+        nanos_past_micro: nanos % 1000, // jnana patch
         tz_hour_offset: tz_hour,
         tz_minute_offset: tz_minute,
     })
@@ -364,8 +370,8 @@ pub fn encode_oracle_timestamp(ts: &OracleTimestamp, include_tz: bool) -> Vec<u8
     let mut result = encode_oracle_date(&date);
 
     // Add fractional seconds if non-zero or if we need timezone
-    if ts.microsecond > 0 || include_tz {
-        let nanos = ts.microsecond * 1000;
+    let nanos = ts.microsecond * 1000 + ts.nanos_past_micro; // jnana patch
+    if nanos > 0 || include_tz {
         result.extend_from_slice(&nanos.to_be_bytes());
     }
 

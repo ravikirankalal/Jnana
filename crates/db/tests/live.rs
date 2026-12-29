@@ -3175,9 +3175,10 @@ async fn type_decoding(engine: Engine, bad: &mut Vec<String>) {
                 // `-.5` / `1.0E+25`).
                 ("neg", Some("-0.5")),
                 ("huge", Some("10000000000000000000000000")),
-                ("ts", Some("2026-12-04 18:31:49.407978")),
-                ("tz", Some("2026-12-04 18:31:49.407978 +05:30")),
-                ("tz_west", Some("2026-12-31 23:30:00.000000 -03:00")),
+                // A literal is TIMESTAMP(9): all nine digits, as SQL*Plus.
+                ("ts", Some("2026-12-04 18:31:49.407978000")),
+                ("tz", Some("2026-12-04 18:31:49.407978000 +05:30")),
+                ("tz_west", Some("2026-12-31 23:30:00.000000000 -03:00")),
                 ("d", Some("2026-12-04 00:00:00")),
                 ("u", Some(UNICODE)),
                 ("b", Some("DEADBEEF")),

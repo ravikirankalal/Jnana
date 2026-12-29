@@ -424,9 +424,9 @@ async fn oracle() {
         None,
     )
     .await;
-    // FF: each column's own precision (6 for these literals).
-    has(&out, "2026-12-04 15:43:23.368983");
-    has(&out, "2026-12-04 18:31:49.407978 +05:30");
+    // FF: each column's own precision (9 for these literals).
+    has(&out, "2026-12-04 15:43:23.368983000");
+    has(&out, "2026-12-04 18:31:49.407978000 +05:30");
     // Live 9 Dec: SYSTIMESTAMP showed 3 digits; it has 6. A column of
     // precision 3 or 0 shows 3 or none.
     let out = exec(

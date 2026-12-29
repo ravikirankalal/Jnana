@@ -222,7 +222,13 @@ pub const TYPES: &[Type] = &[
         .written("varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
         .covers("varchar")
         .by_text(),
-    ty("binary(4)", &[("zero", "X'00'"), ("full", "X'01020304'"), ("text", "'ab'")]).covers("binary").shown_as(HEX),
+    // TEXT with `_bin` carries the BINARY flag as a BLOB does.
+    ty("text bin", &[("hex of A", "'0x41'"), ("words", "'a b'")])
+        .written("text CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
+        .covers("text")
+        .no_key()
+        .by_text(),
+    ty("binary(4)",&[("zero", "X'00'"), ("full", "X'01020304'"), ("text", "'ab'")]).covers("binary").shown_as(HEX),
     ty(
         "varbinary",
         &[("empty", "X''"), ("odd bytes", "X'00FF275C22'"), ("letters", "'AB'"), ("huge", "REPEAT(X'AB', 600)")],
@@ -232,7 +238,8 @@ pub const TYPES: &[Type] = &[
     ty("tinyblob", &[("empty", "X''"), ("bytes", "X'00FF'")]).no_key().shown_as(HEX),
     ty("blob", &[("bytes", "X'00FF275C'"), ("huge", "REPEAT(X'AB', 30000)")]).no_key().shown_as(HEX),
     ty("mediumblob", &[("bytes", "X'0102'")]).no_key().shown_as(HEX),
-    ty("longblob", &[("bytes", "X'0102'")]).no_key().shown_as(HEX),
+    // Past a mebibyte a value is not read into a cell, and says so: never cut.
+    ty("longblob", &[("bytes", "X'0102'"), ("huge", "REPEAT(X'AB', 1100000)")]).no_key().shown_as(HEX),
     ty("tinytext", &[("plain", "'a '")]).written("tinytext CHARACTER SET utf8mb4").no_key().by_text(),
     ty("text", &[("empty", "''"), ("emoji", "'😀'"), ("huge", "REPEAT('é', 30000)")]).written("text CHARACTER SET utf8mb4").no_key().by_text(),
     ty("mediumtext", &[("plain", "'a'")]).written("mediumtext CHARACTER SET utf8mb4").no_key().by_text(),

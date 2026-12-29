@@ -2,7 +2,7 @@
 //! `NLS_TIMESTAMP_FORMAT`, `NLS_TIMESTAMP_TZ_FORMAT`) applied to the
 //! values the driver reads, so the terminal prints dates and timestamps as
 //! SQL*Plus does with the session's formats. The driver's text is
-//! `YYYY-MM-DD HH24:MI:SS[.FF6][ ±TZH:TZM]`.
+//! `YYYY-MM-DD HH24:MI:SS[.FF9][ ±TZH:TZM]`.
 
 /// A value read from the driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +13,7 @@ struct Moment {
     hour: u32,
     minute: u32,
     second: u32,
-    micros: u32,
+    nanos: u32,
     /// The fractional digits the text has: the column's precision (the
     /// driver writes as many as it declares), which `FF` shows.
     digits: usize,
@@ -40,11 +40,8 @@ fn parse(text: &str) -> Option<Moment> {
     let hour: u32 = t.next()?.parse().ok()?;
     let minute: u32 = t.next()?.parse().ok()?;
     let second: u32 = t.next()?.parse().ok()?;
-    let micros = match frac {
-        Some(f) if !f.is_empty() && f.len() <= 9 && f.bytes().all(|b| b.is_ascii_digit()) => {
-            let padded = format!("{f:0<6}");
-            padded[..6].parse().ok()?
-        }
+    let nanos = match frac {
+        Some(f) if !f.is_empty() && f.len() <= 9 && f.bytes().all(|b| b.is_ascii_digit()) => format!("{f:0<9}").parse().ok()?,
         Some(_) => return None,
         None => 0,
     };
@@ -62,7 +59,7 @@ fn parse(text: &str) -> Option<Moment> {
     };
     let valid = (1..=12).contains(&month) && (1..=31).contains(&day) && hour < 24 && minute < 60 && second < 60;
     let digits = frac.map_or(0, str::len);
-    valid.then_some(Moment { year, month, day, hour, minute, second, micros, digits, offset })
+    valid.then_some(Moment { year, month, day, hour, minute, second, nanos, digits, offset })
 }
 
 /// Days since 1970-01-01 (proleptic Gregorian).
@@ -174,10 +171,10 @@ pub(crate) fn format(text: &str, model: &str) -> Option<String> {
             "SS" => num(&mut out, i64::from(m.second), 2, fill),
             "SSSSS" => num(&mut out, i64::from(m.hour * 3600 + m.minute * 60 + m.second), 5, fill),
             // As SQL*Plus: the column's own precision.
-            "FF" => out.push_str(&format!("{:06}000", m.micros)[..m.digits]),
+            "FF" => out.push_str(&format!("{:09}", m.nanos)[..m.digits]),
             ff if ff.starts_with("FF") => {
                 let n: usize = ff[2..].parse().ok()?;
-                out.push_str(&format!("{:06}000", m.micros)[..n]);
+                out.push_str(&format!("{:09}", m.nanos)[..n]);
             }
             "AM" | "PM" => out.push_str(&cased(if m.hour < 12 { "AM" } else { "PM" }, &src)),
             "A.M." | "P.M." => out.push_str(&cased(if m.hour < 12 { "A.M." } else { "P.M." }, &src)),
@@ -214,6 +211,8 @@ mod tests {
         assert_eq!(format("2026-12-09 05:57:00.502318", "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM").as_deref(), Some("2026-12-09 05:57:00.502318 +00:00"));
         assert_eq!(format("2026-12-09 05:57:00.502", "HH24:MI:SS.FF").as_deref(), Some("05:57:00.502"));
         assert_eq!(format("2026-12-09 05:57:00.502318000", "SS.FF").as_deref(), Some("00.502318000"));
+        assert_eq!(format("2026-12-09 05:57:00.123456789", "SS.FF").as_deref(), Some("00.123456789"));
+        assert_eq!(format("2026-12-09 05:57:00.123456789", "SS.FF6").as_deref(), Some("00.123456"), "the format asked for six");
         assert_eq!(format("2026-12-09 05:57:00", "SS.FF").as_deref(), Some("00."));
         // DATE.
         assert_eq!(format("2026-02-28 00:05:09", "DD-MON-RR").as_deref(), Some("28-FEB-26"));

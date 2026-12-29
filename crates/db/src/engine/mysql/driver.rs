@@ -82,15 +82,7 @@ fn error_position(message: &str, sql: &str) -> Option<usize> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(2 + bytes.len() * 2);
-    s.push_str("0x");
-    for b in bytes.iter().take(512) {
-        s.push_str(&format!("{b:02X}"));
-    }
-    if bytes.len() > 512 {
-        s.push('…');
-    }
-    s
+    crate::bytes_text("0x", bytes)
 }
 
 /// One cell as text (`None`: NULL): a BIT as its number; bytes that are not

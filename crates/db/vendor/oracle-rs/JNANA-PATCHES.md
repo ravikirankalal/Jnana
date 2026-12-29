@@ -329,3 +329,7 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     - A NULL UROWID (length 0) no longer reads a second value.
     - NCLOB data is UTF-16BE whatever the locator's flags say
       (`LobLocator::decode_text`, `_get_encoding`).
+41. **Nanoseconds** (`types/date.rs`, `OracleTimestamp::nanos_past_micro`).
+    A TIMESTAMP(7) to (9) was cut to microseconds on reading, so a key or an
+    export wrote another value. The nanoseconds past the microsecond are now
+    kept, encoded again, and shown by `Value`'s `Display` when not zero.

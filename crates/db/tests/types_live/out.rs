@@ -67,6 +67,10 @@ pub async fn sql(f: &Fixture<'_>, variant: &str, report: &mut Report) {
         };
         match f.db.column(&format!("SELECT CASE WHEN {condition} THEN 1 ELSE 0 END FROM {copy} WHERE id = {id}")).await {
             Ok(v) if v.first().is_some_and(|v| v == "1") => report.ok(ty, Way::Sql),
+            // A rounded value loads as another one, and the export says so.
+            Ok(_) if rows.not_shown(ExportFormat::SqlInsert.text_format()).is_some_and(|t| t.contains("rounded")) => {
+                report.cant(ty, Way::Sql, &format!("{} ({variant})", f.label(id)), quoted(rs.cell(r, 1)), "written rounded, and said")
+            }
             Ok(_) => {
                 let one = ExportFormat::SqlInsert.render(&rows.clone().only(&[r]));
                 report.differs(ty, Way::Sql, &format!("{} ({variant})", f.label(id)), quoted(rs.cell(r, 1)), format!("another value loaded by {}", short(&one)));

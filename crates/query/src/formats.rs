@@ -226,27 +226,36 @@ impl ResultRows {
             .count()
     }
 
+    /// Whether a value written is a MySQL `FLOAT`, which the server shows
+    /// rounded to six digits: what is written is what was shown.
+    fn rounded(&self) -> bool {
+        let float = |c: &Column| c.type_name.eq_ignore_ascii_case("FLOAT");
+        self.engine == Some(Engine::MySql)
+            && self.columns.iter().any(float)
+            && self.rows().any(|row| row.iter().zip(&self.columns).any(|(v, c)| v.is_some() && float(c)))
+    }
+
     /// What to say after writing these rows as `format`: values that could
-    /// not be shown, and what the format can't tell apart.
+    /// not be shown, values written rounded, and what the format can't tell
+    /// apart.
     pub fn not_shown(&self, format: TextFormat) -> Option<String> {
-        let nulls = if format == TextFormat::Json { self.json_nulls() } else { 0 };
-        let nulls = (nulls > 0).then(|| format!("{nulls} JSON null{} written as null, like NULL", if nulls == 1 { "" } else { "s" }));
+        let mut told = Vec::new();
         let n = self.unshown();
-        if n == 0 {
-            return nulls;
-        }
-        let values = format!("{n} value{} not shown", if n == 1 { "" } else { "s" });
-        let told = match format {
-            TextFormat::SqlInsert => {
+        if n > 0 {
+            if format == TextFormat::SqlInsert {
                 let rows = self.left_out();
-                format!("{rows} row{} left out, {values}", if rows == 1 { "" } else { "s" })
+                told.push(format!("{rows} row{} left out", if rows == 1 { "" } else { "s" }));
             }
-            _ => values,
-        };
-        Some(match nulls {
-            Some(nulls) => format!("{told}, {nulls}"),
-            None => told,
-        })
+            told.push(format!("{n} value{} not shown", if n == 1 { "" } else { "s" }));
+        }
+        if self.rounded() {
+            told.push("FLOAT values rounded, as the server shows them".to_string());
+        }
+        let nulls = if format == TextFormat::Json { self.json_nulls() } else { 0 };
+        if nulls > 0 {
+            told.push(format!("{nulls} JSON null{} written as null, like NULL", if nulls == 1 { "" } else { "s" }));
+        }
+        (!told.is_empty()).then(|| told.join(", "))
     }
 
     /// The rows as `format`.
@@ -806,6 +815,17 @@ mod tests {
         let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1]));
         assert_eq!(rows.not_shown(TextFormat::Json).as_deref(), Some("1 JSON null written as null, like NULL"));
         assert_eq!(rows.not_shown(TextFormat::Csv), None);
+    }
+
+    /// MySQL shows a FLOAT to six digits, so writing one says it is rounded.
+    #[test]
+    fn a_mysql_float_is_said_to_be_rounded() {
+        let rows = |engine| {
+            ResultRows::new(vec![Column::new("r", "FLOAT")], Arc::new(vec![Some("1.67772e7".into())]), Arc::new(vec![0]))
+                .with_source(Some("t".into()), engine)
+        };
+        assert_eq!(rows(Engine::MySql).not_shown(TextFormat::Csv).as_deref(), Some("FLOAT values rounded, as the server shows them"));
+        assert_eq!(rows(Engine::Oracle).not_shown(TextFormat::Csv), None);
     }
 
     #[test]

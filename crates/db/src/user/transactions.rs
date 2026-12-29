@@ -244,7 +244,7 @@ impl UserSession {
     /// Runs one generated statement with its bound values (grid edits only),
     /// keeping at most `rows` of its result; also the AUTO_INCREMENT value
     /// its reply carried (0: none).
-    async fn run_bound(&self, stmt: &BoundStatement, rows: usize) -> (StatementResult, u64) {
+    pub(super) async fn run_bound(&self, stmt: &BoundStatement, rows: usize) -> (StatementResult, u64) {
         let mut sink = stream::Sink::collect(rows);
         let r = self.exec(Stmt::from(stmt), &mut sink, Origin::User, gate::Source::Generated, session::Purpose::Statement).await;
         let warnings = sink.warnings();
@@ -263,6 +263,10 @@ impl UserSession {
     /// DELETE: its rows). `auto`: MySQL's AUTO_INCREMENT column.
     pub(super) async fn run_edit_step(&self, plan: &sql::EditPlan, step: &sql::EditStep, auto: Option<&str>) -> Result<StepDone, StepFailure> {
         let caps = plan.engine.capabilities();
+        match self.names_two_moments(plan, step).await {
+            Ok(None) => {}
+            Ok(Some(error)) | Err(error) => return Err(StepFailure { error, lost: false }),
+        }
         // A RETURNING insert answers with its one row.
         let (result, insert_id) = self.run_bound(&step.statement, 1).await;
         let lost = matches!(result.outcome, Outcome::Unknown(_)) || matches!(result.error_kind, Some(ErrorKind::SessionLost | ErrorKind::OutcomeUnknown));

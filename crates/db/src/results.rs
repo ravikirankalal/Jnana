@@ -131,6 +131,25 @@ pub fn not_shown(what: &str) -> String {
     format!("<not shown: {what}>")
 }
 
+/// The most bytes of one binary value a cell holds (2 MiB of hex).
+pub(crate) const BYTES_SHOWN_MAX: usize = 1 << 20;
+
+/// Bytes as a cell's text, `prefix` and their hex: all of them, or a marker
+/// that stands in for them. Never a cut value, which a key, a filter or an
+/// export would take for the whole.
+pub(crate) fn bytes_text(prefix: &str, bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    if bytes.len() > BYTES_SHOWN_MAX {
+        return not_shown(&format!("{} bytes of binary data", bytes.len()));
+    }
+    let mut s = String::with_capacity(prefix.len() + bytes.len() * 2);
+    s.push_str(prefix);
+    for b in bytes {
+        let _ = write!(s, "{b:02X}");
+    }
+    s
+}
+
 /// Whether a cell's text stands in for a value instead of being it
 /// ([`undecodable`], [`not_shown`]): it can't be edited, used as a key or
 /// written out as the value.

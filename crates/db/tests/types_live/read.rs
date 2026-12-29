@@ -42,7 +42,7 @@ pub async fn shown(f: &Fixture<'_>, variant: &str, report: &mut Report) -> Optio
         let value = format!("{} ({variant})", f.label(id));
         if got == want {
             report.ok(ty, Way::Shown);
-        } else if got.is_some_and(|g| is_unshown(g) || (g.starts_with("0x") && g.ends_with('…'))) {
+        } else if got.is_some_and(is_unshown) {
             report.cant(ty, Way::Shown, &value, quoted(want), quoted(got));
         } else {
             report.differs(ty, Way::Shown, &value, quoted(want), quoted(got));

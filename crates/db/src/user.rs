@@ -19,6 +19,7 @@
 //! - `outstanding`: Jnana's own statements with an end, and the one still
 //!   unanswered.
 //! - `program`: what a MySQL or MariaDB `CALL` or compound statement changed.
+//! - `repeated_hour`: MySQL's TIMESTAMP keys that name two moments.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
 //! connection's pool and lanes (`connection.rs`, `pool.rs`), the gate's rules
@@ -29,6 +30,7 @@ mod gating;
 mod link;
 mod outstanding;
 mod program;
+mod repeated_hour;
 mod starts;
 mod state;
 mod stop;

@@ -191,6 +191,19 @@ fn stands_in(b: &Bind) -> bool {
     (!characters && crate::is_unshown(v)) || (b.kind == ValueKind::Binary && v.ends_with('…'))
 }
 
+/// The condition for a MySQL `FLOAT` key. The server shows one rounded to six
+/// digits, so `k = 0.1` finds nothing: it is matched by the text the server
+/// shows (`rhs` stands for `shown`), within a range the key's index can walk.
+/// Two rows shown alike both match, and the edit's row count refuses that.
+fn float_match(engine: Engine, type_name: &str, col: &str, shown: &str, rhs: &str) -> Option<String> {
+    if engine != Engine::MySql || !type_name.eq_ignore_ascii_case("FLOAT") {
+        return None;
+    }
+    let v: f64 = shown.trim().parse().ok()?;
+    let by = v.abs() * 1e-5;
+    Some(format!("{col} BETWEEN {:e} AND {:e} AND CAST({col} AS CHAR) = {rhs}", v - by, v + by))
+}
+
 /// One DELETE of the rows with `keys`: `IN (…)` on a single key column,
 /// otherwise an OR of each row's key (also when a key holds NULL).
 fn delete_batch(
@@ -202,8 +215,11 @@ fn delete_batch(
 ) -> Result<BoundStatement, BindError> {
     let d = engine.dialect();
     let name = |i: usize| columns.get(i).map(|c| d.quote_ident(&c.name)).unwrap_or_default();
+    let type_of = |i: usize| columns.get(i).map(|c| c.type_name.as_str()).unwrap_or_default();
     let mut binds = Vec::new();
-    let single = key_columns.len() == 1 && keys.iter().all(|k| k.first().is_some_and(Option::is_some));
+    // A MySQL FLOAT key has a condition of its own for each row ([`float_match`]).
+    let float = engine == Engine::MySql && key_columns.iter().any(|&i| type_of(i).eq_ignore_ascii_case("FLOAT"));
+    let single = !float && key_columns.len() == 1 && keys.iter().all(|k| k.first().is_some_and(Option::is_some));
     let w = if single {
         let i = key_columns[0];
         let mut list = Vec::with_capacity(keys.len());
@@ -217,7 +233,10 @@ fn delete_batch(
             let mut parts = Vec::with_capacity(key.len());
             for (&i, v) in key_columns.iter().zip(key.iter()) {
                 parts.push(match v {
-                    Some(v) => format!("{} = {}", name(i), placeholder(engine, columns, i, Some(v), &mut binds)?),
+                    Some(v) => {
+                        let p = placeholder(engine, columns, i, Some(v), &mut binds)?;
+                        float_match(engine, type_of(i), &name(i), v, &p).unwrap_or_else(|| format!("{} = {p}", name(i)))
+                    }
                     None => format!("{} IS NULL", name(i)),
                 });
             }
@@ -245,7 +264,11 @@ fn edit_step(
         let mut parts = Vec::with_capacity(key.len());
         for (&i, v) in key_columns.iter().zip(key) {
             parts.push(match v {
-                Some(v) => format!("{} = {}", name(i), ph(i, Some(v), binds)?),
+                Some(v) => {
+                    let p = ph(i, Some(v), binds)?;
+                    let type_name = columns.get(i).map(|c| c.type_name.as_str()).unwrap_or_default();
+                    float_match(engine, type_name, &name(i), v, &p).unwrap_or_else(|| format!("{} = {p}", name(i)))
+                }
                 // A NULL key is matched with IS NULL, with no bind.
                 None => format!("{} IS NULL", name(i)),
             });
@@ -318,9 +341,13 @@ impl EditPlan {
         let d = self.engine.dialect();
         let parts: Vec<String> = key
             .iter()
-            .map(|b| match b.value {
-                Some(_) => format!("{} = {}", d.quote_ident(&b.column), d.literal(&b.type_name, b.value.as_deref(), style)),
-                None => format!("{} IS NULL", d.quote_ident(&b.column)),
+            .map(|b| {
+                let col = d.quote_ident(&b.column);
+                match b.value.as_deref() {
+                    Some(v) => float_match(self.engine, &b.type_name, &col, v, &d.quote_literal(v, style))
+                        .unwrap_or_else(|| format!("{col} = {}", d.literal(&b.type_name, Some(v), style))),
+                    None => format!("{col} IS NULL"),
+                }
             })
             .collect();
         parts.join(" AND ")
@@ -498,6 +525,15 @@ mod tests {
         assert!(refused(Engine::MySql, "BLOB", "1", "0x4142…"));
         assert!(!refused(Engine::Oracle, "VARCHAR2", "1", "<undecodable JSON>"), "text may say anything");
         assert!(!refused(Engine::MySql, "BLOB", "1", "0x4142"));
+    }
+
+    #[test]
+    fn a_mysql_float_key_is_matched_by_the_text_shown() {
+        let columns = vec![EditColumn::new("r", "FLOAT", None), EditColumn::new("n", "INT", None)];
+        let change = RowChange::Update { key: vec![Some("0.5".into())], values: vec![(1, Some("2".into()))] };
+        let step = one(Engine::MySql, &TableRef::new("shop", "t"), &columns, &[0], change).expect("a statement");
+        assert!(step.sql.contains("WHERE `r` BETWEEN 4.9999") && step.sql.ends_with("AND CAST(`r` AS CHAR) = ?"), "{}", step.sql);
+        assert_eq!(step.binds.len(), 2);
     }
 
     /// Types that only look numeric by their names, and MariaDB's bits and

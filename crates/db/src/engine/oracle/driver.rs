@@ -125,15 +125,17 @@ fn vector_text(vector: &OracleVector) -> Option<String> {
 
 /// A TIMESTAMP value as `YYYY-MM-DD HH24:MI:SS[.F…][ ±TZH:TZM]`, with as
 /// many fractional digits as the column's precision (`scale`), as SQL*Plus
-/// shows them with `FF`, up to 6: the driver reads microseconds, and zeros
-/// past them would claim nanoseconds it never read (a TIMESTAMP(9) or a
-/// literal shows 6). Out of range: 6.
+/// shows them with `FF`. Out of range: 6, or 9 when there are nanoseconds.
+/// Never shortened: it is what keys, filters and exports write back.
 pub(crate) fn timestamp_text(ts: &oracle_rs::types::OracleTimestamp, scale: i16) -> String {
-    let digits = if (0..=9).contains(&scale) { (scale as usize).min(6) } else { 6 };
+    let fraction = format!("{:06}{:03}", ts.microsecond, ts.nanos_past_micro);
+    let declared = if (0..=9).contains(&scale) { scale as usize } else { 6 };
+    // Digits the value has are written, whatever the column was said to hold.
+    let digits = declared.max(fraction.trim_end_matches('0').len());
     let mut s = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second);
     if digits > 0 {
         s.push('.');
-        s.push_str(&format!("{:06}000", ts.microsecond)[..digits]);
+        s.push_str(&fraction[..digits]);
     }
     if ts.has_timezone() {
         let total = i32::from(ts.tz_hour_offset) * 60 + i32::from(ts.tz_minute_offset);
@@ -239,14 +241,7 @@ fn plsql_call(stmt: &str) -> bool {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len().min(512) * 2 + 3);
-    for b in bytes.iter().take(512) {
-        s.push_str(&format!("{b:02X}"));
-    }
-    if bytes.len() > 512 {
-        s.push('…');
-    }
-    s
+    crate::bytes_text("", bytes)
 }
 
 impl OraSession {
@@ -382,6 +377,11 @@ FROM dual";
                     Some((local, Some(offset))) => format!("{} {offset}", timestamp_text(&local, t.scale)).into(),
                     None => crate::undecodable("TIMESTAMP WITH LOCAL TIME ZONE: the session's zone couldn't be read").into(),
                 }),
+                // A zoned value at +00:00 says so: written back without it,
+                // the session's zone would be taken.
+                Some(Value::Timestamp(ts)) if t.oracle_type == OracleType::TimestampTz && !ts.has_timezone() => {
+                    Some(format!("{} +00:00", timestamp_text(ts, t.scale)).into())
+                }
                 Some(Value::Timestamp(ts)) => Some(timestamp_text(ts, t.scale).into()),
                 Some(v) => self.render(v, t).await,
                 None => None,
@@ -756,9 +756,12 @@ mod tests {
         use oracle_rs::types::OracleTimestamp;
         let ts = OracleTimestamp::new(2026, 12, 9, 5, 57, 0, 502_318);
         assert_eq!(timestamp_text(&ts, 6), "2026-12-09 05:57:00.502318");
-        assert_eq!(timestamp_text(&ts, 3), "2026-12-09 05:57:00.502");
-        assert_eq!(timestamp_text(&ts, 0), "2026-12-09 05:57:00");
-        assert_eq!(timestamp_text(&ts, 9), "2026-12-09 05:57:00.502318", "no nanoseconds were read");
+        assert_eq!(timestamp_text(&OracleTimestamp::new(2026, 12, 9, 5, 57, 0, 502_000), 3), "2026-12-09 05:57:00.502");
+        assert_eq!(timestamp_text(&OracleTimestamp::new(2026, 12, 9, 5, 57, 0, 0), 0), "2026-12-09 05:57:00");
+        assert_eq!(timestamp_text(&ts, 9), "2026-12-09 05:57:00.502318000");
+        let fine = OracleTimestamp { nanos_past_micro: 789, ..ts };
+        assert_eq!(timestamp_text(&fine, 9), "2026-12-09 05:57:00.502318789");
+        assert_eq!(timestamp_text(&fine, -1), "2026-12-09 05:57:00.502318789", "unknown: nothing is cut");
         assert_eq!(timestamp_text(&ts, -1), "2026-12-09 05:57:00.502318", "unknown: 6");
         let tz = OracleTimestamp::with_timezone(2026, 12, 9, 5, 57, 0, 502_318, 5, 30);
         assert_eq!(timestamp_text(&tz, 6), "2026-12-09 05:57:00.502318 +05:30");
