@@ -18,6 +18,9 @@ pub(crate) enum EscStops {
     NotYet,
     /// Esc cancels, and the wait ends.
     Now,
+    /// This user may not cancel: the first Esc only says so, the next ends
+    /// the wait.
+    Informs,
     /// Oracle: Esc sends the break, which by itself ends no wait, so nothing
     /// is said of it.
     Break,
@@ -30,14 +33,23 @@ pub(crate) enum EscStops {
 impl EscStops {
     /// It has been under way long enough. `breaks`: its cancel is Oracle's
     /// break.
-    pub(crate) fn waited(&mut self, breaks: bool) {
-        *self = if breaks { Self::Break } else { Self::Now };
+    /// `informs`: the server can't be told to cancel.
+    pub(crate) fn waited(&mut self, breaks: bool, informs: bool) {
+        *self = match (breaks, informs) {
+            (true, _) => Self::Break,
+            (false, true) => Self::Informs,
+            (false, false) => Self::Now,
+        };
     }
 
     /// Esc: whether to send the stop now.
     pub(crate) fn press(&mut self) -> bool {
         match self {
             Self::Now | Self::Unanswered => true,
+            Self::Informs => {
+                *self = Self::Now;
+                true
+            }
             Self::Break => {
                 *self = Self::BreakOut;
                 true
@@ -58,6 +70,7 @@ impl EscStops {
     pub(crate) fn words(self) -> Option<&'static str> {
         match self {
             Self::Now => Some("Esc stops waiting"),
+            Self::Informs => Some("Esc says why this can’t be cancelled"),
             Self::BreakOut => Some("Cancel sent; waiting for the server."),
             Self::Unanswered => Some(UNANSWERED_BREAK),
             Self::NotYet | Self::Break => None,

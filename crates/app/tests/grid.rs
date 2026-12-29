@@ -318,6 +318,35 @@ fn stop_reaches_a_commit_under_way(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "edit-band"), "the failed cancel is said"));
 }
 
+/// For a user who may not cancel, the first Esc only says so, and the words
+/// before it say that, not that it stops the wait.
+#[gpui_kit::test]
+fn where_a_user_may_not_cancel_the_first_esc_is_said_to_inform(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    db.may_not_cancel();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    db.hold();
+    let commit = controls.clone();
+    ui.act(cx, move |_, cx| commit.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-note").label(), Some("Esc says why this can’t be cancelled")));
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-note").label(), Some("Esc stops waiting")));
+}
+
 /// Oracle cancels by a break, which ends no wait by itself: nothing says Esc
 /// stops waiting until the break has gone unanswered, and then it does.
 #[gpui_kit::test]

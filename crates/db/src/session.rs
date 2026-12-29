@@ -87,6 +87,9 @@ pub enum Input {
     /// The COMMIT just finished failed and nobody can say whether the server
     /// committed: the open transaction ends with its outcome unknown.
     CommitUnknown { statement: String },
+    /// The statement just finished commits by itself and failed after it had
+    /// committed what was open (MySQL, MariaDB).
+    CommittedBefore,
     /// The user asked to keep `txn` open: its countdown starts again and
     /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
     /// (it ended, a commit or rollback is on its way, it failed, or the
@@ -421,6 +424,12 @@ impl SessionCore {
             Input::BeginImplicit => {
                 if self.link == Link::Connected && self.txn.is_none() {
                     self.open_txn(TxnOrigin::User, now, policy, &mut out);
+                }
+            }
+            Input::CommittedBefore => {
+                if self.txn.is_some() {
+                    let end = self.commit_end();
+                    self.end_txn(end, &mut out);
                 }
             }
             Input::CommitUnknown { statement } => {

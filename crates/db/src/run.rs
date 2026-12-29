@@ -58,7 +58,7 @@ pub(crate) struct RunState {
     /// A Stop was told that nothing can tell the server to stop `RunId`.
     told_cannot: Option<RunId>,
     /// The wait for `RunId` was ended for that reason.
-    given_up: Option<RunId>,
+    given_up: Option<(RunId, crate::control::CancelUnavailable)>,
 }
 
 impl RunState {
@@ -311,13 +311,14 @@ impl RunShared {
 
     /// Stop waiting for `run` now because nothing can tell the server to
     /// stop it: its connection is closed.
-    pub(crate) fn give_up(&self, run: RunId) {
-        self.state.lock().given_up = Some(run);
+    pub(crate) fn give_up(&self, run: RunId, why: crate::control::CancelUnavailable) {
+        self.state.lock().given_up = Some((run, why));
         self.stop_by(run, std::time::Instant::now());
     }
 
-    pub(crate) fn given_up(&self, run: RunId) -> bool {
-        self.state.lock().given_up == Some(run)
+    /// Why the wait for `run` was ended, when it was for that.
+    pub(crate) fn given_up(&self, run: RunId) -> Option<crate::control::CancelUnavailable> {
+        self.state.lock().given_up.as_ref().filter(|(r, _)| *r == run).map(|(_, why)| why.clone())
     }
 
     /// See [`RunState::broke`].
@@ -564,9 +565,9 @@ impl RunCancel {
                 again.then_some(run)
             };
             let Some(run) = again else {
-                return Err(if session.is_committing() { CancelError::UnavailableCommitting(u) } else { CancelError::Unavailable(u) });
+                return Err(CancelError::Refused { why: u, costs: session.closing_costs() });
             };
-            self.shared.give_up(run);
+            self.shared.give_up(run, u);
             return Ok(());
         }
         let run = {

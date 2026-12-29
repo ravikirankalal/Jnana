@@ -23,6 +23,7 @@ struct State {
     txn: u64,
     locked: bool,
     breaks: bool,
+    informs: bool,
 }
 
 /// The statements of a literal script, each on one line: its own line breaks
@@ -99,6 +100,11 @@ impl StandInEdits {
     /// Cancels as Oracle does, by a break.
     pub fn cancel_by_break(&self) {
         self.state().breaks = true;
+    }
+
+    /// A user who may not cancel: the first stop only says so.
+    pub fn may_not_cancel(&self) {
+        self.state().informs = true;
     }
 
     /// Asked who a slow statement waits for: another session.
@@ -194,6 +200,10 @@ impl EditDb for StandInEdits {
 
     fn cancels_by_break(&self) -> bool {
         self.state().breaks
+    }
+
+    fn stop_only_informs(&self) -> bool {
+        self.state().informs
     }
 
     fn keep_open(&self, _: TxnId) {

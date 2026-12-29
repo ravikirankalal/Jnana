@@ -44,6 +44,9 @@ pub static META_JOB: Limit = Limit::secs(60);
 /// A ping: the metadata session's keep-alive, a session's liveness check.
 pub static PING: Limit = Limit::secs(5);
 
+/// Between two tries of a statement timeout's cancel that didn't go.
+pub static CANCEL_AGAIN: Limit = Limit::secs(10);
+
 /// How long a COMMIT or ROLLBACK is under way before Esc stops the wait. A
 /// normal one answers in milliseconds, and a stray key must not turn a quick
 /// COMMIT into an unknown outcome.

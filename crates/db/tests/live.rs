@@ -775,6 +775,42 @@ fn live_mysql() {
     });
 }
 
+/// An ALTER TABLE commits what was open before it begins: stopped, it is
+/// never told as rolled back.
+#[test]
+fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        let other = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_alter_a, jnana_alter_b").await;
+        apply(&conn, "CREATE TABLE jnana_alter_a (a int)").await;
+        apply(&conn, "CREATE TABLE jnana_alter_b (a int)").await;
+        // Holds the metadata lock the ALTER waits for.
+        one(&other, "START TRANSACTION", 10).await;
+        one(&other, "SELECT * FROM jnana_alter_b", 10).await;
+        one(&conn, "START TRANSACTION", 10).await;
+        one(&conn, "INSERT INTO jnana_alter_a VALUES (1)", 10).await;
+        let (handle, done) = conn.s1().start_script("ALTER TABLE jnana_alter_b ADD c int", 10, RunRequest::default());
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        step("cancel", handle.cancel()).await.expect("cancel");
+        let r = step("stopped", done).await.expect("ran").ran().expect("ran");
+        let said = error(&r[0]);
+        assert!(said.contains("The earlier changes were committed"), "{said}");
+        assert!(!said.contains("rolled"), "{said}");
+        assert!(!conn.in_transaction());
+        commit_open(&other).await;
+        let r = one(&other, "SELECT count(*) FROM jnana_alter_a", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), Some("1"));
+        commit_open(&other).await;
+        apply(&conn, "DROP TABLE jnana_alter_a, jnana_alter_b").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
 /// Whether the Oracle container answers; its tests are skipped otherwise.
 fn oracle_up() -> bool {
     let p = profile(Engine::Oracle);

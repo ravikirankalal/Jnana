@@ -115,16 +115,26 @@ pub(crate) enum Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelError {
     Unavailable(CancelUnavailable),
-    /// [`CancelError::Unavailable`] while a COMMIT is on its way, which
-    /// closing the connection doesn't undo.
-    UnavailableCommitting(CancelUnavailable),
+    /// A first Stop that can't reach the server: why, and what closing the
+    /// connection (the second Stop) would cost.
+    Refused { why: CancelUnavailable, costs: Closing },
     /// Nothing of this run is running.
     NotRunning,
     Failed(String),
 }
 
+/// What closing a connection over a statement costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// A COMMIT is on its way, which closing doesn't undo.
+    Commit,
+    /// A transaction is open, or the statement can change data.
+    Undoes,
+    Nothing,
+}
+
 /// Why this user's Stop can't reach the server.
-fn cannot(why: &CancelUnavailable) -> String {
+pub(crate) fn cannot(why: &CancelUnavailable) -> String {
     match why {
         CancelUnavailable::NoPrivilege { user, .. } | CancelUnavailable::SessionIdUnknown { user } => {
             format!("{user} may not cancel on this server.")
@@ -139,15 +149,16 @@ impl std::fmt::Display for CancelError {
             CancelError::Unavailable(CancelUnavailable::LaneFailed { message }) => {
                 write!(f, "The server couldn’t be told to stop: {message}")
             }
+            CancelError::Unavailable(u) => f.write_str(&cannot(u)),
             // The words of the first Stop, wherever it was pressed.
-            CancelError::Unavailable(u) => {
-                write!(f, "{} Press Stop again to close the connection: the server undoes the open transaction.", cannot(u))
+            CancelError::Refused { why, costs } => {
+                write!(f, "{} Press Stop again to close the connection.", cannot(why))?;
+                match costs {
+                    Closing::Commit => f.write_str(" Whether the COMMIT went through is then unknown."),
+                    Closing::Undoes => f.write_str(" Changes not yet committed are undone."),
+                    Closing::Nothing => Ok(()),
+                }
             }
-            CancelError::UnavailableCommitting(u) => write!(
-                f,
-                "{} Press Stop again to close the connection: whether the COMMIT went through is then unknown.",
-                cannot(u)
-            ),
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::Failed(e) => f.write_str(e),
         }

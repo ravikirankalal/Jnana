@@ -526,15 +526,30 @@ impl ConnectionInner {
             Ok(Ok(n)) if n > 0 => {}
             Ok(_) => return Err(Error::ConnectionClosed),
         }
-        tokio::time::timeout(LEFTOVER_WAIT, async {
+        let answered = tokio::time::timeout(LEFTOVER_WAIT, async {
             let packet = self.receive().await?;
             if packet.len() <= 4 || packet[4] != PacketType::Marker as u8 {
                 return Err(Error::Protocol("unexpected data after a break".to_string()));
             }
-            self.handle_marker_reset(&packet).await.map(drop)
+            self.exchange_reset(&packet).await.map(|data| data.is_some())
         })
         .await
-        .map_err(|_| Error::ConnectionClosed)?
+        .map_err(|_| Error::ConnectionClosed)??;
+        if answered {
+            return Ok(());
+        }
+        // A server may send no error after the reset: then there is nothing
+        // to throw away, and the connection is in step.
+        let Some(OracleStream::Plain(tcp)) = &self.stream else { return Ok(()) };
+        match tokio::time::timeout(LEFTOVER_AFTER_RESET, tcp.peek(&mut byte)).await {
+            Err(_) => return Ok(()),
+            Ok(Ok(n)) if n > 0 => {}
+            Ok(_) => return Err(Error::ConnectionClosed),
+        }
+        tokio::time::timeout(LEFTOVER_WAIT, self.read_break_error())
+            .await
+            .map_err(|_| Error::ConnectionClosed)?
+            .map(drop)
     }
 
     /// Ends the connection for good, without a logoff (jnana patch 30). A
@@ -928,6 +943,14 @@ impl ConnectionInner {
     /// that is itself a RESET marker counts as the server's reset (waiting
     /// for another one hangs: the server sends no more).
     async fn handle_marker_reset(&mut self, trigger: &[u8]) -> Result<bytes::Bytes> {
+        if let Some(packet) = self.exchange_reset(trigger).await? {
+            return Ok(packet);
+        }
+        self.read_break_error().await
+    }
+
+    /// The RESET both ways. `Some`: a data packet came in its place.
+    async fn exchange_reset(&mut self, trigger: &[u8]) -> Result<Option<bytes::Bytes>> {
         const MARKER_TYPE_RESET: u8 = 2;
 
         self.break_seen = true;
@@ -955,10 +978,14 @@ impl ConnectionInner {
                 }
             } else {
                 // Non-marker packet received unexpectedly during reset wait
-                return Ok(packet);
+                return Ok(Some(packet));
             }
         }
+        Ok(None)
+    }
 
+    /// The server's error after the RESET.
+    async fn read_break_error(&mut self) -> Result<bytes::Bytes> {
         // Try to read the error packet (may need to skip additional marker packets first)
         // Note: Some Oracle versions (like Oracle Free) may close the connection after reset
         // instead of sending an error packet
@@ -1042,6 +1069,9 @@ pub struct Connection {
     break_handle: std::sync::OnceLock<BreakHandle>,
     /// A break went out since the last call began (jnana patch 46).
     break_sent: Arc<AtomicBool>,
+    /// A break went out since the last statement began, so that its further
+    /// fetches don't run on (jnana patch 46).
+    stopped: Arc<AtomicBool>,
     /// TTC field version agreed with the server, copied from the capabilities
     /// after protocol negotiation so the synchronous response parsers can
     /// read it without the connection lock (jnana patch).
@@ -1096,6 +1126,7 @@ pub struct BreakHandle {
     large_sdu: bool,
     oob: bool,
     sent: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl BreakHandle {
@@ -1123,6 +1154,7 @@ impl BreakHandle {
         packet.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, MARKER_TYPE_INTERRUPT]);
         // Before anything goes: the next call looks for what is left of it.
         self.sent.store(true, Ordering::SeqCst);
+        self.stopped.store(true, Ordering::SeqCst);
         if self.oob {
             send_urgent(&self.socket)?;
         }
@@ -1289,6 +1321,7 @@ impl Connection {
             id,
             break_handle: std::sync::OnceLock::new(),
             break_sent: Default::default(),
+            stopped: Default::default(),
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
@@ -1304,7 +1337,8 @@ impl Connection {
             if let Some(OracleStream::Plain(tcp)) = &inner.stream {
                 if let Ok(socket) = socket2::SockRef::from(tcp).try_clone() {
                     let sent = conn.break_sent.clone();
-                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent });
+                    let stopped = conn.stopped.clone();
+                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent, stopped });
                 }
             }
         }
@@ -1750,6 +1784,7 @@ impl Connection {
         };
 
         self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
         let result = match statement.statement_type() {
             StatementType::Query => self.execute_query_with_params(&statement, params).await,
             _ => self.execute_dml_with_params(&statement, params).await,
@@ -1835,6 +1870,7 @@ impl Connection {
         };
 
         self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
         let mut result = self.execute_query_with_params(&statement, params).await;
         self.release_finished_cursor(&result, true).await;
 
@@ -1987,6 +2023,7 @@ impl Connection {
     /// ```
     pub async fn execute_plsql(&self, sql: &str, params: &[BindParam]) -> Result<PlsqlResult> {
         self.ensure_ready().await?;
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
 
         let statement = Statement::new(sql);
 
@@ -2118,6 +2155,7 @@ impl Connection {
     /// ```
     pub async fn execute_batch(&self, batch: &BatchBinds) -> Result<BatchResult> {
         self.ensure_ready().await?;
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
 
         // Validate the batch
         batch.validate()?;
@@ -2354,6 +2392,15 @@ impl Connection {
         let fetch_msg = FetchMessage::new(cursor_id, fetch_size);
 
         let mut inner = self.call().await;
+        // jnana patch 46: a break that landed between two batches was thrown
+        // away with what it left; the statement is still stopped.
+        if self.stopped.load(Ordering::SeqCst) {
+            inner.queue_cursor_close(cursor_id);
+            return Err(Error::OracleError {
+                code: 1013,
+                message: "ORA-01013: user requested cancel of current operation".to_string(),
+            });
+        }
         let seq_num = inner.next_sequence_number();
         let large_sdu = inner.large_sdu;
         let request = fetch_msg.build_request_with(&inner.capabilities, seq_num, large_sdu)?; // jnana patch
@@ -6611,6 +6658,7 @@ mod tests {
             id: 0,
             break_handle: std::sync::OnceLock::new(),
             break_sent: Default::default(),
+            stopped: Default::default(),
             ttc_field_version: AtomicU8::new(12),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
@@ -6719,6 +6767,33 @@ mod tests {
         conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
         assert!(!conn.is_closed());
         served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_reset_with_no_error_after_it_keeps_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        conn.break_sent.store(true, Ordering::SeqCst);
+        let served = tokio::spawn(async move {
+            server.write_all(&marker(1)).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&marker(2)).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&DONE)).await.unwrap();
+            server
+        });
+        conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
+        assert!(!conn.is_closed());
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_break_between_two_fetches_stops_the_statement() {
+        let (conn, _server) = stand_in().await;
+        conn.stopped.store(true, Ordering::SeqCst);
+        let columns = [ColumnInfo::new("ID", crate::constants::OracleType::Number)];
+        let error = conn.fetch_more(1, &columns, 100).await.unwrap_err();
+        assert!(error.to_string().contains("ORA-01013"), "{error}");
+        assert!(!conn.is_closed());
     }
 
     #[test]

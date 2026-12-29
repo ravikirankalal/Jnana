@@ -365,5 +365,8 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     urgent data is dropped on the way. A break the server handles only after
     the call's answer is read and thrown away before the next request (5 s,
     or 200 ms when the call already met the server's marker), so the next
-    statement never gets its ORA-01013. Not verified against a server: Jnana
-    turns it on only with `JNANA_ORACLE_BREAK=1`.
+    statement never gets its ORA-01013. A server that sends no error after
+    its reset keeps the connection. A break that landed between two fetches
+    still stops the statement: its next `fetch_more` answers ORA-01013
+    without asking the server. Not verified against a server: Jnana turns it
+    on only with `JNANA_ORACLE_BREAK=1`.

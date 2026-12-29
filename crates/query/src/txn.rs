@@ -838,13 +838,15 @@ impl Transactions {
         };
         self.book.begin_end(connection, txn);
         let breaks = conn.cancels_by_break();
+        let informs = conn.stop_only_informs();
         let session = conn.clone();
         let work = jnana_ui::on_tokio(cx, async move {
             if commit { conn.commit(txn).await } else { conn.rollback(txn).await }
         });
         let task = cx.spawn(async move |this, cx| {
             let result = work.await;
-            let note = session.take_commit_note();
+            // Only a Commit has one; taking it clears it.
+            let note = commit.then(|| session.take_commit_note()).flatten();
             _ = this.update(cx, |this, cx| {
                 this.busy.remove(&connection);
                 this.let_go.remove(&connection);
@@ -876,7 +878,7 @@ impl Transactions {
                 cx.notify();
             });
         });
-        let clock = Self::esc_after(connection, jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks), cx);
+        let clock = Self::esc_after(connection, jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks, informs), cx);
         self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default(), commit });
         cx.notify();
     }

@@ -33,6 +33,10 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     fn stop_end(&self) -> Call<()>;
     /// Whether that cancel is Oracle's break.
     fn cancels_by_break(&self) -> bool;
+    /// Whether a first Stop only says that the server can't be told.
+    fn stop_only_informs(&self) -> bool {
+        false
+    }
     /// Starts the idle limit of `txn` again; nothing is sent.
     fn keep_open(&self, txn: TxnId);
     /// Whether the statement running waits for another session's lock, asked
@@ -96,6 +100,10 @@ impl EditDb for SessionDb {
 
     fn cancels_by_break(&self) -> bool {
         self.0.cancels_by_break()
+    }
+
+    fn stop_only_informs(&self) -> bool {
+        self.0.stop_only_informs()
     }
 
     fn keep_open(&self, txn: TxnId) {

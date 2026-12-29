@@ -843,11 +843,12 @@ impl ResultsControls {
     /// ([`EscStops`]).
     fn end_sent(&mut self, db: Arc<dyn EditDb>, cx: &mut Context<Self>) {
         let breaks = db.cancels_by_break();
+        let informs = db.stop_only_informs();
         self.edits.ending = Some(db);
         self.edits.esc = EscStops::default();
         self.edits.stop_failed = None;
         self.edits.step += 1;
-        self.esc_after(jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks), cx);
+        self.esc_after(jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks, informs), cx);
     }
 
     /// Moves the end under way on, `wait` from now.

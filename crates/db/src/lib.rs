@@ -119,7 +119,7 @@ pub use session::ManualClock;
 pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
-pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities};
+pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::{FAKE_LOST, FakeMeta};
