@@ -328,7 +328,7 @@ fn dropped(name: &str) -> Takes {
 pub(super) fn locked_why(name: &str, locked: &Locked) -> String {
     match locked {
         Locked::Generated => format!("{name} is generated: it can be dropped, not changed."),
-        Locked::Attribute(what) => format!("{name} has {what}, which Jnana can't restate: it can be dropped, not changed."),
+        Locked::Attribute(what) => format!("{name} has {what}, which Jnana can’t restate: it can be dropped, not changed."),
     }
 }
 
@@ -358,7 +358,7 @@ pub(super) fn takes(draft: &Draft, offer: &Offer, at: At) -> Takes {
                 return dropped(&name);
             }
             if let Some(definition) = &key.value.drop_only {
-                return Takes::Nothing(Some(format!("{name} has something Jnana doesn't write ({definition}): it can be dropped, not changed.")));
+                return Takes::Nothing(Some(format!("{name} has something Jnana doesn’t write ({definition}): it can be dropped, not changed.")));
             }
             match part(at) {
                 Some(Part::Over) => Takes::Typed { listed: !matches!(key.value.kind, KeyKind::Check(_)) },

@@ -2612,6 +2612,6 @@ fn esc_frees_a_run_waiting_for_its_connection(cx: &mut TestAppContext) {
         let b = t.blocks.last().expect("its block");
         assert_eq!(b.mark, Mark::Cancelled, "{seen}");
         let texts: Vec<&str> = b.lines.iter().map(|l| l.text.as_str()).collect();
-        assert!(texts.contains(&"Not run: the terminal's connection to the server hadn't opened yet."), "{seen}");
+        assert!(texts.contains(&"Not run: the terminal’s connection to the server hadn’t opened yet."), "{seen}");
     });
 }

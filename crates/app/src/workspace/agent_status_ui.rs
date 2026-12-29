@@ -223,7 +223,7 @@ impl Workspace {
                 confirm.push((format!("The open transaction stays open, now yours: Commit or Roll back it in {at}."), true));
             }
             for what in &asks {
-                confirm.push((format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent), true));
+                confirm.push((format!("{} is cancelled; {} is told it didn’t run.", capital(what), h.agent), true));
             }
             for running in running_things(&h, cx) {
                 confirm.push((running, true));

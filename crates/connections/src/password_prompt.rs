@@ -119,7 +119,7 @@ impl Render for PasswordPrompt {
                     .gap_1()
                     .child(
                         Checkbox::new("ask-password-save")
-                            .label("Save it in the keychain")
+                            .label("Save in the keychain")
                             .checked(self.save)
                             .on_change(cx.listener(|this, on: &bool, _, cx| {
                                 this.save = *on;

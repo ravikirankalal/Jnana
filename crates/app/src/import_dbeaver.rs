@@ -26,7 +26,7 @@ use jnana_db::found::{SignIn, SignInKind};
 use jnana_db::import::dbeaver::{self, Found, Looked, PlanRow, Workspace as DbWorkspace};
 use jnana_db::{Environment, PasswordSource};
 use jnana_ui::intent::Intent;
-use jnana_ui::system::MetaLine;
+use jnana_ui::system::{LoadingRow, MetaLine};
 use uuid::Uuid;
 
 use crate::dbeaver::ImportRecord;
@@ -872,7 +872,8 @@ impl ImportDialog {
         }
         let n = self.plan.len() + found.unsupported.len();
         let saved = self.plan.iter().filter(|r| r.existing.is_some()).count();
-        let heading = if saved > 0 { format!("{n} connections · {saved} already saved") } else { format!("{n} connections") };
+        let found_all = jnana_db::fmt::counted(n as u64, "connection");
+        let heading = if saved > 0 { format!("{found_all} · {saved} already saved") } else { found_all };
         v_flex()
             .gap_3()
             .child(
@@ -1153,9 +1154,8 @@ impl ImportDialog {
 
 impl Render for ImportDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let body = match self.page {
-            Page::Looking => div().text_sm().text_color(theme.muted_foreground).child("Looking for DBeaver…").into_any_element(),
+            Page::Looking => LoadingRow::new("Looking for DBeaver…").id("import-looking").into_any_element(),
             Page::Find => self.render_find(cx),
             Page::What => self.render_what(cx),
             Page::Connections => self.render_connections(cx),

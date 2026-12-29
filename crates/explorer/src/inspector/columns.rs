@@ -500,7 +500,7 @@ impl Inspector {
         });
         let all = cx.weak_entity();
         let count = d.columns.len();
-        let all = ColumnsHeading::new("inspector-all", "All columns").meta(format!("{count} columns")).foldable(
+        let all = ColumnsHeading::new("inspector-all", "All columns").meta(jnana_db::fmt::counted(count as u64, "column")).foldable(
             self.columns.all_folded,
             move |folded, _, cx| {
                 _ = all.update(cx, |this, cx| {

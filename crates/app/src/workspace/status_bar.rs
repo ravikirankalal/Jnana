@@ -86,7 +86,7 @@ impl Workspace {
         )
     }
 
-    /// While Jnana looks for databases: a spinner, "Finding databases · 9 of
+    /// While Jnana looks for databases: a spinner, "Looking for databases… · 9 of
     /// 17 · 19 found" and a small bar (`ScanStrip`, compact); a click opens
     /// the palette at Connections, the progress at its top.
     fn render_scan_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -96,7 +96,7 @@ impl Workspace {
             return None;
         }
         let count = format!("{} of {} · {} found", progress.done, progress.total, progress.found);
-        let text = format!("Finding databases · {count}");
+        let text = format!("Looking for databases… · {count}");
         Some(
             h_flex()
                 .id("status-scan")
@@ -104,7 +104,7 @@ impl Workspace {
                 .aria_label(SharedString::from(text))
                 .px_2()
                 .cursor_default()
-                .child(jnana_ui::system::ScanStrip::new("status-scan-strip", "Finding databases").count(count).progress(progress.fraction()).compact())
+                .child(jnana_ui::system::ScanStrip::new("status-scan-strip", "Looking for databases…").count(count).progress(progress.fraction()).compact())
                 .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx)))
                 .into_any_element(),
         )
@@ -473,7 +473,7 @@ impl Workspace {
             let cursor: SharedString = format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into();
             bar.right(segment(cursor.clone()).id("status-cursor").test_support().aria_label(cursor).text_color(muted))
         })
-        .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
+        .right(segment(format!("Limit {}", fmt::counted(limit as u64, "row")).into()).text_color(muted))
         // At the very end, on the side the bar never clips.
         .when_some(self.render_update_item(cx), |bar, item| bar.right(item))
         .into_any_element()

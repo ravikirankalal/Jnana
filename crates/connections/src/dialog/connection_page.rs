@@ -313,11 +313,11 @@ impl ConnectionDialog {
             .into_any_element()
     }
 
-    /// "Keep in Keychain": unticked, Jnana asks for it each time.
+    /// "Save in the keychain": unticked, Jnana asks for it each time.
     pub(super) fn render_keep_password(&self, cx: &mut Context<Self>) -> AnyElement {
         let source = self.profile.password_source;
         Checkbox::new("keep-password")
-            .label("Keep in Keychain")
+            .label("Save in the keychain")
             .checked(source == PasswordSource::Keychain)
             .tooltip(logic::keep_hint(source))
             .on_change(cx.listener(|this, on: &bool, _, cx| {

@@ -297,7 +297,7 @@ impl StartView {
                         ConnStatus::Connecting => Tab::Connecting,
                         ConnStatus::Idle => Tab::Idle,
                         ConnStatus::Failed(error) => {
-                            let checked = discovery.and_then(|d| d.checked_at()).map(|(at, _)| at);
+                            let checked = discovery.and_then(|d| d.knocked_at(p.id));
                             let answers_now = reach == Reach::Answering && checked.zip(registry.failed_at(p.id)).is_some_and(|(checked, failed)| checked > failed);
                             Tab::Failed { error, answers_now }
                         }

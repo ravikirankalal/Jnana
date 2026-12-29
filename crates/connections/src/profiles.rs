@@ -1006,7 +1006,7 @@ mod tests {
         let bad = serde_json::json!({ "id": Uuid::new_v4(), "engine": "made-up-engine" });
         std::fs::write(store.connections_path(), serde_json::json!([good, bad]).to_string()).expect("written");
         let profiles = cx.update(|cx| install(cx, Some(store)));
-        let told = "1 saved connection couldn't be read. It is kept in connections.json.";
+        let told = "1 saved connection couldn’t be read. It is kept in connections.json.";
         cx.update(|cx| {
             let s = profiles.read(cx);
             assert_eq!(s.profiles().len(), 1, "the good one, at once");

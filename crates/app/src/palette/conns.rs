@@ -121,7 +121,7 @@ fn row_status_of(group: ConnGroup, state: &ConnState, last_used: Option<i64>) ->
         }
         ConnState::Connected => status("✓", "Connected", Tone::Success),
         ConnState::Connecting => status("○", "Connecting…", Tone::Muted),
-        ConnState::Failed(_) => status("✕", "Can't connect", Tone::Danger),
+        ConnState::Failed(_) => status("✕", "Can’t connect", Tone::Danger),
         ConnState::Sign(sign) => match sign {
             Sign::Ok { .. } if group == ConnGroup::Saved => status("✓", "Signed in last time", Tone::Success),
             Sign::Ok { .. } => status("✓", "Signs in", Tone::Success),
@@ -229,7 +229,7 @@ impl Strip {
                 };
                 (looked.into(), format!("{found} found").into())
             }
-            Strip::Never => ("Jnana hasn't looked for databases on this computer yet".into(), SharedString::default()),
+            Strip::Never => ("Jnana hasn’t looked for databases on this computer yet".into(), SharedString::default()),
         }
     }
 }
@@ -359,7 +359,7 @@ pub fn details(info: &ConnInfo, p: &ProfileFacts, now: i64) -> Details {
         ),
         Sign::Unreachable { .. } => s(
             "!",
-            "The host didn't answer. Check the address, or the VPN or SSH tunnel it needs.".into(),
+            "The host didn’t answer. Check the address, or the VPN or SSH tunnel it needs.".into(),
             Tone::Warning,
         ),
         Sign::NoPassword => s("–", "Enter the password once; Jnana keeps it.".into(), Tone::Muted),

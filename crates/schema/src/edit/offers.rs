@@ -20,7 +20,7 @@ const EXACT: [&str; 3] = ["numeric", "decimal", "NUMBER"];
 const PLACEHOLDERS: [&str; 2] = ["(n)", "(p,s)"];
 
 /// The groups of a list of types for a column that has values.
-const FITS: [&str; 3] = ["Every value fits", "Depends on the values", "Can't be converted as it is"];
+const FITS: [&str; 3] = ["Every value fits", "Depends on the values", "Can’t be converted as it is"];
 
 /// Why a type whose numbers weren't typed can't be kept; `None` for a whole
 /// one.
@@ -103,7 +103,7 @@ pub(super) fn unfit(why: &Unfit) -> String {
         Unfit::TargetType { table, column, type_sql } => format!("{table}.{column} is {type_sql}"),
         Unfit::Referenced { table } => format!("{table} points at it"),
         Unfit::Identity => "it is numbered by the server".into(),
-        Unfit::Default => "its default isn't one".into(),
+        Unfit::Default => "its default isn’t one".into(),
         Unfit::UsedByView => "a view uses it".into(),
         Unfit::UsedBy { name, .. } => format!("{name} uses it"),
     }

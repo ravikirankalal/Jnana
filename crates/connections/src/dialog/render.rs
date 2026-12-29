@@ -82,7 +82,7 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
             let (a, b, c) = (v.clone(), v.clone(), v.clone());
             if edit {
                 menu.item(
-                    PopupMenuItem::new("Duplicate connection")
+                    PopupMenuItem::new("Duplicate connection…")
                         .on_click(move |_, window, cx| a.update(cx, |this, cx| this.duplicate_from_edit(window, cx))),
                 )
                 .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| b.update(cx, |this, cx| this.copy_connection_string(cx))))
@@ -204,7 +204,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                     Button::new("find-on-computer")
                         .ghost()
                         .track_focus(&this.find_focus)
-                        .label("Find on this computer…")
+                        .label("Look for databases…")
                         .on_click(move |_, window, cx| {
                             v.update(cx, |this, cx| {
                                 this.settle_typed(window, cx);

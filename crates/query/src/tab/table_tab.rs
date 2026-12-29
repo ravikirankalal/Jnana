@@ -330,7 +330,7 @@ impl QueryTab {
                 h_flex()
                     .gap_1()
                     .child(
-                        IconButton::in_bar("table-retry", AppIcon::Refresh, "Retry")
+                        IconButton::in_bar("table-retry", AppIcon::Refresh, "Try again")
                             .primary()
                             .tooltip(retry_tip)
                             .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::QUERY_CONTEXT))

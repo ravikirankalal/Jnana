@@ -26,7 +26,7 @@ pub(super) fn render(cx: &App) -> AnyElement {
     let on = state.consent() == Some(true);
     let hint: SharedString = match state.save_error() {
         Some(why) => why.to_string().into(),
-        None if on => "Crashes and Jnana's own errors.".into(),
+        None if on => "Crashes and Jnana’s own errors.".into(),
         None => "Off. Report a problem still works.".into(),
     };
     let set = entity.clone();

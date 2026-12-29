@@ -168,6 +168,8 @@ pub struct Discovery {
     reach: HashMap<Uuid, Reach>,
     /// When the last check ran, and whether it was the launch's.
     checked_at: Option<(SystemTime, bool)>,
+    /// When each connection was last knocked on.
+    knocked: HashMap<Uuid, SystemTime>,
     /// Checks running (one per launch, Check again, or batch of new rows).
     checking: usize,
     _profiles: gpui_kit::Subscription,
@@ -208,6 +210,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             hold: false,
             reach: HashMap::new(),
             checked_at: None,
+            knocked: HashMap::new(),
             checking: 0,
             _profiles: cx.subscribe(&profiles, |this: &mut Discovery, _, e: &ProfileEvent, cx| {
                 if *e == ProfileEvent::Changed {
@@ -469,6 +472,18 @@ impl Discovery {
         self.check(false, cx);
     }
 
+    /// Knocks on one connection's server alone. The time of the last check of
+    /// them all ([`Self::checked_at`]) stays.
+    pub fn check_one(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let profile = ProfileStore::global(cx).read(cx).profile(id).cloned();
+        self.knock(profile.into_iter().collect(), cx);
+    }
+
+    /// When connection `id`'s server was last knocked on since Jnana started.
+    pub fn knocked_at(&self, id: Uuid) -> Option<SystemTime> {
+        self.knocked.get(&id).copied()
+    }
+
     /// Notes what a connect found out: its server answers, or not.
     pub fn note_reach(&mut self, id: Uuid, reach: Reach, cx: &mut Context<Self>) {
         if self.reach.get(&id) == Some(&reach) {
@@ -511,10 +526,18 @@ impl Discovery {
         if profiles.is_empty() {
             return;
         }
+        self.checked_at = Some((SystemTime::now(), launch));
+        self.knock(profiles, cx);
+    }
+
+    fn knock(&mut self, profiles: Vec<jnana_db::ConnectionProfile>, cx: &mut Context<Self>) {
+        if profiles.is_empty() {
+            return;
+        }
         for p in &profiles {
             self.reach.insert(p.id, Reach::Checking);
+            self.knocked.insert(p.id, SystemTime::now());
         }
-        self.checked_at = Some((SystemTime::now(), launch));
         self.checking += 1;
         let task = jnana_ui::on_tokio(&(), async move { found::reach::check_all(&profiles).await });
         cx.spawn(async move |this, cx| {
@@ -1314,6 +1337,24 @@ mod tests {
         assert!(scanning_off());
         discovery.update(cx, |d, cx| d.scan_again(cx));
         assert!(!discovery.read_with(cx, |d, _| d.progress.running), "no scan started");
+    }
+
+    /// "Check again" on one connection knocks on that server alone.
+    #[gpui_kit::test]
+    fn check_one_knocks_on_that_server_alone(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let (mut a, mut b) = (candidate("127.0.0.1").profile, candidate("127.0.0.1").profile);
+        a.id = Uuid::new_v4();
+        b.id = Uuid::new_v4();
+        let (first, second) = (a.id, b.id);
+        cx.update(|cx| store.update(cx, |s, cx| [a, b].into_iter().for_each(|p| s.save(p, cx))));
+        discovery.update(cx, |d, cx| d.check_one(first, cx));
+        discovery.read_with(cx, |d, _| {
+            assert_eq!(d.reach(first), Reach::Checking);
+            assert!(d.knocked_at(first).is_some() && d.knocked_at(second).is_none());
+            assert!(d.checked_at().is_none(), "not a check of them all");
+        });
     }
 
     /// Phase 15e: a found copy of the user's own connection adds its place

@@ -1376,7 +1376,7 @@ impl TerminalTab {
                     }));
                 }
                 let tab = menu_tab.clone();
-                menu.separator().item(PopupMenuItem::new("Include header row").checked(header).on_click(move |_, _, cx| {
+                menu.separator().item(PopupMenuItem::new("Include column names").checked(header).on_click(move |_, _, cx| {
                     _ = tab.update(cx, |t, cx| t.toggle_copy_header(cx));
                 }))
             });
@@ -1391,7 +1391,8 @@ impl TerminalTab {
                 .border_1()
                 .border_color(theme.border)
                 .font_family(theme.font_family.clone())
-                .when(!shown, |d| d.invisible().group_hover(group, |s| s.visible()))
+                // Clear, never `invisible()`, which takes no press.
+                .when(!shown, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
                 .child(main)
                 // The split's hairline (a documented 1 px hairline).
                 .child(div().w(gpui_kit::px(1.)).h(rems(1.0667)).bg(theme.border))

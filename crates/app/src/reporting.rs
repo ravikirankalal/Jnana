@@ -203,7 +203,7 @@ impl Reporting {
     /// The answer: the switch, or the question's buttons.
     pub fn set_consent(&mut self, yes: bool, cx: &mut Context<Self>) {
         let Ok(reporter) = &self.reporter else { return };
-        self.save_error = reporter.set_consent(yes).err().map(|e| format!("Couldn't save this: {e}"));
+        self.save_error = reporter.set_consent(yes).err().map(|e| format!("Couldn’t save this: {e}"));
         self.send_waiting(cx);
         cx.notify();
     }

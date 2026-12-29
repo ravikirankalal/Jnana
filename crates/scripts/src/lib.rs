@@ -349,13 +349,13 @@ pub(crate) fn rename_entry(from: &Path, name: &str) -> Result<PathBuf, String> {
 /// or the agent reads: the folder it is already in, a name already taken
 /// there, a folder that isn't one, or the file system's refusal.
 pub fn move_script(from: &Path, to_dir: &Path) -> Result<PathBuf, String> {
-    let name = from.file_name().ok_or_else(|| "That isn't a file.".to_string())?;
+    let name = from.file_name().ok_or_else(|| "That isn’t a file.".to_string())?;
     let shown = name.to_string_lossy().into_owned();
     if from.parent().is_some_and(|p| paths::same_path(p, to_dir)) {
         return Err(format!("“{shown}” is already in that folder."));
     }
     if !to_dir.is_dir() {
-        return Err(format!("{} isn't a folder.", paths::display_path(to_dir)));
+        return Err(format!("{} isn’t a folder.", paths::display_path(to_dir)));
     }
     let to = to_dir.join(name);
     if to.exists() {

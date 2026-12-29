@@ -235,7 +235,7 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
         return Status {
             tone: Some(AgentTone::Active),
             title: format!("{agent} just connected"),
-            detail: "It hasn't done anything yet".into(),
+            detail: "It hasn’t done anything yet".into(),
             chip: chip(AgentTone::Active, "Just connected".into()),
             pill: format!("{agent} · connected to {connection}"),
             show_it: false,

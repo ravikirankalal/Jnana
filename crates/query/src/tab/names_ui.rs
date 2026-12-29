@@ -283,7 +283,7 @@ impl QueryTab {
                     DialogFooter::new()
                         .child(
                             jnana_ui::IconButton::new("rename-query-menu", AppIcon::More, "More actions")
-                                .when(other_comment, |b| b.disabled_because("the comment above is not Jnana's to replace"))
+                                .when(other_comment, |b| b.disabled_because("the comment above is not Jnana’s to replace"))
                                 .dropdown_menu(move |menu: PopupMenu, _, _| {
                                     let let_jnana = let_jnana.clone();
                                     menu.item(PopupMenuItem::new("Let Jnana name it").on_click(move |_, window, cx| {

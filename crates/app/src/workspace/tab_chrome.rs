@@ -273,7 +273,7 @@ impl Workspace {
                     },
                 ))
                 // The tab asks before measuring a statement that writes.
-                .item(PopupMenuItem::new("Explain analyze").action(Box::new(ExplainAnalyze)).on_click(
+                .item(PopupMenuItem::new("Explain analyze…").action(Box::new(ExplainAnalyze)).on_click(
                     move |_, window, cx| {
                         _ = analyze.update(cx, |ws, cx| ws.dispatch_to_tab(&ExplainAnalyze, window, cx));
                     },
@@ -892,8 +892,10 @@ pub(super) fn tab_close(group: SharedString, selected: bool, marked: bool, cover
         .flex()
         .items_center()
         .bg(cover)
-        .invisible()
-        .group_hover(group, |style| style.visible())
+        // Clear, never `invisible()`: an element with no visibility takes no
+        // press, a screen reader's included.
+        .opacity(0.)
+        .group_hover(group, |style| style.opacity(1.))
         .child(button.w(jnana_ui::TAB_CLOSE_ICON));
     div().flex_none().relative().w(room).h(jnana_ui::TAB_HEIGHT).child(close)
 }

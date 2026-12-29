@@ -460,13 +460,13 @@ pub struct SafetyCheck {
 }
 
 /// Read-only mode could not be turned on (a connect failure's detail).
-pub const READ_ONLY_NOT_SET: &str = "Read-only mode could not be turned on.";
+pub const READ_ONLY_NOT_SET: &str = "Read-only mode couldn’t be turned on.";
 /// The session SQL left a read-write transaction open on a read-only
 /// PostgreSQL profile (a connect failure's detail).
 pub const READ_ONLY_TXN_OPEN: &str =
     "The connection’s session SQL left a transaction open that isn’t read-only. Remove BEGIN (or end the transaction) in the session SQL.";
 /// Autocommit could not be turned off (a connect failure's detail).
-pub const AUTOCOMMIT_NOT_OFF: &str = "Autocommit could not be turned off.";
+pub const AUTOCOMMIT_NOT_OFF: &str = "Autocommit couldn’t be turned off.";
 
 /// The checks for `p`'s safety settings (see [`safety_statements`]).
 /// `version` is the server's (`ServerInfo::version`): MariaDB before 11.1

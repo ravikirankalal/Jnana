@@ -247,7 +247,7 @@ impl HistoryPane {
     }
 
     /// How much History holds, and where: the runs and history.db's size,
-    /// with Show in folder. (Phase 23: the kept results' meter went with
+    /// with the button that shows the file. (Phase 23: the kept results' meter went with
     /// Result history.)
     fn render_usage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -273,7 +273,7 @@ impl HistoryPane {
                 Button::new("history-show-in-folder")
                     .outline()
                     .small()
-                    .label("Show in folder")
+                    .label(jnana_ui::reveal_label())
                     .on_click(move |_, _, cx| cx.reveal_path(&path))
             }))
     }

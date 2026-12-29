@@ -51,7 +51,7 @@ impl Workspace {
             let (later, restart) = (me.clone(), me.clone());
             ActionCard::popover("update-ready", title.clone())
                 .app_mark()
-                .link("What's new", url.clone())
+                .link("What’s new", url.clone())
                 .quiet("Later")
                 .on_quiet(move |_, _, cx| {
                     _ = later.update(cx, |this, cx| {
@@ -95,7 +95,7 @@ impl Workspace {
                 None => card.line("Its signature and contents, before it can be installed."),
             };
             match &now.notes {
-                Some(url) => card.link("What's new", url.clone()),
+                Some(url) => card.link("What’s new", url.clone()),
                 None => card,
             }
         })
@@ -195,7 +195,7 @@ impl Workspace {
                         None => format!("Open transaction on {connection}"),
                     };
                     ends.push(match book.uncommitted(key) {
-                        Some(_) => (what, "You'll be asked to commit or roll back."),
+                        Some(_) => (what, "You’ll be asked to commit or roll back."),
                         None => (what, "It has no writes; it ends."),
                     });
                 }
@@ -259,7 +259,7 @@ impl Workspace {
             Err(_) => {
                 let why = "This copy of Jnana can no longer be replaced where it is".to_string();
                 state.update(cx, |u, cx| u.install_failed(why.clone(), cx));
-                say("The update wasn't installed", format!("{why}. Jnana is still running."), window, cx);
+                say("The update wasn’t installed", format!("{why}. Jnana is still running."), window, cx);
                 return;
             }
         };
@@ -292,7 +292,7 @@ impl Workspace {
                     Err(e) => {
                         let why = e.to_string();
                         state.update(cx, |u, cx| u.install_failed(why.clone(), cx));
-                        say("The update wasn't installed", format!("{why}. Jnana is still running."), window, cx);
+                        say("The update wasn’t installed", format!("{why}. Jnana is still running."), window, cx);
                     }
                 }
             });
@@ -309,7 +309,7 @@ impl Workspace {
             match system.open_after_exit(std::process::id(), &app) {
                 Ok(()) => cx.quit(),
                 // Installed, but it can't be opened again by itself: stay.
-                Err(e) => say("The update is installed", format!("Jnana couldn't arrange to open again: {e}. Quit and open it yourself."), window, cx),
+                Err(e) => say("The update is installed", format!("Jnana couldn’t arrange to open again: {e}. Quit and open it yourself."), window, cx),
             }
         });
     }

@@ -61,7 +61,7 @@ fn an_entry_that_cant_be_read_is_kept_by_every_save() {
     assert_eq!(names(&store.load_profiles().expect("loads")), ["first", "last"]);
     assert_eq!(
         store.connections_notice().as_deref(),
-        Some("1 saved connection couldn't be read. It is kept in connections.json.")
+        Some("1 saved connection couldn’t be read. It is kept in connections.json.")
     );
 
     store.upsert_profile(named("new")).expect("saved");
@@ -137,7 +137,7 @@ fn a_file_that_cant_be_read_is_kept_beside_it_before_it_is_replaced() {
     assert_eq!(entries(&dir).len(), 1);
     assert_eq!(
         store.connections_notice().as_deref(),
-        Some("connections.json couldn't be read. The old file is kept beside it as connections-unreadable.json.")
+        Some("connections.json couldn’t be read. The old file is kept beside it as connections-unreadable.json.")
     );
 
     store.save_profiles(&[named("newer")]).expect("saved");
@@ -158,7 +158,7 @@ fn nothing_is_written_when_the_old_file_cant_be_kept() {
     // A folder where the file belongs: it can be neither read nor copied.
     std::fs::create_dir(dir.join("connections.json")).expect("a folder");
     let why = format!("{:#}", store(&dir).save_profiles(&[named("new")]).expect_err("not saved"));
-    assert!(why.contains("couldn't be kept"), "{why}");
+    assert!(why.contains("couldn’t be kept"), "{why}");
     assert!(dir.join("connections.json").is_dir());
 }
 
@@ -277,5 +277,5 @@ fn an_entry_that_became_unreadable_stands_and_the_change_is_said_not_saved() {
     mine.name = "renamed".into();
     store.save_profiles(&[mine]).expect("saved");
     assert_eq!(entries(&dir), [theirs]);
-    assert!(store.connections_notice().is_some_and(|n| n.ends_with("Changes to renamed weren't saved.")));
+    assert!(store.connections_notice().is_some_and(|n| n.ends_with("Changes to renamed weren’t saved.")));
 }

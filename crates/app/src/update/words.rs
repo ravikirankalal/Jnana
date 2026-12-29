@@ -16,7 +16,7 @@ use super::{Failure, Phase, Unavailable, Updater};
 /// The install command (README), for a copy that can't update itself.
 pub const INSTALL_COMMAND: &str = "curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash";
 /// What that command does, said above it.
-pub const INSTALL_SAYS: &str = "This command quits Jnana and installs the newest release into /Applications, or ~/Applications if you can't write there:";
+pub const INSTALL_SAYS: &str = "This command quits Jnana and installs the newest release into /Applications, or ~/Applications if you can’t write there:";
 
 /// The release's page on GitHub, from what was published.
 pub fn release_page(page: &str, version: &Version) -> String {
@@ -132,7 +132,7 @@ impl Updater {
     pub fn download_failed(&self) -> Option<(String, String)> {
         match self.failure() {
             Some(Failure::Stage { version, why, verification: false }) if *self.phase() == Phase::Idle => {
-                Some((format!("{version} didn't download"), why.clone()))
+                Some((format!("{version} didn’t download"), why.clone()))
             }
             _ => None,
         }
@@ -153,10 +153,10 @@ impl Updater {
                 return Row::new(format!("Installing Jnana {version}…"), "Jnana restarts when it is done.");
             }
             let mut row = match self.failure() {
-                Some(Failure::Install(why)) => Row::new(format!("{version} wasn't installed"), format!("{why}. You are still on {current}.")).toned(Tone::Danger),
+                Some(Failure::Install(why)) => Row::new(format!("{version} wasn’t installed"), format!("{why}. You are still on {current}.")).toned(Tone::Danger),
                 _ => Row::new(format!("Jnana {version} is ready"), format!("Downloaded and checked. You have {current}.")),
             };
-            row.notes = Some((format!("What's new in {version}"), release_page(&ready.page, version)));
+            row.notes = Some((format!("What’s new in {version}"), release_page(&ready.page, version)));
             return row.control(Control::Restart);
         }
         match self.phase() {
@@ -179,13 +179,13 @@ impl Updater {
                     Some(at) => format!("Last successful check: {}.", when(at, now)),
                     None => "No check has succeeded yet.".to_string(),
                 };
-                return Row::new("Couldn't check for updates", format!("{why} {last}")).toned(Tone::Warning).check("Try again");
+                return Row::new("Couldn’t check for updates", format!("{why} {last}")).toned(Tone::Warning).check("Try again");
             }
             Some(Failure::Stage { version, why, verification }) => {
                 let (title, tone) = if *verification {
-                    (format!("{version} failed its check and wasn't installed"), Tone::Danger)
+                    (format!("{version} failed its check and wasn’t installed"), Tone::Danger)
                 } else {
-                    (format!("{version} didn't download"), Tone::Warning)
+                    (format!("{version} didn’t download"), Tone::Warning)
                 };
                 return Row::new(title, why.clone()).toned(tone).check("Try again");
             }
@@ -208,7 +208,7 @@ impl Updater {
 fn unavailable(why: &Unavailable) -> Row {
     let off = |hint: &str| Row::new("Updating is off", hint);
     let here = |hint: String| {
-        let mut row = Row::new("Jnana can't update itself here", hint).toned(Tone::Warning);
+        let mut row = Row::new("Jnana can’t update itself here", hint).toned(Tone::Warning);
         row.command = true;
         row
     };
@@ -217,14 +217,14 @@ fn unavailable(why: &Unavailable) -> Row {
         Unavailable::Automation => off("The automation driver is on."),
         Unavailable::NotMac => off("Updating in place is for the macOS app."),
         Unavailable::OtherArch => off("Releases are published for Apple Silicon only."),
-        Unavailable::NoFolder => off("Jnana's settings folder is unavailable, so there is nowhere to download to."),
+        Unavailable::NoFolder => off("Jnana’s settings folder is unavailable, so there is nowhere to download to."),
         Unavailable::NoKey => {
-            let mut row = off("This build has no release key, so it couldn't check that an update is genuine.");
+            let mut row = off("This build has no release key, so it couldn’t check that an update is genuine.");
             row.command = true;
             row
         }
         Unavailable::Translocated => here("It is running from a temporary copy: it was opened from Downloads without being moved.".into()),
-        Unavailable::NotWritable(folder) => here(format!("You can't write to the folder it is in, {}.", folder.display())),
+        Unavailable::NotWritable(folder) => here(format!("You can’t write to the folder it is in, {}.", folder.display())),
     }
 }
 
@@ -246,10 +246,10 @@ pub(super) fn check_failed(error: &CheckError) -> String {
         // curl -f: "The requested URL returned error: 403".
         CheckError::Unreachable(why) => match why.rsplit_once("returned error: ") {
             Some((_, code)) => format!("api.github.com answered with an error: {}.", code.trim()),
-            None => "api.github.com couldn't be reached.".into(),
+            None => "api.github.com couldn’t be reached.".into(),
         },
-        CheckError::Unreadable(_) => "GitHub's answer couldn't be read.".into(),
-        CheckError::Local(why) => format!("Jnana's update folder couldn't be used: {why}."),
+        CheckError::Unreadable(_) => "GitHub’s answer couldn’t be read.".into(),
+        CheckError::Local(why) => format!("Jnana’s update folder couldn’t be used: {why}."),
     }
 }
 
@@ -258,14 +258,14 @@ pub(super) fn check_failed(error: &CheckError) -> String {
 fn download_reason(why: &str) -> String {
     let code = why.split_once("curl: (").and_then(|(_, rest)| rest.split_once(')')).and_then(|(n, _)| n.parse::<u32>().ok());
     match code {
-        Some(6 | 7) => "GitHub couldn't be reached.".into(),
+        Some(6 | 7) => "GitHub couldn’t be reached.".into(),
         Some(28) => "The download timed out.".into(),
         Some(18 | 52 | 55 | 56 | 92) => "The connection was lost.".into(),
         Some(22) => match why.rsplit_once("returned error: ") {
             Some((_, code)) => format!("GitHub answered with an error: {}.", code.trim()),
             None => "GitHub answered with an error.".into(),
         },
-        Some(23) => "It couldn't be written to disk.".into(),
+        Some(23) => "It couldn’t be written to disk.".into(),
         _ => format!("The download failed: {}.", why.trim_end_matches('.')),
     }
 }
@@ -274,15 +274,15 @@ fn download_reason(why: &str) -> String {
 /// download could not be removed.
 pub(super) fn stage_failed(error: &StageError, kept: bool, current: &Version) -> (String, bool) {
     let (why, verification) = match error {
-        StageError::Signature => ("Its signature doesn't match Jnana's key".to_string(), true),
-        StageError::Checksum => ("The download's SHA-256 doesn't match the signed one".to_string(), true),
+        StageError::Signature => ("Its signature doesn’t match Jnana’s key".to_string(), true),
+        StageError::Checksum => ("The download’s SHA-256 doesn’t match the signed one".to_string(), true),
         StageError::Download(why) => {
             let said = download_reason(why);
-            let left = if kept { " What arrived is still in Jnana's updates folder." } else { "" };
+            let left = if kept { " What arrived is still in Jnana’s updates folder." } else { "" };
             return (format!("{said}{left} You still have {current}."), false);
         }
         StageError::Manifest | StageError::Unpack(_) | StageError::Bundle(_) => (error.to_string(), true),
     };
-    let download = if kept { "The download is still in Jnana's updates folder" } else { "The download was deleted" };
+    let download = if kept { "The download is still in Jnana’s updates folder" } else { "The download was deleted" };
     (format!("{why}. {download}; you still have {current}."), verification)
 }

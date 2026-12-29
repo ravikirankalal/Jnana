@@ -1330,10 +1330,10 @@ fn conn_menu(
                     });
                 }))
         })
-        .item(PopupMenuItem::new("Check again").on_click(|_, _, cx| {
-            // Knocks on every saved connection's server once (never a sign-in).
+        .item(PopupMenuItem::new("Check again").on_click(move |_, _, cx| {
+            // Knocks on this connection's server once (never a sign-in).
             if let Some(d) = Discovery::try_global(cx) {
-                d.update(cx, |d, cx| d.check_again(cx));
+                d.update(cx, |d, cx| d.check_one(id, cx));
             }
         }))
         .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| {

@@ -1037,7 +1037,7 @@ mod tests {
 
     #[test]
     fn stopped_and_refused_answer_as_board_f4() {
-        let v = answer(&Outcome::Stopped { attempts: 1, button: "Retry" }, "Shop Bad").unwrap_err().to_json();
+        let v = answer(&Outcome::Stopped { attempts: 1, button: "Try again" }, "Shop Bad").unwrap_err().to_json();
         assert_eq!((v["status"].as_str(), v["by"].as_str(), v["attempts"].as_u64()), (Some("stopped"), Some("user"), Some(1)));
         assert_eq!(v["note"], "The user stopped your reconnect. Nothing ran.");
         let v = answer(&Outcome::PasswordRefused { refused_at: at(16, 42, 7) }, "Shop Bad").unwrap_err().to_json();
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(head, "Claude Code reconnected Shop Bad’s terminal");
         assert_eq!(sub, "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822");
         let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", &Outcome::Stopped { attempts: 1, button: stopped_button(false) });
-        assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Retry stayed yours"));
+        assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Try again stayed yours"));
         let later = SystemTime::now() + RETRY_AFTER;
         let (head, sub) = activity_words("Claude Code", "x", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
         assert_eq!(head, "Claude Code’s reconnect: still not answering");
@@ -1102,9 +1102,9 @@ mod tests {
             "Attempt 1 of 3 · database \"nope\" does not exist · nothing ran"
         );
         // Board CS: the user's own button by its name: Reconnect for a
-        // lost session, Retry for a failed or closed open.
+        // lost session, Try again for a failed or closed open.
         assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(true) }), "After attempt 2 · Reconnect stayed yours");
-        assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(false) }), "After attempt 2 · Retry stayed yours");
+        assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(false) }), "After attempt 2 · Try again stayed yours");
         assert_eq!(
             end_line("Claude Code", &Outcome::Stopped { attempts: 1, button: stopped_button(true) }).as_deref(),
             Some("You stopped Claude Code’s reconnect after attempt 1 · nothing ran. Reconnect is yours.")

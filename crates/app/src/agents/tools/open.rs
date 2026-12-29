@@ -357,5 +357,5 @@ pub(super) fn stopped_by_user_answer(answer: &mut Value, line: Option<&str>) {
     answer["cancelled_by"] = json!("user");
     answer["error"] = Value::Null;
     answer["message"] = json!(line.unwrap_or("The user pressed Esc before the terminal connected. Nothing was sent."));
-    answer["next"] = json!("The user stopped this open. Don't open it again on your own; ask the user, or wait for them to press Retry.");
+    answer["next"] = json!("The user stopped this open. Don't open it again on your own; ask the user, or wait for them to press Try again.");
 }

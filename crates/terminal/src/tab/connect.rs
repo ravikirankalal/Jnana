@@ -349,7 +349,7 @@ impl TerminalTab {
         if let Link::Failed(m) = &self.link {
             let m = m.clone();
             self.link = Link::Closed;
-            return Attach::Failed(format!("Couldn't open the terminal's connection: {m}"));
+            return Attach::Failed(format!("Couldn’t open the terminal’s connection: {m}"));
         }
         self.ensure_open(cx);
         if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) }

@@ -579,7 +579,7 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
                 parts.push("Manual reconnect".into());
             }
             if let Some(n) = p.row_limit {
-                parts.push(format!("{} rows", thousands(n)));
+                parts.push(jnana_db::fmt::counted(n as u64, "row"));
             }
             if let Some(t) = p.statement_timeout {
                 parts.push(format!("{} timeout", timeout_label(t)));
@@ -691,15 +691,15 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
     let fix = match e.fix {
         Some(f) => {
             let label = match f {
-                Fix::UsePort(port) => format!("Use port {port} and retry"),
-                Fix::EnableTls => "Turn on TLS and retry".into(),
+                Fix::UsePort(port) => format!("Use port {port} and try again"),
+                Fix::EnableTls => "Turn on TLS and try again".into(),
                 Fix::EditSsh => "Edit SSH…".into(),
             };
             Some((LogFix::Core(f), label))
         }
         None if waited => Some((LogFix::Retry, "Try again".into())),
         None if e.kind == ConnectErrorKind::UnknownDatabase && p.engine != Engine::Oracle && !p.database.is_empty() => {
-            Some((LogFix::NoDatabase, "Leave it empty and retry".into()))
+            Some((LogFix::NoDatabase, "Leave it empty and try again".into()))
         }
         None => None,
     };
@@ -984,12 +984,12 @@ mod tests {
         );
         let c = error_copy(&e, &p);
         assert_eq!((c.place, c.offer_save), (ErrorPlace::Host, true), "it may just be switched off");
-        assert_eq!(c.fix.map(|f| f.1).as_deref(), Some("Use port 5432 and retry"));
+        assert_eq!(c.fix.map(|f| f.1).as_deref(), Some("Use port 5432 and try again"));
         let e = error(Stage::SignIn { user: "jnana".into() }, ConnectErrorKind::AuthFailed, "Rejected for user jnana.", "Check the password.", None);
         assert_eq!(error_copy(&e, &p).place, ErrorPlace::Password);
         let e = error(Stage::Tls, ConnectErrorKind::TlsRequired, "The server only accepts encrypted connections.", "Turn on TLS.", Some(Fix::EnableTls));
         let c = error_copy(&e, &p);
-        assert_eq!((c.place, c.fix.map(|f| f.1)), (ErrorPlace::Checklist, Some("Turn on TLS and retry".to_string())));
+        assert_eq!((c.place, c.fix.map(|f| f.1)), (ErrorPlace::Checklist, Some("Turn on TLS and try again".to_string())));
     }
 
     #[test]

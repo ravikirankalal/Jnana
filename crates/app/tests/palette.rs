@@ -145,7 +145,7 @@ fn rows_that_open_as_tabs_wear_their_tabs_mark(cx: &mut TestAppContext) {
     });
     // The box is empty: ⌫ drops the chip.
     ui.press(cx, "backspace");
-    ui.type_text(cx, ">toggle output");
+    ui.type_text(cx, ">toggle results");
     ui.look(cx, |w, _| {
         for id in ["palette-mark-Scratch", "palette-mark-Query", "palette-mark-Table", "palette-mark-View", "palette-mark-File"] {
             assert!(!shown(w, id), "{id}: a command's icon is quiet");
@@ -171,13 +171,13 @@ fn picked_actions_come_first_next_time(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let tab = ui.front(cx);
     open(&ui, cx);
-    ui.type_text(cx, ">toggle output");
+    ui.type_text(cx, ">toggle results");
     ui.press(cx, "enter");
     assert!(tab.read_with(cx, |t, _| t.is_output_hidden()), "Enter runs the action");
     open(&ui, cx);
     ui.type_text(cx, ">");
     ui.look(cx, |w, _| {
-        let used = visible_label(w, "Toggle output panel").bounds();
+        let used = visible_label(w, "Toggle results panel").bounds();
         let first_action = visible_label(w, "Run statement").bounds();
         assert!(used.top() < first_action.top(), "Recently used is listed first");
     });

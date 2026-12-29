@@ -75,7 +75,7 @@ impl EditSchemaTab {
                 && let TypeFit::WontConvert(why) = draft.type_fit(line.id, &line.value.type_sql, &context)
                 && let Some(at) = column(line.id, grid::KIND)
             {
-                let why = format!("{} can't become {}: {}, so this will be refused.", line.value.name, line.value.type_sql, offers::unfit(&why));
+                let why = format!("{} can’t become {}: {}, so this will be refused.", line.value.name, line.value.type_sql, offers::unfit(&why));
                 found.push(Refusal { at, why });
             }
             // A new key from a column of another type.

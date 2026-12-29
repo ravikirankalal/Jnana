@@ -7,7 +7,7 @@
 //! says where to open one.
 //!
 //! Tables and views open in a table tab (double-click, Enter, or the context
-//! menu's Preview rows); the shell keeps one table tab per table and selects
+//! menu's Show rows); the shell keeps one table tab per table and selects
 //! the front table tab's table here ([`Explorer::reveal_table`]). The tree is virtualised by `Tree`; only expanded branches
 //! are materialised, so schemas with thousands of tables stay fast.
 
@@ -43,7 +43,7 @@ use gpui_kit::{
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
 use gpui_kit::base::TestSupportExt as _;
-use jnana_ui::system::{IconButton, ListRow, LoadingRow, MarkColumn, ObjectMark, Tone, busy};
+use jnana_ui::system::{EmptyState, IconButton, ListRow, LoadingRow, MarkColumn, ObjectMark, Tone, busy};
 use jnana_ui::{tab_icon, tab_icon_box, AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
@@ -909,23 +909,14 @@ impl Explorer {
     // ---------------------------------------------------------------------
 
     /// No connection tab is open: point at where one opens.
-    fn render_no_connection(&self, cx: &App) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .px_2()
-            .py_2()
+    fn render_no_connection(&self) -> AnyElement {
+        let how = h_flex()
+            .flex_wrap()
+            .justify_center()
             .gap_1()
-            .text_sm()
-            .child("No connection open")
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .text_color(muted)
-                    .child("Use + in the title bar, or")
-                    .child(Shortcut::new(Box::new(OpenPalette), None)),
-            )
-            .into_any_element()
+            .child("Use + in the title bar, or")
+            .child(Shortcut::new(Box::new(OpenPalette), None));
+        EmptyState::new("explorer-no-connection", AppIcon::Connections, "No connection open").rich_description(how).into_any_element()
     }
 
     /// Why the active connection has no tables to show, with the way back
@@ -1045,7 +1036,7 @@ impl Explorer {
         let message = |text: SharedString| div().px_2().py_2().text_sm().text_color(muted).child(text);
         let connections = self.connections.read(cx);
         let Some(id) = connections.active() else {
-            return self.render_no_connection(cx);
+            return self.render_no_connection();
         };
         // Not connected, or connecting: the connection header's line 2 says
         // so and has Connect (phase 21b); the panel says what it will show.
@@ -1077,7 +1068,7 @@ impl Explorer {
                     Button::new("explorer-retry-load")
                         .outline()
                         .small()
-                        .label("Retry")
+                        .label("Try again")
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
                 .into_any_element();
@@ -1086,14 +1077,30 @@ impl Explorer {
             return LoadingRow::new("Loading tables…").id("explorer-loading").into_any_element();
         }
         if self.shown_objects == 0 {
-            let text = if self.query.is_empty() {
-                "No tables or views".to_string()
+            return if self.query.is_empty() {
+                EmptyState::new("explorer-empty", AppIcon::Table, "No tables or views")
+                    .inline()
+                    .action("explorer-empty-refresh", "Refresh", cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    .into_any_element()
             } else {
-                format!("No tables match “{}”", self.filter.read(cx).value().trim())
+                let title = format!("No tables match “{}”", self.filter.read(cx).value().trim());
+                EmptyState::new("explorer-no-match", AppIcon::Find, title)
+                    .inline()
+                    .action("explorer-clear-filter", "Clear filter", cx.listener(|this, _, window, cx| this.clear_filter(window, cx)))
+                    .into_any_element()
             };
-            return message(text.into()).into_any_element();
         }
         self.render_tree(cx).into_any_element()
+    }
+
+    /// Empties the filter: every table shows again.
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |input, cx| input.set_value("", window, cx));
+        self.query = Query::new("");
+        if let Some(view) = self.active_view_mut(cx) {
+            view.collapsed_while_filtering.clear();
+        }
+        self.rebuild(cx);
     }
 
     /// Marks the tables that have a query tab open, from the names the tabs'
@@ -1547,14 +1554,14 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
             _ = this.update(cx, |this, cx| f(this, &node, cx));
         })
     };
-    menu.item(item("Preview rows".into(), |this, node, cx| this.preview(node, cx)).action(Box::new(PreviewRows)).disabled(absent))
+    menu.item(item("Show rows".into(), |this, node, cx| this.preview(node, cx)).action(Box::new(PreviewRows)).disabled(absent))
         .item(
             item("Table details".into(), |this, node, cx| this.show_details(node, cx))
                 .action(Box::new(ToggleDetails))
                 .disabled(absent || explorer.details_off),
         )
         .item(item(format!("New query on {name}").into(), |this, node, cx| this.new_query_on(node, cx)).disabled(absent))
-        .item(item("Open schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))
+        .item(item("Show schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))
         // Tables only: a view is a query, and a missing one has no table.
         .when(table, |menu| menu.item(item("Edit schema".into(), |this, node, cx| this.edit_schema(node, cx))))
         .separator()

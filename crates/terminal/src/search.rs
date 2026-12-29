@@ -14,6 +14,7 @@ use jnana_connections::{ConnectionRegistry, StatementLog};
 use std::collections::HashMap;
 
 use jnana_db::HistoryEntry;
+use jnana_ui::system::EmptyState;
 use jnana_ui::{AppIcon, QueryMark, QueryRow};
 use jnana_ui::actions::key_binding;
 use uuid::Uuid;
@@ -411,7 +412,7 @@ impl Render for HistorySearch {
                             .overflow_y_scroll()
                             .children(rows)
                             .when(self.results.is_empty(), |d| {
-                                d.child(div().p_3().text_sm().text_color(theme.muted_foreground).child("No statements in History match."))
+                                d.child(EmptyState::new("history-none", AppIcon::History, "No statements in History match.").inline())
                             }),
                     )
                     .child(div().w(rems(20.)).h_full().p_3().border_l_1().border_color(theme.border).children(preview)),

@@ -39,6 +39,16 @@ pub fn count(n: u64) -> String {
     out
 }
 
+/// `one` as it goes after `n`: "row" after 1, "rows" after any other count.
+pub fn noun(n: u64, one: &str) -> String {
+    if n == 1 { one.into() } else { format!("{one}s") }
+}
+
+/// A count and what it counts: `"1 row"`, `"1,204 rows"`.
+pub fn counted(n: u64, one: &str) -> String {
+    format!("{} {}", count(n), noun(n, one))
+}
+
 /// Storage size in binary units, labelled like `pg_size_pretty`: `"512 B"`,
 /// `"8.00 KB"`, `"14.2 MB"`, `"1.05 GB"`. Negative sizes render as `"—"`.
 pub fn bytes(n: i64) -> String {
@@ -113,6 +123,13 @@ mod tests {
         assert_eq!(count(1_000), "1,000");
         assert_eq!(count(200_000), "200,000");
         assert_eq!(count(12_345_678), "12,345,678");
+    }
+
+    #[test]
+    fn one_thing_is_counted_in_the_singular() {
+        assert_eq!(counted(1, "row"), "1 row");
+        assert_eq!(counted(0, "column"), "0 columns");
+        assert_eq!(counted(1_204, "connection"), "1,204 connections");
     }
 
     #[test]

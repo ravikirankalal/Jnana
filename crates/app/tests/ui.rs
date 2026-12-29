@@ -525,13 +525,13 @@ fn palette_lists_the_pane_commands_and_runs_them(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "command"), "⌘K opens the palette"));
     ui.type_text(cx, "panel");
     ui.look(cx, |w, _| {
-        for label in ["Toggle output panel", "Maximize output panel", "Dock output panel right"] {
+        for label in ["Toggle results panel", "Maximize results panel", "Dock results panel right"] {
             assert!(has_visible_label(w, label), "Panes lists {label:?}");
         }
         assert!(!has_visible_label(w, "Run statement"), "commands that don't match are filtered out");
     });
 
-    ui.click_label(cx, "Toggle output panel");
+    ui.click_label(cx, "Toggle results panel");
     assert!(tab.read_with(cx, |t, _| t.is_output_hidden()));
     ui.look(cx, |w, _| assert!(!shown(w, "command"), "running a command closes the palette"));
 }
@@ -1374,7 +1374,7 @@ fn renaming_a_script_in_the_tree_with_enter_renames_its_tab_and_row(cx: &mut Tes
     assert_eq!(ui.title(cx, &tab), "daily.sql");
     let row = script_row(&from);
     ui.act(cx, move |w, cx| w.right_click(row, cx));
-    ui.click_label(cx, "Rename");
+    ui.click_label(cx, "Rename…");
     ui.look(cx, |w, _| assert!(shown(w, "scripts-name-ok"), "Rename asks for the name"));
     ui.type_text(cx, "weekly");
     ui.press(cx, "enter");

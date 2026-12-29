@@ -81,7 +81,7 @@ fn buttons(running: bool) -> AnyElement {
             }
         })
     } else {
-        let again = small("start-again", "Scan again").disabled(off).on_click(|_, _, cx| {
+        let again = small("start-again", "Look again").disabled(off).on_click(|_, _, cx| {
             if let Some(d) = Discovery::try_global(cx) {
                 d.update(cx, |d, cx| d.scan_again(cx));
             }

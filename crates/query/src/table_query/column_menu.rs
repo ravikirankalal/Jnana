@@ -165,7 +165,7 @@ impl ResultsControls {
                             _ => Err("The server returned no value.".to_string()),
                         },
                         Ok(Gated::Refused(refusal)) => Err(refusal.message),
-                        Ok(Gated::NeedsConfirmation(_)) => Err("The value needs a confirmation it can't ask for.".to_string()),
+                        Ok(Gated::NeedsConfirmation(_)) => Err("The value needs a confirmation it can’t ask for.".to_string()),
                         Err(e) => Err(e.to_string()),
                     }
                 }

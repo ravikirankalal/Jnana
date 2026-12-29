@@ -182,6 +182,25 @@ fn close_with_the_button(ui: &Ui, cx: &mut TestAppContext, tab: &gpui_kit::Entit
     settle(ui, cx);
 }
 
+/// A back tab's × is out of sight until hovered, and still takes a press with
+/// no pointer having come first, as a screen reader sends it.
+#[gpui_kit::test]
+fn a_back_tabs_close_takes_a_press_while_out_of_sight(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    open_tables(&ui, cx, 2);
+    let all = ui.tabs(cx);
+    let (back, count) = (all[all.len() - 2].entity_id().as_u64(), all.len());
+    let at = ui.look(cx, |w, _| w.find(("close-tab", back)).bounds().center());
+    ui.act(cx, move |window, cx| {
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+    });
+    settle(&ui, cx);
+    assert_eq!(ui.tabs(cx).len(), count - 1);
+}
+
 #[gpui_kit::test]
 fn closing_a_back_tab_leaves_the_open_tab_open(cx: &mut TestAppContext) {
     let ui = boot(cx);

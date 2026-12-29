@@ -433,13 +433,13 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
                             .flex_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Scans when Jnana starts for the first time and when you choose Scan again."),
+                            .child("Looks when Jnana starts for the first time and when you choose Look again."),
                     )
                     .when(!running, |row| {
                         row.child(
                             Button::new("where-scan-again")
                                 .outline()
-                                .label("Scan again")
+                                .label("Look again")
                                 .disabled(crate::discovery::scanning_off())
                                 .on_click(move |_, _, cx| scan.update(cx, |d, cx| d.scan_again(cx))),
                         )

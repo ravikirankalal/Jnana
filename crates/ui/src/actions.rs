@@ -455,6 +455,10 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Save script as…", Box::new(SaveScriptAs), None),
         ("Save all", Box::new(SaveAll), None),
         ("Close tab", Box::new(CloseTab), None),
+        ("Close window", Box::new(CloseWindow), None),
+        // The editor's own search: the kit binds it in its inputs.
+        ("Find in SQL", Box::new(gpui_kit::component::input::Search), Some("Input")),
+        ("Filter panel", Box::new(FocusPanelFilter), Some(PANEL_FILTER_SCOPES[0])),
         ("New connection", Box::new(NewConnection), None),
         ("Queries", Box::new(ShowHistory), None),
         ("Show agent activity", Box::new(ShowAgentActivity), None),
@@ -477,12 +481,12 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Show Scripts view", Box::new(ShowScriptsView), None),
         ("Refresh sidebar view", Box::new(RefreshSidebar), None),
         ("Toggle table details", Box::new(ToggleDetails), None),
-        ("Choose a table for the details", Box::new(ChooseDetailsTable), None),
-        ("Toggle output panel", Box::new(ToggleOutput), None),
-        ("Maximize output panel", Box::new(MaximizeOutput), None),
-        ("Dock output panel right or bottom", Box::new(DockOutput), None),
+        ("Choose a table for the details…", Box::new(ChooseDetailsTable), None),
+        ("Toggle results panel", Box::new(ToggleOutput), None),
+        ("Maximize results panel", Box::new(MaximizeOutput), None),
+        ("Dock results panel right or bottom", Box::new(DockOutput), None),
         ("Show activity", Box::new(ToggleActivity), None),
-        ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
+        ("Copy value", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Delete rows (edit mode)", Box::new(DeleteRows), Some(RESULTS_CONTEXT)),
         ("Edit the selected cell (edit mode)", Box::new(EditCell), Some(RESULTS_CONTEXT)),
         ("Set the cell to NULL (edit mode)", Box::new(SetCellNull), Some(RESULTS_CONTEXT)),
@@ -601,6 +605,8 @@ mod tests {
     fn every_shortcut_in_the_reference_has_a_key(cx: &mut TestAppContext) {
         // Preferences lists these; one without a binding would show no key.
         cx.update(|cx| {
+            // The kit's inputs bind the editor's own search.
+            gpui_kit::init(cx);
             bind_keys(cx);
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();

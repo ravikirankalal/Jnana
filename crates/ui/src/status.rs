@@ -173,7 +173,7 @@ impl ConnAction {
         match self {
             ConnAction::Connect => "Connect",
             ConnAction::Reconnect => "Reconnect",
-            ConnAction::Retry => "Retry",
+            ConnAction::Retry => "Try again",
             ConnAction::EnterPassword => "Enter password…",
         }
     }

@@ -20,6 +20,10 @@ use super::{SshAuth, SshHop, SshTunnel};
 /// Limit for reaching and signing in to one hop.
 pub(crate) const HOP_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// What a hop says when the next one is out of its reach; [`ssh_reason`]
+/// reads it back.
+const COULD_NOT_REACH: &str = "couldn’t reach";
+
 /// A hop's failure in a few words, read from what this module (or, for the
 /// first host, the system) said about it.
 pub fn ssh_reason(message: &str) -> &'static str {
@@ -36,13 +40,13 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Key can’t be read"
     } else if has("SSH agent") {
         "SSH agent can’t be used"
-    } else if has("did not answer within") || has("No answer within") || (has("could not reach") && has(" within ")) {
+    } else if has("did not answer within") || has("No answer within") || (has(COULD_NOT_REACH) && has(" within ")) {
         "No answer"
     } else if has("Nothing answers") || has("Connection refused") {
         "Nothing listening"
     } else if has("There is no host") || has("lookup") {
         "No such host"
-    } else if has("could not reach") {
+    } else if has(COULD_NOT_REACH) {
         "Not reachable"
     } else if has("handshake") {
         "Handshake failed"
@@ -183,7 +187,7 @@ async fn agent_sign_in(handle: &mut Handle<Client>, user: &str) -> Result<bool, 
         match handle.authenticate_publickey_with(user, key, hash, &mut agent).await {
             Ok(r) if r.success() => return Ok(true),
             Ok(_) => continue,
-            Err(e) => return Err(format!("The SSH agent could not sign: {e}")),
+            Err(e) => return Err(format!("The SSH agent couldn’t sign: {e}")),
         }
     }
     Ok(false)
@@ -219,7 +223,7 @@ async fn connect_hop(hop: &SshHop, prev: Option<&Handle<Client>>) -> Result<Hand
                 let channel = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
-                    .map_err(|e| format!("The previous hop could not reach {}:{}: {e}", hop.host, hop.port))?;
+                    .map_err(|e| format!("The previous hop {COULD_NOT_REACH} {}:{}: {e}", hop.host, hop.port))?;
                 sign_in(hop, channel.into_stream()).await
             }
         }
@@ -276,12 +280,12 @@ pub(crate) async fn open(
             on_hop(i, &label, Ok(started.elapsed()));
         }
         Ok(Err(e)) => {
-            let msg = format!("{} could not reach {label}: {e}", hops[i - 1].host);
+            let msg = format!("{} {COULD_NOT_REACH} {label}: {e}", hops[i - 1].host);
             on_hop(i, &label, Err(&msg));
             return Err((i, msg));
         }
         Err(_) => {
-            let msg = format!("{} could not reach {label} within {} s.", hops[i - 1].host, HOP_TIMEOUT.as_secs());
+            let msg = format!("{} {COULD_NOT_REACH} {label} within {} s.", hops[i - 1].host, HOP_TIMEOUT.as_secs());
             on_hop(i, &label, Err(&msg));
             return Err((i, msg));
         }
@@ -378,6 +382,13 @@ async fn test(ssh: &SshTunnel, target: Option<(&str, u16)>) -> Vec<HopResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a hop says of the next one is read back as its kind of failure.
+    #[test]
+    fn an_unreachable_hop_is_named_so() {
+        assert_eq!(ssh_reason("bastion couldn’t reach db:5432: refused by the server"), "Not reachable");
+        assert_eq!(ssh_reason("bastion couldn’t reach db:5432 within 15 s."), "No answer");
+    }
 
     /// A tiny SSH server: password `pw` for anyone, and direct-tcpip forwards.
     #[derive(Clone)]

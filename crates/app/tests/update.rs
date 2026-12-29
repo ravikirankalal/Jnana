@@ -191,7 +191,7 @@ fn a_copy_that_cannot_update_asks_github_nothing_and_says_why(cx: &mut TestAppCo
     let ui = boot(cx);
     let rig = Rig::new(true);
     let cases = [
-        (Setup { key: None, ..rig.setup() }, "This build has no release key, so it couldn't check that an update is genuine."),
+        (Setup { key: None, ..rig.setup() }, "This build has no release key, so it couldn’t check that an update is genuine."),
         (Setup { automation: true, ..rig.setup() }, "The automation driver is on."),
         (Setup { exe: PathBuf::from("/x/target/debug/jnana"), ..rig.setup() }, "This is a development build, not running from Jnana.app."),
         (
@@ -219,7 +219,7 @@ fn a_verified_download_is_offered_and_restarting_with_nothing_open_installs_it(c
     assert!(there(&ui, cx, "status-update"));
     assert_eq!(rig.installed(), OLD, "nothing installs by itself");
     ui.click(cx, "status-update");
-    assert!(says(&ui, cx, "Jnana 0.1.0-alpha.18 is ready") && says(&ui, cx, "What's new"));
+    assert!(says(&ui, cx, "Jnana 0.1.0-alpha.18 is ready") && says(&ui, cx, "What’s new"));
     assert!(there(&ui, cx, "update-ready-mark"), "the app's own mark leads it");
     let deciding = cx.update_window(ui.window, |_, window, cx| Workspace::user_is_deciding(&ui.workspace, window, cx)).unwrap();
     assert_eq!(deciding.map(|d| d.what).as_deref(), Some("the update popover is open"), "no agent action starts behind it");
@@ -342,7 +342,7 @@ fn an_open_write_and_running_code_are_named_and_the_write_is_still_asked_about(c
     let title = ui.front(cx);
     let title = ui.title(cx, &title);
     assert!(says(&ui, cx, &format!("Open transaction on {}, in {title}", profile().name)));
-    assert!(says(&ui, cx, "You'll be asked to commit or roll back."));
+    assert!(says(&ui, cx, "You’ll be asked to commit or roll back."));
     assert!(says(&ui, cx, &format!("Claude Code is running code on {}", profile().name)));
     ui.click(cx, "update-restart-primary");
     assert!(!there(&ui, cx, "update-restart"));
@@ -359,11 +359,11 @@ fn a_failed_install_says_so_and_jnana_stays(cx: &mut TestAppContext) {
     rig.fake.fail_copy.store(true, Ordering::SeqCst);
     rig.launch(&ui, cx, rig.setup());
     restart(&ui, cx);
-    assert!(says(&ui, cx, "The update wasn't installed"));
+    assert!(says(&ui, cx, "The update wasn’t installed"));
     assert_eq!((rig.installed().as_str(), rig.opened().len()), (OLD, 0));
     ui.click(cx, "update-said-quiet");
     about(&ui, cx);
-    assert!(says(&ui, cx, "0.1.0-alpha.18 wasn't installed"));
+    assert!(says(&ui, cx, "0.1.0-alpha.18 wasn’t installed"));
     assert!(there(&ui, cx, "prefs-update-restart"), "it can be tried again");
 }
 
@@ -389,7 +389,7 @@ fn a_download_shows_how_far_it_is_and_then_that_it_is_checked(cx: &mut TestAppCo
     assert_eq!(named(cx, "status-update").as_deref(), Some("Downloading 43%"));
     assert_eq!(named(cx, "status-update-bar").as_deref(), Some("Downloading 43%"));
     ui.click(cx, "status-update");
-    assert!(says(&ui, cx, "18.4 of 42.7 MB") && says(&ui, cx, "Nothing installs until you restart to update.") && says(&ui, cx, "What's new"));
+    assert!(says(&ui, cx, "18.4 of 42.7 MB") && says(&ui, cx, "Nothing installs until you restart to update.") && says(&ui, cx, "What’s new"));
     assert!(there(&ui, cx, "update-progress-progress"));
     arrive(cx, 42_700_000);
     assert!(says(&ui, cx, "42.7 of 42.7 MB"), "the open popover follows");
@@ -430,10 +430,10 @@ fn a_download_that_drops_says_so_and_can_be_tried_again(cx: &mut TestAppContext)
     rig.launch(&ui, cx, rig.setup());
     assert_eq!(ui.look(cx, |w, _| w.find("status-update").label().map(str::to_string)).as_deref(), Some("Update failed"));
     about(&ui, cx);
-    assert!(says(&ui, cx, "0.1.0-alpha.18 didn't download"));
+    assert!(says(&ui, cx, "0.1.0-alpha.18 didn’t download"));
     close_preferences(&ui, cx);
     ui.click(cx, "status-update");
-    assert!(says(&ui, cx, "0.1.0-alpha.18 didn't download"));
+    assert!(says(&ui, cx, "0.1.0-alpha.18 didn’t download"));
     assert!(says(&ui, cx, "The connection was lost. You still have 0.1.0-alpha.17."));
     rig.fake.drop_zip.store(false, Ordering::SeqCst);
     ui.click(cx, "update-failed-primary");
@@ -461,16 +461,16 @@ fn what_was_not_checked_or_failed_is_said_as_it_is(cx: &mut TestAppContext) {
     rig.fake.files.lock().unwrap().clear();
     rig.launch(&ui, cx, rig.setup());
     about(&ui, cx);
-    assert!(says(&ui, cx, "Couldn't check for updates"));
-    assert!(says(&ui, cx, "api.github.com couldn't be reached. No check has succeeded yet."));
+    assert!(says(&ui, cx, "Couldn’t check for updates"));
+    assert!(says(&ui, cx, "api.github.com couldn’t be reached. No check has succeeded yet."));
     publish(&rig.fake, false);
     ui.click(cx, "prefs-update-check");
     assert!(says(&ui, cx, "Jnana 0.1.0-alpha.17 is up to date"));
     publish(&rig.fake, true);
     rig.fake.files.lock().unwrap().insert(format!("Jnana-{NEW}-macos-arm64.update.sig"), vec![0; 64]);
     ui.click(cx, "prefs-update-check");
-    assert!(says(&ui, cx, "0.1.0-alpha.18 failed its check and wasn't installed"));
-    assert!(says(&ui, cx, "Its signature doesn't match Jnana's key. The download was deleted; you still have 0.1.0-alpha.17."));
+    assert!(says(&ui, cx, "0.1.0-alpha.18 failed its check and wasn’t installed"));
+    assert!(says(&ui, cx, "Its signature doesn’t match Jnana’s key. The download was deleted; you still have 0.1.0-alpha.17."));
     assert!(!there(&ui, cx, "status-update"));
 }
 

@@ -141,7 +141,7 @@ impl PaletteView {
         match strip {
             Strip::Scanning { fraction, .. } => base
                 .child(
-                    ScanStrip::new("palette-scan", "Finding and importing")
+                    ScanStrip::new("palette-scan", "Looking for databases…")
                         .detail(lead)
                         .count(rest)
                         .progress(fraction)
@@ -166,7 +166,7 @@ impl PaletteView {
                                 .on_click(cx.listener(|_, _, window, cx| open_where_jnana_looks(window, cx))),
                         )
                         .child(div().flex_1())
-                        .child(scan_button("Scan again", cx))
+                        .child(scan_button("Look again", cx))
                         .child(Keycap::chord("secondary-r")),
                 )
                 .into_any_element(),
@@ -176,7 +176,7 @@ impl PaletteView {
                         .gap(rems(0.4))
                         .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(lead))
                         .child(div().flex_1())
-                        .child(scan_button("Scan", cx))
+                        .child(scan_button("Look for databases", cx))
                         .child(Keycap::chord("secondary-r")),
                 )
                 .into_any_element(),

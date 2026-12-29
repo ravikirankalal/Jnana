@@ -587,7 +587,7 @@ impl TerminalTab {
         }
         let mut lines: Vec<(String, Hsla)> = open_error_lines(&text).into_iter().enumerate().map(|(i, l)| (l, if i == 0 { first } else { theme.muted_foreground })).collect();
         if !past && kind == Offline::NotAnswering {
-            lines.push(("Start the server, then Retry.".to_string(), theme.muted_foreground));
+            lines.push(("Start the server, then Try again.".to_string(), theme.muted_foreground));
         }
         lines
     }
@@ -626,7 +626,7 @@ impl TerminalTab {
             LinkState::Connecting { .. } => ConnState::Connecting,
             // A user's Esc is never an error (QA Run 12 continued, defect
             // 4): Not connected, muted, as the switcher and status bar say
-            // once the connect is cancelled; its line and Retry stay.
+            // once the connect is cancelled; its line and Try again stay.
             LinkState::Failed(_) if self.stopped_by_user() => ConnState::Idle,
             LinkState::Failed(m) => ConnState::Failed(m),
             LinkState::Closed => match self.offline_error(cx) {
@@ -852,15 +852,15 @@ pub(crate) fn busy_text(who: Option<&str>) -> String {
 
 /// The open the user stopped with Esc (QA Run 12, item 4).
 pub(crate) fn stopped_text(name: &str) -> String {
-    format!("{STOPPED_LEAD} before {name} connected. Nothing was sent; Retry opens it again.")
+    format!("{STOPPED_LEAD} before {name} connected. Nothing was sent; Try again opens it.")
 }
 
 /// Why ↵ didn't run while not connected.
 fn not_run_note(kind: Offline, name: &str) -> String {
     match kind {
-        Offline::PasswordRefused => "Not run: not connected (password refused). Enter password… or Retry, then ↵ runs it.".to_string(),
-        Offline::NotAnswering => format!("Not run: not connected ({name} isn’t answering). Retry, then ↵ runs it."),
-        Offline::Other => "Not run: not connected. Retry, then ↵ runs it.".to_string(),
+        Offline::PasswordRefused => "Not run: not connected (password refused). Enter password… or Try again, then ↵ runs it.".to_string(),
+        Offline::NotAnswering => format!("Not run: not connected ({name} isn’t answering). Try again, then ↵ runs it."),
+        Offline::Other => "Not run: not connected. Try again, then ↵ runs it.".to_string(),
         Offline::SessionLost => format!("Not run: the session to {name} was lost. Reconnect, then ↵ runs it."),
     }
 }
@@ -874,11 +874,11 @@ fn placeholder_for(state: &PromptMode) -> Option<&'static str> {
     match state {
         PromptMode::Live => None,
         PromptMode::Held => Some("Choose Connect to open its own connection"),
-        PromptMode::Down(Offline::PasswordRefused) => Some("Enter the password, or Retry, to run SQL"),
+        PromptMode::Down(Offline::PasswordRefused) => Some("Enter the password, or Try again, to run SQL"),
         PromptMode::Down(Offline::SessionLost) => Some("Reconnect to run SQL"),
-        PromptMode::Down(_) => Some("Retry to run SQL"),
+        PromptMode::Down(_) => Some("Try again to run SQL"),
         PromptMode::Retrying => Some("Opening…"),
-        PromptMode::Agent(_) => Some("Stop ends its attempts; then Retry is yours"),
+        PromptMode::Agent(_) => Some("Stop ends its attempts; then Try again is yours"),
     }
 }
 
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn an_open_stopped_with_esc_says_only_that() {
-        assert_eq!(open_error_lines(&stopped_text("Hang")), vec!["Stopped: you pressed Esc before Hang connected. Nothing was sent; Retry opens it again.".to_string()]);
+        assert_eq!(open_error_lines(&stopped_text("Hang")), vec!["Stopped: you pressed Esc before Hang connected. Nothing was sent; Try again opens it.".to_string()]);
     }
 
     #[test]
@@ -924,13 +924,13 @@ mod tests {
 
     #[test]
     fn the_prompt_says_what_fixes_it() {
-        assert_eq!(placeholder_for(&PromptMode::Down(Offline::PasswordRefused)), Some("Enter the password, or Retry, to run SQL"));
-        assert_eq!(placeholder_for(&PromptMode::Down(Offline::NotAnswering)), Some("Retry to run SQL"));
+        assert_eq!(placeholder_for(&PromptMode::Down(Offline::PasswordRefused)), Some("Enter the password, or Try again, to run SQL"));
+        assert_eq!(placeholder_for(&PromptMode::Down(Offline::NotAnswering)), Some("Try again to run SQL"));
         assert_eq!(placeholder_for(&PromptMode::Down(Offline::SessionLost)), Some("Reconnect to run SQL"));
         assert_eq!(placeholder_for(&PromptMode::Held), Some("Choose Connect to open its own connection"));
         assert_eq!(placeholder_for(&PromptMode::Live), None);
         let a = AgentReconnect { agent: "Claude Code".into(), attempt: 2, of: 3, why: "check the orders count again after the restart".into() };
-        assert_eq!(placeholder_for(&PromptMode::Agent(a.clone())), Some("Stop ends its attempts; then Retry is yours"));
+        assert_eq!(placeholder_for(&PromptMode::Agent(a.clone())), Some("Stop ends its attempts; then Try again is yours"));
         assert_eq!(agent_pill_text(&a), "Reconnecting… 2 of 3 · Claude Code");
         assert_eq!(agent_strip_text(&a, "Shop Bad"), "Attempt 2 of 3. Shop Bad wasn’t answering. Why: “check the orders count again after the restart”.");
         assert_eq!(connected_text("16:44", Some("41822")), "Connected 16:44 · own connection, pid 41822.");
@@ -938,8 +938,8 @@ mod tests {
 
     #[test]
     fn enter_with_sql_while_not_connected_says_why() {
-        assert_eq!(not_run_note(Offline::PasswordRefused, "Shop Bad"), "Not run: not connected (password refused). Enter password… or Retry, then ↵ runs it.");
-        assert_eq!(not_run_note(Offline::NotAnswering, "Shop Bad"), "Not run: not connected (Shop Bad isn’t answering). Retry, then ↵ runs it.");
+        assert_eq!(not_run_note(Offline::PasswordRefused, "Shop Bad"), "Not run: not connected (password refused). Enter password… or Try again, then ↵ runs it.");
+        assert_eq!(not_run_note(Offline::NotAnswering, "Shop Bad"), "Not run: not connected (Shop Bad isn’t answering). Try again, then ↵ runs it.");
         assert_eq!(not_run_note(Offline::SessionLost, "Shop"), "Not run: the session to Shop was lost. Reconnect, then ↵ runs it.");
     }
 }

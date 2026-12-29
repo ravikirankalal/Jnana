@@ -99,7 +99,7 @@ impl FindPanel {
                                 LoadingRow::new("Checking localhost and Docker…").id("local-scan").detail("Ports 5432, 3306 and 1521, and running containers"),
                             ),
                         )
-                        .child(div().w(cv(96.)).flex_none().child(ProgressBar::new("local-progress", "Scanning"))),
+                        .child(div().w(cv(96.)).flex_none().child(ProgressBar::new("local-progress", "Looking for databases…"))),
                 )
                 .child(h_flex().child(back("scanning-back", cx).track_focus(&first)))
                 .into_any_element(),
@@ -115,10 +115,10 @@ impl FindPanel {
                         .gap_2()
                         .pt_1()
                         .child(back("none-manual", cx).track_focus(&first))
-                        .child(Button::new("none-rescan").ghost().label("Scan again").on_click(cx.listener(|this, _, _, cx| this.scan(cx)))),
+                        .child(Button::new("none-rescan").ghost().label("Look again").on_click(cx.listener(|this, _, _, cx| this.scan(cx)))),
                 )
                 .into_any_element(),
-            // Looking is off for this run: no Scan again (it would do
+            // Looking is off for this run: no Look again (it would do
             // nothing), only the way back.
             Scan::Off => panel(&theme)
                 .id("local-off")
@@ -191,7 +191,7 @@ impl FindPanel {
                             .border_color(theme.border)
                             .child(div().font_weight(FontWeight::MEDIUM).child(format!("Found {count} on this computer")))
                             .child(
-                                IconButton::new("rescan", AppIcon::Refresh, "Scan again")
+                                IconButton::new("rescan", AppIcon::Refresh, "Look again")
                                     .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                             ),
                     )
@@ -204,7 +204,7 @@ impl FindPanel {
                             .text_color(theme.muted_foreground)
                             .border_t_1()
                             .border_color(theme.border)
-                            .child("Scanned ports 5432, 3306 and 1521 and running Docker containers."),
+                            .child("Looked at ports 5432, 3306 and 1521 and running Docker containers."),
                     )
                     .child(h_flex().px_3().pb_2().child(back("found-back", cx)))
                     .into_any_element()

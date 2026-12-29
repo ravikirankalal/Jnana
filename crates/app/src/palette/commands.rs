@@ -262,7 +262,7 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("save-all", save_all, AppIcon::Query, Route::Shell(C::SaveAll), Some(Box::new(SaveAll))),
         command("rename-tab", "Rename tab…", AppIcon::Query, Route::Shell(C::RenameTab), Some(Box::new(RenameTab))),
         command("duplicate-tab", "Duplicate tab", AppIcon::Query, Route::Shell(C::DuplicateTab), None),
-        command("close-tab", "Close query tab", AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
+        command("close-tab", "Close tab",AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
         // Ids kept from the connection strip, so remembered picks still match.
         command("prev-connection-tab", "Previous connection", AppIcon::Back, Route::Shell(C::PrevConnectionTab), Some(Box::new(PrevConnectionTab))),
         command("next-connection-tab", "Next connection", AppIcon::Forward, Route::Shell(C::NextConnectionTab), Some(Box::new(NextConnectionTab))),
@@ -300,8 +300,8 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         // Connections (whose last row is this one).
         command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::ShowStartPage), Some(Box::new(NewConnection))),
         PaletteCommand {
-            keywords: "find discover import found",
-            ..command("scan-for-databases", "Scan for databases", AppIcon::Refresh, Route::ScanForDatabases, None)
+            keywords: "find discover import found scan",
+            ..command("scan-for-databases", "Look for databases", AppIcon::Refresh, Route::ScanForDatabases, None)
         },
         command("close-connection", "Close connection", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         // Phase 21: the header's switcher, and the "+" menu's Table or view….
@@ -338,7 +338,7 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         },
         PaletteCommand {
             keywords: "bug crash feedback send",
-            ..command("report-problem", "Report a problem", AppIcon::Bug, Route::Shell(C::ReportProblem), None)
+            ..command("report-problem", "Report a problem…", AppIcon::Bug, Route::Shell(C::ReportProblem), None)
         },
     ];
     // The Mocks window, a dev tool: only in a debug build with the `mocks`
@@ -358,18 +358,18 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
 pub fn pane_commands(dock: OutputDock, agent_activity: bool) -> Vec<PaletteCommand> {
     use ShellCommand as C;
     let dock_label = match dock {
-        OutputDock::Bottom => "Dock output panel right",
-        OutputDock::Right => "Dock output panel at the bottom",
+        OutputDock::Bottom => "Dock results panel right",
+        OutputDock::Right => "Dock results panel at the bottom",
     };
     let agent = agent_activity.then(|| {
         pane("agent-activity", "Show agent activity", AppIcon::Agent, Route::Shell(C::ShowAgentActivity), Box::new(ShowAgentActivity))
     });
     let mut out = vec![
-        pane("toggle-output", "Toggle output panel", AppIcon::OutputPanel, Route::Shell(C::ToggleOutput), Box::new(ToggleOutput)),
-        pane("maximize-output", "Maximize output panel", AppIcon::Maximize, Route::Shell(C::MaximizeOutput), Box::new(MaximizeOutput)),
+        pane("toggle-output", "Toggle results panel", AppIcon::OutputPanel, Route::Shell(C::ToggleOutput), Box::new(ToggleOutput)),
+        pane("maximize-output", "Maximize results panel", AppIcon::Maximize, Route::Shell(C::MaximizeOutput), Box::new(MaximizeOutput)),
         pane("dock-output", dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Box::new(DockOutput)),
         pane("toggle-details", "Toggle table details", AppIcon::Inspector, Route::Shell(C::ToggleDetails), Box::new(ToggleDetails)),
-        pane("choose-details", "Choose a table for the details", AppIcon::Inspector, Route::Shell(C::ChooseDetailsTable), Box::new(ChooseDetailsTable)),
+        pane("choose-details", "Choose a table for the details…", AppIcon::Inspector, Route::Shell(C::ChooseDetailsTable), Box::new(ChooseDetailsTable)),
         pane("toggle-sidebar", "Toggle sidebar", AppIcon::Sidebar, Route::Shell(C::ToggleSidebar), Box::new(ToggleSidebar)),
         // The workspace root handles it (⌘⇧O, phase 11f).
         pane("connections-view", "Show Connections page", AppIcon::Connections, Route::Dispatch, Box::new(ShowConnectionsView)),
@@ -416,8 +416,8 @@ mod tests {
         assert!(labels.iter().any(|l| l == "Switch to light theme"), "in the dark theme");
         let light: Vec<String> = commands(None, false).iter().map(|c| c.label.to_string()).collect();
         assert!(light.iter().any(|l| l == "Switch to dark theme") && !light.iter().any(|l| l == "Switch to light theme"));
-        assert_eq!(pane_commands(OutputDock::Bottom, false)[2].label, "Dock output panel right");
-        assert_eq!(pane_commands(OutputDock::Right, false)[2].label, "Dock output panel at the bottom");
+        assert_eq!(pane_commands(OutputDock::Bottom, false)[2].label, "Dock results panel right");
+        assert_eq!(pane_commands(OutputDock::Right, false)[2].label, "Dock results panel at the bottom");
     }
 
     #[test]

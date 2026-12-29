@@ -100,7 +100,7 @@ impl ValueRow {
             ValueState::Idle => format!("Compute {lower}").into(),
             ValueState::Running => format!("Cancel computing {lower}").into(),
             ValueState::Value { .. } => format!("Refresh {lower}").into(),
-            ValueState::Failed { full, .. } => format!("Retry {lower} · {full}").into(),
+            ValueState::Failed { full, .. } => format!("Try again: {lower} · {full}").into(),
             ValueState::Off(why) => why.clone(),
         }
     }

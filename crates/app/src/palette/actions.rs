@@ -156,7 +156,7 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
                 entry(A::Secondary, "Query in current tab", AppIcon::Run, run),
                 entry(A::Copy, "Copy name", AppIcon::Copy, copy),
                 entry(A::ShowDetails, "Show table details", AppIcon::Inspector, None),
-                entry(A::OpenSchema, "Open schema", AppIcon::SchemaMap, None),
+                entry(A::OpenSchema, "Show schema",AppIcon::SchemaMap, None),
             ];
             // Tables only: a view is a query.
             if matches!(item.target, Target::Table { object: jnana_db::ObjectKind::Table, .. }) {

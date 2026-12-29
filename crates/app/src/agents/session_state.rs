@@ -221,7 +221,7 @@ pub(super) fn closed_terminal_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &
     let (next, needs) = if jnana_connections::password_prompt::needs_password(connection, cx) {
         ("It needs its password, which only the user gives: ask them to click Connect in that terminal, then run again.", Some("password"))
     } else if t.stopped_by_user() {
-        ("The user stopped its connect, so Jnana doesn't restart it: ask them to click Retry, then run again.", Some("user_connect"))
+        ("The user stopped its connect, so Jnana doesn't restart it: ask them to click Try again, then run again.", Some("user_connect"))
     } else {
         ("Call reconnect (or open_terminal), then run again.", None)
     };

@@ -133,17 +133,17 @@ impl Store {
         let state = self.file.lock();
         let mut said = Vec::new();
         match &state.kept {
-            _ if state.broken.is_some() => said.push(format!("{CONNECTIONS_FILE} couldn't be read. It has not been changed.")),
-            Some(copy) => said.push(format!("{CONNECTIONS_FILE} couldn't be read. The old file is kept beside it as {copy}.")),
+            _ if state.broken.is_some() => said.push(format!("{CONNECTIONS_FILE} couldn’t be read. It has not been changed.")),
+            Some(copy) => said.push(format!("{CONNECTIONS_FILE} couldn’t be read. The old file is kept beside it as {copy}.")),
             None => {}
         }
         match state.unread.len() {
             0 => {}
-            1 => said.push(format!("1 saved connection couldn't be read. It is kept in {CONNECTIONS_FILE}.")),
-            n => said.push(format!("{n} saved connections couldn't be read. They are kept in {CONNECTIONS_FILE}.")),
+            1 => said.push(format!("1 saved connection couldn’t be read. It is kept in {CONNECTIONS_FILE}.")),
+            n => said.push(format!("{n} saved connections couldn’t be read. They are kept in {CONNECTIONS_FILE}.")),
         }
         if !state.held_back.is_empty() {
-            said.push(format!("Changes to {} weren't saved.", state.held_back.join(", ")));
+            said.push(format!("Changes to {} weren’t saved.", state.held_back.join(", ")));
         }
         (!said.is_empty()).then(|| said.join(" "))
     }
@@ -156,7 +156,7 @@ impl Store {
         let mut out = Vec::new();
         if !state.held_back.is_empty() {
             out.push(ConnectionsTrouble::NotSaved(FileWhy::Other(format!(
-                "Changes to {} weren't saved: the file's own entry can't be read by this version of Jnana.",
+                "Changes to {} weren’t saved: the file’s own entry can’t be read by this version of Jnana.",
                 state.held_back.join(", ")
             ))));
         }

@@ -634,7 +634,7 @@ impl QueryTab {
                         Button::new("save-retry")
                             .outline()
                             .small()
-                            .label("Retry")
+                            .label("Try again")
                             .on_click(cx.listener(|this, _, _, cx| this.retry_save(cx))),
                     )
                     .into_any_element(),

@@ -145,9 +145,9 @@ fn an_agent_s_input_without_a_terminator_is_an_error_not_an_empty_ok() {
     }
     assert_eq!(
         no_terminator_text(Engine::Oracle),
-        "No terminator: the last statement didn't run and nothing was kept; add ; at the end, or a line holding only / after a PL/SQL block."
+        "No terminator: the last statement didn’t run and nothing was kept; add ; at the end, or a line holding only / after a PL/SQL block."
     );
-    assert_eq!(no_terminator_text(Engine::Postgres), "No terminator: the last statement didn't run and nothing was kept; add ; at the end.");
+    assert_eq!(no_terminator_text(Engine::Postgres), "No terminator: the last statement didn’t run and nothing was kept; add ; at the end.");
     // The next run starts clean: a typed input leaves nothing in the
     // SQL*Plus buffer, and a bare / then has nothing to run.
     let mut c = jnana_db::console::Console::new(Engine::Oracle);
@@ -165,14 +165,14 @@ fn ddl_in_an_open_transaction_says_it_would_commit_it_first() {
         implicit_commit_text("ALTER TABLE", "Local Oracle", Some((0, true))),
         "ALTER TABLE commits by itself: it would commit the open transaction (writes not counted) first."
     );
-    assert_eq!(implicit_commit_text("ALTER TABLE", "Local Oracle", None), "ALTER TABLE commits at once on Local Oracle; it can't be rolled back.");
+    assert_eq!(implicit_commit_text("ALTER TABLE", "Local Oracle", None), "ALTER TABLE commits at once on Local Oracle; it can’t be rolled back.");
 }
 
 #[test]
 fn truncate_says_it_empties_the_table_and_whether_it_can_be_undone() {
     assert_eq!(unbounded_text("TRUNCATE", Some("orders"), Engine::Postgres), "TRUNCATE empties orders: every row goes. It can be undone until COMMIT.");
-    assert_eq!(unbounded_text("truncate", Some("orders"), Engine::MySql), "TRUNCATE empties orders: every row goes. It can't be rolled back.");
-    assert_eq!(unbounded_text("TRUNCATE", None, Engine::Oracle), "TRUNCATE empties the table: every row goes. It can't be rolled back.");
+    assert_eq!(unbounded_text("truncate", Some("orders"), Engine::MySql), "TRUNCATE empties orders: every row goes. It can’t be rolled back.");
+    assert_eq!(unbounded_text("TRUNCATE", None, Engine::Oracle), "TRUNCATE empties the table: every row goes. It can’t be rolled back.");
     assert_eq!(unbounded_text("DELETE", Some("orders"), Engine::Postgres), "DELETE has no WHERE: it changes every row of orders.");
 }
 
@@ -181,18 +181,18 @@ fn a_connect_that_hangs_fails_with_why_and_how_to_retry() {
     let own = connect_timeout_text("Local Oracle", false, CONNECT_TIMEOUT);
     assert_eq!(
         own,
-        "the terminal's own connection to Local Oracle didn't open within 25 s (no answer from the server). Focus the prompt or run again to retry."
+        "the terminal’s own connection to Local Oracle didn’t open within 25 s (no answer from the server). To try again, focus the prompt or run it again."
     );
-    assert!(connect_timeout_text("Local Oracle", true, CONNECT_TIMEOUT).starts_with("Local Oracle didn't connect within 25 s."));
+    assert!(connect_timeout_text("Local Oracle", true, CONNECT_TIMEOUT).starts_with("Local Oracle didn’t connect within 25 s."));
     assert!(CONNECT_TIMEOUT < Duration::from_secs(30), "under the agent tools' open wait");
 }
 
 #[test]
 fn a_run_stopped_before_the_connection_opened_says_so() {
-    assert_eq!(not_connected_text("Local Oracle", None), "Not run: the terminal's connection to Local Oracle hadn't opened yet.");
+    assert_eq!(not_connected_text("Local Oracle", None), "Not run: the terminal’s connection to Local Oracle hadn’t opened yet.");
     assert_eq!(
         not_connected_text("Local Oracle", Some("timed out")),
-        "Not run: the terminal's connection to Local Oracle didn't open: timed out"
+        "Not run: the terminal’s connection to Local Oracle didn’t open: timed out"
     );
 }
 

@@ -118,7 +118,7 @@ pub fn keep_beside(path: &Path) -> Result<String> {
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let kind = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let failed = || format!("the old {file} couldn't be kept, so it was not replaced");
+    let failed = || format!("the old {file} couldn’t be kept, so it was not replaced");
     let bytes = fs::read(path).with_context(failed)?;
     for n in 1..=1000 {
         let name = match n {

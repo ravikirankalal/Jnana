@@ -948,10 +948,10 @@ pub(super) fn not_open_yet(open_error: Option<&str>) -> AgentError {
 }
 
 /// A block stopped before its statement was sent: cancelled, with the
-/// terminal's "Not run: the terminal's connection …" line.
+/// terminal's "Not run: the terminal’s connection …" line.
 fn cancelled_unsent(b: &Block) -> bool {
     b.mark == jnana_terminal::Mark::Cancelled
-        && b.lines.iter().any(|l| matches!(l.kind, jnana_terminal::LineKind::Refused) && l.text.starts_with("Not run: the terminal's connection"))
+        && b.lines.iter().any(|l| matches!(l.kind, jnana_terminal::LineKind::Refused) && l.text.starts_with(jnana_terminal::NOT_CONNECTED_STARTS))
 }
 
 /// `answer` (it says `connected: false`) with `waiting_for: "keychain"`,
@@ -2436,7 +2436,7 @@ mod tests {
         let mut b = Block::new(1, "shop=>".into(), "select 1".into());
         b.mark = jnana_terminal::Mark::Cancelled;
         assert!(!cancelled_unsent(&b), "a plain cancel was sent");
-        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Refused, "Not run: the terminal's connection to Local Oracle hadn't opened yet."));
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Refused, "Not run: the terminal’s connection to Local Oracle hadn’t opened yet."));
         assert!(cancelled_unsent(&b));
         b.mark = jnana_terminal::Mark::Error;
         assert!(!cancelled_unsent(&b));
@@ -2522,8 +2522,8 @@ mod tests {
     /// a code run, never a failure.
     #[test]
     fn a_users_esc_on_an_open_is_stopped_not_failed() {
-        let mut answer = json!({ "connected": false, "error": "Stopped: you pressed Esc before Shop connected. Nothing was sent; Retry opens it again." });
-        stopped_by_user_answer(&mut answer, Some("Stopped: you pressed Esc before Shop connected. Nothing was sent; Retry opens it again."));
+        let mut answer = json!({ "connected": false, "error": "Stopped: you pressed Esc before Shop connected. Nothing was sent; Try again opens it." });
+        stopped_by_user_answer(&mut answer, Some("Stopped: you pressed Esc before Shop connected. Nothing was sent; Try again opens it."));
         let answer = with_open_wait(answer);
         assert_eq!((answer["status"].as_str(), answer["by"].as_str()), (Some("stopped"), Some("user")));
         assert!(answer["error"].is_null() && answer.get("waiting_for").is_none());

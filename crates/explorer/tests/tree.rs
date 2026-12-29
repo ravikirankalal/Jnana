@@ -331,7 +331,7 @@ fn the_context_menu_offers_a_query_on_the_table_and_quotes_its_name(cx: &mut Tes
     let tree = boot(cx, Engine::Postgres, vec![table("public", "Order Items"), table("public", "orders")]);
     let row = tree.row(cx, "Order Items");
     tree.act(cx, |window, cx| window.right_click(row, cx));
-    for label in ["Preview rows", "Table details", "New query on Order Items", "Copy name", "Copy qualified name"] {
+    for label in ["Show rows","Table details", "New query on Order Items", "Copy name", "Copy qualified name"] {
         assert!(tree.shows_label(cx, label), "the menu has {label:?}");
     }
     tree.click_label(cx, "New query on Order Items");
@@ -353,7 +353,7 @@ fn the_context_menu_opens_a_tables_schema(cx: &mut TestAppContext) {
     let row = tree.row(cx, "orders");
     tree.act(cx, |window, cx| window.right_click(row, cx));
     tree.intents.borrow_mut().clear();
-    tree.click_label(cx, "Open schema");
+    tree.click_label(cx, "Show schema");
     let asked = tree.intents.borrow().iter().any(
         |i| matches!(i, Intent::OpenSchema { connection, schema, name } if *connection == tree.id && schema.as_ref() == "public" && name.as_ref() == "orders"),
     );
