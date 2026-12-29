@@ -79,6 +79,8 @@ impl PasswordPrompt {
         }
         let store = ProfileStore::global(cx);
         if let Some(mut p) = store.read(cx).profile(self.id).cloned() {
+            // Typed by the person: sent, even if the same was just refused.
+            jnana_db::send_again(&jnana_db::ConnectionProfile { password: typed.clone(), ..p.clone() });
             if self.save {
                 // Saved (the default): used from now on, after a restart too.
                 p.password = typed;

@@ -55,9 +55,6 @@ pub(crate) struct Shared {
     pub transport: parking_lot::RwLock<connect::Transport>,
     /// One reconnect (and transport re-establishment) at a time.
     pub reconnecting: tokio::sync::Mutex<()>,
-    /// The SSH host refused the sign-in of the last reconnect: Jnana doesn't
-    /// send the same again by itself.
-    pub(crate) ssh_refused: parking_lot::Mutex<Option<ConnectError>>,
     pub control: control::ControlLane,
     pub(crate) capabilities: parking_lot::RwLock<Capabilities>,
     pub ids: Arc<session::IdSource>,
@@ -648,7 +645,6 @@ impl Connection {
             confirm_commits: std::sync::atomic::AtomicBool::new(profile.confirm_commits),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
-            ssh_refused: parking_lot::Mutex::new(None),
             control: control::ControlLane::new(profile.engine),
             capabilities: parking_lot::RwLock::new(Capabilities {
                 engine: profile.engine.capabilities(),

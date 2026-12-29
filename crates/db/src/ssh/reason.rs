@@ -71,7 +71,7 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Host key not recorded"
     } else if has("that known_hosts file") || has("RevokedHostKeys file") {
         "Known hosts unreadable"
-    } else if has(CANT_ANSWER) {
+    } else if has(CANT_ANSWER) || has("also asks for a password") {
         "Asks a question"
     } else if has("MaxAuthTries") {
         "Too many keys tried"
@@ -87,7 +87,7 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "No shared algorithm"
     } else if has("doesn’t take") {
         "Sign-in not offered"
-    } else if has("refused the password") {
+    } else if has("refused the password") || has("didn’t answer the password") {
         "Password refused"
     } else if has("refused the key") || has("refused every key") {
         "Key refused"

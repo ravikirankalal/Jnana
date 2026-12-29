@@ -730,6 +730,8 @@ impl TerminalTab {
     /// open its connection again (a lost session is dropped first), Enter
     /// password… asks for it, Connect is the held terminal's Connect.
     pub fn run_conn_action(&mut self, action: ConnAction, window: &mut Window, cx: &mut Context<Self>) {
+        // The person's own press: a refused secret may be sent once more.
+        ConnectionRegistry::global(cx).read(cx).send_again(self.connection);
         match action {
             ConnAction::Reconnect | ConnAction::Retry => self.try_again(cx),
             ConnAction::EnterPassword => {

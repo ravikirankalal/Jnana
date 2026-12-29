@@ -984,6 +984,7 @@ impl TerminalTab {
     /// asks for it and stays held: the connection connecting releases it
     /// (`release_hold`), and its own connection opens then.
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        ConnectionRegistry::global(cx).read(cx).send_again(self.connection);
         if self.held_for_password(cx) {
             self.open_on_release = true;
             cx.emit(TerminalEvent::EnterPassword { connection: self.connection });

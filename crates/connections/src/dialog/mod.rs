@@ -1431,6 +1431,7 @@ impl ConnectionDialog {
             }
         };
         let Some(ssh) = profile.ssh.clone() else { return };
+        jnana_db::send_again(&profile);
         self.tunnel_test = Loading::Busy;
         let (host, port) = (profile.host.clone(), profile.port);
         let fut = on_tokio(cx, async move { jnana_db::test_tunnel_to(&ssh, &host, port).await });
@@ -1577,6 +1578,7 @@ impl ConnectionDialog {
             return;
         }
         self.drop_held();
+        jnana_db::send_again(&profile);
         let rows = core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
         self.attempt = Attempt::Running { rows, test_only, started: Instant::now() };
         self.log_hidden = false;
@@ -2101,6 +2103,7 @@ impl ConnectionDialog {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
+        jnana_db::send_again(&profile);
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if open {
                 c.disconnect(id, cx);

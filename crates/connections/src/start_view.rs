@@ -379,6 +379,7 @@ impl StartView {
         if refused || crate::password_prompt::needs_password(id, cx) {
             crate::password_prompt::enter_password(id, window, cx);
         } else {
+            ConnectionRegistry::global(cx).read(cx).send_again(id);
             cx.emit(Intent::OpenConnection(id));
         }
     }
@@ -391,7 +392,10 @@ impl StartView {
             State::Fine | State::Checking | State::NotConnected => self.connect(id, window, cx),
             State::SigningIn => {}
             State::Lost => {
-                ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+                ConnectionRegistry::global(cx).update(cx, |c, cx| {
+                    c.send_again(id);
+                    c.reconnect(id, cx)
+                });
                 cx.emit(Intent::OpenConnection(id));
             }
             // This row's server only.

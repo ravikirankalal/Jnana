@@ -402,11 +402,33 @@ pub(crate) async fn open_control(
     ep: &crate::connect::Endpoint,
 ) -> anyhow::Result<crate::control::ControlConn> {
     use crate::control::ControlConn;
-    Ok(match engine {
-        Engine::Postgres => ControlConn::Postgres(postgres::driver::PgSession::connect_plain(p, ep).await?),
-        Engine::MySql => ControlConn::MySql(mysql::driver::MySession::connect_plain(p, ep).await?),
-        Engine::Oracle => ControlConn::Oracle(oracle::driver::OraSession::open(p, ep).await?),
+    signed_in(p, async {
+        Ok(match engine {
+            Engine::Postgres => ControlConn::Postgres(postgres::driver::PgSession::connect_plain(p, ep).await?),
+            Engine::MySql => ControlConn::MySql(mysql::driver::MySession::connect_plain(p, ep).await?),
+            Engine::Oracle => ControlConn::Oracle(oracle::driver::OraSession::open(p, ep).await?),
+        })
     })
+    .await
+}
+
+/// `open`, unless the server already refused this password: then its words
+/// again, with nothing sent ([`crate::refused`]).
+async fn signed_in<T>(p: &ConnectionProfile, open: impl std::future::Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    let ssh = p.ssh.as_ref().map(|s| s.host.as_str()).unwrap_or_default();
+    let to = format!("{:?} {}@{}:{}/{} via {ssh}", p.engine, p.user, p.host, p.port, p.database);
+    let sent = crate::refused::Sent::new(to, (), &p.password);
+    if let Some(words) = sent.refused_before() {
+        anyhow::bail!(words);
+    }
+    let opened = open.await;
+    if let Err(e) = &opened {
+        let said = format!("{e:#}");
+        if crate::connect::classify(p, &said).kind == crate::ConnectErrorKind::AuthFailed {
+            sent.refused(&said);
+        }
+    }
+    opened
 }
 
 /// Opens one user session (sign in and the server's info; no setup).
@@ -416,11 +438,14 @@ pub(crate) async fn open_session(
     tracer: &crate::Tracer,
 ) -> anyhow::Result<(crate::SessionBackend, ServerInfo)> {
     use crate::SessionBackend;
-    match profile.engine {
-        Engine::Postgres => postgres::driver::PgSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Postgres(b), i)),
-        Engine::MySql => mysql::driver::MySession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::MySql(b), i)),
-        Engine::Oracle => oracle::driver::OraSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Oracle(b), i)),
-    }
+    signed_in(profile, async {
+        match profile.engine {
+            Engine::Postgres => postgres::driver::PgSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Postgres(b), i)),
+            Engine::MySql => mysql::driver::MySession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::MySql(b), i)),
+            Engine::Oracle => oracle::driver::OraSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Oracle(b), i)),
+        }
+    })
+    .await
 }
 
 /// Opens the metadata session (plain, no setup).
@@ -430,15 +455,18 @@ pub(crate) async fn open_meta(
     info: &ServerInfo,
 ) -> anyhow::Result<crate::meta::MetaBackend> {
     use crate::meta::MetaBackend;
-    Ok(match p.engine {
-        Engine::Postgres => MetaBackend::Postgres(postgres::catalog::PgMeta::new(postgres::driver::PgSession::connect_plain(p, ep).await?)),
-        Engine::MySql => MetaBackend::MySql(mysql::catalog::MyMeta::new(mysql::driver::MySession::connect_plain(p, ep).await?)),
-        Engine::Oracle => MetaBackend::Oracle(oracle::catalog::OraMeta::new(
-            oracle::driver::OraSession::open(p, ep).await?,
-            info.current_user.clone(),
-            &info.version,
-        )),
+    signed_in(p, async {
+        Ok(match p.engine {
+            Engine::Postgres => MetaBackend::Postgres(postgres::catalog::PgMeta::new(postgres::driver::PgSession::connect_plain(p, ep).await?)),
+            Engine::MySql => MetaBackend::MySql(mysql::catalog::MyMeta::new(mysql::driver::MySession::connect_plain(p, ep).await?)),
+            Engine::Oracle => MetaBackend::Oracle(oracle::catalog::OraMeta::new(
+                oracle::driver::OraSession::open(p, ep).await?,
+                info.current_user.clone(),
+                &info.version,
+            )),
+        })
     })
+    .await
 }
 
 /// A connect failure's driver message classified by the engine's own codes

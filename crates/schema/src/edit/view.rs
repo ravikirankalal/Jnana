@@ -224,7 +224,10 @@ impl EditSchemaTab {
 
     fn connect(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection;
-        ConnectionRegistry::global(cx).update(cx, |registry, cx| registry.connect(connection, cx));
+        ConnectionRegistry::global(cx).update(cx, |registry, cx| {
+            registry.send_again(connection);
+            registry.connect(connection, cx)
+        });
     }
 
     /// The lines of a statement the server refused.

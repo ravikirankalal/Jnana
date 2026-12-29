@@ -53,6 +53,7 @@ mod activity;
 mod connection;
 mod link_probe;
 mod profile;
+mod refused;
 mod reserved;
 mod results;
 mod run;
@@ -117,6 +118,7 @@ pub use session::{
 pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 #[cfg(any(test, feature = "test-support"))]
 pub use session::ManualClock;
+pub use refused::send_again;
 pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};

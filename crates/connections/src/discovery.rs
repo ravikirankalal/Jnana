@@ -729,6 +729,7 @@ impl Discovery {
     /// unreachable one). Nothing while a try for it runs.
     pub fn try_again(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+        jnana_db::send_again(&p);
         self.asked.insert(id);
         self.later.retain(|q| *q != id);
         self.tried.insert(account_of(&p), (id, mark_of(&p)));

@@ -40,12 +40,18 @@ impl From<AuthResult> for Step {
 #[derive(Clone, Copy, PartialEq)]
 enum With {
     Password,
+    /// A password after a key: the form has one secret, the key's.
+    Asked,
     Interactive,
     KeyFile,
     Keys,
 }
 
-fn expired(shown: &str) -> String {
+fn also_password(shown: &str) -> String {
+    format!("{shown} also asks for a password, which Jnana can’t ask for yet.")
+}
+
+pub(super) fn expired(shown: &str) -> String {
     format!("{shown} says the password has expired. Change it with ssh, then save the new one.")
 }
 
@@ -87,6 +93,7 @@ pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env, w
             (Some(_), _) if offered(MethodKind::PublicKey) && !used.contains(&With::Keys) && !used.contains(&With::KeyFile) => With::Keys,
             (Some(_), _) if offered(MethodKind::Password) && password.is_some() && !used.contains(&With::Password) => With::Password,
             (Some(_), _) if offered(MethodKind::KeyboardInteractive) && !used.contains(&With::Interactive) => With::Interactive,
+            (Some(_), _) if offered(MethodKind::Password) && password.is_none() && !used.contains(&With::Asked) => With::Asked,
             (Some(first), _) => {
                 return Err(format!("{shown} accepted {first} and wants a further step ({}), which Jnana can’t do yet.", words(&left)));
             }
@@ -99,6 +106,21 @@ pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env, w
                 .map_err(|_| format!("{shown} didn’t answer the password. It may have expired and want changing: sign in once with ssh to see."))?
                 .map_err(|e| e.to_string())?
                 .into(),
+            // Asked of the person, when something can ask.
+            With::Asked => {
+                let Some(ask) = &env.ask else { return Err(also_password(shown)) };
+                let question = SshAsk {
+                    host: shown.clone(),
+                    name: String::new(),
+                    instructions: String::new(),
+                    prompts: vec![("Password:".into(), false)],
+                };
+                waiting.store(true, Ordering::SeqCst);
+                let answers = ask(question).await;
+                waiting.store(false, Ordering::SeqCst);
+                let answer = answers.and_then(|a| a.into_iter().next()).ok_or_else(|| format!("Signing in to {shown} was cancelled."))?;
+                handle.authenticate_password(user.clone(), answer).await.map_err(|e| e.to_string())?.into()
+            }
             // A saved password is sent once: not again as an answer.
             With::Interactive => {
                 let password = password.filter(|_| !used[..used.len() - 1].contains(&With::Password));
@@ -116,7 +138,7 @@ pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env, w
             },
         };
         let what = match with {
-            With::Password => "the password",
+            With::Password | With::Asked => "the password",
             With::Interactive if password.is_some() => "the password",
             With::Interactive => "the answers",
             With::KeyFile => "the key",
@@ -217,7 +239,8 @@ async fn interactive(
                     _ => {
                         asked_before = true;
                         let asked: String = prompts.first().map(|p| p.prompt.trim().chars().take(80).collect()).unwrap_or_default();
-                        let cant = || format!("{shown} asks for “{asked}”, {CANT_ANSWER}.");
+                        let after_a_key = !matches!(hop.auth, SshAuth::Password) && prompts.iter().any(|p| asks_password(&p.prompt));
+                        let cant = || if after_a_key { also_password(shown) } else { format!("{shown} asks for “{asked}”, {CANT_ANSWER}.") };
                         let Some(ask) = &env.ask else { return Err(cant()) };
                         let question = SshAsk {
                             host: shown.clone(),

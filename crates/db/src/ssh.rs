@@ -109,10 +109,26 @@ struct Client {
     unknown: Arc<Mutex<Option<String>>>,
     /// What the server said as it ended the connection.
     parting: Arc<Mutex<Option<String>>>,
+    /// The server's banner says the password has to be changed.
+    expired: Arc<AtomicBool>,
+}
+
+/// Whether a banner says the password can no longer be used, and not only
+/// that it soon will.
+fn says_expired(banner: &str) -> bool {
+    let b = banner.to_lowercase();
+    b.contains("password has expired") || b.contains("password change required") || b.contains("password expired")
 }
 
 impl client::Handler for Client {
     type Error = russh::Error;
+
+    async fn auth_banner(&mut self, banner: &str, _: &mut client::Session) -> Result<(), Self::Error> {
+        if says_expired(banner) {
+            self.expired.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
 
     async fn disconnected(&mut self, reason: client::DisconnectReason<Self::Error>) -> Result<(), Self::Error> {
         match reason {
@@ -384,7 +400,9 @@ where
     };
     let (refused, unknown) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
     let parting: Arc<Mutex<Option<String>>> = Arc::default();
+    let expired: Arc<AtomicBool> = Arc::default();
     let client = Client {
+        expired: expired.clone(),
         parting: parting.clone(),
         name: hop.known_as.clone(),
         port: hop.known_port,
@@ -408,6 +426,10 @@ where
         }
         let why = parting.lock().take();
         return Err(why.map_or(e, |why| ended(&hop.shown, &why)));
+    }
+    // Let in only to be told to change it: nothing would be forwarded.
+    if matches!(hop.auth, SshAuth::Password) && expired.load(Ordering::SeqCst) {
+        return Err(auth::expired(&hop.shown));
     }
     let new_key = unknown.lock().take();
     Ok((handle, new_key))
@@ -617,7 +639,24 @@ async fn climb(
     let mut jumps: Vec<&str> = Vec::new();
     for (at, hop) in hops.iter().enumerate() {
         let prev = handles.last().map(|h| (h.as_ref(), hops[at - 1].shown.as_str()));
-        match connect_hop(hop, env, prev).await {
+        // Nothing this host refused is sent to it again by itself.
+        let sent = crate::refused::Sent::new(
+            format!("ssh {}@{}", hop.user, host_port(&hop.host, hop.port)),
+            (std::mem::discriminant(&hop.auth), match &hop.auth {
+                SshAuth::KeyFile(path) => std::fs::read(path).ok(),
+                _ => None,
+            }),
+            &hop.secret,
+        );
+        let connected = match sent.refused_before() {
+            Some(words) => Err(words),
+            None => connect_hop(hop, env, prev).await.inspect_err(|e| {
+                if refused_sign_in(e) {
+                    sent.refused(e);
+                }
+            }),
+        };
+        match connected {
             Ok((handle, new_key)) => {
                 handles.push(Arc::new(handle));
                 new_keys.extend(new_key.map(|k| if hop.added { format!("{} {k}", hop.label) } else { k }));
@@ -710,7 +749,11 @@ async fn open_in(
     let from = ssh.host.clone();
     let last = handles.last().cloned().expect("at least one hop");
     let started = Instant::now();
-    if let Err(e) = check_forward(&last, &from, target).await {
+    if let Err(mut e) = check_forward(&last, &from, target).await {
+        // A server says the same of an expired password it let in.
+        if matches!(ssh.auth, SshAuth::Password) && ssh_reason(&e) == "Forwarding forbidden" {
+            e.push_str(" It says the same where the password needs changing: sign in once with ssh to see.");
+        }
         on_hop(i, Err(&e));
         return Err((i, e));
     }

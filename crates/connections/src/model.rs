@@ -332,6 +332,15 @@ impl ConnectionRegistry {
         self.profiles.iter().find(|p| p.id == id)
     }
 
+    /// The person asked for `id` themselves (Try again, Reconnect): what a
+    /// server refused of its secrets may be sent once more. Never for a run or
+    /// an agent's call ([`jnana_db::send_again`]).
+    pub fn send_again(&self, id: Uuid) {
+        if let Some(profile) = self.profile(id) {
+            jnana_db::send_again(profile);
+        }
+    }
+
     /// The saved profiles, as last announced (the registry's mirror).
     pub fn profiles(&self) -> &[ConnectionProfile] {
         &self.profiles

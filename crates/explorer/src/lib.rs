@@ -985,7 +985,12 @@ impl Explorer {
                             .outline()
                             .xsmall()
                             .label("Try again")
-                            .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
+                            .on_click(move |_, _, cx| {
+                                conns.update(cx, |c, cx| {
+                                    c.send_again(id);
+                                    c.connect(id, cx)
+                                })
+                            }),
                     )
                     .when(section.is_some(), |row| {
                         row.child(
@@ -1030,7 +1035,12 @@ impl Explorer {
                 if reconnecting {
                     busy(button, Some("Reconnect".into()), Size::XSmall, false)
                 } else {
-                    button.label("Reconnect").on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, cx)))
+                    button.label("Reconnect").on_click(move |_, _, cx| {
+                        conns.update(cx, |c, cx| {
+                            c.send_again(id);
+                            c.reconnect(id, cx)
+                        })
+                    })
                 }
             })
             .into_any_element()
