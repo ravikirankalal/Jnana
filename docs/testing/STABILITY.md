@@ -10,7 +10,7 @@ This file is the plan and the record. A finding goes into the table at the end, 
 - A fix that changes what the user sees or reads is shown first, as before.
 - Every fixed defect gets a test at the level where it was seen.
 - Test data is made up. Only local, throwaway databases and config folders.
-- In this phase sub-agents may take and look at screenshots of the test windows (the user, 29 Dec 2026). One picture where eyes are needed; what a test can say, a test says. None is committed.
+- In this phase sub-agents may take and look at screenshots of the test windows (the user, 29 Dec 2026). Sparingly, to save tokens (the user: "in limitation"): only where a test, the window's tree or the log can't answer; at most 5 looked at per task (10 for the design review); at 1x, cut to the part in question; never the same state twice, never "to be sure". None is committed.
 
 ## Databases
 
