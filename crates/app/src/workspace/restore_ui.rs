@@ -667,9 +667,9 @@ impl Workspace {
 
     /// Writes which connections and tabs are open, and the remembered ones,
     /// for the next launch.
-    pub(super) fn persist_session(&self, cx: &App) {
+    pub(super) fn persist_session(&self, cx: &App) -> bool {
         if self.restoring || self.leaving {
-            return;
+            return true;
         }
         let mut connections = Vec::new();
         let mut fronts = Vec::new();
@@ -692,7 +692,7 @@ impl Workspace {
             remembered: self.remembered.clone(),
             panels,
         };
-        restore::save_file(&file, cx);
+        restore::save_file(&file, cx)
     }
 
     /// The closed connection whose remembered tabs hold terminal `terminal`

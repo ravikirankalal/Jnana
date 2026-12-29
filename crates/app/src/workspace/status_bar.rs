@@ -37,9 +37,29 @@ impl Workspace {
         )
     }
 
-    /// The last save's outcome: "Saved 3 files in nfs-prod", or a failure
-    /// that brings forward the tab that failed.
+    /// The tab whose text can't be kept in its file, the one in front before
+    /// any other, with the few words and the whole sentence.
+    fn unkept_tab(&self, cx: &App) -> Option<(EntityId, SharedString, SharedString)> {
+        let front = self.front_query();
+        let tabs = front.into_iter().chain(self.conns.tabs().iter().flat_map(|c| c.all().cloned()));
+        tabs.into_iter().find_map(|tab| tab.read(cx).not_saved(cx).map(|(few, whole)| (tab.entity_id(), few, whole)))
+    }
+
+    /// "Not saved: the disk is full", for as long as a tab's text can't be
+    /// kept; else the last save's outcome: "Saved 3 files in nfs-prod", or a
+    /// failure that brings forward the tab that failed. A note or a save's
+    /// count stands over it for its few seconds.
     fn render_save_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let passing = self.save_status.as_ref().is_some_and(|s| s.note.is_some() || s.failed == 0);
+        if !passing && let Some((tab, few, whole)) = self.unkept_tab(cx) {
+            return Some(
+                IconButton::labelled("save-status", AppIcon::Error, few.to_string())
+                    .tone(jnana_ui::Tone::Danger)
+                    .tooltip(whole)
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
+                    .into_any_element(),
+            );
+        }
         let status = self.save_status.as_ref()?;
         let message = status.message();
         if status.failed == 0 {

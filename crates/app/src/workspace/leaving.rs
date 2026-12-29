@@ -216,11 +216,15 @@ impl Workspace {
     /// terminals) and says what couldn't be written.
     pub(super) fn save_for_leaving(&mut self, cx: &mut Context<Self>) -> Vec<Ends> {
         let mut failed: Vec<Ends> = Vec::new();
-        let drafts = self.keep_drafts_for_leaving(cx);
+        let mut drafts = self.keep_drafts_for_leaving(cx);
+        // A draft comes back only if the session file names it.
+        if !self.persist_session(cx) {
+            let untitled = |t: &&Entity<QueryTab>| self.leave_drafts.contains_key(&t.entity_id()) && t.read(cx).file_path().is_none();
+            drafts += self.every_query_tab().iter().filter(untitled).count();
+        }
         if drafts > 0 {
             failed.push((format!("The text of {drafts} untitled tab(s) couldn\u{2019}t be saved"), "It is lost."));
         }
-        self.persist_session(cx);
         for tab in self.every_query_tab() {
             if let Err(e) = crate::scripts::save_now(&tab, cx) {
                 log::warn!("couldn\u{2019}t save before leaving: {e:#}");

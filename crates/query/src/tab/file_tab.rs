@@ -131,6 +131,7 @@ impl QueryTab {
             file.note_saved();
         }
         self.file_detached = false;
+        self.no_file = None;
         // Saved where asked: from now on a file like any other.
         self.agent_untitled = false;
         // A script is named after its file, as the Scripts tree shows it; a
@@ -294,6 +295,36 @@ impl QueryTab {
             file.note_sent(&text);
             file.saver.update(cx, |saver, cx| saver.save_now(text, cx));
         }
+    }
+
+    /// The tab stands in for a file that couldn't be made: said for as long
+    /// as it has none ([`Self::not_saved`]).
+    pub fn set_no_file(&mut self, why: &std::io::Error, cx: &mut Context<Self>) {
+        self.no_file = Some(describe_io_error(why));
+        cx.emit(QueryTabEvent::SaveStateChanged);
+        cx.notify();
+    }
+
+    /// Whether the tab stands in for a file that couldn't be made.
+    pub fn stands_in(&self) -> bool {
+        self.no_file.is_some()
+    }
+
+    /// While the tab's text can't be kept in its file: the few words the
+    /// status bar shows, and the whole sentence.
+    pub fn not_saved(&self, cx: &gpui_kit::App) -> Option<(SharedString, SharedString)> {
+        let (reason, whole) = match (self.save_state(cx), &self.no_file) {
+            (Some(SaveState::Failed(reason)), _) => {
+                let whole = format!("Couldn’t save {}: {reason}.", self.file_display_name());
+                (reason, whole)
+            }
+            (None, Some(reason)) => {
+                let whole = format!("The scratch file couldn’t be made: {reason}. This tab isn’t saved to a file.");
+                (reason.clone(), whole)
+            }
+            _ => return None,
+        };
+        Some((format!("Not saved: {reason}").into(), whole.into()))
     }
 
     /// The file the tab shows, if it has one.

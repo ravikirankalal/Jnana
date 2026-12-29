@@ -139,6 +139,10 @@ impl Workspace {
         let version = staged.version.clone();
         let mut ends = self.applying_ends(cx);
         ends.extend(self.restart_would_end(cx));
+        // Text that can't be written is asked about as when quitting.
+        let unsaved = self.save_for_leaving(cx);
+        let kept = unsaved.is_empty();
+        ends.extend(unsaved);
         if ends.is_empty() {
             self.leave_and_install(staged, window, cx);
             return;
@@ -148,9 +152,10 @@ impl Workspace {
         let width = rems(28.).to_pixels(window.rem_size());
         window.open_dialog(cx, move |dialog, _, _| {
             let (me, staged) = (me.clone(), staged.clone());
-            let mut card = ActionCard::dialog("update-restart", title.clone())
-                .app_mark()
-                .line("Your tabs and unsaved text are kept.");
+            let mut card = ActionCard::dialog("update-restart", title.clone()).app_mark();
+            if kept {
+                card = card.line("Your tabs and unsaved text are kept.");
+            }
             for (what, happens) in &ends {
                 card = card.ends(what.clone(), *happens);
             }

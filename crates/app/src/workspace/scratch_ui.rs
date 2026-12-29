@@ -54,12 +54,22 @@ impl Workspace {
     }
 
     /// No scratch file: the connection still has a tab to type in, not saved
-    /// to any file, and the status bar says why.
+    /// to any file, and the status bar says so for as long as that is true
+    /// ([`QueryTab::not_saved`]). Beside tabs that came back, the reason is
+    /// said once.
     fn open_unsaved_instead(&mut self, connection: Uuid, why: &std::io::Error, window: &mut Window, cx: &mut Context<Self>) {
-        if self.conns.get(connection).is_some_and(|c| c.strip().is_empty()) {
-            self.add_query_tab(connection, String::new(), false, window, cx);
+        let tabs = self.conns.get(connection).map(|c| c.strip()).unwrap_or_default();
+        if tabs.iter().any(|t| t.read(cx).stands_in()) {
+            return;
         }
-        self.show_note(&format!("The scratch file couldn’t be made: {why}. This tab isn’t saved to a file."), window, cx);
+        if !tabs.is_empty() {
+            self.show_note(&format!("The scratch file couldn’t be made: {why}."), window, cx);
+            return;
+        }
+        self.add_query_tab(connection, String::new(), false, window, cx);
+        if let Some(tab) = self.conns.get(connection).and_then(|c| c.strip().pop()) {
+            tab.update(cx, |tab, cx| tab.set_no_file(why, cx));
+        }
     }
 
     /// Brings `connection`'s one scratch tab forward, opening the connection

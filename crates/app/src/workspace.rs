@@ -1514,6 +1514,8 @@ impl Workspace {
             }
             if matches!(event, QueryTabEvent::FileChanged | QueryTabEvent::SaveStateChanged) {
                 this.sync_scripts(cx);
+                // The status bar says what can't be saved.
+                cx.notify();
             }
             // A first save, Save as or a rename: the next launch reopens the
             // file under its new name, even after a crash.

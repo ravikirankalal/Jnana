@@ -637,12 +637,15 @@ pub fn save(session: &SavedSession, cx: &App) {
     save_file(&SessionFile { session: session.clone(), ..Default::default() }, cx);
 }
 
-/// Saves the open and the remembered connections.
-pub fn save_file(file: &SessionFile, cx: &App) {
-    let Some(path) = path(cx) else { return };
-    if let Err(e) = write(&path, &file.to_text()) {
+/// Saves the open and the remembered connections; `false` when the file
+/// couldn't be written, so the drafts it names would not come back.
+pub fn save_file(file: &SessionFile, cx: &App) -> bool {
+    let Some(path) = path(cx) else { return true };
+    let written = write(&path, &file.to_text());
+    if let Err(e) = &written {
         log::warn!("couldn't save the open connections: {e:#}");
     }
+    written.is_ok()
 }
 
 /// Untitled query tabs' text, kept while their connection is closed (14l):
