@@ -87,7 +87,12 @@ impl<'a> Side<'a> {
         Ok(Self { runtime, engine: db.engine, connection })
     }
 
-    fn one(&self, sql: &str) -> anyhow::Result<()> {
+    /// The first value of the first row `sql` answers with.
+    pub fn value(&self, sql: &str) -> anyhow::Result<Option<String>> {
+        self.one(sql)
+    }
+
+    fn one(&self, sql: &str) -> anyhow::Result<Option<String>> {
         let session = self.connection.session(SessionId::FIRST).ok_or_else(|| anyhow::anyhow!("no session"))?;
         let results = self.runtime.block_on(async {
             let (handle, done) = session.start_script(sql, 10, RunRequest::default());
@@ -101,7 +106,10 @@ impl<'a> Side<'a> {
                 _ => None,
             }) {
                 Some(e) => anyhow::bail!("{e}: {sql}"),
-                None => Ok(()),
+                None => Ok(results.iter().find_map(|r| match &r.outcome {
+                    Outcome::Rows(rows) => rows.cells.first().and_then(|c| c.as_deref()).map(str::to_string),
+                    _ => None,
+                })),
             },
             Ok(_) => anyhow::bail!("not sent (refused or asked about): {sql}"),
             Err(_) => anyhow::bail!("the run was dropped: {sql}"),
@@ -111,7 +119,7 @@ impl<'a> Side<'a> {
     /// Runs one statement and keeps it (Oracle never commits by itself).
     pub fn execute(&self, sql: &str) -> anyhow::Result<()> {
         self.one(sql)?;
-        if self.engine == Engine::Oracle {
+        if self.engine == Engine::Oracle && sql != "COMMIT" {
             self.one("COMMIT")?;
         }
         Ok(())

@@ -41,6 +41,8 @@ pub struct App {
     writer: UnixStream,
     next: u64,
     log: PathBuf,
+    bin: PathBuf,
+    dir: PathBuf,
     /// Set once an answer is missing: the stream holds a late reply.
     pub broken: bool,
 }
@@ -83,7 +85,7 @@ impl App {
             std::thread::sleep(POLL);
         };
         let writer = stream.try_clone()?;
-        let mut app = Self { child, reader: BufReader::new(stream), writer, next: 0, log, broken: false };
+        let mut app = Self { child, reader: BufReader::new(stream), writer, next: 0, log, bin: bin.to_path_buf(), dir: dir.to_path_buf(), broken: false };
         // The window is up once it answers.
         loop {
             match app.call("app_state", json!({}), Duration::from_secs(10)) {
@@ -132,16 +134,48 @@ impl App {
 
     /// Quits as the user does; whether it ended by itself.
     pub fn quit(mut self) -> bool {
+        self.ask_to_quit();
+        self.ended_within(QUIT_WAIT)
+    }
+
+    pub fn ask_to_quit(&mut self) {
         // The reply may not come: the app is going.
         let _ = self.call("dispatch_action", json!({ "name": "jnana::Quit" }), Duration::from_secs(5));
+    }
+
+    pub fn ended_within(&mut self, limit: Duration) -> bool {
         let started = Instant::now();
-        while started.elapsed() < QUIT_WAIT {
+        while started.elapsed() < limit {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 return true;
             }
             std::thread::sleep(POLL);
         }
         false
+    }
+
+    /// Quits and starts again on the same folders; whether it had ended by
+    /// itself.
+    pub fn restart(&mut self) -> anyhow::Result<bool> {
+        self.ask_to_quit();
+        let ended = self.ended_within(QUIT_WAIT);
+        if !ended {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        *self = Self::start(&self.bin.clone(), &self.dir.clone())?;
+        Ok(ended)
+    }
+
+    /// The folder this app keeps everything under.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Memory in use (resident), in megabytes.
+    pub fn memory_mb(&self) -> Option<u64> {
+        let out = Command::new("ps").args(["-o", "rss=", "-p", &self.child.id().to_string()]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok().map(|kb| kb / 1024)
     }
 }
 

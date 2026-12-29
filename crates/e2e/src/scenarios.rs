@@ -1,8 +1,13 @@
-//! The scenarios, written once in the app's terms and run on every database.
-//! The first set: connect, rows, every type, hard values, an error, a cancel,
-//! a script, a table tab.
+//! The scenarios, written once in the app's terms and run on every database,
+//! and what they share. Here: connect, rows, every type, hard values, an
+//! error, a cancel, a script, a table tab; `edit` has changing data and
+//! structure, `session` the terminal, export, ⌘K, Activity and the session.
 //!
-//! Not here: an engine's SQL (`dialect.rs`), waits and failures (`ctx.rs`).
+//! Not here: an engine's SQL (`dialect.rs`), waits and failures (`ctx.rs`),
+//! the server frozen (`hangs.rs`), measuring (`speed.rs`).
+
+mod edit;
+mod session;
 
 use std::time::{Duration, Instant};
 
@@ -19,11 +24,48 @@ pub struct Scenario {
     pub run: fn(&mut Ctx) -> Step,
 }
 
-const fn scenario(name: &'static str, run: fn(&mut Ctx) -> Step) -> Scenario {
+pub const fn scenario(name: &'static str, run: fn(&mut Ctx) -> Step) -> Scenario {
     Scenario { name, connects: false, run }
 }
 
-pub const ALL: &[Scenario] = &[
+/// Every scenario of the usual run, in order.
+pub fn all() -> impl Iterator<Item = &'static Scenario> {
+    FIRST.iter().chain(edit::SCENARIOS).chain(session::SCENARIOS)
+}
+
+/// A fixture table's name.
+pub fn table_name(ctx: &Ctx, what: &str) -> String {
+    ctx.dialect.table(what)
+}
+
+/// Opens `table`'s tab and waits for its `rows`; gives the tab's id.
+pub fn open_table(ctx: &mut Ctx, table: &str, rows: usize) -> Step<Value> {
+    let id = ctx.connection()?;
+    let schema = ctx.dialect.schema.clone();
+    ctx.step("open the table")?;
+    let opened = ctx.call("explorer_open", json!({ "connection": id, "schema": schema, "table": table }))?;
+    let query = opened["query"].clone();
+    expect(!query.is_null(), "a table tab", &opened)?;
+    ctx.wait("its rows", "query_read", json!({ "query": query, "rows": 1000 }), |v| v["running"] == false && v["grid"]["row_count"] == rows)?;
+    Ok(query)
+}
+
+/// Closes the connection as ⌘K's "Close connection" does, answering its
+/// question when it asks.
+pub fn close_connection(ctx: &mut Ctx) -> Step {
+    let id = ctx.connection()?;
+    ctx.call("palette_open", json!({ "scope": "Actions", "query": "Close connection" }))?;
+    ctx.call("palette_pick", json!({ "label": "Close connection" }))?;
+    // A question is open when the tab is still there: ↵ answers it.
+    let state = ctx.call("app_state", json!({}))?;
+    if state["open"].to_string().contains(&id) {
+        ctx.call("press", json!({ "keys": "enter" }))?;
+    }
+    ctx.wait("the connection closed", "app_state", json!({}), |v| !v["open"].to_string().contains(&id))?;
+    Ok(())
+}
+
+const FIRST: &[Scenario] = &[
     Scenario { name: "connect", connects: true, run: connect },
     scenario("select", select),
     scenario("types", types),
@@ -75,7 +117,7 @@ fn connect(ctx: &mut Ctx) -> Step {
 }
 
 /// Runs `sql` in a new query tab and gives what the tab then says.
-fn run_in_tab(ctx: &mut Ctx, sql: &str, mode: &str) -> Step<Value> {
+pub fn run_in_tab(ctx: &mut Ctx, sql: &str, mode: &str) -> Step<Value> {
     let id = ctx.connection()?;
     let out = ctx.call("new_query_tab", json!({ "connection": id, "sql": sql, "run": true, "mode": mode, "rows": 1000 }))?;
     expect(out["timed_out"] == false, "the run to end", &out["running"])?;

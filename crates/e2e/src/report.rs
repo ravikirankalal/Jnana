@@ -31,6 +31,8 @@ pub struct Report {
     notes: Vec<String>,
     slow: Vec<String>,
     gaps: Vec<String>,
+    /// The speed group's medians: metric, database, value.
+    numbers: Vec<(&'static str, String, u64)>,
 }
 
 impl Report {
@@ -42,6 +44,37 @@ impl Report {
             notes: Vec::new(),
             slow: Vec::new(),
             gaps: Vec::new(),
+            numbers: Vec::new(),
+        }
+    }
+
+    pub fn number(&mut self, metric: &'static str, database: &str, value: u64) {
+        self.numbers.push((metric, database.to_string(), value));
+    }
+
+    /// The speed table: one line a metric, one column a database.
+    fn render_numbers(&self, out: &mut String) {
+        if self.numbers.is_empty() {
+            return;
+        }
+        let _ = write!(out, "{:<34}", "speed (median of 3)");
+        for database in &self.databases {
+            let _ = write!(out, " | {database:<12}");
+        }
+        out.push('\n');
+        let mut metrics: Vec<&str> = Vec::new();
+        for (metric, _, _) in &self.numbers {
+            if !metrics.contains(metric) {
+                metrics.push(metric);
+            }
+        }
+        for metric in metrics {
+            let _ = write!(out, "{metric:<34}");
+            for database in &self.databases {
+                let value = self.numbers.iter().find(|(m, d, _)| *m == metric && d == database).map_or_else(|| "-".to_string(), |(_, _, v)| v.to_string());
+                let _ = write!(out, " | {value:<12}");
+            }
+            out.push('\n');
         }
     }
 
@@ -70,13 +103,15 @@ impl Report {
 
     pub fn render(&self) -> String {
         let mut out = String::new();
-        let _ = write!(out, "{:<10}", "scenario");
-        for database in &self.databases {
-            let _ = write!(out, " | {database:<20}");
+        if !self.scenarios.is_empty() {
+            let _ = write!(out, "{:<16}", "scenario");
+            for database in &self.databases {
+                let _ = write!(out, " | {database:<20}");
+            }
+            out.push('\n');
         }
-        out.push('\n');
         for scenario in &self.scenarios {
-            let _ = write!(out, "{scenario:<10}");
+            let _ = write!(out, "{scenario:<16}");
             for database in &self.databases {
                 let text = match self.cells.get(&(scenario.clone(), database.clone())) {
                     Some((cell, took)) => format!("{} {:.1}s", cell.words(), took.as_secs_f64()),
@@ -86,6 +121,7 @@ impl Report {
             }
             out.push('\n');
         }
+        self.render_numbers(&mut out);
         for (title, lines) in [("", &self.notes), ("slow answers (over 100 ms)", &self.slow), ("not seen by the tools", &self.gaps)] {
             if lines.is_empty() {
                 continue;

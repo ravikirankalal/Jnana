@@ -16,7 +16,7 @@ use crate::app::App;
 const FAILURES: usize = 5;
 
 /// The states a scenario can picture on request.
-pub const STATES: [&str; 5] = ["connected", "types", "error", "table", "table-filtered"];
+pub const STATES: [&str; 6] = ["connected", "types", "error", "table", "table-filtered", "details"];
 
 pub struct Shots {
     dir: PathBuf,

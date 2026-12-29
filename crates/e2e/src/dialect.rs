@@ -211,16 +211,96 @@ impl Dialect {
         side.execute(&self.fill_rows(&rows))?;
 
         side.execute(&format!("CREATE TABLE {} (id {int}){charset}", self.table("log")))?;
+
+        // Rows that are changed, and a table that points at them.
+        let edit = self.table("edit");
+        side.execute(&format!("CREATE TABLE {edit} (id {int} PRIMARY KEY, name {short}){charset}"))?;
+        for id in 1..=5 {
+            side.execute(&format!("INSERT INTO {edit} VALUES ({id}, 'row {id}')"))?;
+        }
+        let child = self.table("child");
+        side.execute(&format!("CREATE TABLE {child} (id {int} PRIMARY KEY, parent {int} REFERENCES {rows}(id)){charset}"))?;
+        side.execute(&format!("INSERT INTO {child} VALUES (1, 7)"))?;
         Ok(())
+    }
+
+    /// A statement that answers with this session's id on the server.
+    pub fn whoami(&self) -> &'static str {
+        match self.engine {
+            Engine::Postgres => "SELECT pg_backend_pid()",
+            Engine::MySql => "SELECT CONNECTION_ID()",
+            Engine::Oracle => "SELECT sys_context('USERENV', 'SID') FROM dual",
+        }
+    }
+
+    /// Ends the session `id` from another one (Oracle needs ALTER SYSTEM and
+    /// V$SESSION; without them it fails and the scenario is not possible).
+    pub fn kill(&self, id: &str) -> String {
+        match self.engine {
+            Engine::Postgres => format!("SELECT pg_terminate_backend({id})"),
+            Engine::MySql => format!("KILL {id}"),
+            Engine::Oracle => format!(
+                "BEGIN FOR s IN (SELECT serial# AS n FROM v$session WHERE sid = {id}) LOOP EXECUTE IMMEDIATE 'ALTER SYSTEM KILL SESSION ''{id},' || s.n || ''' IMMEDIATE'; END LOOP; END;"
+            ),
+        }
+    }
+
+    /// The command of the engine's own client that describes a table.
+    pub fn describe(&self, table: &str) -> String {
+        match self.engine {
+            Engine::Postgres => format!("\\d {table}"),
+            Engine::MySql => format!("SHOW COLUMNS FROM {table};"),
+            Engine::Oracle => format!("DESC {table}"),
+        }
+    }
+
+    /// Opens a transaction in a terminal (Oracle's starts with the first write).
+    pub fn begin(&self) -> Option<&'static str> {
+        (self.engine != Engine::Oracle).then_some("BEGIN;")
+    }
+
+    /// The first `n` rows of `table`.
+    pub fn first(&self, table: &str, n: usize) -> String {
+        match self.engine {
+            Engine::Oracle => format!("SELECT * FROM {table} FETCH FIRST {n} ROWS ONLY"),
+            _ => format!("SELECT * FROM {table} LIMIT {n}"),
+        }
+    }
+
+    /// A million rows (id, name), for speed.
+    pub fn make_big(&self, side: &Side, table: &str) -> anyhow::Result<()> {
+        let (int, short) = match self.engine {
+            Engine::Oracle => ("NUMBER(10)", "VARCHAR2(40)"),
+            _ => ("integer", "varchar(40)"),
+        };
+        side.execute(&format!("CREATE TABLE {table} (id {int} PRIMARY KEY, name {short})"))?;
+        let fill = match self.engine {
+            Engine::Postgres => format!("INSERT INTO {table} SELECT g, 'row ' || g FROM generate_series(1, 1000000) g"),
+            Engine::MySql => {
+                let ten = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+                format!(
+                    "INSERT INTO {table} SELECT n, CONCAT('row ', n) FROM (SELECT 1 + a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 100000 * g.d AS n FROM {ten} a, {ten} b, {ten} c, {ten} e, {ten} f, {ten} g) s"
+                )
+            }
+            Engine::Oracle => format!(
+                "INSERT INTO {table} SELECT n, 'row ' || n FROM (SELECT ROWNUM AS n FROM (SELECT 1 FROM dual CONNECT BY LEVEL <= 1000), (SELECT 1 FROM dual CONNECT BY LEVEL <= 1000))"
+            ),
+        };
+        side.execute(&fill)
+    }
+
+    pub fn drop_table(&self, side: &Side, table: &str) {
+        if let Err(e) = side.execute(&format!("DROP TABLE {table}")) {
+            eprintln!("jnana-e2e: not dropped: {e}");
+        }
     }
 
     /// Drops what [`Self::make`] made, and nothing else; a table that was
     /// never made is no error.
     pub fn drop_all(&self, side: &Side) {
-        for what in ["types", "text", "rows", "log"] {
-            if let Err(e) = side.execute(&format!("DROP TABLE {}", self.table(what))) {
-                eprintln!("jnana-e2e: not dropped: {e}");
-            }
+        // The child first: it points at the rows.
+        for what in ["child", "edit", "types", "text", "rows", "log"] {
+            self.drop_table(side, &self.table(what));
         }
     }
 }

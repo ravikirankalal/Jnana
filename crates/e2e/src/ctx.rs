@@ -54,6 +54,18 @@ pub struct Ctx<'a> {
     gaps: Vec<String>,
     shots: &'a mut Shots,
     pictured: Vec<String>,
+    notes: Vec<String>,
+    /// Our own session: to read what the server holds, and to end the app's.
+    pub side: &'a Side<'a>,
+    pub options: &'a Options,
+}
+
+/// What a run was given on the command line that scenarios use.
+#[derive(Default)]
+pub struct Options {
+    /// Shell commands that freeze the server and wake it (`--freeze`, `--wake`).
+    pub freeze: Option<String>,
+    pub wake: Option<String>,
 }
 
 impl Ctx<'_> {
@@ -73,7 +85,32 @@ impl Ctx<'_> {
     }
 
     pub fn call(&mut self, tool: &str, args: Value) -> Step<Value> {
-        self.app.call(tool, args, CALL_LIMIT).map_err(|e| failed(format!("{tool} to answer"), e.to_string()))
+        self.call_within(tool, args, CALL_LIMIT)
+    }
+
+    pub fn call_within(&mut self, tool: &str, args: Value, limit: Duration) -> Step<Value> {
+        self.app.call(tool, args, limit).map_err(|e| failed(format!("{tool} to answer"), e.to_string()))
+    }
+
+    /// Something to read in the report, without failing.
+    pub fn note(&mut self, line: String) {
+        self.notes.push(line);
+    }
+
+    /// Quits the app and starts it again on the same folders.
+    pub fn restart(&mut self) -> Step<bool> {
+        self.app.restart().map_err(|e| failed("the app to start again", format!("{e:#}")))
+    }
+
+    /// Asks the app to quit and waits up to `limit` for it to end.
+    pub fn quit_within(&mut self, limit: Duration) -> bool {
+        self.app.ask_to_quit();
+        self.app.ended_within(limit)
+    }
+
+    /// A folder for files a scenario writes.
+    pub fn dir(&self) -> std::path::PathBuf {
+        self.app.dir().to_path_buf()
     }
 
     /// A call that may answer with a tool error, for a tool that may not
@@ -150,7 +187,7 @@ fn short(v: &Value) -> String {
 
 /// Runs `scenarios` against `db`: fixtures, the app, each scenario, quit and
 /// drop. A hung or dead app is started again for the next scenario.
-pub fn run_database(runtime: &Runtime, bin: &Path, db: &Database, scenarios: &[&Scenario], shots: &mut Shots, report: &mut Report) {
+pub fn run_database(runtime: &Runtime, bin: &Path, db: &Database, scenarios: &[&Scenario], options: &Options, shots: &mut Shots, report: &mut Report) {
     let dialect = Dialect::new(db);
     let unreachable = |report: &mut Report, why: String| {
         for s in scenarios {
@@ -194,6 +231,9 @@ pub fn run_database(runtime: &Runtime, bin: &Path, db: &Database, scenarios: &[&
             gaps: Vec::new(),
             shots: &mut *shots,
             pictured: Vec::new(),
+            notes: Vec::new(),
+            side: &side,
+            options,
         };
         let started = Instant::now();
         // Every scenario but the first needs the connection open.
@@ -227,6 +267,9 @@ pub fn run_database(runtime: &Runtime, bin: &Path, db: &Database, scenarios: &[&
         }
         for gap in ctx.gaps.drain(..) {
             report.gap(gap);
+        }
+        for line in ctx.notes.drain(..) {
+            report.note(format!("{} / {}: {line}", scenario.name, db.name));
         }
         for line in ctx.pictured.drain(..) {
             report.note(line);
