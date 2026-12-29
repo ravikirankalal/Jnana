@@ -75,13 +75,23 @@ pub async fn check_all(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Optio
     let checks = profiles.iter().map(|p| {
         let id = p.id;
         let target = p.reach_target();
-        let proxied = p.ssh.as_ref().and_then(crate::ssh::way_in).is_some_and(|w| w.proxied);
+        let way = p.ssh.as_ref().and_then(crate::ssh::way_in);
+        let proxied = way.as_ref().is_some_and(|w| w.proxied);
+        let otherwise = way.and_then(|w| w.otherwise);
         let socket = (p.ssh.is_none() && crate::connect::is_socket_path(&p.host)).then(|| crate::connect::socket_words(p.port));
         async move {
             let reach = match target {
                 Some((host, port)) => {
                     let _turn = CONTACTS.acquire().await;
-                    check(&host, port, TIMEOUT).await
+                    let mut reach = check(&host, port, TIMEOUT).await;
+                    // As the tunnel goes: the config's jump when the host
+                    // itself doesn't answer.
+                    if reach.is_not_answering()
+                        && let Some((jump, at)) = otherwise
+                    {
+                        reach = check(&jump, at, TIMEOUT).await;
+                    }
+                    reach
                 }
                 None => Reach::NotAnswering { at: SystemTime::now(), detail: socket.unwrap_or_else(|| "No host to try".into()) },
             };

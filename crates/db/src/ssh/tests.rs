@@ -559,6 +559,9 @@ fn the_config_names_the_host_the_user_the_key_and_the_jumps() {
         assert!(tunnel.is_ok(), "{seen:?}");
         // The jump is part of the one hop the form has.
         assert_eq!(seen, [(0, Ok(())), (1, Ok(()))]);
+        // And said to have been taken: an alias's jump is followed at once.
+        let r = test(&ssh, &env, None).await;
+        assert!(r[0].label.ends_with(&format!("through j@hop:{jump}")), "{r:?}");
 
         let said = refused(&SshTunnel::new("fenced", "me"), &env).await.expect("not run");
         assert_eq!(ssh_reason(&said), "Not supported yet", "{said}");
@@ -619,6 +622,29 @@ fn a_saved_password_is_never_shown_nor_sent_twice() {
         let port = ssh_server(again).await;
         let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("asked again");
         assert_eq!(ssh_reason(&said), "Asks a question", "{said}");
+    });
+}
+
+#[test]
+fn a_host_typed_in_full_takes_the_configs_jump_only_when_it_does_not_answer() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let (jump, host, db) = (ssh_server(TestServer::default()).await, ssh_server(TestServer::default()).await, echo_server().await);
+        home.write(".ssh/id_ed25519", KEY);
+        let config = |user: &str| format!("Host 127.0.0.1\n  ProxyJump {user}@localhost:{jump}\n");
+        home.write(".ssh/config", &config("j"));
+        // The jump takes no key: had it been used, the tunnel would fail.
+        let r = test(&tunnel(host, SshAuth::Password, "pw"), &env, Some(("127.0.0.1", db))).await;
+        assert!(r.iter().all(|r| r.ok) && !r[0].label.contains("through"), "{r:?}");
+        // A refused sign-in sends it no other way.
+        let r = test(&tunnel(host, SshAuth::Password, "nope"), &env, None).await;
+        assert!(r[0].error.as_deref().is_some_and(|e| e.contains("refused the password") && !e.starts_with("Through")), "{r:?}");
+
+        // Nothing answers there: the jump is taken, and said.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let r = test(&tunnel(closed, SshAuth::Password, "pw"), &env, None).await;
+        assert!(r[0].error.as_deref().is_some_and(|e| e.starts_with(&format!("Through j@localhost:{jump}: "))), "{r:?}");
     });
 }
 

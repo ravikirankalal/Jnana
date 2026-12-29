@@ -27,6 +27,8 @@ pub(super) struct Hop {
     pub agents: Vec<PathBuf>,
     /// The config reaches it through a command, which isn't run.
     pub proxy_command: bool,
+    /// The host as written means something only in the config.
+    pub alias: bool,
     /// `~/.ssh`, where the keys ssh tries by itself are.
     pub ssh_dir: Option<PathBuf>,
     /// The name its key is recorded under.
@@ -38,22 +40,40 @@ pub(super) struct Hop {
     pub added: bool,
 }
 
+/// The way to the tunnel's host.
+pub(super) struct Route {
+    pub hops: Vec<Hop>,
+    /// Through the config's jumps instead, for a first host typed in full
+    /// that can't be reached directly.
+    pub otherwise: Option<Vec<Hop>>,
+}
+
 /// `Err`: the profile's hop that can't be resolved, and why.
-pub(super) fn route(ssh: &SshTunnel, env: &Env) -> Result<Vec<Hop>, (usize, String)> {
+pub(super) fn route(ssh: &SshTunnel, env: &Env) -> Result<Route, (usize, String)> {
     let config = match &env.home {
         Some(home) => SshConfig::load(home).map_err(|e| (0, format!("The SSH config can’t be used: {e}.")))?.unwrap_or_default(),
         None => SshConfig::default(),
     };
-    let mut out = Vec::new();
-    for (i, hop) in ssh.hops().iter().enumerate() {
-        // As ssh: only the first host's own way there is the config's to say.
-        if i == 0 {
-            lead_to(hop, i, false, &config, env, &mut Vec::new(), &mut out).map_err(|e| (i, e))?;
-        } else {
-            out.push(resolve(hop, i, false, &config, env).0);
-        }
+    let declared = ssh.hops();
+    let Some((first, rest)) = declared.split_first() else { return Ok(Route { hops: Vec::new(), otherwise: None }) };
+    let rest: Vec<(usize, &SshHop)> = (1..).zip(rest).collect();
+    let after = |mut way: Vec<Hop>| {
+        way.extend(rest.iter().map(|(i, hop)| resolve(hop, *i, false, &config, env).0));
+        way
+    };
+    let through_jumps = || {
+        let mut way = Vec::new();
+        lead_to(first, 0, false, &config, env, &mut Vec::new(), &mut way).map(|()| way)
+    };
+    // As ssh: only the first host's own way there is the config's to say.
+    let (direct, found) = resolve(first, 0, false, &config, env);
+    // A host typed in full was reached directly before the config was read:
+    // that way goes first. A config whose jumps lead nowhere offers none.
+    if found.proxy_jump.is_some() && !direct.alias {
+        let otherwise = through_jumps().ok().map(&after);
+        return Ok(Route { hops: after(vec![direct]), otherwise });
     }
-    Ok(out)
+    Ok(Route { hops: after(through_jumps().map_err(|e| (0, e))?), otherwise: None })
 }
 
 /// Adds `hop` after the jumps its config asks for.
@@ -150,13 +170,15 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
     };
     known_hosts.extend(env.system_known_hosts.iter().cloned());
     let resolved = Hop {
-        label: hop.label(),
+        // A jump the config adds is named with the user and port it goes by.
+        label: if added { SshHop { host: typed.clone(), port, user: user.clone(), ..hop.clone() }.label() } else { hop.label() },
         shown: typed,
         known_as: found.host_key_alias.clone().unwrap_or_else(|| host.clone()),
         identity_files: found.identity_files.iter().map(|f| path(f)).collect(),
         identities_only: found.identities_only && alias,
         agents,
         proxy_command: false,
+        alias,
         ssh_dir: env.home.as_ref().map(|h| h.join(".ssh")),
         known_hosts,
         host,

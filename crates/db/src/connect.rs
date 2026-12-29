@@ -662,7 +662,14 @@ async fn transport(
                 Some(w) => (w.host.as_str(), w.port, w.proxied),
                 None => (first.host.as_str(), first.port, false),
             };
-            match reach(host, port, None).await {
+            let direct = reach(host, port, None).await;
+            // As the tunnel will: the config's jump when the host itself
+            // doesn't answer.
+            let found = match (direct, way.as_ref().and_then(|w| w.otherwise.as_ref())) {
+                (Err(_), Some((jump, at))) => reach(jump, *at, None).await,
+                (direct, _) => direct,
+            };
+            match found {
                 // The tunnel's own step says what a ProxyCommand means.
                 Err(_) if proxied => {
                     reach_elapsed = t.elapsed();
@@ -695,8 +702,9 @@ async fn transport(
                 let mut since = last_ok.lock().unwrap();
                 let Some(stage) = steps.get(i).cloned() else { return };
                 match r {
-                    Ok(d) => {
-                        progress(stage, StageState::Done { elapsed: d, detail: String::new() });
+                    Ok((d, through)) => {
+                        let detail = through.map(|jumps| format!("through {jumps}")).unwrap_or_default();
+                        progress(stage, StageState::Done { elapsed: d, detail });
                         if let Some(next) = steps.get(i + 1) {
                             progress(next.clone(), StageState::Running);
                         }

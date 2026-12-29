@@ -257,6 +257,8 @@ pub(crate) struct WayIn {
     /// The config reaches it through a `ProxyCommand`: that the address
     /// doesn't answer says nothing about the server.
     pub proxied: bool,
+    /// The config's first jump, tried when the address above doesn't answer.
+    pub otherwise: Option<(String, u16)>,
 }
 
 /// `None` without a host to try.
@@ -266,9 +268,17 @@ pub(crate) fn way_in(ssh: &SshTunnel) -> Option<WayIn> {
 
 fn way_in_with(ssh: &SshTunnel, env: &Env) -> Option<WayIn> {
     let first = match route::route(ssh, env) {
-        Ok(hops) => hops.into_iter().next().map(|h| WayIn { host: h.host, port: h.port, proxied: h.proxy_command }),
+        Ok(route) => {
+            let otherwise = route.otherwise.and_then(|way| way.into_iter().next()).map(|h| (h.host, h.port));
+            route.hops.into_iter().next().map(|h| WayIn { host: h.host, port: h.port, proxied: h.proxy_command, otherwise })
+        }
         // A config that can't be read says so when connecting.
-        Err(_) => ssh.hops().into_iter().next().map(|h| WayIn { host: h.host.trim().to_string(), port: h.port, proxied: false }),
+        Err(_) => ssh.hops().into_iter().next().map(|h| WayIn {
+            host: h.host.trim().to_string(),
+            port: h.port,
+            proxied: false,
+            otherwise: None,
+        }),
     };
     first.filter(|w| !w.host.is_empty())
 }
@@ -325,6 +335,15 @@ fn reach_error(host: &str, addr: &str, e: &std::io::Error) -> String {
 struct Signed {
     took: Duration,
     new_host_key: Option<String>,
+    /// The config's jumps that led there.
+    through: Option<String>,
+}
+
+/// Whether something accepts a connection at `hop`'s address. Only the
+/// network: nothing a server then says sends Jnana another way.
+async fn reached_directly(hop: &Hop) -> bool {
+    let connect = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port));
+    matches!(tokio::time::timeout(DIRECT_TIMEOUT, connect).await, Ok(Ok(_)))
 }
 
 /// Signs in to every hop in order. `on_hop(i, …)` reports each of the
@@ -335,25 +354,34 @@ async fn climb(
     env: &Env,
     on_hop: &mut impl FnMut(usize, Result<Signed, &str>),
 ) -> Result<Vec<Arc<Handle<Client>>>, (usize, String)> {
-    let hops = match route::route(ssh, env) {
-        Ok(hops) => hops,
+    let route = match route::route(ssh, env) {
+        Ok(route) => route,
         Err((i, e)) => {
             on_hop(i, Err(&e));
             return Err((i, e));
         }
     };
+    let hops = match route.otherwise {
+        Some(otherwise) if !reached_directly(&route.hops[0]).await => otherwise,
+        _ => route.hops,
+    };
     let mut handles: Vec<Arc<Handle<Client>>> = Vec::with_capacity(hops.len());
     let mut started = Instant::now();
     let mut new_keys: Vec<String> = Vec::new();
+    let mut jumps: Vec<&str> = Vec::new();
     for (at, hop) in hops.iter().enumerate() {
         let prev = handles.last().map(|h| (h.as_ref(), hops[at - 1].shown.as_str()));
         match connect_hop(hop, env, prev).await {
             Ok((handle, new_key)) => {
                 handles.push(Arc::new(handle));
                 new_keys.extend(new_key.map(|k| if hop.added { format!("{} {k}", hop.label) } else { k }));
+                if hop.added {
+                    jumps.push(&hop.label);
+                }
                 if hops.get(at + 1).is_none_or(|next| next.declared != hop.declared) {
                     let new_host_key = (!new_keys.is_empty()).then(|| std::mem::take(&mut new_keys).join(", "));
-                    on_hop(hop.declared, Ok(Signed { took: started.elapsed(), new_host_key }));
+                    let through = (!jumps.is_empty()).then(|| std::mem::take(&mut jumps).join(", "));
+                    on_hop(hop.declared, Ok(Signed { took: started.elapsed(), new_host_key, through }));
                     started = Instant::now();
                 }
             }
@@ -384,17 +412,18 @@ async fn check_forward(last: &Handle<Client>, from: &str, target: (&str, u16)) -
 
 /// Opens the tunnel: every hop in order, then a check that the last hop can
 /// reach `target`, then the local forward. `on_hop(i, label, result)` reports
-/// each hop as it finishes (the last index is the forward to `target`). On
-/// failure, returns the index of the hop that failed and why.
+/// each hop as it finishes (the last index is the forward to `target`), with
+/// the jumps the SSH config added on the way there. On failure, returns the
+/// index of the hop that failed and why.
 pub(crate) async fn open(
     ssh: &SshTunnel,
     target: (&str, u16),
-    mut on_hop: impl FnMut(usize, &str, Result<Duration, &str>),
+    mut on_hop: impl FnMut(usize, &str, Result<(Duration, Option<String>), &str>),
 ) -> Result<Tunnel, (usize, String)> {
     let labels: Vec<String> = ssh.hops().iter().map(SshHop::label).collect();
     open_in(ssh, &Env::of_this_computer(), target, &mut |i, r| {
         let label = labels.get(i).cloned().unwrap_or_else(|| host_port(target.0, target.1));
-        on_hop(i, &label, r.map(|s| s.took));
+        on_hop(i, &label, r.map(|s| (s.took, s.through)));
     })
     .await
 }
@@ -415,7 +444,7 @@ async fn open_in(
         on_hop(i, Err(&e));
         return Err((i, e));
     }
-    on_hop(i, Ok(Signed { took: started.elapsed(), new_host_key: None }));
+    on_hop(i, Ok(Signed { took: started.elapsed(), new_host_key: None, through: None }));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| (i, format!("Can’t open a local port: {e}")))?;
     let local = listener.local_addr().map_err(|e| (i, e.to_string()))?;
     let (host, port) = (target.0.trim_start_matches('[').trim_end_matches(']').to_string(), target.1);
@@ -468,6 +497,9 @@ async fn test(ssh: &SshTunnel, env: &Env, target: Option<(&str, u16)>) -> Vec<Ho
                     slot.ok = true;
                     slot.ms = Some(signed.took.as_millis() as u64);
                     slot.new_host_key = signed.new_host_key;
+                    if let Some(through) = signed.through {
+                        slot.label = format!("{} through {through}", slot.label);
+                    }
                 }
                 Err(e) => slot.error = Some(e.to_string()),
             }
