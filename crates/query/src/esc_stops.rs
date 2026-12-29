@@ -53,12 +53,14 @@ impl EscStops {
         }
     }
 
-    /// What the screen says, only while Esc would end the wait.
+    /// What the screen says: that Esc would end the wait, only while it
+    /// would, or that the break is out.
     pub(crate) fn words(self) -> Option<&'static str> {
         match self {
             Self::Now => Some("Esc stops waiting"),
+            Self::BreakOut => Some("Cancel sent; waiting for the server."),
             Self::Unanswered => Some(UNANSWERED_BREAK),
-            Self::NotYet | Self::Break | Self::BreakOut => None,
+            Self::NotYet | Self::Break => None,
         }
     }
 }

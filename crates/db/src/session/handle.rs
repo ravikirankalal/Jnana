@@ -277,6 +277,11 @@ impl Session {
         self.inner.lock().core.in_flight.iter().any(|(r, _, _)| *r == run)
     }
 
+    /// Whether a statement committing the open transaction is in flight.
+    pub(crate) fn is_committing(&self) -> bool {
+        self.inner.lock().core.committing().is_some()
+    }
+
     pub(crate) fn now(&self) -> Instant {
         self.clock.now()
     }

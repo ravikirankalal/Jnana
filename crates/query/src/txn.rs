@@ -21,7 +21,7 @@
 //! sends a statement on its own and never retries anything.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -539,6 +539,9 @@ pub struct Transactions {
     ticker: Option<Task<()>>,
     /// Commits and rollbacks in flight.
     busy: HashMap<SessionKey, Ending>,
+    /// Sessions the user closed over a COMMIT or ROLLBACK under way: not
+    /// asked about again.
+    let_go: HashSet<SessionKey>,
     _connections: Subscription,
     _profiles: Subscription,
 }
@@ -550,6 +553,8 @@ struct Ending {
     _clock: Task<()>,
     /// Where it stands for Esc.
     esc: EscStops,
+    /// A COMMIT, not a ROLLBACK.
+    commit: bool,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -566,6 +571,7 @@ pub fn init(cx: &mut App) {
         book: Book::default(),
         ticker: None,
         busy: HashMap::new(),
+        let_go: HashSet::new(),
         _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &RegistryEvent, cx| {
             this.on_connections_event(&connections, event, cx)
         }),
@@ -741,6 +747,7 @@ impl Transactions {
     /// session that held it is gone (closed or replaced).
     pub fn forget(&mut self, connection: SessionKey, cx: &mut Context<Self>) {
         self.busy.remove(&connection);
+        self.let_go.remove(&connection);
         if self.book.forget(connection) {
             self.publish(connection, vec![Note::Changed], cx);
         }
@@ -835,6 +842,7 @@ impl Transactions {
             let result = work.await;
             _ = this.update(cx, |this, cx| {
                 this.busy.remove(&connection);
+                this.let_go.remove(&connection);
                 match result {
                     Ok(()) => cx.emit(if commit {
                         TxEvent::Committed { connection, txn, tab }
@@ -861,7 +869,7 @@ impl Transactions {
             });
         });
         let clock = Self::esc_after(connection, jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks), cx);
-        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default() });
+        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default(), commit });
         cx.notify();
     }
 
@@ -958,8 +966,20 @@ pub fn guard(
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     let name = ConnectionRegistry::global(cx).read(cx).profile(connection.connection).map(|p| p.display_name()).unwrap_or_default();
-    let title: SharedString = guard_title(&name).into();
     let transactions = Transactions::ensure(cx);
+    // A COMMIT under way can't be taken back, so no Roll back is offered.
+    if commit_under_way(connection, cx) {
+        ask_over_commit(connection, reason, &name, window, cx, then);
+        return;
+    }
+    // Rolling back already: nothing to ask. It goes on when the server
+    // answers, or after a while: closing the socket rolls back as well.
+    if transactions.read(cx).is_busy(connection) {
+        let txn = transactions.read(cx).open(connection).map(|p| p.id());
+        finish_then(&transactions, connection, txn, false, true, Some(Box::new(then)), window, cx);
+        return;
+    }
+    let title: SharedString = guard_title(&name).into();
     // The transaction on screen: the answer ends this one, never a later one.
     let txn = transactions.read(cx).open(connection).map(|p| p.id());
     let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Window, &mut App)>>>> = Rc::new(RefCell::new(Some(Box::new(then))));
@@ -1021,6 +1041,92 @@ pub fn guard(
     });
 }
 
+/// "A commit is still under way, in nfs-prod": Cancel, or go on without
+/// knowing whether it goes through. `then` runs after going on, and the
+/// session is not asked about again.
+fn ask_over_commit(
+    connection: SessionKey,
+    reason: GuardReason,
+    name: &str,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let title: SharedString = format!("A commit is still under way, in {name}").into();
+    let body: SharedString = COMMIT_UNDER_WAY.into();
+    let go = match reason {
+        GuardReason::CloseTab => "Close",
+        GuardReason::CloseConnection => "Close connection",
+        GuardReason::Leave => "Quit",
+        GuardReason::Reconnect => "Reconnect",
+        GuardReason::LeaveSession { .. } => "Move",
+    };
+    let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Window, &mut App)>>>> = Rc::new(RefCell::new(Some(Box::new(then))));
+    let width = rems(29.3333).to_pixels(window.rem_size());
+    let asked = jnana_ui::ask_question(title.clone(), cx);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let _asked = asked.clone();
+        let then = then.clone();
+        dialog
+            .w(width)
+            .centered()
+            .close_button(false)
+            .title(DialogWords::new("tx-guard-title", title.clone()))
+            .child(
+                v_flex().child(
+                    div()
+                        .id("tx-guard-body")
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(SharedString::from(format!("{title}. {body}")))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(body.clone()),
+                ),
+            )
+            .question(
+                DialogFooter::new()
+                    .w_full()
+                    .child(Button::new("tx-guard-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(div().flex_1())
+                    .child(Button::new("tx-guard-go").warning().label(go).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let_go(connection, cx);
+                        let next = then.borrow_mut().take();
+                        if let Some(next) = next {
+                            next(window, cx);
+                        }
+                    })),
+            )
+    });
+}
+
+/// What is said of going on over a COMMIT under way.
+pub const COMMIT_UNDER_WAY: &str = "Whether it goes through will be unknown.";
+
+/// Whether a COMMIT of `key`'s is under way, from the bar, the grid, the
+/// editor or the terminal: it can't be taken back. The bar's counts from the
+/// press, also while it waits for a statement before it.
+pub fn commit_under_way(key: SessionKey, cx: &App) -> bool {
+    Transactions::try_global(cx).is_some_and(|t| t.read(cx).busy.get(&key).is_some_and(|e| e.commit))
+        || ConnectionRegistry::global(cx).read(cx).user_session(key).is_some_and(|s| s.is_committing())
+}
+
+/// The user goes on over `key`'s COMMIT or ROLLBACK under way.
+pub fn let_go(key: SessionKey, cx: &mut App) {
+    Transactions::ensure(cx).update(cx, |t, _| _ = t.let_go.insert(key));
+}
+
+/// Whether the user went on over `key`'s end: no close asks about it again,
+/// for as long as it is under way. One that came back with the transaction
+/// still open is asked about as ever.
+pub fn is_let_go(key: SessionKey, cx: &App) -> bool {
+    Transactions::try_global(cx).is_some_and(|t| {
+        let t = t.read(cx);
+        t.let_go.contains(&key) && (t.is_busy(key) || commit_under_way(key, cx))
+    })
+}
+
 /// Asks [`guard`] for each of `keys` in turn (closing a connection asks once
 /// per session with an open transaction, in id order); `then` runs after
 /// the last answer. Cancel at any step stops there.
@@ -1052,6 +1158,11 @@ pub fn roll_back_each(mut keys: Vec<SessionKey>, window: &mut Window, cx: &mut A
     let transactions = Transactions::ensure(cx);
     let txn = transactions.read(cx).open(first).map(|p| p.id());
     let next: Box<dyn FnOnce(&mut Window, &mut App)> = Box::new(move |window, cx| roll_back_each(keys, window, cx, then));
+    // A COMMIT sent meanwhile can't be rolled back: that is asked.
+    if commit_under_way(first, cx) {
+        guard(first, GuardReason::CloseConnection, window, cx, next);
+        return;
+    }
     finish_then(&transactions, first, txn, false, false, Some(next), window, cx);
 }
 
@@ -1093,7 +1204,10 @@ fn finish_then(
                 wait.await;
                 let next = then.borrow_mut().take();
                 if let Some(next) = next {
-                    _ = cx.update(|window, cx| next(window, cx));
+                    _ = cx.update(|window, cx| {
+                        let_go(connection, cx);
+                        next(window, cx);
+                    });
                 }
             })
             .detach();

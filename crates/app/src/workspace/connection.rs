@@ -32,7 +32,8 @@ pub(crate) fn uncommitted_sessions(id: Uuid, cx: &App) -> Vec<SessionKey> {
     txn::Transactions::try_global(cx)
         .map(|t| {
             let t = t.read(cx);
-            t.open_sessions(id).into_iter().filter(|k| t.uncommitted(*k).is_some()).collect()
+            // Not one the user already went on over (a COMMIT under way).
+            t.open_sessions(id).into_iter().filter(|k| t.uncommitted(*k).is_some() && !txn::is_let_go(*k, cx)).collect()
         })
         .unwrap_or_default()
 }
@@ -48,14 +49,14 @@ pub(crate) fn sessions_with_transaction(id: Uuid, cx: &App) -> Vec<SessionKey> {
     let mut keys: Vec<SessionKey> = uncommitted_sessions(id, cx);
     // Any other open one Jnana recorded (a BEGIN with no writes yet).
     for key in txn::pending_sessions(id, cx) {
-        if !keys.contains(&key) {
+        if !keys.contains(&key) && !txn::is_let_go(key, cx) {
             keys.push(key);
         }
     }
     let connections = ConnectionRegistry::global(cx).read(cx);
     for view in connections.sessions(id) {
         let live = view.state.as_ref().is_some_and(|s| s.txn.is_some() && s.link != jnana_db::Link::Lost);
-        if live && !keys.contains(&view.key) {
+        if live && !keys.contains(&view.key) && !txn::is_let_go(view.key, cx) {
             keys.push(view.key);
         }
     }

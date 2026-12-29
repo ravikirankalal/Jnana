@@ -30,7 +30,7 @@ use jnana_ui::AppIcon;
 use jnana_ui::system::{Band, CommitBar, Spinner, TxnEnding};
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
-use crate::esc_stops::{EscStops, UNANSWERED_BREAK};
+use crate::esc_stops::EscStops;
 use crate::messages;
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
 
@@ -968,14 +968,13 @@ impl QueryTab {
             Some(text) => (text, String::new()),
             None => (head.to_string(), summary),
         };
-        // Beside its buttons, which wait, only while Esc would end the wait.
-        let (head, body) = match transactions.read(cx).esc_stops(id) {
+        // Beside its buttons, which wait: where the end under way stands.
+        let esc = transactions.read(cx).esc_stops(id);
+        let (head, body) = match esc.words() {
             // Alone: after the summary the bar would cut it off.
-            EscStops::Unanswered => (String::new(), UNANSWERED_BREAK.to_string()),
-            esc => match esc.words() {
-                Some(words) => (head, format!("{body} {words}.").trim_start().to_string()),
-                None => (head, body),
-            },
+            Some(words) if matches!(esc, EscStops::BreakOut | EscStops::Unanswered) => (String::new(), words.to_string()),
+            Some(words) => (head, format!("{body} {words}.").trim_start().to_string()),
+            None => (head, body),
         };
         let rollback = transactions.clone();
         let mut bar = CommitBar::new("commit-strip", head, body)

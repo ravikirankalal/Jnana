@@ -16,9 +16,11 @@ use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, Global, ParentElement as _, Styled as _, WeakEntity, Window, rems,
     transparent_black,
 };
+use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_query::QueryTab;
 use jnana_ui::actions::{CloseWindow, Quit};
 use jnana_ui::system::ActionCard;
+use uuid::Uuid;
 
 use super::Workspace;
 
@@ -113,6 +115,7 @@ impl Workspace {
         lost.extend(self.running_now(cx));
         lost.extend(Self::exporting_now(cx));
         lost.extend(self.unapplied_edits(cx));
+        lost.extend(self.commits_under_way(None, cx).into_iter().map(|(_, what)| (what, jnana_query::txn::COMMIT_UNDER_WAY)));
         if lost.is_empty() {
             self.leave(asking, window, cx);
             return;
@@ -132,6 +135,8 @@ impl Workspace {
                     window.close_dialog(cx);
                     let asking = asking.clone();
                     _ = me.update(cx, |this, cx| {
+                        // Said here: not asked about again, and no Roll back.
+                        this.let_go_of_commits(None, cx);
                         // Stopped first, so the draft kept is what is left.
                         let applying = this.applying_edits(None, cx);
                         this.stop_applying_then(applying, window, cx, move |this, window, cx| this.leave(asking, window, cx));
@@ -268,6 +273,43 @@ impl Workspace {
         jnana_query::running_exports(cx).into_iter().map(|what| (what, "It stops: the file is not written.")).collect()
     }
 
+    /// The sessions whose COMMIT is under way, of `only` or of every open
+    /// connection.
+    fn sessions_committing(&self, only: Option<Uuid>, cx: &App) -> Vec<SessionKey> {
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        let ids = self.conns.tabs().iter().map(|c| c.id).filter(|id| only.is_none_or(|only| only == *id));
+        let keys = ids.flat_map(|id| connections.sessions(id)).map(|view| view.key);
+        keys.filter(|key| jnana_query::txn::commit_under_way(*key, cx)).collect()
+    }
+
+    /// Where each of them is, for the question; not those a grid sends
+    /// ([`Self::unapplied_edits`] says them) when `only` is none.
+    pub(super) fn commits_under_way(&self, only: Option<Uuid>, cx: &App) -> Vec<(SessionKey, String)> {
+        let tabs = self.every_query_tab();
+        let mut found = Vec::new();
+        for key in self.sessions_committing(only, cx) {
+            let tab = tabs.iter().find(|t| t.read(cx).session_key(cx) == Some(key));
+            if only.is_none() && tab.is_some_and(|t| t.read(cx).is_committing_edits(cx)) {
+                continue;
+            }
+            let terminal = self.terminals.iter().map(|(_, t)| t).find(|t| t.read(cx).session_key() == Some(key));
+            let place = match (tab, terminal) {
+                (Some(tab), _) => tab.read(cx).title().to_string(),
+                (None, Some(terminal)) => self.bar_title_of(terminal, cx).to_string(),
+                (None, None) => ConnectionRegistry::global(cx).read(cx).profile(key.connection).map(|p| p.display_name()).unwrap_or_default(),
+            };
+            found.push((key, format!("A commit is still under way, in {place}")));
+        }
+        found
+    }
+
+    /// The user goes on over the COMMITs under way.
+    pub(super) fn let_go_of_commits(&self, only: Option<Uuid>, cx: &mut App) {
+        for key in self.sessions_committing(only, cx) {
+            jnana_query::txn::let_go(key, cx);
+        }
+    }
+
     /// Grid edits not committed: those that ran roll back, those kept after a
     /// rollback aren't written to disk.
     pub(super) fn unapplied_edits(&self, cx: &App) -> Vec<Ends> {
@@ -280,7 +322,7 @@ impl Workspace {
             }
             // Its COMMIT can't be taken back: nothing is said to roll back.
             if t.is_committing_edits(cx) {
-                ends.push((format!("A commit is still under way, in {}", t.title()), "Whether it goes through will be unknown."));
+                ends.push((format!("A commit is still under way, in {}", t.title()), jnana_query::txn::COMMIT_UNDER_WAY));
                 continue;
             }
             let (ran, kept) = t.uncommitted_changes(cx);

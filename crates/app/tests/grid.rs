@@ -355,7 +355,7 @@ fn on_oracle_stop_is_offered_only_once_the_break_went_unanswered(cx: &mut TestAp
     esc(cx);
     assert_eq!(stops(&db), 1, "the break goes");
     esc(cx);
-    assert_eq!((stops(&db), said(cx)), (1, None), "and is given its time");
+    assert_eq!((stops(&db), said(cx).as_deref()), (1, Some("Cancel sent; waiting for the server.")), "and is given its time");
     wait(cx, 30);
     assert_eq!(
         said(cx).as_deref(),

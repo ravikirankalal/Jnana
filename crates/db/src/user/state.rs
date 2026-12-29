@@ -169,7 +169,9 @@ impl UserSession {
         // Cutting it off closes the connection: only done when the session
         // holds nothing of the user's that would go with it.
         let holds = self.in_transaction() || self.state_pin().is_some();
-        let run = self.run_one(&stmt, 0, Origin::Internal, gate::Source::Generated);
+        // Stop ends this wait as it does a COMMIT's (`stop`): with a
+        // transaction open there is no clock on it.
+        let run = self.stoppable(self.run_one(&stmt, 0, Origin::Internal, gate::Source::Generated));
         let result = if holds { Some(run.await) } else { tokio::time::timeout(limits::SESSION_STEP.get(), run).await.ok() };
         let Some(result) = result else {
             self.tracer.record(Origin::Internal, &stmt, Instant::now(), Err(no_answer()));

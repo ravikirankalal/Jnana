@@ -458,8 +458,22 @@ impl Workspace {
         if self.is_scratch_tab(tab) {
             return;
         }
+        // A COMMIT under way on its session can't be taken back: that is
+        // asked, with no Roll back.
+        let key = tab.read(cx).session_key(cx);
+        if let Some(key) = key
+            && jnana_query::txn::commit_under_way(key, cx)
+            && !jnana_query::txn::is_let_go(key, cx)
+        {
+            let this = cx.entity().downgrade();
+            let closing = tab.clone();
+            jnana_query::txn::guard(key, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.request_close_query_tab(&closing, window, cx));
+            });
+            return;
+        }
         // Grid edits not committed: the tab asks what to do with them first.
-        if tab.read(cx).has_unapplied_edits(cx) {
+        if tab.read(cx).has_unapplied_edits(cx) && !key.is_some_and(|key| jnana_query::txn::is_let_go(key, cx)) {
             self.conns.show_query(tab);
             self.focus_front(window, cx);
             let this = cx.entity().downgrade();
@@ -655,7 +669,9 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
             .map(|v| v.key)
             .find(|key| {
                 // Its writes, Confirm commits on or off (uncommitted()).
-                jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())) || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id())
+                !jnana_query::txn::is_let_go(*key, cx)
+                    && (jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id()))
+                        || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id()))
             })
     })
 }
@@ -665,7 +681,7 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
 pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let key = tab.read(cx).session_key(cx)?;
     let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-    let open = jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some();
+    let open = (jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some()) && !jnana_query::txn::is_let_go(key, cx);
     open.then_some(key)
 }
 

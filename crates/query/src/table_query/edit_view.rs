@@ -246,7 +246,7 @@ impl ResultsControls {
                     });
             }
         }
-        // Beside "Committing…", only while Esc would end the wait.
+        // Beside "Committing…": where Esc stands.
         if let Some(words) = self.edits.esc.words() {
             strip = strip.note(Tone::Muted, words);
         }

@@ -162,6 +162,8 @@ impl Workspace {
                     window.close_dialog(cx);
                     let staged = staged.clone();
                     _ = me.update(cx, |this, cx| {
+                        // Said here: not asked about again.
+                        this.let_go_of_commits(None, cx);
                         let applying = this.applying_edits(None, cx);
                         this.stop_applying_then(applying, window, cx, move |this, window, cx| this.leave_and_install(staged, window, cx));
                     });
@@ -190,6 +192,12 @@ impl Workspace {
             for (id, connection) in &tabs {
                 for key in book.open_sessions(*id) {
                     let tab = book.open(key).and_then(|p| p.tab()).and_then(title_of);
+                    // Its COMMIT can't be taken back: there is nothing to ask.
+                    if jnana_query::txn::commit_under_way(key, cx) {
+                        let place = tab.map(|t| t.to_string()).unwrap_or_else(|| connection.clone());
+                        ends.push((format!("A commit is still under way, in {place}"), jnana_query::txn::COMMIT_UNDER_WAY));
+                        continue;
+                    }
                     let what = match tab {
                         Some(tab) => format!("Open transaction on {connection}, in {tab}"),
                         None => format!("Open transaction on {connection}"),

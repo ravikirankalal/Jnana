@@ -315,6 +315,12 @@ impl UserSession {
         self.actor.state_pin()
     }
 
+    /// Whether a COMMIT of the open transaction (or a statement that commits
+    /// it) is on its way to the server: it can't be taken back.
+    pub fn is_committing(&self) -> bool {
+        self.actor.is_committing()
+    }
+
     pub(crate) fn backend(&self) -> Arc<SessionBackend> {
         self.backend.read().clone()
     }
