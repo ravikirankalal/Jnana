@@ -2268,6 +2268,82 @@ fn a_lost_session_is_not_connected(cx: &mut TestAppContext) {
     pump_until(cx, 2, |_| false);
 }
 
+/// A terminal of its own on the local test Postgres, reached on `port`, or
+/// `None` without that server.
+fn live_postgres_tab(cx: &mut TestAppContext, port: Option<u16>, confirm_commits: bool) -> Option<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalTab>)> {
+    const SERVER: &str = "127.0.0.1:5432";
+    if std::net::TcpStream::connect_timeout(&SERVER.parse().expect("an address"), std::time::Duration::from_millis(300)).is_err() {
+        eprintln!("skipped: no local Postgres at {SERVER}");
+        return None;
+    }
+    let (window, _first) = open_tab(cx);
+    let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+    p.name = "Shop Told".into();
+    p.host = "127.0.0.1".into();
+    p.port = port.unwrap_or(5432);
+    p.database = "shop".into();
+    p.user = "postgres".into();
+    p.password = "jnana".into();
+    p.confirm_commits = confirm_commits;
+    let id = p.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    let tab = cx
+        .update_window(window, |_, window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), id, true, window, cx)))
+        .expect("the test window is open");
+    tab.update(cx, |t, cx| t.open_now(cx));
+    let opened = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| t.link_state() == super::super::LinkState::Open));
+    assert!(opened, "opens: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+    Some((window, tab))
+}
+
+/// Types `sql` and waits until it has been answered.
+fn answered(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: &gpui_kit::Entity<TerminalTab>, sql: &str) {
+    let before = tab.read_with(cx, |t, _| t.blocks.len());
+    cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.submit(sql, window, cx))).expect("the test window is open");
+    let done = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| !t.is_running() && t.blocks.len() > before));
+    assert!(done, "{sql} answered: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+}
+
+/// A misspelled verb runs inside Jnana's read-only guard, which ends
+/// with it: no transaction stays behind, and the next one is not "aborted".
+/// Needs the local test Postgres; skipped without it.
+#[gpui_kit::test]
+fn a_mistyped_statement_leaves_no_transaction_behind(cx: &mut TestAppContext) {
+    let Some((window, tab)) = live_postgres_tab(cx, None, true) else { return };
+    answered(cx, window, &tab, "SELEC 1;");
+    answered(cx, window, &tab, "SELECT 1;");
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.txn_shown(cx), crate::prompt::TxnShown::Idle, "{}", seen_now(t, cx));
+        assert!(t.blocks.iter().all(|b| !b.writes(jnana_db::Engine::Postgres)), "a misspelled verb is no write: {}", seen_now(t, cx));
+    });
+    answered(cx, window, &tab, "BEGIN;");
+    answered(cx, window, &tab, "CREATE TEMP TABLE jnana_told (x int);");
+    tab.read_with(cx, |t, cx| assert!(matches!(t.txn_shown(cx), crate::prompt::TxnShown::Open { .. }), "{}", seen_now(t, cx)));
+    answered(cx, window, &tab, "ROLLBACK;");
+}
+
+/// A session lost with a write open sent no ROLLBACK: none is shown, and
+/// Jnana's own words say what became of the transaction. Needs the local
+/// test Postgres; skipped without it.
+#[gpui_kit::test]
+fn a_lost_transaction_shows_no_statement_nobody_sent(cx: &mut TestAppContext) {
+    let proxy = Proxy::start("127.0.0.1:5432");
+    let Some((window, tab)) = live_postgres_tab(cx, Some(proxy.port), false) else { return };
+    answered(cx, window, &tab, "CREATE TEMP TABLE jnana_told (x int);");
+    answered(cx, window, &tab, "BEGIN;");
+    answered(cx, window, &tab, "INSERT INTO jnana_told VALUES (1);");
+    proxy.kill();
+    answered(cx, window, &tab, "SELECT 1;");
+    let told = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| t.memory.rolled_back.is_some()));
+    tab.read_with(cx, |t, cx| {
+        let seen = seen_now(t, cx);
+        assert!(told, "said: {seen}");
+        assert!(!t.blocks.iter().any(|b| b.input.contains("ROLLBACK")), "{seen}");
+        let note = &t.memory.rolled_back.as_ref().expect("the note").text;
+        assert!(note.contains("; the server undid the transaction"), "{note}");
+    });
+}
+
 /// QA Run 11b (c180): the user typed `lksdf;` in the agent's terminal
 /// while the agent's call waited; its answer's blocks[0] was the
 /// user's block. A call's blocks are its own, found by id and step.

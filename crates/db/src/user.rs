@@ -640,6 +640,7 @@ impl UserSession {
                     if recorded {
                         history_run = self.shared.history_sent(input.typed.unwrap_or(stmt), class, self.history_agent());
                     }
+                    said.in_read_guard = guard == gate::Guard::ReadTxn;
                     let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
                     if guarded_read && self.actor.usable() {
                         let end = if matches!(outcome, StreamOutcome::Error(_)) { UNDO_READ } else { KEEP_READ };
@@ -1166,8 +1167,16 @@ impl UserSession {
         }
         // Phase 14n: what the server says about the transaction now. Not
         // after a failed COMMIT: "none open" would read as committed. MySQL
-        // and MariaDB say it in every answer that isn't an error.
-        let server = if lost || commit_failed.is_some() || gone.is_some() || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
+        // and MariaDB say it in every answer that isn't an error. Never
+        // inside Jnana's read guard: the answer would be the guard's
+        // transaction, which ends next, and the session would keep it (a
+        // misspelled verb leaving a "transaction" that was never opened).
+        let server = if lost
+            || said.in_read_guard
+            || commit_failed.is_some()
+            || gone.is_some()
+            || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some())
+        {
             None
         } else if engine != Engine::MySql {
             self.server_txn().await

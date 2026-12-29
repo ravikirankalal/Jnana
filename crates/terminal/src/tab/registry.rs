@@ -112,10 +112,15 @@ impl TerminalTab {
                 let limit = ConnectionRegistry::global(cx).read(cx).profile(self.connection).and_then(|p| p.auto_rollback);
                 let after = self.txn_block.and_then(|b| self.blocks.iter().rev().find(|x| x.id >= b)).or(self.blocks.last()).map(|b| b.id);
                 let at = chrono::Local::now().format("%H:%M").to_string();
-                self.memory.note_auto_rolled_back(after, *cause, *statements, *rows_changed, limit, &at);
+                let cut = jnana_db::commit_cut_by(self.session_end().as_ref());
+                self.memory.note_auto_rolled_back(after, *cause, *statements, *rows_changed, limit, &at, cut);
                 // Canvas TX4: after one write of yours, Jnana's ROLLBACK
                 // joins its block (the note above then isn't drawn again).
-                if self.collab.held_write.is_none() && self.commit_waiter.is_none() {
+                // Only where Jnana did send it: a lost session and the
+                // server's own rollback send nothing, so only the note says
+                // what became of the transaction.
+                let sent = matches!(cause, jnana_db::RollbackCause::Timeout | jnana_db::RollbackCause::Failed);
+                if sent && self.collab.held_write.is_none() && self.commit_waiter.is_none() {
                     let note = format!("rolled back by Jnana · {} · {}", last_agent::auto_rollback_why(*cause, limit), chrono::Local::now().format("%H:%M:%S"));
                     let out = self.client_lines_for("ROLLBACK");
                     if let Some((joined, folded)) = block::join_jnana_rollback(&mut self.blocks, &note, out, self.engine) {

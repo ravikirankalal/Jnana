@@ -258,6 +258,9 @@ pub(crate) struct Said {
     /// The server's position in the statement as sent (untrimmed), when
     /// it failed with one; [`Tracer::push`] moves it into the trimmed SQL.
     pub error_position: Option<usize>,
+    /// It runs inside Jnana's own read-only guard (`BEGIN READ ONLY` …
+    /// `ROLLBACK`), whose transaction is not the session's.
+    pub in_read_guard: bool,
 }
 
 /// The transaction a statement ran in ([`ActivityEntry::txn`]), from the

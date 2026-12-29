@@ -726,9 +726,12 @@ impl Block {
         self.txn_end.as_ref().map(TxnEnd::line)
     }
 
-    /// Whether one of the block's statements writes (`engine`'s rules).
+    /// Whether one of the block's statements writes (`engine`'s rules). A
+    /// misspelled verb (`SELEC`) is no write: no server runs it, and Jnana
+    /// sends it guarded as a read ([`jnana_db::gate::guard_class`]).
     pub fn writes(&self, engine: jnana_db::Engine) -> bool {
-        self.statements.iter().any(|s| jnana_db::safety::is_write(s, engine))
+        use jnana_db::StatementClass as Class;
+        self.statements.iter().any(|s| jnana_db::safety::is_write(s, engine) && jnana_db::gate::guard_class(s, Class::Write) != Class::Read)
     }
 }
 

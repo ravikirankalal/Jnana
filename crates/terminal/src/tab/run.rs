@@ -386,7 +386,9 @@ async fn run_sql(
                         drop(handle);
                         if let Ok(Gated::Ran(r)) = ended {
                             this.update(cx, |t, _| t.add_server_time(id, r.elapsed)).ok()?;
-                            let (lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
+                            let (mut lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
+                            // Nobody typed it: said whose it is.
+                            lines.insert(0, Line::muted(format!("{sql} sent by Jnana (WHENEVER SQLERROR EXIT)")));
                             push(this, id, lines, mark, cx)?;
                         }
                     }

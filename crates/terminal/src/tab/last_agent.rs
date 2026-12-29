@@ -48,7 +48,7 @@ pub(crate) fn rolled_back_text(when: RolledBackWhen, writes: usize) -> String {
     let base = match when {
         RolledBackWhen::ConnectionClosed => "Rolled back when the connection closed",
         RolledBackWhen::JnanaQuit => "Rolled back when Jnana quit",
-        RolledBackWhen::Automatically(cause) => return auto_rolled_back_text(cause, writes, 0, None, ""),
+        RolledBackWhen::Automatically(cause) => return auto_rolled_back_text(cause, writes, 0, None, "", "The connection dropped"),
     };
     match writes {
         0 => base.to_string(),
@@ -60,15 +60,21 @@ pub(crate) fn rolled_back_text(when: RolledBackWhen, writes: usize) -> String {
 /// The line where the Commit bar was, when the transaction was rolled back
 /// without the user: "Rolled back automatically · left open 5 minutes · 1
 /// row change undone · 15:58". `limit`: the auto-rollback time (Timeout).
-pub(crate) fn auto_rolled_back_text(cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str) -> String {
-    let why = auto_rollback_why(cause, limit);
+/// A lost session sent nothing: it reads "The connection dropped; the server
+/// undid the transaction · …", `cut` being what ended the session
+/// ([`jnana_db::commit_cut_by`]).
+pub(crate) fn auto_rolled_back_text(cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str, cut: &str) -> String {
     let undone = match (rows, writes) {
         (0, 0) => None,
         (0, w) => Some(format!("{} undone", plural(w as u64, "write"))),
         (r, _) => Some(format!("{} undone", plural(r, "row change"))),
     };
     let at = Some(at.to_string()).filter(|a| !a.is_empty());
-    ["Rolled back automatically".to_string()].into_iter().chain(Some(why)).chain(undone).chain(at).collect::<Vec<_>>().join(" · ")
+    let lead = match cause {
+        jnana_db::RollbackCause::SessionLost => vec![format!("{cut}; the server undid the transaction")],
+        _ => vec!["Rolled back automatically".to_string(), auto_rollback_why(cause, limit)],
+    };
+    lead.into_iter().chain(undone).chain(at).collect::<Vec<_>>().join(" · ")
 }
 
 /// Why Jnana (or the server) rolled a transaction back: "left open 5
@@ -233,14 +239,15 @@ impl AgentMemory {
     }
 
     /// Rolled back without the user while open (never `User`).
-    pub fn note_auto_rolled_back(&mut self, after: Option<u64>, cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_auto_rolled_back(&mut self, after: Option<u64>, cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str, cut: &str) {
         self.rolled_back = Some(RolledBack {
             after,
             when: RolledBackWhen::Automatically(cause),
             writes,
             rows,
             at: Some(at.to_string()),
-            text: auto_rolled_back_text(cause, writes, rows, limit, at),
+            text: auto_rolled_back_text(cause, writes, rows, limit, at, cut),
         });
     }
 }
@@ -332,11 +339,11 @@ mod tests {
         assert_eq!(rolled_back_text(RolledBackWhen::JnanaQuit, 2), "Rolled back when Jnana quit (2 writes)");
         use jnana_db::RollbackCause as C;
         let five = Some(std::time::Duration::from_secs(300));
-        assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, five, "15:58"), "Rolled back automatically · left open 5 minutes · 1 row change undone · 15:58");
-        assert_eq!(auto_rolled_back_text(C::SessionLost, 2, 7, None, "15:58"), "Rolled back automatically · the connection's session ended · 7 row changes undone · 15:58");
-        assert_eq!(auto_rolled_back_text(C::Server, 1, 0, None, "09:01"), "Rolled back automatically · the server rolled it back · 1 write undone · 09:01");
-        assert_eq!(auto_rolled_back_text(C::Failed, 0, 0, None, "09:01"), "Rolled back automatically · a statement in it failed · 09:01");
-        assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, Some(std::time::Duration::from_secs(90)), "1:00"), "Rolled back automatically · left open 90 seconds · 1 row change undone · 1:00");
+        assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, five, "15:58", ""), "Rolled back automatically · left open 5 minutes · 1 row change undone · 15:58");
+        assert_eq!(auto_rolled_back_text(C::SessionLost, 2, 7, None, "15:58", "The connection dropped"), "The connection dropped; the server undid the transaction · 7 row changes undone · 15:58");
+        assert_eq!(auto_rolled_back_text(C::Server, 1, 0, None, "09:01", ""), "Rolled back automatically · the server rolled it back · 1 write undone · 09:01");
+        assert_eq!(auto_rolled_back_text(C::Failed, 0, 0, None, "09:01", ""), "Rolled back automatically · a statement in it failed · 09:01");
+        assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, Some(std::time::Duration::from_secs(90)), "1:00", ""), "Rolled back automatically · left open 90 seconds · 1 row change undone · 1:00");
         let mut m = AgentMemory::default();
         m.note_rolled_back(Some(4), RolledBackWhen::JnanaQuit, 2);
         assert_eq!(
