@@ -402,7 +402,7 @@ impl Discovery {
     pub fn scan_again(&mut self, cx: &mut Context<Self>) {
         // QA 2: JNANA_NO_DISCOVERY means never read this computer, Scan
         // again included (the Start view says it is off).
-        if self.progress.running || scanning_off() {
+        if self.progress.running || scanning_off() || !may_contact(cx) {
             return;
         }
         let launch = self.checked_at.is_none();
@@ -574,6 +574,11 @@ impl Discovery {
         for p in &profiles {
             self.reach.insert(p.id, Reach::Checking);
             self.knocked.insert(p.id, SystemTime::now());
+        }
+        if !may_contact(cx) {
+            cx.emit(DiscoveryEvent::Reach);
+            cx.notify();
+            return;
         }
         self.checking += 1;
         let task = jnana_ui::on_tokio(&(), async move {
@@ -944,7 +949,7 @@ impl Discovery {
     }
 
     fn pump(&mut self, cx: &mut Context<Self>) {
-        while !self.hold && self.trying.len() < SIGN_IN_AT_ONCE {
+        while !self.hold && may_contact(cx) && self.trying.len() < SIGN_IN_AT_ONCE {
             let Some(id) = self.queue.pop_front() else { return };
             let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { continue };
             // Tried with no password at all, on a connection that asks each
@@ -1231,6 +1236,15 @@ fn load_state(dir: &std::path::Path) -> State {
         }
     }
     state
+}
+
+/// Whether discovery may touch this computer or a server: never under a
+/// headless test, whatever its store or environment. The scan, the check and
+/// the sign-in each ask here before they start; a test plays their results by
+/// hand ([`Discovery::apply`], [`Discovery::note_reach`],
+/// [`Discovery::signed_in`]).
+fn may_contact(cx: &App) -> bool {
+    !cx.is_test()
 }
 
 /// Whether discovery is switched off for this run (`JNANA_NO_DISCOVERY`,

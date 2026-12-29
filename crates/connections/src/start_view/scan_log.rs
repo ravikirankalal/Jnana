@@ -352,6 +352,8 @@ mod tests {
     #[gpui_kit::test]
     fn an_empty_list_says_what_is_coming_and_then_what_to_do(cx: &mut TestAppContext) {
         let (window, _) = open(cx, 1200., 900.);
+        let saved = cx.update(|cx| ProfileStore::global(cx).read(cx).profiles()[0].id);
+        cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(saved, cx)));
         scan(cx, None);
         assert!(there(cx, window, "start-found-here"));
         scan(cx, Some(ScanEvent::Finished));

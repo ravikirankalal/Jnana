@@ -120,7 +120,10 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
     assert_eq!(selected.len(), 1);
     let at = top(&ui, cx, selected[0]);
 
-    let candidate = found("reports", 5433);
+    // With a password, its sign-in starts at once; without one it would
+    // wait for the scan's end.
+    let mut candidate = found("reports", 5433);
+    candidate.profile.password = "made-up".into();
     let new = candidate.profile.id;
     cx.update(|cx| {
         Discovery::global(cx).update(cx, |d, cx| {

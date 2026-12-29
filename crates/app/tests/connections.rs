@@ -186,10 +186,13 @@ fn cancel_beside_connecting_ends_it_with_no_error_and_nothing_sent(cx: &mut Test
         assert!(!shown(window, "connection-header-cancel"));
         assert_eq!(window.find("connection-header-connect").label(), Some("Connect"));
     });
-    // Connected later: the statement that waited is not sent then.
+    // Connected later: the statement that waited is not sent then. (The key
+    // press itself is on record; a send would start the run again.)
+    let asked = ui.run_requests(cx, &tab);
+    assert_eq!(asked.len(), 1, "the press, waiting for the connect");
     cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
     cx.run_until_parked();
-    assert!(ui.run_requests(cx, &tab).is_empty());
+    assert_eq!(ui.run_requests(cx, &tab), asked, "nothing sent since");
     assert!(!tab.read_with(cx, |t, _| t.is_running()));
 }
 
