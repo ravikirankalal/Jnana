@@ -33,22 +33,74 @@ pub fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// An export's file (`\copy … to`, an agent's export): written beside and
-/// renamed over `path`, so a write that fails leaves what was there, never a
-/// part that looks whole.
-pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    // A device or a pipe is written to directly.
-    if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
-        return std::fs::write(path, text);
+/// An export's file (`\copy … to`, an agent's export), written as the rows
+/// come: beside `path`, and renamed over it by [`PartFile::keep`]. Dropped
+/// before that it takes its part with it, so a write that fails leaves what
+/// was there, never a part that looks whole.
+pub struct PartFile {
+    path: PathBuf,
+    /// `None`: a device or a pipe, written to directly; or already kept.
+    part: Option<PathBuf>,
+}
+
+impl PartFile {
+    pub fn new(path: &Path) -> Self {
+        if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+            return Self { path: path.to_path_buf(), part: None };
+        }
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let part = path.with_file_name(format!(".{name}.{}.part", uuid::Uuid::new_v4().simple()));
+        Self { path, part: Some(part) }
     }
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let part = path.with_file_name(format!(".{name}.{}.part", uuid::Uuid::new_v4().simple()));
-    let written = write_text(&part, text).and_then(|()| std::fs::rename(&part, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&part);
+
+    /// The file to write to, made or emptied.
+    pub fn open(&self) -> std::io::Result<std::fs::File> {
+        let to = self.part.as_ref().unwrap_or(&self.path);
+        if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::File::create(to)
     }
-    written
+
+    /// What was written is the file now.
+    pub fn keep(mut self) -> std::io::Result<()> {
+        if let Some(part) = &self.part {
+            std::fs::rename(part, &self.path)?;
+            self.part = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if let Some(part) = &self.part {
+            let _ = std::fs::remove_file(part);
+        }
+    }
+}
+
+/// Where `\copy … to` writes: a file, or the block itself (`to stdout`).
+pub enum CopyTo {
+    File(std::fs::File),
+    Block(Vec<u8>),
+}
+
+impl std::io::Write for CopyTo {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::File(f) => f.write(bytes),
+            Self::Block(b) => b.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::File(f) => f.flush(),
+            Self::Block(_) => Ok(()),
+        }
+    }
 }
 
 /// Starts an output file for `\o`, `tee`, `SPOOL`: emptied, or kept and
@@ -135,6 +187,26 @@ mod tests {
         start_output(&path, false).unwrap();
         assert_eq!(read_text(&path).unwrap(), "");
         assert_eq!(complete_path("ou", &dir), vec!["out.txt".to_string()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_part_file_replaces_the_file_only_when_kept() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("jnana-term-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("out.csv");
+        write_text(&path, "old").unwrap();
+        let part = PartFile::new(&path);
+        part.open().unwrap().write_all(b"half").unwrap();
+        assert_eq!(read_text(&path).unwrap(), "old");
+        drop(part);
+        assert_eq!(read_text(&path).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no part is left");
+        let part = PartFile::new(&path);
+        part.open().unwrap().write_all(b"new").unwrap();
+        part.keep().unwrap();
+        assert_eq!(read_text(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

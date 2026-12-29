@@ -572,26 +572,48 @@ async fn run_file(
             };
             let title = this.read_with(cx, |t, _| t.title()).ok()?;
             let req = record::request(&title, token, q.file.clone());
-            let copied = on_db(this, cx, async move { console::copy_out(&session, &query, &format, req).await }).await?;
+            let path = path.map(|p| resolve(&p));
+            let part = path.as_deref().map(files::PartFile::new);
+            // The rows go to the file as they come, so none is left out for
+            // being one of many.
+            let (copied, part) = on_db(this, cx, async move {
+                let copied = console::copy_out(&session, &query, &format, req, || match &part {
+                    Some(part) => part.open().map(files::CopyTo::File),
+                    None => Ok(files::CopyTo::Block(Vec::new())),
+                })
+                .await;
+                (copied, part)
+            })
+            .await?;
             match copied {
-                Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
-                Ok(Gated::Ran(c)) => {
+                Err(e) => match (e.downcast::<std::io::Error>(), &path) {
+                    // The file couldn't be written.
+                    (Ok(e), Some(path)) => {
+                        push(this, id, failed(path, e), Mark::Error, cx)?;
+                        return Some(Flow::Stop);
+                    }
+                    (Ok(e), None) => push(this, id, vec![Line::new(LineKind::Error, e.to_string())], Mark::Error, cx)?,
+                    (Err(e), _) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+                },
+                Ok(Gated::Ran((c, out))) => {
                     let summary = this.read_with(cx, |t, _| t.console.copied(c.rows, c.elapsed)).ok()?;
                     let mut lines: Vec<Line> = Vec::new();
-                    match path.map(|p| resolve(&p)) {
+                    match out {
                         // `to stdout`: the data in the block.
-                        None => lines.extend(c.text.lines().map(Line::out)),
-                        Some(path) => match files::write_whole(&path, &c.text) {
-                            Err(e) => {
+                        files::CopyTo::Block(text) => lines.extend(String::from_utf8_lossy(&text).lines().map(Line::out)),
+                        files::CopyTo::File(file) => {
+                            drop(file);
+                            let (Some(path), Some(part)) = (path, part) else { return Some(Flow::Stop) };
+                            if let Err(e) = part.keep() {
                                 push(this, id, failed(&path, e), Mark::Error, cx)?;
                                 return Some(Flow::Stop);
                             }
-                            Ok(()) => lines.push(Line::linked(
+                            lines.push(Line::linked(
                                 LineKind::Muted,
                                 format!("Wrote {} {} to {}", c.rows, plural(c.rows as usize, "row", "rows"), path.display()),
                                 path,
-                            )),
-                        },
+                            ));
+                        }
                     }
                     lines.extend(summary.lines().map(Line::out));
                     push(this, id, lines, Mark::Ok, cx)?;

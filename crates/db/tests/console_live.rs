@@ -116,8 +116,12 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
                 out.push(c.copied(n, Duration::ZERO));
             }
             Step::File(FileOp::WriteData { query, format, .. }) => {
-                let r = step("copy out", console::copy_out(t, &query, &format, RunRequest::default())).await.expect("copy out").ran().expect("ran");
-                out.push(r.text);
+                let (_, text) = step("copy out", console::copy_out(t, &query, &format, RunRequest::default(), || Ok(Vec::new())))
+                    .await
+                    .expect("copy out")
+                    .ran()
+                    .expect("ran");
+                out.push(String::from_utf8(text).expect("UTF-8"));
             }
             Step::Output(o) | Step::Error(o) => out.push(o),
             other => out.push(format!("{other:?}")),
@@ -444,6 +448,32 @@ async fn oracle() {
     drop(t2);
     closes_on_drop(&conn, t).await;
     conn.close().await;
+}
+
+/// `\copy … to` writes every value, also when the long ones are more
+/// together than one result holds; a value too large for a cell fails it
+/// with a sentence.
+#[test]
+fn live_console_copy_out_leaves_nothing_out() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(async {
+        let (conn, t, _c) = open(Engine::Postgres).await;
+        let format = console::DataFormat::csv();
+        let copy = |query: &'static str| console::copy_out(&t, query, &format, RunRequest::default(), || Ok(Vec::new()));
+        // 80 values of 1 MiB: more than a result's 64 MiB.
+        let query = "SELECT repeat('x', 1048576) FROM generate_series(1, 80)";
+        let (copied, text) = step("large copy", copy(query)).await.expect("copy out").ran().expect("ran");
+        assert_eq!(copied.rows, 80);
+        assert_eq!(text.len(), 80 * 1_048_577);
+        assert!(!text.contains(&b'<'), "no stand-in");
+        let too_large = step("too large", copy("SELECT repeat('x', 17000000) AS big")).await;
+        let said = too_large.expect_err("a value over a cell's limit").to_string();
+        assert!(said.starts_with("Nothing was written: column big has a value"), "{said}");
+        closes_on_drop(&conn, t).await;
+        conn.close().await;
+    });
 }
 
 #[test]

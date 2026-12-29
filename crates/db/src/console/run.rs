@@ -2,6 +2,7 @@
 //! (`\d`, `DESCRIBE`, `status`, `SHOW ERRORS`…), data loads and unloads,
 //! and Oracle's DBMS_OUTPUT. They run on the terminal's own session.
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,10 @@ use super::format::{Formatter, Table};
 use super::{ListKind, Meta, scan};
 use crate::gate::{Gated, RunRequest};
 use crate::sql::quote_literal_standard as lit;
-use crate::{Engine, Origin, Outcome, ResultSet, SessionBackend, StatementResult, UserSession};
+use crate::{
+    Column, Engine, MoreResult, Origin, Outcome, ResultSet, SessionBackend, StreamEvent, StreamOutcome, UserSession,
+    is_stand_in, stand_in_words,
+};
 
 /// Rows a description reads at most.
 const META_ROWS: usize = 100_000;
@@ -142,42 +146,128 @@ pub(crate) fn notice_lines(notices: &[crate::Notice]) -> Vec<String> {
 // Data
 // ---------------------------------------------------------------------------
 
-/// What [`copy_out`] produced.
+/// How many rows [`copy_out`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Copied {
-    /// The file's text (the terminal writes it, or shows it for `to stdout`).
-    pub text: String,
     pub rows: u64,
     pub elapsed: Duration,
 }
 
-/// Runs `query` (through the gate) and returns its rows as file text in
-/// `format` (psql `\copy … to`).
-pub async fn copy_out(session: &Arc<UserSession>, query: &str, format: &DataFormat, req: RunRequest) -> Result<Gated<Copied>> {
+/// Runs `query` (through the gate) and writes its rows as file text in
+/// `format` (psql `\copy … to`) to what `open` gives, as they come: every
+/// row, none of them kept here. `open` is called once the rows' columns are
+/// known, and again for a later statement (the file holds the last one's).
+/// An error leaves a part of the text there: the caller discards it. A write
+/// that fails is that `std::io::Error`.
+pub async fn copy_out<W: Write + Send>(
+    session: &Arc<UserSession>,
+    query: &str,
+    format: &DataFormat,
+    req: RunRequest,
+    mut open: impl FnMut() -> std::io::Result<W> + Send,
+) -> Result<Gated<(Copied, W)>> {
     let query = query.trim().trim_end_matches(';').trim();
-    let (handle, done) = session.start_script_unrecorded(query, usize::MAX, req);
+    let mut file = CopyFile { format, out: None, names: Vec::new() };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let (handle, done) = session.start_export(query, req, tx);
+    let mut summary = None;
+    let mut failed = None;
+    while let Some(event) = rx.recv().await {
+        let written = match event {
+            StreamEvent::Started { .. } => {
+                file.out = None;
+                summary = None;
+                Ok(())
+            }
+            StreamEvent::Columns { columns, .. } => file.begin(&columns, open()),
+            StreamEvent::Rows { cells, .. } => file.rows(&cells),
+            StreamEvent::Done { summary: s, .. } => {
+                summary = Some(s);
+                Ok(())
+            }
+        };
+        if let Err(e) = written {
+            failed = Some(e);
+            break;
+        }
+    }
+    // Nobody reads any more: a run that still fetches stops.
+    drop(rx);
     let r = done.await;
     drop(handle);
-    let results: Vec<StatementResult> = match r.map_err(|e| anyhow!(e.to_string()))? {
-        Gated::Ran(v) => v,
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    match r.map_err(|e| anyhow!(e.to_string()))? {
+        Gated::Ran(()) => {}
         Gated::NeedsConfirmation(c) => return Ok(Gated::NeedsConfirmation(c)),
         Gated::Refused(r) => return Ok(Gated::Refused(r)),
+    }
+    let Some(summary) = summary else { bail!("The query was not run.") };
+    let mut rows = match summary.outcome {
+        StreamOutcome::Rows { count, truncated: false } => count,
+        StreamOutcome::Rows { .. } => bail!("Not every row came back, so nothing was written."),
+        StreamOutcome::Affected(_) => bail!("The query returned no rows to copy."),
+        StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => bail!(e),
     };
-    let Some(last) = results.into_iter().last() else { bail!("The query was not run.") };
-    match last.outcome {
-        Outcome::Rows(rs) => {
-            // A file is read back as values: words standing in for one would be.
-            if rs.cells.iter().any(|c| c.as_deref().is_some_and(crate::is_stand_in)) {
-                bail!("A value is too large to hold, so nothing was copied: select fewer rows or leave its column out.");
-            }
-            let names: Vec<String> = rs.columns.iter().map(|c| c.name.clone()).collect();
-            let data: Vec<Vec<Option<String>>> =
-                (0..rs.row_count()).map(|r| rs.row(r).iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();
-            let fmt = if format.header == Header::Names { DataFormat { header: Header::Skip, ..format.clone() } } else { format.clone() };
-            Ok(Gated::Ran(Copied { text: write_records(&names, &data, &fmt), rows: data.len() as u64, elapsed: last.elapsed }))
+    // A CALL's further results: the last one is what is copied.
+    match summary.more.into_iter().last() {
+        None => {}
+        Some(MoreResult::Rows(rs)) => {
+            file.begin(&rs.columns, open())?;
+            file.rows(&rs.cells)?;
+            rows = rs.row_count();
         }
-        Outcome::Affected(_) => bail!("The query returned no rows to copy."),
-        Outcome::Error(e) | Outcome::Unknown(e) => bail!(e),
+        Some(MoreResult::Affected(_)) => bail!("The query returned no rows to copy."),
+        Some(MoreResult::Error(e)) => bail!(e),
+    }
+    let Some(mut out) = file.out else { bail!("The query returned no rows to copy.") };
+    // A row of no columns is an empty line.
+    if file.names.is_empty() {
+        for _ in 0..rows {
+            out.write_all(b"\n")?;
+        }
+    }
+    out.flush()?;
+    Ok(Gated::Ran((Copied { rows: rows as u64, elapsed: summary.elapsed }, out)))
+}
+
+/// The file [`copy_out`] is writing.
+struct CopyFile<'a, W> {
+    format: &'a DataFormat,
+    out: Option<W>,
+    names: Vec<String>,
+}
+
+impl<W: Write> CopyFile<'_, W> {
+    /// Starts it with the header, when the format has one.
+    fn begin(&mut self, columns: &[Column], out: std::io::Result<W>) -> Result<()> {
+        let mut out = out?;
+        self.names = columns.iter().map(|c| c.name.clone()).collect();
+        let header = if self.format.header == Header::Names { Header::Skip } else { self.format.header };
+        let head = write_records(&self.names, &[], &DataFormat { header, ..self.format.clone() });
+        out.write_all(head.as_bytes())?;
+        self.out = Some(out);
+        Ok(())
+    }
+
+    /// Writes `cells`, row-major. A file is read back as values, so words
+    /// standing in for one are never written: the copy fails.
+    fn rows(&mut self, cells: &[Option<Box<str>>]) -> Result<()> {
+        let width = self.names.len();
+        let Some(out) = self.out.as_mut().filter(|_| width > 0) else { return Ok(()) };
+        if let Some((i, value)) = cells.iter().enumerate().find_map(|(i, c)| c.as_deref().filter(|c| is_stand_in(c)).map(|c| (i, c))) {
+            bail!(
+                "Nothing was written: column {} has a value that can’t be written whole ({}). Leave that column or that row out, and run it again.",
+                self.names[i % width],
+                stand_in_words(value)
+            );
+        }
+        let rows: Vec<Vec<Option<String>>> =
+            cells.chunks(width).map(|r| r.iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();
+        let rows = write_records(&[], &rows, &DataFormat { header: Header::None, ..self.format.clone() });
+        out.write_all(rows.as_bytes())?;
+        Ok(())
     }
 }
 

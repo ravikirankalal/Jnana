@@ -81,7 +81,8 @@ impl UserSession {
         let names = Arc::new(req.names.clone());
         let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)));
+            let budget = crate::ResultBudget::default();
+            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, budget, req, tx)));
             crate::as_run_of(agent, tab, run).await
         })
     }
@@ -95,10 +96,33 @@ impl UserSession {
         req: RunRequest,
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
+        self.start_unrecorded_stream(script, row_limit, crate::ResultBudget::default(), req, tx)
+    }
+
+    /// [`UserSession::start_streaming_unrecorded`] for a query whose rows are
+    /// written to a file as they come: every row, each value whole up to what
+    /// one cell holds, with no total, since none are kept.
+    pub fn start_export(
+        self: &Arc<Self>,
+        query: &str,
+        req: RunRequest,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
+    ) -> (RunHandle, RunDone<Gated<()>>) {
+        self.start_unrecorded_stream(query, usize::MAX, crate::ResultBudget::per_value(), req, tx)
+    }
+
+    fn start_unrecorded_stream(
+        self: &Arc<Self>,
+        script: &str,
+        row_limit: usize,
+        budget: crate::ResultBudget,
+        req: RunRequest,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
+    ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
         let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            let run = UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx));
+            let run = UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, budget, req, tx));
             crate::as_run_of(agent, tab, run).await
         })
     }

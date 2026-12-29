@@ -4,6 +4,7 @@
 //! it in that form; `export` runs a query again in the agent's terminal and
 //! writes every row to the connection's exports folder.
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -149,7 +150,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let done = !cx.update(|cx| tab.read(cx).is_running());
     let block = cx.update(|cx| block_id.and_then(|id| tab.read(cx).block_by_id(id)).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
     let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
-    let rows = std::fs::read_to_string(&path).ok().map(|text| data_rows(&text, tsv));
+    let rows = std::fs::File::open(&path).and_then(|f| data_rows(BufReader::new(f), tsv)).ok();
     let mut out = export_answer(step, done, &path.display().to_string(), bytes, rows, block.as_ref());
     // The file's transaction (no writes) is still open: said, with how to
     // end it.
@@ -189,29 +190,38 @@ fn export_answer(step: u32, done: bool, path: &str, bytes: Option<u64>, rows: Op
 }
 
 /// The data rows of an exported CSV or TSV (its header left out), counting
-/// a quoted value's line breaks as part of its row.
-fn data_rows(text: &str, tsv: bool) -> usize {
+/// a quoted value's line breaks as part of its row. Read in pieces: the file
+/// may be larger than memory should hold.
+fn data_rows(mut file: impl BufRead, tsv: bool) -> std::io::Result<usize> {
     let mut rows: usize = 0;
     let mut quoted = false;
     let mut line_has = false;
-    for ch in text.chars() {
-        match ch {
-            '"' if !tsv => quoted = !quoted,
-            '\n' if !quoted => {
-                if line_has {
-                    rows += 1;
-                }
-                line_has = false;
-                continue;
-            }
-            _ => {}
+    loop {
+        let piece = file.fill_buf()?;
+        if piece.is_empty() {
+            break;
         }
-        line_has = true;
+        for &byte in piece {
+            match byte {
+                b'"' if !tsv => quoted = !quoted,
+                b'\n' if !quoted => {
+                    if line_has {
+                        rows += 1;
+                    }
+                    line_has = false;
+                    continue;
+                }
+                _ => {}
+            }
+            line_has = true;
+        }
+        let read = piece.len();
+        file.consume(read);
     }
     if line_has {
         rows += 1;
     }
-    rows.saturating_sub(1)
+    Ok(rows.saturating_sub(1))
 }
 
 /// The schemas `tools/list` gives.
@@ -229,7 +239,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "export",
-            "description": "Runs a query again in your terminal (opened when you have none) and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. Give sql, block to export what one of your blocks ran, or file + statement for a statement of a file tab (refused with transaction_open while that file's transaction is open: your terminal's session can't see its uncommitted rows). Returns status (done, empty, failed, running), exported_rows, path and bytes; 0 rows comes with a warning.",
+            "description": "Runs a query again in your terminal (opened when you have none) and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. A value too large for one cell (over 1 MiB of binary, 16 MiB of text) fails the export, naming its column, and no file is written. Give sql, block to export what one of your blocks ran, or file + statement for a statement of a file tab (refused with transaction_open while that file's transaction is open: your terminal's session can't see its uncommitted rows). Returns status (done, empty, failed, running), exported_rows, path and bytes; 0 rows comes with a warning.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" },
                 "file": { "type": ["integer", "string"], "description": "Instead of sql: a file tab (handle f1, id, path or title)." },
@@ -281,8 +291,8 @@ mod tests {
     /// break stays in its row.
     #[test]
     fn export_answers_rows_not_the_server_s_words() {
-        assert_eq!(super::data_rows("id,note\n1,a\n2,\"x\ny\"\n", false), 2);
-        assert_eq!(super::data_rows("id\tnote\n", true), 0);
+        assert_eq!(super::data_rows("id,note\n1,a\n2,\"x\ny\"\n".as_bytes(), false).unwrap(), 2);
+        assert_eq!(super::data_rows("id\tnote\n".as_bytes(), true).unwrap(), 0);
         let block = json!({ "block": 4, "error": null, "output": "Query OK, 3 rows affected" });
         let out = super::export_answer(2, true, "/x/orders.csv", Some(40), Some(3), Some(&block));
         assert_eq!((out["exported_rows"].as_u64(), out["status"].as_str(), out["block"].as_u64()), (Some(3), Some("done"), Some(4)));

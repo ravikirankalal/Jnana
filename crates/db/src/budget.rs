@@ -53,6 +53,12 @@ impl ResultBudget {
         Self { left: text }
     }
 
+    /// No room to run out of: only a value too large for a cell is a
+    /// stand-in. For rows that are written out as they come and not kept.
+    pub fn per_value() -> Self {
+        Self::new(usize::MAX)
+    }
+
     /// The cell to keep for `value` of `column`: the value, or when a long one
     /// is too large or no longer fits, the words that say it isn't shown.
     pub fn hold(&mut self, column: &Column, value: Option<Box<str>>) -> Option<Box<str>> {

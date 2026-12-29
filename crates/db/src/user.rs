@@ -1274,12 +1274,14 @@ impl UserSession {
 
     /// Runs a script, delivering results as they arrive: for each statement
     /// `Started`, then `Columns` and `Rows` chunks, then `Done`. Stops at the
-    /// first error. The whole script passes the gate first.
+    /// first error. The whole script passes the gate first. `budget` is each
+    /// statement's room for long values.
     pub(crate) async fn stream_as(
         &self,
         source: gate::Source,
         script: &str,
         row_limit: usize,
+        budget: crate::ResultBudget,
         req: RunRequest,
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> Gated<()> {
@@ -1297,7 +1299,7 @@ impl UserSession {
                     if tx.send(StreamEvent::Started { stmt: i, sql: stmt.clone() }).await.is_err() {
                         break;
                     }
-                    let mut sink = stream::Sink::stream(row_limit, &tx, i).reading_output();
+                    let mut sink = stream::Sink::stream(row_limit, &tx, i).reading_output().holding(budget.clone());
                     let r = RUN_STATEMENT
                         .scope(i, self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement))
                         .await;

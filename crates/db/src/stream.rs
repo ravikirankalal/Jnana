@@ -13,6 +13,9 @@ pub const FIRST_CHUNK_ROWS: usize = 100;
 pub const CHUNK_ROWS: usize = 2_000;
 /// A partial chunk is flushed once it is this old, so slow fetches still paint.
 const FLUSH_AFTER: Duration = Duration::from_millis(100);
+/// A partial chunk is flushed once its cells' text is this long, so rows of
+/// long values don't pile up before they are sent.
+const CHUNK_TEXT: usize = 8 << 20;
 
 /// One event of [`crate::Connection::run_streaming`]. `stmt` is the index of the
 /// statement in the script.
@@ -101,6 +104,8 @@ pub(crate) struct Sink<'a> {
     /// The room left for long values, and the column the next cell is of.
     budget: ResultBudget,
     at: usize,
+    /// Stream mode: the text of the cells not yet sent.
+    pending: usize,
 }
 
 /// Something the server said about a statement: a PostgreSQL notice
@@ -158,7 +163,14 @@ impl<'a> Sink<'a> {
             insert_id: 0,
             budget: ResultBudget::default(),
             at: 0,
+            pending: 0,
         }
+    }
+
+    /// The same sink with `budget` as its room for long values.
+    pub fn holding(mut self, budget: ResultBudget) -> Self {
+        self.budget = budget;
+        self
     }
 
     /// The statement's room for long values, for a driver that gathers a
@@ -310,6 +322,7 @@ impl<'a> Sink<'a> {
             None => cell,
         };
         self.at += 1;
+        self.pending = self.pending.saturating_add(cell.as_ref().map_or(0, |c| c.len()));
         self.cells.push(cell);
     }
 
@@ -324,7 +337,7 @@ impl<'a> Sink<'a> {
         if self.stream.is_some() {
             let due = if self.first_rows_after.is_none() { FIRST_CHUNK_ROWS } else { CHUNK_ROWS };
             let ncols = self.columns().len().max(1);
-            if self.cells.len() / ncols >= due || self.last_flush.elapsed() >= FLUSH_AFTER {
+            if self.cells.len() / ncols >= due || self.pending >= CHUNK_TEXT || self.last_flush.elapsed() >= FLUSH_AFTER {
                 self.flush().await;
             }
         }
@@ -337,6 +350,7 @@ impl<'a> Sink<'a> {
             return;
         }
         let cells = std::mem::take(&mut self.cells);
+        self.pending = 0;
         self.first_rows_after.get_or_insert_with(|| self.started.elapsed());
         self.last_flush = Instant::now();
         if tx.send(StreamEvent::Rows { stmt, cells }).await.is_err() {
@@ -387,6 +401,42 @@ mod tests {
             let rs = sink.into_result_set();
             assert_eq!(rs.row_count(), 10);
             assert_eq!(rs.cell(9, 0), Some("9"));
+        });
+    }
+
+    /// Rows written out as they come: no total for long values, and a chunk
+    /// goes once its text is long, however few its rows.
+    #[test]
+    fn long_values_streamed_without_a_total_are_whole_and_sent_in_small_chunks() {
+        crate::runtime().block_on(async {
+            const VALUE: usize = 1 << 20;
+            const ROWS: usize = 80;
+            let (tx, mut rx) = mpsc::channel(2);
+            let producer = async {
+                let mut sink = Sink::stream(usize::MAX, &tx, 0).holding(ResultBudget::per_value());
+                sink.set_columns(vec![Column::new("t", "TEXT")]).await;
+                for _ in 0..ROWS {
+                    sink.push(Some("x".repeat(VALUE).into()));
+                    sink.end_row().await;
+                }
+                sink.flush().await;
+                drop(sink);
+                drop(tx);
+            };
+            let consumer = async {
+                let (mut rows, mut largest) = (0, 0);
+                while let Some(ev) = rx.recv().await {
+                    if let StreamEvent::Rows { cells, .. } = ev {
+                        assert!(cells.iter().all(|c| c.as_deref().is_some_and(|c| c.len() == VALUE)));
+                        rows += cells.len();
+                        largest = largest.max(cells.len() * VALUE);
+                    }
+                }
+                (rows, largest)
+            };
+            let ((), (rows, largest)) = tokio::join!(producer, consumer);
+            assert_eq!(rows, ROWS);
+            assert!(largest <= CHUNK_TEXT, "{largest}");
         });
     }
 
