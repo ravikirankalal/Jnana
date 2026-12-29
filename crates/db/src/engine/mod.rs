@@ -88,9 +88,14 @@ pub trait Dialect: Send + Sync + 'static {
     fn statement_kind(&self, stmt: &str) -> StatementKind {
         let kind = kind::classify(stmt);
         // Where the leading word reads as harmless and the gate judges a
-        // write (`SET STATEMENT … FOR DELETE`, `WITH … INTO`, `EXPLAIN
-        // ANALYZE EXECUTE`), the label says what the gate says.
-        let may_hide = matches!(crate::sql::first_keyword(stmt).as_str(), "SET" | "WITH" | "EXPLAIN" | "DESCRIBE" | "DESC");
+        // write (`SET STATEMENT … FOR DELETE`, `SELECT` or `WITH … INTO`,
+        // `TABLE … INTO OUTFILE`, `EXPLAIN ANALYZE EXECUTE`), the label says
+        // what the gate says.
+        // The word as written: `first_keyword` answers a CTE with its main
+        // verb, which hid `WITH … SELECT … INTO` behind `SELECT`.
+        let leading = crate::safety::words_by(stmt, self.lex_rules()).into_iter().next();
+        let may_hide =
+            matches!(leading.as_deref(), Some("SET" | "WITH" | "SELECT" | "TABLE" | "VALUES" | "EXPLAIN" | "DESCRIBE" | "DESC"));
         match (kind, may_hide.then(|| self.classify(stmt))) {
             (StatementKind::Read, Some(crate::StatementClass::Write)) => StatementKind::Write,
             (StatementKind::Read, Some(crate::StatementClass::Ddl)) => StatementKind::Ddl,

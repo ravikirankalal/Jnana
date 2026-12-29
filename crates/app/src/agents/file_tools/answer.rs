@@ -61,7 +61,6 @@ pub(super) fn run_file_answer(
     cut: impl Into<Cut>,
 ) -> Value {
     let cut = cut.into();
-    let engine = cut.engine;
     let mut error: Option<Value> = None;
     let statements: Vec<Value> = ran
         .iter()

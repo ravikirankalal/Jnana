@@ -56,13 +56,14 @@ pub struct Statements {
 }
 
 impl Statements {
-    /// Splits `text` as a run on `engine` would. Text over [`MAX_BYTES`]
-    /// has no statements here.
+    /// [`Self::parse_in`] with no session's settings.
+    #[cfg(test)]
     pub fn parse(text: &str, engine: impl Into<Option<Engine>>) -> Self {
         Self::parse_in(text, engine, None)
     }
 
-    /// [`Self::parse`] as a session with `settings` reads `text`.
+    /// Splits `text` as a run on `engine` would, in a session with
+    /// `settings`. Text over [`MAX_BYTES`] has no statements here.
     pub fn parse_in(text: &str, engine: impl Into<Option<Engine>>, settings: Option<ServerSettings>) -> Self {
         let engine: Option<Engine> = engine.into();
         if text.len() > MAX_BYTES {

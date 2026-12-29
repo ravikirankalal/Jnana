@@ -1587,7 +1587,7 @@ mod tests {
         cx.update(|cx| {
             cx.subscribe(&store, move |_, e: &ProfileEvent, _| counted.set(counted.get() + usize::from(*e == ProfileEvent::Changed))).detach();
         });
-        let (mut send, events) = futures::channel::mpsc::unbounded();
+        let (send, events) = futures::channel::mpsc::unbounded();
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {
                 d.hold_sign_ins(true);

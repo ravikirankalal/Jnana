@@ -1185,7 +1185,7 @@ pub(crate) mod tests {
     fn a_stand_in_is_printed_without_its_mark() {
         let stand_in = crate::not_shown("9000 characters of text");
         for engine in Engine::ALL {
-            let mut f = fmt(engine);
+            let f = fmt(engine);
             let r = rs(&[("doc", "text")], &[&[Some(stand_in.as_str())]]);
             let out = f.format(&result("SELECT …", Outcome::Rows(r), 1), false);
             assert!(out.contains("<not shown") && !out.contains(crate::STAND_IN), "{engine:?}: {out}");

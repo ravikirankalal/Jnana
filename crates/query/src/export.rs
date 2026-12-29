@@ -1,5 +1,6 @@
 //! Writing a result to a file: CSV, JSON and SQL INSERT statements, in the
-//! same text Copy produces ([`crate::formats`]) with a file's line ends,
+//! same text Copy produces ([`crate::formats`]) as a file has it (its line
+//! ends; an SQL file says its character set),
 //! whole or not at all, and which of those writes are under way.
 //!
 //! Not here: asking where to write and saying how it ended (`tab/results_ui`).
@@ -153,7 +154,7 @@ mod tests {
         .with_source(Some("t".into()), Engine::Postgres);
         assert_eq!(ExportFormat::Csv.render(&rows), "id,note\r\n1,\r\n");
         assert_eq!(ExportFormat::Json.render(&rows), "[\n  {\"id\": 1, \"note\": null}\n]\n");
-        assert_eq!(ExportFormat::SqlInsert.render(&rows), "INSERT INTO t (id, note) VALUES\n  (1, NULL);\n");
+        assert_eq!(ExportFormat::SqlInsert.render(&rows), "SET client_encoding = 'UTF8';\nINSERT INTO t (id, note) VALUES\n  (1, NULL);\n");
     }
 
     #[test]

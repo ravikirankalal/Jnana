@@ -404,8 +404,8 @@ impl ResultRows {
         let rows: Vec<_> = self.rows().filter(|row| self.unshown_in(row) == 0 && !self.unwritable_in(row)).collect();
         let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 3);
         // The file is UTF-8: a client set to another set would read its bytes
-        // as other letters, without a word.
-        match engine.filter(|_| options.script_file) {
+        // as other letters, without a word. A file with no INSERT needs none.
+        match engine.filter(|_| options.script_file && !rows.is_empty()) {
             Some(Engine::MySql) => lines.push("SET NAMES utf8mb4;".to_string()),
             Some(Engine::Postgres) => lines.push("SET client_encoding = 'UTF8';".to_string()),
             _ => {}
@@ -758,12 +758,15 @@ mod tests {
         let with = |table: &str, engine| rows().with_source(Some(table.into()), engine).render(TextFormat::SqlInsert, &file);
         assert_eq!(
             with("shop.orders", Engine::Postgres),
-            "INSERT INTO shop.orders (id, \"Note\", total) VALUES\n  (2, NULL, 'NaN'),\n  (1, 'it''s \"x\"', 12.50);\n"
+            "SET client_encoding = 'UTF8';\nINSERT INTO shop.orders (id, \"Note\", total) VALUES\n  (2, NULL, 'NaN'),\n  (1, 'it''s \"x\"', 12.50);\n"
         );
         assert_eq!(
             with("orders", Engine::MySql),
-            "INSERT INTO `orders` (`id`, `Note`, `total`) VALUES\n  (2, NULL, 'NaN'),\n  (1, 'it''s \"x\"', 12.50);\n"
+            "SET NAMES utf8mb4;\nINSERT INTO `orders` (`id`, `Note`, `total`) VALUES\n  (2, NULL, 'NaN'),\n  (1, 'it''s \"x\"', 12.50);\n"
         );
+        // A file of no rows holds nothing.
+        let none = rows().only(&[]).with_source(Some("t".into()), Engine::Postgres);
+        assert_eq!(none.render(TextFormat::SqlInsert, &file), "");
         assert_eq!(
             with("ORDERS", Engine::Oracle),
             "INSERT INTO ORDERS (\"id\", \"Note\", \"total\") VALUES (2, NULL, 'NaN');\n\
