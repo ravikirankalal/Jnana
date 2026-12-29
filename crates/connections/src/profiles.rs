@@ -346,8 +346,9 @@ impl ProfileStore {
         // An edit of a merged connection: its merge's Undo would undo the
         // edit too, so it is withdrawn (the toast's Undo then says so).
         self.withdraw_stale_undos(&profile);
-        match self.profiles.iter_mut().find(|p| p.id == profile.id) {
-            Some(slot) => *slot = profile,
+        // Looked for first: taking the list mutably forgets its targets.
+        match self.profiles.iter().position(|p| p.id == profile.id) {
+            Some(at) => self.profiles[at] = profile,
             None => self.profiles.push(profile),
         }
         if self.held {
@@ -378,6 +379,36 @@ impl ProfileStore {
         if std::mem::take(&mut self.held_changes) {
             self.announce(cx);
         }
+    }
+
+    /// Ends the hold but leaves what was held for [`Self::release_saves`]
+    /// (a scan writes its finds in batches; a save of the user's meanwhile
+    /// is written at once, them with it). Whether anything waits.
+    pub(crate) fn keep_saves(&mut self) -> bool {
+        self.held = false;
+        self.held_changes
+    }
+
+    /// Quitting while finds still wait: written here and now.
+    pub(crate) fn save_waiting_now(&mut self) {
+        if !std::mem::take(&mut self.held_changes) || self.loading.is_some() {
+            return;
+        }
+        let Some(store) = self.store.clone() else { return };
+        let mut profiles = self.profiles.to_vec();
+        for p in profiles.iter_mut().filter(|p| self.session_passwords.contains(&p.id)) {
+            p.password.clear();
+        }
+        let removed: std::collections::BTreeSet<Uuid> = self.told.removed.iter().filter(|id| self.profile(**id).is_none()).copied().collect();
+        let ticket = self.saves.ticket();
+        if let Some(Err(e)) = self.saves.write(ticket, || store.save_profiles_keeping(&profiles, &self.secret_clears, &removed)) {
+            log::warn!("couldn't save the connections found: {e:#}");
+        }
+    }
+
+    /// The first saved profile with `p`'s target (`found::same_target`).
+    pub(crate) fn first_with_target(&self, p: &ConnectionProfile) -> Option<&ConnectionProfile> {
+        self.profiles.with_target(&jnana_db::found::key(p)).first().and_then(|id| self.profile(*id))
     }
 
     /// The sign-in prompt with "Save it in the keychain" unticked: `id`

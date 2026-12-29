@@ -14,7 +14,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use gpui_kit::base::TestSupportExt as _;
-use jnana_connections::{ConnectionRegistry, Discovery};
+use jnana_connections::{ConnectionRegistry, Discovery, Field, Typed, read_typed};
 use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
@@ -118,7 +118,11 @@ impl PaletteView {
             self.set_scope(Scope::Connections, window, cx);
             return;
         }
-        open_new_connection(window, cx);
+        if self.address.is_some() {
+            self.open_address(false, window, cx);
+        } else if !self.unreadable {
+            open_new_connection(window, cx);
+        }
     }
 
     pub(super) fn render_strip(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -308,6 +312,70 @@ impl PaletteView {
             .child(div().flex_1())
             .when(item.current, |this| this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("This tab")))
             .children(status.map(|s| status_el(&s, cx)))
+            .into_any_element()
+    }
+
+    /// In Connections, what is typed may be a database's address: it comes
+    /// first. One that can't be read says why, and nothing else is offered,
+    /// so ↵ can't lose it.
+    pub(super) fn read_address(&mut self, query: &str) {
+        self.address = None;
+        self.unreadable = false;
+        if self.scope != Scope::Connections {
+            return;
+        }
+        let matches = self.rows.iter().any(|r| r.item().is_some_and(|i| self.items[i].kind == index::Kind::Conn));
+        match read_typed(query, Field::Search { matches }) {
+            Typed::Address(address) => {
+                self.rows.insert(0, index::Row::Address { shown: address.shown().into() });
+                self.address = Some(address);
+            }
+            Typed::Unreadable(why) => {
+                self.rows = vec![index::Row::Note { title: why.into(), help: SharedString::default() }];
+                self.unreadable = true;
+            }
+            Typed::Search => {}
+        }
+    }
+
+    /// New connection filled in from the typed address; `connect`: and
+    /// connecting, as ↵ on the first page does.
+    pub(super) fn open_address(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt as _;
+        let Some(address) = self.address.clone() else { return };
+        window.close_dialog(cx);
+        address.open(connect, window, cx);
+    }
+
+    /// The typed address's row: what ↵ does, then the address, without its
+    /// password.
+    pub(super) fn render_address(&self, ix: usize, shown: &SharedString, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .id("palette-address")
+            .test_support()
+            .aria_label(SharedString::from(format!("{}: {shown}", index::ADDRESS_ROW)))
+            .flex_none()
+            .h(rems(2.))
+            .px(rems(0.5333))
+            .gap(rems(0.5333))
+            .rounded(theme.radius)
+            .text_sm()
+            .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
+            .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
+            .on_click(self.on_row_click(ix, cx))
+            .child(Icon::new(AppIcon::Add).small().text_color(theme.primary))
+            .child(div().flex_none().text_color(theme.primary).child(index::ADDRESS_ROW))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(shown.clone()),
+            )
             .into_any_element()
     }
 

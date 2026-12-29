@@ -206,6 +206,10 @@ pub struct PaletteView {
     for_terminal: bool,
     /// Opened over a tab with no Table details: no row offers them.
     details_off: bool,
+    /// Connections: what is typed reads as this address ([`Row::Address`]).
+    address: Option<jnana_connections::Address>,
+    /// Connections: it is written as an address that can't be read.
+    unreadable: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -259,6 +263,8 @@ impl PaletteView {
                     this.input.read(cx).focus_handle(cx).is_focused(window)
                         && this.chip().is_some()
                         && this.selectable.is_empty()
+                        // An address that can't be read is being mended.
+                        && !this.unreadable
                         && !this.input.read(cx).value().is_empty()
                         && this.input.read(cx).selected_range().is_empty()
                 };
@@ -365,6 +371,8 @@ impl PaletteView {
             scanning: false,
             for_terminal: false,
             details_off: false,
+            address: None,
+            unreadable: false,
             _subscriptions: subscriptions,
         };
         this.rebuild_rows(None, cx);
@@ -515,6 +523,7 @@ impl PaletteView {
         let live = index::Live { scanning, folders, pin: self.pin.take(), jnana_reads: self.jnana_reads };
         let before = self.selected_item().map(|i| i.key.clone());
         self.rows = index::rows_with(&self.items, self.scope, &query, &self.memory, self.now, front, &live);
+        self.read_address(&query);
         self.selectable = index::selectable(&self.rows);
         self.selected = keep
             .and_then(|key| {
@@ -524,6 +533,9 @@ impl PaletteView {
                 })
             })
             .unwrap_or_else(|| {
+                if self.address.is_some() {
+                    return 0;
+                }
                 let pick = index::first_pick(&self.items, &self.rows, &self.selectable);
                 if query.trim().is_empty() { pick } else { index::connection_over_new(&self.items, &self.rows, &self.selectable, pick) }
             });
@@ -554,8 +566,26 @@ impl PaletteView {
             None if self.scope == Scope::Help => self.scope = Scope::All,
             None => {}
         }
+        self.sync_mask(window, cx);
         self.rebuild_rows(None, cx);
         self.search_history(cx);
+    }
+
+    /// Whether the box holds what may be a password: in Connections, where
+    /// an address is read, as the first page's field masks it.
+    fn hides_text(&self, cx: &App) -> bool {
+        self.scope == Scope::Connections && jnana_connections::hides_typed(&self.input.read(cx).value())
+    }
+
+    fn sync_mask(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let hide = self.hides_text(cx);
+        self.input.update(cx, |input, cx| input.set_masked(hide, window, cx));
+    }
+
+    /// The typed text as the debug snapshot says it.
+    #[cfg(debug_assertions)]
+    fn query_shown(&self, cx: &App) -> String {
+        if self.hides_text(cx) { "••••".into() } else { self.query(cx) }
     }
 
     /// Searches History for the typed text (All and Recent queries), so
@@ -593,6 +623,7 @@ impl PaletteView {
         }
         self.sync_placeholder(window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.sync_mask(window, cx);
         self.rebuild_rows(None, cx);
     }
 
@@ -832,7 +863,18 @@ impl PaletteView {
             self.set_scope(scope, window, cx);
             return;
         }
+        if matches!(self.selected_row(), Some(Row::Address { .. })) {
+            if action == RowAction::Primary {
+                self.open_address(true, window, cx);
+            }
+            return;
+        }
         let Some(item) = self.selected_item().cloned() else { return };
+        // "New connection…" keeps what was typed.
+        if item.key == index::NEW_CONNECTION && self.address.is_some() {
+            self.open_address(false, window, cx);
+            return;
+        }
         // ↵ (or a click) runs the row's default: Enter password… for a
         // connection without a password that works.
         let action = if action == RowAction::Primary { actions::default_action(&item) } else { action };
@@ -983,8 +1025,11 @@ impl PaletteView {
         let empty_state = index::is_empty_state(&self.rows);
         let entries = self.selected_item().map(|i| self.actions_of(i)).unwrap_or_default();
         let new_conn = matches!(self.selected_row(), Some(Row::NewConn { .. }));
+        let address = matches!(self.selected_row(), Some(Row::Address { .. }));
         let primary: Option<SharedString> = if help {
             Some("Use prefix".into())
+        } else if address {
+            Some("Connect".into())
         } else if empty_state || new_conn {
             self.selected_item().map(|i| SharedString::from(i.label.trim_end_matches('…').to_string()))
         } else {
@@ -1038,7 +1083,7 @@ impl PaletteView {
                                 .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::Secondary, window, cx))),
                         )
                     })
-                    .when(primary.is_some() && !help && !empty_state, |this| {
+                    .when(primary.is_some() && !help && !empty_state && !address, |this| {
                         this.child(div().mx(rems(0.2667)).h(rems(1.0667)).border_l_1().border_color(theme.border)).child(
                             Button::new("palette-actions")
                                 .ghost()

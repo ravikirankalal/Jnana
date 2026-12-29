@@ -24,11 +24,13 @@ pub mod pool_ui;
 pub mod sessions;
 mod start_view;
 mod status;
+mod typed;
 
 pub use discovery::{Discovery, DiscoveryEvent, PlaceState, PlaceStatus, Progress, SignIn};
 pub use dialog::{Mode, Section, confirm_delete_connection, open_connection_dialog, open_new_connection_in};
 pub use places::open_where_jnana_looks;
 pub use start_view::{StartView, status_words, trouble_count};
+pub use typed::{Address, Field, Typed, hides_typed, read_typed};
 pub use jnana_db::SchemaSnapshot;
 pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};
 pub use keys::{ForeignKeys, Known};

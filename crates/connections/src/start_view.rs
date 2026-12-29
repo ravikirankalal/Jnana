@@ -56,6 +56,7 @@ use crate::dialog::{Entry, Mode, logic, open_connection_dialog, open_with};
 use crate::discovery::Discovery;
 use crate::places;
 use crate::profiles::ProfileStore;
+use crate::typed::{Field, Typed, looks_like_one, read_typed};
 
 actions!(connect_start, [
     /// Select the row above in the start view's list.
@@ -258,18 +259,23 @@ impl StartView {
             }
             // ⌘↵ and ⌃↵ run statements elsewhere: they do nothing here.
             InputEvent::PressEnter { secondary: false, .. } => {
-                if let Ok(parsed) = crate::core_api::connection_string(&text) {
-                    self.clear(input, window, cx);
-                    open_with(Mode::New, Entry::Pasted(parsed), true, window, cx);
-                } else if input == &self.paste || looks_like_one(&text) || (text.contains('@') && self.visible(cx).is_empty()) {
+                let field = if input == &self.paste { Field::Address } else { Field::Search { matches: !self.visible(cx).is_empty() } };
+                match read_typed(&text, field) {
+                    Typed::Address(address) => {
+                        self.clear(input, window, cx);
+                        address.open(true, window, cx);
+                    }
                     // An address that can't be read says why: ↵ on one never
                     // connects the lit row instead.
-                    if !text.trim().is_empty() {
-                        self.paste_error = crate::core_api::connection_string(&text).err().map(|why| logic::safe_reason(&text, why));
+                    Typed::Unreadable(why) => {
+                        self.paste_error = Some(why);
                         cx.notify();
                     }
-                } else if let Some(id) = self.lit(&self.visible(cx)) {
-                    self.connect(id, window, cx);
+                    Typed::Search => {
+                        if let Some(id) = self.lit(&self.visible(cx)).filter(|_| input != &self.paste) {
+                            self.connect(id, window, cx);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -448,11 +454,6 @@ impl Focusable for StartView {
         let field = if Self::nothing(cx) { &self.paste } else { &self.find };
         field.read(cx).focus_handle(cx)
     }
-}
-
-/// Whether `text` is written as a connection string, readable or not.
-fn looks_like_one(text: &str) -> bool {
-    text.contains("://") || text.trim_start().starts_with("jdbc:") || text.contains(" -h ")
 }
 
 /// The saved connection a pasted string describes (same database and user,

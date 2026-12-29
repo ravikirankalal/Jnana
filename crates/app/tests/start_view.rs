@@ -329,6 +329,25 @@ fn new_connection_opens_the_palette_at_connections(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "command"), "⌘N opens the palette (at Connections)"));
 }
 
+/// An address typed into the palette's Connections list is its first row,
+/// and New opens filled in from it: nothing typed is lost. (↵ connects at
+/// once, so it isn't pressed here.)
+#[gpui_kit::test]
+fn an_address_typed_in_the_palettes_connections_is_connected_with(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "secondary-n");
+    ui.type_text(cx, "postgres://app:made-up@127.0.0.1:1/shop");
+    ui.look(cx, |w, _| {
+        assert_eq!(
+            w.find("palette-address").label(),
+            Some("Connect with this connection string: postgres://app@127.0.0.1:1/shop"),
+            "without its password"
+        );
+    });
+    ui.press(cx, "secondary-n");
+    ui.look(cx, |w, _| assert!(!shown(w, "command") && shown(w, "address-input"), "New, filled in"));
+}
+
 #[gpui_kit::test]
 fn the_palettes_new_connection_covers_open_tabs_and_esc_goes_back(cx: &mut TestAppContext) {
     let ui = boot(cx);

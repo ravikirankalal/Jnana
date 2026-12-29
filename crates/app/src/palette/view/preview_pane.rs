@@ -108,6 +108,7 @@ impl PaletteView {
                     Row::More { shown, total } => json!({ "row": "more", "shown": shown, "total": total }),
                     Row::Note { title, help } => json!({ "row": "note", "label": title, "detail": help }),
                     Row::Hint { text, meta } => json!({ "row": "hint", "label": text, "meta": meta }),
+                    Row::Address { shown } => json!({ "row": "address", "index": index, "selected": selected, "label": index::ADDRESS_ROW, "detail": shown }),
                 }
             })
             .collect();
@@ -141,8 +142,8 @@ impl PaletteView {
         json!({
             "strip": strip,
             "scope": self.scope.label(),
-            "query": self.query(cx),
-            "text": self.input.read(cx).value().to_string(),
+            "query": self.query_shown(cx),
+            "text": self.query_shown(cx),
             "selected": self.selected,
             "selectable": self.selectable.len(),
             "rows": rows,

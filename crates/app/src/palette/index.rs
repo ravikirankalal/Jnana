@@ -439,6 +439,9 @@ pub enum Row {
     Folder { path: SharedString, count: usize, folded: bool },
     /// The Connections scope's last row, "+ New connection…" (the action).
     NewConn { item: usize },
+    /// What is typed reads as a database's address: the first row, which
+    /// connects with it. `shown` never holds the password.
+    Address { shown: SharedString },
     /// "Showing 200 of 1,204 — keep typing to narrow".
     More { shown: usize, total: usize },
     /// A source with nothing in it yet: what it will hold, before the
@@ -494,7 +497,7 @@ pub fn asks_for_terminal_settings(query: &str) -> bool {
 
 impl Row {
     pub fn selectable(&self) -> bool {
-        matches!(self, Row::Top { .. } | Row::Item { .. } | Row::Prefix(_) | Row::NewConn { .. } | Row::Folder { .. })
+        matches!(self, Row::Top { .. } | Row::Item { .. } | Row::Prefix(_) | Row::NewConn { .. } | Row::Folder { .. } | Row::Address { .. })
     }
 
     /// The item the row shows, if it shows one.
@@ -1061,6 +1064,9 @@ fn connection_rows(items: &[Item], query: &str, live: &Live) -> Vec<Row> {
 /// The New connection action's key.
 pub const NEW_CONNECTION: &str = "action:new-connection";
 
+/// The first row's words when what is typed reads as an address.
+pub const ADDRESS_ROW: &str = "Connect with this connection string";
+
 /// With something typed, `pick` moved off "New connection…" to the first
 /// connection that matched, the tab you are on included: ↵ on a typed name
 /// connects (the user's rule).
@@ -1205,6 +1211,7 @@ pub(crate) mod tests {
                 Row::More { shown, total } => format!("more {shown}/{total}"),
                 Row::Note { title, .. } => format!("NOTE {title}"),
                 Row::Hint { text, .. } => format!("HINT {text}"),
+                Row::Address { shown } => format!("ADDRESS {shown}"),
             })
             .collect()
     }

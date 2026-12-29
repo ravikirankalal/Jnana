@@ -63,6 +63,10 @@ const TURN_EVENTS: usize = 32;
 const TURN_FEWEST: usize = 8;
 const TURN_TIME: Duration = Duration::from_millis(4);
 const TURN_PAUSE: Duration = Duration::from_millis(2);
+/// The longest a scan's finds wait to be saved and announced; a place's end
+/// writes them sooner. Writing and drawing each one alone took most of the
+/// time with hundreds.
+const BATCH: Duration = Duration::from_secs(1);
 
 /// What [`Discovery`] announces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +173,9 @@ pub struct Discovery {
     /// scan starts by itself).
     dir: Option<PathBuf>,
     scan: Option<Task<()>>,
+    /// The timer of the finds not yet saved and announced ([`BATCH`]).
+    batch: Option<Task<()>>,
+    brought_unsaved: bool,
     queue: VecDeque<Uuid>,
     trying: HashMap<Uuid, Task<()>>,
     /// Tests: sign-in tries wait in the queue.
@@ -227,6 +234,8 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             scan: None,
             queue: VecDeque::new(),
             trying: HashMap::new(),
+            batch: None,
+            brought_unsaved: false,
             hold: false,
             tried: state.tried.clone(),
             claimed: HashSet::new(),
@@ -265,6 +274,15 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             this.progress.finished_at = state.finished_at;
         }
         this.show_dbeaver_workspace();
+        // Quitting mid-scan loses nothing already found.
+        cx.on_app_quit(|this, cx| {
+            ProfileStore::global(cx).update(cx, |s, _| s.save_waiting_now());
+            if this.brought_unsaved {
+                this.save_state();
+            }
+            async {}
+        })
+        .detach();
         this
     });
     cx.set_global(GlobalDiscovery(entity.clone()));
@@ -379,7 +397,12 @@ impl Discovery {
     /// per key; kept across launches).
     pub fn mark_brought(&mut self, key: String) {
         if self.brought.insert(key) {
-            self.save_state();
+            // A scan marks hundreds: written with its batch.
+            if self.progress.running && self.scan.is_some() {
+                self.brought_unsaved = true;
+            } else {
+                self.save_state();
+            }
         }
     }
 
@@ -455,22 +478,46 @@ impl Discovery {
         store.update(cx, |s, _| s.hold_saves());
         let started = Instant::now();
         let (mut event, mut applied, mut finished) = (Some(first), 0, false);
+        let mut place_ended = false;
         while let Some(now) = event.take() {
             if matches!(now, ScanEvent::Finished) {
                 finished = true;
                 break;
             }
+            place_ended |= matches!(now, ScanEvent::PlaceDone { .. });
             self.take_in(now, cx);
             applied += 1;
             if applied < TURN_EVENTS && (applied < TURN_FEWEST || started.elapsed() < TURN_TIME) {
                 event = next();
             }
         }
-        store.update(cx, |s, cx| s.release_saves(cx));
-        cx.emit(DiscoveryEvent::Changed);
-        cx.notify();
+        let waiting = store.update(cx, |s, _| s.keep_saves());
         if finished {
             self.apply(ScanEvent::Finished, cx);
+        } else if !waiting || place_ended {
+            self.flush(cx);
+        } else if self.batch.is_none() {
+            // Nothing is announced or drawn until then.
+            self.batch = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BATCH).await;
+                _ = this.update(cx, |this, cx| this.flush(cx));
+            }));
+        }
+    }
+
+    /// Saves and announces what a scan has found since the last time.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.write_batch(cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    fn write_batch(&mut self, cx: &mut Context<Self>) {
+        self.batch = None;
+        ProfileStore::global(cx).update(cx, |s, cx| s.release_saves(cx));
+        // After the profiles they speak of.
+        if std::mem::take(&mut self.brought_unsaved) {
+            self.save_state();
         }
     }
 
@@ -778,6 +825,7 @@ impl Discovery {
         self.progress.now = None;
         self.progress.finished_at = Some(SystemTime::now());
         self.scanned_once = true;
+        self.write_batch(cx);
         self.save_state();
         for id in std::mem::take(&mut self.later) {
             self.fresh.remove(&id);
@@ -792,7 +840,8 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Saves `candidate` to the profile store at once: a new found profile,
+    /// Puts `candidate` in the profile store (written with its batch,
+    /// [`BATCH`]): a new found profile,
     /// or its places merged into the saved profile with the same target
     /// (phase 15, decision 15: `same_target`, so an edited host still
     /// matches). A profile the user made keeps its settings; the place, its
@@ -806,7 +855,7 @@ impl Discovery {
             self.progress.found += 1;
         }
         let store = ProfileStore::global(cx);
-        let existing = store.read(cx).profiles().iter().find(|p| found::same_target(p, &candidate.profile)).cloned();
+        let existing = store.read(cx).first_with_target(&candidate.profile).cloned();
         let id = match existing {
             // The user's own: "Already saved · also in SQL Developer".
             Some(mut p) if p.origin.is_none() => {
@@ -1488,8 +1537,8 @@ mod tests {
     }
 
     /// The user's report: the first key waited half a second behind a scan.
-    /// A burst is applied a turn at a time, each announced once, and a key
-    /// pressed meanwhile is handled with most of the burst still to come.
+    /// A burst is applied a turn at a time, and a key pressed meanwhile is
+    /// handled with most of the burst still to come.
     #[gpui_kit::test]
     fn a_burst_is_applied_in_turns_and_a_key_gets_in_between(cx: &mut TestAppContext) {
         let store = cx.update(|cx| crate::profiles::install(cx, None));
@@ -1524,7 +1573,45 @@ mod tests {
             assert_eq!(store.read(cx).profiles().len(), 200, "nothing lost");
         });
         let changes = changes.get();
-        assert!((200 / TURN_EVENTS..=200 / TURN_FEWEST + 1).contains(&changes), "one announcement a turn: {changes}");
+        assert!((1..=2).contains(&changes), "a burst is announced in one batch, not a turn each: {changes}");
+    }
+
+    /// A scan's finds are announced at the end of a place, and at least
+    /// every second.
+    #[gpui_kit::test]
+    fn finds_are_saved_in_batches(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = changes.clone();
+        cx.update(|cx| {
+            cx.subscribe(&store, move |_, e: &ProfileEvent, _| counted.set(counted.get() + usize::from(*e == ProfileEvent::Changed))).detach();
+        });
+        let (mut send, events) = futures::channel::mpsc::unbounded();
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.hold_sign_ins(true);
+                d.begin_simulated(cx);
+                d.scan = Some(Discovery::follow(events, cx));
+            })
+        });
+        let found = |host: &str| send.unbounded_send(ScanEvent::Found(candidate(host))).expect("followed");
+        let pass = |cx: &mut TestAppContext, time: Duration| {
+            cx.executor().advance_clock(time);
+            cx.run_until_parked();
+        };
+        found("a.example.com");
+        pass(cx, TURN_PAUSE);
+        found("b.example.com");
+        pass(cx, TURN_PAUSE);
+        assert_eq!(changes.get(), 0, "still waiting");
+        cx.update(|cx| assert_eq!(store.read(cx).profiles().len(), 2, "but kept"));
+        pass(cx, BATCH);
+        assert_eq!(changes.get(), 1, "a second at the longest");
+        found("c.example.com");
+        send.unbounded_send(ScanEvent::PlaceDone { place: "dbeaver", found: 1, note: None }).expect("followed");
+        pass(cx, TURN_PAUSE);
+        assert_eq!(changes.get(), 2, "or at its place's end");
     }
 
     /// Stop between turns keeps everything that was announced.
