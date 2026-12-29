@@ -82,9 +82,15 @@ impl Shared {
 
     /// One cancel request for `target` through the control lane; a lane
     /// reopened on the way publishes the new capabilities.
-    pub(crate) async fn cancel_with(&self, target: &control::Target, tracer: &Tracer) -> Result<(), control::CancelError> {
+    /// `still`: see [`control::ControlLane::cancel`].
+    pub(crate) async fn cancel_with(
+        &self,
+        target: &control::Target,
+        tracer: &Tracer,
+        still: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), control::CancelError> {
         let to = self.lane_target();
-        let r = self.control.cancel(target, &to, tracer).await;
+        let r = self.control.cancel(target, &to, tracer, still).await;
         let path = self.control.path();
         let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.pool_limit() };
         self.set_capabilities(caps);
@@ -108,7 +114,8 @@ impl Shared {
 
     /// An early-stopped fetch's cancel (errors are logged by the lane).
     pub(crate) async fn cancel_target(&self, target: &control::Target, tracer: &Tracer) {
-        let _ = self.cancel_with(target, tracer).await;
+        // Awaited inside the fetch it stops: that statement is still the one.
+        let _ = self.cancel_with(target, tracer, &|| true).await;
     }
 
     /// Records a user statement's run in History (queued; written in the

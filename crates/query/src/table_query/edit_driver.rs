@@ -816,6 +816,12 @@ impl ResultsControls {
         true
     }
 
+    /// Whether a COMMIT is on its way: at the server, or going as soon as the
+    /// statement before it answers.
+    pub(crate) fn is_committing_edits(&self) -> bool {
+        self.edits.journal.is_committing()
+    }
+
     /// Whether a COMMIT or ROLLBACK of the grid's is at the server.
     pub(crate) fn is_ending_edits(&self) -> bool {
         self.edits.ending.is_some()

@@ -463,6 +463,9 @@ struct Running {
     /// The connection can't cancel: Cancel is off, Esc does nothing.
     cancel_off: bool,
     cancelling: bool,
+    /// Oracle's break went unanswered long enough that another Stop ends the
+    /// wait.
+    stop_again: bool,
     /// The query connection the tab holds for the run: until it ends, and
     /// through a confirmation it comes back with (the run is sent again on
     /// the same connection, whose transaction must stay the tab's).

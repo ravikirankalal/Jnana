@@ -162,7 +162,8 @@ fn a_reconnect_nothing_answers_ends_at_its_limit() {
         ice.freeze();
         let started = Instant::now();
         let again = within(20, "reconnect", s1.reconnect_staged(|_, _| {})).await;
-        limits::RECONNECT.set(Duration::from_secs(30));
+        // Back to the sum of the steps.
+        limits::RECONNECT.set(Duration::ZERO);
         let e = again.expect_err("no answer");
         assert_eq!(e.kind, ConnectErrorKind::Timeout, "{e}");
         assert!(started.elapsed() < Duration::from_secs(10));

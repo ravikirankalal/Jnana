@@ -151,7 +151,7 @@ impl Workspace {
         // Whoever takes it goes on to the end: the last ROLLBACK's answer, or
         // the clock.
         let turn = Rc::new(Cell::new(Some(asking)));
-        if self.every_query_tab().iter().any(|t| t.read(cx).has_unapplied_edits(cx)) {
+        if self.every_query_tab().iter().any(|t| Self::rolls_back_on_quit(t, cx)) {
             // One clock for every grid together.
             let wait = cx.background_executor().timer(jnana_db::limits::QUIT_ROLLBACK.get());
             let clock = turn.clone();
@@ -169,7 +169,7 @@ impl Workspace {
     /// Rolls back one grid after another, then finishes, unless the clock has.
     fn roll_back_grids(&mut self, turn: Rc<Cell<Option<Rc<()>>>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asking) = turn.take() else { return };
-        let edited = self.every_query_tab().into_iter().find(|t| t.read(cx).has_unapplied_edits(cx));
+        let edited = self.every_query_tab().into_iter().find(|t| Self::rolls_back_on_quit(t, cx));
         let Some(tab) = edited else {
             self.finish_leaving(asking, window, cx);
             return;
@@ -179,6 +179,13 @@ impl Workspace {
         tab.update(cx, |tab, cx| {
             tab.roll_back_edits_then(move |window, cx| _ = me.update(cx, |this, cx| this.roll_back_grids(turn, window, cx)), window, cx)
         });
+    }
+
+    /// Whether quitting rolls `tab`'s grid changes back. Not one whose COMMIT
+    /// is under way: the question said its outcome will be unknown.
+    fn rolls_back_on_quit(tab: &Entity<QueryTab>, cx: &App) -> bool {
+        let t = tab.read(cx);
+        t.has_unapplied_edits(cx) && !t.is_committing_edits(cx)
     }
 
     fn finish_leaving(&mut self, asking: Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
@@ -262,6 +269,11 @@ impl Workspace {
         for tab in self.every_query_tab() {
             let t = tab.read(cx);
             if !t.has_unapplied_edits(cx) {
+                continue;
+            }
+            // Its COMMIT can't be taken back: nothing is said to roll back.
+            if t.is_committing_edits(cx) {
+                ends.push((format!("A commit is still under way, in {}", t.title()), "Whether it goes through will be unknown."));
                 continue;
             }
             let (ran, kept) = t.uncommitted_changes(cx);

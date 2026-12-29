@@ -19,6 +19,12 @@ impl QueryTab {
         self.results_ui.read(cx).has_pending_changes(cx)
     }
 
+    /// Whether a COMMIT of the grid's changes is under way: it can't be
+    /// taken back.
+    pub fn is_committing_edits(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).is_committing_edits()
+    }
+
     /// The grid's changes: run in its open transaction, and kept unrun.
     pub fn uncommitted_changes(&self, cx: &App) -> (usize, usize) {
         self.results_ui.read(cx).uncommitted_changes()

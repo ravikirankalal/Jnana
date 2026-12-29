@@ -254,10 +254,11 @@ impl QueryTab {
             }
             return;
         };
-        if running.cancelling {
+        if running.cancelling && !running.stop_again {
             return;
         }
         let Some(canceller) = running.handle.as_ref().map(RunHandle::canceller) else { return };
+        let again = std::mem::take(&mut running.stop_again);
         running.cancelling = true;
         let request = jnana_ui::on_tokio(cx, async move { canceller.cancel_by(by).await });
         cx.spawn(async move |this, cx| {
@@ -281,6 +282,42 @@ impl QueryTab {
             });
         })
         .detach();
+        if !again {
+            self.offer_to_stop_again(cx);
+        }
         cx.notify();
+    }
+
+    /// Oracle's break says nothing of whether it arrived, and nothing is cut
+    /// off by itself (a big rollback takes long): after a while the user is
+    /// told that Stop again stops waiting.
+    fn offer_to_stop_again(&mut self, cx: &mut Context<Self>) {
+        let breaks = self
+            .connection(cx)
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).capabilities(id))
+            .is_some_and(|c| c.cancel == CancelPath::Break);
+        if !breaks {
+            return;
+        }
+        let asked = self.cancel_requests;
+        let wait = cx.background_executor().timer(jnana_db::limits::BREAK_ANSWER.get());
+        cx.spawn(async move |this, cx| {
+            wait.await;
+            _ = this.update(cx, |this, cx| {
+                // The same run, still unanswered, and not stopped since.
+                if this.cancel_requests == asked
+                    && let Some(running) = this.running.as_mut().filter(|r| r.cancelling)
+                {
+                    running.stop_again = true;
+                    this.messages.push(Message::new(
+                        Tone::Info,
+                        "The server hasn’t answered the cancel; it may still be rolling back. Esc again stops waiting.",
+                        None,
+                    ));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

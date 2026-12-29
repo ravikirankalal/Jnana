@@ -409,6 +409,7 @@ impl QueryTab {
             stop,
             cancel_off,
             cancelling: false,
+            stop_again: false,
             lease,
             _task: task,
             _ticker: ticker,

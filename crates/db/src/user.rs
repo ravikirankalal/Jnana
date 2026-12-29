@@ -858,6 +858,10 @@ impl UserSession {
             Some(Ok(Exec::Affected(n))) => StreamOutcome::Affected(n),
             Some(Ok(Exec::Error(e))) => StreamOutcome::Error(e),
             Some(Err(e)) => StreamOutcome::Error(format!("{e:#}")),
+            // Oracle's break went out and nothing answered it.
+            None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
+                StreamOutcome::Error(cancel_unanswered_message(&self.profile().display_name()))
+            }
             None => StreamOutcome::Error(cancel_unreached_message(&self.profile().display_name())),
         };
         // MySQL's SLEEP answers 1 when interrupted, with no error: a read that
@@ -1464,7 +1468,16 @@ const MYSQL_TIMED_OUT: &str = "ERROR 3024 (HY000): Query execution was interrupt
 /// stopped and the session's connection closed. Its outcome is unknown.
 pub(crate) fn cancel_unreached_message(name: &str) -> String {
     format!(
-        "Stopped waiting: the cancel could not reach {name}, so the connection was closed. \
+        "Stopped waiting: the cancel couldn’t reach {name}, so the connection was closed. \
+         The statement may or may not have run; check before you run it again."
+    )
+}
+
+/// A statement whose break the server never answered, and the user stopped
+/// waiting. Its outcome is unknown.
+fn cancel_unanswered_message(name: &str) -> String {
+    format!(
+        "Stopped waiting: {name} didn’t answer the cancel, so the connection was closed. \
          The statement may or may not have run; check before you run it again."
     )
 }

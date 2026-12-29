@@ -148,6 +148,15 @@ impl UserSession {
 
     async fn switch_schema(&self, schema: &str, pin: bool) -> Result<()> {
         let _lock = self.run_lock.lock().await;
+        // A lost session is brought back first, under the reconnect's own
+        // limit: the switch's limit is for the switch.
+        self.notice_cut();
+        if !self.actor.usable() && self.profile().reconnect == ReconnectMode::Automatic {
+            let said = self.recover().await;
+            if !self.actor.usable() {
+                anyhow::bail!(said);
+            }
+        }
         let stmt = self.schema_switch_sql(schema);
         // Built from the user's pick: generated SQL, through the gate (a
         // refusal is the error).

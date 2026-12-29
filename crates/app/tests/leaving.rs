@@ -54,6 +54,22 @@ fn a_rollback_nothing_answers_holds_quitting_for_three_seconds_only(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn a_commit_under_way_is_not_said_to_roll_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let db = unapplied_edit(&ui, cx);
+    db.hold();
+    let tab = ui.front(cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    ui.press(cx, "secondary-q");
+    assert!(warned(&ui, cx) && !quitting(cx));
+    ui.click(cx, "quit-warning-primary");
+    assert!(quitting(cx), "nothing to wait for: the question said the outcome will be unknown");
+    assert_eq!(db.calls().last().map(String::as_str), Some("commit"), "no roll back behind a commit");
+}
+
+#[gpui_kit::test]
 fn with_nothing_at_stake_it_quits_without_asking(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.press(cx, "secondary-q");

@@ -53,6 +53,8 @@ pub(crate) struct RunState {
     /// cleared once the server took the request, brought forward to now
     /// when it could not be delivered. See [`RunShared::stop_wanted`].
     stop_at: Option<(RunId, std::time::Instant)>,
+    /// When Oracle's break for `RunId` went out.
+    broke: Option<(RunId, std::time::Instant)>,
 }
 
 impl RunState {
@@ -160,6 +162,28 @@ impl RunState {
         }
     }
 
+    /// Oracle's break for `run` went out: nothing says it arrived, so the
+    /// wait stays, and a second Stop may end it after
+    /// [`crate::limits::BREAK_ANSWER`].
+    pub(crate) fn break_sent(&mut self, run: RunId, at: std::time::Instant) {
+        self.broke = Some((run, at));
+    }
+
+    /// A second Stop at `now`: a break for the statement on the server has
+    /// gone unanswered long enough to stop waiting.
+    pub(crate) fn second_stop(&mut self, now: std::time::Instant) -> bool {
+        let Some((run, at)) = self.broke.filter(|(r, _)| self.running == Some(*r)) else { return false };
+        let due = now >= at + crate::limits::BREAK_ANSWER.get();
+        if due {
+            self.stop_by(run, now);
+        }
+        due
+    }
+
+    pub(crate) fn broke(&self, run: RunId) -> bool {
+        self.broke.is_some_and(|(r, _)| r == run)
+    }
+
     /// When to stop waiting for `run`, if ever.
     pub(crate) fn stop_time(&self, run: RunId) -> Option<std::time::Instant> {
         self.stop_at.filter(|(r, _)| *r == run && !self.finished).map(|(_, t)| t)
@@ -238,7 +262,13 @@ impl RunShared {
         self.stop_by(run, std::time::Instant::now() + CANCEL_DELIVERY);
         let r = session.cancel_running(run).await;
         match &r {
-            Ok(()) => self.stop_not_needed(run),
+            Ok(()) => {
+                self.stop_not_needed(run);
+                // Oracle's break: `Ok` says only that the bytes went out.
+                if session.cancels_by_break() {
+                    self.state.lock().break_sent(run, std::time::Instant::now());
+                }
+            }
             Err(CancelError::Failed(_) | CancelError::Unavailable(_)) => self.stop_by(run, std::time::Instant::now()),
             Err(_) => {}
         }
@@ -273,6 +303,11 @@ impl RunShared {
 
     pub(crate) fn may_send(&self) -> bool {
         self.state.lock().may_send()
+    }
+
+    /// See [`RunState::broke`].
+    pub(crate) fn broke(&self, run: RunId) -> bool {
+        self.state.lock().broke(run)
     }
 
     /// Whether a cancel of statement `run` was asked for (by anyone) and not
@@ -512,8 +547,16 @@ impl RunCancel {
             }
             match s.cancel(true, by) {
                 Some(run) => run,
-                // Already requested for this statement.
-                None => return Ok(()),
+                // Already requested for this statement. A second Stop ends
+                // the wait for a break nothing answered.
+                None => {
+                    let ended = s.second_stop(std::time::Instant::now());
+                    drop(s);
+                    if ended {
+                        self.shared.stop.notify_waiters();
+                    }
+                    return Ok(());
+                }
             }
         };
         let r = self.shared.deliver_cancel(&session, run).await;

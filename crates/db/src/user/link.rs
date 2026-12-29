@@ -52,7 +52,14 @@ impl UserSession {
             return r.map_err(CancelError::Failed);
         }
         let target = self.address.read().clone();
-        self.shared.cancel_with(&target, &self.tracer).await
+        // Looked at again right before it goes: a lane reopened on the way
+        // takes long enough for the next statement to be on the session.
+        self.shared.cancel_with(&target, &self.tracer, &|| self.actor.is_running(run)).await
+    }
+
+    /// Whether a cancel is Oracle's break on the session's own socket.
+    pub(crate) fn cancels_by_break(&self) -> bool {
+        self.shared.control.path() == CancelPath::Break
     }
 
     pub(super) fn canceller(&self) -> Canceller {
@@ -199,11 +206,27 @@ impl UserSession {
         Ok(())
     }
 
-    /// How long a reconnect may take. The profile's Session setup SQL has its
-    /// own time on top: a connection that opened must be able to reopen.
+    /// How long a reconnect may take: every step's own limit added up, so a
+    /// connection that opened can always reopen ([`limits::RECONNECT`]).
     fn reconnect_limit(&self) -> Duration {
-        let own = if self.profile().session_sql.trim().is_empty() { Duration::ZERO } else { limits::SETUP_SQL.get() };
-        limits::RECONNECT.get() + own
+        let set = limits::RECONNECT.get();
+        if !set.is_zero() {
+            return set;
+        }
+        let p = self.profile();
+        // Reach, TLS and Sign in; over SSH each hop and the forward too.
+        let mut sum = crate::connect::REACH_TIMEOUT + crate::connect::TLS_TIMEOUT + crate::connect::SIGN_IN_TIMEOUT;
+        if let Some(ssh) = &p.ssh {
+            sum += crate::ssh::HOP_TIMEOUT * (ssh.hops().len() as u32 + 1);
+        }
+        let own = safety::session_sql(p).len();
+        if own > 0 {
+            sum += limits::SETUP_SQL.get();
+        }
+        // Jnana's own statements: the settings and their checks, `sql_mode`,
+        // the schema read and DBMS_OUTPUT.
+        let jnana = safety::setup_statements(p, false).len() - own + safety::safety_checks(p, "").len() + 3;
+        sum + limits::SESSION_STEP.get() * jnana as u32
     }
 
     /// The reconnect that did not finish within its limit.

@@ -14,7 +14,7 @@ pub const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Limit for signing in and opening the database.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Limit for the TLS step.
-const TLS_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const TLS_TIMEOUT: Duration = Duration::from_secs(15);
 /// A name lookup that took this long is said beside the Reach step.
 const SLOW_LOOKUP: Duration = Duration::from_secs(1);
 

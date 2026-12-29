@@ -57,9 +57,16 @@ pub static SESSION_STEP: Limit = Limit::secs(20);
 /// rightly take a while.
 pub static SETUP_SQL: Limit = Limit::secs(30);
 
-/// A whole reconnect, plus [`SETUP_SQL`] when the profile has Session setup
-/// SQL. It holds the lock every other session's reconnect and open wait for.
-pub static RECONNECT: Limit = Limit::secs(30);
+/// A whole reconnect. It holds the lock every other session's reconnect and
+/// open wait for. Zero: the sum of the steps' own limits for the profile (so
+/// that whatever connects can reconnect); tests set it shorter.
+pub static RECONNECT: Limit = Limit::secs(0);
+
+/// How long after Oracle's break a second Stop may end the wait. A break
+/// that arrives is answered at once, but the rollback of a big statement can
+/// take long, so nothing is cut off by itself; sending the break says nothing
+/// about its arriving.
+pub static BREAK_ANSWER: Limit = Limit::secs(30);
 
 /// The ROLLBACK of a session being closed. Closing its socket rolls back too.
 pub static CLOSE_ROLLBACK: Limit = Limit::secs(2);

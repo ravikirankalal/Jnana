@@ -341,7 +341,18 @@ impl ControlLane {
     /// Sends one cancel request for `target`, logged as Internal. A
     /// `LaneFailed` lane is reopened once first (`to`); on success the
     /// caller publishes the new capabilities.
-    pub(crate) async fn cancel(&self, target: &Target, to: &LaneTarget, tracer: &Tracer) -> Result<Sent, CancelError> {
+    ///
+    /// `still` is asked right before the request goes: a reopen, or a wait
+    /// for the lane, can outlast the statement, and the request names only
+    /// its session, so it would stop the next one. No server here takes a
+    /// cancel of one named statement.
+    pub(crate) async fn cancel(
+        &self,
+        target: &Target,
+        to: &LaneTarget,
+        tracer: &Tracer,
+        still: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Sent, CancelError> {
         let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let mut reopened = false;
         match self.path() {
@@ -385,6 +396,9 @@ impl ControlLane {
         }
         let started = Instant::now();
         let mut conn = self.conn.lock().await;
+        if !still() {
+            return Err(CancelError::NotRunning);
+        }
         let (r, dead) = match conn.as_mut() {
             Some(c) => match tokio::time::timeout(LANE_IO, c.execute(&sql)).await {
                 // A refusal on a healthy lane keeps it; a dead one is dropped.

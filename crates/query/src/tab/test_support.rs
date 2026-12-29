@@ -87,6 +87,7 @@ impl QueryTab {
             stop: self.stop_id(),
             cancel_off,
             cancelling: false,
+            stop_again: false,
             lease: None,
             _task: Task::ready(()),
             _ticker: Task::ready(()),
