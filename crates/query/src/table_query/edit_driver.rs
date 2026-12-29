@@ -942,9 +942,11 @@ impl ResultsControls {
 
     /// Run the kept changes again. After a lost COMMIT it asks first.
     pub fn run_edits_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::CommitUnknown) {
+        if let Some(stop) = self.edits.journal.stop().filter(|s| s.cause == StopCause::CommitUnknown) {
+            let cut = jnana_db::commit_cut_by(&stop.words);
             let me = cx.entity().downgrade();
             edit_leave::open_run_again(
+                cut,
                 move |_, cx| _ = me.update(cx, |this, cx| this.run_again_now(true, cx)),
                 window,
                 cx,

@@ -247,6 +247,22 @@ pub(crate) const COMMIT_UNKNOWN: &str =
 pub(crate) const COMMIT_STOP_CLOSED: &str =
     "Outcome unknown. Stop closed the connection while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
 
+/// What cut off a COMMIT whose outcome is unknown, told from the words it
+/// came back in: the person's Stop, which closes the connection, or the link
+/// itself. Every surface takes its reason from here, so that none says the
+/// connection dropped when Stop closed it.
+pub fn commit_cut_by(error: &str) -> &'static str {
+    let by_stop = ["Stop closed the connection", "Stopped waiting:", "Whether the COMMIT went through is unknown."]
+        .iter()
+        .any(|told| error.contains(told));
+    if by_stop { "Stop closed the connection" } else { "The connection dropped" }
+}
+
+/// The "Outcome unknown" words for a COMMIT that came back with `error`.
+pub(crate) fn unknown_commit_words(error: &str) -> &'static str {
+    if commit_cut_by(error) == "The connection dropped" { COMMIT_UNKNOWN } else { COMMIT_STOP_CLOSED }
+}
+
 /// A COMMIT that failed with nothing to say whether the server saved it.
 pub(crate) const COMMIT_UNSURE: &str =
     "The commit failed, and whether it was saved is unknown: check the data before you redo any of it.";
@@ -259,7 +275,7 @@ pub struct CommitUnknown(pub String);
 impl std::fmt::Display for CommitUnknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let said = self.0.contains(COMMIT_UNKNOWN) || self.0.contains(COMMIT_STOP_CLOSED);
-        if said { f.write_str(&self.0) } else { write!(f, "{COMMIT_UNKNOWN}\n{}", self.0) }
+        if said { f.write_str(&self.0) } else { write!(f, "{}\n{}", unknown_commit_words(&self.0), self.0) }
     }
 }
 

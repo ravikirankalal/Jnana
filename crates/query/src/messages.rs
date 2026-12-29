@@ -134,9 +134,10 @@ pub fn for_refusal(r: &Refusal) -> Message {
 }
 
 /// The Messages entry of a statement that was running when the connection
-/// dropped. `in_flight`, once the session said what it was: undone with its
-/// transaction, or unknown. `reconnected`: Jnana opened a fresh session.
-pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option<(usize, u64)>, reconnected: bool) -> Message {
+/// closed. `cut`: what closed it ([`jnana_db::commit_cut_by`]). `in_flight`,
+/// once the session said what it was: undone with its transaction, or
+/// unknown. `reconnected`: Jnana opened a fresh session.
+pub fn for_unknown(stmt: &str, cut: &str, in_flight: Option<&InFlight>, lost_writes: Option<(usize, u64)>, reconnected: bool) -> Message {
     let verb = verb(stmt);
     let since = if reconnected { " Jnana reconnected; nothing has run since." } else { "" };
     let mut m = match in_flight {
@@ -149,7 +150,7 @@ pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option
             };
             let mut m = Message::new(Tone::Muted, format!("Rolled back with transaction {txn}"), None);
             m.detail = Some(Detail {
-                title: "The connection dropped while this statement ran.".into(),
+                title: format!("{cut} while this statement ran."),
                 body: format!("It ran inside transaction {txn}, which the server rolled back, so it has no effect.{tail}"),
             });
             m
@@ -157,7 +158,7 @@ pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option
         _ if verb == "COMMIT" => {
             let mut m = Message::new(Tone::Unknown, "Outcome unknown", None);
             m.detail = Some(Detail {
-                title: "The connection dropped while COMMIT ran.".into(),
+                title: format!("{cut} while COMMIT ran."),
                 body: "The transaction may or may not be committed. Check the data before you redo any of it.".into(),
             });
             m
@@ -165,7 +166,7 @@ pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option
         _ => {
             let mut m = Message::new(Tone::Unknown, "Outcome unknown", None);
             m.detail = Some(Detail {
-                title: "The connection dropped while this statement ran.".into(),
+                title: format!("{cut} while this statement ran."),
                 body: format!("It may or may not have changed data. Check before you run it again.{since}"),
             });
             m
@@ -318,7 +319,7 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
         StreamOutcome::Error(e) => {
             Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())).with_problem(Problem::Failed)
         }
-        StreamOutcome::Unknown(_) => for_unknown(&r.sql, None, None, false),
+        StreamOutcome::Unknown(e) => for_unknown(&r.sql, jnana_db::commit_cut_by(e), None, None, false),
     }
 }
 
@@ -465,16 +466,21 @@ mod tests {
         assert_eq!((m.tone, m.title.as_str()), (Tone::Unknown, "Outcome unknown"));
         assert_eq!(m.detail.as_ref().unwrap().title, "The connection dropped while this statement ran.");
         assert!(m.copy_sql);
-        let m = for_unknown("update t set a = 1", None, None, true);
+        let dropped = "The connection dropped";
+        let m = for_unknown("update t set a = 1", dropped, None, None, true);
         assert_eq!(
             m.detail.unwrap().body,
             "It may or may not have changed data. Check before you run it again. Jnana reconnected; nothing has run since."
         );
-        let m = for_unknown("COMMIT", None, None, true);
+        let m = for_unknown("COMMIT", dropped, None, None, true);
         assert_eq!(m.detail.unwrap().title, "The connection dropped while COMMIT ran.");
+        // Stop closed it: said so, from the words the layer below gave.
+        let stopped = jnana_db::commit_cut_by("Stopped waiting: shop didn’t answer the cancel, so the connection was closed.");
+        let m = for_unknown("COMMIT", stopped, None, None, false);
+        assert_eq!(m.detail.unwrap().title, "Stop closed the connection while COMMIT ran.");
         let txn = jnana_db::TxnId::for_test(7);
         let rolled = InFlight::RolledBack { statement: "update t set a = 1".into(), txn };
-        let m = for_unknown("update t set a = 1", Some(&rolled), Some((3, 42)), true);
+        let m = for_unknown("update t set a = 1", dropped, Some(&rolled), Some((3, 42)), true);
         assert_eq!((m.tone, m.title.as_str()), (Tone::Muted, "Rolled back with transaction 7"));
         assert_eq!(
             m.detail.unwrap().body,

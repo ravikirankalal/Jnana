@@ -402,7 +402,10 @@ impl QueryTab {
             .find(|m| matches!(m.tone, Tone::Unknown | Tone::Muted) && m.sql.as_deref() == Some(stmt))
         {
             let at = m.at;
-            *m = messages::for_unknown(stmt, Some(in_flight), writes, reconnected);
+            // The session doesn't say what closed it: the entry's own words,
+            // which came from the run, stay.
+            let cut = jnana_db::commit_cut_by(m.detail.as_ref().map_or("", |d| d.title.as_str()));
+            *m = messages::for_unknown(stmt, cut, Some(in_flight), writes, reconnected);
             m.at = at;
         }
     }

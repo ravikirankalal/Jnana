@@ -9,7 +9,7 @@ use std::net::TcpListener;
 
 use jnana_db::console::{AfterLoad, after_failed_load};
 use jnana_db::error::{SERVER_CLOSED, is_closed_connection};
-use jnana_db::{ActivityLog, ConnectError, Connection, ConnectionProfile, Engine, TlsMode};
+use jnana_db::{ActivityLog, CommitUnknown, ConnectError, Connection, ConnectionProfile, Engine, TlsMode, commit_cut_by};
 
 /// A server that greets every connection with `reply` and closes it. With
 /// `speaks_first` it doesn't wait to be asked.
@@ -96,6 +96,27 @@ fn a_closed_connection_is_said_plainly_and_the_drivers_words_are_details() {
         assert!(is_closed_connection(raw), "{raw}");
     }
     assert!(!is_closed_connection("ERROR 42601: syntax error at or near \"early eof\""), "the server answered");
+}
+
+/// The reason every surface gives for a COMMIT whose outcome is unknown:
+/// Stop when Stop closed the connection, else the drop.
+#[test]
+fn an_unknown_commit_says_what_cut_it_off() {
+    for stop in [
+        "Stopped waiting: shop didn’t answer the cancel, so the connection was closed.",
+        "Stopped waiting: the cancel couldn’t reach shop, so the connection was closed.",
+        "The connection was closed. Whether the COMMIT went through is unknown.",
+        "Outcome unknown. Stop closed the connection while COMMIT ran: check the data.",
+    ] {
+        assert_eq!(commit_cut_by(stop), "Stop closed the connection", "{stop}");
+    }
+    for dropped in ["early eof", "ORA-03113: end-of-file on communication channel", ""] {
+        assert_eq!(commit_cut_by(dropped), "The connection dropped", "{dropped}");
+    }
+    let said = CommitUnknown("Stopped waiting: shop didn’t answer the cancel.".into()).to_string();
+    assert!(said.starts_with("Outcome unknown. Stop closed the connection while COMMIT ran"), "{said}");
+    let said = CommitUnknown("early eof".into()).to_string();
+    assert!(said.starts_with("Outcome unknown. The connection dropped while COMMIT ran"), "{said}");
 }
 
 #[test]

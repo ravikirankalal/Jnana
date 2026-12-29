@@ -80,11 +80,12 @@ pub(super) fn open(question: Question, on_choice: impl Fn(Choice, &mut Window, &
     });
 }
 
-/// "Run these again?" after a COMMIT whose outcome never came.
-pub(super) fn open_run_again(on_run: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+/// "Run these again?" after a COMMIT whose outcome never came; `cut`: what
+/// cut it off ([`jnana_db::commit_cut_by`]).
+pub(super) fn open_run_again(cut: &str, on_run: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
     let on_run = Rc::new(on_run);
     let title = SharedString::from("Run these changes again?");
-    let body = SharedString::from("The connection dropped during COMMIT, so they may be in the database already. Running them again would apply them twice.");
+    let body = SharedString::from(format!("{cut} during COMMIT, so they may be in the database already. Running them again would apply them twice."));
     let width = rems(30.).to_pixels(window.rem_size());
     let asked = jnana_ui::ask_question(title.clone(), cx);
     window.open_dialog(cx, move |dialog, _, _| {

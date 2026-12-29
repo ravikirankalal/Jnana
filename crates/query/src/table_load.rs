@@ -80,7 +80,10 @@ pub fn load_problem(table: &str, messages: &[Message]) -> Option<LoadProblem> {
             },
             Some(Problem::Lost) => LoadProblem {
                 kind: LoadProblemKind::Lost,
-                title: "The connection was lost".into(),
+                title: match jnana_db::commit_cut_by(m.detail.as_ref().map_or("", |d| d.title.as_str())) {
+                    "Stop closed the connection" => "Stop closed the connection".into(),
+                    _ => "The connection was lost".into(),
+                },
                 line: format!("{table} didn’t load · {}", at(m)),
                 error: body(m).or_else(|| Some(m.title.clone())),
             },

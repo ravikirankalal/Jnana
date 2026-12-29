@@ -52,7 +52,7 @@ use crate::run::{RUN, RunDone, RunHandle, RunShared};
 use crate::session::{self, Epoch, Link, RollbackCause, SessionEvents, SessionSnapshot, TxnError, TxnId};
 use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
-    APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
+    APPROVED, AppliedEdits, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
     RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNLISTED, UNRECORDED, gate, in_flight_of, limits, safety, sql,
 };
