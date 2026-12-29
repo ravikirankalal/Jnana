@@ -143,7 +143,7 @@ fn installed_clients(o: &ScanOptions) -> Vec<(&'static str, PathBuf)> {
             ("Sequel Ace", "Sequel Ace.app"),
         ];
         let folders = [PathBuf::from("/Applications"), h.join("Applications")];
-        names.iter().flat_map(|(name, app)| folders.iter().map(|f| (*name, f.join(app)))).collect()
+        names.iter().flat_map(|(name, app)| folders.iter().map(move |f| (*name, f.join(app)))).collect()
     } else if cfg!(windows) {
         vec![
             ("TablePlus", h.join("AppData/Roaming/com.tinyapp.TablePlus")),

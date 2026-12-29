@@ -306,7 +306,7 @@ impl ResultsGrid {
         {
             self.sorts_done += 1;
         }
-        sorted(&self.cells, &self.columns, Arc::make_mut(&mut self.order), Some((col, sort)));
+        sorted(&self.cells, &self.columns, Arc::make_mut(&mut self.order).as_mut_slice(), Some((col, sort)));
         self.added_last();
     }
 

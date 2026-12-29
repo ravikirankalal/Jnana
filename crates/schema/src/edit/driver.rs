@@ -118,7 +118,7 @@ impl EditSchemaTab {
             question: self.applying.guard_open.then(|| self.question(cx).map(|q| q.question.to_string())).flatten(),
             blocked: self.blocked(cx),
             applying: self.is_applying(),
-            said: self.applying.said.as_ref().map(|(_, words)| words.clone()),
+            said: self.applying.said.as_ref().map(|(_, words)| words.to_string()),
             reviewed: self.panel_shown,
         }
     }

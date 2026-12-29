@@ -318,7 +318,7 @@ impl QueryTab {
         let options = self.copy_options();
         let write = move || {
             let text = rows.render(format, &options);
-            (text, Self::copied_words(&rows, format), rows.len())
+            (text, Self::words_of_copy(&rows, format), rows.len())
         };
         self.copy_work = None;
         let put = |this: &mut Self, (text, words, _): (String, String, usize), cx: &mut Context<Self>| {
@@ -334,7 +334,7 @@ impl QueryTab {
         }));
     }
 
-    fn copied_words(rows: &ResultRows, format: TextFormat) -> String {
+    fn words_of_copy(rows: &ResultRows, format: TextFormat) -> String {
         let count = rows.written(format);
         let told = rows.not_shown(format).map(|told| format!(" · {told}")).unwrap_or_default();
         format!(

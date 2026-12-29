@@ -45,7 +45,7 @@ pub(super) struct Opened {
     from: SharedString,
     pub(super) grid: Entity<TableState<ResultsGrid>>,
     find: Entity<FindBar>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl QueryTab {

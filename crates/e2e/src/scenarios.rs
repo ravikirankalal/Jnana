@@ -278,6 +278,6 @@ fn table(ctx: &mut Ctx) -> Step {
     let before = long["grid"]["fetched_rows"].as_u64().unwrap_or(0);
     let more = ctx.call("grid_action", json!({ "query": long["query"], "action": "load_more", "rows": 1 }))?;
     let after = more["grid"]["fetched_rows"].as_u64().unwrap_or(0);
-    expect(after > before, format!("more than {before} rows"), after.to_string())?;
+    expect(after > before, &format!("more than {before} rows"), after)?;
     Ok(())
 }
