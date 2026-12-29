@@ -93,9 +93,13 @@ pub trait Dialect: Send + Sync + 'static {
         // what the gate says.
         // The word as written: `first_keyword` answers a CTE with its main
         // verb, which hid `WITH … SELECT … INTO` behind `SELECT`.
-        let leading = crate::safety::words_by(stmt, self.lex_rules()).into_iter().next();
-        let may_hide =
-            matches!(leading.as_deref(), Some("SET" | "WITH" | "SELECT" | "TABLE" | "VALUES" | "EXPLAIN" | "DESCRIBE" | "DESC"));
+        let words = crate::safety::words_by(stmt, self.lex_rules());
+        let leading = words.first().map(String::as_str);
+        // MariaDB's `ANALYZE UPDATE`, `ANALYZE FORMAT=JSON DELETE` run it.
+        let analyzes_a_write =
+            leading == Some("ANALYZE") && words.iter().any(|w| matches!(w.as_str(), "UPDATE" | "DELETE" | "INSERT" | "REPLACE"));
+        let may_hide = analyzes_a_write
+            || matches!(leading, Some("SET" | "WITH" | "SELECT" | "TABLE" | "VALUES" | "EXPLAIN" | "DESCRIBE" | "DESC"));
         match (kind, may_hide.then(|| self.classify(stmt))) {
             (StatementKind::Read, Some(crate::StatementClass::Write)) => StatementKind::Write,
             (StatementKind::Read, Some(crate::StatementClass::Ddl)) => StatementKind::Ddl,

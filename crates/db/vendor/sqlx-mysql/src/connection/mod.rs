@@ -56,7 +56,9 @@ pub(crate) struct MySqlConnectionInner {
 }
 
 impl MySqlConnection {
-    pub(crate) fn in_transaction(&self) -> bool {
+    /// jnana: public, the server's own word (the status of the last OK or
+    /// EOF packet) on whether a transaction is open.
+    pub fn in_transaction(&self) -> bool {
         self.inner
             .status_flags
             .intersects(Status::SERVER_STATUS_IN_TRANS)

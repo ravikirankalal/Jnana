@@ -243,6 +243,10 @@ pub struct StatementResult {
 pub(crate) const COMMIT_UNKNOWN: &str =
     "Outcome unknown. The connection dropped while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
 
+/// The same when it was the user's Stop that closed the connection.
+pub(crate) const COMMIT_STOP_CLOSED: &str =
+    "Outcome unknown. Stop closed the connection while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
+
 /// A COMMIT that failed with nothing to say whether the server saved it.
 pub(crate) const COMMIT_UNSURE: &str =
     "The commit failed, and whether it was saved is unknown: check the data before you redo any of it.";
@@ -254,7 +258,8 @@ pub struct CommitUnknown(pub String);
 
 impl std::fmt::Display for CommitUnknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0.contains(COMMIT_UNKNOWN) { f.write_str(&self.0) } else { write!(f, "{COMMIT_UNKNOWN}\n{}", self.0) }
+        let said = self.0.contains(COMMIT_UNKNOWN) || self.0.contains(COMMIT_STOP_CLOSED);
+        if said { f.write_str(&self.0) } else { write!(f, "{COMMIT_UNKNOWN}\n{}", self.0) }
     }
 }
 

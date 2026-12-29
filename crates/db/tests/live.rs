@@ -2246,6 +2246,79 @@ fn live_mysql_read_only_and_confirm_commits() {
     });
 }
 
+/// Statements that commit by themselves and then fail, each after an UPDATE
+/// in an open transaction: what Jnana shows of the transaction is what the
+/// server holds. A syntax error commits nothing.
+#[test]
+fn live_mysql_a_failed_statement_that_commits_is_told() {
+    if !enabled() {
+        return;
+    }
+    const FAILING: &[&str] = &[
+        "ALTER TABLE jnana_fc ADD v int",
+        "ALTER TABLE jnana_fc_none ADD w int",
+        "ALTER TABLE jnana_fc DROP COLUMN none",
+        "ALTER TABLE jnana_fc ADD UNIQUE KEY (same)",
+        "CREATE TABLE jnana_fc (id int)",
+        "CREATE TABLE jnana_fc_x (id int, id int)",
+        "CREATE INDEX i ON jnana_fc (none)",
+        "CREATE VIEW jnana_fc AS SELECT 1",
+        "DROP TABLE jnana_fc_none",
+        "DROP INDEX none ON jnana_fc",
+        "DROP VIEW jnana_fc_none",
+        "DROP PROCEDURE jnana_fc_none",
+        "DROP TRIGGER jnana_fc_none",
+        "TRUNCATE TABLE jnana_fc_none",
+        "RENAME TABLE jnana_fc_none TO jnana_fc_other",
+        "GRANT SELECT ON jnana_fc_none TO CURRENT_USER",
+        "LOCK TABLES jnana_fc_none READ",
+        "CREATE TRIGGER jnana_fc_t BEFORE INSERT ON jnana_fc_none FOR EACH ROW SET @a = 1",
+        "ANALYZE TABLE jnana_fc_none, jnana_fc_none",
+        "ALTER VIEW jnana_fc_none AS SELECT 1",
+        "ALTER TABLE jnana_fc ENGINE = none_such",
+    ];
+    block_on(async {
+        let admin = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        let mut wrong = Vec::new();
+        for statement in FAILING.iter().copied().chain(["ALTER TABLE jnana_fc ADD ,,,"]) {
+            apply(&admin, "DROP TABLE IF EXISTS jnana_fc").await;
+            apply(&admin, "CREATE TABLE jnana_fc (id int PRIMARY KEY, v int, same int)").await;
+            apply(&admin, "INSERT INTO jnana_fc VALUES (1, 1, 7), (2, 2, 7)").await;
+            one(&conn, "UPDATE jnana_fc SET v = 100 WHERE id = 1", 10).await;
+            assert!(conn.snapshot().txn.is_some(), "{statement}");
+            let gated = step(statement, conn.run_script(statement, 10, RunRequest::default())).await;
+            let results = match gated {
+                Gated::Ran(results) => results,
+                Gated::NeedsConfirmation(c) => step(statement, conn.run_script(statement, 10, RunRequest::with_token(Some(c.token)))).await.ran().expect("ran"),
+                Gated::Refused(r) => panic!("{statement}: {r}"),
+            };
+            let saved = count(&admin, "SELECT v FROM jnana_fc WHERE id = 1").await == "100";
+            let open = conn.snapshot().txn.map(|t| t.id);
+            // The server ignores a statement that only warns.
+            let failed = matches!(results[0].outcome, Outcome::Error(_));
+            if saved && open.is_some() {
+                wrong.push(format!("{statement}: committed, still shown open ({:?})", results[0].outcome));
+            }
+            if !saved && open.is_none() {
+                wrong.push(format!("{statement}: not saved, shown ended ({:?})", results[0].outcome));
+            }
+            if failed && saved && !error(&results[0]).contains("The earlier changes were committed when this statement began") {
+                wrong.push(format!("{statement}: {}", error(&results[0])));
+            }
+            if let Some(t) = open {
+                step("rollback", conn.rollback(t)).await.expect("rollback");
+            }
+        }
+        step("close", conn.close()).await;
+        apply(&admin, "DROP TABLE IF EXISTS jnana_fc").await;
+        step("close", admin.close()).await;
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    });
+}
+
 /// Live 9 Dec: `SELECT note::varchar2(10) FROM …` on Oracle ran for 120 s
 /// until stopped: `:varchar2` was taken for a bind with no value, and the
 /// server waited for it. Neither a `::` cast nor a typed `:name` with no

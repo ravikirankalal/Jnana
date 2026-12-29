@@ -283,6 +283,34 @@ impl UserSession {
         result.map_err(|e| anyhow::anyhow!(e))
     }
 
+    /// MySQL, MariaDB: whether a transaction is open on this session, by the
+    /// status of the server's last OK or EOF packet. An error packet carries
+    /// none, so `after_error` sends a `DO 0` for one first (it needs no
+    /// privilege and touches nothing). `None` when it couldn't be told.
+    pub(super) async fn server_flag(&self, after_error: bool) -> Option<bool> {
+        if !self.actor.usable() {
+            return None;
+        }
+        if after_error {
+            let started = Instant::now();
+            let answer = match self.own_exec("DO 0", 1).await {
+                Some((Ok(Exec::Error(e)), _)) => Err(e),
+                Some((Ok(_), _)) => Ok("done".to_string()),
+                Some((Err(e), _)) => Err(format!("{e:#}")),
+                None => Err(no_answer()),
+            };
+            let answered = answer.is_ok();
+            self.tracer.record(Origin::Internal, "DO 0", started, answer);
+            if !answered {
+                return None;
+            }
+        }
+        match &*self.backend() {
+            SessionBackend::MySql(b) => b.in_transaction().await,
+            _ => None,
+        }
+    }
+
     /// Asks the server whether a transaction is open on this session, and
     /// whether it wrote (phase 14n), with [`session::ServerTxn::query`] on
     /// the same connection. Sent straight to the backend: it is never

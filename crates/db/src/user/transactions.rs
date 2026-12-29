@@ -161,7 +161,16 @@ impl UserSession {
         let r = self.exec_end(txn, end, origin).await;
         match r.outcome {
             StreamOutcome::Unknown(e) if matches!(end, session::TxnEnd::Commit) => {
-                Err(TxnError::Failed(if e.starts_with(crate::results::COMMIT_UNSURE) { e } else { COMMIT_UNKNOWN.into() }))
+                // Jnana's own words for a wait it ended at the user's Stop:
+                // the connection didn't drop, Stop closed it.
+                let by_stop = e.starts_with("Stopped waiting:") || e.contains("Whether the COMMIT went through is unknown.");
+                Err(TxnError::Failed(if e.starts_with(crate::results::COMMIT_UNSURE) {
+                    e
+                } else if by_stop {
+                    crate::results::COMMIT_STOP_CLOSED.into()
+                } else {
+                    COMMIT_UNKNOWN.into()
+                }))
             }
             StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(TxnError::Failed(e)),
             _ if r.end_gone => Err(TxnError::Gone),

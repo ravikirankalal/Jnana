@@ -316,6 +316,8 @@ fn a_statement_judged_a_write_is_not_labelled_a_read() {
         (Engine::MySql, "SET STATEMENT max_statement_time = 1 FOR DELETE FROM t"),
         (Engine::Postgres, "WITH x AS (SELECT 1) SELECT * INTO copy FROM x"),
         (Engine::Postgres, "EXPLAIN ANALYZE EXECUTE stmt"),
+        (Engine::MySql, "ANALYZE UPDATE t SET a = 1"),
+        (Engine::MySql, "ANALYZE FORMAT=JSON DELETE FROM t"),
     ] {
         assert_eq!(engine.dialect().statement_kind(sql), StatementKind::Write, "{sql}");
     }

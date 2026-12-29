@@ -1001,6 +1001,15 @@ impl UserSession {
                 outcome = StreamOutcome::Error(MYSQL_INTERRUPTED.into());
             }
         }
+        // A wait the statement's time limit ended: the limit is named.
+        if edit_limit.is_none()
+            && timer_fired.load(Ordering::SeqCst)
+            && let Some(limit) = self.profile().statement_timeout
+            && let StreamOutcome::Error(e) = &mut outcome
+        {
+            // After the server's words: what it is is read from their start.
+            *e = format!("{e}\nThe statement timeout of {} s ran out.", limit.as_secs());
+        }
         // Jnana's own break, not the user's Stop: said so.
         if let Some(limit) = edit_limit
             && timer_fired.load(Ordering::SeqCst)
@@ -1114,25 +1123,57 @@ impl UserSession {
                 outcome = StreamOutcome::Unknown(e.clone());
             }
         }
-        // MySQL, MariaDB: a statement that commits by itself (ALTER TABLE …)
-        // committed what was open before it began, also when it was then
-        // stopped. Its own 1317 says nothing of those changes.
-        let committed_before = engine == Engine::MySql
+        // MySQL, MariaDB: an error says nothing of the transaction, and a
+        // statement that commits by itself (ALTER TABLE …) has committed
+        // what was open also when it then failed or was stopped. So after
+        // any error with changes open, the server is asked, and believed.
+        let held_changes = held.is_some_and(|(writes, uncounted)| writes > 0 || uncounted);
+        let asked = if engine == Engine::MySql
             && !lost
-            && held.is_some_and(|(writes, uncounted)| writes > 0 || uncounted)
-            && !is_commit_of(stmt, purpose)
-            && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens)
-            && matches!(&outcome, StreamOutcome::Error(e) if stopped_statement(e));
-        if committed_before && let StreamOutcome::Error(e) = &mut outcome {
-            e.push('\n');
-            e.push_str(COMMITTED_BEFORE);
+            && failed
+            && held_changes
+            && commit_failed.is_none()
+            && purpose == session::Purpose::Statement
+        {
+            Some(self.server_flag(true).await)
+        } else {
+            None
+        };
+        // What became of those changes, where the transaction is gone and
+        // the error didn't roll it back itself.
+        let mut gone = None;
+        if let (Some(open), StreamOutcome::Error(e)) = (asked, &mut outcome)
+            && open != Some(true)
+        {
+            let commits_itself = matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
+            gone = match open {
+                Some(false) if commits_itself => Some(Gone::Committed),
+                Some(false) if sql::server_rolled_back(engine, e) => None,
+                Some(false) => Some(Gone::Unsure),
+                _ => Some(Gone::Unanswered),
+            };
+            let said = match gone {
+                Some(Gone::Committed) => Some(committed_before_words(stopped_statement(e))),
+                Some(Gone::Unsure) => Some("The server says no transaction is open after this error: check what was saved.".to_string()),
+                Some(Gone::Unanswered) => Some("Whether the earlier changes were committed is unknown.".to_string()),
+                None => None,
+            };
+            if let Some(said) = said {
+                e.push('\n');
+                e.push_str(&said);
+            }
         }
         // Phase 14n: what the server says about the transaction now. Not
-        // after a failed COMMIT: "none open" would read as committed.
-        let server = if lost || commit_failed.is_some() || committed_before || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
+        // after a failed COMMIT: "none open" would read as committed. MySQL
+        // and MariaDB say it in every answer that isn't an error.
+        let server = if lost || commit_failed.is_some() || gone.is_some() || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
+            None
+        } else if engine != Engine::MySql {
+            self.server_txn().await
+        } else if failed {
             None
         } else {
-            self.server_txn().await
+            self.server_flag(false).await.map(|open| if open { session::ServerTxn::Open { wrote: false } } else { session::ServerTxn::None })
         };
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
@@ -1140,8 +1181,9 @@ impl UserSession {
             // As typed, when the console wrapped it (a bind-variable block).
             None => input.typed.unwrap_or(stmt).trim().to_string(),
         };
+        // The server's answer outranks what the error's words suggest.
         let server_rolled_back = commit_failed == Some(CommitVerdict::RolledBack)
-            || (commit_failed.is_none()
+            || (commit_failed.is_none() && asked != Some(Some(true)) && gone.is_none()
                 && matches!(&outcome, StreamOutcome::Error(e)
                     if !lost && (sql::server_rolled_back(engine, e)
                         // MySQL's 1317 and 3100 speak of a COMMIT only.
@@ -1174,8 +1216,22 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
-        if committed_before {
-            self.actor.apply(session::Input::CommittedBefore);
+        match gone {
+            Some(Gone::Committed) => {
+                self.actor.apply(session::Input::CommittedBefore);
+            }
+            // Never told as rolled back, nor left open to be "rolled back".
+            Some(Gone::Unsure | Gone::Unanswered) => {
+                self.actor.apply(session::Input::CommitUnknown { statement: stmt.trim().to_string() });
+                // It may still hold them: the next COMMIT must not save them.
+                if gone == Some(Gone::Unanswered)
+                    && let StreamOutcome::Error(e) = &mut outcome
+                {
+                    e.push('\n');
+                    e.push_str(self.close_after_unknown(epoch).await);
+                }
+            }
+            None => {}
         }
         if commit_failed == Some(CommitVerdict::Unknown) {
             self.actor.apply(session::Input::CommitUnknown { statement: stmt.trim().to_string() });
@@ -1204,7 +1260,7 @@ impl UserSession {
         }
         // What the statement did to a transaction that its own words and the
         // server's answer don't say (MySQL, MariaDB, Oracle).
-        if !lost && !server_rolled_back && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {
+        if !lost && !server_rolled_back && gone.is_none() && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {
             let verb = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
             let ends = matches!(step, session::TxnStep::Commits | session::TxnStep::RollsBack);
             let what = |writes: usize, uncounted: bool| match writes {
@@ -1693,9 +1749,23 @@ fn stopped_statement(error: &str) -> bool {
     error.starts_with("ERROR 1317 ") || error.starts_with("ERROR 3024 ") || error.starts_with("ERROR 1969 ")
 }
 
-/// A statement that commits by itself, stopped: what came before it is saved.
-const COMMITTED_BEFORE: &str =
-    "The earlier changes were committed when this statement began; the statement itself was stopped.";
+/// A statement that commits by itself, stopped or failed: what came before
+/// it is saved.
+fn committed_before_words(stopped: bool) -> String {
+    let how = if stopped { "was stopped" } else { "failed" };
+    format!("The earlier changes were committed when this statement began; the statement itself {how}.")
+}
+
+/// What became of the open changes of a transaction the server, asked after
+/// an error, no longer has (or couldn't be asked about).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gone {
+    Committed,
+    /// No transaction, and nothing says whether it was saved.
+    Unsure,
+    /// The server didn't answer the question.
+    Unanswered,
+}
 
 /// A COMMIT that was stopped and rolled back.
 const COMMIT_STOPPED: &str = "The commit was stopped; the server rolled the changes back.";
