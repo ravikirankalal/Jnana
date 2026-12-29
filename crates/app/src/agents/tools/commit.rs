@@ -257,7 +257,7 @@ pub(in crate::agents) fn terminal_question(tab: &Entity<TerminalTab>, sql: &str,
     let engine = t.engine();
     let registry = ConnectionRegistry::global(cx).read(cx);
     let mode = jnana_db::gate::Mode::of(registry.profile(t.connection())?);
-    let state = match t.session_key().and_then(|k| registry.txn(k)) {
+    let mut state = match t.session_key().and_then(|k| registry.txn(k)) {
         Some(x) => jnana_db::gate::GateState {
             epoch: x.epoch,
             txn: Some(x.id),
@@ -266,6 +266,12 @@ pub(in crate::agents) fn terminal_question(tab: &Entity<TerminalTab>, sql: &str,
         },
         None => jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST),
     };
+    // Judged as the run will judge it.
+    state.settings = t
+        .session_key()
+        .or_else(|| registry.primary(t.connection()))
+        .and_then(|k| registry.user_session(k))
+        .and_then(|s| s.server_settings());
     let statements = jnana_db::sql::split_statements(sql, engine);
     crate::agents::file_tools::first_confirm(&statements, engine, mode, jnana_db::gate::prefs(), state).map(|(_, r)| r)
 }

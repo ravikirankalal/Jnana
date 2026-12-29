@@ -99,6 +99,7 @@ fn fields_a_save_would_drop_are_copied_first() {
     let prefs = store.load_preferences().expect("it reads");
     store.save_preferences(&prefs).expect("saved");
     assert_eq!(read(&copy), newer);
+    assert_eq!(files::news_of(&path), None, "it was read: nothing to tell");
 
     std::fs::write(&path, newer.to_string()).expect("written again");
     store.save_preferences(&prefs).expect("saved");

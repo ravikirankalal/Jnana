@@ -283,7 +283,7 @@ impl QueryTab {
     fn shown_rows(&self, with_cell: bool, cx: &App) -> Option<(ResultRows, Vec<usize>, BTreeSet<usize>)> {
         let (table, sql, engine) = self.front_source()?;
         let state = table.read(cx);
-        let rows = state.delegate().export_rows().with_source(export_table_name(&sql, engine), engine);
+        let rows = state.delegate().export_rows().with_source(export_table_name(&sql, engine), engine).written_in(self.literal_style(cx));
         Some((rows, selected_rows(state, with_cell), state.delegate().struck_rows()))
     }
 
@@ -485,7 +485,8 @@ impl QueryTab {
             return;
         }
         let grid = table.read(cx).delegate();
-        let rows = grid.export_rows().without(&grid.struck_rows()).with_source(export_table_name(&sql, engine), engine);
+        let style = self.literal_style(cx);
+        let rows = grid.export_rows().without(&grid.struck_rows()).with_source(export_table_name(&sql, engine), engine).written_in(style);
         // The file holds what is shown, so it says what isn't in the table yet.
         let uncommitted = match grid.uncommitted_rows() {
             0 => String::new(),

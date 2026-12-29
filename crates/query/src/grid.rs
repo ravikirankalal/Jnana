@@ -801,6 +801,7 @@ mod tests {
             sorts: vec![("id".into(), true)],
             limit: None,
             group: None,
+            style: Default::default(),
         };
         g.set_local_query(Some(q.clone()));
         assert_eq!((0..g.row_count()).map(|r| g.value(r, 0)).collect::<Vec<_>>(), [Some("3"), Some("2")]);
@@ -866,6 +867,7 @@ mod tests {
             sorts: vec![],
             limit: None,
             group: None,
+            style: Default::default(),
         }));
         assert_eq!(g.row_count(), 1);
         assert_eq!(limit_note(&g, false).as_deref(), Some("Stopped at the 3-row limit"));

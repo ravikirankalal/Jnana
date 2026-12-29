@@ -293,14 +293,15 @@ impl Store {
             }
         };
         // Fields a newer Jnana wrote are dropped by writing the profile
-        // back: the file is copied first.
+        // back: the file is copied first, with no notice (it was read).
         let path = self.connections_path();
         let drops = |e: &Entry| {
             e.profile.is_some()
                 && serde_json::to_vec(&e.value).is_ok_and(|v| !crate::files::keeps_every_field::<ConnectionProfile>(&v))
         };
         if crate::files::field_copy_due(&path) && entries.iter().any(drops) {
-            self.keep_copy()?;
+            let copy = crate::files::keep_beside(&path)?;
+            fs::File::create(self.dir.join(marker(&copy)))?;
             crate::files::field_copy_made(&path);
         }
         let readable: BTreeSet<Uuid> = entries.iter().filter_map(|e| e.profile.as_ref().map(|p| p.id)).collect();

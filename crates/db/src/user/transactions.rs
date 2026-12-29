@@ -177,6 +177,12 @@ impl UserSession {
         self.exec(Stmt::from(stmt), &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await
     }
 
+    /// How the server reads this session's text, when it has said: for a
+    /// check made outside a run, which must judge as the run will.
+    pub fn server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        self.backend().server_settings()
+    }
+
     /// The literal style of this session, for previews (MySQL: from
     /// `@@session.sql_mode`, read at connect).
     pub fn literal_style(&self) -> crate::engine::LiteralStyle {

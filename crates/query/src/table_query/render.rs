@@ -60,7 +60,7 @@ impl ResultsControls {
     /// dot); `last_run`: how the last run ended, when it did not come back
     /// whole, which the dot then says for the query it ran.
     pub fn render_query_block(&mut self, load_failed: bool, last_run: Option<&'static str>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sql = self.shown_sql()?;
+        let sql = self.shown_sql(cx)?;
         let pending = load_failed || self.is_query_pending();
         let current = self.query.limit;
         let me = cx.entity().downgrade();

@@ -124,7 +124,7 @@ impl QueryTab {
         use jnana_db::gate;
         let registry = ConnectionRegistry::global(cx).read(cx);
         let mode = gate::Mode::of(registry.profile(self.connection(cx)?)?);
-        let state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
+        let mut state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
             Some(t) => gate::GateState {
                 epoch: t.epoch,
                 txn: Some(t.id),
@@ -133,6 +133,8 @@ impl QueryTab {
             },
             None => gate::GateState::idle(jnana_db::Epoch::FIRST),
         };
+        // Judged as the run will judge it.
+        state.settings = self.session_key_or_primary(cx).and_then(|k| registry.user_session(k)).and_then(|s| s.server_settings());
         let prefs = gate::prefs();
         (0..statements.len()).find(|&i| matches!(gate::evaluate(mode, engine, prefs, state, gate::Source::Typed, &statements[..=i], ""), gate::Verdict::Confirm(_)))
     }

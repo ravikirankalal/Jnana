@@ -131,24 +131,22 @@ pub(crate) fn field_copy_made(path: &Path) {
 
 /// [`save`] for a JSON file holding a `T`: it is copied first also when it
 /// has fields this Jnana doesn't know, which writing it back would drop.
+/// That copy is no news: the file was read.
 pub fn save_keeping_fields<T: Serialize + DeserializeOwned>(
     path: &Path,
     write: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let due = field_copy_due(path);
-    let mut lossy = false;
-    let result = save(
-        path,
-        |old| {
-            lossy = due && serde_json::from_slice::<T>(old).is_ok() && !keeps_every_field::<T>(old);
-            serde_json::from_slice::<T>(old).is_ok() && !lossy
-        },
-        write,
-    );
-    if lossy && result.is_ok() {
-        field_copy_made(path);
-    }
-    result
+    save(path, |old| serde_json::from_slice::<T>(old).is_ok(), || {
+        if field_copy_due(path)
+            && let Ok(old) = fs::read(path)
+            && serde_json::from_slice::<T>(&old).is_ok()
+            && !keeps_every_field::<T>(&old)
+        {
+            keep_beside(path)?;
+            field_copy_made(path);
+        }
+        write()
+    })
 }
 
 /// Copies the file, byte for byte and mode 0600, to `<name>-unreadable`

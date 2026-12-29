@@ -57,6 +57,7 @@ impl TableState {
             sorts: self.sorts.clone(),
             limit: self.limit,
             group: self.group.clone(),
+            style: Default::default(),
         }
     }
 

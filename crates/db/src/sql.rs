@@ -758,15 +758,15 @@ pub fn quote_literal_standard(s: &str) -> String {
     crate::engine::single_quoted(s, false)
 }
 
-/// A SQL string literal that reads the same whatever the session's settings:
-/// for text written with no session at hand (filters, exports). With a
-/// backslash in it, PostgreSQL's is `E'…'` and MySQL's the bytes in hex.
+/// SQL string literal with no session at hand (MySQL: the server's default,
+/// backslashes doubled).
 pub fn quote_literal(s: &str, engine: Engine) -> String {
-    if engine == Engine::MySql && s.contains('\\') {
-        let hex: String = s.bytes().map(|b| format!("{b:02X}")).collect();
-        return format!("_utf8mb4 X'{hex}'");
-    }
-    engine.dialect().quote_literal(s, crate::engine::LiteralStyle::default())
+    quote_literal_in(s, engine, crate::engine::LiteralStyle::default())
+}
+
+/// [`quote_literal`] as the session of `style` reads it.
+pub fn quote_literal_in(s: &str, engine: Engine, style: crate::engine::LiteralStyle) -> String {
+    engine.dialect().quote_literal(s, style)
 }
 
 // ---------------------------------------------------------------------------

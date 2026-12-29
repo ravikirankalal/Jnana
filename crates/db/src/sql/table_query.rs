@@ -234,6 +234,8 @@ pub struct TableQuery {
     /// how many rows have it (`SELECT col, COUNT(*) AS count … GROUP BY col
     /// ORDER BY col`), ignoring the sorts. `None`: the rows themselves.
     pub group: Option<String>,
+    /// How its literals are written: the session's, set when the SQL is.
+    pub style: LiteralStyle,
 }
 
 /// Rows a table query fetches until the user picks another limit, and the
@@ -245,7 +247,14 @@ pub const LIMIT_CHOICES: [Option<usize>; 5] = [Some(100), Some(500), Some(1_000)
 
 impl Default for TableQuery {
     fn default() -> Self {
-        Self { filters: Vec::new(), any: false, sorts: Vec::new(), limit: Some(DEFAULT_TABLE_LIMIT), group: None }
+        Self {
+            filters: Vec::new(),
+            any: false,
+            sorts: Vec::new(),
+            limit: Some(DEFAULT_TABLE_LIMIT),
+            group: None,
+            style: LiteralStyle::default(),
+        }
     }
 }
 
@@ -377,19 +386,24 @@ pub fn where_clause(engine: Engine, q: &TableQuery) -> Option<String> {
     if q.filters.is_empty() {
         return None;
     }
-    let parts: Vec<String> = q.filters.iter().map(|f| condition(engine, f)).collect();
+    let parts: Vec<String> = q.filters.iter().map(|f| condition_in(engine, f, q.style)).collect();
     let joiner = if q.any { " OR " } else { " AND " };
     Some(parts.join(joiner))
 }
 
 /// One filter as SQL.
 pub fn condition(engine: Engine, f: &Filter) -> String {
+    condition_in(engine, f, LiteralStyle::default())
+}
+
+/// [`condition`] with its literals as the session of `style` reads them.
+fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
     let d = engine.dialect();
     let col = d.quote_ident(&f.column);
-    let lit = |v: &str| literal(engine, &f.type_name, Some(v));
+    let lit = |v: &str| d.literal(&f.type_name, Some(v), style);
     // LIKE patterns: case-insensitive, `!` escapes the wildcards.
     let like = |pattern: String, negate: bool| {
-        let pattern = super::quote_literal(&pattern, engine);
+        let pattern = d.quote_literal(&pattern, style);
         let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
         d.like_condition(&col, &pattern, negate, text)
     };
@@ -434,12 +448,7 @@ fn escape_like(v: &str) -> String {
 /// - everything else is a quoted string, which PostgreSQL and MySQL convert
 ///   to the column's type.
 pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
-    let written = engine.dialect().literal(type_name, value, LiteralStyle::default());
-    match value {
-        // A string with a backslash, in the form no SQL mode changes.
-        Some(v) if engine == Engine::MySql && v.contains('\\') && written.starts_with('\'') => super::quote_literal(v, engine),
-        _ => written,
-    }
+    engine.dialect().literal(type_name, value, LiteralStyle::default())
 }
 
 /// Whether `value` suits a column of type `type_name`; the message names
@@ -555,6 +564,7 @@ mod tests {
             sorts: vec![("total".into(), true)],
             limit: Some(100),
             group: None,
+            style: LiteralStyle::default(),
         }
     }
 
@@ -679,8 +689,10 @@ mod tests {
         let f = Filter::new("note", "text", FilterOp::Eq, "it's \\ here");
         assert_eq!(condition(Engine::Postgres, &f), "note = E'it''s \\\\ here'");
         let f = Filter::new("note", "varchar", FilterOp::Eq, "it's \\ here");
-        // No SQL mode reads this differently: `it's \ here` in hex.
-        assert_eq!(condition(Engine::MySql, &f), "`note` = _utf8mb4 X'69742773205C2068657265'");
+        assert_eq!(condition(Engine::MySql, &f), "`note` = 'it''s \\\\ here'");
+        // Under NO_BACKSLASH_ESCAPES the backslash stands for itself.
+        let q = TableQuery { filters: vec![f], style: LiteralStyle::from_sql_mode("NO_BACKSLASH_ESCAPES"), ..TableQuery::default() };
+        assert_eq!(where_clause(Engine::MySql, &q).as_deref(), Some("`note` = 'it''s \\ here'"));
         // A number column with something that is not a number stays a string.
         assert_eq!(literal(Engine::Postgres, "int4", Some("12")), "12");
         assert_eq!(literal(Engine::Postgres, "int4", Some("1; drop")), "'1; drop'");

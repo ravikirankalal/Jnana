@@ -137,7 +137,7 @@ impl ResultsControls {
             return;
         }
         let Some(table) = self.table.as_ref() else { return };
-        let sql = jnana_db::sql::aggregate_query(table.engine, &table.target, &self.applied, agg, &column);
+        let sql = jnana_db::sql::aggregate_query(table.engine, &table.target, &self.written(&self.applied, cx), agg, &column);
         let Some(Ok(acquire)) = self.acquire(cx) else {
             cx.default_global::<Values>().0.insert(key, Computed::Failed { full: "The connection is closed. Reconnect, then try again.".into() });
             cx.notify();

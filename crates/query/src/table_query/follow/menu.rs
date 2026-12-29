@@ -206,16 +206,17 @@ impl FollowMenu {
     /// Counts the rows of each line, one statement at a time.
     fn count(&mut self, lines: Vec<Line>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(controls) = self.controls.upgrade() else { return };
-        let (engine, tab, acquire) = {
+        let (engine, tab, style, acquire) = {
             let this = controls.read(cx);
             let Some(engine) = this.table.as_ref().map(|t| t.engine) else { return };
             let tab = this.tab.clone();
-            (engine, tab.entity_id().as_u64(), controls.update(cx, |c, cx| c.acquire(cx)))
+            let style = this.literal_style(cx);
+            (engine, tab.entity_id().as_u64(), style, controls.update(cx, |c, cx| c.acquire(cx)))
         };
         let mut work = Vec::new();
         for line in lines {
             let target = TableRef::new(line.to.target.schema().to_string(), line.to.target.name().to_string());
-            let query = TableQuery { filters: line.to.filters, ..TableQuery::default() };
+            let query = TableQuery { filters: line.to.filters, style, ..TableQuery::default() };
             let sql = jnana_db::sql::table_count_query(engine, &target, &query);
             self.counts.insert(line.label.clone(), Count::Waiting);
             work.push((line.label, sql));

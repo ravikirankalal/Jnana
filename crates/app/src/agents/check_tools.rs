@@ -254,6 +254,7 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
         None => cx.update(|cx| super::Hub::global(cx).read(cx).session_terminals_on(client, profile.id, cx).last().cloned()),
     };
     let gate = tab
+        .as_ref()
         .and_then(|tab| {
             cx.update(|cx| {
                 let key = tab.read(cx).session_key()?;
@@ -263,12 +264,22 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
                     epoch: snap.epoch,
                     txn: snap.txn.as_ref().map(|t| t.id),
                     open: snap.txn.as_ref().map(|t| (t.writes.len(), t.uncounted())),
-                    // Not the run's own: every reading is checked.
                     settings: None,
                 })
             })
         })
         .unwrap_or_else(|| jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST));
+    // Judged as the run will judge it: by the settings of the terminal's
+    // session, else of the connection's.
+    let settings = cx.update(|cx| {
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        tab.as_ref()
+            .and_then(|tab| tab.read(cx).session_key())
+            .or_else(|| registry.primary(profile.id))
+            .and_then(|k| registry.user_session(k))
+            .and_then(|s| s.server_settings())
+    });
+    let gate = jnana_db::gate::GateState { settings, ..gate };
     Ok(Rules {
         engine: profile.engine,
         mark: profile.mark(),

@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use jnana_db::sql::{quote_ident, quote_literal};
-use jnana_db::{Column, Engine, ValueKind};
+use jnana_db::sql::{quote_ident, quote_literal_in};
+use jnana_db::{Column, Engine, LiteralStyle, ValueKind};
 
 use crate::logic::{csv_field, tsv_field};
 
@@ -142,11 +142,19 @@ pub struct ResultRows {
     table: Option<String>,
     /// `None`: no engine known, standard SQL quoting.
     engine: Option<Engine>,
+    /// How the session the rows came from reads a literal.
+    style: LiteralStyle,
 }
 
 impl ResultRows {
     pub fn new(columns: Vec<Column>, cells: Arc<Vec<Option<Box<str>>>>, order: Arc<Vec<usize>>) -> Self {
-        Self { columns, cells, order, table: None, engine: None }
+        Self { columns, cells, order, table: None, engine: None, style: LiteralStyle::default() }
+    }
+
+    /// INSERTs' strings as the session of `style` reads them.
+    pub fn written_in(mut self, style: LiteralStyle) -> Self {
+        self.style = style;
+        self
     }
 
     /// The source table INSERTs target and the engine whose quoting they use.
@@ -333,7 +341,7 @@ impl ResultRows {
                     Some(engine) if matches!(col.type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") => {
                         jnana_db::sql::literal(engine, &col.type_name, v.as_deref())
                     }
-                    _ => sql_value(v.as_deref(), col.kind, engine),
+                    _ => sql_value(v.as_deref(), col.kind, engine, self.style),
                 })
                 .collect();
             format!("({})", values.join(", "))
@@ -494,7 +502,7 @@ pub fn is_json_number(s: &str) -> bool {
 
 /// A value as an SQL literal: NULL, a bare number for number columns, else a
 /// quoted string the server casts to the column's type.
-fn sql_value(value: Option<&str>, kind: ValueKind, engine: Option<Engine>) -> String {
+fn sql_value(value: Option<&str>, kind: ValueKind, engine: Option<Engine>, style: LiteralStyle) -> String {
     match value {
         None => "NULL".into(),
         Some(v) if kind == ValueKind::Number && is_sql_number(v) => v.to_string(),
@@ -502,7 +510,7 @@ fn sql_value(value: Option<&str>, kind: ValueKind, engine: Option<Engine>) -> St
             binary_literal(&binary_hex(v, engine).unwrap_or_default(), engine)
         }
         Some(v) => match engine {
-            Some(engine) => quote_literal(v, engine),
+            Some(engine) => quote_literal_in(v, engine, style),
             None => jnana_db::sql::quote_literal_standard(v),
         },
     }

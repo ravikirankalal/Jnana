@@ -257,9 +257,9 @@ impl gpui_kit::Render for ViewsMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(controls) = self.controls.upgrade() else { return gpui_kit::div().into_any_element() };
-        let (key, table, at, limit) = {
+        let (key, table, at, limit, style) = {
             let c = controls.read(cx);
-            (c.views_key(), c.table.as_ref().map(|t| (t.engine, t.target.clone())), c.view_at, c.query.limit)
+            (c.views_key(), c.table.as_ref().map(|t| (t.engine, t.target.clone())), c.view_at, c.query.limit, c.literal_style(cx))
         };
         let (Some(key), Some((engine, target))) = (key, table) else { return gpui_kit::div().into_any_element() };
         let list = views::listed(&key, cx);
@@ -270,7 +270,7 @@ impl gpui_kit::Render for ViewsMenu {
             .iter()
             .enumerate()
             .map(|(ix, view)| {
-                let sql = jnana_db::sql::table_query(engine, &target, &view.query(limit));
+                let sql = jnana_db::sql::table_query(engine, &target, &jnana_db::sql::TableQuery { style, ..view.query(limit) });
                 let me = me.clone();
                 ViewRow::new(("table-view", ix), view.summary(), sql)
                     .time(views::ago(view.shown_at, now))

@@ -123,7 +123,14 @@ impl TableView {
 
     /// The table query it shows, with `limit` (not part of a view).
     pub fn query(&self, limit: Option<usize>) -> TableQuery {
-        TableQuery { filters: self.filters.clone(), any: self.any, sorts: self.sorts.clone(), limit, group: self.group.clone() }
+        TableQuery {
+            filters: self.filters.clone(),
+            any: self.any,
+            sorts: self.sorts.clone(),
+            limit,
+            group: self.group.clone(),
+            style: Default::default(),
+        }
     }
 
     fn to_json(&self) -> Value {

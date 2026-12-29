@@ -333,7 +333,7 @@ fn read_query(tab: &Entity<QueryTab>, args: &Value, cx: &App) -> Value {
             "detail": m.detail.as_ref().map(|d| json!({ "title": d.title, "body": d.body })),
             "session_lost": m.session_lost,
         })).collect::<Vec<_>>(),
-        "filters": { "filters": filters, "any": q.any, "sorts": q.sorts, "limit": q.limit, "table_sql": controls.table_sql() },
+        "filters": { "filters": filters, "any": q.any, "sorts": q.sorts, "limit": q.limit, "table_sql": controls.table_sql(cx) },
         "edit": { "availability": edit, "on": controls.is_edit_mode() },
         // The tabs opened from Activity; "outputs" and "shown_output" stay
         // the latest run's, and "grid" is what is on screen.
@@ -371,7 +371,7 @@ fn shown_rows(tab: &Entity<QueryTab>, table: &Entity<TableState<ResultsGrid>>, a
     let source = str_arg(args, "table").map(str::to_string).or_else(|| t.table_target().map(|tt| tt.name().to_string()));
     let rows = table.read(cx).delegate().export_rows();
     match engine {
-        Some(engine) => rows.with_source(source, engine),
+        Some(engine) => rows.with_source(source, engine).written_in(t.literal_style(cx)),
         None => rows,
     }
 }

@@ -26,6 +26,15 @@ impl QueryTab {
         ConnectionRegistry::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
     }
 
+    /// How the session whose state the tab shows writes literals (MySQL: its
+    /// SQL mode); the server's default with no session.
+    pub fn literal_style(&self, cx: &App) -> jnana_db::LiteralStyle {
+        self.session_key_or_primary(cx)
+            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
+            .map(|s| s.literal_style())
+            .unwrap_or_default()
+    }
+
     /// The query connection whose state the tab shows: the one it holds,
     /// else the one its last run went to (while open), else its
     /// connection's first open one.

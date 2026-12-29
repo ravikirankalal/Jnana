@@ -130,7 +130,7 @@ impl ResultsControls {
     /// that ⌘↵, Copy SQL and Open as query are about the query shown; it says
     /// itself when it sends it ([`Self::table_run_sent`]).
     pub fn run_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sql) = self.table_sql() else { return };
+        let Some(sql) = self.table_sql(cx) else { return };
         let tab = self.tab.clone();
         let me = cx.entity_id();
         cx.notify();

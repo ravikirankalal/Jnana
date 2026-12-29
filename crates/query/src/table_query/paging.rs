@@ -98,7 +98,7 @@ impl ResultsControls {
         let stmt = shown.sql.trim().trim_end_matches(';').to_string();
         let table = self.table.clone();
         // The query the rows on show came from: the bar may say another one.
-        let query = self.applied.clone();
+        let query = self.written(&self.applied, cx);
         // What to run: the next page of the table query, or the statement
         // again with a larger row limit.
         let count_sql = match (&table, from_table) {

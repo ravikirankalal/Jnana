@@ -65,7 +65,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::sql::{DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
-use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
+use jnana_db::{Column, Engine, Gated, LiteralStyle, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::QUERY_CONTEXT;
 use jnana_ui::system::{BottomLine, Chip, Paging, Tone};
@@ -414,24 +414,44 @@ impl ResultsControls {
     }
 
     /// [`Self::table_sql`], written again only when the query has changed.
-    fn shown_sql(&mut self) -> Option<SharedString> {
+    fn shown_sql(&mut self, cx: &App) -> Option<SharedString> {
+        let query = self.written(&self.query, cx);
         let table = self.table.as_ref()?;
-        if let Some((query, sql)) = &self.sql_shown
-            && *query == self.query
+        if let Some((shown, sql)) = &self.sql_shown
+            && *shown == query
         {
             return Some(sql.clone());
         }
-        let sql = SharedString::from(jnana_db::sql::table_query(table.engine, &table.target, &self.query));
-        self.sql_shown = Some((self.query.clone(), sql.clone()));
+        let sql = SharedString::from(jnana_db::sql::table_query(table.engine, &table.target, &query));
+        self.sql_shown = Some((query, sql.clone()));
         Some(sql)
+    }
+
+    /// How the session this tab's SQL goes to writes literals. (Read from
+    /// the registry alone: the tab may be in the middle of an update.)
+    fn literal_style(&self, cx: &App) -> LiteralStyle {
+        let Some(connection) = self.connection else { return LiteralStyle::default() };
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        registry
+            .session_of(self.tab.entity_id())
+            .filter(|k| k.connection == connection)
+            .or_else(|| registry.primary(connection))
+            .and_then(|k| registry.user_session(k))
+            .map(|s| s.literal_style())
+            .unwrap_or_default()
+    }
+
+    /// `query` with its literals to be written as that session reads them.
+    fn written(&self, query: &TableQuery, cx: &App) -> TableQuery {
+        TableQuery { style: self.literal_style(cx), ..query.clone() }
     }
 
 
 
     /// The table query's SQL; `None` in a regular tab.
-    pub fn table_sql(&self) -> Option<String> {
+    pub fn table_sql(&self, cx: &App) -> Option<String> {
         let t = self.table.as_ref()?;
-        Some(jnana_db::sql::table_query(t.engine, &t.target, &self.query))
+        Some(jnana_db::sql::table_query(t.engine, &t.target, &self.written(&self.query, cx)))
     }
 
     pub fn find_bar(&self) -> &Entity<FindBar> {
@@ -459,7 +479,7 @@ impl ResultsControls {
         self.seen_query();
         self.filters_open = false;
         cx.notify();
-        self.table_sql()
+        self.table_sql(cx)
     }
 
     /// Another table of the trail takes the tab: what floats over this one
