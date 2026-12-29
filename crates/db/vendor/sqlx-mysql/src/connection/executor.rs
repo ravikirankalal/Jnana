@@ -226,7 +226,10 @@ impl MySqlConnection {
                 loop {
                     let packet = self.inner.stream.recv_packet().await?;
 
-                    if packet[0] == 0xfe {
+                    // jnana: a row whose first column is 16 MiB or more starts
+                    // with 0xFE too (its 8-byte length); such a packet is
+                    // 0xFFFFFF bytes or longer, the closing one never is.
+                    if packet[0] == 0xfe && packet.len() < 0xFF_FF_FF {
                         let (rows_affected, last_insert_id, status, warnings) = if packet.len() < 9 { // jnana: + warnings
                             // EOF packet
                             let eof = packet.eof(self.inner.stream.capabilities)?;

@@ -15,6 +15,18 @@ use crate::error::Result;
 use crate::row::Value;
 use crate::statement::Statement;
 
+/// jnana patch 43: how many times longer a UTF-8 value's announced size may
+/// be taken as in the database's character set (python-oracledb's
+/// `expansion_ratio`, by its charset ids).
+fn expansion(charset_id: u16) -> u32 {
+    match charset_id {
+        860 | 861 | 863 => 4,
+        830 | 833 | 835 | 837 | 842 | 853 | 864 | 871 => 3,
+        829 | 832 | 838 | 840 | 845 | 846 | 850 | 852 | 862 | 865 | 866 | 867 | 868 | 992 => 2,
+        _ => 1,
+    }
+}
+
 /// Options for statement execution
 #[derive(Debug, Clone, Default)]
 pub struct ExecuteOptions {
@@ -585,24 +597,9 @@ impl<'a> ExecuteMessage<'a> {
             None => return Ok(()), // No values to write
         };
 
-        let num_params = first_row.len();
-
-        // Calculate max buffer sizes across all rows for each column
-        let mut max_sizes: Vec<u32> = vec![0; num_params];
-        for row in &self.batch_bind_values {
-            for (col_idx, value) in row.iter().enumerate() {
-                let size = match value {
-                    Value::String(s) => s.len() as u32,
-                    Value::Bytes(b) => b.len() as u32,
-                    Value::Json(json) => serde_json::to_string(json).map(|s| s.len() as u32).unwrap_or(100),
-                    Value::Vector(vec) => (vec.dimensions() * 8) as u32, // Estimate: 8 bytes per dimension max
-                    _ => 0, // Fixed-size types don't need max calculation
-                };
-                if size > max_sizes[col_idx] {
-                    max_sizes[col_idx] = size;
-                }
-            }
-        }
+        let max_sizes = self.max_sizes();
+        // jnana patch 43: which values go after the others in each row.
+        let mut long = Vec::with_capacity(first_row.len());
 
         // Write metadata for each bind parameter
         for (col_idx, value) in first_row.iter().enumerate() {
@@ -629,6 +626,7 @@ impl<'a> ExecuteMessage<'a> {
                 // Infer from value
                 self.infer_bind_metadata(value, max_sizes[col_idx])
             };
+            long.push(self.is_long(oracle_type, buffer_size, caps));
 
             // Write bind metadata (oraub8 format per Python reference)
             buf.write_u8(oracle_type as u8)?;           // Data type (byte 0)
@@ -688,12 +686,57 @@ impl<'a> ExecuteMessage<'a> {
             // Each row is prefixed with a ROW_DATA marker
             for row in &self.batch_bind_values {
                 buf.write_u8(MessageType::RowData as u8)?;
-                for value in row {
+                self.write_bind_row(buf, row, &long)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The largest value of each bind, in bytes, across the rows.
+    fn max_sizes(&self) -> Vec<u32> {
+        let mut max_sizes: Vec<u32> = vec![0; self.batch_bind_values.first().map_or(0, Vec::len)];
+        for row in &self.batch_bind_values {
+            for (size_of, value) in max_sizes.iter_mut().zip(row) {
+                let size = match value {
+                    Value::String(s) => s.len() as u32,
+                    Value::Bytes(b) => b.len() as u32,
+                    Value::Json(json) => serde_json::to_string(json).map(|s| s.len() as u32).unwrap_or(100),
+                    Value::Vector(vec) => (vec.dimensions() * 8) as u32, // Estimate: 8 bytes per dimension max
+                    _ => 0, // Fixed-size types don't need max calculation
+                };
+                *size_of = (*size_of).max(size);
+            }
+        }
+        max_sizes
+    }
+
+    /// jnana patch 43: whether the server takes a bind of this type and
+    /// announced size as a LONG, whose value it reads after the row's others
+    /// (python-oracledb's `Capabilities.is_long` and
+    /// `_write_bind_params_row`). Not in PL/SQL.
+    fn is_long(&self, oracle_type: OracleType, buffer_size: u32, caps: &Capabilities) -> bool {
+        if self.statement.is_plsql() {
+            return false;
+        }
+        let size = match oracle_type {
+            OracleType::Varchar | OracleType::Char => buffer_size.saturating_mul(expansion(caps.charset_id)),
+            OracleType::Raw => buffer_size,
+            _ => return false,
+        };
+        size > caps.max_string_size
+    }
+
+    /// One row's values: those that aren't LONG in their order, then the
+    /// LONG ones in theirs.
+    fn write_bind_row(&self, buf: &mut WriteBuffer, row: &[Value], long: &[bool]) -> Result<()> {
+        for after in [false, true] {
+            for (i, value) in row.iter().enumerate() {
+                if long.get(i).copied().unwrap_or(false) == after {
                     self.write_bind_value(buf, value)?;
                 }
             }
         }
-
         Ok(())
     }
 
@@ -781,31 +824,13 @@ impl<'a> ExecuteMessage<'a> {
                 buf.write_u8(encoded.len() as u8)?;
                 buf.write_bytes(&encoded)?;
             }
-            Value::String(s) => {
-                let bytes = s.as_bytes();
-                if bytes.is_empty() {
-                    buf.write_u8(0)?; // Empty string = NULL in Oracle
-                } else if bytes.len() <= 252 {
-                    buf.write_u8(bytes.len() as u8)?;
-                    buf.write_bytes(bytes)?;
-                } else {
-                    buf.write_u8(254)?; // Long form indicator
-                    buf.write_ub4(bytes.len() as u32)?;
-                    buf.write_bytes(bytes)?;
-                }
-            }
-            Value::Bytes(b) => {
-                if b.is_empty() {
-                    buf.write_u8(0)?;
-                } else if b.len() <= 252 {
-                    buf.write_u8(b.len() as u8)?;
-                    buf.write_bytes(b)?;
-                } else {
-                    buf.write_u8(254)?;
-                    buf.write_ub4(b.len() as u32)?;
-                    buf.write_bytes(b)?;
-                }
-            }
+            // jnana patch 43: over 252 bytes a value goes in chunks, each
+            // with its length, closed by a chunk of none. It was written as
+            // one chunk and not closed: the server read what followed as
+            // the next chunk's length, or waited for one. (An empty string
+            // is NULL in Oracle: length 0.)
+            Value::String(s) => buf.write_bytes_with_length(Some(s.as_bytes()))?,
+            Value::Bytes(b) => buf.write_bytes_with_length(Some(b))?,
             Value::Boolean(b) => {
                 // Oracle Boolean encoding: escape char + value
                 // false = 0x02 0x00, true = 0x02 0x01, null = 0xC0 0x01
@@ -1129,11 +1154,20 @@ impl<'a> ExecuteMessage<'a> {
         // For reexecute, we don't write metadata (cursor already knows the types),
         // just ROW_DATA marker + values for each row
         if self.has_bind_values() {
+            let long: Vec<bool> = match self.batch_bind_values.first() {
+                Some(first) => first
+                    .iter()
+                    .zip(self.max_sizes())
+                    .map(|(value, size)| {
+                        let (oracle_type, buffer_size, ..) = self.infer_bind_metadata(value, size);
+                        self.is_long(oracle_type, buffer_size, caps)
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
             for row in &self.batch_bind_values {
                 buf.write_u8(MessageType::RowData as u8)?;
-                for value in row {
-                    self.write_bind_value(buf, value)?;
-                }
+                self.write_bind_row(buf, row, &long)?;
             }
         }
 
@@ -1188,6 +1222,41 @@ mod tests {
         // Check packet header
         assert!(packet.len() > PACKET_HEADER_SIZE);
         assert_eq!(packet[4], PacketType::Data as u8);
+    }
+
+    /// jnana patch 43. Up to 252 bytes: the length, then the bytes. Over
+    /// that: 254, chunks of at most 32767 bytes each led by its length (a
+    /// ub4: its own width, then big-endian), and a chunk of none.
+    #[test]
+    fn a_long_bind_value_goes_in_closed_chunks() {
+        let stmt = Statement::new("SELECT * FROM dual");
+        let msg = ExecuteMessage::new(&stmt, ExecuteOptions::for_query(1));
+        let written = |value: Value| {
+            let mut buf = WriteBuffer::new();
+            msg.write_bind_value(&mut buf, &value).unwrap();
+            buf.freeze().to_vec()
+        };
+        let chunk = |len: &[u8], bytes: usize| [len, &vec![b'x'; bytes]].concat();
+        assert_eq!(written(Value::String("x".repeat(252))), chunk(&[252], 252));
+        assert_eq!(written(Value::String("x".repeat(253))), [chunk(&[254, 1, 253], 253), vec![0]].concat());
+        assert_eq!(
+            written(Value::Bytes(vec![b'x'; 40_000])),
+            [chunk(&[254, 2, 0x7F, 0xFF], 32_767), chunk(&[2, 0x1C, 0x41], 7_233), vec![0]].concat()
+        );
+        assert_eq!(written(Value::String(String::new())), [0]);
+    }
+
+    /// jnana patch 43. A value announced over the server's longest string
+    /// (4000 bytes unless it says 32767) is written after the row's others.
+    #[test]
+    fn a_long_bind_value_is_written_after_the_others() {
+        let stmt = Statement::new("UPDATE t SET a = :1, b = :2 WHERE id = :3");
+        let mut msg = ExecuteMessage::new(&stmt, ExecuteOptions::for_dml(false));
+        msg.set_bind_values(vec![Value::String("y".repeat(5000)), Value::String("x".into()), Value::String("7".into())]);
+        let packet = msg.build_request(&Capabilities::new()).unwrap();
+        // ROW_DATA, `b`, `id`, then `a`: 5000 is 0x1388.
+        let row = [&[MessageType::RowData as u8, 1, b'x', 1, b'7', 254, 2, 0x13, 0x88][..], &vec![b'y'; 5000], &[0]].concat();
+        assert!(packet.ends_with(&row));
     }
 
     #[test]
