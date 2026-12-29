@@ -81,13 +81,10 @@ fn error_position(message: &str, sql: &str) -> Option<usize> {
     Some(sql[..at].chars().count() + 1)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    crate::bytes_text("0x", bytes)
-}
-
 /// One cell as text (`None`: NULL): a BIT as its number; bytes that are not
-/// text (binary strings, GEOMETRY, VECTOR) as hex.
-fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
+/// text (binary strings, GEOMETRY, VECTOR) as hex, up to `max`.
+fn cell(row: &MySqlRow, i: usize, max: crate::ValueMax) -> Result<Option<Box<str>>> {
+    let hex = |bytes: &[u8]| crate::bytes_text("0x", bytes, max);
     let raw = row.try_get_raw(i)?;
     // The raw bytes of these can happen to read as text.
     let type_info = raw.type_info();
@@ -305,7 +302,8 @@ impl MySession {
                         *truncated = true;
                     } else {
                         for i in 0..n {
-                            cells.push(sink.budget().hold(&columns[i], cell(&row, i)?));
+                            let max = sink.budget().max();
+                            cells.push(sink.budget().hold(&columns[i], cell(&row, i, max)?));
                         }
                     }
                 }
@@ -324,8 +322,9 @@ impl MySession {
                         sink.flush().await;
                         continue;
                     }
+                    let max = sink.budget().max();
                     for i in 0..ncols {
-                        sink.push(cell(&row, i)?);
+                        sink.push(cell(&row, i, max)?);
                     }
                     sink.end_row().await;
                 }

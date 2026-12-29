@@ -5137,6 +5137,12 @@ impl Connection {
         offset: u64,
         amount: u64,
     ) -> Result<LobData> {
+        let data = self.read_lob_raw(locator, offset, amount).await?;
+        Ok(Self::lob_data(locator, data))
+    }
+
+    /// One read of a LOB, as the bytes the server sent.
+    async fn read_lob_raw(&self, locator: &LobLocator, offset: u64, amount: u64) -> Result<Vec<u8>> {
         let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
@@ -5174,7 +5180,7 @@ impl Connection {
     }
 
     /// Parse LOB read response
-    fn parse_lob_read_response(&self, payload: &[u8], locator: &LobLocator) -> Result<LobData> {
+    fn parse_lob_read_response(&self, payload: &[u8], locator: &LobLocator) -> Result<Vec<u8>> {
         use crate::buffer::ReadBuffer;
 
         let mut buf = ReadBuffer::from_slice(payload);
@@ -5231,25 +5237,45 @@ impl Connection {
             }
         }
 
-        // Convert to appropriate type based on LOB type
-        match lob_data {
-            Some(data) => {
-                if locator.is_blob() || locator.is_bfile() {
-                    Ok(LobData::Bytes(bytes::Bytes::from(data)))
-                } else {
-                    // CLOB / NCLOB (jnana patch 40: NCLOB is UTF-16)
-                    Ok(LobData::String(locator.decode_text(&data)))
-                }
-            }
-            None => {
-                // Empty LOB
-                if locator.is_blob() || locator.is_bfile() {
-                    Ok(LobData::Bytes(bytes::Bytes::new()))
-                } else {
-                    Ok(LobData::String(String::new()))
-                }
-            }
+        // An empty LOB sends no data.
+        Ok(lob_data.unwrap_or_default())
+    }
+
+    /// The LOB's bytes as text or bytes, by its type.
+    fn lob_data(locator: &LobLocator, data: Vec<u8>) -> LobData {
+        if locator.is_blob() || locator.is_bfile() {
+            LobData::Bytes(bytes::Bytes::from(data))
+        } else {
+            // CLOB / NCLOB (jnana patch 40: NCLOB is UTF-16)
+            LobData::String(locator.decode_text(&data))
         }
+    }
+
+    /// jnana patch 42: the whole LOB, read `piece` units (bytes of a BLOB,
+    /// characters of a CLOB) at a time and decoded once, so that a character
+    /// two pieces share is whole. One response holding a large LOB is parsed
+    /// again for every packet of it, which grows with the square of its size.
+    pub async fn read_lob_pieces(&self, locator: &LobLocator, piece: u64) -> Result<LobData> {
+        self.ensure_ready().await?;
+        let size = locator.size();
+        let binary = locator.is_blob() || locator.is_bfile();
+        let width = if !binary && locator.uses_utf16() { 2 } else { 1 };
+        let mut data = Vec::with_capacity(usize::try_from(size.saturating_mul(width)).unwrap_or(0));
+        let mut read = 0u64;
+        while read < size {
+            let got = self.read_lob_raw(locator, read + 1, piece.clamp(1, size - read)).await?;
+            let units = if binary || width == 2 {
+                got.len() as u64 / width
+            } else {
+                String::from_utf8_lossy(&got).chars().count() as u64
+            };
+            if units == 0 {
+                return Err(Error::Protocol(format!("LOB read came back short: {read} of {size}")));
+            }
+            read += units;
+            data.extend_from_slice(&got);
+        }
+        Ok(Self::lob_data(locator, data))
     }
 
     /// Write data to a LOB

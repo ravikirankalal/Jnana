@@ -468,9 +468,15 @@ fn live_console_copy_out_leaves_nothing_out() {
         assert_eq!(copied.rows, 80);
         assert_eq!(text.len(), 80 * 1_048_577);
         assert!(!text.contains(&b'<'), "no stand-in");
-        let too_large = step("too large", copy("SELECT repeat('x', 17000000) AS big")).await;
-        let said = too_large.expect_err("a value over a cell's limit").to_string();
+        // More than a cell holds, of text and of bytes: written whole.
+        let query = "SELECT repeat('x', 17000000), decode(repeat('AB', 2000000), 'hex')";
+        let (_, text) = step("over a cell", copy(query)).await.expect("copy out").ran().expect("ran");
+        assert_eq!(text.len(), 17_000_000 + 1 + 2 + 4_000_000 + 1);
+        // More than an export writes of one value.
+        let too_large = step("too large", copy("SELECT repeat('x', 268435457) AS big")).await;
+        let said = too_large.expect_err("a value over the export's limit").to_string();
         assert!(said.starts_with("Nothing was written: column big has a value"), "{said}");
+        assert!(said.contains("256 MiB"), "{said}");
         closes_on_drop(&conn, t).await;
         conn.close().await;
     });

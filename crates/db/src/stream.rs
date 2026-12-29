@@ -350,10 +350,15 @@ impl<'a> Sink<'a> {
             return;
         }
         let cells = std::mem::take(&mut self.cells);
+        let large = self.pending >= CHUNK_TEXT;
         self.pending = 0;
         self.first_rows_after.get_or_insert_with(|| self.started.elapsed());
         self.last_flush = Instant::now();
         if tx.send(StreamEvent::Rows { stmt, cells }).await.is_err() {
+            self.receiver_gone = true;
+        } else if large && tx.reserve().await.is_err() {
+            // A large chunk: the next one is gathered only once this one has
+            // left the channel (the permit is given straight back).
             self.receiver_gone = true;
         }
     }

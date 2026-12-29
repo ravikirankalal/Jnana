@@ -2,6 +2,8 @@
 //! reading records from text and writing them back (CSV, or the tab-
 //! separated text format of psql and MySQL).
 
+use std::io::Write;
+
 /// CSV, or delimited text with backslash escapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataKind {
@@ -148,24 +150,33 @@ fn unescape_text(c: char) -> char {
 
 /// `rows` (and the header `names`, when the format has one) as file text.
 pub fn write_records(names: &[String], rows: &[Vec<Option<String>>], f: &DataFormat) -> String {
-    let mut out = String::new();
+    let mut out = Vec::new();
+    // Writing to a `Vec` can't fail.
     if f.header != Header::None {
-        let head: Vec<Option<String>> = names.iter().map(|n| Some(n.clone())).collect();
-        write_record(&mut out, &head, f);
+        let _ = write_record(&mut out, names.iter().map(|n| Some(n.as_str())), f);
     }
     for r in rows {
-        write_record(&mut out, r, f);
+        let _ = write_record(&mut out, r.iter().map(Option::as_deref), f);
     }
-    out
+    // Only whole `str`s and `char`s went in.
+    String::from_utf8(out).unwrap_or_default()
 }
 
-fn write_record(out: &mut String, r: &[Option<String>], f: &DataFormat) {
-    for (i, v) in r.iter().enumerate() {
+/// Writes one record of `values` to `out` in `f`, each value from where it
+/// is, in the pieces between what has to be quoted or escaped.
+pub(crate) fn write_record<'a>(
+    out: &mut impl Write,
+    values: impl Iterator<Item = Option<&'a str>>,
+    f: &DataFormat,
+) -> std::io::Result<()> {
+    let mut delimiter = [0; 4];
+    let delimiter = f.delimiter.encode_utf8(&mut delimiter).as_bytes();
+    for (i, v) in values.enumerate() {
         if i > 0 {
-            out.push(f.delimiter);
+            out.write_all(delimiter)?;
         }
         match v {
-            None => out.push_str(&f.null),
+            None => out.write_all(f.null.as_bytes())?,
             Some(v) => match f.kind {
                 DataKind::Csv => {
                     let q = f.quote.unwrap_or('"');
@@ -174,37 +185,43 @@ fn write_record(out: &mut String, r: &[Option<String>], f: &DataFormat) {
                         || v.contains(q)
                         || v.contains('\n')
                         || v.contains('\r')
-                        || *v == f.null;
+                        || v == f.null;
                     if needs {
-                        out.push(q);
-                        for c in v.chars() {
-                            if c == q {
-                                out.push(q);
+                        let mut quote = [0; 4];
+                        let quote = q.encode_utf8(&mut quote).as_bytes();
+                        out.write_all(quote)?;
+                        for (i, piece) in v.split(q).enumerate() {
+                            if i > 0 {
+                                out.write_all(quote)?;
+                                out.write_all(quote)?;
                             }
-                            out.push(c);
+                            out.write_all(piece.as_bytes())?;
                         }
-                        out.push(q);
+                        out.write_all(quote)?;
                     } else {
-                        out.push_str(v);
+                        out.write_all(v.as_bytes())?;
                     }
                 }
                 DataKind::Text => {
-                    for c in v.chars() {
+                    let mut written = 0;
+                    for (at, c) in v.char_indices().filter(|&(_, c)| matches!(c, '\\' | '\t' | '\n' | '\r') || c == f.delimiter) {
+                        out.write_all(&v.as_bytes()[written..at])?;
+                        written = at + c.len_utf8();
                         match c {
-                            '\\' => out.push_str("\\\\"),
-                            '\t' => out.push_str("\\t"),
-                            '\n' => out.push_str("\\n"),
-                            '\r' => out.push_str("\\r"),
-                            c if c == f.delimiter => {
-                                out.push('\\');
-                                out.push(c);
+                            '\\' => out.write_all(b"\\\\")?,
+                            '\t' => out.write_all(b"\\t")?,
+                            '\n' => out.write_all(b"\\n")?,
+                            '\r' => out.write_all(b"\\r")?,
+                            _ => {
+                                out.write_all(b"\\")?;
+                                out.write_all(delimiter)?;
                             }
-                            c => out.push(c),
                         }
                     }
+                    out.write_all(&v.as_bytes()[written..])?;
                 }
             },
         }
     }
-    out.push('\n');
+    out.write_all(b"\n")
 }

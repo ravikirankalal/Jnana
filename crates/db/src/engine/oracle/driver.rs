@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 use oracle_rs::types::{OracleVector, VectorData};
-use oracle_rs::{ColumnInfo, Config, Connection, ImplicitResult, LobValue, OracleType, Row, Value};
+use oracle_rs::{ColumnInfo, Config, Connection, ImplicitResult, LobData, LobValue, OracleType, Row, Value};
 
 use super::zone::LocalTimes;
 use crate::bind::Bind;
@@ -56,6 +56,8 @@ pub(crate) const FETCH_BATCH: u32 = 500;
 /// A result's batches start this small, so rows show on a slow link, and
 /// double up to [`FETCH_BATCH`] while each comes within [`QUICK_FETCH`].
 const FIRST_FETCH_BATCH: u32 = 100;
+/// A LOB is read through its locator this many units at a time.
+const LOB_PIECE: u64 = 128 << 10;
 const QUICK_FETCH: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
@@ -240,10 +242,6 @@ fn plsql_call(stmt: &str) -> bool {
         || crate::sql::first_keyword(stmt).eq_ignore_ascii_case("CALL")
 }
 
-fn hex(bytes: &[u8]) -> String {
-    crate::bytes_text("", bytes)
-}
-
 impl OraSession {
     /// `p` has its TNS alias resolved (see `connect::resolve`): `database` is
     /// the service name or SID that `connect_by` says.
@@ -368,7 +366,7 @@ FROM dual";
 
     /// A row's cells as text, by each column's type; `zones` has read its
     /// local timestamps.
-    async fn cells(&self, row: &Row, types: &[CellType], zones: &LocalTimes) -> Vec<Option<Box<str>>> {
+    async fn cells(&self, row: &Row, types: &[CellType], zones: &LocalTimes, max: crate::ValueMax) -> Vec<Option<Box<str>>> {
         let mut cells = Vec::with_capacity(types.len());
         for (i, t) in types.iter().enumerate() {
             cells.push(match row.get(i) {
@@ -383,7 +381,7 @@ FROM dual";
                     Some(format!("{} +00:00", timestamp_text(ts, t.scale)).into())
                 }
                 Some(Value::Timestamp(ts)) => Some(timestamp_text(ts, t.scale).into()),
-                Some(v) => self.render(v, t).await,
+                Some(v) => self.render(v, t, max).await,
                 None => None,
             });
         }
@@ -392,7 +390,8 @@ FROM dual";
 
     /// One value as text. A value this can't show is said to be so in angle
     /// brackets, never given as something it isn't.
-    async fn render(&self, v: &Value, column: &CellType) -> Option<Box<str>> {
+    async fn render(&self, v: &Value, column: &CellType, max: crate::ValueMax) -> Option<Box<str>> {
+        let hex = |bytes: &[u8]| crate::bytes_text("", bytes, max);
         let t = column.oracle_type;
         Some(match v {
             Value::Null | Value::Lob(LobValue::Null) => return None,
@@ -418,23 +417,23 @@ FROM dual";
             Value::Lob(LobValue::Inline(b)) => {
                 if t == OracleType::Blob { hex(b).into() } else { String::from_utf8_lossy(b).into() }
             }
-            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob && loc.size() <= 256 * 1024 => {
-                match self.session.read_clob(loc).await {
-                    Ok(s) => s.into(),
-                    Err(_) => crate::not_shown(&format!("CLOB of {} characters", loc.size())).into(),
+            // A cell reads a small one; an export, one up to its own limit.
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob && loc.size() <= max.clob as u64 => {
+                match self.session.read_lob_pieces(loc, LOB_PIECE).await {
+                    Ok(LobData::String(s)) => s.into(),
+                    _ => crate::not_shown(&format!("CLOB of {} characters", loc.size())).into(),
                 }
             }
-            // A BLOB up to 128 KiB reads in as hex (256 KiB of text, as a CLOB).
-            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Blob && loc.size() <= 128 * 1024 => {
-                match self.session.read_blob(loc).await {
-                    Ok(b) => hex(&b).into(),
-                    Err(_) => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Blob && loc.size() <= max.blob as u64 => {
+                match self.session.read_lob_pieces(loc, LOB_PIECE).await {
+                    Ok(LobData::Bytes(b)) => hex(&b).into(),
+                    _ => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
                 }
             }
             Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob => {
-                crate::not_shown(&format!("CLOB of {} characters", loc.size())).into()
+                crate::not_shown(&format!("CLOB of {} characters, {}", loc.size(), max.over)).into()
             }
-            Value::Lob(LobValue::Locator(loc)) => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
+            Value::Lob(LobValue::Locator(loc)) => crate::not_shown(&format!("BLOB of {} bytes, {}", loc.size(), max.over)).into(),
             other => other.to_string().into(),
         })
     }
@@ -467,7 +466,7 @@ FROM dual";
             truncated = truncated || take < result.rows.len();
             self.localize(&result.rows[..take], &types, &mut zones).await;
             for row in &result.rows[..take] {
-                let row = self.cells(row, &types, &zones).await;
+                let row = self.cells(row, &types, &zones, budget.max()).await;
                 cells.extend(columns.iter().zip(row).map(|(column, cell)| budget.hold(column, cell)));
                 rows += 1;
             }
@@ -549,7 +548,8 @@ FROM dual";
                 if !sink.accept() {
                     break 'fetch;
                 }
-                for cell in self.cells(row, &types, &zones).await {
+                let max = sink.budget().max();
+                for cell in self.cells(row, &types, &zones, max).await {
                     sink.push(cell);
                 }
                 sink.end_row().await;

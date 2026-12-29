@@ -60,6 +60,17 @@ fn a_value_too_large_for_a_cell_says_so_and_one_within_it_is_whole() {
     assert!(words(budget.hold(&column, text(VALUE_TEXT_MAX + 1))).ends_with("more than a cell holds>"));
 }
 
+/// A file's rows aren't kept, so what a cell is too small for is whole there.
+#[test]
+fn an_export_holds_values_a_cell_would_not() {
+    let (text_column, blob) = (Column::new("t", "TEXT"), Column::new("b", "BLOB"));
+    let mut budget = ResultBudget::per_value();
+    for _ in 0..5 {
+        assert_eq!(budget.hold(&text_column, text(VALUE_TEXT_MAX + 1)), text(VALUE_TEXT_MAX + 1));
+        assert_eq!(budget.hold(&blob, hex(2 << 20)), hex(2 << 20));
+    }
+}
+
 #[test]
 fn the_mark_is_a_noncharacter_that_no_words_keep() {
     for stand_in in [not_shown("x"), undecodable("y")] {

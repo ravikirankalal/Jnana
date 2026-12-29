@@ -2,13 +2,13 @@
 //! (`\d`, `DESCRIBE`, `status`, `SHOW ERRORS`…), data loads and unloads,
 //! and Oracle's DBMS_OUTPUT. They run on the terminal's own session.
 
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 
-use super::data::{DataFormat, Header, parse_records, write_records};
+use super::data::{DataFormat, Header, parse_records, write_record, write_records};
 use super::format::{Formatter, Table};
 use super::{ListKind, Meta, scan};
 use crate::gate::{Gated, RunRequest};
@@ -168,7 +168,8 @@ pub async fn copy_out<W: Write + Send>(
 ) -> Result<Gated<(Copied, W)>> {
     let query = query.trim().trim_end_matches(';').trim();
     let mut file = CopyFile { format, out: None, names: Vec::new() };
-    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    // One chunk waits at most: with large values, about two are held.
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let (handle, done) = session.start_export(query, req, tx);
     let mut summary = None;
     let mut failed = None;
@@ -263,10 +264,12 @@ impl<W: Write> CopyFile<'_, W> {
                 stand_in_words(value)
             );
         }
-        let rows: Vec<Vec<Option<String>>> =
-            cells.chunks(width).map(|r| r.iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();
-        let rows = write_records(&[], &rows, &DataFormat { header: Header::None, ..self.format.clone() });
-        out.write_all(rows.as_bytes())?;
+        // Straight to the file, so a large value isn't copied first.
+        let mut out = BufWriter::new(out);
+        for row in cells.chunks(width) {
+            write_record(&mut out, row.iter().map(Option::as_deref), self.format)?;
+        }
+        out.flush()?;
         Ok(())
     }
 }

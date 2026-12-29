@@ -333,3 +333,8 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     A TIMESTAMP(7) to (9) was cut to microseconds on reading, so a key or an
     export wrote another value. The nanoseconds past the microsecond are now
     kept, encoded again, and shown by `Value`'s `Display` when not zero.
+42. **A large LOB read in pieces** (`connection.rs`,
+    `Connection::read_lob_pieces`). A response of many packets is parsed again
+    for each one (patch 3), so one read of a LOB of many megabytes did not end.
+    The pieces' bytes are joined and decoded once, so a surrogate pair that two
+    pieces share is whole.
