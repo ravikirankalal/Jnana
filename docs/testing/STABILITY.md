@@ -173,16 +173,24 @@ States below: "in code" means written and read, not yet run; "fixed" means a tes
 | 36 | types | Edit data | Oracle | A bound number below 0.1 with an odd count of zeros after its point was stored ten times too large (0.05 as 0.5), and as a key reached another row (a DELETE for 0.0005 removed 0.005). In every version up to alpha.27: 1,181 of 6,511 random numbers wrong | wrong data | fixed: 6,511 of 6,511 byte for byte as python-oracledb |
 | 37 | types | Edit data | Oracle | Values over 252 bytes can't be saved from a grid (ORA-01461), a new row waits without an end; BLOBs over 16,383 bytes | fails, hangs | fixed; BLOBs in code |
 | 38 | rough | Results, export | MySQL, MariaDB | A row whose first value is 16 MiB or more is taken for the end: "0 rows", an empty export, or a hang | untrue, loses data | fixed |
-| 39 | rough | Commit | MySQL, MariaDB | A COMMIT stopped midway is rolled back by the server and told as still open; the next Commit says OK and the rows are gone. A stopped ALTER after an UPDATE: the UPDATE is committed | untrue | in code |
-| 40 | rough | Terminal | all | Programs cut at an inner `;` and their pieces sent: `WITH FUNCTION` (Oracle), `BEGIN ATOMIC` (PostgreSQL), columns named `end` (MySQL); a name `begin` hides the question about a missing WHERE | runs unasked | in code |
-| 41 | rough | Stop | Oracle | A user without ALTER SYSTEM can't stop anything; no wait ends | hangs | in code: the second Stop closes the connection; the driver's own break waits for its live tests |
+| 39 | rough | Commit | MySQL, MariaDB | A COMMIT stopped midway is rolled back by the server and told as still open; the next Commit says OK and the rows are gone. A stopped ALTER after an UPDATE: the UPDATE is committed | untrue | fixed |
+| 40 | rough | Terminal | all | Programs cut at an inner `;` and their pieces sent: `WITH FUNCTION` (Oracle), `BEGIN ATOMIC` (PostgreSQL), columns named `end` (MySQL); a name `begin` hides the question about a missing WHERE | runs unasked | fixed |
+| 41 | rough | Stop | Oracle | A user without ALTER SYSTEM can't stop anything; no wait ends | hangs | fixed: the second Stop closes the connection. The driver's own break stays off: it failed its live tests |
 | 42 | rough | Export | MySQL, MariaDB, Oracle | INSERT files: BIT as text (5 loads as 53), geometry refused, Oracle dates in the session's format, long CLOBs, `&`, national text, no character set named | wrong data | in code |
 | 43 | rough | Safety | Oracle | Read-only doesn't stop `SELECT f()` where `f` commits by itself, nor FOR UPDATE | runs unasked | open, being fixed |
 | 44 | rough | Sign-in | Oracle | Expired password, locked account and full session limit arrive as a wrong password | untrue | open, being fixed |
 | 45 | rough | Lost connection | all | An import cut off said its rows were loaded; the driver's sentence and link were shown | untrue | fixed |
 | 46 | types | Results | Oracle | A time with a named zone can't be shown; an empty LOB is NULL | untrue | in code |
 | 47 | speed | Database panel | MariaDB | 20,000 tables take 4.3 s to list | slow | in code: names first, sizes after |
-| 48 | rough | Queries | MySQL 8.0, 26.10, MariaDB 13.1 | EXPLAIN's new format, EXPLAIN ANALYZE of a write, the time-limit error's new words | untrue | in code |
+| 48 | rough | Queries | MySQL 8.0, 26.10, MariaDB 13.1 | EXPLAIN's new format, EXPLAIN ANALYZE of a write, the time-limit error's new words | untrue | fixed |
+| 49 | rough | Transactions | MySQL | A DDL that fails has already committed the open changes; Jnana shows them as open and Roll back says OK (18 of 21 failing statements, alpha.27 too) | untrue | in code: after an error the server is asked |
+| 50 | SSH | Host keys | all | A recorded host showing another type of key, a wildcard record with another key and an `@revoked` key were accepted without a word | safety | in code, with the security review's eight further ways |
+| 51 | SSH | Host keys | all | A host never seen before is accepted without a question | safety | open: needs a screen and the user's decision |
+| 52 | SSH | Sign-in | all | keyboard-interactive, two steps, certificates, names and jumps from `~/.ssh/config`, IdentityAgent, IPv6 don't work; several untrue reasons | fails | in code; one-time codes and ProxyCommand need a screen |
+| 53 | TLS | Connecting | PostgreSQL, MySQL, MariaDB | "Verify CA" panics | crash | in code |
+| 54 | SSH | Connecting | Oracle | A listener that redirects (RAC, SCAN) can't be opened | fails | in code, through a tunnel too; no real cluster tried |
+| 55 | types | Export | all | SQL files changed by the servers' own clients: line breaks, backslashes, NUL, long lines | wrong data | in code; an empty CLOB is exported as NULL (known limit) |
+| 56 | app | Edit data | all | After an unknown COMMIT the cells said "not run"; Oracle's table stayed empty after a freeze | untrue | in code |
 
 ## Speed
 
@@ -201,4 +209,4 @@ States below: "in code" means written and read, not yet run; "fixed" means a tes
 | Find in 1,000,000 | 1367 | 1443 | 1680 | 4861 |
 | Memory at the end | 485 | 483 | 489 | 490 |
 
-Sorting is measured again: the first numbers were taken before the rows were in order.
+Sorting 1,000,000 rows, measured until the rows are in order: 1317, 1202, 1349 and 1458 ms.
