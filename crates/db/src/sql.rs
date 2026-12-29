@@ -103,8 +103,23 @@ fn is_ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
 }
 
-fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$' || c == '#'
+/// What an unquoted name goes on with. `#` is part of one only on Oracle
+/// (the rules with `/` blocks): on MySQL it starts a comment, on PostgreSQL
+/// it is an operator.
+fn is_ident_char(c: char, rules: &LexRules) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$' || c == '#' && rules.slash_blocks
+}
+
+/// What of a session's settings changes how its text is read, as the server
+/// last said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerSettings {
+    /// A backslash escapes in an ordinary string (MySQL without
+    /// `NO_BACKSLASH_ESCAPES`; PostgreSQL with `standard_conforming_strings`
+    /// off).
+    pub backslash_escapes: bool,
+    /// MySQL's `ANSI_QUOTES`.
+    pub ansi_quotes: bool,
 }
 
 /// The lexical rules of a dialect (see [`crate::engine::Dialect::lex_rules`]).
@@ -149,13 +164,22 @@ pub struct LexRules {
     pub executable_inline: bool,
 }
 
-/// Every way the server may read text written for `rules`: theirs, and those
-/// of the settings Jnana can't be sure of (MySQL's `NO_BACKSLASH_ESCAPES` and
+/// Every way the server may read text written for `rules`: theirs, by the
+/// session's `known` settings where Jnana has them and otherwise by each of
+/// those it can't be sure of (MySQL's `NO_BACKSLASH_ESCAPES` and
 /// `ANSI_QUOTES`, PostgreSQL's `standard_conforming_strings` off), and with
 /// MySQL's executable comments run as they stand. Where one of them finds a
 /// write, the statement is judged by it.
-pub(crate) fn readings(text: &str, rules: &LexRules) -> Vec<LexRules> {
-    let mut out = vec![*rules];
+pub(crate) fn readings(text: &str, rules: &LexRules, known: Option<ServerSettings>) -> Vec<LexRules> {
+    let mysql = rules.executable_comments;
+    let mut rules = *rules;
+    if let Some(k) = known
+        && (mysql || rules.e_strings)
+    {
+        rules.backslash_escapes = k.backslash_escapes;
+        rules.ansi_quotes = mysql && k.ansi_quotes;
+    }
+    let mut out = vec![rules];
     let mut vary = |applies: bool, change: fn(&mut LexRules)| {
         if !applies {
             return;
@@ -167,11 +191,17 @@ pub(crate) fn readings(text: &str, rules: &LexRules) -> Vec<LexRules> {
             }
         }
     };
-    let mysql = rules.executable_comments;
-    vary((mysql || rules.e_strings) && text.contains('\\'), |r| r.backslash_escapes = !r.backslash_escapes);
-    vary(mysql && text.contains('"'), |r| r.ansi_quotes = true);
+    let unsure = known.is_none();
+    vary(unsure && (mysql || rules.e_strings) && text.contains('\\'), |r| r.backslash_escapes = !r.backslash_escapes);
+    vary(unsure && mysql && text.contains('"'), |r| r.ansi_quotes = true);
     vary(mysql && (text.contains("/*!") || text.contains("/*M!")), |r| r.executable_inline = true);
     out
+}
+
+/// Whether every string, name and comment of `text` ends, read by `rules`:
+/// otherwise the server refuses it as a syntax error and runs none of it.
+pub(crate) fn finished(text: &str, rules: &LexRules) -> bool {
+    !lex_checked(text, rules).1
 }
 
 /// Whether the `--` at `at` starts a comment by `rules`.
@@ -232,11 +262,11 @@ fn q_quote(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The end of the block comment opening at `start` (past its `*/`; the
-/// input's end when unterminated). `nested`: each `/*` inside needs its own
-/// `*/` (PostgreSQL).
-fn block_comment_end(src: &str, start: usize, nested: bool) -> usize {
+/// input's end when unterminated), and whether it ends. `nested`: each `/*`
+/// inside needs its own `*/` (PostgreSQL).
+fn block_comment_end(src: &str, start: usize, nested: bool) -> (usize, bool) {
     if !nested {
-        return src[start + 2..].find("*/").map_or(src.len(), |p| start + 2 + p + 2);
+        return src[start + 2..].find("*/").map_or((src.len(), false), |p| (start + 2 + p + 2, true));
     }
     let bytes = src.as_bytes();
     let (mut depth, mut i) = (1usize, start + 2);
@@ -250,17 +280,24 @@ fn block_comment_end(src: &str, start: usize, nested: bool) -> usize {
                 depth -= 1;
                 i += 2;
                 if depth == 0 {
-                    return i;
+                    return (i, true);
                 }
             }
             _ => i += 1,
         }
     }
-    src.len()
+    (src.len(), false)
 }
 
 /// Tokenizes `src` by `rules`.
 pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
+    lex_checked(src, rules).0
+}
+
+/// [`lex`], and whether a string, a name or a comment runs to the end of the
+/// input without being closed.
+fn lex_checked(src: &str, rules: &LexRules) -> (Vec<Token>, bool) {
+    let mut unfinished = false;
     let bytes = src.as_bytes();
     let mut tokens = Vec::with_capacity(src.len() / 3);
     let mut i = 0;
@@ -269,6 +306,8 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
         let start = i;
         let c = src[i..].chars().next().unwrap();
         let next = bytes.get(i + 1).copied().unwrap_or(0);
+        // The character after `c`, whole (`next` is its first byte).
+        let after = src[i + c.len_utf8()..].chars().next().unwrap_or('\0');
         let kind;
         if c.is_whitespace() {
             while i < src.len() {
@@ -297,7 +336,9 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             i += 2;
             kind = TokenKind::Whitespace;
         } else if c == '/' && next == b'*' {
-            i = block_comment_end(src, i, rules.nested_comments);
+            let (end, closed) = block_comment_end(src, i, rules.nested_comments);
+            unfinished |= !closed;
+            i = end;
             kind = TokenKind::Comment;
         } else if c == '/' && rules.slash_blocks && line_start && {
             let rest = &src[i + 1..];
@@ -313,7 +354,9 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             let close = match open { '[' => ']', '{' => '}', '(' => ')', '<' => '>', o => o };
             let body = quote + 1 + open.len_utf8();
             let pat = format!("{close}'");
-            i = src[body..].find(&pat).map_or(src.len(), |p| body + p + pat.len());
+            let found = src[body..].find(&pat);
+            unfinished |= found.is_none();
+            i = found.map_or(src.len(), |p| body + p + pat.len());
             kind = TokenKind::String;
         } else if c == '\'' || (c == 'E' || c == 'e' || c == 'N' || c == 'n') && next == b'\'' {
             if c != '\'' {
@@ -321,6 +364,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             }
             i += 1;
             let backslash_escapes = rules.backslash_escapes || rules.e_strings && (c == 'E' || c == 'e');
+            let mut closed = false;
             while i < src.len() {
                 let b = bytes[i];
                 if backslash_escapes && b == b'\\' {
@@ -330,12 +374,14 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
                         i += 2;
                     } else {
                         i += 1;
+                        closed = true;
                         break;
                     }
                 } else {
                     i += 1;
                 }
             }
+            unfinished |= !closed;
             i = i.min(src.len());
             kind = TokenKind::String;
         } else if c == '"' || c == '`' && rules.backticks {
@@ -343,6 +389,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             // MySQL's "…" is a string, escapes and all, unless ANSI_QUOTES.
             let escapes = q == b'"' && rules.backticks && rules.backslash_escapes && !rules.ansi_quotes;
             i += 1;
+            let mut closed = false;
             while i < src.len() {
                 if escapes && bytes[i] == b'\\' {
                     i += 2;
@@ -354,37 +401,47 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
                         continue;
                     }
                     i += 1;
+                    closed = true;
                     break;
                 }
                 i += 1;
             }
+            unfinished |= !closed;
             kind = if rules.backticks && c == '"' { TokenKind::String } else { TokenKind::QuotedIdent };
-        } else if c == '$' && rules.dollar_quotes && (next == b'$' || (next as char).is_alphabetic() || next == b'_') {
+        } else if c == '$' && rules.dollar_quotes && (after == '$' || is_ident_start(after)) {
             // Dollar quote $tag$ ... $tag$, or a positional parameter like $1.
             let tag_end = src[i + 1..].find('$').map(|p| i + 1 + p);
-            let tag_ok = tag_end.is_some_and(|e| src[i + 1..e].chars().all(is_ident_char));
+            let tag_ok = tag_end.is_some_and(|e| src[i + 1..e].chars().all(|t| t.is_alphanumeric() || t == '_'));
             if let (Some(e), true) = (tag_end, tag_ok) {
                 let tag = &src[i..=e];
                 let body = e + 1;
-                i = src[body..].find(tag).map_or(src.len(), |p| body + p + tag.len());
+                let found = src[body..].find(tag);
+                unfinished |= found.is_none();
+                i = found.map_or(src.len(), |p| body + p + tag.len());
                 kind = TokenKind::String;
             } else {
                 i += 1;
                 kind = TokenKind::Punct;
             }
         } else if c == '$' && rules.dollar_quotes && next.is_ascii_digit()
-            || (c == ':' && (is_ident_start(next as char) || next.is_ascii_digit()) && rules.colon_params)
+            || (c == ':' && (is_ident_start(after) || next.is_ascii_digit()) && rules.colon_params)
             || c == '?'
         {
             i += 1;
-            while i < src.len() && is_ident_char(bytes[i] as char) {
-                i += 1;
+            while let Some(ch) = src[i..].chars().next().filter(|ch| is_ident_char(*ch, rules)) {
+                i += ch.len_utf8();
             }
             kind = TokenKind::Param;
         } else if c.is_ascii_digit() || c == '.' && next.is_ascii_digit() {
+            // `0x1E`, `0b1`, `0o7` have no exponent: a `-` after them is one.
+            let based = c == '0' && matches!(next, b'x' | b'X' | b'b' | b'B' | b'o' | b'O');
             while i < src.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
                 // allow exponent sign: 1e-5
-                if (bytes[i] == b'e' || bytes[i] == b'E') && matches!(bytes.get(i + 1), Some(b'+' | b'-')) {
+                if !based
+                    && matches!(bytes[i], b'e' | b'E')
+                    && matches!(bytes.get(i + 1), Some(b'+' | b'-'))
+                    && bytes.get(i + 2).is_some_and(u8::is_ascii_digit)
+                {
                     i += 1;
                 }
                 i += 1;
@@ -393,7 +450,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
         } else if is_ident_start(c) {
             while i < src.len() {
                 let ch = src[i..].chars().next().unwrap();
-                if !is_ident_char(ch) {
+                if !is_ident_char(ch, rules) {
                     break;
                 }
                 i += ch.len_utf8();
@@ -431,7 +488,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
         line_start = false;
         tokens.push(Token { kind, start, end: i.min(src.len()) });
     }
-    tokens
+    (tokens, unfinished)
 }
 
 /// Upper-cased first keyword of a statement, skipping comments and parens.
@@ -701,8 +758,14 @@ pub fn quote_literal_standard(s: &str) -> String {
     crate::engine::single_quoted(s, false)
 }
 
-/// SQL string literal (MySQL also doubles backslashes, by today's rules).
+/// A SQL string literal that reads the same whatever the session's settings:
+/// for text written with no session at hand (filters, exports). With a
+/// backslash in it, PostgreSQL's is `E'…'` and MySQL's the bytes in hex.
 pub fn quote_literal(s: &str, engine: Engine) -> String {
+    if engine == Engine::MySql && s.contains('\\') {
+        let hex: String = s.bytes().map(|b| format!("{b:02X}")).collect();
+        return format!("_utf8mb4 X'{hex}'");
+    }
     engine.dialect().quote_literal(s, crate::engine::LiteralStyle::default())
 }
 

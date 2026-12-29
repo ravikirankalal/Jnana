@@ -263,6 +263,8 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
                     epoch: snap.epoch,
                     txn: snap.txn.as_ref().map(|t| t.id),
                     open: snap.txn.as_ref().map(|t| (t.writes.len(), t.uncounted())),
+                    // Not the run's own: every reading is checked.
+                    settings: None,
                 })
             })
         })
@@ -400,7 +402,12 @@ mod tests {
     /// A transaction open with `writes` (`uncounted`: more the parser
     /// couldn't count).
     fn open(writes: usize, uncounted: bool) -> jnana_db::gate::GateState {
-        jnana_db::gate::GateState { epoch: jnana_db::Epoch::FIRST, txn: Some(jnana_db::TxnId::for_test(1)), open: Some((writes, uncounted)) }
+        jnana_db::gate::GateState {
+            epoch: jnana_db::Epoch::FIRST,
+            txn: Some(jnana_db::TxnId::for_test(1)),
+            open: Some((writes, uncounted)),
+            settings: None,
+        }
     }
 
     #[test]

@@ -258,7 +258,12 @@ pub(in crate::agents) fn terminal_question(tab: &Entity<TerminalTab>, sql: &str,
     let registry = ConnectionRegistry::global(cx).read(cx);
     let mode = jnana_db::gate::Mode::of(registry.profile(t.connection())?);
     let state = match t.session_key().and_then(|k| registry.txn(k)) {
-        Some(x) => jnana_db::gate::GateState { epoch: x.epoch, txn: Some(x.id), open: Some((x.writes.len(), x.uncounted())) },
+        Some(x) => jnana_db::gate::GateState {
+            epoch: x.epoch,
+            txn: Some(x.id),
+            open: Some((x.writes.len(), x.uncounted())),
+            settings: None,
+        },
         None => jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST),
     };
     let statements = jnana_db::sql::split_statements(sql, engine);

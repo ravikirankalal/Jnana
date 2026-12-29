@@ -59,8 +59,7 @@ impl Settings {
         let mut json = serde_json::to_vec_pretty(self)?;
         json.push(b'\n');
         let path = dir.join(SETTINGS_FILE);
-        let reads_whole = |old: &[u8]| serde_json::from_slice::<Self>(old).is_ok();
-        jnana_db::files::save(&path, reads_whole, || crate::fsio::write_atomic(&path, &json))
+        jnana_db::files::save_keeping_fields::<Self>(&path, || Ok(crate::fsio::write_atomic(&path, &json)?))
             .with_context(|| format!("writing {}", path.display()))
     }
 

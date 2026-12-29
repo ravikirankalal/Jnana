@@ -135,6 +135,15 @@ impl SessionBackend {
         self.driver().target()
     }
 
+    /// How the server reads this session's text, when it has said.
+    pub(crate) fn server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        match self {
+            SessionBackend::Postgres(b) => b.server_settings(),
+            SessionBackend::MySql(b) => b.server_settings(),
+            SessionBackend::Oracle(_) => None,
+        }
+    }
+
     /// How literals are written for this session (MySQL: its SQL mode).
     pub(crate) fn literal_style(&self) -> engine::LiteralStyle {
         match self {

@@ -4,7 +4,8 @@
 //!
 //! Not here: what a server then does (`live.rs`).
 
-use jnana_db::gate::unbounded_write_on;
+use jnana_db::gate::{unbounded_write_in, unbounded_write_on};
+use jnana_db::sql::ServerSettings;
 use jnana_db::safety::{classify, is_write};
 use jnana_db::sql::{TxnEffect, split_statements, txn_effect};
 use jnana_db::{Engine, StatementClass, commits_implicitly};
@@ -112,6 +113,114 @@ fn an_update_without_where_on_any_reading_is_asked_about() {
     assert_eq!(unbounded_write_on("DELETE FROM t WHERE id = 1--1", Engine::MySql), None);
     assert_eq!(unbounded_write_on(r"DELETE FROM t WHERE p = 'C:\'", Engine::Postgres), None);
     assert_eq!(unbounded_write_on("DELETE FROM t WHERE id # 1 = 0", Engine::Postgres), None);
+}
+
+#[test]
+fn a_write_behind_with_or_explain_analyze_is_a_write() {
+    for sql in [
+        "WITH a AS (SELECT 1) SELECT * INTO new_t FROM a",
+        "EXPLAIN ANALYZE EXECUTE p",
+        "EXPLAIN (ANALYZE, BUFFERS) SELECT * INTO new_t FROM t",
+        "EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1",
+        "EXPLAIN ANALYSE DELETE FROM t",
+        "EXPLAIN ANALYZE WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+    ] {
+        assert!(is_write(sql, Engine::Postgres), "{sql}");
+    }
+    for sql in ["WITH a AS (SELECT 1) SELECT * FROM a INTO OUTFILE '/tmp/x'", "DESCRIBE ANALYZE EXECUTE p"] {
+        assert!(is_write(sql, Engine::MySql), "{sql}");
+    }
+    for sql in [
+        "WITH a AS (SELECT 1) SELECT * FROM a",
+        "EXPLAIN ANALYZE SELECT * FROM t",
+        "EXPLAIN (ANALYZE) VALUES (1)",
+        "EXPLAIN ANALYZE TABLE t",
+        "EXPLAIN ANALYZE WITH a AS (SELECT 1) SELECT * FROM a",
+        "EXPLAIN INSERT INTO t VALUES (1)",
+    ] {
+        assert!(!is_write(sql, Engine::Postgres), "{sql}");
+    }
+}
+
+#[test]
+fn a_hash_is_part_of_a_name_only_on_oracle() {
+    let script = "SELECT a#it's the id\n, b FROM t; DELETE FROM u";
+    assert_eq!(split_statements(script, Engine::MySql).len(), 2);
+    assert_eq!(split_statements("SELECT a# FROM t; SELECT 1", Engine::Oracle), ["SELECT a# FROM t", "SELECT 1"]);
+}
+
+#[test]
+fn a_hex_number_takes_no_exponent() {
+    let script = "SELECT 0x1E-- it's\n; DELETE FROM t";
+    assert_eq!(split_statements(script, Engine::MySql).len(), 2);
+    assert_eq!(split_statements("SELECT 1e-5; SELECT 2", Engine::MySql).len(), 2);
+    assert_eq!(split_statements("SELECT $é$ ; $é$; SELECT 2", Engine::Postgres).len(), 2);
+}
+
+/// Every prefix of texts with multi-byte letters, on every engine, lexes
+/// without a panic into tokens that cover it.
+#[test]
+fn any_text_is_covered_by_its_tokens() {
+    let texts = [
+        "SELECT :année, ?é FROM été WHERE a = 'ñ\\'' -- ü\n/* ö */ \"ë\" `î` $é$ ß $é$ $1é 0xé 1eé N'é' E'é\\",
+        "q'[é]' nq'{ü}' /*!80000 é */ @é #é a#é é$é; DELIMITER //\nSELECT é//\n/\né'é",
+    ];
+    for text in texts {
+        for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            let part = &text[..end];
+            for engine in Engine::ALL {
+                let mut at = 0;
+                for t in jnana_db::sql::tokenize(part, engine) {
+                    assert_eq!(t.start, at, "{engine:?}: {part:?}");
+                    assert!(part.is_char_boundary(t.end), "{engine:?}: {part:?}");
+                    at = t.end;
+                }
+                assert_eq!(at, part.len(), "{engine:?}: {part:?}");
+                split_statements(part, engine);
+                is_write(part, engine);
+                unbounded_write_on(part, engine);
+            }
+        }
+    }
+}
+
+#[test]
+fn what_changes_the_mysql_server_is_a_write() {
+    for sql in [
+        "RESET MASTER",
+        "RESET REPLICA ALL",
+        "SET GLOBAL max_connections = 10",
+        "SET @@global.read_only = 1",
+        "SET SESSION sql_mode = '', PERSIST max_connections = 10",
+        "SET PASSWORD = 'made-up'",
+        "START REPLICA",
+        "STOP REPLICA",
+        "CHANGE REPLICATION SOURCE TO SOURCE_HOST = 'h'",
+    ] {
+        assert!(is_write(sql, Engine::MySql), "{sql}");
+    }
+    for sql in ["SET @x = @@global.max_connections", "SET SESSION sql_mode = 'ANSI'", "SET @a = 'GLOBAL'", "RESET QUERY CACHE"] {
+        assert!(!is_write(sql, Engine::MySql), "{sql}");
+    }
+    for sql in ["START REPLICA", "STOP REPLICA", "CHANGE MASTER TO MASTER_HOST = 'h'", "RESET MASTER"] {
+        assert!(commits_implicitly(sql, Engine::MySql), "{sql}");
+    }
+}
+
+/// A string that never ends under one setting is not how the server reads it.
+#[test]
+fn an_escaped_quote_brings_no_question_and_no_write() {
+    let known = |backslash_escapes| Some(ServerSettings { backslash_escapes, ansi_quotes: false });
+    let my = r"UPDATE t SET note = 'it\'s' WHERE id = 1";
+    let pg = r"UPDATE t SET p = 'C:\' WHERE id = 1";
+    assert_eq!(unbounded_write_on(my, Engine::MySql), None);
+    assert_eq!(unbounded_write_on(pg, Engine::Postgres), None);
+    assert!(!is_write(r"SELECT 'it\'s put into use'", Engine::MySql));
+    // Where the server's setting is known, only that reading counts.
+    let both = r"UPDATE t SET a = '\' -- ' WHERE 1";
+    assert!(unbounded_write_on(both, Engine::MySql).is_some());
+    assert!(unbounded_write_in(both, Engine::MySql, known(false)).is_some());
+    assert_eq!(unbounded_write_in(both, Engine::MySql, known(true)), None);
 }
 
 #[test]

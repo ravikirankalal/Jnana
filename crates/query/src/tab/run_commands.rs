@@ -125,7 +125,12 @@ impl QueryTab {
         let registry = ConnectionRegistry::global(cx).read(cx);
         let mode = gate::Mode::of(registry.profile(self.connection(cx)?)?);
         let state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
-            Some(t) => gate::GateState { epoch: t.epoch, txn: Some(t.id), open: Some((t.writes.len(), t.uncounted())) },
+            Some(t) => gate::GateState {
+                epoch: t.epoch,
+                txn: Some(t.id),
+                open: Some((t.writes.len(), t.uncounted())),
+                settings: None,
+            },
             None => gate::GateState::idle(jnana_db::Epoch::FIRST),
         };
         let prefs = gate::prefs();

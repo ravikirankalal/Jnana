@@ -567,7 +567,7 @@ fn read_by_entry<T: Serialize + DeserializeOwned + Default>(path: &Path) -> Resu
 
 /// [`write_json`], keeping a copy of a file not all of which could be read.
 fn save_json<T: Serialize + DeserializeOwned>(dir: &Path, name: &str, value: &T) -> Result<()> {
-    crate::files::save(&dir.join(name), |old| serde_json::from_slice::<T>(old).is_ok(), || write_json(dir, name, value))
+    crate::files::save_keeping_fields::<T>(&dir.join(name), || write_json(dir, name, value))
 }
 
 fn write_json<T: Serialize + ?Sized>(dir: &Path, name: &str, value: &T) -> Result<()> {

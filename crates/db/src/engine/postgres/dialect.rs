@@ -129,8 +129,10 @@ impl Dialect for PgDialect {
         sql::quote_ident_standard(ident)
     }
 
+    /// `E'…'` with a backslash in it: that reads the same whether
+    /// `standard_conforming_strings` is on or off.
     fn quote_literal(&self, s: &str, _style: LiteralStyle) -> String {
-        single_quoted(s, false)
+        if s.contains('\\') { format!("E{}", single_quoted(s, true)) } else { single_quoted(s, false) }
     }
 
     fn literal(&self, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {

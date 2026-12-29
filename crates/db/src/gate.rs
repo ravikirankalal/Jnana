@@ -93,12 +93,14 @@ pub struct GateState {
     /// statement that commits by itself asks first while one is open, as
     /// it would commit them ([`implicit_commit_question`]).
     pub open: Option<(usize, bool)>,
+    /// How the server reads the session's text, when it has said.
+    pub settings: Option<crate::sql::ServerSettings>,
 }
 
 impl GateState {
     /// No transaction open.
     pub fn idle(epoch: Epoch) -> Self {
-        GateState { epoch, txn: None, open: None }
+        GateState { epoch, txn: None, open: None, settings: None }
     }
 }
 
@@ -465,7 +467,7 @@ pub fn evaluate(
     for stmt in statements {
         if source == Source::Typed
             && prefs.confirm_unbounded_writes
-            && let Some((verb, table)) = unbounded_write_on(stmt, engine)
+            && let Some((verb, table)) = unbounded_write_in(stmt, engine, state.settings)
         {
             add(Reason::UnboundedWrite { verb, table });
         }
@@ -743,7 +745,17 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
 /// [`unbounded_write`] as `engine`'s server may read `stmt`: asked when any
 /// of its readings ([`sql::readings`]) finds no WHERE.
 pub fn unbounded_write_on(stmt: &str, engine: Engine) -> Option<(String, Option<String>)> {
-    sql::readings(stmt, engine.dialect().lex_rules()).iter().find_map(|rules| unbounded_by(stmt, rules))
+    unbounded_write_in(stmt, engine, None)
+}
+
+/// [`unbounded_write_on`] in a session whose `settings` are known.
+pub fn unbounded_write_in(stmt: &str, engine: Engine, settings: Option<sql::ServerSettings>) -> Option<(String, Option<String>)> {
+    let all = sql::readings(stmt, engine.dialect().lex_rules(), settings);
+    // A reading under which a string never ends is a syntax error there: it
+    // is not what the server runs (`'it\'s'` read without escapes).
+    let finished: Vec<sql::LexRules> = all.iter().filter(|rules| sql::finished(stmt, rules)).copied().collect();
+    let asked = if finished.is_empty() { &all } else { &finished };
+    asked.iter().find_map(|rules| unbounded_by(stmt, rules))
 }
 
 fn unbounded_by(stmt: &str, rules: &sql::LexRules) -> Option<(String, Option<String>)> {
@@ -1025,7 +1037,7 @@ mod tests {
     }
 
     fn in_txn() -> GateState {
-        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)) }
+        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)), settings: None }
     }
 
     fn eval(mode: Mode, engine: Engine, source: Source, script: &str) -> Verdict {

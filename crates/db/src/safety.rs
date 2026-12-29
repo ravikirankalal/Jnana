@@ -210,10 +210,10 @@ pub(crate) fn classify_by(stmt: &str, rules: &LexRules, class: ClassRules) -> St
 
 /// Words a statement that does more than read can start with.
 const VERBS: &[&str] = &[
-    "ALTER", "ANALYZE", "BEGIN", "CALL", "CHECK", "COMMIT", "COPY", "CREATE", "DEALLOCATE", "DELETE", "DO", "DROP",
+    "ALTER", "ANALYZE", "BEGIN", "CALL", "CHANGE", "CHECK", "COMMIT", "COPY", "CREATE", "DEALLOCATE", "DELETE", "DO", "DROP",
     "EXECUTE", "FLUSH", "GRANT", "HANDLER", "INSERT", "KILL", "LOAD", "LOCK", "MERGE", "OPTIMIZE", "PREPARE",
     "PURGE", "RELEASE", "RENAME", "REPAIR", "REPLACE", "RESET", "REVOKE", "ROLLBACK", "SAVEPOINT", "SELECT", "SET",
-    "START", "TRUNCATE", "UNLOCK", "UPDATE", "USE", "VACUUM", "WITH", "XA",
+    "START", "STOP", "TRUNCATE", "UNLOCK", "UPDATE", "USE", "VACUUM", "WITH", "XA",
 ];
 
 /// Whether the server may read in `stmt` (one statement as Jnana cut it) a
@@ -224,9 +224,13 @@ fn hides_a_write(stmt: &str, rules: &LexRules, class: ClassRules) -> bool {
     if !stmt.contains(';') && !stmt.to_ascii_uppercase().contains("INTO") {
         return false;
     }
-    sql::readings(stmt, rules).iter().any(|reading| {
+    sql::readings(stmt, rules, None).iter().any(|reading| {
         sql::split_ranges(stmt, reading).into_iter().enumerate().any(|(i, at)| {
             let piece = &stmt[at];
+            // A syntax error for the server: it runs none of it.
+            if !sql::finished(piece, reading) {
+                return false;
+            }
             let found = classify_words(piece, reading, class);
             if i == 0 {
                 return found.writes();
@@ -258,12 +262,18 @@ fn classify_words(stmt: &str, rules: &LexRules, class: ClassRules) -> StatementC
             }
         }
         "WITH" => {
-            if has_dml() { StatementClass::Write } else { StatementClass::Read }
+            if has_dml() || class.select_into_writes && w.iter().any(|x| x == "INTO") {
+                StatementClass::Write
+            } else {
+                StatementClass::Read
+            }
         }
-        "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" | "PRAGMA" | "HELP" | "FETCH" => StatementClass::Read,
-        "EXPLAIN" => {
-            let analyze = w.iter().any(|x| x == "ANALYZE");
-            if analyze && (has_dml() || w.iter().any(|x| x == "CREATE")) { StatementClass::Write } else { StatementClass::Read }
+        "VALUES" | "TABLE" | "SHOW" | "PRAGMA" | "HELP" | "FETCH" => StatementClass::Read,
+        // EXPLAIN ANALYZE (MySQL also DESCRIBE and DESC) runs the statement:
+        // a read only when that is plainly one.
+        "EXPLAIN" | "DESCRIBE" | "DESC" => {
+            let analyze = w.iter().any(|x| x == "ANALYZE" || x == "ANALYSE");
+            if analyze && !explains_a_read(&w) { StatementClass::Write } else { StatementClass::Read }
         }
         "BEGIN" | "DECLARE" if class.begin_is_block => StatementClass::Write,
         // MariaDB's `BEGIN NOT ATOMIC … END` is a block of statements, not a
@@ -277,6 +287,18 @@ fn classify_words(stmt: &str, rules: &LexRules, class: ClassRules) -> StatementC
         | "VACUUM" | "PURGE" | "FLASHBACK" | "AUDIT" | "NOAUDIT" | "OPTIMIZE" | "REPAIR" => StatementClass::Ddl,
         _ => StatementClass::Write,
     }
+}
+
+/// Whether what the EXPLAIN of words `w` plans is a `SELECT`, `VALUES`,
+/// `TABLE` or `WITH` that changes nothing.
+fn explains_a_read(w: &[String]) -> bool {
+    const STARTS: [&str; 16] = [
+        "SELECT", "VALUES", "TABLE", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE", "EXECUTE",
+        "CREATE", "DECLARE", "REFRESH", "CALL", "DO",
+    ];
+    let planned = w.iter().skip(1).find(|x| STARTS.contains(&x.as_str()));
+    planned.is_some_and(|x| matches!(x.as_str(), "SELECT" | "VALUES" | "TABLE" | "WITH"))
+        && !w.iter().any(|x| DML.contains(&x.as_str()) || x == "INTO")
 }
 
 /// Whether a read-only connection refuses `stmt`.

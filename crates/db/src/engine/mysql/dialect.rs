@@ -55,7 +55,8 @@ impl Dialect for MyDialect {
     }
 
     fn classify(&self, stmt: &str) -> StatementClass {
-        classify_by(stmt, &LEX, CLASS)
+        let class = classify_by(stmt, &LEX, CLASS);
+        if !class.writes() && changes_the_server(stmt) { StatementClass::Write } else { class }
     }
 
     /// Autocommit: `BEGIN` / `START TRANSACTION` open a transaction; what
@@ -86,8 +87,11 @@ impl Dialect for MyDialect {
             return step;
         }
         let class = self.classify(stmt);
-        let opens = class == StatementClass::Write
-            || (class == StatementClass::Session && lexemes(stmt, Engine::MySql).iter().any(|l| l.text == "SELECT"));
+        // A `SET` of the server's settings (a write) opens nothing by itself.
+        let set = lexemes(stmt, Engine::MySql).first().is_some_and(|l| l.text == "SET");
+        let opens = class == StatementClass::Write && !set
+            || (matches!(class, StatementClass::Session | StatementClass::Write)
+                && lexemes(stmt, Engine::MySql).iter().any(|l| l.text == "SELECT"));
         if opens { TxnStep::Opens } else { TxnStep::None }
     }
 
@@ -106,6 +110,8 @@ impl Dialect for MyDialect {
             "LOCK" | "UNLOCK" => matches!(at(1), "TABLES" | "TABLE"),
             "ANALYZE" | "CHECK" => at(1) == "TABLE" || (matches!(at(1), "NO_WRITE_TO_BINLOG" | "LOCAL") && at(2) == "TABLE"),
             "FLUSH" | "INSTALL" | "UNINSTALL" => true,
+            "START" | "STOP" => matches!(at(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
+            "CHANGE" => matches!(at(1), "MASTER" | "REPLICATION"),
             "RESET" => at(1) != "PERSIST",
             "CACHE" | "LOAD" => at(1) == "INDEX",
             "SET" => at(1) == "PASSWORD",
@@ -292,6 +298,42 @@ impl Dialect for MyDialect {
 
     fn parse_plan(&self, raw: &str, analyze: bool, mariadb: bool) -> anyhow::Result<Plan> {
         if analyze && !mariadb { super::plan::parse_mysql_tree(raw) } else { super::plan::parse_mysql_json(raw, analyze) }
+    }
+}
+
+/// Whether `stmt` may leave the session with another `sql_mode`: a `SET` that
+/// names it, or a prepared statement, whose text isn't seen. (A stored
+/// program's own `SET` of it is undone when it returns.)
+pub(crate) fn may_set_sql_mode(stmt: &str) -> bool {
+    let all = lexemes(stmt, Engine::MySql);
+    all.first().is_some_and(|l| l.text == "EXECUTE") || all.iter().any(|l| l.text == "SQL_MODE" || l.text == "@@SQL_MODE")
+}
+
+/// Whether a `SET`, `RESET`, `START` or `STOP` changes the server itself or
+/// its replication, not only this session: `SET GLOBAL`, `SET PERSIST`, `SET
+/// PASSWORD`, `RESET MASTER`, `RESET REPLICA`, `START REPLICA`.
+fn changes_the_server(stmt: &str) -> bool {
+    let all = lexemes(stmt, Engine::MySql);
+    let text = |i: usize| all.get(i).map(|l| l.text.as_str()).unwrap_or("");
+    match text(0) {
+        "RESET" => matches!(text(1), "MASTER" | "REPLICA" | "SLAVE" | "BINARY"),
+        "START" | "STOP" => matches!(text(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
+        "SET" => {
+            // What each assignment names, up to its `=`: reading a global
+            // value into a variable changes nothing.
+            let (mut naming, mut depth) = (true, 0i32);
+            all.iter().skip(1).any(|l| {
+                match l.text.as_str() {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    "," if depth == 0 => naming = true,
+                    t if l.kind == sql::TokenKind::Operator && t.contains('=') => naming = false,
+                    _ => {}
+                }
+                naming && matches!(l.text.trim_start_matches('@'), "GLOBAL" | "PERSIST" | "PERSIST_ONLY" | "PASSWORD")
+            })
+        }
+        _ => false,
     }
 }
 

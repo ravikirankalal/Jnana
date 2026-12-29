@@ -25,6 +25,7 @@ pub struct MySession {
     connection_id: u64,
     /// From `@@session.sql_mode`, read at setup (open item C9).
     style: parking_lot::Mutex<crate::engine::LiteralStyle>,
+    settings: parking_lot::Mutex<Option<crate::sql::ServerSettings>>,
 }
 
 pub(crate) fn describe_error(e: &sqlx::Error) -> String {
@@ -124,8 +125,23 @@ impl MySession {
         *self.style.lock()
     }
 
-    pub(crate) fn set_literal_style(&self, style: crate::engine::LiteralStyle) {
-        *self.style.lock() = style;
+    /// Takes what `@@session.sql_mode` says (`None`: it couldn't be read).
+    pub(crate) fn note_sql_mode(&self, sql_mode: Option<&str>) {
+        if let Some(mode) = sql_mode {
+            *self.style.lock() = crate::engine::LiteralStyle::from_sql_mode(mode);
+        }
+        *self.settings.lock() = sql_mode.map(|mode| {
+            let mode = mode.to_ascii_uppercase();
+            crate::sql::ServerSettings {
+                backslash_escapes: !mode.contains("NO_BACKSLASH_ESCAPES"),
+                ansi_quotes: mode.split(',').any(|m| m.trim() == "ANSI_QUOTES"),
+            }
+        });
+    }
+
+    /// What is known of how this session's server reads text.
+    pub(crate) fn server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        *self.settings.lock()
     }
     pub(crate) fn options(p: &ConnectionProfile, ep: &Endpoint) -> MySqlConnectOptions {
         let s = &p.engine_settings.mysql;
@@ -192,7 +208,7 @@ impl MySession {
         };
         tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
         let connection_id = info.session_id.parse().unwrap_or(0);
-        Ok((Self { session: Mutex::new(Some(session)), connection_id, style: Default::default() }, info))
+        Ok((Self { session: Mutex::new(Some(session)), connection_id, style: Default::default(), settings: Default::default() }, info))
     }
 
     /// The connection id the control lane cancels (see `control`).

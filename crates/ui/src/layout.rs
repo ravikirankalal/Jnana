@@ -146,11 +146,9 @@ impl PaneLayout {
             return;
         }
         if let Some(path) = &global.path
-            && let Err(e) = jnana_db::files::save(
-                path,
-                |old| serde_json::from_slice::<PaneLayout>(old).is_ok(),
-                || write_atomically(path, &global.layout.to_json()),
-            )
+            && let Err(e) = jnana_db::files::save_keeping_fields::<PaneLayout>(path, || {
+                Ok(write_atomically(path, &global.layout.to_json())?)
+            })
         {
             log::warn!("couldn't save the pane layout to {}: {e:#}", path.display());
         }

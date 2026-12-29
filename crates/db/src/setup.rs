@@ -247,8 +247,8 @@ pub(crate) async fn run_setup(backend: &SessionBackend, p: &ConnectionProfile, i
         };
         tracer.record(Origin::Internal, SQL_MODE, started, read.as_ref().map(|_| "1 row".to_string()).map_err(Clone::clone));
         // A failed read keeps the default style: it only shapes previews.
-        if let (Ok(mode), SessionBackend::MySql(b)) = (read, backend) {
-            b.set_literal_style(engine::LiteralStyle::from_sql_mode(&mode));
+        if let SessionBackend::MySql(b) = backend {
+            b.note_sql_mode(read.ok().as_deref());
         }
     }
     Ok(())

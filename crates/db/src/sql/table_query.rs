@@ -389,7 +389,7 @@ pub fn condition(engine: Engine, f: &Filter) -> String {
     let lit = |v: &str| literal(engine, &f.type_name, Some(v));
     // LIKE patterns: case-insensitive, `!` escapes the wildcards.
     let like = |pattern: String, negate: bool| {
-        let pattern = d.quote_literal(&pattern, LiteralStyle::default());
+        let pattern = super::quote_literal(&pattern, engine);
         let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
         d.like_condition(&col, &pattern, negate, text)
     };
@@ -434,7 +434,12 @@ fn escape_like(v: &str) -> String {
 /// - everything else is a quoted string, which PostgreSQL and MySQL convert
 ///   to the column's type.
 pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
-    engine.dialect().literal(type_name, value, LiteralStyle::default())
+    let written = engine.dialect().literal(type_name, value, LiteralStyle::default());
+    match value {
+        // A string with a backslash, in the form no SQL mode changes.
+        Some(v) if engine == Engine::MySql && v.contains('\\') && written.starts_with('\'') => super::quote_literal(v, engine),
+        _ => written,
+    }
 }
 
 /// Whether `value` suits a column of type `type_name`; the message names
@@ -672,9 +677,10 @@ mod tests {
     fn literals_are_quoted_and_typed() {
         // Quotes double; MySQL also escapes backslashes.
         let f = Filter::new("note", "text", FilterOp::Eq, "it's \\ here");
-        assert_eq!(condition(Engine::Postgres, &f), "note = 'it''s \\ here'");
+        assert_eq!(condition(Engine::Postgres, &f), "note = E'it''s \\\\ here'");
         let f = Filter::new("note", "varchar", FilterOp::Eq, "it's \\ here");
-        assert_eq!(condition(Engine::MySql, &f), "`note` = 'it''s \\\\ here'");
+        // No SQL mode reads this differently: `it's \ here` in hex.
+        assert_eq!(condition(Engine::MySql, &f), "`note` = _utf8mb4 X'69742773205C2068657265'");
         // A number column with something that is not a number stays a string.
         assert_eq!(literal(Engine::Postgres, "int4", Some("12")), "12");
         assert_eq!(literal(Engine::Postgres, "int4", Some("1; drop")), "'1; drop'");

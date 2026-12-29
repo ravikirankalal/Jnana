@@ -90,6 +90,12 @@ impl PgConnection {
         self.inner.stream.server_version_num
     }
 
+    /// jnana: what the server last reported for a run-time parameter; it
+    /// reports `standard_conforming_strings` at startup and on every change.
+    pub fn parameter_status(&self, name: &str) -> Option<&str> { // jnana
+        self.inner.stream.parameter_statuses.get(name).map(String::as_str) // jnana
+    } // jnana
+
     /// jnana: the notices (`RAISE NOTICE`, warnings) the server sent since
     /// the last call, oldest first; each has its severity, message, detail
     /// and hint.

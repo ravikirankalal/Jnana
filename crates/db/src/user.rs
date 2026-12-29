@@ -951,6 +951,15 @@ impl UserSession {
                 Err(_) => {}
             }
         }
+        // MySQL: the sql_mode may be another now, and with it how the
+        // server reads the next statement (the user's or an agent's SET, or
+        // a prepared one).
+        if engine == Engine::MySql && !lost && purpose != session::Purpose::Guard && crate::engine::mysql::dialect::may_set_sql_mode(stmt) {
+            let mode = self.session_row("SELECT @@session.sql_mode").await.ok().and_then(|row| row.first().cloned().flatten());
+            if let SessionBackend::MySql(b) = &*backend {
+                b.note_sql_mode(mode.as_deref());
+            }
+        }
         // A program that changed nothing is a read: it opens nothing and is
         // no write of the transaction's (which it may still have ended).
         let (class, step) = match changed {

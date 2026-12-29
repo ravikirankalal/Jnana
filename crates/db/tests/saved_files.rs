@@ -81,6 +81,50 @@ fn a_file_that_is_not_json_is_copied_before_it_is_replaced() {
     }
 }
 
+/// A newer Jnana's fields parse here, and writing back would drop them: the
+/// file is copied first, once a run. A file of today's fields is not.
+#[test]
+fn fields_a_save_would_drop_are_copied_first() {
+    let dir = folder();
+    let store = store(&dir);
+    let path = store.preferences_path();
+    let copy = dir.join("preferences-unreadable.json");
+    store.save_preferences(&Preferences::default()).expect("saved");
+    store.save_preferences(&Preferences::default()).expect("saved again");
+    assert!(!copy.exists(), "nothing would be lost");
+
+    let mut newer = read(&path);
+    newer["made_up_setting"] = json!(7);
+    std::fs::write(&path, newer.to_string()).expect("written");
+    let prefs = store.load_preferences().expect("it reads");
+    store.save_preferences(&prefs).expect("saved");
+    assert_eq!(read(&copy), newer);
+
+    std::fs::write(&path, newer.to_string()).expect("written again");
+    store.save_preferences(&prefs).expect("saved");
+    assert!(!dir.join("preferences-unreadable-2.json").exists(), "once a run");
+}
+
+/// The newest ten copies stay, and there is no number at which saving stops.
+#[test]
+fn only_the_newest_ten_copies_are_kept() {
+    let dir = folder();
+    let path = dir.join("notes.json");
+    for n in 0..25 {
+        std::fs::write(&path, format!("broken {n}")).expect("written");
+        files::save(&path, |_| false, || files::replace(&path, b"{}")).expect("saved");
+    }
+    let mut kept: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the folder")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("notes-unreadable"))
+        .collect();
+    kept.sort();
+    assert_eq!(kept.len(), 10, "{kept:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("notes-unreadable-25.json")).expect("the newest"), "broken 24");
+}
+
 #[test]
 fn a_save_that_fails_is_a_fact_until_one_works() {
     let dir = folder();

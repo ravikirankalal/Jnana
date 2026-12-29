@@ -164,6 +164,22 @@ fn escape(sql: &str) -> String {
     out
 }
 
+/// What starts a path written through [`escape`]: one with a line break,
+/// which would otherwise end its line. Every other path is written as it is.
+const ESCAPED_PATH: char = '\u{1}';
+
+fn path_field(path: &Path) -> String {
+    let text = path.display().to_string();
+    if text.contains(['\n', '\r']) { format!("{ESCAPED_PATH}{}", escape(&text)) } else { text }
+}
+
+fn field_path(value: &str) -> PathBuf {
+    match value.strip_prefix(ESCAPED_PATH) {
+        Some(escaped) => PathBuf::from(unescape(escaped)),
+        None => PathBuf::from(value),
+    }
+}
+
 /// Reads [`escape`]'s output back; an unknown escape keeps its character.
 fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -303,8 +319,8 @@ pub fn unmerge_remembered(list: &mut Vec<Remembered>, moved: &RememberedMove, ke
 fn tab_lines(out: &mut String, c: &SavedConnection) {
     for tab in &c.tabs {
         match tab {
-            SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
-            SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path.display())),
+            SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path_field(path))),
+            SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path_field(path))),
             SavedTab::Schema { schema, name } => out.push_str(&format!("schema {} {schema}\t{name}\n", c.id)),
             // The draft is the rest of the line, verbatim.
             SavedTab::EditSchema { schema, name, draft } => {
@@ -546,8 +562,8 @@ impl SessionFile {
 /// One tab line's value, by its kind.
 fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
     Some(match kind {
-        "file" => SavedTab::File(PathBuf::from(value)),
-        "draft" => SavedTab::Draft(PathBuf::from(value)),
+        "file" => SavedTab::File(field_path(value)),
+        "draft" => SavedTab::Draft(field_path(value)),
         "schema" => {
             let (schema, name) = value.split_once('\t').filter(|(s, n)| !s.is_empty() && !n.is_empty())?;
             SavedTab::Schema { schema: schema.into(), name: name.into() }
@@ -851,6 +867,19 @@ mod tests {
     fn an_escaped_backslash_n_stays_two_characters() {
         assert_eq!(unescape(&escape("a\\nb")), "a\\nb", "a literal backslash-n stays two characters");
         assert_eq!(unescape(&escape("a\n\tb\\")), "a\n\tb\\");
+    }
+
+    /// A script's path may hold a line break; it stays one line of the file,
+    /// and a path without one is written as it is.
+    #[test]
+    fn a_line_break_in_a_path_keeps_the_session_readable() {
+        let id = Uuid::new_v4();
+        let tabs = vec![SavedTab::File("/a/two\nlines.sql".into()), SavedTab::Draft("C:\\new\\draft.sql".into())];
+        let session = SavedSession { connections: vec![SavedConnection { id, tabs }], front: Some(id) };
+        let text = session.to_text();
+        assert!(text.contains("C:\\new\\draft.sql"), "{text}");
+        assert!(reads_whole(text.as_bytes()), "{text}");
+        assert_eq!(SavedSession::parse(&text), session);
     }
 
     /// Phase 23 removed Result history: a session saved with one of its

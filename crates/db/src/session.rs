@@ -266,6 +266,8 @@ impl SessionCore {
             epoch: self.epoch,
             txn: self.txn.as_ref().map(|t| t.id),
             open: self.txn.as_ref().map(|t| (t.writes.len(), t.uncounted())),
+            // The session's own to say (`user::gating`).
+            settings: None,
         }
     }
 
@@ -2471,7 +2473,7 @@ mod tests {
         assert_eq!(book.take(t, hash, Source::Typed, state, clock.now()), None);
         // A transaction opened in between, or a new session.
         let t = issue(&mut book, 6);
-        let opened = GateState { epoch: Epoch::FIRST, txn: Some(TxnId(1)), open: Some((0, false)) };
+        let opened = GateState { epoch: Epoch::FIRST, txn: Some(TxnId(1)), open: Some((0, false)), settings: None };
         assert_eq!(book.take(t, hash, Source::Typed, opened, clock.now()), None);
         let t = issue(&mut book, 7);
         assert_eq!(book.take(t, hash, Source::Typed, GateState::idle(Epoch(2)), clock.now()), None);

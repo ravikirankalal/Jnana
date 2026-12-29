@@ -143,7 +143,8 @@ impl UserSession {
     pub(crate) async fn gated_run(&self, source: gate::Source, statements: &[String], req: RunRequest) -> Result<Epoch, GateStop> {
         let name = self.profile().display_name();
         let first = statements.first().map(String::as_str).unwrap_or_default();
-        let state = self.actor.gate_state();
+        let mut state = self.actor.gate_state();
+        state.settings = self.backend().server_settings();
         let hash = session::script_hash(statements);
         // Consumed whenever presented, valid or not.
         let covered = req.token.and_then(|t| self.actor.take_token(t, hash, source, state));
