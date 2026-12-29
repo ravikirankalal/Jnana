@@ -480,12 +480,19 @@ pub(crate) fn lost_commit(message: &crate::messages::Message) -> NotSentRow {
 /// that one ends "Nothing was sent", and this was sent — it reached the
 /// server and came back an error. The transaction is still open and
 /// nothing in it is settled, which is what the sentence has to say.
-pub(crate) fn ending_failed(title: &str, error: &str) -> NotSentRow {
+/// One that ended the transaction (`open` false) is said by the error's own
+/// words.
+pub(crate) fn ending_failed(title: &str, error: &str, open: bool) -> NotSentRow {
     let said = match error.trim() {
         "" => String::new(),
         e => format!("The driver said: {e}. "),
     };
-    NotSentRow::new("txn-failed", NoteTone::Error, title.to_string(), format!("{said}The transaction is still open: nothing in it is committed or undone."))
+    let sentence = if open {
+        format!("{said}The transaction is still open: nothing in it is committed or undone.")
+    } else {
+        error.trim().to_string()
+    };
+    NotSentRow::new("txn-failed", NoteTone::Error, title.to_string(), sentence)
 }
 
 /// A transaction that ended: the user's Commit or Roll back, or one the
@@ -612,8 +619,8 @@ fn every_row() -> Vec<NotSentRow> {
         lost_commit(&crate::messages::for_lost_commit(txn, "nfs-prod", true, None)),
         // A lost ROLLBACK: already undone, which must not read as committed.
         lost_commit(&crate::messages::for_lost_commit(txn, "nfs-prod", false, Some((1, 1)))),
-        ending_failed("Couldn’t finish the transaction", "deadlock detected"),
-        ending_failed("Couldn’t finish the transaction", ""),
+        ending_failed("Couldn’t finish the transaction", "deadlock detected", true),
+        ending_failed("Couldn’t finish the transaction", "", true),
     ];
     // Each ending gets the title it is actually shown with: a committed row
     // headed "Rolled back." would make the fixture, not the code, the thing
@@ -710,7 +717,7 @@ mod polarity {
     #[test]
     fn a_statement_that_was_sent_never_says_nothing_was_sent() {
         for error in ["deadlock detected", ""] {
-            let row = ending_failed("Couldn’t finish the transaction", error);
+            let row = ending_failed("Couldn’t finish the transaction", error, true);
             assert!(!row.sentence.contains("Nothing was sent"), "{}", row.sentence);
             assert!(row.sentence.contains("still open"), "and it says what is unsettled: {}", row.sentence);
         }

@@ -511,6 +511,8 @@ pub enum TxEvent {
     Gone(SessionKey),
     /// Commit or rollback failed: the server's message.
     Failed { connection: SessionKey, message: String },
+    /// A Commit went through and the server left something to say of it.
+    CommitNote { connection: SessionKey, note: String },
     /// Commit (`commit`) or Roll back named a transaction its session lost:
     /// the server rolled it back; nothing was sent (decision D11).
     /// `writes`: its statements and rows, as the strip last showed them.
@@ -524,6 +526,7 @@ impl TxEvent {
             TxEvent::Committed { connection, .. }
             | TxEvent::RolledBack { connection, .. }
             | TxEvent::Failed { connection, .. }
+            | TxEvent::CommitNote { connection, .. }
             | TxEvent::OutcomeUnknown { connection, .. }
             | TxEvent::Lost { connection, .. } => *connection,
         }
@@ -835,11 +838,13 @@ impl Transactions {
         };
         self.book.begin_end(connection, txn);
         let breaks = conn.cancels_by_break();
+        let session = conn.clone();
         let work = jnana_ui::on_tokio(cx, async move {
             if commit { conn.commit(txn).await } else { conn.rollback(txn).await }
         });
         let task = cx.spawn(async move |this, cx| {
             let result = work.await;
+            let note = session.take_commit_note();
             _ = this.update(cx, |this, cx| {
                 this.busy.remove(&connection);
                 this.let_go.remove(&connection);
@@ -863,6 +868,9 @@ impl Transactions {
                         cx.emit(TxEvent::Lost { connection, txn, commit, writes, tab });
                         this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
                     }
+                }
+                if let Some(note) = note {
+                    cx.emit(TxEvent::CommitNote { connection, note });
                 }
                 cx.emit(TxEvent::Changed(connection));
                 cx.notify();
@@ -1237,7 +1245,7 @@ fn finish_then(
                 then.borrow_mut().take();
                 false
             }
-            TxEvent::Changed(_) => false,
+            TxEvent::Changed(_) | TxEvent::CommitNote { .. } => false,
         };
         if done && let Some(then) = then.borrow_mut().take() {
             _ = handle.update(cx, |_, window, cx| then(window, cx));

@@ -329,6 +329,7 @@ impl UserSession {
             // Told by the outcome itself, never by its words.
             let r = self.exec_end(txn, session::TxnEnd::Commit, Origin::User).await;
             match r.outcome {
+                StreamOutcome::Unknown(e) if e.starts_with(crate::results::COMMIT_UNSURE) => Err(EditFailure::new(EditFailureKind::CommitUnknown, e)),
                 StreamOutcome::Unknown(e) => Err(EditFailure::new(EditFailureKind::CommitUnknown, crate::CommitUnknown(e).to_string())),
                 StreamOutcome::Error(e) => {
                     self.undo_all(txn).await;

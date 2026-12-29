@@ -51,6 +51,19 @@ pub(in crate::agents) async fn commit_now(tab: &Entity<TerminalTab>, commit: &st
         sleep(cx, POLL).await;
     }
     let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+    // None open is not by itself a commit: the server may have rolled it
+    // back, or not have said (the block shows its error).
+    let errored = cx.update(|cx| tab.read(cx).blocks().last().is_some_and(|b| b.mark == jnana_terminal::Mark::Error));
+    if txn.is_none() && errored {
+        return json!({
+            "commit": {
+                "status": "failed",
+                "by": "always_allow",
+                "message": format!("Your {commit} failed and the transaction is over: its block has what the server said, and whether anything was saved. Don't assume it was."),
+            },
+            "transaction": { "open": false },
+        });
+    }
     let committed = txn.is_none();
     let (status, ended_by, said) = if asked {
         ("committed", "agent", format!("Your {commit} ran without asking: the user chose Always allow {agent}'s writes on this connection ({}), which carries their commit. The terminal says \"Committed · Always allow for {agent}\".", since_word(since)))

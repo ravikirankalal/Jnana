@@ -243,6 +243,10 @@ pub struct StatementResult {
 pub(crate) const COMMIT_UNKNOWN: &str =
     "Outcome unknown. The connection dropped while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
 
+/// A COMMIT that failed with nothing to say whether the server saved it.
+pub(crate) const COMMIT_UNSURE: &str =
+    "The commit failed, and whether it was saved is unknown: check the data before you redo any of it.";
+
 /// The error of grid edits whose COMMIT's outcome never came: they may or may
 /// not be written, so it is never said that nothing was.
 #[derive(Debug)]

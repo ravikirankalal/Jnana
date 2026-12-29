@@ -498,7 +498,7 @@ mod tests {
 pub fn cancel_unavailable_copy(name: &str, why: &jnana_db::CancelUnavailable) -> (String, Vec<String>) {
     use jnana_db::CancelUnavailable as U;
     let title = format!("Cancel isn’t available on {name}");
-    let runs_on = "The statement runs until it finishes. Closing the tab doesn’t stop it either.".to_string();
+    let runs_on = "The server can’t be told to stop it. Esc twice closes the connection instead, and the server undoes the open transaction.".to_string();
     let lines = match why {
         U::NoPrivilege { privilege, user } => vec![
             format!("Stopping a statement on this server needs the {privilege} privilege, and {user} doesn’t have it."),
@@ -537,7 +537,7 @@ mod cancel_copy_tests {
             lines,
             vec![
                 "Stopping a statement on this server needs the ALTER SYSTEM privilege, and nfs_ops doesn’t have it.",
-                "The statement runs until it finishes. Closing the tab doesn’t stop it either.",
+                "The server can’t be told to stop it. Esc twice closes the connection instead, and the server undoes the open transaction.",
                 "Ask your DBA for the privilege.",
             ]
         );

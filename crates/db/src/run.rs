@@ -55,6 +55,10 @@ pub(crate) struct RunState {
     stop_at: Option<(RunId, std::time::Instant)>,
     /// When Oracle's break for `RunId` went out.
     broke: Option<(RunId, std::time::Instant)>,
+    /// A Stop was told that nothing can tell the server to stop `RunId`.
+    told_cannot: Option<RunId>,
+    /// The wait for `RunId` was ended for that reason.
+    given_up: Option<RunId>,
 }
 
 impl RunState {
@@ -305,6 +309,17 @@ impl RunShared {
         self.state.lock().may_send()
     }
 
+    /// Stop waiting for `run` now because nothing can tell the server to
+    /// stop it: its connection is closed.
+    pub(crate) fn give_up(&self, run: RunId) {
+        self.state.lock().given_up = Some(run);
+        self.stop_by(run, std::time::Instant::now());
+    }
+
+    pub(crate) fn given_up(&self, run: RunId) -> bool {
+        self.state.lock().given_up == Some(run)
+    }
+
     /// See [`RunState::broke`].
     pub(crate) fn broke(&self, run: RunId) -> bool {
         self.state.lock().broke(run)
@@ -537,8 +552,20 @@ impl RunCancel {
                 if let Some(run) = running {
                     self.shared.stop_by(run, std::time::Instant::now());
                 }
+                return Err(CancelError::Unavailable(u));
             }
-            return Err(CancelError::Unavailable(u));
+            // This user may not cancel: the first Stop says so, a second
+            // closes the connection, so no wait is left without an end.
+            let again = {
+                let mut s = self.shared.state.lock();
+                let Some(run) = s.running else { return Err(CancelError::NotRunning) };
+                let again = s.told_cannot == Some(run);
+                s.told_cannot = Some(run);
+                again.then_some(run)
+            };
+            let Some(run) = again else { return Err(CancelError::Unavailable(u)) };
+            self.shared.give_up(run);
+            return Ok(());
         }
         let run = {
             let mut s = self.shared.state.lock();

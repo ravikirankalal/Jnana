@@ -1132,6 +1132,8 @@ mod tests {
         assert!(failed_commit_rolled_back(Engine::Oracle, "ORA-02091: transaction rolled back\nORA-02291: integrity constraint"));
         assert!(!failed_commit_rolled_back(Engine::Oracle, "ORA-01031: insufficient privileges"));
         assert!(!failed_commit_rolled_back(Engine::MySql, "ERROR 1180 (HY000): Got error 1 during COMMIT"));
+        // Stopped midway (KILL QUERY), MySQL and MariaDB roll it back.
+        assert!(failed_commit_rolled_back(Engine::MySql, "ERROR 1317 (70100): Query execution was interrupted"));
     }
 
     #[test]

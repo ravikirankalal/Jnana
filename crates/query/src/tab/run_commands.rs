@@ -244,10 +244,8 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        // Cancel unavailable: the button is off and Esc does nothing.
-        if self.cancel_unavailable(cx).is_some() {
-            return;
-        }
+        // Cancel unavailable (the button is off): Esc still reaches the
+        // database, which says so, and a second one closes the connection.
         let Some(running) = self.running.as_mut() else {
             // No run: what may be going is a page of more rows.
             if let Some(said) = self.results_ui.update(cx, |c, cx| c.stop_page(&by, cx)) {

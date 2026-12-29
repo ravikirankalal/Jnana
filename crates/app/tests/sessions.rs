@@ -133,7 +133,7 @@ fn run_and_run_file_are_icons_and_cancel_takes_the_place_of_run(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
+fn cancel_unavailable_is_shown_and_esc_still_reaches_the_database(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 1);
     let caps = Capabilities {
@@ -153,15 +153,14 @@ fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
         let label = off.label().unwrap_or_default().to_string();
         assert!(label.contains("Cancel isn’t available on"), "{label}");
         assert!(label.contains("needs the ALTER SYSTEM privilege, and nfs_ops doesn’t have it."), "{label}");
-        assert!(label.contains("Closing the tab doesn’t stop it either."), "{label}");
+        assert!(label.contains("Esc twice closes the connection instead"), "{label}");
         assert!(label.contains("Ask your DBA for the privilege."), "{label}");
         assert!(window.try_find("status-cancel-unavailable").is_some());
     });
     assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[0]), GutterBadge::Busy);
     ui.press(cx, "escape");
-    assert_eq!(probe.cancels(), 0, "Esc does nothing");
-    tab.update(cx, |t, cx| t.cancel(cx));
-    assert_eq!(probe.cancels(), 0, "Cancel does nothing");
+    cx.run_until_parked();
+    assert_eq!(probe.cancels(), 1, "the database says it can’t be told; the next one closes");
 }
 
 #[gpui_kit::test]

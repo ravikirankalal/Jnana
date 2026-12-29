@@ -20,9 +20,15 @@ use crate::connect::Endpoint;
 use crate::{ConnectionProfile, Engine, Origin, Tracer};
 
 /// Whether the vendored driver's TNS break (with its reset handshake) is
-/// verified against a live server. Set to true in QA once
-/// `oracle_break_interrupts_sleep_and_session_stays_usable` passes.
+/// verified against a live server. Set to true once the `oracle_break_*`
+/// live tests pass on every version and setup it covers.
 pub const ORACLE_BREAK_VERIFIED: bool = false;
+
+/// [`ORACLE_BREAK_VERIFIED`], or `JNANA_ORACLE_BREAK=1`: how the tester
+/// tries the break in an ordinary build.
+pub fn oracle_break_trusted() -> bool {
+    ORACLE_BREAK_VERIFIED || std::env::var("JNANA_ORACLE_BREAK").is_ok_and(|v| v == "1")
+}
 
 /// How long one control-lane exchange (a cancel, a ping) may take before
 /// the lane's session is given up.
@@ -117,7 +123,17 @@ pub enum CancelError {
 impl std::fmt::Display for CancelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CancelError::Unavailable(u) => write!(f, "Cancel isn’t available: {u:?}"),
+            CancelError::Unavailable(CancelUnavailable::NoPrivilege { user, .. }) => write!(
+                f,
+                "The server can’t be told to stop: {user} may not cancel. Stop again to close the connection; the server undoes the open transaction."
+            ),
+            CancelError::Unavailable(CancelUnavailable::LaneFailed { message }) => {
+                write!(f, "The server couldn’t be told to stop: {message}")
+            }
+            CancelError::Unavailable(u) => write!(
+                f,
+                "The server can’t be told to stop ({u:?}). Stop again to close the connection; the server undoes the open transaction."
+            ),
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::Failed(e) => f.write_str(e),
         }
@@ -539,11 +555,11 @@ mod tests {
     #[test]
     fn oracle_paths() {
         // The break is used only once verified.
-        let verified = ORACLE_BREAK_VERIFIED && cancel_path_verified(true);
+        let verified = oracle_break_trusted() && cancel_path_verified(true);
         assert_eq!(ora(true, Some(true), true, "Oracle 23.4.0.24.5") == CancelPath::Break, verified);
         // TLS (no break) or an unverified break, with ALTER SYSTEM: the control session.
         assert_eq!(ora(true, Some(true), false, "Oracle 23.4.0.24.5"), CancelPath::ControlSession);
-        if !ORACLE_BREAK_VERIFIED {
+        if !oracle_break_trusted() {
             assert_eq!(ora(true, Some(true), true, "Oracle 19.3.0.0.0"), CancelPath::ControlSession);
         }
         assert_eq!(

@@ -160,7 +160,9 @@ impl UserSession {
     pub(crate) async fn send_end(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
         let r = self.exec_end(txn, end, origin).await;
         match r.outcome {
-            StreamOutcome::Unknown(_) if matches!(end, session::TxnEnd::Commit) => Err(TxnError::Failed(COMMIT_UNKNOWN.into())),
+            StreamOutcome::Unknown(e) if matches!(end, session::TxnEnd::Commit) => {
+                Err(TxnError::Failed(if e.starts_with(crate::results::COMMIT_UNSURE) { e } else { COMMIT_UNKNOWN.into() }))
+            }
             StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(TxnError::Failed(e)),
             _ if r.end_gone => Err(TxnError::Gone),
             _ => Ok(()),

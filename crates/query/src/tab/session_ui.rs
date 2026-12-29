@@ -855,6 +855,11 @@ impl QueryTab {
                 }
                 cx.notify();
             }
+            TxEvent::CommitNote { connection, note } if mine(connection) => {
+                self.messages.push(Message::new(Tone::Info, note.clone(), None));
+                self.front_activity(cx);
+                cx.notify();
+            }
             TxEvent::Gone(id) if mine(id) => {
                 self.messages.push(Message::new(Tone::Info, jnana_db::TxnError::Gone.to_string(), None));
                 // The commit itself was never sent (phase 23).
@@ -881,7 +886,9 @@ impl QueryTab {
                 // a bare "41 updated" would read as committed
                 // (q23-transaction-unknown).
                 self.mark_txn_ended(*txn, TxnEnding::Unknown, cx);
-                let title = "The connection dropped while your COMMIT ran.";
+                // A dropped connection, or a COMMIT the server failed without
+                // saying what became of it.
+                let title = "Whether your COMMIT was saved is unknown.";
                 self.push_not_sent(super::not_sent::transaction_ended(TxnEnding::Unknown, title, &held), cx);
                 // Rows read inside it may be true and may not: the bottom
                 // line says exactly that while they are on screen.
@@ -903,7 +910,9 @@ impl QueryTab {
                 // The COMMIT or ROLLBACK itself failed: the transaction is
                 // still open and nothing is settled, which is the one thing
                 // the user must not miss (phase 23).
-                self.push_not_sent(super::not_sent::ending_failed("Couldn’t finish the transaction", message), cx);
+                // Still open unless the server ended it with its answer.
+                let open = ConnectionRegistry::global(cx).read(cx).user_session(*connection).is_none_or(|s| s.snapshot().txn.is_some());
+                self.push_not_sent(super::not_sent::ending_failed("Couldn’t finish the transaction", message, open), cx);
                 self.messages.push(Message::new(Tone::Error, "Couldn’t finish the transaction", Some(message.clone())));
                 cx.notify();
             }

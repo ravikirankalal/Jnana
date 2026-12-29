@@ -84,6 +84,9 @@ pub enum Input {
     /// and nobody can say how much (a MySQL `CALL`): it holds
     /// [`Writes::uncounted`] writes. Nothing when none is open.
     WritesUncounted,
+    /// The COMMIT just finished failed and nobody can say whether the server
+    /// committed: the open transaction ends with its outcome unknown.
+    CommitUnknown { statement: String },
     /// The user asked to keep `txn` open: its countdown starts again and
     /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
     /// (it ended, a commit or rollback is on its way, it failed, or the
@@ -418,6 +421,11 @@ impl SessionCore {
             Input::BeginImplicit => {
                 if self.link == Link::Connected && self.txn.is_none() {
                     self.open_txn(TxnOrigin::User, now, policy, &mut out);
+                }
+            }
+            Input::CommitUnknown { statement } => {
+                if self.txn.is_some() {
+                    self.end_with_session(Some(statement), &mut out);
                 }
             }
             Input::WritesUncounted => {

@@ -295,8 +295,13 @@ impl TerminalTab {
                         None => canceller.cancel().await,
                     }
                 });
-                cx.spawn(async move |_, _| {
-                    let _ = request.await;
+                let block = running.block;
+                cx.spawn(async move |this, cx| {
+                    // Where the server can't be told, the block says so: a
+                    // second stop closes the connection.
+                    if let Err(e @ jnana_db::CancelError::Unavailable(_)) = request.await {
+                        _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.to_string())], Mark::Ok, cx));
+                    }
                 })
                 .detach();
             }

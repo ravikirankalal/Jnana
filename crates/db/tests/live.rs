@@ -2607,7 +2607,7 @@ fn live_oracle_cancel_capability() {
     }
     block_on(async {
         let log = ActivityLog::default();
-        if jnana_db::control::ORACLE_BREAK_VERIFIED {
+        if jnana_db::control::oracle_break_trusted() {
             eprintln!("skipped: with the break verified, the break test covers this server");
             return;
         }
@@ -2673,29 +2673,118 @@ fn live_oracle_cancel_capability() {
     });
 }
 
-/// Sets `ORACLE_BREAK_VERIFIED` in QA: a break interrupts a sleep and the
-/// session stays usable. Needs a build with the const set to true.
+/// The break's evidence: `JNANA_ORACLE_BREAK=1` turns it on for this run.
+/// Every one of the `oracle_break_*` tests must pass on every Oracle version
+/// and setup before `control::ORACLE_BREAK_VERIFIED` is set.
+fn break_on() -> bool {
+    if !enabled() || !oracle_up() {
+        return false;
+    }
+    if !jnana_db::control::oracle_break_trusted() {
+        eprintln!("skipped: set JNANA_ORACLE_BREAK=1 to try the break path");
+        return false;
+    }
+    true
+}
+
+/// Starts `sql`, breaks it after a second, and expects ORA-01013 within
+/// three seconds.
+async fn break_one(conn: &Connection, what: &str, sql: &str) {
+    let (handle, done) = conn.s1().start_script(sql, 1_000_000, RunRequest::default());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let started = Instant::now();
+    step("break", handle.cancel()).await.expect("break");
+    let r = step(what, done).await.expect("ran").ran().expect("ran");
+    assert!(started.elapsed() < Duration::from_secs(3), "{what}: {:?}", started.elapsed());
+    assert!(r.iter().any(|r| matches!(&r.outcome, Outcome::Error(e) if e.contains("ORA-01013"))), "{what}: {r:?}");
+}
+
+async fn still_usable(conn: &Connection, what: &str) {
+    for _ in 0..2 {
+        let r = one(conn, "SELECT 1 FROM DUAL", 10).await;
+        assert_eq!(rows(&r).row_count(), 1, "usable after {what}");
+    }
+}
+
+async fn break_connection() -> Arc<Connection> {
+    let conn = connected(Engine::Oracle).await;
+    assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::Break);
+    conn
+}
+
 #[test]
 fn oracle_break_interrupts_sleep_and_session_stays_usable() {
-    if !enabled() || !oracle_up() {
-        return;
-    }
-    if !jnana_db::control::ORACLE_BREAK_VERIFIED {
-        eprintln!("skipped: set control::ORACLE_BREAK_VERIFIED = true to try the break path");
+    if !break_on() {
         return;
     }
     block_on(async {
-        let conn = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
-        assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::Break);
-        let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 30), 10, RunRequest::default());
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        let started = Instant::now();
-        step("break", handle.cancel()).await.expect("break");
-        let r = step("interrupted", done).await.expect("ran").ran().expect("ran");
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(error(&r[0]).contains("ORA-01013"), "{r:?}");
-        let r = one(&conn, "SELECT 1 FROM DUAL", 10).await;
-        assert_eq!(rows(&r).row_count(), 1, "usable after the break");
+        let conn = break_connection().await;
+        break_one(&conn, "a sleep", &sleep_sql(Engine::Oracle, 30)).await;
+        still_usable(&conn, "a sleep").await;
+        break_one(&conn, "a second sleep", &sleep_sql(Engine::Oracle, 30)).await;
+        still_usable(&conn, "two breaks in a row").await;
+        conn.close().await;
+    });
+}
+
+#[test]
+fn oracle_break_interrupts_a_lock_wait() {
+    if !break_on() {
+        return;
+    }
+    block_on(async {
+        let holder = connected(Engine::Oracle).await;
+        scratch(&holder, Engine::Oracle, "jnana_break_lock").await;
+        // Left uncommitted on purpose: the row stays locked.
+        let held = one(&holder, "UPDATE jnana_break_lock SET v = 10 WHERE id = 1", 0).await;
+        assert!(!matches!(held.outcome, Outcome::Error(_)), "{held:?}");
+        let conn = break_connection().await;
+        break_one(&conn, "a lock wait", "UPDATE jnana_break_lock SET v = 20 WHERE id = 1").await;
+        still_usable(&conn, "a lock wait").await;
+        conn.close().await;
+        holder.close().await;
+    });
+}
+
+#[test]
+fn oracle_break_interrupts_a_long_select_and_a_fetch() {
+    if !break_on() {
+        return;
+    }
+    block_on(async {
+        let conn = break_connection().await;
+        // Nothing comes back for minutes: broken before the first row.
+        break_one(
+            &conn,
+            "a long select",
+            "SELECT COUNT(*) FROM all_objects a, all_objects b, all_objects c",
+        )
+        .await;
+        still_usable(&conn, "a long select").await;
+        // Rows stream for long: broken between and during fetches.
+        break_one(&conn, "a fetch", "SELECT LEVEL, RPAD('x', 4000, 'x') FROM dual CONNECT BY LEVEL <= 1000000").await;
+        still_usable(&conn, "a fetch").await;
+        conn.close().await;
+    });
+}
+
+/// A break that reaches the server after the statement's answer must not
+/// fail the next statement. The delays straddle the answer of a one second
+/// sleep.
+#[test]
+fn oracle_break_after_the_answer_leaves_the_next_statement_alone() {
+    if !break_on() {
+        return;
+    }
+    block_on(async {
+        let conn = break_connection().await;
+        for delay in [900, 990, 1000, 1005, 1010, 1020, 1050] {
+            let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 1), 10, RunRequest::default());
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let _ = step("late break", handle.cancel()).await;
+            let _ = step("answered", done).await;
+            still_usable(&conn, &format!("a break after {delay} ms")).await;
+        }
         conn.close().await;
     });
 }

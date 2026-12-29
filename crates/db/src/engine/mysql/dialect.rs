@@ -156,9 +156,11 @@ impl Dialect for MyDialect {
         message.starts_with("ERROR 1213 ")
     }
 
-    /// A failed MySQL COMMIT leaves the transaction as it was.
-    fn failed_commit_rolled_back(&self, _message: &str) -> bool {
-        false
+    /// A COMMIT stopped midway (1317, KILL QUERY) or refused by group
+    /// replication (3100) is rolled back by the server. Any other failure
+    /// says nothing by itself: the server is asked, or the outcome is unknown.
+    fn failed_commit_rolled_back(&self, message: &str) -> bool {
+        message.starts_with("ERROR 1317 ") || message.starts_with("ERROR 3100 ")
     }
 
     /// `USE`, and `DROP DATABASE` / `DROP SCHEMA` (of the current one).

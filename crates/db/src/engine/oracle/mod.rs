@@ -63,8 +63,8 @@ pub(crate) fn cancel_precheck(
     break_usable: bool,
     user: &str,
 ) -> Option<crate::control::CancelPath> {
-    use crate::control::{CancelPath, CancelUnavailable, ORACLE_BREAK_VERIFIED};
-    if break_usable && ORACLE_BREAK_VERIFIED {
+    use crate::control::{CancelPath, CancelUnavailable, oracle_break_trusted};
+    if break_usable && oracle_break_trusted() {
         return Some(CancelPath::Break);
     }
     if has_alter_system == Some(false) {
