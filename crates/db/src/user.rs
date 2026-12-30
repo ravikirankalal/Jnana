@@ -129,6 +129,12 @@ pub struct UserSession {
     past_limit: Mutex<Option<(session::RunId, Arc<str>, bool)>>,
     /// A transaction was open before the statement last sent.
     open_before: AtomicBool,
+    /// A COMMIT waits, unsent, for a server that isn't answering.
+    commit_unsent: AtomicBool,
+    /// MySQL: the transaction to ask the server about before anything else
+    /// is sent, and whether the statement that may have committed it was
+    /// stopped.
+    to_settle: Mutex<Option<(TxnId, bool)>>,
     /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
     /// not asked again on this session.
     txn_check_off: AtomicBool,
@@ -299,6 +305,8 @@ impl UserSession {
             timeout_warned: AtomicBool::new(false),
             past_limit: Mutex::new(None),
             open_before: AtomicBool::new(false),
+            commit_unsent: AtomicBool::new(false),
+            to_settle: Mutex::new(None),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
@@ -450,18 +458,32 @@ impl UserSession {
     /// committed.
     fn ask_once_answered(&self, stopped: bool) {
         let (Some(me), Some(txn)) = (self.shared.session(self.id), self.snapshot().txn.map(|t| t.id)) else { return };
+        *self.to_settle.lock() = Some((txn, stopped));
         crate::runtime().spawn(async move {
             if me.answered().await != Waited::Ready {
                 return;
             }
             let _lock = me.run_lock.lock().await;
-            let open = me.server_flag(true).await;
-            if open == Some(false) && me.snapshot().txn.is_some_and(|t| t.id == txn) {
-                me.actor.apply(session::Input::CommittedBefore);
-                let said = committed_before_words(stopped);
-                me.tracer.record(Origin::Internal, "-- asked again once the server answered", Instant::now(), Ok(said));
-            }
+            me.settle_committed().await;
         });
+    }
+
+    /// The question [`Self::ask_once_answered`] left, asked before anything
+    /// else is sent on the session: a statement sent first would open a new
+    /// transaction, and the server's "open" would then keep the committed
+    /// writes listed. The caller holds the run lock.
+    pub(super) async fn settle_committed(&self) {
+        let Some((txn, stopped)) = *self.to_settle.lock() else { return };
+        let still = self.snapshot().txn.is_some_and(|t| t.id == txn);
+        let open = if still { self.server_flag(true).await } else { Some(true) };
+        // No answer yet: asked again next time.
+        let Some(open) = open else { return };
+        *self.to_settle.lock() = None;
+        if !open && self.snapshot().txn.is_some_and(|t| t.id == txn) {
+            self.actor.apply(session::Input::CommittedBefore);
+            let said = committed_before_words(stopped);
+            self.tracer.record(Origin::Internal, "-- asked again once the server answered", Instant::now(), Ok(said));
+        }
     }
 
     pub(crate) fn backend(&self) -> Arc<SessionBackend> {
@@ -953,6 +975,7 @@ impl UserSession {
                 return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
             }
         }
+        self.settle_committed().await;
         let open_before = self.snapshot().txn;
         let in_txn = open_before.as_ref().map(|t| t.id);
         // What that transaction held, and whether a failure already ended it
@@ -1094,7 +1117,12 @@ impl UserSession {
             return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
         }
         if exec.is_none() && went.get().is_none() {
-            // Stopped, and the server is out of reach: nothing was sent.
+            // Stopped, and the server is out of reach: nothing was sent. A
+            // change open is no price for that: the connection stays.
+            if in_txn.is_some() {
+                let _ = RUN.try_with(|r| r.statement_ended());
+                return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
+            }
             self.abort_outstanding();
             let b = backend.clone();
             tokio::spawn(async move {
@@ -1126,9 +1154,13 @@ impl UserSession {
             }
             // Oracle's break went out and nothing answered it.
             None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
-                StreamOutcome::Error(cancel_unanswered_message(&self.profile().display_name()))
+                let lost = if in_txn.is_some() && !commits_sent { CHANGES_GONE } else { "" };
+                StreamOutcome::Error(format!("{}{lost}", cancel_unanswered_message(&self.profile().display_name())))
             }
-            None => StreamOutcome::Error(cancel_unreached_message(&self.profile().display_name())),
+            None => {
+                let lost = if in_txn.is_some() && !commits_sent { CHANGES_GONE } else { "" };
+                StreamOutcome::Error(format!("{}{lost}", cancel_unreached_message(&self.profile().display_name())))
+            }
         };
         // MySQL's SLEEP answers 1 when interrupted, with no error: a read that
         // was stopped is never told as done. (A write it was part of did
@@ -2075,6 +2107,9 @@ pub(crate) fn cancel_unreached_message(name: &str) -> String {
          The statement may or may not have run; check before you run it again."
     )
 }
+
+/// Added where the wait for a statement is given up with a change open.
+const CHANGES_GONE: &str = " Uncommitted changes are gone.";
 
 /// What a statement still running past its time limit is said to be.
 enum PastLimit<'a> {

@@ -571,15 +571,15 @@ pub enum OracleConnectAs {
 
 impl ConnectionProfile {
     /// Whether `other` connects exactly as this one does: everything but
-    /// the name, role and colour, so editing those does not ask for a
-    /// reconnect.
+    /// the name and colour (and where it came from, is listed and was last
+    /// used), so editing those does not ask for a reconnect. The environment
+    /// counts: an open session keeps the rules it was opened under.
     pub fn connect_settings_eq(&self, other: &ConnectionProfile) -> bool {
         // By value: `Debug` redacts the password, so a changed password
         // would compare equal.
         let strip = |p: &ConnectionProfile| {
             let mut p = p.clone();
             p.name.clear();
-            p.environment = None;
             p.color = None;
             p.origin = None;
             p.also_in = None;
@@ -1103,6 +1103,14 @@ mod tests {
         assert_eq!(g("db.internal"), None);
         assert_eq!(g("product-catalog.example.com"), None, "a word that only starts with prod");
         assert_eq!(g(""), None);
+    }
+
+    #[test]
+    fn a_changed_environment_is_a_connect_setting() {
+        let before = ConnectionProfile::new(Engine::Postgres);
+        let mut after = before.clone();
+        after.environment = Some(Environment::Production);
+        assert!(!after.connect_settings_eq(&before));
     }
 
     #[test]

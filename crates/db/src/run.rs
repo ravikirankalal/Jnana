@@ -682,6 +682,14 @@ impl RunCancel {
             self.shared.give_up(run, u);
             return Ok(());
         }
+        // With a change open, a first Stop closes nothing: where the cancel
+        // doesn't arrive, it says what a second one would cost.
+        if let Some(run) = running
+            && session.change_was_open()
+            && self.shared.state.lock().told_cannot != Some(run)
+        {
+            return self.stop_keeping_change(&session, run, by).await;
+        }
         let run = {
             let mut s = self.shared.state.lock();
             if s.running.is_none() {
@@ -719,6 +727,53 @@ impl RunCancel {
             self.shared.state.lock().cancel_not_delivered(run);
         }
         r
+    }
+}
+
+impl RunCancel {
+    /// The first Stop of a statement with a change open: the cancel is sent,
+    /// and nothing is given up however it goes. One that didn't arrive is
+    /// told with what stopping again would cost (only the person may).
+    async fn stop_keeping_change(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>) -> Result<(), CancelError> {
+        let person = !matches!(by, Some(CancelledBy::Agent(_)));
+        let asked = {
+            let mut s = self.shared.state.lock();
+            // Asked before and unanswered: only Oracle's break, which says
+            // nothing of whether it arrived.
+            let again = s.cancel(true, by).is_none();
+            again.then(|| s.broke(run))
+        };
+        match asked {
+            // The request is still on its way.
+            Some(false) => return Ok(()),
+            Some(true) => {}
+            None => {
+                let on = session.clone();
+                // Not cut off where it takes long: the lane ends its own wait.
+                let mut request = crate::runtime().spawn(async move { on.cancel_running(run).await });
+                match tokio::time::timeout(CANCEL_DELIVERY, &mut request).await {
+                    Ok(Ok(Ok(()))) => {
+                        if session.cancels_by_break() {
+                            self.shared.state.lock().break_sent(run, std::time::Instant::now());
+                        }
+                        return Ok(());
+                    }
+                    // The server answered the request: the statement is waited for.
+                    Ok(Ok(Err(e @ (CancelError::NotRunning | CancelError::NotTaken(_))))) => {
+                        self.shared.state.lock().cancel_not_delivered(run);
+                        return Err(e);
+                    }
+                    _ => self.shared.state.lock().cancel_not_delivered(run),
+                }
+            }
+        }
+        if !person {
+            return Err(CancelError::PersonOnly(
+                "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
+            ));
+        }
+        self.shared.state.lock().told_cannot = Some(run);
+        Err(CancelError::Unreached { costs: session.closing_costs() })
     }
 }
 

@@ -988,6 +988,11 @@ pub fn guard(
         ask_to_go_on(connection, reason, guard_title(&name), SILENT_RECONNECT, window, cx, then);
         return;
     }
+    // A Commit that waits for a silent server was never sent: said so.
+    if ConnectionRegistry::global(cx).read(cx).commit_unsent(connection) {
+        ask_to_go_on(connection, reason, format!("A commit is waiting, in {name}"), COMMIT_NOT_SENT, window, cx, then);
+        return;
+    }
     // A COMMIT under way can't be taken back, so no Roll back is offered.
     if commit_under_way(connection, cx) {
         ask_to_go_on(connection, reason, format!("A commit is still under way, in {name}"), COMMIT_UNDER_WAY, window, cx, then);
@@ -1127,6 +1132,9 @@ fn ask_to_go_on(
 /// What Reconnect asks over a transaction on a server that isn't answering.
 pub const SILENT_RECONNECT: &str = "The server isn’t answering, so this can’t be committed or rolled back now. \
      Reconnect gives it up: what isn’t committed is lost. Cancel keeps this session, and it goes on waiting.";
+
+/// What is said of going on over a COMMIT that waits, unsent.
+pub const COMMIT_NOT_SENT: &str = "It hasn’t been sent: the server isn’t answering. Going on gives it up, and what isn’t committed is lost.";
 
 /// What is said of going on over a COMMIT under way.
 pub const COMMIT_UNDER_WAY: &str = "Whether it goes through will be unknown.";

@@ -315,7 +315,7 @@ impl TerminalTab {
                     // second stop closes the connection. The block also says
                     // where the server would not take the cancel: the
                     // statement runs on and Esc asks again.
-                    if let Err(e @ (jnana_db::CancelError::Refused { .. } | jnana_db::CancelError::NotTaken(_) | jnana_db::CancelError::PersonOnly(_))) = request.await {
+                    if let Err(e @ (jnana_db::CancelError::Refused { .. } | jnana_db::CancelError::NotTaken(_) | jnana_db::CancelError::PersonOnly(_) | jnana_db::CancelError::Unreached { .. })) = request.await {
                         // A block has no button: Esc (or ⌃C).
                         _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.naming("Esc"))], Mark::Ok, cx));
                     }

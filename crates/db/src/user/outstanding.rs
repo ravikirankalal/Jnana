@@ -121,6 +121,27 @@ impl UserSession {
         self.past_limit().or_else(|| self.server_silent())
     }
 
+    /// [`Self::answered`] with a COMMIT in hand: not sent while it waits
+    /// ([`Self::commit_unsent`]), and where its connection is given up,
+    /// Activity says it never went.
+    pub(super) async fn answered_to_commit(&self) -> Waited {
+        if self.read_unanswered() {
+            self.commit_unsent.store(true, Ordering::SeqCst);
+        }
+        let waited = self.answered().await;
+        self.commit_unsent.store(false, Ordering::SeqCst);
+        if waited == Waited::Gone {
+            let why = gone_unsent(&self.profile().display_name());
+            self.trace(Origin::User, "COMMIT", Instant::now(), Err(why));
+        }
+        waited
+    }
+
+    /// A COMMIT waits for a server that isn't answering: it hasn't been sent.
+    pub fn commit_unsent(&self) -> bool {
+        self.commit_unsent.load(Ordering::SeqCst)
+    }
+
     /// Waits, before anything is sent, for the outstanding answer.
     pub(crate) async fn answered(&self) -> Waited {
         let Some(mut waiting) = self.unanswered.lock().as_ref().map(|o| o.answered.clone()) else { return Waited::Ready };

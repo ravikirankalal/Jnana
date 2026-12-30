@@ -134,7 +134,14 @@ fn stop_ends_a_commit_nothing_answers_and_its_outcome_is_unknown() {
         let commit = tokio::spawn(async move { session.commit(txn).await });
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!commit.is_finished(), "a slow COMMIT has no limit of its own");
-        let _ = within(10, "Stop", s1.stop()).await;
+        // The first Stop only says what closing would cost.
+        let first = within(10, "Stop", s1.stop()).await;
+        assert!(
+            matches!(&first, Err(jnana_db::CancelError::Unreached { costs: jnana_db::Closing::Commit })),
+            "{first:?}"
+        );
+        assert!(!commit.is_finished(), "nothing is closed yet");
+        let _ = within(10, "Stop again", s1.stop()).await;
         let told = within(10, "COMMIT", commit).await.expect("the task");
         assert!(matches!(&told, Err(TxnError::Failed(m)) if m.starts_with("Outcome unknown.")), "{told:?}");
         ice.thaw();
@@ -460,8 +467,12 @@ async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
     }
     let told = within(30, "the Commit ends", commit).await.expect("the task");
     assert!(matches!(&told, Err(TxnError::Failed(m)) if m.starts_with("Not sent")), "{engine:?}: {told:?}");
-    let sent: Vec<_> = log.since(before).into_iter().filter(|e| e.sql.trim().eq_ignore_ascii_case("COMMIT")).collect();
-    assert!(sent.is_empty(), "{engine:?}: no COMMIT was sent: {sent:?}");
+    // Activity says it never went.
+    let listed: Vec<_> = log.since(before).into_iter().filter(|e| e.sql.trim().eq_ignore_ascii_case("COMMIT")).collect();
+    assert!(
+        !listed.is_empty() && listed.iter().all(|e| matches!(&e.status, Err(why) if why.starts_with("Not sent"))),
+        "{engine:?}: {listed:?}"
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
     let other = open(direct).await;
     let o1 = other.sessions().remove(0);
@@ -615,6 +626,91 @@ fn a_failed_alter_then_silence_is_settled_once_the_server_answers_on_mysql() {
         })
         .await;
         ran(&s1, "DROP TABLE jnana_tt_dup").await;
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A statement already on a server that stops answering, with a change open:
+/// the first Stop says what stopping costs and closes nothing; the second
+/// gives the statement up, and says the changes are gone.
+#[test]
+fn the_first_stop_of_a_sent_statement_keeps_the_change() {
+    run(async {
+        let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+        p.keep_alive = None;
+        let conn = open(p).await;
+        let s1 = with_a_change(&conn).await;
+        // Silent from the moment the statement arrives.
+        *ice.on.lock() = Some("pg_sleep");
+        let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let first = within(10, "Stop", handle.cancel()).await;
+        assert!(
+            matches!(&first, Err(jnana_db::CancelError::Unreached { costs: jnana_db::Closing::Undoes })),
+            "{first:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(s1.snapshot().txn.is_some() && s1.snapshot().link == jnana_db::Link::Connected, "nothing closed");
+        let _ = within(10, "Stop again", handle.cancel()).await;
+        let ran_it = within(10, "the run ends", done).await.expect("the run ran");
+        drop(handle);
+        let Gated::Ran(results) = ran_it else { panic!("{ran_it:?}") };
+        let said = format!("{:?}", results[0].outcome);
+        assert!(said.contains("Uncommitted changes are gone."), "{said}");
+        ice.thaw();
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// The person's next statement, sent once the server answers, opens a new
+/// transaction: what was committed before isn't listed with it.
+#[test]
+fn committed_writes_are_not_listed_with_the_next_transaction_on_mysql() {
+    run(async {
+        let (ice, p, _) = silent_relay(Engine::MySql).await;
+        let conn = open(p).await;
+        let s1 = conn.sessions().remove(0);
+        ran(&s1, "DROP TABLE jnana_tt_dup").await;
+        ran(&s1, "CREATE TABLE jnana_tt_dup (id int PRIMARY KEY)").await;
+        ran(&s1, "INSERT INTO jnana_tt_dup VALUES (1)").await;
+        *ice.after.lock() = Some("Duplicate column");
+        let (handle, done) = s1.start_script("ALTER TABLE jnana_tt_dup ADD id int", 0, RunRequest::default());
+        let _ = within(30, "the run ends", done).await;
+        drop(handle);
+        // Waits behind the unanswered ping, and goes first once it answers.
+        let (handle, done) = s1.start_script("INSERT INTO jnana_tt_dup VALUES (2)", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        ice.thaw();
+        let _ = within(30, "the insert", done).await;
+        drop(handle);
+        let t = s1.snapshot().txn.expect("the insert waits for Commit");
+        assert_eq!(t.writes.len(), 1, "{t:?}");
+        within(30, "rollback", s1.rollback(t.id)).await.expect("rolls back");
+        ran(&s1, "DROP TABLE jnana_tt_dup").await;
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A crash inside a replacement leaves nothing held, and two reconnects at
+/// once make one.
+#[test]
+fn a_reconnect_that_crashes_or_queues_leaves_a_usable_session() {
+    run(async {
+        let (_ice, p, _) = silent_relay(Engine::Postgres).await;
+        let conn = open(p).await;
+        let s1 = conn.sessions().remove(0);
+        let crashed = within(30, "reconnect", s1.reconnect_staged(|_, _| panic!("a fault"))).await;
+        assert!(crashed.is_err());
+        assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "not left reconnecting");
+        ran(&s1, "SELECT 1").await;
+        let epoch = s1.snapshot().epoch;
+        let (a, b) = within(30, "two reconnects", async {
+            tokio::join!(s1.reconnect_staged(|_, _| {}), s1.reconnect_staged(|_, _| {}))
+        })
+        .await;
+        a.expect("the first");
+        b.expect("the second says no error");
+        assert_eq!(s1.snapshot().epoch.get(), epoch.get() + 1, "one new session");
         within(30, "close", conn.close()).await;
     });
 }

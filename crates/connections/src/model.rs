@@ -280,6 +280,8 @@ pub struct ConnectionRegistry {
     #[cfg(any(test, feature = "test-support"))]
     silent_sessions_for_test: HashMap<Uuid, Vec<SilentSession>>,
     #[cfg(any(test, feature = "test-support"))]
+    commit_unsent_for_test: std::collections::HashSet<SessionKey>,
+    #[cfg(any(test, feature = "test-support"))]
     closed_for_test: std::collections::HashSet<Uuid>,
     /// Each connect's failure from before it, so a cancelled connect puts
     /// it back ([`Self::cancel_connect`]).
@@ -328,6 +330,8 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             silent_for_test: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             silent_sessions_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            commit_unsent_for_test: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             closed_for_test: Default::default(),
             pending_schema: HashMap::new(),
@@ -1387,6 +1391,24 @@ impl ConnectionRegistry {
     /// working; connects one that has no connection.
     pub fn reconnect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
         self.reconnect_with(id, asked, Vec::new(), cx);
+    }
+
+    /// Whether `key`'s COMMIT waits, unsent, for a server that isn't
+    /// answering.
+    pub fn commit_unsent(&self, key: SessionKey) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.commit_unsent_for_test.contains(&key) {
+            return true;
+        }
+        self.user_session(key).is_some_and(|s| s.commit_unsent())
+    }
+
+    /// For headless tests: `key`'s COMMIT waits for a silent server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_commit_unsent_for_test(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        self.commit_unsent_for_test.insert(key);
+        cx.emit(RegistryEvent::StatusChanged(key.connection));
+        cx.notify();
     }
 
     /// The person's Reconnect when the server has stopped answering some of

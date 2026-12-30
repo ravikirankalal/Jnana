@@ -141,7 +141,10 @@ impl UserSession {
     /// holds the run lock.
     pub(super) async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
         // Waited for before the session is told it is ending.
-        let waited = self.answered().await;
+        let waited = match end {
+            session::TxnEnd::Commit => self.answered_to_commit().await,
+            session::TxnEnd::Rollback(_) => self.answered().await,
+        };
         if waited == Waited::Stopped {
             return Err(TxnError::Failed("No longer waiting: nothing was sent, and the transaction is still open.".into()));
         }
@@ -150,6 +153,7 @@ impl UserSession {
         if waited == Waited::Gone || self.closing.load(Ordering::SeqCst) {
             return Err(TxnError::Failed(outstanding::gone_unsent(&self.profile().display_name())));
         }
+        self.settle_committed().await;
         self.ask_to_end(txn, end)?;
         self.send_end(txn, end, origin).await
     }
