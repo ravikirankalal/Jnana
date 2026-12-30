@@ -135,6 +135,12 @@ pub struct UserSession {
     persons_txn: Mutex<Option<TxnId>>,
     /// Why the last statement that lost the session lost it.
     last_end: Mutex<Option<(Epoch, session::SessionEnd)>>,
+    /// The statement whose answer is in: no cancel of it is sent from then.
+    answered_run: Mutex<Option<session::RunId>>,
+    /// Read while a cancel is on its way; written (and let go) once a
+    /// statement has answered, so that none is still travelling when Jnana
+    /// sends the next thing.
+    cancels: tokio::sync::RwLock<()>,
     /// MySQL: the transaction to ask the server about before anything else
     /// is sent, and whether the statement that may have committed it was
     /// stopped.
@@ -206,6 +212,15 @@ pub struct UserSession {
 /// server answers with ROLLBACK.
 pub const COMMIT_ROLLED_BACK: &str =
     "Nothing was committed: an earlier statement failed in this transaction, so the server rolled it back.";
+
+/// The error of a COMMIT PostgreSQL answered with ROLLBACK when Jnana didn't
+/// know the transaction had failed.
+pub const COMMIT_ANSWERED_ROLLBACK: &str =
+    "Nothing was committed: the transaction had failed on the server, which rolled it back instead. Run the changes again.";
+
+/// Said of a statement after which the server says its transaction has
+/// failed.
+const FAILED_SINCE: &str = "The server says this transaction has failed: nothing in it can be committed. Roll it back.";
 
 /// A statement held back because the safety check after an earlier one is
 /// still unanswered.
@@ -312,6 +327,8 @@ impl UserSession {
             commit_unsent: AtomicBool::new(false),
             persons_txn: Mutex::new(None),
             last_end: Mutex::new(None),
+            answered_run: Mutex::new(None),
+            cancels: Default::default(),
             to_settle: Mutex::new(None),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
@@ -422,6 +439,14 @@ impl UserSession {
     /// its connection would undo more than the statement's own work.
     pub(crate) fn change_was_open(&self) -> bool {
         self.open_before.load(Ordering::Relaxed)
+    }
+
+    /// Live tests: sends `sql` on this session's server connection past
+    /// Jnana, which hears nothing of it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn run_behind_jnana_for_test(&self, sql: &str) {
+        let mut sink = stream::Sink::collect(0);
+        let _ = self.backend().execute(sql, &[], &mut sink, None).await;
     }
 
     /// Why the server session of `epoch` was lost, when a statement found it
@@ -1153,6 +1178,13 @@ impl UserSession {
         }
         let exec = exec.flatten();
         let gave_up = exec.is_none();
+        // The answer is in: from here no cancel of this statement is sent,
+        // and one on its way is waited for, so that it can't land on what
+        // Jnana sends next. `quiet`: none is left travelling.
+        *self.answered_run.lock() = Some(run);
+        let quiet = !gave_up && tokio::time::timeout(limits::SESSION_STEP.get(), self.cancels.write()).await.is_ok();
+        // Read before anything else is sent on this backend.
+        let answer = backend.last_answer();
         if gave_up {
             // Its socket goes now (half a reply is all it would read).
             let b = backend.clone();
@@ -1181,6 +1213,16 @@ impl UserSession {
                 StreamOutcome::Error(format!("{}{lost}", cancel_unreached_message(&self.profile().display_name())))
             }
         };
+        // PostgreSQL answers the COMMIT of a failed transaction with the tag
+        // ROLLBACK and no error. Only the tag COMMIT is a commit: whatever
+        // else was asked and came back ROLLBACK did not do what it says.
+        let rolled_back_instead = answer.tags.iter().any(|t| t == "ROLLBACK")
+            && !matches!(outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_))
+            && !matches!(sql::leading_keywords(stmt, 1).first().map(String::as_str), Some("ROLLBACK" | "ABORT"));
+        if rolled_back_instead {
+            let words = if aborted { COMMIT_ROLLED_BACK } else { COMMIT_ANSWERED_ROLLBACK };
+            outcome = StreamOutcome::Error(words.into());
+        }
         // MySQL's SLEEP answers 1 when interrupted, with no error: a read that
         // was stopped is never told as done. (A write it was part of did
         // happen, and stays told as it is.) The server worded nothing, so the
@@ -1223,7 +1265,7 @@ impl UserSession {
         // check is bounded: a dead link that is not yet closed never holds
         // the run.
         let lost = gave_up
-            || (failed && !self.answers_after_failure(&backend, PING_AFTER_FAILURE, in_txn.is_some()).await);
+            || (failed && !rolled_back_instead && !self.answers_after_failure(&backend, PING_AFTER_FAILURE, in_txn.is_some()).await);
         // MySQL: the statement's warnings, read now. Any query Jnana sends
         // after it (the autocommit read, the transaction check) may replace
         // the server's list, and a failed one puts its own error there.
@@ -1314,6 +1356,7 @@ impl UserSession {
         };
         // A COMMIT of the open transaction that failed: what became of it.
         let commit_failed = match &outcome {
+            _ if rolled_back_instead => Some(CommitVerdict::RolledBack),
             StreamOutcome::Error(e) if failed && !lost && in_txn.is_some() && is_commit_of(stmt, purpose) => {
                 Some(self.commit_verdict(e).await)
             }
@@ -1381,15 +1424,51 @@ impl UserSession {
         // inside Jnana's read guard: the answer would be the guard's
         // transaction, which ends next, and the session would keep it (a
         // misspelled verb leaving a "transaction" that was never opened).
-        let server = if lost
+        // A cancel was asked of this statement: Jnana asks the server nothing
+        // that such a cancel could abort, beyond what its answer said.
+        let cancelled = timer_fired.load(Ordering::SeqCst) || RUN.try_with(|r| r.cancel_asked(run)).unwrap_or(false);
+        // Whether it may have written, with nobody able to say.
+        let mut unsure = false;
+        // Whether its transaction has failed since it answered.
+        let mut failed_since = false;
+        let server = if rolled_back_instead {
+            // COMMIT AND CHAIN: the next transaction is open already.
+            (answer.status == Some(b'T')).then_some(session::ServerTxn::Open { wrote: false })
+        } else if lost
             || said.in_read_guard
             || commit_failed.is_some()
             || gone.is_some()
             || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some())
         {
             None
-        } else if engine != Engine::MySql {
-            self.server_txn().await
+        } else if engine == Engine::Postgres {
+            // The server's own status, sent with the answer, is the truth
+            // about the block; only whether it wrote is asked, in a block.
+            match answer.status {
+                Some(b'I') => Some(session::ServerTxn::None),
+                Some(b'E') => Some(session::ServerTxn::Aborted),
+                Some(_) if quiet && !cancelled => {
+                    let asked = self.server_txn().await;
+                    if backend.last_answer().status == Some(b'E') {
+                        failed_since = true;
+                        Some(session::ServerTxn::Aborted)
+                    } else {
+                        unsure = asked.is_none();
+                        asked.or(Some(session::ServerTxn::Open { wrote: false }))
+                    }
+                }
+                Some(_) => {
+                    unsure = true;
+                    Some(session::ServerTxn::Open { wrote: false })
+                }
+                None => None,
+            }
+        } else if engine == Engine::Oracle {
+            match (quiet, self.server_txn().await) {
+                // A break that came late is spent on the first asking.
+                (true, None) if cancelled => self.server_txn().await,
+                (_, answered) => answered,
+            }
         } else if failed {
             None
         } else {
@@ -1415,6 +1494,15 @@ impl UserSession {
         // EXPLAIN ANALYZE of a write ran it: its rows are the plan's lines,
         // not rows changed, and how many changed isn't told.
         let explained = class == StatementClass::Write && matches!(sql::first_keyword(&statement).as_str(), "EXPLAIN" | "ANALYZE");
+        // Only a read that calls something can have written unseen.
+        let unsure = unsure && class == StatementClass::Read && stmt.contains('(') && !failed;
+        if failed_since {
+            let note = match sink.take_note() {
+                Some(other) => format!("{other}\n{FAILED_SINCE}"),
+                None => FAILED_SINCE.to_string(),
+            };
+            sink.set_note(note);
+        }
         // Whether the person's statement may have left a change behind: a
         // write, one the server or the program's result says wrote (a
         // function behind a SELECT), or a CALL or block that failed part-way.
@@ -1422,6 +1510,7 @@ impl UserSession {
         let may_have_written = (!failed && matches!(class, StatementClass::Write | StatementClass::Ddl))
             || matches!(server, Some(session::ServerTxn::Open { wrote: true }))
             || changed == Some(program::Changed::Uncounted)
+            || unsure
             || (failed && safety::runs_a_program(stmt, engine))
             // MySQL doesn't say whether a transaction wrote, so a function
             // called in a SELECT may have.
@@ -1482,7 +1571,7 @@ impl UserSession {
             }
         }
         // It may have written and nobody can say how much: no number.
-        if changed == Some(program::Changed::Uncounted) || explained && !failed {
+        if changed == Some(program::Changed::Uncounted) || unsure || explained && !failed {
             self.actor.apply(session::Input::WritesUncounted);
         }
         // The transaction it ran in (Activity marks its rows with that

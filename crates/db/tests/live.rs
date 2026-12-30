@@ -5150,6 +5150,95 @@ fn live_the_persons_change_in_an_agents_terminal_is_never_missed() {
     });
 }
 
+/// How many rows of `jnana_commit` hold `id`, as another connection sees it.
+async fn committed_rows(other: &Connection, id: u32) -> String {
+    count(other, &format!("SELECT count(*) FROM jnana_commit WHERE id = {id}")).await
+}
+
+/// A transaction that failed without Jnana knowing: the server answers
+/// COMMIT with the tag ROLLBACK and no error, and that is never a commit,
+/// however the COMMIT goes out.
+#[cfg(feature = "test-support")]
+#[test]
+fn live_a_commit_answered_with_rollback_is_never_committed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Postgres).await;
+        done(&other, "DROP TABLE IF EXISTS jnana_commit").await;
+        done(&other, "CREATE TABLE jnana_commit (id int)").await;
+        let conn = connected(Engine::Postgres).await;
+        let s = conn.sessions().remove(0);
+        for (id, typed) in [(1, None), (2, Some("COMMIT")), (3, Some("END")), (4, Some("COMMIT AND CHAIN"))] {
+            script(&conn, "BEGIN", 0).await;
+            script(&conn, &format!("INSERT INTO jnana_commit VALUES ({id})"), 0).await;
+            s.run_behind_jnana_for_test("SELECT 1/0").await;
+            let said = match typed {
+                None => {
+                    let t = s.snapshot().txn.expect("open").id;
+                    step("commit", s.commit(t)).await.expect_err("never committed").to_string()
+                }
+                Some(sql) => error(&one(&conn, sql, 0).await),
+            };
+            assert!(said.starts_with("Nothing was committed"), "{typed:?}: {said}");
+            assert_eq!(committed_rows(&other, id).await, "0", "{typed:?}");
+            // COMMIT AND CHAIN leaves the next one open.
+            if let Some(t) = s.snapshot().txn {
+                step("roll back", s.rollback(t.id)).await.expect("rollback");
+            }
+        }
+        // A terminal's own COMMIT.
+        let defaults = jnana_db::console::ConsoleDefaults::native(Engine::Postgres);
+        let t = step("open", conn.open_terminal(Borrower(9501), &defaults)).await.expect("open");
+        ok_by(&t, jnana_db::Runner::User, "BEGIN").await;
+        ok_by(&t, jnana_db::Runner::User, "INSERT INTO jnana_commit VALUES (5)").await;
+        t.run_behind_jnana_for_test("SELECT 1/0").await;
+        let out = typed_by(&t, jnana_db::Runner::User, "COMMIT").await;
+        assert!(matches!(&out, Outcome::Error(e) if e.starts_with("Nothing was committed")), "{out:?}");
+        assert_eq!(committed_rows(&other, 5).await, "0");
+        drop(t);
+        done(&other, "DROP TABLE jnana_commit").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
+/// Stop pressed about when a statement ends, many times over: a Commit that
+/// is told as done left the row there, and one that isn't, didn't.
+#[test]
+fn live_a_late_cancel_never_loses_a_commit_silently() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Postgres).await;
+        done(&other, "DROP TABLE IF EXISTS jnana_commit").await;
+        done(&other, "CREATE TABLE jnana_commit (id int)").await;
+        let conn = connected(Engine::Postgres).await;
+        let s = conn.sessions().remove(0);
+        for id in 0..300u32 {
+            script(&conn, "BEGIN", 0).await;
+            script(&conn, &format!("INSERT INTO jnana_commit VALUES ({id})"), 0).await;
+            let (handle, ran) = s.start_script("SELECT pg_sleep(0.02)", 0, RunRequest::default());
+            // From well before the answer to well after it.
+            tokio::time::sleep(Duration::from_micros(15_000 + u64::from(id % 60) * 200)).await;
+            let _ = step("cancel", handle.cancel()).await;
+            let _ = step("the run", ran).await;
+            drop(handle);
+            let failed = s.snapshot().txn.is_some_and(|t| t.aborted());
+            let t = s.snapshot().txn.expect("still the person's to end").id;
+            let committed = step("commit", s.commit(t)).await;
+            let there = committed_rows(&other, id).await;
+            assert_eq!(committed.is_ok(), there == "1", "{id}: {committed:?}, {there} rows");
+            assert!(committed.is_ok() || failed, "{id}: a transaction lost unseen");
+        }
+        done(&other, "DROP TABLE jnana_commit").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
 #[test]
 fn live_lock_waits_name_the_blocker() {
     if !enabled() {

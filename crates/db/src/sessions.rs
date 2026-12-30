@@ -12,6 +12,15 @@ use super::*;
 // Sessions and backends
 // ---------------------------------------------------------------------------
 
+/// What a server said with its answer to a statement, besides the rows.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LastAnswer {
+    /// PostgreSQL's transaction status: `b'I'`, `b'T'` or `b'E'`.
+    pub(crate) status: Option<u8>,
+    /// PostgreSQL's command tags ("COMMIT", "ROLLBACK", "UPDATE 3").
+    pub(crate) tags: Vec<String>,
+}
+
 /// A user session of a connection: S1 opens at connect, the others on
 /// demand (1-based; the lowest free number is reused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -146,6 +155,15 @@ impl SessionBackend {
             SessionBackend::Postgres(b) => b.server_settings(),
             SessionBackend::MySql(b) => b.server_settings(),
             SessionBackend::Oracle(_) => None,
+        }
+    }
+
+    /// PostgreSQL: what the server said with its answer to the last
+    /// statement (nothing for the other engines).
+    pub(crate) fn last_answer(&self) -> LastAnswer {
+        match self {
+            SessionBackend::Postgres(b) => b.last_answer(),
+            _ => LastAnswer::default(),
         }
     }
 

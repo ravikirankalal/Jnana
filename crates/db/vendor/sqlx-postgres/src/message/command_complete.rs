@@ -21,6 +21,11 @@ impl BackendMessage for CommandComplete {
 }
 
 impl CommandComplete {
+    /// jnana: the command tag as text, without its closing NUL.
+    pub fn tag(&self) -> String { // jnana
+        String::from_utf8_lossy(&self.tag).trim_end_matches('\0').to_string() // jnana
+    } // jnana
+
     /// Returns the number of rows affected.
     /// If the command does not return rows (e.g., "CREATE TABLE"), returns 0.
     pub fn rows_affected(&self) -> u64 {

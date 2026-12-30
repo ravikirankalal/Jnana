@@ -75,6 +75,9 @@ pub struct PgConnectionInner {
     transaction_status: TransactionStatus,
     pub(crate) transaction_depth: usize,
 
+    // jnana: the command tags received since the last `take_command_tags`
+    pub(crate) command_tags: Vec<String>, // jnana
+
     log_settings: LogSettings,
 }
 
@@ -101,6 +104,27 @@ impl PgConnection {
     /// and hint.
     pub fn take_notices(&mut self) -> Vec<crate::PgDatabaseError> { // jnana
         std::mem::take(&mut self.inner.stream.notices) // jnana
+    } // jnana
+
+    /// jnana: the command tags of the statements completed since the last
+    /// call, oldest first ("COMMIT", "ROLLBACK", "UPDATE 3"): PostgreSQL
+    /// answers a COMMIT of a failed transaction with the tag ROLLBACK and no
+    /// error.
+    pub fn take_command_tags(&mut self) -> Vec<String> { // jnana
+        std::mem::take(&mut self.inner.command_tags) // jnana
+    } // jnana
+
+    /// jnana: the transaction status of the server's last ReadyForQuery,
+    /// after reading any still to come: `b'I'` no transaction block, `b'T'`
+    /// in one, `b'E'` in one that has failed. `None`: the connection can't
+    /// be read.
+    pub async fn server_transaction_status(&mut self) -> Option<u8> { // jnana
+        self.wait_until_ready().await.ok()?; // jnana
+        Some(match self.inner.transaction_status { // jnana
+            TransactionStatus::Idle => b'I', // jnana
+            TransactionStatus::Transaction => b'T', // jnana
+            TransactionStatus::Error => b'E', // jnana
+        }) // jnana
     } // jnana
 
     /// jnana: the TCP socket's descriptor (`None` over a Unix socket, or

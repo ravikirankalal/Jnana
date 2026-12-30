@@ -379,6 +379,10 @@ impl PgConnection {
                         let cc: CommandComplete = message.decode()?;
 
                         let rows_affected = cc.rows_affected();
+                        // jnana: kept for `take_command_tags`; bounded.
+                        if self.inner.command_tags.len() < 64 { // jnana
+                            self.inner.command_tags.push(cc.tag()); // jnana
+                        } // jnana
                         logger.increase_rows_affected(rows_affected);
                         r#yield!(Either::Left(PgQueryResult {
                             rows_affected,
