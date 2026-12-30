@@ -44,7 +44,7 @@ def build_guide(palette):
         dont("Don't change the stripes or seams", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], L["lit"], _row=.26, _gap=.11)}</svg>'),
         dont("Don't recolour the found part", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], "#B3362F")}</svg>'),
         dont("Don't rotate or tilt it", f'<svg {vb} style="transform:rotate(-14deg)">{m()}</svg>'),
-        dont("Don't use the light version on dark", f'<svg {vb}>{m()}</svg>', bg="#17191E"),
+        dont("Don't use the light version on dark", f'<svg {vb}>{m()}</svg>', bg="#191917"),
         dont("Don't add shadows, glows or outlines", f'<svg {vb} style="filter:drop-shadow(4px 6px 3px rgba(0,0,0,.45))">{m()}</svg>'),
     ])
 
@@ -88,7 +88,7 @@ def build_guide(palette):
    COLOUR the app's tokens: paper, ink, emerald; night for dark
    TYPE Inter SemiBold + Inter, JetBrains Mono for values
    LAYOUT title over a full-width light|dark band; sections as text beside their picture, stacking under 720px */
-:root{{color-scheme:light dark;--bg:light-dark(#F7F7F4,#17191E);--ink:light-dark(#1E222B,#E4E2DC);--mut:light-dark(#5B616C,#9AA0AB);--rule:light-dark(#DADAD2,#2C3039);--lit:light-dark({text["light"]},{text["dark"]});--panel:light-dark(#FBFBF9,#1E2128);--i:light-dark(#1E222B,#E4E2DC);--l:light-dark({accent["light"]},{accent["dark"]})}}
+:root{{color-scheme:light dark;--bg:light-dark(#F7F7F4,#191917);--ink:light-dark(#1E222B,#E4E2DC);--mut:light-dark(#5B616C,#A0A09E);--rule:light-dark(#DADAD2,#30302E);--lit:light-dark({text["light"]},{text["dark"]});--panel:light-dark(#FBFBF9,#21211F);--i:light-dark(#1E222B,#E4E2DC);--l:light-dark({accent["light"]},{accent["dark"]})}}
 :root[data-theme=light]{{color-scheme:light}}:root[data-theme=dark]{{color-scheme:dark}}
 *{{box-sizing:border-box;min-width:0}}
 body{{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;margin:0;overflow-x:clip}}
@@ -104,7 +104,7 @@ section{{border-top:1px solid var(--rule)}}
 .two{{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:40px;align-items:start}}
 .pair{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--rule);border-radius:12px;overflow:hidden}}
 .pane{{position:relative;display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:center;padding:36px 24px 40px}}
-.pane.lt{{background:#F7F7F4;color:#1E222B}}.pane.dk{{background:#17191E;color:#E4E2DC}}
+.pane.lt{{background:#F7F7F4;color:#1E222B}}.pane.dk{{background:#191917;color:#E4E2DC}}
 .pane img{{display:block;max-width:100%;height:auto}}
 .cap{{position:absolute;left:14px;bottom:10px;font-size:13px;opacity:.65}}
 .hero .pane{{min-height:clamp(260px,38vw,420px)}}

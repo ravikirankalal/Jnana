@@ -302,8 +302,9 @@ mod tests {
 
     /// Every syntax colour reads at AA on the editor, on its active line and
     /// on selected text, in both themes, and keywords are the accent's text
-    /// shade. One stands lower: the dark comment grey (#7A808C: 4.4 on the
-    /// editor, 4.1 on the active line, 3.2 selected), older than the accent.
+    /// shade. One stands lower: the dark comment grey (#80807E: 4.45 on the
+    /// editor, 4.08 on the active line, 3.27 selected), as quiet as the grey
+    /// it replaced.
     #[gpui_kit::test]
     fn syntax_reads_on_the_editor_and_on_selected_text(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::ActiveTheme as _;
@@ -337,6 +338,34 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// The dark theme's greys are neutral, with the faint warmth of the light
+    /// theme's paper: no surface, rule or quiet text has more blue than red,
+    /// so the blue-black tint can't come back.
+    #[test]
+    fn no_dark_grey_is_tinted_blue() {
+        fn walk(key: &str, value: &serde_json::Value, greys: &mut usize) {
+            if let Some(map) = value.as_object() {
+                for (key, value) in map {
+                    walk(key, value, greys);
+                }
+            // #0B0B0C is the ink on the accent's fill, not a surface.
+            } else if let Some(text) = value.as_str().filter(|t| t.starts_with('#') && *t != "#0B0B0C") {
+                let part = |at: usize| u8::from_str_radix(&text[at..at + 2], 16).expect("a hex colour");
+                let (r, g, b) = (part(1), part(3), part(5));
+                // A grey: its channels lie close; hues stand further apart.
+                if r.max(g).max(b) - r.min(g).min(b) <= 40 {
+                    *greys += 1;
+                    assert!(r >= b, "{key}: {text} leans blue");
+                }
+            }
+        }
+        let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        let dark = set["themes"].as_array().expect("themes").iter().find(|t| t["mode"] == "dark").expect("dark");
+        let mut greys = 0;
+        walk("dark", dark, &mut greys);
+        assert!(greys > 60, "the walk saw the greys: {greys}");
     }
 
     /// The light theme (dimmed paper, phase 28): text, states, syntax and
@@ -467,7 +496,7 @@ mod tests {
         assert_eq!(style_of("'2026").and_then(|s| s.color), Some(hex("#D8C4A2")), "strings are sand");
         assert_eq!(style_of("orders").and_then(|s| s.color), Some(hex("#C3D17A")), "the table name is lime-olive");
         let comment = style_of("-- when").expect("the comment is styled");
-        assert_eq!(comment.color, Some(hex("#7A808C")));
+        assert_eq!(comment.color, Some(hex("#80807E")));
         assert_eq!(comment.font_style, Some(gpui_kit::FontStyle::Italic), "comments are italic");
     }
 

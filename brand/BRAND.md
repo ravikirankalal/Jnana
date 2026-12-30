@@ -29,14 +29,14 @@ Files: `motion/jnana-loading.svg` (follows the theme), `-light` / `-dark` as SVG
 
 | Colour | Light | Dark | Role |
 |---|---|---|---|
-| Paper | `#F7F7F4` | `#17191E` | Background, main surface |
+| Paper | `#F7F7F4` | `#191917` | Background, main surface |
 | Ink | `#1E222B` | `#E4E2DC` | Text, the mark's rows |
 | Emerald | `#009E4F` | `#009E4F` | Brand accent: the found part, primary actions |
 | Emerald, lines | `#008342` | `#009E4F` | The accent as a line or icon: focus ring, borders, underlines |
 | Emerald, text | `#006B35` | `#00B85C` | The accent as text: links, labels |
-| Wash | `#ECECE7` | `#21242B` | Secondary surfaces: sidebar, gutters |
-| Muted ink | `#5B616C` | `#9AA0AB` | Secondary text, captions |
-| Rule | `#DADAD2` | `#2C3039` | Borders and dividers |
+| Wash | `#ECECE7` | `#252523` | Secondary surfaces: sidebar, gutters |
+| Muted ink | `#5B616C` | `#A0A09E` | Secondary text, captions |
+| Rule | `#DADAD2` | `#30302E` | Borders and dividers |
 | Verdigris | `#1B655D` | `#6AC8BB` | Success |
 | Ochre | `#8F5A0D` | `#E0AE5C` | Numbers, warning, open transaction |
 | Madder | `#B3362F` | `#F07C72` | Danger, errors |
@@ -45,21 +45,21 @@ On emerald, use `#0B0B0C` (light) and `#0B0B0C` (dark).
 
 | Contrast (WCAG 2) | Light | Dark |
 |---|---|---|
-| Ink on Paper | 14.83 | 13.57 |
-| Muted ink on Paper | 5.80 | 6.69 |
+| Ink on Paper | 14.83 | 13.59 |
+| Muted ink on Paper | 5.80 | 6.72 |
 | Emerald on Paper | 3.26 | 5.03 |
 | Emerald, lines on Paper | 4.52 | 5.03 |
-| Emerald, text on Paper | 6.20 | 6.71 |
-| Verdigris on Paper | 6.38 | 8.87 |
-| Ochre on Paper | 5.38 | 8.69 |
-| Madder on Paper | 5.61 | 6.56 |
+| Emerald, text on Paper | 6.20 | 6.72 |
+| Verdigris on Paper | 6.38 | 8.88 |
+| Ochre on Paper | 5.38 | 8.70 |
+| Madder on Paper | 5.61 | 6.57 |
 | Emerald on App background | 2.98 | 5.03 |
 | Emerald, lines on App background | 4.13 | 5.03 |
-| Emerald, text on App background | 5.67 | 6.71 |
+| Emerald, text on App background | 5.67 | 6.72 |
 | On emerald on Emerald | 5.62 | 5.62 |
-| Ink on Wash | 13.43 | 11.99 |
+| Ink on Wash | 13.43 | 11.85 |
 
-Text needs 4.5:1; large text and icons 3:1. Emerald `#009E4F` is a fill; on light ground use `#008342` for lines and icons and `#006B35` for text. "App background" is the app's window colour (`#EDEDE8` light, `#17191E` dark).
+Text needs 4.5:1; large text and icons 3:1. Emerald `#009E4F` is a fill; on light ground use `#008342` for lines and icons and `#006B35` for text. "App background" is the app's window colour (`#EDEDE8` light, `#191917` dark).
 
 ## Type
 

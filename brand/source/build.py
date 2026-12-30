@@ -27,8 +27,8 @@ VERSION = "0.1.0-alpha.7"
 LIGHT = dict(name="light", bg="#F7F7F4", surface="#FBFBF9", chrome="#EFEFEA", muted="#E5E5DF",
              border="#DADAD2", ink="#1E222B", mutedFg="#5B616C", lit="#009E4F", onLit="#0B0B0C",
              scrim="rgba(30,34,43,0.28)")
-DARK = dict(name="dark", bg="#17191E", surface="#1E2128", chrome="#1B1E24", muted="#262A32",
-            border="#2C3039", ink="#E4E2DC", mutedFg="#9AA0AB", lit="#009E4F", onLit="#0B0B0C",
+DARK = dict(name="dark", bg="#191917", surface="#21211F", chrome="#1E1E1C", muted="#2A2A28",
+            border="#30302E", ink="#E4E2DC", mutedFg="#A0A09E", lit="#009E4F", onLit="#0B0B0C",
             scrim="rgba(8,9,12,0.55)")
 THEMES = (LIGHT, DARK)
 
@@ -36,22 +36,23 @@ THEMES = (LIGHT, DARK)
 # brand/web: not rebuilt: the product page starts from scratch. Their builders
 # run only with --product-page, and then write what is committed.
 FROZEN_LIGHT = dict(LIGHT, lit="#2D56C8", onLit="#FFFFFF")
-FROZEN_DARK = dict(DARK, lit="#7D9BF0", onLit="#10131A")
+FROZEN_DARK = dict(DARK, bg="#17191E", surface="#1E2128", chrome="#1B1E24", muted="#262A32",
+                   border="#2C3039", mutedFg="#9AA0AB", lit="#7D9BF0", onLit="#10131A")
 FROZEN_THEMES = (FROZEN_LIGHT, FROZEN_DARK)
 PRODUCT_PAGE = "--product-page" in sys.argv
 
 # the app's window background (crates/ui/src/themes/jnana.json); newer than Paper
-APP_BG = dict(light="#EDEDE8", dark="#17191E")
+APP_BG = dict(light="#EDEDE8", dark="#191917")
 
 PALETTE = [  # name, light, dark, role (from docs/DESIGN.md and the approved prototype)
-    ("Paper", "#F7F7F4", "#17191E", "Background, main surface"),
+    ("Paper", "#F7F7F4", "#191917", "Background, main surface"),
     ("Ink", "#1E222B", "#E4E2DC", "Text, the mark's rows"),
     ("Emerald", "#009E4F", "#009E4F", "Brand accent: the found part, primary actions"),
     ("Emerald, lines", "#008342", "#009E4F", "The accent as a line or icon: focus ring, borders, underlines"),
     ("Emerald, text", "#006B35", "#00B85C", "The accent as text: links, labels"),
-    ("Wash", "#ECECE7", "#21242B", "Secondary surfaces: sidebar, gutters"),
-    ("Muted ink", "#5B616C", "#9AA0AB", "Secondary text, captions"),
-    ("Rule", "#DADAD2", "#2C3039", "Borders and dividers"),
+    ("Wash", "#ECECE7", "#252523", "Secondary surfaces: sidebar, gutters"),
+    ("Muted ink", "#5B616C", "#A0A09E", "Secondary text, captions"),
+    ("Rule", "#DADAD2", "#30302E", "Borders and dividers"),
     ("Verdigris", "#1B655D", "#6AC8BB", "Success"),
     ("Ochre", "#8F5A0D", "#E0AE5C", "Numbers, warning, open transaction"),
     ("Madder", "#B3362F", "#F07C72", "Danger, errors"),
@@ -268,6 +269,8 @@ def tile(size, t, radius, inset, mark_h, border=True):
 ICON_TILES = {
     "green": dict(bg="#009E4F", ink="#FFFFFF", lit="#0B0B0C"),
     "light": dict(bg="#F7F7F4", ink="#1E222B", lit="#009E4F"),
+    # The dark tile keeps #17191E, the value the user gave for it: it is the
+    # icon's colour, not one of the app's surfaces (DARK above).
     "dark": dict(bg="#17191E", ink="#E4E2DC", lit="#009E4F"),
 }
 MAIN_TILE = "green"  # "green", "light" or "dark"
@@ -396,7 +399,7 @@ def build_web():
     for s in (192, 512):
         job("web/icon-maskable.svg", f"web/icon-{s}.png", s, s, False)
     write("web/site.webmanifest", json.dumps({
-        "name": "Jnana", "short_name": "Jnana", "theme_color": DARK["bg"], "background_color": DARK["bg"],
+        "name": "Jnana", "short_name": "Jnana", "theme_color": FROZEN_DARK["bg"], "background_color": FROZEN_DARK["bg"],
         "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
                   {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}, indent=2) + "\n")
     write("web/head.html", '<link rel="icon" href="/favicon.ico" sizes="32x32">\n'
@@ -404,7 +407,7 @@ def build_web():
           '<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n'
           '<link rel="manifest" href="/site.webmanifest">\n'
           f'<meta name="theme-color" media="(prefers-color-scheme: light)" content="{LIGHT["bg"]}">\n'
-          f'<meta name="theme-color" media="(prefers-color-scheme: dark)" content="{DARK["bg"]}">\n')
+          f'<meta name="theme-color" media="(prefers-color-scheme: dark)" content="{FROZEN_DARK["bg"]}">\n')
 
 
 # ---------------------------------------------------------------- 5. applications

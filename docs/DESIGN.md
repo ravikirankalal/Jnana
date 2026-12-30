@@ -41,17 +41,21 @@ manuscript pigments, and each has a job.
 
 | Token | Light | Dark | Role |
 |---|---|---|---|
-| Paper (background) | `#EDEDE8` | `#17191E` | main surface: editor and results |
-| Chrome | `#DFDFD9` | `#1B1E24` | rail, sidebar, tab, title and status bars |
+| Paper (background) | `#EDEDE8` | `#191917` | main surface: editor and results |
+| Chrome | `#DFDFD9` | `#1E1E1C` | rail, sidebar, tab, title and status bars |
 | Ink (foreground) | `#1E222B` | `#E4E2DC` | body text |
 | Accent fill (`primary`) | `#009E4F` | `#009E4F` | default commit, fills and washes; ink on it `#0B0B0C` |
 | Accent line (`ring`) | `#008342` | `#009E4F` | focus ring, borders, underlines, thin marks |
 | Accent text (`link`) | `#006B35` | `#00B85C` | links, accent words and icons |
-| News (`info`) | `#4B515C` | `#9AA0AB` | what happened, with no action (muted ink) |
+| News (`info`) | `#4B515C` | `#A0A09E` | what happened, with no action (muted ink) |
 | Success | `#1B655D` | `#6AC8BB` | success |
 | Ochre | `#794C0B` | `#E0AE5C` | warning · open transaction |
 | Madder | `#9E2F29` | `#F07C72` | danger · errors |
-| Lamp-black wash (muted) | `#D8D8D1` | `#262A32` | secondary surfaces |
+| Lamp-black wash (muted) | `#D8D8D1` | `#2A2A28` | secondary surfaces |
+
+The dark theme's surfaces, rules and quiet text are neutral greys with the
+faint warmth of the light theme's paper (red never under blue; a test holds
+it), not a blue-black.
 
 The accent comes as three tokens because one value cannot do all three jobs.
 `primary` is a fill only (hover `#00A854`, pressed `#00913F`), with
@@ -76,10 +80,10 @@ shade, semibold (`#006B35` light, `#00B85C` dark), and data types the same at
 normal weight. The rest is not the accent: strings, numbers and constants sand (`#665640`,
 `#D8C4A2`); table names lime-olive semibold (`#4B570D`, `#C3D17A`); functions
 ink semibold, identifiers ink, operators and punctuation muted ink; comments
-grey italic (`#585D66`, `#7A808C`). Selected text takes a light accent wash
+grey italic (`#585D66`, `#80807E`). Selected text takes a light accent wash
 (`#009E4F26` light, `#009E4F3C` dark), light enough for a keyword on it to
 keep 4.5:1 on the editor and on the cursor's line. The dark comment grey is the one syntax colour under
-4.5:1 (4.4 on the editor, 3.2 selected). Engine identity uses a neutral badge;
+4.5:1 (4.45 on the editor, 3.27 selected). Engine identity uses a neutral badge;
 status uses icon + text, never color alone.
 
 **Type**: Inter for chrome and JetBrains Mono for SQL, result cells,

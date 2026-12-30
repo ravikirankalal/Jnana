@@ -3,7 +3,7 @@
     {
       "name": "Paper",
       "light": "#F7F7F4",
-      "dark": "#17191E",
+      "dark": "#191917",
       "role": "Background, main surface"
     },
     {
@@ -33,19 +33,19 @@
     {
       "name": "Wash",
       "light": "#ECECE7",
-      "dark": "#21242B",
+      "dark": "#252523",
       "role": "Secondary surfaces: sidebar, gutters"
     },
     {
       "name": "Muted ink",
       "light": "#5B616C",
-      "dark": "#9AA0AB",
+      "dark": "#A0A09E",
       "role": "Secondary text, captions"
     },
     {
       "name": "Rule",
       "light": "#DADAD2",
-      "dark": "#2C3039",
+      "dark": "#30302E",
       "role": "Borders and dividers"
     },
     {
@@ -69,7 +69,7 @@
   ],
   "app_background": {
     "light": "#EDEDE8",
-    "dark": "#17191E"
+    "dark": "#191917"
   },
   "on_emerald": {
     "light": "#0B0B0C",
@@ -158,13 +158,13 @@
       "theme": "dark",
       "fg": "Ink",
       "bg": "Paper",
-      "ratio": 13.57
+      "ratio": 13.59
     },
     {
       "theme": "dark",
       "fg": "Muted ink",
       "bg": "Paper",
-      "ratio": 6.69
+      "ratio": 6.72
     },
     {
       "theme": "dark",
@@ -182,25 +182,25 @@
       "theme": "dark",
       "fg": "Emerald, text",
       "bg": "Paper",
-      "ratio": 6.71
+      "ratio": 6.72
     },
     {
       "theme": "dark",
       "fg": "Verdigris",
       "bg": "Paper",
-      "ratio": 8.87
+      "ratio": 8.88
     },
     {
       "theme": "dark",
       "fg": "Ochre",
       "bg": "Paper",
-      "ratio": 8.69
+      "ratio": 8.7
     },
     {
       "theme": "dark",
       "fg": "Madder",
       "bg": "Paper",
-      "ratio": 6.56
+      "ratio": 6.57
     },
     {
       "theme": "dark",
@@ -218,7 +218,7 @@
       "theme": "dark",
       "fg": "Emerald, text",
       "bg": "App background",
-      "ratio": 6.71
+      "ratio": 6.72
     },
     {
       "theme": "dark",
@@ -230,7 +230,7 @@
       "theme": "dark",
       "fg": "Ink",
       "bg": "Wash",
-      "ratio": 11.99
+      "ratio": 11.85
     }
   ]
 }
