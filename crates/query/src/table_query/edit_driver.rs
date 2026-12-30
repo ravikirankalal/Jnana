@@ -468,11 +468,13 @@ impl ResultsControls {
     /// Cancels the edit statement running on the server.
     fn stop_statement(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
+        // The key's state is taken here, at the press.
+        let press = jnana_db::StopPress::now();
         cx.spawn(async move |this, cx| {
             // Who asked is settled once the caller is done.
             let agent = this.update(cx, |this, _| this.edits.agents_press.clone()).ok().flatten();
             // A stop that can't go is said; the band keeps its Stop.
-            if let Err(failure) = call(&db, db.stop(open.id, agent), cx).await {
+            if let Err(failure) = call(&db, Box::pin(press.carried(db.stop(open.id, agent))), cx).await {
                 _ = this.update(cx, |this, cx| {
                     if this.edits.busy {
                         this.edits.stop_failed = Some(crate::esc_stops::told(this.edits.stop_failed.as_deref(), failure.error));
@@ -896,8 +898,9 @@ impl ResultsControls {
             return true;
         }
         let step = self.edits.step;
+        let press = jnana_db::StopPress::now();
         cx.spawn(async move |this, cx| {
-            let sent = call(&db, db.stop_end(), cx).await;
+            let sent = call(&db, Box::pin(press.carried(db.stop_end())), cx).await;
             _ = this.update(cx, |this, cx| {
                 if this.edits.step != step || this.edits.ending.is_none() {
                     return;

@@ -445,6 +445,13 @@ impl RunShared {
         self.state.lock().statement_ended();
     }
 
+    /// Resolves once statement `run` is no longer the one running.
+    async fn ended(&self, run: RunId) {
+        while self.state.lock().running == Some(run) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     /// Whether this press of the person's may be the one that closes: not
     /// within [`SECOND_AFTER`] of the words, and see [`Self::single_press`].
     /// A key must have gone down that long after them too: one pressed
@@ -711,11 +718,11 @@ impl RunCancel {
         // held key is known for one.
         let person = !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana));
         let press = person.then(|| {
+            let crate::StopPress { at, key } = crate::StopPress::current();
             let mut s = self.shared.state.lock();
-            let at = std::time::Instant::now();
             let previous = s.pressed.filter(|(run, _)| s.running == Some(*run)).map(|(_, at)| at);
             s.pressed = s.running.map(|run| (run, at));
-            Press { at, previous, key: crate::stop_keys::held() }
+            Press { at, previous, key }
         });
         // It waits behind an answer the server hasn't given: nothing of it is
         // there to cancel, and the stop above ends its wait.
@@ -831,7 +838,16 @@ impl RunCancel {
             }
             return Ok(());
         };
-        let r = self.shared.deliver_cancel(&session, run).await;
+        // Returns once the statement has ended, also while the request (or
+        // what it tears down) is still going: that goes on behind.
+        let mut request = {
+            let (shared, on) = (self.shared.clone(), session.clone());
+            crate::runtime().spawn(async move { shared.deliver_cancel(&on, run).await })
+        };
+        let r = tokio::select! {
+            r = &mut request => r.unwrap_or_else(|e| Err(CancelError::Failed(e.to_string()))),
+            () = self.shared.ended(run) => return Ok(()),
+        };
         // Whatever became of the request (the statement over before the
         // server took it, or refused for now), Jnana's own stop may have
         // ended it: that is the answer then.

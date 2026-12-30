@@ -474,12 +474,16 @@ impl ResultsControls {
         self.composed = Some((self.query.clone(), sql.to_string()));
     }
 
-    /// `sql` as the session the tab now holds reads it.
-    pub(crate) fn for_session(&self, sql: String, cx: &App) -> String {
-        match (&self.composed, &self.table) {
-            (Some((query, composed)), Some(t)) if *composed == sql => jnana_db::sql::table_query(t.engine, &t.target, &self.written(query, cx)),
-            _ => sql,
+    /// `sql` as the session the tab now holds reads it. What is written so
+    /// is what was composed from then on: sent again, it is written again.
+    pub(crate) fn for_session(&mut self, sql: String, cx: &App) -> String {
+        let (Some((query, composed)), Some(t)) = (&self.composed, &self.table) else { return sql };
+        if *composed != sql {
+            return sql;
         }
+        let (query, rewritten) = (query.clone(), jnana_db::sql::table_query(t.engine, &t.target, &self.written(query, cx)));
+        self.composed = Some((query, rewritten.clone()));
+        rewritten
     }
 
     /// `query` with its literals to be written as that session reads them.

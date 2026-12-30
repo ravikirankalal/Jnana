@@ -311,12 +311,14 @@ impl TerminalTab {
                 // Here, not when the request reaches the database thread:
                 // nothing of the run may be sent after this moment.
                 canceller.halt();
-                let request = jnana_ui::on_tokio(cx, async move {
+                // The key's state is taken here, at the press.
+                let press = jnana_db::StopPress::now();
+                let request = jnana_ui::on_tokio(cx, press.carried(async move {
                     match by {
                         Some(by) => canceller.cancel_by(by).await,
                         None => canceller.cancel().await,
                     }
-                });
+                }));
                 let block = running.block;
                 cx.spawn(async move |this, cx| {
                     // Where the server can't be told, the block says so: a

@@ -653,7 +653,8 @@ impl Transactions {
         let session = ConnectionRegistry::global(cx).read(cx).user_session(connection)?;
         cx.emit(TxEvent::Changed(connection));
         cx.notify();
-        let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
+        let press = jnana_db::StopPress::now();
+        let request = jnana_ui::on_tokio(cx, press.carried(async move { session.stop().await }));
         Some(cx.spawn(async move |this, cx| match request.await {
             // Already answered: its own line says how it ended.
             // A held key or a second press too soon: told once.

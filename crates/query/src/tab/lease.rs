@@ -272,6 +272,14 @@ impl QueryTab {
         };
         let connection: Arc<UserSession> = (*lease).clone();
         self.last_session = Some(SessionKey::new(id, connection.id));
+        // A table's query is written again as this session reads it.
+        let script = match kind {
+            RunKind::Table => self.results_ui.update(cx, |c, cx| c.for_session(script, cx)),
+            _ => script,
+        };
+        if kind == RunKind::Table {
+            self.set_table_query_sql(script.clone(), cx);
+        }
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements_in(&script, connection.engine(), connection.server_settings()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };

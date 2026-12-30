@@ -281,7 +281,9 @@ impl QueryTab {
         let asked = running.asked;
         let own = by == CancelledBy::User && self.run_by.is_none();
         self.results_ui.update(cx, |c, _| c.own_cancel = own);
-        let request = jnana_ui::on_tokio(cx, async move { canceller.cancel_by(by).await });
+        // The key's state is taken here, at the press.
+        let press = jnana_db::StopPress::now();
+        let request = jnana_ui::on_tokio(cx, press.carried(async move { canceller.cancel_by(by).await }));
         cx.spawn(async move |this, cx| {
             let result = request.await;
             _ = this.update(cx, |this, cx| {

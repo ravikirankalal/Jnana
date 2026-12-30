@@ -531,16 +531,26 @@ impl UserSession {
     pub fn edit_end(&self, txn: TxnId) -> Option<session::SessionEnd> {
         let began = self.edits.lock().began.filter(|(id, _)| *id == txn);
         match began {
-            Some((_, epoch)) => self.last_end(epoch),
+            Some((_, epoch)) => self.end_of(epoch),
             None => self.snapshot().ended,
         }
+    }
+
+    /// Why the server session of `epoch` was lost: as the statement that
+    /// found it so kept it, else as the session says while that epoch is
+    /// still its own (the loss noticed by no statement).
+    fn end_of(&self, epoch: Epoch) -> Option<session::SessionEnd> {
+        self.last_end(epoch).or_else(|| {
+            let now = self.snapshot();
+            (now.epoch == epoch).then_some(now.ended).flatten()
+        })
     }
 
     /// `failure`, with why the session ended when its end is what it tells.
     fn told_end(&self, mut failure: EditFailure) -> EditFailure {
         if matches!(failure.kind, EditFailureKind::ConnectionLost | EditFailureKind::CommitUnknown) {
             let began = self.edits.lock().began;
-            failure.end = self.snapshot().ended.or_else(|| began.and_then(|(_, epoch)| self.last_end(epoch)));
+            failure.end = self.snapshot().ended.or_else(|| began.and_then(|(_, epoch)| self.end_of(epoch)));
         }
         failure
     }

@@ -644,7 +644,7 @@ fn the_first_stop_of_a_sent_statement_keeps_the_change() {
         let s1 = with_a_change(&conn).await;
         // Silent from the moment the statement arrives.
         *ice.on.lock() = Some("pg_sleep");
-        let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::default());
         tokio::time::sleep(Duration::from_secs(1)).await;
         let first = within(10, "Stop", handle.cancel()).await;
         assert!(
@@ -671,7 +671,7 @@ async fn stuck_with_a_change() -> (Arc<Ice>, Arc<Connection>, Arc<jnana_db::User
     let conn = open(p).await;
     let s1 = with_a_change(&conn).await;
     *ice.on.lock() = Some("pg_sleep");
-    let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+    let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::default());
     tokio::time::sleep(Duration::from_secs(1)).await;
     (ice, conn, s1, handle, done)
 }
@@ -758,6 +758,27 @@ fn an_escape_pressed_too_soon_and_held_never_counts() {
     });
 }
 
+/// A key let go right after it pressed, before the press reaches the
+/// database thread, was still held when it pressed.
+#[test]
+fn a_held_escape_let_go_right_after_a_repeat_closes_nothing() {
+    run(async {
+        let (ice, conn, s1, handle, _done) = stuck_with_a_change().await;
+        jnana_db::stop_key_down("Esc");
+        let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        jnana_db::stop_key_down("Esc");
+        let press = jnana_db::StopPress::now();
+        jnana_db::stop_key_up("Esc");
+        let again = within(10, "the repeat", press.carried(handle.cancel_by(jnana_db::CancelledBy::User))).await;
+        assert!(matches!(&again, Err(jnana_db::CancelError::TooSoon { .. })), "{again:?}");
+        assert!(change_is_open(&s1), "nothing closed");
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
 /// A press too soon after the words does nothing and is told once.
 #[test]
 fn a_refused_press_says_how_to_press() {
@@ -834,7 +855,11 @@ fn committed_writes_are_not_listed_with_the_next_transaction_on_mysql() {
         ran(&s1, "CREATE TABLE jnana_tt_dup (id int PRIMARY KEY)").await;
         ran(&s1, "INSERT INTO jnana_tt_dup VALUES (1)").await;
         *ice.after.lock() = Some("Duplicate column");
-        let (handle, done) = s1.start_script("ALTER TABLE jnana_tt_dup ADD id int", 0, RunRequest::default());
+        // It asks first, the insert being open.
+        let alter = "ALTER TABLE jnana_tt_dup ADD id int";
+        let (_asked, asks) = s1.start_script(alter, 0, RunRequest::default());
+        let Gated::NeedsConfirmation(c) = within(30, "asked", asks).await.expect("the run ran") else { panic!("asks first") };
+        let (handle, done) = s1.start_script(alter, 0, RunRequest::with_token(Some(c.token)));
         let _ = within(30, "the run ends", done).await;
         drop(handle);
         // Waits behind the unanswered ping, and goes first once it answers.

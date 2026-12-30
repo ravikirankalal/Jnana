@@ -244,7 +244,12 @@ impl Workspace {
                 // The front tab's session's link, not the connection's worst;
                 // a tab with no session says the connection's state alone,
                 // never another session's loss.
-                let state = crate::session::derive(&connections.status(id), own.and_then(|k| connections.snapshot(k)).map(|s| s.link));
+                // With every session of the connection lost, that is its state.
+                let link = own
+                    .and_then(|k| connections.snapshot(k))
+                    .map(|s| s.link)
+                    .or_else(|| connections.own_link(id).filter(|l| *l == jnana_db::Link::Lost));
+                let state = crate::session::derive(&connections.status(id), link);
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
                 // Board CS: the status bar follows the front tab, terminals

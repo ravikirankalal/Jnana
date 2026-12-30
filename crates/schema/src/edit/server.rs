@@ -117,7 +117,8 @@ impl Server for Live {
         let stop = Rc::new(move |cx: &mut App| {
             stop_asked.set(true);
             let Some(cancel) = stop_cancel.borrow().clone() else { return false };
-            let request = jnana_ui::on_tokio(cx, async move { cancel.cancel_by(CancelledBy::User).await });
+            let press = jnana_db::StopPress::now();
+            let request = jnana_ui::on_tokio(cx, press.carried(async move { cancel.cancel_by(CancelledBy::User).await }));
             cx.spawn(async move |_| {
                 let _ = request.await;
             })

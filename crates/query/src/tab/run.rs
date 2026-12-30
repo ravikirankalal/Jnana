@@ -287,7 +287,7 @@ impl QueryTab {
         if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
             // The tab has its session now: written as that one reads it.
-            let sql = self.results_ui.read(cx).for_session(sql, cx);
+            let sql = self.results_ui.update(cx, |c, cx| c.for_session(sql, cx));
             self.set_table_query_sql(sql.clone(), cx);
             self.ran_range.clear(cx);
             let agent = self.take_table_run_agent();

@@ -4997,6 +4997,159 @@ fn live_a_hidden_or_half_done_write_of_the_persons_counts_as_their_change() {
     });
 }
 
+/// One statement in terminal `t`, run by `who`, confirmed where the gate
+/// asks. It may fail: the caller looks.
+async fn typed_by(t: &jnana_db::console::TerminalSession, who: jnana_db::Runner, sql: &str) -> Outcome {
+    t.set_runner(who);
+    let (handle, done) = t.start_console_typed(sql, None, 100, RunRequest::default());
+    let mut ran = step(sql, done).await.expect("the run ran");
+    drop(handle);
+    if let Gated::NeedsConfirmation(c) = ran {
+        let (handle, done) = t.start_console_typed(sql, None, 100, RunRequest::with_token(Some(c.token)));
+        ran = step(sql, done).await.expect("the run ran");
+        drop(handle);
+    }
+    match ran {
+        Gated::Ran(r) => r.outcome,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+async fn ok_by(t: &jnana_db::console::TerminalSession, who: jnana_db::Runner, sql: &str) {
+    let out = typed_by(t, who, sql).await;
+    assert!(!matches!(out, Outcome::Error(_) | Outcome::Unknown(_)), "{sql}: {out:?}");
+}
+
+async fn the_persons_change_is_never_missed(engine: Engine) {
+    use jnana_db::Runner::{Agent, User};
+    let what = engine.label();
+    let conn = connected(engine).await;
+    let drop_all = async |conn: &Connection| {
+        for sql in match engine {
+            Engine::Postgres => &["DROP FUNCTION IF EXISTS jnana_who_f()", "DROP TABLE IF EXISTS jnana_who"][..],
+            Engine::MySql => &["DROP FUNCTION IF EXISTS jnana_who_f", "DROP PROCEDURE IF EXISTS jnana_who_half", "DROP TABLE IF EXISTS jnana_who"][..],
+            Engine::Oracle => &["DROP TABLE jnana_who"][..],
+        } {
+            // Not there yet is fine.
+            apply(conn, sql).await;
+        }
+    };
+    drop_all(&conn).await;
+    done(&conn, "CREATE TABLE jnana_who (id int)").await;
+    let agent = jnana_db::AgentSession { name: "jnana live test".into(), read_only: false, ask_writes: false };
+    let defaults = jnana_db::console::ConsoleDefaults::native(engine);
+    let t = step("open", conn.open_terminal_for(Borrower(9401), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+    let begin = match engine {
+        Engine::Postgres => Some("BEGIN"),
+        Engine::MySql => Some("START TRANSACTION"),
+        Engine::Oracle => None,
+    };
+    let insert = "INSERT INTO jnana_who VALUES (1)";
+    let fresh = async || {
+        if let Some(open) = t.snapshot().txn {
+            step("roll back", t.rollback(open.id)).await.expect("rollback");
+        }
+        if let Some(sql) = begin {
+            ok_by(&t, Agent, sql).await;
+        }
+    };
+
+    // The person, then the agent; and the other way round.
+    fresh().await;
+    ok_by(&t, User, insert).await;
+    ok_by(&t, Agent, insert).await;
+    assert!(t.persons_change_open(), "{what}: the person's, then the agent's");
+    fresh().await;
+    ok_by(&t, Agent, insert).await;
+    assert!(!t.persons_change_open(), "{what}: the agent's own");
+    ok_by(&t, User, insert).await;
+    assert!(t.persons_change_open(), "{what}: the agent's, then the person's");
+
+    // Ended either way, the next is the agent's alone.
+    for commit in [true, false] {
+        fresh().await;
+        ok_by(&t, User, insert).await;
+        let open = t.snapshot().txn.expect("open").id;
+        match commit {
+            true => step("commit", t.commit(open)).await.expect("commit"),
+            false => step("rollback", t.rollback(open)).await.expect("rollback"),
+        }
+        fresh().await;
+        ok_by(&t, Agent, insert).await;
+        assert!(!t.persons_change_open(), "{what}: after commit {commit}");
+    }
+
+    // Back to a savepoint of the agent's: the person's stays.
+    fresh().await;
+    ok_by(&t, User, insert).await;
+    ok_by(&t, Agent, "SAVEPOINT a").await;
+    ok_by(&t, Agent, insert).await;
+    ok_by(&t, Agent, "ROLLBACK TO SAVEPOINT a").await;
+    assert!(t.persons_change_open(), "{what}: behind the savepoint");
+
+    // A program that writes.
+    let program = match engine {
+        Engine::Postgres => "DO $$ BEGIN INSERT INTO jnana_who VALUES (2); END $$",
+        Engine::MySql => "CALL jnana_who_half()",
+        Engine::Oracle => "BEGIN INSERT INTO jnana_who VALUES (2); END;",
+    };
+    if engine == Engine::MySql {
+        // Fails part-way: its insert stays in the transaction.
+        done(&conn, "CREATE PROCEDURE jnana_who_half() BEGIN INSERT INTO jnana_who VALUES (2); SIGNAL SQLSTATE '45000'; END").await;
+    }
+    fresh().await;
+    let out = typed_by(&t, User, program).await;
+    assert_eq!(matches!(out, Outcome::Error(_)), engine == Engine::MySql, "{what}: {out:?}");
+    assert!(t.persons_change_open(), "{what}: a program's write");
+
+    // A write behind a read.
+    match engine {
+        Engine::Postgres => {
+            done(&conn, "CREATE FUNCTION jnana_who_f() RETURNS int LANGUAGE sql AS 'INSERT INTO jnana_who VALUES (3) RETURNING 1'").await;
+            fresh().await;
+            ok_by(&t, User, "SELECT jnana_who_f()").await;
+            assert!(t.persons_change_open(), "{what}: a function in a SELECT");
+            fresh().await;
+            ok_by(&t, User, "WITH added AS (INSERT INTO jnana_who VALUES (4) RETURNING id) SELECT id FROM added").await;
+            assert!(t.persons_change_open(), "{what}: WITH … INSERT");
+        }
+        Engine::MySql => {
+            // A writing function may need log_bin_trust_function_creators.
+            let made = apply(&conn, "CREATE FUNCTION jnana_who_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_who VALUES (3); RETURN 1; END").await;
+            if matches!(made.outcome, Outcome::Error(_)) {
+                eprintln!("{what}: skipped the writing function: {made:?}");
+            } else {
+                fresh().await;
+                ok_by(&t, User, "SELECT jnana_who_f()").await;
+                assert!(t.persons_change_open(), "{what}: a function in a SELECT");
+            }
+        }
+        // Oracle refuses a write from a SELECT (ORA-14551).
+        Engine::Oracle => {}
+    }
+
+    if let Some(open) = t.snapshot().txn {
+        step("roll back", t.rollback(open.id)).await.expect("rollback");
+    }
+    drop(t);
+    drop_all(&conn).await;
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_the_persons_change_in_an_agents_terminal_is_never_missed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        the_persons_change_is_never_missed(Engine::Postgres).await;
+        the_persons_change_is_never_missed(Engine::MySql).await;
+        if oracle_up() {
+            the_persons_change_is_never_missed(Engine::Oracle).await;
+        }
+    });
+}
+
 #[test]
 fn live_lock_waits_name_the_blocker() {
     if !enabled() {

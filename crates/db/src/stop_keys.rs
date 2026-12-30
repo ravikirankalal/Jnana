@@ -47,6 +47,38 @@ pub fn stop_keys_released() {
 }
 
 /// The stop key held now, and since when.
-pub(crate) fn held() -> Option<(&'static str, Instant)> {
+fn held() -> Option<(&'static str, Instant)> {
     HELD.lock().filter(|h| h.last.elapsed() < FORGOTTEN).map(|h| (h.key, h.since))
+}
+
+/// A press of Stop as it happened: when, and the stop key down then. Taken
+/// where the press is heard, before it travels to the database thread: a key
+/// let go on the way was still held when it pressed.
+#[derive(Clone, Copy, Debug)]
+pub struct StopPress {
+    pub(crate) at: Instant,
+    /// `None`: a button, menu or palette.
+    pub(crate) key: Option<(&'static str, Instant)>,
+}
+
+tokio::task_local! {
+    static PRESSED: StopPress;
+}
+
+impl StopPress {
+    /// The press being made now.
+    pub fn now() -> Self {
+        Self { at: Instant::now(), key: held() }
+    }
+
+    /// Runs `stop`, the Stop this press asks for, as that press.
+    pub async fn carried<F: std::future::Future>(self, stop: F) -> F::Output {
+        PRESSED.scope(self, stop).await
+    }
+
+    /// The press the running Stop was carried with; one not carried is made
+    /// now.
+    pub(crate) fn current() -> Self {
+        PRESSED.try_with(|press| *press).unwrap_or_else(|_| Self::now())
+    }
 }
