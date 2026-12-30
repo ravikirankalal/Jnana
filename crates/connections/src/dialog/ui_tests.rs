@@ -1059,6 +1059,17 @@ fn edit_never_puts_the_saved_password_in_its_field(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_open_connection_whose_tunnel_is_silent_is_not_called_open(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let profile = saved(cx, "nfs-prod");
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(profile.id, cx)));
+    open_in(cx, window, Mode::Edit(profile.id, None));
+    assert_eq!(line(cx, window, "open-chip").as_deref(), Some("Open"));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_tunnel_silent_for_test(profile.id, true, cx)));
+    assert_eq!(line(cx, window, "open-chip").as_deref(), Some("Not answering"));
+}
+
+#[gpui_kit::test]
 fn edit_opens_on_the_ssh_page_and_marks_changes(cx: &mut TestAppContext) {
     let window = setup(cx);
     let profile = saved(cx, "nfs-prod");

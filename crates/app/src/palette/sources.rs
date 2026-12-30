@@ -1005,6 +1005,7 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
         };
         let state = if is_open {
             match registry.status(id) {
+                ConnStatus::Connected if registry.tunnel_silent(id) => ConnState::NotAnswering,
                 ConnStatus::Connected => ConnState::Connected,
                 ConnStatus::Connecting => ConnState::Connecting,
                 ConnStatus::Failed(why) => ConnState::Failed(why),

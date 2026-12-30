@@ -1007,10 +1007,13 @@ impl ConnectionsPage {
         // Only what needs you: not for an open connection, which works.
         let reach = discovery.as_ref().map(|d| d.read(cx).reach(id));
         let status = ConnectionRegistry::global(cx).read(cx).status(id);
+        // Open, and its SSH tunnel says nothing just now.
+        let silent = ConnectionRegistry::global(cx).read(cx).tunnel_silent(id);
         // The green dot only while its session works.
-        let live = open && matches!(status, ConnStatus::Connected | ConnStatus::Connecting);
+        let live = open && !silent && matches!(status, ConnStatus::Connected | ConnStatus::Connecting);
         let warning = match &status {
             ConnStatus::Failed(e) => Some(warning_of_failure(e)),
+            _ if silent => Some(Warning::NotAnswering),
             _ if open => None,
             _ if reach.as_ref().is_some_and(|r| r.is_not_answering()) => Some(Warning::NotAnswering),
             _ => sign_in.as_ref().and_then(warning_of),
@@ -1089,7 +1092,7 @@ impl ConnectionsPage {
         let row_label = format!(
             "{name}{}, {}",
             profile.environment.filter(|e| e.is_marked()).map(|e| format!(", {}", e.label())).unwrap_or_default(),
-            if live { "connected" } else { "closed" }
+            if silent { "not answering" } else if live { "connected" } else { "closed" }
         );
         // The name first, the environment in its own colour after it (whole:
         // a long name gives way, a warning doesn't), the

@@ -656,6 +656,22 @@ fn a_narrow_connections_panel_shortens_the_environment_word(cx: &mut TestAppCont
     cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(300.))));
 }
 
+/// An open connection whose tunnel says nothing is not shown as working in
+/// the Connections panel either.
+#[gpui_kit::test]
+fn a_silent_tunnel_is_said_on_the_panels_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_tunnel_silent_for_test(id, true, cx)));
+    ui.press(cx, "secondary-shift-o");
+    ui.look(cx, |w, _| {
+        let row = w.find(gpui_kit::SharedString::from(format!("connections-page-open-{id}"))).label().map(str::to_string);
+        assert!(row.as_deref().is_some_and(|l| l.ends_with("not answering")), "{row:?}");
+    });
+}
+
 /// With two buttons to offer, line 2's words keep a line of their own, and
 /// both stay inside the header.
 #[gpui_kit::test]

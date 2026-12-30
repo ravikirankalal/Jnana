@@ -279,6 +279,7 @@ impl PaletteView {
                 let tone = match info.state {
                     ConnState::Connected => DotTone::Success,
                     ConnState::Failed(_) => DotTone::Danger,
+                    ConnState::NotAnswering => DotTone::Warning,
                     _ => DotTone::Muted,
                 };
                 this.child(StatusDot::new(tone).id("palette-conn-state-dot"))

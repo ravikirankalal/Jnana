@@ -25,6 +25,7 @@ use jnana_db::{Engine, Environment, TlsMode};
 use super::logic::{self, Page, SectionKey};
 use super::style::{BODY_HEIGHT, NAV_WIDTH, cv, hint, panel, segmented, segmented_fit, success_tint};
 use super::{CONTEXT, ConnectionDialog, Kind, Loading, SshKind, Step};
+use crate::ConnectionRegistry;
 use gpui_kit::base::TestSupportExt as _;
 use jnana_ui::system::{Band, Caption, IconButton, ListRow, MenuRow, Spinner, StatusDot};
 use jnana_ui::{AppIcon, FormField, SettingGroup, SettingRow, Tone};
@@ -54,20 +55,34 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
     let this = view.read(cx);
     let theme = cx.theme().clone();
     let note: AnyElement = match &this.kind {
-        Kind::Edit { open, .. } => {
-            let text = if *open { "Open" } else { "Not open" };
+        Kind::Edit { original, open } => {
+            // An open connection whose SSH tunnel says nothing isn't "Open".
+            let silent = *open && ConnectionRegistry::global(cx).read(cx).tunnel_silent(original.id);
+            let text = match (silent, *open) {
+                (true, _) => "Not answering",
+                (false, true) => "Open",
+                (false, false) => "Not open",
+            };
+            let dot = match (silent, *open) {
+                (true, _) => StatusDot::new(Tone::Warning),
+                (false, true) => StatusDot::new(Tone::Success),
+                (false, false) => StatusDot::new(Tone::Muted).ring(),
+            };
             h_flex()
                 .id("open-chip")
                 .test_support()
+                .role(gpui_kit::Role::Label)
+                .aria_label(text)
                 .gap(cv(6.))
                 .px(cv(8.))
                 .py(cv(2.))
                 .rounded_full()
                 .text_xs()
                 .font_weight(FontWeight::NORMAL)
-                .text_color(if *open { theme.foreground } else { theme.muted_foreground })
-                .when(*open, |c| c.bg(success_tint(&theme)))
-                .child(if *open { StatusDot::new(Tone::Success) } else { StatusDot::new(Tone::Muted).ring() })
+                .text_color(if silent { theme.warning } else if *open { theme.foreground } else { theme.muted_foreground })
+                .when(*open && !silent, |c| c.bg(success_tint(&theme)))
+                .when(silent, |c| c.bg(theme.warning.opacity(0.14)))
+                .child(dot)
                 .child(text)
                 .into_any_element()
         }

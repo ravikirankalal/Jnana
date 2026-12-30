@@ -1342,6 +1342,12 @@ impl QueryTab {
             let failed = matches!(ConnectionRegistry::global(cx).read(cx).status(connection), ConnStatus::Failed(_));
             return failed.then(|| jnana_connections::changed_key_box(connection, cx)).flatten();
         };
+        // While it connects, the window's box over the tabs asks it, at its
+        // step (`jnana_connections::ConnectBox`): not twice.
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        if waiting.live && registry.status(connection) == ConnStatus::Connecting && registry.connect_steps(connection).is_some() {
+            return None;
+        }
         let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
         let held = asks.read(cx).held(waiting.id);
         let words = SharedString::from(jnana_connections::ssh_strip_words(&waiting, lost, held));

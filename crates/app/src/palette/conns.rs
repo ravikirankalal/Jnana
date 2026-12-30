@@ -66,6 +66,8 @@ pub enum ConnState {
     /// Open: its session.
     Connected,
     Connecting,
+    /// Open, and its SSH tunnel says nothing just now.
+    NotAnswering,
     Failed(String),
     /// Not open: its sign-in.
     Sign(Sign),
@@ -121,6 +123,7 @@ fn row_status_of(group: ConnGroup, state: &ConnState, last_used: Option<i64>) ->
         }
         ConnState::Connected => status("✓", "Connected", Tone::Success),
         ConnState::Connecting => status("○", "Connecting…", Tone::Muted),
+        ConnState::NotAnswering => status("!", "Not answering", Tone::Warning),
         ConnState::Failed(_) => status("✕", "Can’t connect", Tone::Danger),
         ConnState::Sign(sign) => match sign {
             Sign::Ok { .. } if group == ConnGroup::Saved => status("✓", "Signed in last time", Tone::Success),
@@ -412,6 +415,7 @@ pub fn open_details(info: &ConnInfo, o: &OpenFacts, now: i64) -> Details {
             tone: Tone::Success,
         }),
         ConnState::Connecting => Some(Status { mark: "○", text: "Connecting…".into(), tone: Tone::Muted }),
+        ConnState::NotAnswering => Some(Status { mark: "!", text: "Not answering".into(), tone: Tone::Warning }),
         ConnState::Failed(why) => Some(Status { mark: "✕", text: why.lines().next().unwrap_or_default().to_string().into(), tone: Tone::Danger }),
         ConnState::Sign(_) => None,
     };

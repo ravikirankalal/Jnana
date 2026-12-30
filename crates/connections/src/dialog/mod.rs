@@ -604,6 +604,9 @@ impl ConnectionDialog {
             }
         }));
 
+        // The header's chip says how the connection stands now.
+        subscriptions.push(cx.observe(&connections, |_, _, cx| cx.notify()));
+
         // A secret asked for during a test signs in: the form keeps it.
         if let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx) {
             subscriptions.push(cx.observe_in(&asks, window, |this: &mut Self, _, window, cx| this.take_ssh_secrets(window, cx)));
