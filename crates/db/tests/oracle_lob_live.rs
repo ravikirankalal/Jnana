@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use oracle_rs::{Connection, LobData, LobValue, Value};
+use oracle_rs::{Config, Connection, LobData, LobValue, Value};
 
 const STEP: Duration = Duration::from_secs(60);
 
@@ -58,7 +58,9 @@ fn a_lob_that_ends_near_a_packets_end_reads_whole_and_so_does_what_follows() {
         return;
     }
     jnana_db::runtime().block_on(async {
-        let conn = step("connect", Connection::connect("localhost:1521/FREEPDB1", "jnana", "jnana")).await;
+        // No statement cache, as the app connects.
+        let config = Config::new("localhost", 1521, "FREEPDB1", "jnana", "jnana").stmtcachesize(0);
+        let conn = step("connect", Connection::connect_with_config(config)).await;
         let _ = conn.execute("DROP TABLE jn_lob_edge PURGE", &[]).await;
         step("create", conn.execute("CREATE TABLE jn_lob_edge (b BLOB, c CLOB, n NCLOB)", &[])).await;
         step("insert", conn.execute("INSERT INTO jn_lob_edge VALUES (EMPTY_BLOB(), EMPTY_CLOB(), EMPTY_CLOB())", &[])).await;

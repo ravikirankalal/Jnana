@@ -42,6 +42,9 @@ pub struct OraSession {
     instance: Option<u32>,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
+    /// The call in flight is a fetch of rows: a stop asked now takes effect
+    /// when it returns.
+    fetching: AtomicBool,
     /// A Cancel was asked for while the statement runs: no further call is
     /// made for it. Between calls nothing runs on the server, where nothing
     /// can cancel it either.
@@ -390,6 +393,7 @@ FROM dual";
             audsid,
             instance,
             running: AtomicBool::new(false),
+            fetching: AtomicBool::new(false),
             stop_asked: AtomicBool::new(false),
             again: (p.clone(), ep.clone()),
             regions: tokio::sync::OnceCell::new(),
@@ -542,7 +546,11 @@ FROM dual";
                 self.session.release_cursor(id).await;
                 return Some(MoreResult::Cancelled(crate::results::cancelled_between_calls(rows)));
             }
-            result = match self.session.fetch_cursor_with_size(&cursor, FETCH_BATCH).await {
+            let next = {
+                let _fetching = Running::start(&self.fetching);
+                self.session.fetch_cursor_with_size(&cursor, FETCH_BATCH).await
+            };
+            result = match next {
                 Ok(next) => next,
                 Err(e) => return Some(MoreResult::Error(format!("{} (after {rows} rows)", describe_error(&e)))),
             };
@@ -645,6 +653,8 @@ FROM dual";
             sink.flush().await;
             let asked = Instant::now();
             let next = {
+                // `fetching` first: a stop that sees the call sees what it is.
+                let _fetching = Running::start(&self.fetching);
                 let _running = Running::start(&self.running);
                 // Cancelled while the rows before were on their way to their
                 // reader: the next batch isn't asked for.
@@ -750,6 +760,11 @@ FROM dual";
     /// Whether a call is in flight on the session.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// Whether the call in flight is a fetch.
+    pub(crate) fn is_fetching(&self) -> bool {
+        self.fetching.load(Ordering::SeqCst)
     }
 
     /// Has the running statement's fetches stop. `true`: no call is under

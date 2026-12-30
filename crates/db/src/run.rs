@@ -61,6 +61,10 @@ pub(crate) struct RunState {
     ended_by: Option<CancelledBy>,
     /// The wait for `RunId` was ended for that reason.
     given_up: Option<(RunId, crate::control::CancelUnavailable)>,
+    /// Who asked to stop `RunId`, delivered to the server or not.
+    asked: Option<(RunId, Option<CancelledBy>)>,
+    /// Jnana stopped `RunId` itself: its fetch loop sent no more.
+    ended_here: Option<RunId>,
 }
 
 impl RunState {
@@ -76,6 +80,26 @@ impl RunState {
 
     pub(crate) fn start(&mut self) {
         self.started = true;
+    }
+
+    /// Notes who first asked to stop `run`.
+    fn ask_stop(&mut self, run: RunId, by: Option<CancelledBy>) {
+        if self.asked.as_ref().is_none_or(|(asked, _)| *asked != run) {
+            self.asked = Some((run, by));
+        }
+    }
+
+    /// Jnana stopped `run` itself: whoever asked is credited, also where
+    /// the server was never told (or refused).
+    fn end_here(&mut self, run: RunId) {
+        self.ended_here = Some(run);
+        if self.cancelled != Some(run)
+            && let Some((asked, by)) = &self.asked
+            && *asked == run
+        {
+            self.cancelled_by = by.clone();
+            self.cancelled = Some(run);
+        }
     }
 
     /// Registers the statement about to be sent; `false` (nothing
@@ -380,6 +404,37 @@ impl RunShared {
         self.state.lock().statement_ended();
     }
 
+    /// See [`RunState::end_here`].
+    pub(crate) fn end_here(&self, run: RunId) {
+        self.state.lock().end_here(run);
+    }
+
+    /// Whether the stop asked for statement `run` ends it on Jnana's side.
+    /// A fetch under way is waited for ([`CANCEL_DELIVERY`] at most).
+    /// `false`: it runs on at the server, or it ended some other way.
+    async fn stopped_by_us(&self, session: &UserSession, run: RunId) -> bool {
+        let until = std::time::Instant::now() + CANCEL_DELIVERY;
+        loop {
+            let (ended, running) = {
+                let s = self.state.lock();
+                (s.ended_here == Some(run), s.running == Some(run))
+            };
+            if ended {
+                return true;
+            }
+            if !running {
+                return false;
+            }
+            if session.between_calls() {
+                return true;
+            }
+            if !session.fetch_under_way() || std::time::Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
     /// Takes the start: `false` when the handle was dropped meanwhile.
     pub(crate) fn start(&self) -> bool {
         let mut s = self.state.lock();
@@ -556,13 +611,21 @@ impl RunCancel {
         // Between two fetches nothing is on the server to cancel, whoever
         // may cancel there: the fetch loop stops itself.
         let running = self.shared.state.lock().running;
-        if let Some(run) = running
-            && session.stop_fetching(run)
-        {
-            self.shared.state.lock().cancel(true, by);
-            return Ok(());
+        if let Some(run) = running {
+            self.shared.state.lock().ask_stop(run, by.clone());
+            if session.stop_fetching(run) {
+                self.shared.state.lock().cancel(true, by);
+                return Ok(());
+            }
         }
         if let Some(u) = session.cancel_unavailable() {
+            // A fetch is under way and no more follow it: nothing runs on
+            // that the server would have to be told about.
+            if let Some(run) = running
+                && self.shared.stopped_by_us(&session, run).await
+            {
+                return Ok(());
+            }
             // The control lane can't reach the server: stop waiting for the
             // statement now (the session's link is treated as lost), so the
             // user is never stuck behind a server out of reach.
@@ -593,7 +656,9 @@ impl RunCancel {
         let run = {
             let mut s = self.shared.state.lock();
             if s.running.is_none() {
-                return Err(CancelError::NotRunning);
+                // It may have been this cancel that ended it.
+                let ours = running.is_some() && s.ended_here == running;
+                return if ours { Ok(()) } else { Err(CancelError::NotRunning) };
             }
             match s.cancel(true, by.clone()) {
                 Some(run) => run,
@@ -613,6 +678,13 @@ impl RunCancel {
             }
         };
         let r = self.shared.deliver_cancel(&session, run).await;
+        // Whatever became of the request (the statement over before the
+        // server took it, or refused for now), Jnana's own stop may have
+        // ended it: that is the answer then.
+        if r.is_err() && self.shared.stopped_by_us(&session, run).await {
+            self.shared.stop_not_needed(run);
+            return Ok(());
+        }
         if matches!(r, Err(CancelError::Failed(_) | CancelError::NotTaken(_) | CancelError::Unavailable(_))) {
             // Not delivered: a later Cancel may try again.
             self.shared.state.lock().cancel_not_delivered(run);

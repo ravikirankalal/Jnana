@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use oracle_rs::{BindParam, Connection, OracleType};
+use oracle_rs::{BindParam, Config, Connection, OracleType};
 
 const STEP: Duration = Duration::from_secs(60);
 const ROUNDS: usize = 1_000;
@@ -105,7 +105,9 @@ fn a_thousand_of_each_kind_leave_no_cursor_open() {
         return;
     }
     jnana_db::runtime().block_on(async {
-        let conn = Connection::connect("localhost:1521/FREEPDB1", "jnana", "jnana").await.expect("connect");
+        // No statement cache, as the app connects.
+        let config = Config::new("localhost", 1521, "FREEPDB1", "jnana", "jnana").stmtcachesize(0);
+        let conn = Connection::connect_with_config(config).await.expect("connect");
         let _ = conn.execute("DROP TABLE jn_cursors PURGE", &[]).await;
         step("create", conn.execute("CREATE TABLE jn_cursors (a NUMBER)", &[])).await.expect("create");
         step("insert", conn.execute("INSERT INTO jn_cursors VALUES (1)", &[])).await.expect("insert");

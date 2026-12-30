@@ -76,6 +76,18 @@ impl UserSession {
         self.actor.is_running(run) && matches!(&*self.backend(), crate::SessionBackend::Oracle(o) if o.stop_fetching())
     }
 
+    /// Nothing of the session's is on an Oracle server now: its fetch loop,
+    /// told to stop, sends no more.
+    pub(crate) fn between_calls(&self) -> bool {
+        matches!(&*self.backend(), crate::SessionBackend::Oracle(o) if !o.is_running())
+    }
+
+    /// An Oracle fetch is under way: a stop asked takes effect when it
+    /// returns.
+    pub(crate) fn fetch_under_way(&self) -> bool {
+        matches!(&*self.backend(), crate::SessionBackend::Oracle(o) if o.is_fetching())
+    }
+
     /// Whether a cancel is Oracle's break on the session's own socket.
     pub fn cancels_by_break(&self) -> bool {
         self.shared.control.path() == CancelPath::Break

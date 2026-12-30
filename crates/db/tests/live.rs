@@ -2843,6 +2843,27 @@ fn live_oracle_cancel_capability() {
         let _ = step("drained", done).await;
         let r = one(&conn, "SELECT 1 FROM DUAL", 10).await;
         assert_eq!(rows(&r).row_count(), 1, "usable after the drain");
+        // While rows are being fetched the loop stops itself, privilege or
+        // not: the cancel says so and isn't refused.
+        let sql = "SELECT level, RPAD('x', 200, 'x') FROM dual CONNECT BY level <= 20000000";
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let (handle, done) = conn.s1().start_streaming(sql, 20_000_000, RunRequest::default(), tx);
+        while let Some(ev) = step("first rows", rx.recv()).await {
+            if matches!(ev, StreamEvent::Rows { .. }) {
+                break;
+            }
+        }
+        step("cancel", handle.cancel()).await.unwrap_or_else(|e| panic!("cancel: {e:#}"));
+        let mut ended = None;
+        while let Some(ev) = step("the stream ends", rx.recv()).await {
+            if let StreamEvent::Done { summary, .. } = ev {
+                ended = Some(summary);
+            }
+        }
+        let _ = step("run done", done).await;
+        drop(handle);
+        let ended = ended.expect("a Done");
+        assert_eq!(ended.error_kind, Some(jnana_db::ErrorKind::Cancelled), "{:?}", ended.outcome);
         conn.close().await;
     });
 }

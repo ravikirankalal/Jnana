@@ -320,12 +320,13 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     assert_eq!(p("mysql://root@localhost:3310/laravel").password, "fixture-pw");
     assert_eq!(c("postgres://shop@localhost:5432/shop_production").sources[0].detail.as_deref(), Some("production"));
     assert!(p("postgres://shop@localhost:5432/shop_production").password.is_empty(), "ERB is not evaluated");
-    // SSH forwards, the included file's too.
+    // SSH forwards, the included file's too: the name the config declares and
+    // nothing set, so how it is reached stays the config's to say at connect.
     let pg = p("postgres://postgres@db.internal.example.com:5432/postgres").ssh.as_ref().unwrap().clone();
-    assert_eq!((pg.host.as_str(), pg.port, pg.user.as_str()), ("bastion.example.com", 2222, "deploy"));
-    assert_eq!(pg.auth, SshAuth::KeyFile(home.0.join(".ssh/prod_ed25519")));
-    assert_eq!((pg.jumps[0].host.as_str(), pg.jumps[0].user.as_str()), ("jump.example.com", "ops"));
-    assert_eq!(p("postgres://postgres@warehouse.internal.example.com:5433/postgres").ssh.as_ref().unwrap().host, "analytics-gw.example.com");
+    assert_eq!((pg.host.as_str(), pg.port_given, pg.user.as_str()), ("bastion", Some(false), ""));
+    assert_eq!(pg.auth, SshAuth::Agent);
+    assert!(pg.jumps.is_empty());
+    assert_eq!(p("postgres://postgres@warehouse.internal.example.com:5433/postgres").ssh.as_ref().unwrap().host, "analytics");
     // A password typed on a command line is never kept.
     for key in ["postgres://me@localhost:5434/shop_dev", "mysql://crm@crm-db.example.com:3307/crm", "oracle://hr@ora-hr.example.com:1521/hr"] {
         assert!(p(key).password.is_empty(), "{key}");

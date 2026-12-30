@@ -1102,6 +1102,9 @@ impl UserSession {
         // A cancel Jnana worded itself: typed, not told by its text.
         let own_cancel = interrupted || sink.cancelled();
         said.cancelled_here = own_cancel;
+        if own_cancel {
+            let _ = RUN.try_with(|r| r.end_here(run));
+        }
         if failed || gave_up || own_cancel {
             said.cancelled_by = RUN.try_with(|r| r.stopped_by(run)).ok().flatten();
         }
@@ -1420,6 +1423,12 @@ impl UserSession {
         loop {
             let why = match self.cancel_running(run).await {
                 Ok(()) | Err(CancelError::NotRunning) => return None,
+                // A fetch is under way: the loop stops once it returns, so
+                // the connection isn't given up for want of a cancel.
+                Err(CancelError::Unavailable(_)) if self.fetch_under_way() => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    continue;
+                }
                 Err(CancelError::Unavailable(u)) if !matches!(u, CancelUnavailable::LaneFailed { .. }) => return Some(u),
                 Err(e) => e.to_string(),
             };
