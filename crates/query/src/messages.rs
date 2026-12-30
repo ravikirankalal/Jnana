@@ -151,7 +151,7 @@ pub fn for_unknown(stmt: &str, cut: &str, in_flight: Option<&InFlight>, lost_wri
             let mut m = Message::new(Tone::Muted, format!("Rolled back with transaction {txn}"), None);
             m.detail = Some(Detail {
                 title: format!("{cut} while this statement ran."),
-                body: format!("It ran inside transaction {txn}, which the server rolled back, so it has no effect.{tail}"),
+                body: format!("It ran inside transaction {txn}, which the server rolls back, so it has no effect.{tail}"),
             });
             m
         }
@@ -188,11 +188,11 @@ pub fn for_lost_commit(txn: TxnId, name: &str, commit: bool, writes: Option<(usi
     };
     let body = match writes {
         Some((n, rows)) if n > 0 => format!(
-            "The server rolled back its {} ({}) when the session was lost. Run them again on the new session if you still need them.",
+            "The session was lost, so the server rolls back its {} ({}). Run them again on the new session if you still need them.",
             plural(n as u64, "write"),
             plural(rows, "row")
         ),
-        _ => "The server rolled it back when the session was lost. Run its statements again on the new session if you still need them.".into(),
+        _ => "The session was lost, so the server rolls it back. Run its statements again on the new session if you still need them.".into(),
     };
     Message::new(Tone::Error, title, Some(body))
 }
@@ -485,7 +485,7 @@ mod tests {
         assert_eq!((m.tone, m.title.as_str()), (Tone::Muted, "Rolled back with transaction 7"));
         assert_eq!(
             m.detail.unwrap().body,
-            "It ran inside transaction 7, which the server rolled back, so it has no effect. Neither do the transaction’s other 2 writes."
+            "It ran inside transaction 7, which the server rolls back, so it has no effect. Neither do the transaction’s other 2 writes."
         );
     }
 
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(m.title, "Not committed. Transaction 7 was lost with nfs-prod’s session.");
         assert_eq!(
             m.body.as_deref(),
-            Some("The server rolled back its 3 writes (42 rows) when the session was lost. Run them again on the new session if you still need them.")
+            Some("The session was lost, so the server rolls back its 3 writes (42 rows). Run them again on the new session if you still need them.")
         );
     }
 }

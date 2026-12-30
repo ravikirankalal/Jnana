@@ -58,6 +58,9 @@ pub(crate) struct Shared {
     pub transport: parking_lot::RwLock<connect::Transport>,
     /// One reconnect (and transport re-establishment) at a time.
     pub reconnecting: tokio::sync::Mutex<()>,
+    /// Why the transport could not be established again, until it is: the
+    /// reason a lane that finds it down passes on (a refused SSH password).
+    pub(crate) transport_failure: Mutex<Option<String>>,
     pub control: control::ControlLane,
     pub(crate) capabilities: parking_lot::RwLock<Capabilities>,
     pub ids: Arc<session::IdSource>,
@@ -270,7 +273,10 @@ impl Shared {
                 return Ok(());
             }
         }
-        let t = connect::establish_transport(&self.profile, progress).await?;
+        let t = connect::establish_transport(&self.profile, progress)
+            .await
+            .inspect_err(|e| *self.transport_failure.lock() = Some(e.to_string()))?;
+        *self.transport_failure.lock() = None;
         let old = std::mem::replace(&mut *self.transport.write(), t);
         // Nobody else's session is closed for a new one.
         if let Some(tunnel) = old.tunnel {
@@ -659,6 +665,7 @@ impl Connection {
             confirm_commits: std::sync::atomic::AtomicBool::new(profile.confirm_commits),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
+            transport_failure: Mutex::new(None),
             control: control::ControlLane::new(profile.engine),
             capabilities: parking_lot::RwLock::new(Capabilities {
                 engine: profile.engine.capabilities(),

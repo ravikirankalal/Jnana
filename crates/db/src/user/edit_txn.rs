@@ -523,7 +523,7 @@ impl UserSession {
         if open(self) {
             self.abort_outstanding();
             let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
-            let _ = self.set_aside(String::new(), session::SessionEnd::SetAside);
+            let _ = self.set_aside(String::new(), session::SessionEnd::SetAside(None));
         }
     }
 }

@@ -14,6 +14,9 @@ pub enum SessionEnd {
     Stop,
     /// The same by an agent's Stop: the agent's name.
     AgentStop(String),
+    /// The same when Jnana stopped the statement on nobody's request
+    /// (quitting stops an agent's code run).
+    JnanaStop,
     /// The statement's time limit closed it, the same way.
     TimeLimit,
     /// The person closed or disconnected it, or replaced it (Reconnect).
@@ -21,12 +24,13 @@ pub enum SessionEnd {
     /// Jnana closed it after a COMMIT whose outcome nobody can tell.
     UnknownCommit,
     /// Jnana set it aside: it could no longer vouch for the session (a safety
-    /// check or a rollback failed, or it never answered).
-    SetAside,
+    /// check or a rollback failed, it never answered, or a fault inside
+    /// Jnana): the words for why, when there are any.
+    SetAside(Option<String>),
     /// The server ended it, and said so: its words, when it gave any.
     Server(Option<String>),
-    /// The way to the server went (its SSH tunnel closed).
-    LinkLost,
+    /// The SSH tunnel to the server closed.
+    TunnelClosed,
     /// Not known: the server ended it, or the network dropped.
     Unknown,
 }
@@ -49,16 +53,17 @@ impl SessionEnd {
     }
 
     /// The end as a sentence's subject and verb: "… while COMMIT ran",
-    /// "…, so the server rolled back".
+    /// "…, so the server rolls it back".
     pub fn cut(&self) -> &'static str {
         match self {
             SessionEnd::Stop => "Cancelling closed the connection",
             SessionEnd::AgentStop(_) => "An agent’s Stop closed the connection",
+            SessionEnd::JnanaStop => "Jnana’s stop closed the connection",
             SessionEnd::TimeLimit => "The time limit closed the connection",
             SessionEnd::Closed => "The connection was closed",
-            SessionEnd::UnknownCommit | SessionEnd::SetAside => "Jnana closed the connection",
+            SessionEnd::UnknownCommit | SessionEnd::SetAside(_) => "Jnana closed the connection",
             SessionEnd::Server(_) => "The server ended the session",
-            SessionEnd::LinkLost => "The network connection was lost",
+            SessionEnd::TunnelClosed => "The SSH tunnel closed",
             SessionEnd::Unknown => "The connection dropped",
         }
     }
@@ -71,10 +76,12 @@ impl SessionEnd {
             SessionEnd::TimeLimit => "the statement’s time limit closed it".into(),
             SessionEnd::Closed => "it was closed".into(),
             SessionEnd::UnknownCommit => "Jnana closed it after a COMMIT whose outcome is unknown".into(),
-            SessionEnd::SetAside => "Jnana closed it: it could not vouch for it".into(),
+            SessionEnd::JnanaStop => "Jnana stopped the statement, which closed it".into(),
+            SessionEnd::SetAside(None) => "Jnana closed it: it could not vouch for it".into(),
+            SessionEnd::SetAside(Some(words)) => format!("Jnana closed it: {}", words.trim().trim_end_matches('.')),
             SessionEnd::Server(None) => "the server ended it".into(),
             SessionEnd::Server(Some(words)) => format!("the server ended it: {words}"),
-            SessionEnd::LinkLost => "the network connection was lost".into(),
+            SessionEnd::TunnelClosed => "its SSH tunnel closed".into(),
             SessionEnd::Unknown => "the server ended it or the network dropped".into(),
         }
     }

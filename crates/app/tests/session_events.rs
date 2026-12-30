@@ -285,7 +285,7 @@ fn a_statement_in_flight_when_the_link_dropped_reads_outcome_unknown(cx: &mut Te
     assert_eq!((m.tone, m.title.as_str()), (jnana_query::Tone::Muted, "Rolled back with transaction 7"));
     assert_eq!(
         m.detail.unwrap().body,
-        "It ran inside transaction 7, which the server rolled back, so it has no effect. Neither do the transaction’s other 2 writes."
+        "It ran inside transaction 7, which the server rolls back, so it has no effect. Neither do the transaction’s other 2 writes."
     );
 }
 

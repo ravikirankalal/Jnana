@@ -1323,9 +1323,9 @@ impl UserSession {
                 let end = if gave_up {
                     if timer_fired.load(Ordering::SeqCst) { session::SessionEnd::TimeLimit } else { cancelled_end(stop.as_ref()) }
                 } else if !self.shared.transport_alive() {
-                    session::SessionEnd::LinkLost
+                    session::SessionEnd::TunnelClosed
                 } else {
-                    session::SessionEnd::told_by_server(engine, &e)
+                    self.driver_cut().unwrap_or_else(|| session::SessionEnd::told_by_server(engine, &e))
                 };
                 self.actor.apply(session::Input::Ending { end, epoch });
                 let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
@@ -1411,7 +1411,10 @@ impl UserSession {
                     return Ok(None);
                 }
                 Ok(v) => v,
-                Err(e) => return Err(self.set_aside(safety::recheck_failed_message(&e), session::SessionEnd::SetAside)),
+                Err(e) => {
+                    let said = safety::recheck_failed_message(&e);
+                    return Err(self.set_aside(said.clone(), session::SessionEnd::SetAside(Some(said))));
+                }
             };
             if value.trim().eq_ignore_ascii_case(check.expect) {
                 continue;
@@ -1428,7 +1431,10 @@ impl UserSession {
             };
             return match restored {
                 Ok(()) => Ok(Some(safety::drift_message(&check).to_string())),
-                Err(e) => Err(self.set_aside(safety::restore_failed_message(&check, &e), session::SessionEnd::SetAside)),
+                Err(e) => {
+                    let said = safety::restore_failed_message(&check, &e);
+                    Err(self.set_aside(said.clone(), session::SessionEnd::SetAside(Some(said))))
+                }
             };
         }
         Ok(None)
@@ -1446,7 +1452,7 @@ impl UserSession {
         !self.recheck_due.load(Ordering::Relaxed)
     }
 
-    /// Treats the session as lost after a safety check failed. Returns `message`.
+    /// Treats the session as lost, ended as `end` says. Returns `message`.
     fn set_aside(&self, message: String, end: session::SessionEnd) -> String {
         let (epoch, ()) = self.actor.current(|| ());
         let _ = self.actor.apply(session::Input::Ending { end, epoch });
@@ -1454,12 +1460,22 @@ impl UserSession {
         message
     }
 
+    /// Jnana's own end of the session, when its driver can say why it gave
+    /// the connection up.
+    fn driver_cut(&self) -> Option<session::SessionEnd> {
+        self.backend().cut_why().map(|why| session::SessionEnd::SetAside(Some(why)))
+    }
+
     /// Marks the session lost when its driver gave the connection up (a call
     /// cut part-way). Every call that would send on it asks first, so it is
     /// told of the loss, and of its transaction, with nothing sent.
     fn notice_cut(&self) {
         if self.actor.usable() && self.backend().is_cut() {
-            let end = if self.shared.transport_alive() { session::SessionEnd::Unknown } else { session::SessionEnd::LinkLost };
+            let end = if !self.shared.transport_alive() {
+                session::SessionEnd::TunnelClosed
+            } else {
+                self.driver_cut().unwrap_or(session::SessionEnd::Unknown)
+            };
             self.set_aside(String::new(), end);
         }
     }
@@ -1762,7 +1778,8 @@ fn commit_words(engine: Engine, verdict: CommitVerdict, error: &str) -> String {
 fn cancelled_end(run: Option<&Arc<crate::run::RunShared>>) -> session::SessionEnd {
     match run.and_then(|r| r.ended_by()) {
         Some(crate::CancelledBy::Agent(agent)) => session::SessionEnd::AgentStop(agent.to_string()),
-        _ => session::SessionEnd::Stop,
+        Some(crate::CancelledBy::Jnana) => session::SessionEnd::JnanaStop,
+        Some(crate::CancelledBy::User) | None => session::SessionEnd::Stop,
     }
 }
 

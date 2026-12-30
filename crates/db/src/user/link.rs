@@ -201,7 +201,7 @@ impl UserSession {
         if !answered {
             // Mid-statement: the new session can't be used either.
             self.abort_outstanding();
-            self.set_aside(String::new(), session::SessionEnd::SetAside);
+            self.set_aside(String::new(), session::SessionEnd::SetAside(None));
             let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
             return Err(self.reconnect_silent());
         }

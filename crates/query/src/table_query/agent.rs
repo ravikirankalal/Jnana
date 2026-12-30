@@ -178,7 +178,7 @@ fn failed_words(kind: EditFailureKind, refused: Option<&str>, server: &str, cut:
         Kind::Refused => format!("{} was refused.", refused.unwrap_or("The change")),
         Kind::Deadlock => "The server ended a deadlock by rolling this back.".to_string(),
         Kind::LockTimeout => "Another session held the row for too long.".to_string(),
-        Kind::ConnectionLost => format!("{cut}, so the server rolled back."),
+        Kind::ConnectionLost => format!("{cut}, so the server rolls it back."),
         Kind::Stopped => "Stopped and rolled back.".to_string(),
         Kind::Ended => "The transaction had ended, so nothing of it is changed.".to_string(),
         Kind::CommitRefused => "Commit refused and rolled back.".to_string(),

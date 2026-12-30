@@ -114,7 +114,8 @@ impl UserSession {
     /// connection aside and comes back as a failure.
     async fn ending_safely(&self, doing: &str, work: impl Future<Output = Result<(), TxnError>>) -> Result<(), TxnError> {
         crate::contained(doing, Box::pin(work)).await.unwrap_or_else(|said| {
-            Err(TxnError::Failed(self.set_aside(said, session::SessionEnd::Unknown)))
+            let end = session::SessionEnd::SetAside(Some(said.clone()));
+            Err(TxnError::Failed(self.set_aside(said, end)))
         })
     }
 

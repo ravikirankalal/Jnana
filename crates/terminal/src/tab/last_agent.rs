@@ -61,7 +61,8 @@ pub(crate) fn rolled_back_text(when: RolledBackWhen, writes: usize) -> String {
 /// without the user: "Rolled back automatically · left open 5 minutes · 1
 /// row change undone · 15:58". `limit`: the auto-rollback time (Timeout).
 /// A lost session sent nothing: it reads "The connection dropped; the server
-/// undid the transaction · …", `cut` being what ended the session
+/// undoes the transaction · …" (the server may hold it, and its locks, until
+/// it notices), `cut` being what ended the session
 /// ([`jnana_db::commit_cut_by`]).
 pub(crate) fn auto_rolled_back_text(cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str, cut: &str) -> String {
     let undone = match (rows, writes) {
@@ -71,7 +72,7 @@ pub(crate) fn auto_rolled_back_text(cause: jnana_db::RollbackCause, writes: usiz
     };
     let at = Some(at.to_string()).filter(|a| !a.is_empty());
     let lead = match cause {
-        jnana_db::RollbackCause::SessionLost => vec![format!("{cut}; the server undid the transaction")],
+        jnana_db::RollbackCause::SessionLost => vec![format!("{cut}; the server undoes the transaction")],
         _ => vec!["Rolled back automatically".to_string(), auto_rollback_why(cause, limit)],
     };
     lead.into_iter().chain(undone).chain(at).collect::<Vec<_>>().join(" · ")
@@ -340,7 +341,7 @@ mod tests {
         use jnana_db::RollbackCause as C;
         let five = Some(std::time::Duration::from_secs(300));
         assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, five, "15:58", ""), "Rolled back automatically · left open 5 minutes · 1 row change undone · 15:58");
-        assert_eq!(auto_rolled_back_text(C::SessionLost, 2, 7, None, "15:58", "The connection dropped"), "The connection dropped; the server undid the transaction · 7 row changes undone · 15:58");
+        assert_eq!(auto_rolled_back_text(C::SessionLost, 2, 7, None, "15:58", "The connection dropped"), "The connection dropped; the server undoes the transaction · 7 row changes undone · 15:58");
         assert_eq!(auto_rolled_back_text(C::Server, 1, 0, None, "09:01", ""), "Rolled back automatically · the server rolled it back · 1 write undone · 09:01");
         assert_eq!(auto_rolled_back_text(C::Failed, 0, 0, None, "09:01", ""), "Rolled back automatically · a statement in it failed · 09:01");
         assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, Some(std::time::Duration::from_secs(90)), "1:00", ""), "Rolled back automatically · left open 90 seconds · 1 row change undone · 1:00");

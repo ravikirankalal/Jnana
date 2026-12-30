@@ -130,6 +130,11 @@ impl SessionBackend {
         self.driver().is_cut()
     }
 
+    /// See [`engine::SessionDriver::cut_why`].
+    pub(crate) fn cut_why(&self) -> Option<String> {
+        self.driver().cut_why()
+    }
+
     /// What the control lane cancels for this session.
     pub(crate) fn target(&self) -> control::Target {
         self.driver().target()

@@ -63,7 +63,8 @@ impl UserSession {
                     // Its connection may be half way through an answer: set
                     // aside, and the run ends with the words.
                     let _ = fault.set(said.clone().into());
-                    me.set_aside(said, crate::session::SessionEnd::Unknown);
+                    let end = crate::session::SessionEnd::SetAside(Some(said.clone()));
+                    me.set_aside(said, end);
                     shared.finish();
                     return;
                 }

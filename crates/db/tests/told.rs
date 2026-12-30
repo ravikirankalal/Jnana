@@ -107,7 +107,10 @@ fn the_end_of_a_session_is_told_one_way() {
         (SessionEnd::AgentStop("LedgerBot".into()), "An agent’s Stop closed the connection", "LedgerBot’s Stop closed it"),
         (SessionEnd::TimeLimit, "The time limit closed the connection", "the statement’s time limit closed it"),
         (SessionEnd::Closed, "The connection was closed", "it was closed"),
-        (SessionEnd::LinkLost, "The network connection was lost", "the network connection was lost"),
+        (SessionEnd::TunnelClosed, "The SSH tunnel closed", "its SSH tunnel closed"),
+        (SessionEnd::JnanaStop, "Jnana’s stop closed the connection", "Jnana stopped the statement, which closed it"),
+        (SessionEnd::SetAside(None), "Jnana closed the connection", "Jnana closed it: it could not vouch for it"),
+        (SessionEnd::SetAside(Some("A fault inside Jnana.".into())), "Jnana closed the connection", "Jnana closed it: A fault inside Jnana"),
         (SessionEnd::Server(None), "The server ended the session", "the server ended it"),
         (SessionEnd::Unknown, "The connection dropped", "the server ended it or the network dropped"),
     ] {

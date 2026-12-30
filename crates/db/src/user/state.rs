@@ -285,26 +285,34 @@ impl UserSession {
 
     /// MySQL, MariaDB: whether a transaction is open on this session, by the
     /// status of the server's last OK or EOF packet. An error packet carries
-    /// none, so `after_error` sends a `DO 0` for one first (it needs no
-    /// privilege and touches nothing). `None` when it couldn't be told.
+    /// none; `after_error`, the flags are those of the ping every failure is
+    /// followed by (a ping leaves the diagnostics the person reads next:
+    /// `SHOW WARNINGS`, `ROW_COUNT()`). A proxy may answer a ping itself, so
+    /// "none open" then, a big claim, is confirmed with a diagnostics
+    /// statement, which leaves them too. `None` when it couldn't be told.
     pub(super) async fn server_flag(&self, after_error: bool) -> Option<bool> {
+        const CONFIRM: &str = "SHOW COUNT(*) ERRORS";
         if !self.actor.usable() {
             return None;
         }
-        if after_error {
-            let started = Instant::now();
-            let answer = match self.own_exec("DO 0", 1).await {
-                Some((Ok(Exec::Error(e)), _)) => Err(e),
-                Some((Ok(_), _)) => Ok("done".to_string()),
-                Some((Err(e), _)) => Err(format!("{e:#}")),
-                None => Err(no_answer()),
-            };
-            let answered = answer.is_ok();
-            self.tracer.record(Origin::Internal, "DO 0", started, answer);
-            if !answered {
-                return None;
-            }
+        let flag = self.last_flag().await;
+        if !after_error || flag == Some(true) {
+            return flag;
         }
+        let started = Instant::now();
+        let answer = match self.own_exec(CONFIRM, 1).await {
+            Some((Ok(Exec::Error(e)), _)) => Err(e),
+            Some((Ok(_), _)) => Ok("done".to_string()),
+            Some((Err(e), _)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
+        };
+        let answered = answer.is_ok();
+        self.tracer.record(Origin::Internal, CONFIRM, started, answer);
+        if answered { self.last_flag().await } else { None }
+    }
+
+    /// What the last OK or EOF packet said of a transaction.
+    async fn last_flag(&self) -> Option<bool> {
         match &*self.backend() {
             SessionBackend::MySql(b) => b.in_transaction().await,
             _ => None,

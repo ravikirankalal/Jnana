@@ -458,7 +458,7 @@ impl fmt::Display for TxnError {
             TxnError::Gone => f.write_str("This transaction already ended."),
             // TODO(mockup 3.0): copy to approve (decision D11).
             TxnError::Lost { .. } => f.write_str(
-                "This transaction was lost with its session, and the server rolled it back. Nothing was committed.",
+                "This transaction was lost with its session, and the server rolls it back. Nothing was committed.",
             ),
             TxnError::Failed(e) => f.write_str(e),
         }

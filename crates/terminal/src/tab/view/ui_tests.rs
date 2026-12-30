@@ -2340,7 +2340,7 @@ fn a_lost_transaction_shows_no_statement_nobody_sent(cx: &mut TestAppContext) {
         assert!(told, "said: {seen}");
         assert!(!t.blocks.iter().any(|b| b.input.contains("ROLLBACK")), "{seen}");
         let note = &t.memory.rolled_back.as_ref().expect("the note").text;
-        assert!(note.contains("; the server undid the transaction"), "{note}");
+        assert!(note.contains("; the server undoes the transaction"), "{note}");
     });
 }
 

@@ -519,7 +519,7 @@ async fn watch_link(weak: Weak<crate::UserSession>) {
             // A closed socket doesn't say who closed it (a silent link's
             // keep-alive closes it too); the tunnel's end does.
             if tunnel_gone {
-                user.actor.apply(Input::Ending { end: SessionEnd::LinkLost, epoch });
+                user.actor.apply(Input::Ending { end: SessionEnd::TunnelClosed, epoch });
             }
             user.actor.apply(Input::IdleLinkLost { epoch });
             if user.actor.snapshot().link != Link::Connected {

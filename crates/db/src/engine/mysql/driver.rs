@@ -345,7 +345,7 @@ impl MySession {
     }
 
     /// Whether a transaction is open, as the server's last OK or EOF packet
-    /// said (an error packet says nothing: ask with a `DO 0` first).
+    /// said (an error packet says nothing: a ping after it brings the flags).
     pub(crate) async fn in_transaction(&self) -> Option<bool> {
         self.session.lock().await.as_ref().map(|c| c.in_transaction())
     }

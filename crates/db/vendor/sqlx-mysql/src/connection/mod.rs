@@ -98,7 +98,8 @@ impl Connection for MySqlConnection {
     async fn ping(&mut self) -> Result<(), Error> {
         self.inner.stream.wait_until_ready().await?;
         self.inner.stream.send_packet(Ping).await?;
-        self.inner.stream.recv_ok().await?;
+        let ok = self.inner.stream.recv_ok().await?; // jnana: its flags are kept
+        self.inner.status_flags = ok.status; // jnana
 
         Ok(())
     }

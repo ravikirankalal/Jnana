@@ -16,6 +16,12 @@ pub(crate) fn meta_opener(shared: std::sync::Weak<Shared>) -> meta::Opener {
         let shared = shared.clone();
         Box::pin(async move {
             let Some(shared) = shared.upgrade() else { anyhow::bail!("The connection was closed.") };
+            // A dead tunnel's local end accepts and closes: a driver would
+            // only say the stream ended. What the connection knows is said.
+            if !shared.transport_alive() {
+                let why = shared.transport_failure.lock().clone();
+                anyhow::bail!(why.unwrap_or_else(|| "The SSH tunnel closed. Reconnect, then try again.".to_string()));
+            }
             let dial = shared.transport.read().dial();
             let (p, ep) = (&dial.resolved, &dial.endpoint);
             let b = tokio::time::timeout(connect::SIGN_IN_TIMEOUT, async {

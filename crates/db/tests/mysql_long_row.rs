@@ -1,5 +1,6 @@
 //! A MySQL row whose first column is 16 MiB or more is read as a row, not as
-//! the end of the rows (the vendored sqlx-mysql's patch 5).
+//! the end of the rows (the vendored sqlx-mysql's patch 5), and a ping's
+//! status flags are kept (patch 6).
 //!
 //! Not here: how long values are shown (`long_values.rs`).
 
@@ -138,6 +139,38 @@ fn plain(port: u16) -> MySqlConnectOptions {
         .no_engine_substitution(false)
         .timezone(None)
         .set_names(false)
+}
+
+/// Answers a statement with "a transaction is open", then a ping with "none
+/// is".
+fn serve_ping(listener: TcpListener) -> std::io::Result<()> {
+    let (mut socket, _) = listener.accept()?;
+    send(&mut socket, &mut 0, &greeting())?;
+    receive(&mut socket)?;
+    send(&mut socket, &mut 2, &[0, 0, 0, 2, 0, 0, 0])?;
+    receive(&mut socket)?;
+    send(&mut socket, &mut 1, &[0, 0, 0, 3, 0, 0, 0])?;
+    receive(&mut socket)?;
+    send(&mut socket, &mut 1, &[0, 0, 0, 2, 0, 0, 0])?;
+    let _ = receive(&mut socket);
+    Ok(())
+}
+
+/// The vendored ping keeps its answer's status flags (patch 6): after a
+/// failed statement they say whether the transaction is still open.
+#[test]
+fn a_ping_says_whether_a_transaction_is_open() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || serve_ping(listener));
+    jnana_db::runtime().block_on(async {
+        let mut connection = plain(port).connect().await.expect("connected");
+        sqlx::raw_sql("BEGIN").execute(&mut connection).await.expect("done");
+        assert!(connection.in_transaction());
+        sqlx::Connection::ping(&mut connection).await.expect("answered");
+        assert!(!connection.in_transaction());
+    });
+    server.join().unwrap().unwrap();
 }
 
 #[test]
