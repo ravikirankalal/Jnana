@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, Step, Stop, expect, failed};
 use crate::scenarios::{Scenario, close_connection, editable, open_table, scenario, table_name};
+use crate::silence;
 
 pub const SCENARIOS: &[Scenario] = &[
     scenario("hang-run", run),
@@ -18,6 +19,7 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario("hang-open", open),
     scenario("hang-refresh", refresh),
     scenario("hang-connect", connect),
+    scenario("hang-silence", silence),
     scenario("hang-disconnect", disconnect),
     scenario("hang-quit", quit),
 ];
@@ -140,6 +142,41 @@ fn connect(ctx: &mut Ctx) -> Step {
         out = ctx.call_within("connect", json!({ "connection": id, "as_person": true }), LIMIT)?;
     }
     expect(out["status"] == "connected", "connected", &out)
+}
+
+/// Open changes through 100 s of a frozen server.
+fn silence(ctx: &mut Ctx) -> Step {
+    let id = ctx.connection()?;
+    if ctx.options.freeze.is_none() || ctx.options.wake.is_none() {
+        return Err(Stop::NotPossible("needs --freeze and --wake".into()));
+    }
+    let table = table_name(ctx, "silence");
+    let side = ctx.side;
+    side.execute(&format!("CREATE TABLE {table} (id INTEGER)")).map_err(|e| failed("the table made", format!("{e:#}")))?;
+    let result = silence_on(ctx, &id, &table);
+    if result.is_err() {
+        // The app's sessions may still hold the table: ended, so it can go.
+        ctx.restart().ok();
+        ctx.connection = None;
+    }
+    ctx.dialect.drop_table(side, &table);
+    result
+}
+
+fn silence_on(ctx: &mut Ctx, id: &str, table: &str) -> Step {
+    ctx.step("a change each in a query tab and two terminals")?;
+    let dialect = ctx.dialect;
+    let open = silence::open(&mut |tool, args| ctx.call(tool, args), id, dialect, table)?;
+    ctx.step("100 s of a frozen server")?;
+    frozen(ctx, |ctx| {
+        silence::through(&mut |tool, args| ctx.call(tool, args), &open)?;
+        Ok("every change kept, the COMMIT waiting".into())
+    })?;
+    ctx.step("all three commit once woken")?;
+    silence::after(&mut |tool, args| ctx.call(tool, args), &open)?;
+    let sql = format!("SELECT COUNT(*) FROM {table}");
+    let rows = ctx.side.value(&sql).map_err(|e| failed(sql.as_str(), format!("{e:#}")))?.unwrap_or_default();
+    expect(rows == "3", "the server holding 3 rows", rows)
 }
 
 fn disconnect(ctx: &mut Ctx) -> Step {

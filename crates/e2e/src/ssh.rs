@@ -25,8 +25,18 @@ use crate::ctx::{Step, Stop, expect, failed};
 use crate::databases::{Database, Side};
 use crate::dialect::Dialect;
 use crate::report::{Cell, Report};
+use crate::silence;
 
-const CASES: [&str; 7] = ["ssh-saved-key", "ssh-new-server", "ssh-refused-password", "ssh-server-closes", "ssh-server-silent", "ssh-restored-tabs", "ssh-proxy-command"];
+const CASES: [&str; 8] = [
+    "ssh-saved-key",
+    "ssh-new-server",
+    "ssh-refused-password",
+    "ssh-server-closes",
+    "ssh-server-silent",
+    "ssh-long-silence",
+    "ssh-restored-tabs",
+    "ssh-proxy-command",
+];
 
 const NAME: &str = "ssh e2e";
 /// Longer than the app's own wait for a connect.
@@ -381,6 +391,21 @@ fn server_silent(case: &mut Case) -> Step {
     case.well()
 }
 
+fn long_silence(case: &mut Case) -> Step {
+    case.prepare(true, Sign::Key)?;
+    case.start()?;
+    case.connected()?;
+    let (dialect, table) = (Dialect::new(case.db), case.table.clone());
+    let open = silence::open(&mut |tool, args| case.call(tool, args), NAME, &dialect, &table)?;
+    case.server.freeze(true);
+    let watched = silence::through(&mut |tool, args| case.call(tool, args), &open);
+    case.server.freeze(false);
+    watched?;
+    silence::after(&mut |tool, args| case.call(tool, args), &open)?;
+    case.rows_on_server("3")?;
+    case.well()
+}
+
 fn restored_tabs(case: &mut Case) -> Step {
     case.prepare(true, Sign::Password(PASSWORD))?;
     case.start()?;
@@ -449,6 +474,7 @@ fn one(runtime: &Runtime, bin: &Path, db: &Database, side: &Side, name: &str, ga
         "ssh-refused-password" => refused_password(&mut case, gaps),
         "ssh-server-closes" => server_closes(&mut case),
         "ssh-server-silent" => server_silent(&mut case),
+        "ssh-long-silence" => long_silence(&mut case),
         "ssh-restored-tabs" => restored_tabs(&mut case),
         "ssh-proxy-command" => proxy_command(&mut case),
         other => Err(failed("a case", other)),

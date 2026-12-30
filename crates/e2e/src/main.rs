@@ -8,7 +8,8 @@
 //! (`ctx.rs`), the scenarios (`scenarios.rs`, `hangs.rs`), the numbers
 //! (`speed.rs`), the first use (`first.rs`, `first_home.rs`), SSH
 //! (`ssh.rs`), the table (`report.rs`), pictures of the window (`shots.rs`),
-//! the stand-in server (`stand_in.rs`).
+//! the stand-in server (`stand_in.rs`), a long silence with changes open
+//! (`silence.rs`).
 //!
 //! ```text
 //! cargo build -p jnana -p jnana-e2e
@@ -31,6 +32,7 @@ mod hangs;
 mod report;
 mod scenarios;
 mod shots;
+mod silence;
 mod speed;
 mod ssh;
 mod stand_in;
