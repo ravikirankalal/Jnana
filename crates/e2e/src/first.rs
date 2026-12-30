@@ -450,6 +450,16 @@ fn typos(case: &mut Case, db: &Database) -> Step {
     Ok(())
 }
 
+/// Jnana's own rule, over this computer's ports as a case's app sees them:
+/// with no port named, no container engine is asked.
+fn signs_in_by_itself(case: &Case, db: &Database, port: u16, password: Option<&str>) -> bool {
+    let mut profile = jnana_db::ConnectionProfile::new(db.engine);
+    profile.host = db.host.clone();
+    profile.port = port;
+    profile.password = password.unwrap_or_default().to_string();
+    jnana_db::found::may_sign_in(&profile, &jnana_db::found::listening_now(&case.home.0, &[]))
+}
+
 /// One found server in a given state: listed once, with what became of the
 /// sign-in kept.
 fn found_server(case: &mut Case, db: &Database, port: u16, password: Option<&str>, kind: Option<&str>) -> Step {
@@ -463,6 +473,12 @@ fn found_server(case: &mut Case, db: &Database, port: u16, password: Option<&str
     }
     let secret = password.map(|p| format!(":{p}")).unwrap_or_default();
     case.write("code/shop/.env", format!("DATABASE_URL={engine}://{}{secret}@{}:{port}/{}\n", db.user, db.host, db.database))?;
+    // A person is told of a sign-in only where Jnana signs in by itself: a
+    // database server this computer runs, not one behind a port that only a
+    // container engine carries (decision 13; a case's Docker is elsewhere, so
+    // no container is named to Jnana here), and never Oracle without a
+    // password. Elsewhere the row is found and waits for a click.
+    let kind = kind.filter(|_| signs_in_by_itself(case, db, port, password));
     case.start()?;
     case.settle()?;
     let found = case.found();

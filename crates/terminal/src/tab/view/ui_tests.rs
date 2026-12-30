@@ -2319,7 +2319,11 @@ fn a_mistyped_statement_leaves_no_transaction_behind(cx: &mut TestAppContext) {
     answered(cx, window, &tab, "BEGIN;");
     answered(cx, window, &tab, "CREATE TEMP TABLE jnana_told (x int);");
     tab.read_with(cx, |t, cx| assert!(matches!(t.txn_shown(cx), crate::prompt::TxnShown::Open { .. }), "{}", seen_now(t, cx)));
-    answered(cx, window, &tab, "ROLLBACK;");
+    // The ROLLBACK joins the transaction's own block, so no block is added:
+    // the answer is the transaction gone.
+    cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.submit("ROLLBACK;", window, cx))).expect("the test window is open");
+    let done = pump_until(cx, 30, |cx| tab.read_with(cx, |t, cx| !t.is_running() && t.txn_shown(cx) == crate::prompt::TxnShown::Idle));
+    assert!(done, "ROLLBACK answered: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
 }
 
 /// A session lost with a write open sent no ROLLBACK: none is shown, and

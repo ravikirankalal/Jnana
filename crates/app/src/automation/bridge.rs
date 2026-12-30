@@ -169,7 +169,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "connect",
-            "description": "Opens the connection's tab and connects; waits until Connected or Failed (30 s). Returns its status.",
+            "description": "Opens the connection's tab and connects (a connection that had failed is tried again, as its Try again does); waits until Connected or Failed (30 s). Returns its status.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "connection": { "type": "string", "description": "Connection id or name." } },

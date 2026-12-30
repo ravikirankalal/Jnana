@@ -495,7 +495,13 @@ async fn connect(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let ws = workspace(t, cx)?;
     let arg = required(args, "connection")?.to_string();
     let id = cx.update(|cx| resolve_connection(&arg, cx))?;
+    let had_failed = cx.update(|cx| matches!(ConnectionRegistry::global(cx).read(cx).status(id), ConnStatus::Failed(_)));
     in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.open_connection(id, window, cx)))?;
+    // Opening keeps a failed connection as it is, for its "Try again": this
+    // call asked to connect, so it presses that.
+    if had_failed {
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByPerson, cx)));
+    }
     let started = Instant::now();
     let mut nudged = false;
     loop {
