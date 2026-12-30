@@ -811,7 +811,9 @@ async fn probe(conn: Arc<jnana_db::Connection>, cx: &AsyncApp) -> Result<String,
 /// the error.
 async fn session_attempt(session: Arc<UserSession>, cx: &AsyncApp) -> Result<String, String> {
     jnana_ui::on_tokio(cx, async move {
-        session.reconnect_staged(|_, _| {}).await.map_err(|e| format!("{e:#}"))?;
+        // Looked at again under the session's own lock: one that answers by
+        // now, with whatever is open on it, is left as it is.
+        session.reconnect_if_lost().await.map_err(|e| format!("{e:#}"))?;
         Ok(session.server_info().session_id)
     })
     .await

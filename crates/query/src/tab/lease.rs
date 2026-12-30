@@ -296,7 +296,11 @@ impl QueryTab {
             return;
         }
         let Some(id) = self.connection(cx) else { return };
-        self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
+        // Where the window asks first, nothing is under way to wait for (and
+        // nothing is run again by itself after the answer).
+        if !ConnectionRegistry::global(cx).read(cx).reconnect_asks_first(id) {
+            self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
+        }
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx));
         cx.notify();
     }

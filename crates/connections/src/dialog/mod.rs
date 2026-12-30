@@ -2095,7 +2095,9 @@ impl ConnectionDialog {
             s.note_recent_host(&profile);
         });
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
-            if open {
+            // With a change open nothing is closed by a save: the window
+            // offers "Reconnect to apply", which asks.
+            if open && !c.any_txn(id) {
                 c.disconnect(id, cx);
                 c.connect(id, crate::Asked::ByPerson, cx);
             }

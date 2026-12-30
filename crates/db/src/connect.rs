@@ -188,6 +188,9 @@ pub enum ConnectErrorKind {
     /// The SSH tunnel needs a person ([`crate::ssh_waiting`]) and none was
     /// asked: nothing ran.
     WaitingForUser,
+    /// A reconnect refused: a change is open on the session, and nobody said
+    /// to give it up.
+    ChangeOpen,
     Other,
 }
 
@@ -269,7 +272,7 @@ impl ConnectError {
         let by = match &kind {
             ConnectErrorKind::AuthFailed => Speaker::Server,
             ConnectErrorKind::TunnelFailed { .. } => Speaker::Ssh,
-            ConnectErrorKind::WaitingForUser => Speaker::Jnana,
+            ConnectErrorKind::WaitingForUser | ConnectErrorKind::ChangeOpen => Speaker::Jnana,
             _ if matches!(stage, Stage::Tunnel { .. } | Stage::Program { .. }) => Speaker::Ssh,
             _ => Speaker::Driver,
         };
@@ -309,6 +312,7 @@ impl ConnectError {
             ConnectErrorKind::TunnelFailed { .. } => super::ssh::ssh_reason(&self.message),
             ConnectErrorKind::Timeout => "Timed out",
             ConnectErrorKind::WaitingForUser => "Waits for you",
+            ConnectErrorKind::ChangeOpen => "Change open",
             ConnectErrorKind::Other => "Failed",
         }
     }

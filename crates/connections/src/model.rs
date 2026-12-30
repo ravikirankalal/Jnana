@@ -130,6 +130,9 @@ pub enum RegistryEvent {
     /// Jnana's own recovery after a loss: for the tab of that session that
     /// last ran, or its front tab.
     SessionNotice(SessionKey, SessionNotice),
+    /// The person asked to reconnect, and doing it would give up a change
+    /// they haven't been asked about: the window asks.
+    ReconnectNeedsAsking(Uuid),
 }
 
 /// Where a reader's metadata comes from: the connection's metadata lane, or
@@ -1412,7 +1415,19 @@ impl ConnectionRegistry {
         cx.notify();
     }
 
+    /// Whether the person's Reconnect of `id` would close a silent tunnel
+    /// with a change open on it, so it is asked about first.
+    pub fn reconnect_asks_first(&self, id: Uuid) -> bool {
+        self.tunnel_silent(id) && self.silent_sessions(id).iter().any(|s| s.open)
+    }
+
     fn reconnect_with(&mut self, id: Uuid, asked: Asked, seen: Vec<SilentSession>, cx: &mut Context<Self>) {
+        // A Reconnect that asked nothing (a tab's own, the start view's)
+        // goes to the window's question first; nothing is done before it.
+        if asked == Asked::ByPerson && seen.is_empty() && self.reconnect_asks_first(id) {
+            cx.emit(RegistryEvent::ReconnectNeedsAsking(id));
+            return;
+        }
         // A closed tunnel with nothing on it: there is no session to
         // reconnect, so this is a connect.
         self.drop_dead_tunnel(id, cx);
@@ -1432,10 +1447,15 @@ impl ConnectionRegistry {
         let conn = conn.clone();
         let started_on = conn.clone();
         let by_person = asked == Asked::ByPerson;
+        // A change opened on a silent tunnel while the person was asked: it
+        // stays up, and they are asked again.
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = refused.clone();
         let again = async move {
             // A silent tunnel is closed for the person's Reconnect alone.
-            if by_person {
-                conn.close_silent_tunnel();
+            if by_person && conn.close_silent_tunnel(&seen).is_err() {
+                told.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Ok(());
             }
             let done = conn.reconnect_giving_up(&seen).await;
             done.map_err(|e| (format!("{e:#}"), e.by))
@@ -1462,6 +1482,9 @@ impl ConnectionRegistry {
                 // where nothing changed.
                 if current {
                     cx.emit(RegistryEvent::StatusChanged(id));
+                }
+                if current && refused.load(std::sync::atomic::Ordering::SeqCst) {
+                    cx.emit(RegistryEvent::ReconnectNeedsAsking(id));
                 }
                 if let Err(e) = result
                     && current

@@ -689,6 +689,7 @@ impl Workspace {
                         this.check_applied(cx);
                     }
                     RegistryEvent::SessionNotice(key, notice) => this.route_session_notice(*key, notice, cx),
+                    RegistryEvent::ReconnectNeedsAsking(id) => this.request_reconnect(*id, window, cx),
                     // A terminal's transaction opened, grew or ended: the next
                     // launch must know what a quit (or a crash) rolls back.
                     RegistryEvent::TxnChanged(key) | RegistryEvent::TxnEnded(key, _) => {

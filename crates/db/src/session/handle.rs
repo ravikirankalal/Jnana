@@ -141,6 +141,8 @@ pub(crate) struct Applied {
     pub gone: bool,
     /// The named transaction was lost with this session.
     pub lost: Option<Epoch>,
+    /// [`Input::Replace`] was refused.
+    pub kept: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +323,7 @@ impl Session {
                 Output::Action(a) => applied.actions.push(a),
                 Output::TxnGone => applied.gone = true,
                 Output::TxnLost { epoch } => applied.lost = Some(epoch),
+                Output::Kept => applied.kept = true,
             }
         }
         if inner.core.link() == Link::Closed {
@@ -394,7 +397,8 @@ impl Session {
         target: impl FnOnce() -> R,
     ) -> Option<(RunId, Epoch, R)> {
         let mut inner = self.inner.lock();
-        if expect.is_some_and(|e| e != inner.core.epoch()) {
+        // Nothing new starts on a session about to be replaced.
+        if inner.core.sealed() || expect.is_some_and(|e| e != inner.core.epoch()) {
             return None;
         }
         let run = self.ids.next_run();

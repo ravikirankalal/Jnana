@@ -1172,6 +1172,23 @@ pub fn guard_each(
     guard(first, reason, window, cx, move |window, cx| guard_each(keys, reason, window, cx, then));
 }
 
+/// The question before the person's Reconnect gives up `keys`, the sessions
+/// with a change open that the server or their tunnel has stopped answering
+/// for: one question, saying how many when more than one. `then` runs on
+/// Reconnect, never after Cancel.
+pub fn guard_silent(keys: Vec<SessionKey>, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    let Some(first) = keys.first().copied() else {
+        then(window, cx);
+        return;
+    };
+    let name = ConnectionRegistry::global(cx).read(cx).profile(first.connection).map(|p| p.display_name()).unwrap_or_default();
+    let title = if keys.len() > 1 { format!("{} tabs have open changes on {name}", keys.len()) } else { guard_title(&name) };
+    ask_to_go_on(first, GuardReason::Reconnect, title, SILENT_RECONNECT, window, cx, move |window, cx| {
+        keys.iter().skip(1).for_each(|key| let_go(*key, cx));
+        then(window, cx);
+    });
+}
+
 /// Rolls back the open transaction of each of `keys` in turn, without
 /// asking (phase 21: the Disconnect dialog already said "it rolls back"),
 /// then runs `then`. A rollback that fails stops there: `then` does not run,

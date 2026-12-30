@@ -82,6 +82,16 @@ pub enum Input {
     /// proves nothing: a session with a change open, or a statement on it,
     /// is kept and the ping is waited for; one with neither is given up.
     PingSilent { epoch: Epoch },
+    /// The session is about to be replaced, or what carries it closed, on
+    /// purpose: the one place that decides it. It goes on with nothing open,
+    /// with the session already gone, or with `asked`, what the person was
+    /// shown and said to give up (its epoch and open transaction); then
+    /// nothing more starts on the session until the replacement ends
+    /// ([`Input::Unseal`] where it never started). Else [`Output::Kept`].
+    /// `only_lost`: a live session is kept, whatever is open on it.
+    Replace { asked: Option<(Epoch, Option<TxnId>)>, only_lost: bool },
+    /// A [`Input::Replace`] that nothing was replaced after.
+    Unseal,
     /// Once a second, from the upkeep task.
     Tick,
     /// Oracle sends no BEGIN: the transaction the caller is about to write in
@@ -156,6 +166,8 @@ pub enum Output {
     TxnGone,
     /// A Commit / Rollback named a transaction that session `epoch` lost.
     TxnLost { epoch: Epoch },
+    /// [`Input::Replace`] refused: the session stays as it is.
+    Kept,
 }
 
 /// The session state machine (see the module docs).
@@ -183,6 +195,8 @@ pub struct SessionCore {
     /// about uncounted writes (phase 14n).
     rewound_empty: Option<TxnId>,
     latency: Option<Duration>,
+    /// A replacement was allowed and isn't over: nothing new starts.
+    sealed: bool,
     /// Why the newest server session that ended did ([`SessionSnapshot::ended`]).
     ended: Option<SessionEnd>,
     /// [`Input::Ending`], until the loss or the close it announced.
@@ -234,6 +248,7 @@ impl SessionCore {
             savepoints: Vec::new(),
             rewound_empty: None,
             latency,
+            sealed: false,
             ended: None,
             ending_as: None,
             ids,
@@ -310,6 +325,12 @@ impl SessionCore {
     /// The current session's epoch: +1 each time a reconnect replaces it.
     pub fn epoch(&self) -> Epoch {
         self.epoch
+    }
+
+    /// Whether a replacement was allowed and isn't over (see
+    /// [`Input::Replace`]).
+    pub fn sealed(&self) -> bool {
+        self.sealed
     }
 
     /// Whether statements can run on the current backend: connected, or
@@ -415,7 +436,19 @@ impl SessionCore {
                     self.link = Link::Reconnecting;
                 }
             }
+            Input::Replace { asked, only_lost } => {
+                let gone = matches!(self.link, Link::Lost | Link::Closed) || (self.link == Link::Reconnecting && self.reconnect_from == Link::Lost);
+                let open = self.txn.is_some() || self.in_flight.iter().any(|(_, epoch, _)| *epoch == self.epoch);
+                let consented = asked.is_some_and(|(epoch, txn)| epoch == self.epoch && txn == self.txn.as_ref().map(|t| t.id));
+                if !gone && (only_lost || (open && !consented)) {
+                    out.push(Output::Kept);
+                } else {
+                    self.sealed = true;
+                }
+            }
+            Input::Unseal => self.sealed = false,
             Input::Reconnected { latency } => {
+                self.sealed = false;
                 // The old session took its transaction with it.
                 let committing = self.committing();
                 // A session not yet lost ends because it is replaced.
@@ -456,6 +489,7 @@ impl SessionCore {
                 }
             }
             Input::ReconnectFailed { message, by, announce } => {
+                self.sealed = false;
                 if self.link == Link::Reconnecting {
                     self.link = self.reconnect_from;
                 }
@@ -464,7 +498,7 @@ impl SessionCore {
                 }
             }
             Input::BeginImplicit => {
-                if self.link == Link::Connected && self.txn.is_none() {
+                if self.link == Link::Connected && self.txn.is_none() && !self.sealed {
                     self.open_txn(TxnOrigin::User, now, policy, &mut out);
                 }
             }
@@ -2049,6 +2083,24 @@ mod tests {
         let mut h = Harness::with(TxnPolicy::default());
         h.advance(Duration::from_secs(3600));
         assert!(h.tick().is_empty());
+    }
+
+    #[test]
+    fn a_session_is_replaced_on_purpose_only_with_nothing_open_or_as_asked() {
+        let mut h = Harness::new();
+        let replace = |asked, only_lost| Input::Replace { asked, only_lost };
+        h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
+        h.user("UPDATE t SET v = 1", Engine::Postgres, 5);
+        let id = h.txn().id;
+        assert!(h.apply(replace(None, false)).contains(&Output::Kept));
+        assert!(h.apply(replace(Some((Epoch::FIRST, None)), false)).contains(&Output::Kept), "another transaction than asked about");
+        assert!(!h.core.sealed());
+        assert!(!h.apply(replace(Some((Epoch::FIRST, Some(id))), false)).contains(&Output::Kept));
+        assert!(h.core.sealed());
+        h.apply(Input::Unseal);
+        h.user("ROLLBACK", Engine::Postgres, 0);
+        assert!(h.apply(replace(None, true)).contains(&Output::Kept), "a live session is no lost one");
+        assert!(!h.apply(replace(None, false)).contains(&Output::Kept), "nothing open");
     }
 
     #[test]

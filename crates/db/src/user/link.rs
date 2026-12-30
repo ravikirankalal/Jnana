@@ -20,6 +20,20 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Why a session may be replaced. Whatever the reason, the session core
+/// decides ([`session::Input::Replace`]): nothing with a change open goes
+/// unless it is already gone or the person said so.
+#[derive(Clone, Copy)]
+enum Why {
+    /// Only with nothing open: a reconnect, Jnana's recovery, a schema
+    /// change's fresh session.
+    Free,
+    /// Only if it is gone: an agent's reconnect.
+    IfLost,
+    /// The person's Reconnect of a silent session, asked about first.
+    Asked(SilentSession),
+}
+
 /// A session the server has stopped answering, as the person was shown it
 /// before their Reconnect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,34 +48,38 @@ pub struct SilentSession {
 }
 
 impl UserSession {
-    /// This session as [`SilentSession`], while the server isn't answering.
+    /// This session as [`SilentSession`], while the server isn't answering or
+    /// the SSH tunnel it goes by says nothing.
     pub(crate) fn silent(&self) -> Option<SilentSession> {
-        self.server_silent()?;
-        let snap = self.snapshot();
-        let txn = snap.txn.as_ref().map(|t| t.id);
-        Some(SilentSession { session: self.id, epoch: snap.epoch, txn, open: txn.is_some() || snap.running.is_some() })
+        (self.server_silent().is_some() || self.through_silent_tunnel()).then(|| self.as_seen())
     }
 
-    /// Whether a change is open now, or can't be ruled out.
-    fn holds_open(&self) -> bool {
-        let snap = self.snapshot();
-        snap.txn.is_some() || snap.running.is_some()
+    pub(crate) fn through_silent_tunnel(&self) -> bool {
+        self.way().is_some_and(|w| w.is_silent())
     }
 
-    /// Whether giving the session up now loses nothing the person wasn't
-    /// shown: the same session as then, and what is open on it was asked
-    /// about.
-    fn covered_by(&self, seen: &SilentSession) -> bool {
+    /// What a person asked about this session now would be shown.
+    pub(crate) fn as_seen(&self) -> SilentSession {
         let snap = self.snapshot();
         let txn = snap.txn.as_ref().map(|t| t.id);
-        seen.session == self.id && seen.epoch == snap.epoch && (!self.holds_open() || (seen.open && seen.txn == txn))
+        SilentSession { session: self.id, epoch: snap.epoch, txn, open: txn.is_some() || snap.running.is_some() }
     }
 
     /// The person's Reconnect of a silent session, looked at again right
     /// before it is given up: one with a change they weren't asked about is
     /// left alone, still waiting.
     pub(crate) async fn give_up_silent(&self, seen: SilentSession) -> Result<(), ConnectError> {
-        let work = crate::opening(crate::Opening::Again, self.replace_session_now(|_, _| {}, false, Some(seen)));
+        self.replace_as(|_, _| {}, Why::Asked(seen)).await
+    }
+
+    /// An agent's Reconnect: the session is replaced only if it is gone. One
+    /// that answers (again) is left as it is, `Ok`.
+    pub async fn reconnect_if_lost(&self) -> Result<(), ConnectError> {
+        self.replace_as(|_, _| {}, Why::IfLost).await
+    }
+
+    async fn replace_as(&self, progress: impl Fn(Stage, StageState) + Send + Sync, why: Why) -> Result<(), ConnectError> {
+        let work = crate::opening(crate::Opening::Again, self.replace_session_now(progress, false, why));
         crate::contained("reconnecting", Box::pin(work))
             .await
             .unwrap_or_else(|said| Err(crate::connection::internal(self.profile().user.clone(), said)))
@@ -281,12 +299,12 @@ impl UserSession {
     // -----------------------------------------------------------------------
 
     /// Opens a fresh server session for this one and swaps it in (a new
-    /// epoch); its transaction, if any, is gone. Re-establishes the shared
-    /// transport first when it is down (a dead tunnel), once.
+    /// epoch). A live session with a change open is left as it is and said
+    /// so ([`ConnectErrorKind::ChangeOpen`](crate::connect::ConnectErrorKind)).
+    /// Re-establishes the shared transport first when it is down (a dead
+    /// tunnel), once.
     pub async fn reconnect_staged(&self, progress: impl Fn(Stage, StageState) + Send + Sync) -> Result<(), ConnectError> {
-        crate::contained("reconnecting", Box::pin(self.replace_session(progress, false)))
-            .await
-            .unwrap_or_else(|said| Err(crate::connection::internal(self.profile().user.clone(), said)))
+        self.replace_as(progress, Why::Free).await
     }
 
     /// See [`UserSession::reconnect_staged`]. `announce`: Jnana's own
@@ -298,14 +316,14 @@ impl UserSession {
     ) -> Result<(), ConnectError> {
         // Jnana's own rows say what each step was for (reconnect, settings
         // restored, server checked), not "read the catalog".
-        crate::opening(crate::Opening::Again, self.replace_session_now(progress, announce, None)).await
+        crate::opening(crate::Opening::Again, self.replace_session_now(progress, announce, Why::Free)).await
     }
 
     async fn replace_session_now(
         &self,
         progress: impl Fn(Stage, StageState) + Send + Sync,
         announce: bool,
-        give_up: Option<SilentSession>,
+        why: Why,
     ) -> Result<(), ConnectError> {
         use crate::OwnKind;
         // The one reconnecting may be asking a person, without a limit: a run
@@ -320,20 +338,26 @@ impl UserSession {
                 "",
             )
         })?;
-        // Looked at here, after the wait for other reconnects: it may have
-        // answered since, or opened what the person wasn't asked about.
-        if let Some(seen) = &give_up
-            && !(self.read_unanswered() && self.covered_by(seen))
-        {
-            return Ok(());
+        // Decided here, after the wait for other reconnects. A session proved
+        // gone is found so first.
+        self.notice_cut();
+        self.lost_with_tunnel();
+        let asked = match why {
+            // Answered since the person was asked: nothing to give up.
+            Why::Asked(_) if !self.read_unanswered() => return Ok(()),
+            Why::Asked(seen) if seen.open && seen.session == self.id => Some((seen.epoch, seen.txn)),
+            _ => None,
+        };
+        let only_lost = matches!(why, Why::IfLost);
+        if self.actor.apply(session::Input::Replace { asked, only_lost }).kept {
+            return match why {
+                Why::Free => Err(self.change_open()),
+                Why::IfLost | Why::Asked(_) => Ok(()),
+            };
         }
-        // The person's reconnect doesn't wait behind an unanswered ping: the
-        // old connection, and what was open on it, is given up now.
+        // A reconnect doesn't wait behind an unanswered ping: the old
+        // connection is given up now.
         if self.read_unanswered() {
-            // Nobody else's reconnect gives up a change on a silent session.
-            if give_up.is_none() && self.actor.usable() && self.holds_open() {
-                return Ok(());
-            }
             let (epoch, old) = self.actor.current(|| self.backend());
             // Lost before the wait ends: nothing starting in between goes to
             // the old connection.
@@ -449,6 +473,17 @@ impl UserSession {
         // the schema read and DBMS_OUTPUT.
         let jnana = safety::setup_statements(p, false).len() - own + safety::safety_checks(p, "").len() + 3;
         sum + limits::SESSION_STEP.get() * jnana as u32
+    }
+
+    /// The reconnect refused: a change is open and nobody said give it up.
+    fn change_open(&self) -> ConnectError {
+        ConnectError::new(
+            Stage::Open { target: self.profile().database.clone() },
+            crate::connect::ConnectErrorKind::ChangeOpen,
+            format!("A change is open on this connection to {}.", self.profile().display_name()),
+            "It was left as it is: nothing was reconnected.",
+            "",
+        )
     }
 
     /// The reconnect that did not finish within its limit.

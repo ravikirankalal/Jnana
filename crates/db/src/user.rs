@@ -431,7 +431,9 @@ impl UserSession {
             return CommitVerdict::RolledBack;
         }
         // XAER_RMFAIL: an XA transaction refuses a plain COMMIT and stays.
-        if engine == Engine::MySql && error.starts_with("ERROR 1399 ") {
+        // Likewise a COMMIT a read-only server (1290) or a global read lock
+        // (1223) refuses.
+        if engine == Engine::MySql && ["ERROR 1399 ", "ERROR 1290 ", "ERROR 1223 "].iter().any(|code| error.starts_with(code)) {
             return CommitVerdict::StillOpen;
         }
         match self.server_txn().await {
@@ -440,6 +442,26 @@ impl UserSession {
             Some(session::ServerTxn::None) if engine != Engine::Oracle => CommitVerdict::RolledBack,
             _ => CommitVerdict::Unknown,
         }
+    }
+
+    /// MySQL: a statement that commits by itself failed (or was `stopped`)
+    /// while the server stopped answering. Once it answers, it is asked
+    /// whether the transaction is still open; where it isn't, it was
+    /// committed.
+    fn ask_once_answered(&self, stopped: bool) {
+        let (Some(me), Some(txn)) = (self.shared.session(self.id), self.snapshot().txn.map(|t| t.id)) else { return };
+        crate::runtime().spawn(async move {
+            if me.answered().await != Waited::Ready {
+                return;
+            }
+            let _lock = me.run_lock.lock().await;
+            let open = me.server_flag(true).await;
+            if open == Some(false) && me.snapshot().txn.is_some_and(|t| t.id == txn) {
+                me.actor.apply(session::Input::CommittedBefore);
+                let said = committed_before_words(stopped);
+                me.tracer.record(Origin::Internal, "-- asked again once the server answered", Instant::now(), Ok(said));
+            }
+        });
     }
 
     pub(crate) fn backend(&self) -> Arc<SessionBackend> {
@@ -1276,20 +1298,25 @@ impl UserSession {
         {
             let commits_itself = matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
             // The server couldn't be asked because it isn't answering: that
-            // proves nothing, and the transaction stays as it was. (One that
-            // commits by itself may have committed: that stays unknown.)
+            // proves nothing, and the transaction stays as it was. One that
+            // commits by itself may have committed: the server is asked
+            // again once it answers.
             let silent = open.is_none() && self.read_unanswered();
             gone = match open {
                 Some(false) if commits_itself => Some(Gone::Committed),
                 Some(false) if sql::server_rolled_back(engine, e) => None,
                 Some(false) => Some(Gone::Unsure),
-                None if silent && !commits_itself => None,
+                None if silent => None,
                 _ => Some(Gone::Unanswered),
             };
             let said = match gone {
                 Some(Gone::Committed) => Some(committed_before_words(stopped_statement(e))),
                 Some(Gone::Unsure) => Some("The server says no transaction is open after this error: check what was saved.".to_string()),
                 Some(Gone::Unanswered) => Some("Whether the earlier changes were committed is unknown.".to_string()),
+                None if silent && commits_itself => {
+                    self.ask_once_answered(stopped_statement(e));
+                    Some("They may still be open here: COMMIT would save them, ROLLBACK would undo them.".to_string())
+                }
                 None => None,
             };
             if let Some(said) = said {

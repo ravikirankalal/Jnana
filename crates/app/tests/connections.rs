@@ -700,6 +700,41 @@ fn reconnect_asks_before_giving_up_a_change_on_a_silent_session(cx: &mut TestApp
     assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), before);
 }
 
+/// Two tabs with a change open on one silent SSH tunnel: a tab's own
+/// Reconnect (the registry's, asking nothing itself) gets one question for
+/// both, and Cancel gives up neither.
+#[gpui_kit::test]
+fn a_reconnect_on_a_silent_tunnel_asks_once_for_every_open_change(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    let open = |n: u8| jnana_db::SilentSession {
+        session: jnana_db::SessionId::new(n),
+        epoch: jnana_db::Epoch::FIRST,
+        txn: None,
+        open: true,
+    };
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.set_tunnel_silent_for_test(id, true, cx);
+            c.set_silent_sessions_for_test(id, vec![open(1), open(2)], cx);
+        })
+    });
+    let before = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx))
+    });
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.starts_with("2 tabs have open changes on ") && body.contains("Reconnect gives it up"), "{body}");
+    });
+    ui.click(cx, "tx-guard-cancel");
+    ui.look(cx, |window, _| assert!(!shown(window, "tx-guard-body")));
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), before);
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).silent_sessions(id).len()), 2);
+}
+
 /// Every button of the header, the tab's strip, the connect box and the
 /// panel's row that reaches back into the window or the registry, pressed as
 /// a person presses it: none may update the window from inside its own update.

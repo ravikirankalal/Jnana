@@ -76,13 +76,12 @@ impl Workspace {
     pub fn request_reconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         // Only lost sessions are replaced (their transactions went with
         // them): a live transaction elsewhere is not in the way.
-        // A silent tunnel is closed by Reconnect, with what is open on it.
-        // So are sessions the server has stopped answering, asked about too.
+        // So are sessions the server or their SSH tunnel has stopped
+        // answering for: those are asked about too, and given up by name.
         let registry = ConnectionRegistry::global(cx).read(cx);
         let silent = registry.silent_sessions(id);
         let replaces_all = self.apply_pending.contains(&id)
-            || (registry.connection(id).is_none() && silent.is_empty())
-            || registry.tunnel_silent(id);
+            || ((registry.connection(id).is_none() || registry.tunnel_silent(id)) && silent.is_empty());
         let silent = if replaces_all { Vec::new() } else { silent };
         // A silent session is asked about when the screen has a transaction
         // there, or one can't be ruled out. What is given up is what is seen
@@ -96,6 +95,7 @@ impl Workspace {
             let asked = |s: &&jnana_db::SilentSession| s.open || shown.contains(&SessionKey::new(id, s.session));
             silent.iter().filter(asked).map(|s| SessionKey::new(id, s.session)).collect()
         };
+        let by_name = !silent.is_empty();
         let go = move |this: &mut Self, cx: &mut Context<Self>| {
             if silent.is_empty() {
                 this.reconnect_now(id, cx);
@@ -110,9 +110,14 @@ impl Workspace {
             return;
         }
         let this = cx.entity().downgrade();
-        txn::guard_each(keys, GuardReason::Reconnect, window, cx, move |_, cx| {
+        let then = move |_: &mut Window, cx: &mut App| {
             _ = this.update(cx, |this, cx| go(this, cx));
-        });
+        };
+        if by_name {
+            txn::guard_silent(keys, window, cx, then);
+        } else {
+            txn::guard_each(keys, GuardReason::Reconnect, window, cx, then);
+        }
     }
 
     /// Ends `id`'s session, asking first while a transaction is open.
@@ -143,7 +148,7 @@ impl Workspace {
         let connections = ConnectionRegistry::global(cx);
         let replaces_all = self.apply_pending.contains(&id)
             || connections.read(cx).connection(id).is_none()
-            || connections.read(cx).tunnel_silent(id);
+            || (connections.read(cx).tunnel_silent(id) && connections.read(cx).silent_sessions(id).is_empty());
         if replaces_all {
             txn::forget_connection(id, cx);
         }

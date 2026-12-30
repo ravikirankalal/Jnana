@@ -1050,13 +1050,36 @@ impl Connection {
     }
 
     /// The person's Reconnect of a silent tunnel: it is closed, with what
-    /// went through it; [`Self::reconnect_lost`] then opens another.
-    pub fn close_silent_tunnel(&self) {
-        for way in self.ways() {
-            if way.is_silent() {
-                way.close();
+    /// went through it; [`Self::reconnect_lost`] then opens another. Only
+    /// when every session through it with a change open is in `seen`, asked
+    /// about; else nothing is closed, and those sessions are returned.
+    pub fn close_silent_tunnel(&self, seen: &[SilentSession]) -> Result<(), Vec<SilentSession>> {
+        // Called from the window's thread too.
+        let _runtime = crate::runtime().enter();
+        let through: Vec<Arc<UserSession>> = self.everyone().into_iter().filter(|s| s.through_silent_tunnel()).collect();
+        // Every one is decided, and held from starting anything, before the
+        // tunnel is touched.
+        let (mut held, mut kept) = (Vec::new(), Vec::new());
+        for s in &through {
+            let asked = seen.iter().find(|a| a.session == s.id && a.open).map(|a| (a.epoch, a.txn));
+            if s.actor.apply(crate::session::Input::Replace { asked, only_lost: false }).kept {
+                kept.push(s.as_seen());
+            } else {
+                held.push(s.clone());
             }
         }
+        if kept.is_empty() {
+            for way in self.ways() {
+                if way.is_silent() {
+                    way.close();
+                }
+            }
+            through.iter().for_each(|s| s.lost_with_tunnel());
+        }
+        for s in held {
+            s.actor.apply(crate::session::Input::Unseal);
+        }
+        if kept.is_empty() { Ok(()) } else { Err(kept) }
     }
 
     /// Whether the connection goes by an SSH tunnel that has closed.

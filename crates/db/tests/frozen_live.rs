@@ -535,6 +535,70 @@ fn a_failed_statement_then_silence_keeps_the_change_on_mysql() {
     });
 }
 
+/// An agent's reconnect of a session that is only silent, and of one that
+/// has answered since: neither is replaced, and the change commits.
+#[test]
+fn an_agents_reconnect_never_replaces_a_session_that_answers() {
+    run(async {
+        for engine in Engine::ALL {
+            let (ice, p, direct) = silent_relay(engine).await;
+            let conn = open(p).await;
+            let s1 = with_a_change(&conn).await;
+            let txn = s1.snapshot().txn.expect("open").id;
+            ice.freeze();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            within(10, "while silent", s1.reconnect_if_lost()).await.expect("left");
+            ice.thaw();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            within(10, "once answered", s1.reconnect_if_lost()).await.expect("left");
+            // Nor does a reconnect that was asked nothing: it says why.
+            let refused = within(10, "reconnect", s1.reconnect_staged(|_, _| {})).await;
+            assert_eq!(refused.expect_err("refused").kind, ConnectErrorKind::ChangeOpen, "{engine:?}");
+            assert_eq!(s1.snapshot().txn.map(|t| t.id), Some(txn), "{engine:?}");
+            within(30, "commit", s1.commit(txn)).await.expect("commits");
+            let other = open(direct).await;
+            let o1 = other.sessions().remove(0);
+            let counted = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+            assert!(matches!(&counted[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("1")), "{engine:?}: {counted:?}");
+            ran(&o1, "DROP TABLE jnana_tt_silent").await;
+            within(30, "close", other.close()).await;
+            within(30, "close", conn.close()).await;
+        }
+    });
+}
+
+/// MySQL: a statement that commits by itself fails, then silence: nothing is
+/// claimed, and the server is asked again once it answers.
+#[test]
+fn a_failed_alter_then_silence_is_settled_once_the_server_answers_on_mysql() {
+    run(async {
+        let (ice, p, _) = silent_relay(Engine::MySql).await;
+        let conn = open(p).await;
+        let s1 = conn.sessions().remove(0);
+        ran(&s1, "DROP TABLE jnana_tt_dup").await;
+        ran(&s1, "CREATE TABLE jnana_tt_dup (id int PRIMARY KEY)").await;
+        ran(&s1, "INSERT INTO jnana_tt_dup VALUES (1)").await;
+        assert!(s1.snapshot().txn.is_some());
+        *ice.after.lock() = Some("Duplicate column");
+        let (handle, done) = s1.start_script("ALTER TABLE jnana_tt_dup ADD id int", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        let ran_it = within(30, "the run ends", done).await.expect("the run ran");
+        drop(handle);
+        let Gated::Ran(results) = ran_it else { panic!("{ran_it:?}") };
+        assert!(matches!(&results[0].outcome, jnana_db::Outcome::Error(e) if e.contains("They may still be open here")), "{results:?}");
+        assert!(s1.snapshot().txn.is_some(), "still open here");
+        ice.thaw();
+        within(30, "asked again", async {
+            while s1.snapshot().txn.is_some() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        ran(&s1, "DROP TABLE jnana_tt_dup").await;
+        within(30, "close", conn.close()).await;
+    });
+}
+
 #[test]
 fn a_run_pressed_in_a_silence_with_nothing_open_reconnects() {
     run(async {
