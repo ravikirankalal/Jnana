@@ -1,15 +1,14 @@
-//! Room: whether a bar's words fit the width it has, so it can take its short
-//! form: the width it was drawn with last, and what its words would take.
+//! Room: the width a bar or sheet was drawn with last, and what words would
+//! take in it, so it can fit itself to that width.
 //!
-//! Not here: the short forms themselves (the bar's own: `EditStrip`,
-//! `BottomLine`, `QueryBar`'s one line), and what a sheet's columns make of it
-//! (`DraftSheet`).
+//! Not here: what each makes of it (the bars' short forms: `EditStrip`,
+//! `BottomLine`, `QueryBar`'s one line; a sheet's columns: `DraftSheet`).
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Bounds, Entity, Pixels, SharedString, TextRun, Window, font, rems};
 
 /// The width last seen under `key`, `None` before the first frame.
-pub(super) fn last_width(key: SharedString, window: &mut Window, cx: &mut App) -> (Entity<Option<Pixels>>, Option<Pixels>) {
+pub(crate) fn last_width(key: SharedString, window: &mut Window, cx: &mut App) -> (Entity<Option<Pixels>>, Option<Pixels>) {
     let state = window.use_keyed_state(key, cx, |_, _| None::<Pixels>);
     let width = *state.read(cx);
     (state, width)
@@ -17,7 +16,7 @@ pub(super) fn last_width(key: SharedString, window: &mut Window, cx: &mut App) -
 
 /// For `on_prepaint`: keeps the width drawn, and draws again when it changed.
 /// Only a change asks for a frame, so nothing redraws while it stands.
-pub(super) fn keep_width(state: Entity<Option<Pixels>>) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+pub(crate) fn keep_width(state: Entity<Option<Pixels>>) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
     move |bounds, window, cx| {
         let width = bounds.size.width;
         if *state.read(cx) != Some(width) {

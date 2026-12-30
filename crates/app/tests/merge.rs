@@ -432,6 +432,12 @@ fn the_launch_pass_toast_names_the_merge_and_its_undo_splits_it_back(cx: &mut Te
 fn the_start_view_notice_compares_and_is_back_after_a_restart(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let open = profile().id;
+    // The notice stands under the list of every saved connection, and the
+    // other tests of this program save theirs into the same folder: a window
+    // tall enough for all of them.
+    let tall = || gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(6000.));
+    cx.simulate_window_resize(ui.window, tall());
+    cx.run_until_parked();
     // A copy that differs in safety: the pass asks instead of merging. On a
     // database no other test uses: a copy another test saves at the same
     // moment, with no difference, would be merged with it.
@@ -451,7 +457,7 @@ fn the_start_view_notice_compares_and_is_back_after_a_restart(cx: &mut TestAppCo
     // A restart: a fresh window, the launch pass again.
     let (window, workspace) = cx.update(|cx| {
         let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(Default::default(), gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(900.))))),
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(Default::default(), tall()))),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| jnana::Workspace::new(window, cx))).expect("a second window")

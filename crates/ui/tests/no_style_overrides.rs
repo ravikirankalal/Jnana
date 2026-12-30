@@ -245,7 +245,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MapColumn::new", &["primary", "foreign"]),
     ("MapRelation::new", &["id", "columns", "key"]),
     // Board "edit-schema".
-    ("DraftSheet::new", &["numbered", "roomy", "nothing", "keeps", "selected", "open", "beneath", "add", "menu", "on_cell", "on_undo", "on_drop_line", "on_add", "on_move"]),
+    ("DraftSheet::new", &["numbered", "roomy", "gives_way", "nothing", "keeps", "selected","open", "beneath", "add", "menu", "on_cell", "on_undo", "on_drop_line", "on_add", "on_move"]),
     ("DraftSplit::new", &[]),
     ("SheetTabs::new", &["tab", "add"]),
     ("SheetTab::new", &["hue", "changed", "refused"]),

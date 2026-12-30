@@ -125,11 +125,34 @@ fn titles(state: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The titles of the tabs that are to come back: a table tab, and a query
+/// tab with something in it. An empty one is not kept, on purpose.
+fn kept_titles(ctx: &mut Ctx) -> Step<Vec<String>> {
+    let state = ctx.call("app_state", json!({}))?;
+    let tabs: Vec<Value> = state["open"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|c| c["tabs"].as_array().into_iter().flatten())
+        .filter(|t| t["kind"] == "query")
+        .cloned()
+        .collect();
+    let mut kept = Vec::new();
+    for tab in tabs {
+        let read = ctx.call("query_read", json!({ "query": tab["id"], "rows": 1 }))?;
+        let empty = read["table"].is_null() && read["sql"].as_str().is_none_or(|sql| sql.trim().is_empty());
+        if !empty && let Some(title) = tab["title"].as_str() {
+            kept.push(title.to_string());
+        }
+    }
+    Ok(kept)
+}
+
 fn reopen(ctx: &mut Ctx) -> Step {
     let id = ctx.connection()?;
     let table = table_name(ctx, "rows");
     open_table(ctx, &table, ROWS)?;
-    let before = titles(&ctx.call("app_state", json!({}))?);
+    let before = kept_titles(ctx)?;
     ctx.step("close the connection")?;
     close_connection(ctx)?;
     ctx.step("open it again")?;
@@ -183,7 +206,7 @@ fn restart(ctx: &mut Ctx) -> Step {
     ctx.step("a tab with text not run")?;
     let made = ctx.call("new_query_tab", json!({ "connection": id, "sql": "-- unsaved work\nSELECT 1" }))?;
     let work = made["title"].as_str().unwrap_or_default().to_string();
-    let before = titles(&ctx.call("app_state", json!({}))?);
+    let before = kept_titles(ctx)?;
     expect(["ran work", "unsaved work"].iter().all(|name| before.iter().any(|t| t == name)), "tabs named by their comments", format!("{before:?}"))?;
     ctx.step("quit and start again")?;
     let ended = ctx.restart()?;

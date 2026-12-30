@@ -89,7 +89,7 @@ pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterFiel
 pub use pick_list::PickList;
 pub use query_bar::QueryBar;
 pub use result_strip::{ResultItem, ResultStrip};
-pub(crate) use room::words_width;
+pub(crate) use room::{keep_width, last_width, words_width};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;
 pub use sheet_tabs::{SheetTab, SheetTabs};

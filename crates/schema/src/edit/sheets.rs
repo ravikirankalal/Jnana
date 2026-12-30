@@ -304,7 +304,8 @@ impl EditSchemaTab {
         ];
         let rows = self.column_rows(draft, offer, &wrong, refusals, refused);
         let add = cx.weak_entity();
-        let mut sheet = DraftSheet::new(sheet_id(Sheet::Columns), headings, rows).numbered().roomy().keeps(&self.widths[0]).add("New column").on_add(
+        // A long name (1) narrows before its type is cut.
+        let mut sheet = DraftSheet::new(sheet_id(Sheet::Columns), headings, rows).numbered().roomy().gives_way(1).keeps(&self.widths[0]).add("New column").on_add(
             move |_, window, cx| {
                 _ = add.update(cx, |this, cx| {
                     if this.keep(cx) && this.add_column().is_some() {

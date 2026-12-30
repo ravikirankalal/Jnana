@@ -32,7 +32,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, UniformListDecoration, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px, rems, uniform_list,
 };
 
-use crate::system::{DiffKind, EditLook, IconButton, TabDropMark, Tone, TypeFamily, words, words_width};
+use crate::system::{DiffKind, EditLook, IconButton, TabDropMark, Tone, TypeFamily, keep_width, last_width, words, words_width};
 use crate::{Accent, AppIcon};
 
 /// A line's height (the grid's 22 px), the margin's width and a button's at a
@@ -411,6 +411,8 @@ pub struct DraftSheet {
     adds: Vec<SharedString>,
     on_add: Option<OnRow>,
     nothing: Option<SharedString>,
+    /// The column that narrows before the one after it is cut.
+    gives_way: Option<usize>,
 }
 
 impl DraftSheet {
@@ -441,7 +443,17 @@ impl DraftSheet {
             adds: Vec::new(),
             on_add: None,
             nothing: None,
+            gives_way: None,
         }
+    }
+
+    /// Where the sheet is too narrow, `column` narrows, down to its least,
+    /// before the column after it is cut: a long name gives way to the type
+    /// beside it. In a [`Self::roomy`] one only, and not once the user has
+    /// set that column's width.
+    pub fn gives_way(mut self, column: usize) -> Self {
+        self.gives_way = Some(column);
+        self
     }
 
     /// It is what its page is for, not one list among others: a table with a
@@ -555,8 +567,9 @@ impl DraftSheet {
         self
     }
 
-    /// Makes each column as wide as the user made it, or as what it holds.
-    fn fit(&mut self, window: &mut Window, cx: &App) {
+    /// Makes each column as wide as the user made it, or as what it holds;
+    /// `room` is the width the sheet was last drawn with.
+    fn fit(&mut self, room: Option<Pixels>, window: &mut Window, cx: &App) {
         let (rows, widths) = (self.lines.rows.clone(), self.widths.clone());
         let fitted = self.lines.headings.iter().enumerate().map(|(at, (heading, width))| {
             if let Some(kept) = widths.as_ref().and_then(|widths| widths.of(at)) {
@@ -571,7 +584,20 @@ impl DraftSheet {
             let heading = words_width(heading, window, cx) / window.rem_size() * ROOMY_WORDS + PADDING;
             longest.map_or(0., |cell| cell.needs(window, cx)).max(heading).clamp(least, most)
         });
-        let fitted = fitted.collect();
+        let mut fitted: Vec<f32> = fitted.collect();
+        if let (Some(at), Some(room)) = (self.gives_way, room)
+            && at + 1 < fitted.len()
+            && widths.as_ref().and_then(|widths| widths.of(at)).is_none()
+        {
+            // What is in sight: the frame's two lines and the buttons at a
+            // line's end stand over the rest.
+            let in_sight = (room - px(2.)) / window.rem_size() - self.lines.end();
+            let over = self.lines.margin_width() + fitted[..=at + 1].iter().sum::<f32>() - in_sight;
+            if over > 0. {
+                let least = self.lines.headings[at].1.limits().0;
+                fitted[at] = (fitted[at] - over).max(least);
+            }
+        }
         self.lines.fitted = Some(Rc::new(fitted));
     }
 
@@ -1038,8 +1064,9 @@ impl RenderOnce for DraftSheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut sheet = self;
         let roomy = sheet.lines.roomy;
+        let (seen_width, room) = last_width(SharedString::from(format!("{}-width", sheet.lines.id)), window, cx);
         if roomy {
-            sheet.fit(window, cx);
+            sheet.fit(room, window, cx);
         }
         let id = sheet.lines.id.clone();
         let count = sheet.lines.rows.len();
@@ -1148,7 +1175,7 @@ impl RenderOnce for DraftSheet {
         });
         // With no lines the headings keep their height, however low the sheet.
         let table = table.when(count == 0, |table| table.flex_none());
-        sheet.text_sm().bg(background).border_1().border_color(border).rounded(radius).overflow_hidden().child(table).children(nothing).children(adds)
+        sheet.on_prepaint(keep_width(seen_width)).text_sm().bg(background).border_1().border_color(border).rounded(radius).overflow_hidden().child(table).children(nothing).children(adds)
     }
 }
 
@@ -1299,6 +1326,29 @@ mod tests {
             harness::act(cx, window, |window, cx| window.click(part, cx));
         }
         assert_eq!(*told.borrow(), [("drop", 0), ("undo", 2)]);
+    }
+
+    /// A long name narrows before the type beside it is cut.
+    #[gpui_kit::test]
+    fn a_long_name_gives_way_to_the_type(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 420., 300., |_, _| {
+            let headings = vec![("Name", DraftWidth::Word), ("Type", DraftWidth::Word), ("Comment", DraftWidth::Rest)];
+            let rows = vec![DraftRow::new(vec![
+                DraftCell::name("customer_reference_number_of_the_shipping_address"),
+                DraftCell::data_type("timestamp(6) with time zone"),
+                DraftCell::text("When"),
+            ])];
+            DraftSheet::new("cols", headings, rows).roomy().gives_way(0).into_any_element()
+        });
+        // The first frame says the width; the next is drawn for it.
+        for _ in 0..3 {
+            harness::look(cx, window, |_, _| {});
+        }
+        harness::look(cx, window, |window, _| {
+            let (name, kind, all) = (window.find("cols-cell-0-0").bounds(), window.find("cols-cell-0-1").bounds(), window.find("cols").bounds());
+            assert!(kind.right() <= all.right(), "the type is whole: {kind:?} in {all:?}");
+            assert!(name.size.width >= px(100.), "the name keeps its least: {name:?}");
+        });
     }
 
     /// Too narrow for its columns, the bins and the way back still stand at
