@@ -835,10 +835,9 @@ fn a_refused_hop_is_said_by_its_reason() {
         p.ssh = Some(ssh);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
-        let error = crate::Connection::connect_staged(p, crate::ActivityLog::default(), move |s, st| sink.lock().push((s, st)))
-            .await
-            .err()
-            .expect("the second hop refuses");
+        let id = p.id;
+        let connect = crate::Connection::connect_staged(p, crate::ActivityLog::default(), move |s, st| sink.lock().push((s, st)));
+        let error = saying_once(id, connect).await.err().expect("the second hop refuses");
         let seen = seen.lock().clone();
         (seen, error.short(), error.title, error.message)
     });
@@ -1034,6 +1033,25 @@ async fn answering(profile: Uuid, answer: impl FnOnce(&SshQuestion) -> SshAnswer
     };
     let reply = answer(&waiting.question);
     assert_eq!(answer_ssh(waiting.id, reply), Ok(SshAnswered::Sent));
+}
+
+/// Runs `connect` as the person's own, who says "connect once" to each new
+/// server: `connect_staged` reads this computer's ssh files, which record no
+/// test server, and "once" writes nothing to them.
+async fn saying_once<T>(profile: Uuid, connect: impl std::future::Future<Output = T>) -> T {
+    let answers = async {
+        loop {
+            answering(profile, |question| {
+                assert!(matches!(question, SshQuestion::NewServer { .. }), "{question:?}");
+                SshAnswer::Once
+            })
+            .await;
+        }
+    };
+    tokio::select! {
+        out = by_person(connect) => out,
+        _ = answers => unreachable!(),
+    }
 }
 
 #[test]
@@ -1502,7 +1520,8 @@ async fn oracle_through(hop: u16, port: u16) -> String {
     (p.host, p.port, p.database) = ("127.0.0.1".into(), port, "here".into());
     (p.user, p.password) = ("ann".into(), "secret".into());
     p.ssh = Some(tunnel(hop, SshAuth::Password, "pw"));
-    let connected = crate::Connection::connect_staged(p, crate::ActivityLog::default(), |_, _| {}).await;
+    let id = p.id;
+    let connected = saying_once(id, crate::Connection::connect_staged(p, crate::ActivityLog::default(), |_, _| {})).await;
     connected.err().expect("no server behind the fakes").message
 }
 
