@@ -438,7 +438,7 @@ fn a_table_whose_query_was_never_sent_says_so(cx: &mut TestAppContext) {
     assert_eq!(problem.error.as_deref(), Some("The connection was closed before the query was sent"));
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     let availability = controls.read_with(cx, |c, cx| c.edit_availability(cx));
-    assert!(matches!(&availability, jnana_query::EditAvailability::Disabled(why) if why.contains("isn’t loaded")), "{availability:?}");
+    assert!(matches!(&availability, jnana_query::EditAvailability::Disabled(why) if why.contains("couldn’t be loaded")), "{availability:?}");
 }
 
 /// Nothing runs behind an open question: with the question over a table tab,

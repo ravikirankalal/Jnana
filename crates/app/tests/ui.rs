@@ -889,7 +889,11 @@ fn many_table_tabs_share_the_row_with_middle_shortened_labels(cx: &mut TestAppCo
     ui.look(cx, |w, _| {
         // Each tab is labelled with its whole name for assistive technology
         // (its tooltip shows it too); the row fits them all.
-        let front_width = visible_label(w, names[0]).bounds().size.width;
+        // The path line names the table in front too: its tab is the other.
+        let path = w.find("path-table").bounds();
+        let mut front: Vec<_> = w.find_all_by_label(names[0]).into_iter().filter(|e| e.visible() && e.bounds() != path).collect();
+        assert_eq!(front.len(), 1, "one tab labelled {}: {front:?}", names[0]);
+        let front_width = front.remove(0).bounds().size.width;
         let window_width = gpui_kit::px(1440.);
         for name in &names[1..] {
             let tab = visible_label(w, name).bounds();
