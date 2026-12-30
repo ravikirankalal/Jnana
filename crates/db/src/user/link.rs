@@ -432,7 +432,11 @@ impl UserSession {
             }
         };
         if self.closing.load(Ordering::SeqCst) {
-            // Closed meanwhile: the new session is not installed or announced.
+            // Closed meanwhile: the new session is not installed or announced,
+            // and nor is a reconnect that failed.
+            replacing.over = true;
+            let message = "The connection was closed.".to_string();
+            self.actor.apply(session::Input::ReconnectFailed { message, by: crate::connect::Speaker::Jnana, announce: false });
             let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
             return Ok(());
         }

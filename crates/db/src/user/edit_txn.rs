@@ -326,7 +326,12 @@ impl UserSession {
                 return Err(EditFailure::new(EditFailureKind::NotRun, STOPPED));
             }
             if waited == Waited::Gone || self.closing.load(Ordering::SeqCst) {
-                return Err(EditFailure::new(EditFailureKind::NotRun, outstanding::gone_unsent(&self.profile().display_name())));
+                // Gone has its Activity line already.
+                let why = match waited {
+                    Waited::Ready => self.commit_not_sent(),
+                    _ => outstanding::gone_unsent(&self.profile().display_name()),
+                };
+                return Err(EditFailure::new(EditFailureKind::NotRun, why));
             }
             match self.ask_to_end(txn, session::TxnEnd::Commit) {
                 Ok(()) => {}
@@ -369,6 +374,11 @@ impl UserSession {
     /// (or the next one asked for) rolls everything back and fails as
     /// [`EditFailureKind::Stopped`].
     pub async fn stop_edits(&self, txn: TxnId) -> Result<(), CancelError> {
+        self.stop_edits_by(txn, crate::CancelledBy::User).await
+    }
+
+    /// [`UserSession::stop_edits`], asked for by `by`.
+    pub async fn stop_edits_by(&self, txn: TxnId, by: crate::CancelledBy) -> Result<(), CancelError> {
         let running = {
             let mut edits = self.edits.lock();
             edits.stopped = Some(txn);
@@ -377,7 +387,7 @@ impl UserSession {
         // Only the edit's own statement: cancelling a read in the same
         // transaction would abort it on PostgreSQL.
         match running {
-            true => self.stop().await,
+            true => self.stop_by(by).await,
             false => Ok(()),
         }
     }

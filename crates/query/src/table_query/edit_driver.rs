@@ -54,6 +54,9 @@ pub(super) struct Driver {
     stop_asked: bool,
     /// The statement's stop was an agent's Stop, not the user's cancel.
     pub(super) stopped_by_agent: bool,
+    /// The stop on its way is an agent's own call, not a person's press
+    /// (theirs may give the connection up, an agent's never).
+    pub(super) agents_press: bool,
     /// The changes of the statement plan in flight, in its order.
     sent: Vec<Sent>,
     /// "Row 5003, total": the statement the server refused.
@@ -278,6 +281,7 @@ impl ResultsControls {
         self.edits.busy = true;
         self.edits.step += 1;
         self.edits.stopped_by_agent = false;
+        self.edits.agents_press = false;
         let plan = match self.plan_for(&changes, cx) {
             Ok(plan) => plan,
             // A value that can't be bound: nothing is sent, and what had run
@@ -464,8 +468,10 @@ impl ResultsControls {
     fn stop_statement(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
         cx.spawn(async move |this, cx| {
+            // Who asked is settled once the caller is done.
+            let agent = this.update(cx, |this, _| this.edits.agents_press).unwrap_or(false);
             // A stop that can't go is said; the band keeps its Stop.
-            if let Err(failure) = call(&db, db.stop(open.id), cx).await {
+            if let Err(failure) = call(&db, db.stop(open.id, agent), cx).await {
                 _ = this.update(cx, |this, cx| {
                     if this.edits.busy {
                         this.edits.stop_failed = Some(failure.error);
@@ -826,11 +832,13 @@ impl ResultsControls {
 
     /// Cancels the edit statement on its way, asking nothing else: the server
     /// rolls the transaction back and every value is kept. False when none is
-    /// (a COMMIT is never cancelled). Only for an agent's Stop.
+    /// (a COMMIT is never cancelled). For the Stop of an agent's action: the
+    /// person's own, unless the caller says it is the agent's.
     pub(super) fn stop_running_edit(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.edits.busy || self.edits.journal.is_committing() {
             return false;
         }
+        self.edits.agents_press = false;
         self.edits.stopped_by_agent = true;
         self.edits.stop_asked = true;
         self.stop_statement(cx);
@@ -922,6 +930,7 @@ impl ResultsControls {
     pub(crate) fn stop_slow(&mut self, cx: &mut Context<Self>) {
         if self.can_stop_slow() {
             self.edits.stopped_by_agent = false;
+            self.edits.agents_press = false;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }
@@ -938,6 +947,7 @@ impl ResultsControls {
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
             self.edits.stopped_by_agent = false;
+            self.edits.agents_press = false;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }

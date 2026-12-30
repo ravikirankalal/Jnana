@@ -125,16 +125,31 @@ impl UserSession {
     /// ([`Self::commit_unsent`]), and where its connection is given up,
     /// Activity says it never went.
     pub(super) async fn answered_to_commit(&self) -> Waited {
+        /// Cleared however the wait ends, also when it is cut off.
+        struct Unsent<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Unsent<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let unsent = Unsent(&self.commit_unsent);
         if self.read_unanswered() {
-            self.commit_unsent.store(true, Ordering::SeqCst);
+            unsent.0.store(true, Ordering::SeqCst);
         }
         let waited = self.answered().await;
-        self.commit_unsent.store(false, Ordering::SeqCst);
+        drop(unsent);
         if waited == Waited::Gone {
-            let why = gone_unsent(&self.profile().display_name());
-            self.trace(Origin::User, "COMMIT", Instant::now(), Err(why));
+            self.commit_not_sent();
         }
         waited
+    }
+
+    /// Writes the Activity line of a COMMIT that was never sent because its
+    /// connection was given up or closed, and gives its words.
+    pub(super) fn commit_not_sent(&self) -> String {
+        let why = gone_unsent(&self.profile().display_name());
+        self.trace(Origin::User, "COMMIT", Instant::now(), Err(why.clone()));
+        why
     }
 
     /// A COMMIT waits for a server that isn't answering: it hasn't been sent.

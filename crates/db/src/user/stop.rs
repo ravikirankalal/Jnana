@@ -46,7 +46,13 @@ impl UserSession {
     /// to cancel it, and when that can't reach the server the wait ends.
     /// [`CancelError::NotRunning`] when none is.
     pub async fn stop(&self) -> Result<(), CancelError> {
+        self.stop_by(crate::CancelledBy::User).await
+    }
+
+    /// [`UserSession::stop`], asked for by `by`: only a person's press may
+    /// give the connection up.
+    pub async fn stop_by(&self, by: crate::CancelledBy) -> Result<(), CancelError> {
         let run = self.stoppable.lock().clone().ok_or(CancelError::NotRunning)?;
-        run.canceller().cancel_by(crate::CancelledBy::User).await
+        run.canceller().cancel_by(by).await
     }
 }

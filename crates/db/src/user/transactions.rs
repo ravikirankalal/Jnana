@@ -151,7 +151,12 @@ impl UserSession {
         // Its connection is being closed or was replaced: nothing is sent,
         // also by one that only got its turn now.
         if waited == Waited::Gone || self.closing.load(Ordering::SeqCst) {
-            return Err(TxnError::Failed(outstanding::gone_unsent(&self.profile().display_name())));
+            // Gone has its Activity line already.
+            let why = match (waited, end) {
+                (Waited::Ready, session::TxnEnd::Commit) => self.commit_not_sent(),
+                _ => outstanding::gone_unsent(&self.profile().display_name()),
+            };
+            return Err(TxnError::Failed(why));
         }
         self.settle_committed().await;
         self.ask_to_end(txn, end)?;

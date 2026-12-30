@@ -141,6 +141,8 @@ fn stop_ends_a_commit_nothing_answers_and_its_outcome_is_unknown() {
             "{first:?}"
         );
         assert!(!commit.is_finished(), "nothing is closed yet");
+        // A second press counts only once the words have been up a second.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
         let _ = within(10, "Stop again", s1.stop()).await;
         let told = within(10, "COMMIT", commit).await.expect("the task");
         assert!(matches!(&told, Err(TxnError::Failed(m)) if m.starts_with("Outcome unknown.")), "{told:?}");
@@ -659,6 +661,117 @@ fn the_first_stop_of_a_sent_statement_keeps_the_change() {
         assert!(said.contains("Uncommitted changes are gone."), "{said}");
         ice.thaw();
         within(30, "close", conn.close()).await;
+    });
+}
+
+/// The session of `with_a_change` running a statement nothing answers.
+async fn stuck_with_a_change() -> (Arc<Ice>, Arc<Connection>, Arc<jnana_db::UserSession>, jnana_db::RunHandle, impl std::future::Future) {
+    let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+    p.keep_alive = None;
+    let conn = open(p).await;
+    let s1 = with_a_change(&conn).await;
+    *ice.on.lock() = Some("pg_sleep");
+    let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    (ice, conn, s1, handle, done)
+}
+
+fn change_is_open(s1: &jnana_db::UserSession) -> bool {
+    s1.snapshot().txn.is_some() && s1.snapshot().link == jnana_db::Link::Connected
+}
+
+/// Once the person has been told what a second Stop costs, an agent's Stop
+/// still closes nothing.
+#[test]
+fn an_agents_stop_after_the_persons_first_keeps_the_change() {
+    run(async {
+        let (ice, conn, s1, handle, _done) = stuck_with_a_change().await;
+        let first = within(10, "the person's Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        assert!(matches!(&first, Err(jnana_db::CancelError::Unreached { .. })), "{first:?}");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        for _ in 0..2 {
+            let agents = within(10, "the agent's Stop", handle.cancel_by(jnana_db::CancelledBy::Agent("a".into()))).await;
+            assert!(matches!(&agents, Err(jnana_db::CancelError::PersonOnly(_))), "{agents:?}");
+            assert!(change_is_open(&s1), "nothing closed");
+        }
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// Esc held for 10 s presses Stop again and again: none of the repeats is the
+/// second press.
+#[test]
+fn a_held_escape_never_presses_the_second_stop() {
+    run(async {
+        let (ice, conn, s1, handle, _done) = stuck_with_a_change().await;
+        let mut presses = Vec::new();
+        let press = |presses: &mut Vec<_>| {
+            let canceller = handle.canceller();
+            presses.push(tokio::spawn(async move { canceller.cancel_by(jnana_db::CancelledBy::User).await }));
+        };
+        press(&mut presses);
+        // A keyboard's delay before it repeats.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            press(&mut presses);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        for p in presses {
+            let _ = within(10, "a press", p).await.expect("the task");
+        }
+        assert!(change_is_open(&s1), "nothing closed");
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A COMMIT whose wait is cut off isn't left shown as waiting to be sent.
+#[test]
+fn a_commit_cut_off_while_waiting_is_no_longer_waiting() {
+    run(async {
+        let (ice, p, _) = silent_relay(Engine::Postgres).await;
+        let conn = open(p).await;
+        let s1 = with_a_change(&conn).await;
+        let txn = s1.snapshot().txn.expect("open").id;
+        ice.freeze();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let session = s1.clone();
+        let commit = tokio::spawn(async move { session.commit(txn).await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(s1.commit_unsent(), "it waits");
+        commit.abort();
+        let _ = commit.await;
+        assert!(!s1.commit_unsent());
+        ice.thaw();
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// Closing while a reconnect is on its way says nothing of the reconnect.
+#[test]
+fn closing_during_a_reconnect_announces_no_failed_reconnect() {
+    run(async {
+        let (ice, p) = relay().await;
+        let log = ActivityLog::default();
+        let conn = within(30, "connect", Connection::open(p, log.clone())).await.expect("connects");
+        let s1 = conn.sessions().remove(0);
+        let before = log.last_seq();
+        ice.freeze();
+        let session = s1.clone();
+        let again = tokio::spawn(async move { session.reconnect_staged(|_, _| {}).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let closing = conn.clone();
+        let closed = tokio::spawn(async move { closing.close().await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        ice.thaw();
+        let _ = within(60, "the reconnect", again).await.expect("the task");
+        within(30, "close", closed).await.expect("the task");
+        let said = format!("{:?}", log.since(before));
+        assert!(!said.contains("didn’t finish"), "{said}");
     });
 }
 

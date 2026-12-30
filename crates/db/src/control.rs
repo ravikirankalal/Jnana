@@ -131,6 +131,9 @@ pub enum CancelError {
     /// reach: nothing is closed yet, and `costs` is what the second Stop
     /// would cost.
     Unreached { costs: Closing },
+    /// A Stop that changes nothing: a repeated key, or a second press too
+    /// soon after the words about what it costs. Nothing is said for it.
+    TooSoon,
     Failed(String),
 }
 
@@ -185,6 +188,7 @@ impl std::fmt::Display for CancelError {
             CancelError::Refused { .. } | CancelError::Unreached { .. } | CancelError::NotTaken(_) => f.write_str(&self.naming("Cancel")),
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::PersonOnly(words) => f.write_str(words),
+            CancelError::TooSoon => f.write_str("Too soon: nothing was done."),
             CancelError::Failed(e) => f.write_str(e),
         }
     }

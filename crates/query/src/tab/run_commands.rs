@@ -291,6 +291,14 @@ impl QueryTab {
                             this.offer_to_stop_again(asked, cx);
                         }
                     }
+                    // A held key or a second press too soon: nothing was
+                    // done, and nothing is said.
+                    Err(jnana_db::CancelError::TooSoon) => {
+                        if let Some(r) = this.running.as_mut() {
+                            r.cancelling = false;
+                            r.stop_again |= again;
+                        }
+                    }
                     Err(e) => {
                         if let Some(r) = this.running.as_mut() {
                             r.cancelling = false;

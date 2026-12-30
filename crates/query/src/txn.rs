@@ -648,7 +648,8 @@ impl Transactions {
         let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
         Some(cx.spawn(async move |this, cx| match request.await {
             // Already answered: its own line says how it ended.
-            Err(CancelError::NotRunning) => None,
+            // A held key or a second press too soon: nothing to say.
+            Err(CancelError::NotRunning | CancelError::TooSoon) => None,
             Err(e) => Some(e),
             Ok(()) => {
                 if breaking {
