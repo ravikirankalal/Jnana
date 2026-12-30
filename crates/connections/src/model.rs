@@ -851,6 +851,9 @@ impl ConnectionRegistry {
             }
         }
         self.sessions.insert(id, Session::Connecting);
+        if asked == Asked::ByPerson {
+            crate::ssh_asks::pressed(id, cx);
+        }
         let (log, history) = {
             let l = StatementLog::global(cx).read(cx);
             (l.activity().clone(), l.history())
@@ -1102,6 +1105,7 @@ impl ConnectionRegistry {
         };
         if asked == Asked::ByPerson {
             self.send_again(id);
+            crate::ssh_asks::pressed(id, cx);
         }
         // Already reconnecting: the session says so as soon as it starts.
         if self.link(id) == Some(Link::Reconnecting) {

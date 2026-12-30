@@ -1301,7 +1301,8 @@ impl QueryTab {
             return failed.then(|| jnana_connections::changed_key_box(connection, cx)).flatten();
         };
         let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
-        let words = SharedString::from(jnana_connections::ssh_strip_words(&waiting, lost));
+        let held = asks.read(cx).held(waiting.id);
+        let words = SharedString::from(jnana_connections::ssh_strip_words(&waiting, lost, held));
         let id = waiting.id;
         Some(
             div()

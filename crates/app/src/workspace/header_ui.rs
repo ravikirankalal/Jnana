@@ -758,9 +758,12 @@ impl Workspace {
         }
         // A question of its SSH tunnel leads the line, over all else (boards
         // `ssh-new-server`, `ssh-server-asks`, `ssh-program`).
-        let ssh = jnana_connections::SshAsks::try_global(cx).and_then(|asks| asks.read(cx).of_profile(id).cloned());
-        if let Some(waiting) = ssh {
-            let said = SharedString::from(waiting.words());
+        let ssh = jnana_connections::SshAsks::try_global(cx).and_then(|asks| {
+            let asks = asks.read(cx);
+            asks.of_profile(id).map(|w| (w.clone(), asks.held(w.id)))
+        });
+        if let Some((waiting, held)) = ssh {
+            let said = SharedString::from(if held { format!("Not shown while you type: {}", waiting.words()) } else { waiting.words() });
             let question = waiting.id;
             busy = true;
             first = row()

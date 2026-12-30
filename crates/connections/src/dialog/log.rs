@@ -112,6 +112,11 @@ impl ConnectionDialog {
                         step = step.help(if refused { crate::ssh_asks::refusal::MEANS.to_string() } else { copy.body.clone() });
                         if let Some((who, message)) = &copy.said {
                             step = step.said(*who, message.clone());
+                        } else if matches!(row.stage, Stage::Tunnel { .. })
+                            && let Some(words) = jnana_db::ssh_program_said(self.profile.id)
+                        {
+                            // A program's words are not in the error: kept apart.
+                            step = step.said("The program said", jnana_db::without_secrets(&words, &self.preview_profile(cx)));
                         }
                         if let Some((fix, text)) = copy.fix.as_ref().filter(|_| !refused) {
                             let fix = *fix;

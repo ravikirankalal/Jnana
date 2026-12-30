@@ -14,7 +14,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, div, rems,
+    Task, Window, div, rems,
 };
 use jnana_db::{ConnectionProfile, SshChangedKey, SshQuestion, SshStep, SshStepState};
 use jnana_ui::system::{Caption, IconButton, LogStep, StatusDot, StepLog, Tone};
@@ -94,6 +94,21 @@ impl TunnelTest {
     }
 }
 
+/// Takes the secrets of `profile` out of what a step says.
+fn scrub(state: &mut SshStepState, profile: &ConnectionProfile) {
+    let clean = |words: &mut String| *words = jnana_db::without_secrets(words, profile);
+    match state {
+        SshStepState::Running { said } => said.iter_mut().for_each(clean),
+        SshStepState::Passed { detail, .. } => clean(detail),
+        SshStepState::Failed { detail, help, said, .. } => {
+            clean(detail);
+            clean(help);
+            said.iter_mut().for_each(clean);
+        }
+        SshStepState::Waiting | SshStepState::Asking => {}
+    }
+}
+
 /// "cloudflared" of "/opt/homebrew/bin/cloudflared access ssh …".
 fn program_name(command: &str) -> &str {
     let first = command.split_whitespace().next().unwrap_or(command);
@@ -146,6 +161,7 @@ impl ConnectionDialog {
             return;
         }
         jnana_db::send_again(&profile);
+        crate::ssh_asks::pressed(profile.id, cx);
         self.tunnel.begin(self.preview_profile(cx));
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<SshStep>>();
         let (stop, stopped) = futures::channel::oneshot::channel::<()>();
@@ -178,6 +194,26 @@ impl ConnectionDialog {
         cx.notify();
     }
 
+    /// Puts a secret that has just signed in, for a hop not saved yet, into
+    /// the form's hop, so it is saved with the connection and not asked for
+    /// again.
+    pub(super) fn take_ssh_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asks) = SshAsks::try_global(cx) else { return };
+        let before = self.preview_profile(cx);
+        let Some(mut ssh) = before.ssh.clone() else { return };
+        if !asks.read(cx).hand_over(self.profile.id, &mut ssh) {
+            return;
+        }
+        self.jumps = ssh.jumps;
+        let secret = ssh.secret;
+        self.inputs.ssh_secret.update(cx, |input, cx| input.set_value(secret, window, cx));
+        // The test that proved it stays shown.
+        if self.tunnel.of.as_ref() == Some(&before) {
+            self.tunnel.of = Some(self.preview_profile(cx));
+        }
+        cx.notify();
+    }
+
     /// The changed key this form's last try met.
     pub(super) fn changed_key(&self, cx: &App) -> Option<SshChangedKey> {
         SshAsks::try_global(cx)?.read(cx).changed_key(self.profile.id)
@@ -185,7 +221,14 @@ impl ConnectionDialog {
 
     /// Takes a test's steps as they come, and counts how long a program has
     /// been running without a way through.
-    pub(crate) fn tunnel_progressed(&mut self, steps: Vec<SshStep>, cx: &mut Context<Self>) {
+    pub(crate) fn tunnel_progressed(&mut self, mut steps: Vec<SshStep>, cx: &mut Context<Self>) {
+        // A server's and a program's words are shown and copied: no secret
+        // of the form's among them.
+        if let Some(tested) = &self.tunnel.of {
+            for step in &mut steps {
+                scrub(&mut step.state, tested);
+            }
+        }
         self.tunnel.progressed(steps);
         if !self.tunnel.program_runs() {
             self.tunnel.clock = None;
@@ -321,7 +364,8 @@ impl ConnectionDialog {
                         .xsmall()
                         .label("Forget")
                         .accessibility_label(format!("Forget {name} for {}", program.host))
-                        .tooltip(program.command.clone())
+                        // The command as allowed, expanded.
+                        .tooltip(program.runs.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.advanced_error = jnana_db::forget_program(&program).err();
                             cx.notify();

@@ -182,7 +182,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ExactText::new", &[]),
     ("CopyLine::new", &["what"]),
     // Board "ssh-server-asks": a server's questions in its own words.
-    ("ServerAsk::new", &["says", "again", "question"]),
+    ("ServerAsk::new", &["says", "again", "question", "note"]),
     // Board "edge-sides".
     ("SideJumps::new", &["left", "right", "narrow", "on_go"]),
     // Phase 29, board "result-activity": a log block and the output's tabs.

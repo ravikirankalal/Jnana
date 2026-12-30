@@ -331,7 +331,14 @@ impl ProfileStore {
     }
 
     /// Adds or replaces a profile and saves the list.
-    pub fn save(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+    pub fn save(&mut self, mut profile: ConnectionProfile, cx: &mut Context<Self>) {
+        // An SSH secret that signed in before this profile had its hop.
+        let id = profile.id;
+        if let Some(ssh) = profile.ssh.as_mut()
+            && let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx)
+        {
+            asks.read(cx).hand_over(id, ssh);
+        }
         // A password other than this run's one is the user's to keep.
         if self.session_passwords.contains(&profile.id) && self.profile(profile.id).is_none_or(|p| p.password != profile.password) {
             self.session_passwords.remove(&profile.id);

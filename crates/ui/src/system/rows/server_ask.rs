@@ -27,13 +27,14 @@ pub struct ServerAsk {
     says: SharedString,
     again: SharedString,
     questions: Vec<(SharedString, AnyElement)>,
+    note: SharedString,
 }
 
 impl ServerAsk {
     /// `server` as the user knows it ("bastion.example.com"). A line of what
     /// it says is `{id}-says-{n}`, a line of a question `{id}-{q}-{n}`.
     pub fn new(id: impl Into<SharedString>, server: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), server: server.into(), says: SharedString::default(), again: SharedString::default(), questions: Vec::new() }
+        Self { id: id.into(), server: server.into(), says: SharedString::default(), again: SharedString::default(), questions: Vec::new(), note: SharedString::default() }
     }
 
     /// What it says before it asks, as it came.
@@ -49,6 +50,13 @@ impl ServerAsk {
         self
     }
 
+    /// Jnana's own quiet line at the frame's foot (`{id}-note`), outside
+    /// what scrolls.
+    pub fn note(mut self, words: impl Into<SharedString>) -> Self {
+        self.note = words.into();
+        self
+    }
+
     /// One question as it came, and where it is answered.
     pub fn question(mut self, text: impl Into<SharedString>, answer: impl IntoElement) -> Self {
         self.questions.push((text.into(), answer.into_any_element()));
@@ -57,7 +65,10 @@ impl ServerAsk {
 }
 
 impl RenderOnce for ServerAsk {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Long words and many questions scroll in the frame, so that what
+        // answers them stays in the window.
+        let tallest = window.viewport_size().height * 0.4;
         let id = self.id;
         let theme = cx.theme();
         let mono = theme.mono_font_family.clone();
@@ -103,7 +114,26 @@ impl RenderOnce for ServerAsk {
             .border_color(theme.border)
             .overflow_hidden()
             .child(head)
-            .child(v_flex().w_full().p_3().gap_3().children(says).children(again).children(questions))
+            .child(
+                v_flex()
+                    .id(SharedString::from(format!("{id}-body")))
+                    .test_support()
+                    .w_full()
+                    .max_h(tallest)
+                    .overflow_y_scroll()
+                    .p_3()
+                    .gap_3()
+                    .children(says)
+                    .children(again)
+                    .children(questions),
+            )
+            .children((!self.note.is_empty()).then(|| {
+                div()
+                    .w_full()
+                    .px_3()
+                    .pb_2()
+                    .child(words(self.note.clone()).id(SharedString::from(format!("{id}-note"))).text_xs().text_color(theme.muted_foreground))
+            }))
     }
 }
 
@@ -131,6 +161,19 @@ mod tests {
             let at = |id: &'static str| window.find(id).bounds();
             assert!(at("ask-server").bottom() <= at("ask-says-0").top());
             assert!(at("ask-0-0").bottom() <= at("ask-box-1").top() && at("ask-box-1").bottom() <= at("ask-1-0").top(), "each question over its own answer");
+        });
+    }
+
+    /// Many questions scroll inside the frame; the note stays under them.
+    #[gpui_kit::test]
+    fn a_long_frame_scrolls_and_keeps_its_note(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 370., 400., |_, _| {
+            let many = (0..30).fold(ServerAsk::new("ask", "bastion"), |ask, n| ask.question(format!("Question {n}:"), div()));
+            many.note("A line of Jnana's.").into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert!(window.find("ask-body").bounds().size.height <= gpui_kit::px(161.), "no taller than two fifths of the window");
+            assert!(window.find("ask").bounds().bottom() <= gpui_kit::px(400.));
         });
     }
 

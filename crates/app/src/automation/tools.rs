@@ -39,6 +39,13 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
     } else {
         t
     };
+    // An SSH question's card is the person's alone to answer: nothing that
+    // presses, clicks or types works while one is up.
+    if matches!(tool, "press" | "click" | "type_text" | "dispatch_action" | "menu_pick")
+        && cx.update(|cx| jnana_connections::SshAsks::try_global(cx).is_some_and(|asks| asks.read(cx).card_is_open()))
+    {
+        return Err("An SSH question is open in Jnana. Only the person at the computer can answer it.".into());
+    }
     match tool {
         "windows" => windows(cx),
         "app_state" => app_state(t, cx),

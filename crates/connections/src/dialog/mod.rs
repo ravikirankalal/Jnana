@@ -605,6 +605,11 @@ impl ConnectionDialog {
             }
         }));
 
+        // A secret asked for during a test signs in: the form keeps it.
+        if let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx) {
+            subscriptions.push(cx.observe_in(&asks, window, |this: &mut Self, _, window, cx| this.take_ssh_secrets(window, cx)));
+        }
+
         let mut this = Self {
             kind: Kind::New,
             step: Step::Form,
@@ -1565,6 +1570,7 @@ impl ConnectionDialog {
         let log = StatementLog::global(cx).read(cx).activity().clone();
         let started = std::time::Instant::now();
         // The user pressed Test or Connect: an SSH tunnel may ask them.
+        crate::ssh_asks::pressed(profile.id, cx);
         let fut = on_tokio(
             cx,
             jnana_db::by_person(Connection::connect_staged(profile.clone(), log, move |stage, state| {

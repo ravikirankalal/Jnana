@@ -7,11 +7,14 @@
 //! Not here: the components (`jnana_ui::system`), when a card opens (the
 //! parent), or what an answer does (`jnana_db`).
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, rems,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_db::{SshAnswer, SshAnswerError, SshAnswered, SshQuestion, SshSecret, SshWaiting};
 use jnana_ui::system::{ActionCard, Caption, CopyLine, ExactText, FactList, FormField, ServerAsk};
@@ -31,9 +34,19 @@ struct SshCard {
     save: bool,
     /// Why what was agreed to couldn't be kept.
     failed: Option<SharedString>,
+    /// Holds the keyboard wherever in the card it is.
+    focus: FocusHandle,
     focused: bool,
+    /// It answers: a moment has passed with no key.
+    armed: bool,
+    deadline: Instant,
+    /// Nothing to ask any more, but another dialog lies over it.
+    dead: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long a card that has just come up ignores the person's keys.
+const HEEDS_AFTER: Duration = Duration::from_millis(500);
 
 /// Opens the card of question `id`, unless one is open.
 pub(super) fn open(id: u64, window: &mut Window, cx: &mut App) {
@@ -99,17 +112,47 @@ impl SshCard {
                 this.close(window, cx);
             }
         }));
-        Self { waiting, fields, save: true, failed: None, focused: false, _subscriptions: subscriptions }
+        // A key still held, or typed on into the card, puts off the moment
+        // it starts to answer.
+        subscriptions.push(cx.observe_keystrokes(|this: &mut Self, _, _, cx| {
+            if !this.armed {
+                this.deadline = cx.background_executor().now() + HEEDS_AFTER;
+            }
+        }));
+        let focus = cx.focus_handle();
+        let mut card = Self {
+            waiting,
+            fields,
+            save: true,
+            failed: None,
+            focus,
+            focused: false,
+            armed: false,
+            deadline: cx.background_executor().now(),
+            dead: false,
+            _subscriptions: subscriptions,
+        };
+        card.arm(window, cx);
+        card
     }
 
+    /// Closes this card's dialog. The kit closes only the dialog on top, so
+    /// under another one the card waits until it has the keyboard again.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(window, cx) {
+            self.dead = true;
+            return;
+        }
         SshAsks::global(cx).update(cx, |asks, _| asks.open = None);
         window.close_dialog(cx);
         // The next one, once this card is off the screen.
-        window.defer(cx, super::attend);
+        window.defer(cx, super::after_card);
     }
 
     fn answer(&mut self, answer: SshAnswer, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.armed {
+            return;
+        }
         let (id, profile) = (self.waiting.id, self.waiting.profile);
         let asks = SshAsks::global(cx);
         let send = asks.read(cx).answer.clone();
@@ -129,26 +172,58 @@ impl SshCard {
         }
     }
 
-    /// Sends what was typed, keeping it as the hop's secret when asked to.
+    /// Sends what was typed. Nothing is saved here: with the box ticked the
+    /// answer asks to keep it, once the sign-in it is for has succeeded
+    /// (the parent's `accept`).
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.armed {
+            return;
+        }
         let typed: Vec<String> = self.fields.iter().map(|f| f.read(cx).value().to_string()).collect();
-        let own = match &self.waiting.question {
+        let keep = match &self.waiting.question {
             SshQuestion::Passphrase { save_hop, .. } | SshQuestion::Password { save_hop, .. } => {
                 // Jnana's own question has nothing to send while empty.
                 if typed.iter().all(String::is_empty) {
                     return;
                 }
-                *save_hop
+                save_hop.is_some() && self.save
             }
-            _ => None,
+            _ => false,
         };
-        if let Some(hop) = own.filter(|_| self.save)
-            && let Some(secret) = typed.first()
-        {
-            keep_secret(self.waiting.profile, hop, secret, cx);
-        }
-        let answer = SshAnswer::Texts(typed.into_iter().map(SshSecret::new).collect());
-        self.answer(answer, window, cx);
+        let typed: Vec<SshSecret> = typed.into_iter().map(SshSecret::new).collect();
+        self.answer(if keep { SshAnswer::Keep(typed) } else { SshAnswer::Texts(typed) }, window, cx);
+    }
+
+    /// The words of the box: where the secret will go.
+    fn keeps_words(&self, cx: &App) -> &'static str {
+        let server = self.waiting.question.server();
+        let saved = ProfileStore::global(cx).read(cx).profile(self.waiting.profile).and_then(|p| p.ssh.as_ref()).is_some_and(|ssh| {
+            ssh.hops().get(server.hop).is_some_and(|hop| hop.host == server.host && hop.port == server.port)
+        });
+        if saved { "Save in the keychain" } else { "Keep it, and save it with the connection" }
+    }
+
+    /// Ignores every answer until no key has come for a moment, so that what
+    /// the person was typing never answers; then gives the field the keyboard.
+    fn arm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.deadline = cx.background_executor().now() + HEEDS_AFTER;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let Ok(wait) = this.update(cx, |this, cx| this.deadline.saturating_duration_since(cx.background_executor().now())) else { return };
+                if wait.is_zero() {
+                    break;
+                }
+                cx.background_executor().timer(wait).await;
+            }
+            _ = this.update_in(cx, |this, window, cx| {
+                this.armed = true;
+                if let Some(first) = this.fields.first() {
+                    first.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn input(&self, at: usize, named: &str) -> AnyElement {
@@ -172,7 +247,11 @@ impl SshCard {
                     .shows(facts)
                     .shows(CopyLine::new("ssh-key", fingerprint.clone()).what("fingerprint"))
                     .shows(Caption::new("ssh-check", CHECK))
-                    .shows(Caption::new("ssh-where", format!("Trust and remember adds the key to {}, as ssh does.", tilde(known_hosts))))
+                    // Empty: nothing is written (UserKnownHostsFile none).
+                    .when(!known_hosts.as_os_str().is_empty(), |card| {
+                        card.shows(Caption::new("ssh-where", format!("Trust and remember adds the key to {}, as ssh does.", tilde(known_hosts))))
+                    })
+                    .shows(Caption::new("ssh-once", "Connect once lasts until you quit Jnana."))
                     .quiet("Cancel")
                     .other("Connect once")
                     .on_other(cx.listener(|this, _, window, cx| this.answer(SshAnswer::Once, window, cx)))
@@ -219,6 +298,7 @@ impl SshCard {
                 for (at, prompt) in prompts.iter().enumerate() {
                     ask = ask.question(prompt.text.clone(), self.input(at, &prompt.text));
                 }
+                ask = ask.note("Never type your computer’s password here.");
                 dialog(format!("Sign in to {}", server.host)).line(WHOSE).field(ask).quiet("Cancel").primary("Sign in")
             }
             SshQuestion::Passphrase { key_file, save_hop, again, .. } => {
@@ -247,8 +327,9 @@ impl SshCard {
 
     /// Jnana's own question: its field and the offer to save.
     fn own_field(&self, label: String, can_save: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let words = self.keeps_words(cx);
         let save = can_save.then(|| {
-            Checkbox::new("ssh-save").label("Save in the keychain").checked(self.save).on_change(cx.listener(|this, on: &bool, _, cx| {
+            Checkbox::new("ssh-save").label(words).checked(self.save).on_change(cx.listener(|this, on: &bool, _, cx| {
                 this.save = *on;
                 cx.notify();
             }))
@@ -257,30 +338,18 @@ impl SshCard {
     }
 }
 
-/// Keeps `secret` as hop `hop`'s of the saved connection `profile`. A code a
-/// server asks for never comes here.
-fn keep_secret(profile: uuid::Uuid, hop: usize, secret: &str, cx: &mut App) {
-    let store = ProfileStore::global(cx);
-    let Some(mut p) = store.read(cx).profile(profile).cloned() else { return };
-    let Some(ssh) = p.ssh.as_mut() else { return };
-    match ssh.jumps.get_mut(hop) {
-        Some(jump) => jump.secret = secret.to_string(),
-        None if hop == ssh.jumps.len() => ssh.secret = secret.to_string(),
-        None => return,
-    }
-    store.update(cx, |s, cx| s.save(p, cx));
-}
-
 impl Render for SshCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Something to type: its field has the keyboard. Else the card gives
-        // it to Cancel itself.
-        if !std::mem::replace(&mut self.focused, true)
-            && let Some(first) = self.fields.first()
-        {
-            let handle = first.read(cx).focus_handle(cx);
+        // Until it answers, the card itself holds the keyboard, so that what
+        // is typed goes nowhere; with no field, its Cancel takes it.
+        if !std::mem::replace(&mut self.focused, true) && !self.fields.is_empty() {
+            let handle = self.focus.clone();
             cx.defer_in(window, move |_, window, cx| handle.focus(window, cx));
         }
-        self.card(cx)
+        if self.dead && self.focus.contains_focused(window, cx) {
+            self.dead = false;
+            cx.defer_in(window, |this, window, cx| this.close(window, cx));
+        }
+        div().track_focus(&self.focus).child(self.card(cx))
     }
 }

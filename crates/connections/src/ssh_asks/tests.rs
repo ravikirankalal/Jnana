@@ -7,20 +7,23 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, IntoElement, Render, TestAppContext, Window, div,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, TestAppContext, Window, div,
 };
-use jnana_db::{SshAnswer, SshAnswered, SshPrompt, SshQuestion, SshServer, SshWaiting};
+use jnana_db::{ConnectionProfile, Engine, SshAnswer, SshAnswered, SshAuth, SshPrompt, SshQuestion, SshSecret, SshServer, SshTunnel, SshWaiting, SshWorked};
 use uuid::Uuid;
 
 use super::*;
+use crate::ProfileStore;
 
-struct Blank;
+/// A window with one text field, not focused unless a test does it.
+struct Blank(Entity<InputState>);
 
 impl Render for Blank {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        div().child(Input::new(&self.0).id("elsewhere"))
     }
 }
 
@@ -63,7 +66,7 @@ fn open(cx: &mut TestAppContext, list: Vec<SshWaiting>) -> (AnyWindowHandle, Ans
         crate::model::init_for_test(cx);
         cx.set_reduce_motion(true);
     });
-    let (handle, _) = cx.update(|cx| gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| Blank)).expect("open the test window"));
+    let (handle, _) = cx.update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| Blank(cx.new(|cx| InputState::new(window, cx))))).expect("open the test window"));
     let answers: Answers = Default::default();
     let kept = answers.clone();
     cx.update(|cx| {
@@ -88,11 +91,108 @@ fn act(cx: &mut TestAppContext, window: AnyWindowHandle, f: impl FnOnce(&mut Win
     cx.run_until_parked();
 }
 
+/// Past the moment a new card ignores keys.
+fn ready(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+/// `list` waits now, after the desk already said by hand.
+fn then_waits(cx: &mut TestAppContext, list: Vec<SshWaiting>) {
+    cx.update(|cx| {
+        SshAsks::global(cx).update(cx, |asks, cx| {
+            let (answer, dismiss) = (asks.answer.clone(), asks.dismiss.clone());
+            asks.stand_in(list, answer, dismiss, cx);
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// A focused field alone holds nothing back: with no key since the press, the
+/// card opens.
+#[gpui_kit::test]
+fn a_card_opens_over_a_focused_field_nothing_was_typed_into(cx: &mut TestAppContext) {
+    let (window, _) = open(cx, Vec::new());
+    act(cx, window, |window, cx| window.click("elsewhere", cx));
+    cx.simulate_input(window, "select 1");
+    let asked = code(8);
+    cx.update(|cx| pressed(asked.profile, cx));
+    cx.run_until_parked();
+    then_waits(cx, vec![asked]);
+    act(cx, window, attend);
+    act(cx, window, |window, cx| assert!(window.has_active_dialog(cx)));
+}
+
+/// What was being typed never answers: a card ignores keys for a moment, and
+/// doesn't open once the person has typed after their press.
+#[gpui_kit::test]
+fn typing_is_never_taken_as_an_answer(cx: &mut TestAppContext) {
+    let (window, answers) = open(cx, vec![code(7)]);
+    act(cx, window, attend);
+    cx.simulate_input(window, "select 1");
+    act(cx, window, |window, cx| window.press("enter", cx));
+    assert!(answers.borrow().is_empty(), "too soon: {:?}", answers.borrow());
+    ready(cx);
+    act(cx, window, |window, _| assert_eq!(window.find("ssh-answer-0").value(), None));
+    act(cx, window, |window, cx| window.press("escape", cx));
+    assert_eq!(*answers.borrow(), [(7, SshAnswer::Cancel)], "nothing typed before went in");
+
+    // Typed into a field elsewhere after the press: the question waits where
+    // it shows.
+    let asked = code(8);
+    cx.update(|cx| pressed(asked.profile, cx));
+    cx.run_until_parked();
+    act(cx, window, |window, cx| window.click("elsewhere", cx));
+    cx.simulate_input(window, "s");
+    then_waits(cx, vec![asked]);
+    act(cx, window, attend);
+    act(cx, window, |window, cx| assert!(!window.has_active_dialog(cx)));
+    cx.update(|cx| assert!(SshAsks::global(cx).read(cx).held(8)));
+    act(cx, window, |window, cx| super::act(8, window, cx));
+    act(cx, window, |window, cx| assert!(window.has_active_dialog(cx), "its button opens it"));
+}
+
+/// Nothing typed is saved until a sign-in took it, and only into the saved
+/// hop with that host, port and user.
+#[gpui_kit::test]
+fn a_secret_is_saved_only_after_it_signed_in_and_only_to_its_own_server(cx: &mut TestAppContext) {
+    let question = SshQuestion::Password { server: server("new.example.com"), user: "dana".into(), save_hop: Some(0), again: false };
+    let mut asked = waiting(9, question, true);
+    let mut profile = ConnectionProfile::new(Engine::Postgres);
+    profile.ssh = Some(tunnel("old.example.com"));
+    asked.profile = profile.id;
+    let (window, answers) = open(cx, vec![asked]);
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(profile.clone(), cx)));
+    act(cx, window, attend);
+    ready(cx);
+    cx.simulate_input(window, "made-up");
+    cx.run_until_parked();
+    act(cx, window, |window, cx| window.press("enter", cx));
+    assert_eq!(*answers.borrow(), [(9, SshAnswer::Keep(vec![SshSecret::new("made-up")]))]);
+    let saved = |cx: &mut TestAppContext| cx.update(|cx| ProfileStore::global(cx).read(cx).profile(profile.id).and_then(|p| p.ssh.as_ref().map(|s| (s.host.clone(), s.secret.clone()))));
+    assert_eq!(saved(cx), Some(("old.example.com".into(), String::new())), "nothing saved yet");
+
+    // It signs in, to the new host: never into the old server's hop.
+    let worked = SshWorked { profile: profile.id, hop: 0, host: "new.example.com".into(), port: 22, user: "dana".into(), secret: SshSecret::new("made-up") };
+    cx.update(|cx| accept(vec![worked], cx));
+    assert_eq!(saved(cx), Some(("old.example.com".into(), String::new())));
+    // Saved with the new host, it takes the secret along.
+    let mut edited = profile.clone();
+    edited.ssh = Some(tunnel("new.example.com"));
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(edited, cx)));
+    assert_eq!(saved(cx), Some(("new.example.com".into(), "made-up".into())));
+}
+
+fn tunnel(host: &str) -> SshTunnel {
+    SshTunnel { host: host.into(), port: 22, port_given: false, user: "dana".into(), auth: SshAuth::Password, secret: String::new(), jumps: Vec::new() }
+}
+
 /// A new server: the three answers, and ↵ agrees to nothing.
 #[gpui_kit::test]
 fn a_new_server_is_asked_about_and_return_never_agrees(cx: &mut TestAppContext) {
     let (window, answers) = open(cx, vec![new_server(1, true)]);
     act(cx, window, attend);
+    ready(cx);
     act(cx, window, |window, cx| {
         assert!(window.has_active_dialog(cx));
         for id in ["ssh-card-quiet", "ssh-card-other", "ssh-card-primary"] {
@@ -120,6 +220,7 @@ fn return_never_allows_a_program(cx: &mut TestAppContext) {
     };
     let (window, answers) = open(cx, vec![waiting(6, question, true)]);
     act(cx, window, attend);
+    ready(cx);
     act(cx, window, |window, cx| window.press("enter", cx));
     assert!(answers.borrow().iter().all(|(_, a)| *a == SshAnswer::Cancel), "{:?}", answers.borrow());
 }
@@ -131,6 +232,7 @@ fn a_parked_question_waits_for_its_button(cx: &mut TestAppContext) {
     act(cx, window, attend);
     act(cx, window, |window, cx| assert!(!window.has_active_dialog(cx)));
     act(cx, window, |window, cx| super::act(2, window, cx));
+    ready(cx);
     act(cx, window, |window, cx| assert!(window.has_active_dialog(cx)));
     act(cx, window, |window, cx| window.press("escape", cx));
     assert_eq!(*answers.borrow(), [(2, SshAnswer::Cancel)], "Esc cancels");
@@ -143,6 +245,7 @@ fn a_code_is_typed_unseen_and_only_one_card_is_up(cx: &mut TestAppContext) {
     let (window, answers) = open(cx, vec![code(3), new_server(4, true)]);
     act(cx, window, attend);
     act(cx, window, attend);
+    ready(cx);
     act(cx, window, |window, _| {
         assert!(window.try_find("ssh-ask").is_some() && window.try_find("ssh-facts").is_none(), "one card");
     });
@@ -158,8 +261,9 @@ fn a_code_is_typed_unseen_and_only_one_card_is_up(cx: &mut TestAppContext) {
 fn the_places_that_wait_say_what_and_offer_the_way() {
     let mut parked = new_server(5, false);
     assert_eq!((row_words(&parked), button_words(&parked)), ("bastion.example.com is new: do you trust it?".to_string(), "Answer…"));
-    assert_eq!(strip_words(&parked, false), "Not connected: bastion.example.com is new, and waits for your answer.");
+    assert_eq!(strip_words(&parked, false, false), "Not connected: bastion.example.com is new, and waits for your answer.");
+    assert!(strip_words(&parked, false, true).ends_with("It didn’t open over what you were typing."));
     parked.stopped = true;
     assert_eq!(button_words(&parked), "Try again");
-    assert_eq!(strip_words(&parked, false), "Not connected: bastion.example.com stopped waiting for your answer.");
+    assert_eq!(strip_words(&parked, false, false), "Not connected: bastion.example.com stopped waiting for your answer.");
 }
