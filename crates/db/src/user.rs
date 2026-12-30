@@ -1412,7 +1412,10 @@ impl UserSession {
         let may_have_written = (!failed && matches!(class, StatementClass::Write | StatementClass::Ddl))
             || matches!(server, Some(session::ServerTxn::Open { wrote: true }))
             || changed == Some(program::Changed::Uncounted)
-            || (failed && safety::runs_a_program(stmt, engine));
+            || (failed && safety::runs_a_program(stmt, engine))
+            // MySQL doesn't say whether a transaction wrote, so a function
+            // called in a SELECT may have.
+            || (engine == Engine::MySql && stmt.contains('('));
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
