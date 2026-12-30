@@ -424,6 +424,7 @@ async fn sign_in<S>(
     stream: S,
     waiting: &AtomicBool,
     ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
+    typed: &Mutex<auth::Typed>,
 ) -> Result<(Handle<Client>, Option<String>), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -468,7 +469,7 @@ where
         Ok(h) => h,
         Err(e) => return Err(refused.lock().take().unwrap_or_else(|| handshake_error(&hop.shown, e))),
     };
-    if let Err(e) = auth::sign_in(&mut handle, hop, waiting).await {
+    if let Err(e) = auth::sign_in(&mut handle, hop, waiting, typed).await {
         // A server that ends the connection says why, just after.
         for _ in 0..20 {
             if parting.lock().is_some() {
@@ -612,7 +613,8 @@ async fn sent_to(hop: &Hop) -> Sent {
 }
 
 /// [`sign_in`] as one attempt: not made for what was refused, heard out even
-/// when this hop's limit passes first.
+/// when this hop's limit passes first. One that has a secret to ask for is
+/// only remembered, by what was typed: others don't queue behind the person.
 async fn signed<S>(
     hop: &Hop,
     env: &Env,
@@ -620,13 +622,25 @@ async fn signed<S>(
     waiting: &Arc<AtomicBool>,
     sent: &Sent,
     ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
+    typed: &Arc<Mutex<auth::Typed>>,
 ) -> Result<(Handle<Client>, Option<String>), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let asks = auth::needs_secret(hop);
     let (hop, env, waiting, told, ask_about) = (hop.clone(), env.clone(), waiting.clone(), sent.clone(), ask_about.clone());
+    let typed = typed.clone();
     let attempt = Box::pin(async move {
-        let signed = sign_in(&hop, &env, stream, &waiting, &ask_about).await;
+        let signed = sign_in(&hop, &env, stream, &waiting, &ask_about, &typed).await;
+        let entered = typed.lock().secret.clone();
+        let told = match entered {
+            Some(secret) => {
+                let mut with = hop;
+                with.secret = secret.expose().to_string();
+                sent_to(&with).await
+            }
+            None => told,
+        };
         match &signed {
             Ok(_) => told.accepted(),
             Err(e) if wrong_secret(e) => told.refused(e),
@@ -634,6 +648,9 @@ where
         }
         signed
     });
+    if asks {
+        return attempt.await;
+    }
     crate::refused::sign_in(sent, attempt).await.unwrap_or_else(Err)
 }
 
@@ -642,59 +659,17 @@ pub(super) fn asked_of(hop: &Hop) -> SshServer {
     SshServer { host: hop.shown.clone(), port: hop.port, reached: hop.reached.clone(), hop: hop.declared }
 }
 
-/// Asks, with nothing to keep should nobody be there. `true`: the person
-/// wants it saved once it works.
-async fn ask_typed(question: SshQuestion) -> Result<(SshSecret, bool), String> {
-    let (told, host) = (question.told(), question.server().host.clone());
-    let one = |texts: Vec<SshSecret>, keep| texts.into_iter().next().map(|text| (text, keep));
-    let typed = match ask::ask(question, None, std::future::pending()).await {
-        ask::Reply::Answered(SshAnswer::Texts(texts)) => one(texts, false),
-        ask::Reply::Answered(SshAnswer::Keep(texts)) => one(texts, true),
-        ask::Reply::Waits => return Err(told),
-        _ => None,
-    };
-    typed.ok_or_else(|| format!("Signing in to {host} was cancelled."))
-}
-
-/// Jnana's own questions, before anything is sent: a password that isn't
-/// saved, or a key's passphrase. What to hand out for saving once the hop
-/// has signed in, when the person asked to keep it.
-async fn own_secret(hop: &mut Hop) -> Result<Option<SshWorked>, String> {
-    let save_hop = hop.written.is_some().then_some(hop.declared);
-    let mut keep = false;
-    match hop.auth.clone() {
-        SshAuth::Password if hop.secret.is_empty() => {
-            let question = SshQuestion::Password { server: asked_of(hop), user: hop.user.clone(), save_hop, again: false };
-            let (typed, kept) = ask_typed(question).await?;
-            (hop.secret, keep) = (typed.expose().to_string(), kept);
-        }
-        SshAuth::KeyFile(path) => {
-            let mut again = false;
-            loop {
-                let passphrase = (!hop.secret.is_empty()).then_some(hop.secret.as_str());
-                match keys::load(&path, passphrase) {
-                    Err(e) if matches!(ssh_reason(&e), "Key needs a passphrase" | "Wrong passphrase") => {
-                        let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.clone(), save_hop, again };
-                        let (typed, kept) = ask_typed(question).await?;
-                        (hop.secret, keep) = (typed.expose().to_string(), kept);
-                        again = true;
-                    }
-                    // Anything else is said by the sign-in.
-                    _ => break,
-                }
-            }
-        }
-        _ => {}
-    }
-    let written = hop.written.as_ref().filter(|_| keep);
-    Ok(written.map(|(host, port, user)| SshWorked {
+/// What to hand out for saving once `hop`, whose secret was typed, has signed
+/// in: `None` for a hop the profile doesn't write.
+fn worked_of(hop: &Hop) -> Option<SshWorked> {
+    hop.written.as_ref().map(|(host, port, user)| SshWorked {
         profile: ask::profile(),
         hop: hop.declared,
         host: host.clone(),
         port: *port,
         user: user.clone(),
         secret: SshSecret::new(hop.secret.clone()),
-    }))
+    })
 }
 
 /// The command to run for `hop`, once it is allowed.
@@ -806,22 +781,33 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
     if let Some(command) = &command {
         hop.reached = format!("through the program {}", ask::shown(&program::name(command), MOST_COMMAND));
     }
-    let worked = own_secret(&mut hop).await?;
-    let sent = sent_to(&hop).await;
-    if let Some(words) = sent.refused_before() {
-        return Err(words);
-    }
-    // At most: agree to the key, then sign in.
-    let mut remembered = false;
-    for _ in 0..3 {
+    // At most: agree to the key, sign in, and once more for a server that
+    // stopped waiting while the person typed.
+    let (mut remembered, mut keep, mut again) = (false, false, false);
+    for _ in 0..4 {
+        let sent = sent_to(&hop).await;
+        if let Some(words) = sent.refused_before() {
+            return Err(words);
+        }
         let ask_about: Arc<Mutex<Option<russh::keys::PublicKey>>> = Arc::default();
-        let outcome = try_hop(&hop, env, prev, command.as_deref(), &sent, &ask_about).await;
+        let typed: Arc<Mutex<auth::Typed>> = Arc::default();
+        let outcome = try_hop(&hop, env, prev, command.as_deref(), &sent, &ask_about, &typed).await;
+        let typed = std::mem::take(&mut *typed.lock());
+        if let Some(secret) = typed.secret {
+            hop.secret = secret.expose().to_string();
+            keep = typed.keep;
+        }
+        if typed.hung_up && !again && outcome.is_err() {
+            again = true;
+            continue;
+        }
         let key = ask_about.lock().take();
         match key {
             Some(key) => remembered = agree_to_key(&hop, key).await?,
             None => {
                 if outcome.is_ok()
-                    && let Some(worked) = worked
+                    && keep
+                    && let Some(worked) = worked_of(&hop)
                 {
                     ask::worked(worked);
                 }
@@ -840,6 +826,7 @@ async fn try_hop(
     command: Option<&str>,
     sent: &Sent,
     ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
+    typed: &Arc<Mutex<auth::Typed>>,
 ) -> Result<(Handle<Client>, Option<String>), String> {
     let at = host_port(&hop.host, hop.port);
     let waiting = Arc::new(AtomicBool::new(false));
@@ -850,7 +837,7 @@ async fn try_hop(
                 *env.heard.lock() = Some(heard.clone());
                 // Stopped, or failed: the program ends with this try.
                 let mut ends = program::EndOnDrop::new(heard.clone());
-                match signed(hop, env, through, &waiting, sent, ask_about).await {
+                match signed(hop, env, through, &waiting, sent, ask_about, typed).await {
                     // No connection came through it: the program ended or was
                     // never a way; its words are kept apart.
                     Err(e) if e.starts_with("The SSH handshake") && ask_about.lock().is_none() => {
@@ -872,14 +859,14 @@ async fn try_hop(
                 let connect = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port));
                 let tcp = connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?;
                 let _ = tcp.set_nodelay(true);
-                signed(hop, env, tcp, &waiting, sent, ask_about).await
+                signed(hop, env, tcp, &waiting, sent, ask_about, typed).await
             }
             (Some((prev, from)), _) => {
                 let channel = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
                     .map_err(|e| forward_error(from, &at, e))?;
-                signed(hop, env, channel.into_stream(), &waiting, sent, ask_about).await
+                signed(hop, env, channel.into_stream(), &waiting, sent, ask_about, typed).await
             }
         }
     };

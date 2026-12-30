@@ -806,6 +806,116 @@ fn a_typed_password_is_kept_only_after_it_worked_and_only_for_that_hop() {
     });
 }
 
+/// As ssh asks: the server's key first, then what the sign-in needs.
+#[test]
+fn a_secret_is_asked_for_only_after_the_server_is_trusted() {
+    run(async {
+        let home = Home::new();
+        let env = asking_env(&home);
+        let server = TestServer::default();
+        let sent = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "");
+        let id = Uuid::new_v4();
+        let answers = async {
+            answering(id, |question| {
+                assert!(matches!(question, SshQuestion::NewServer { .. }), "{question:?}");
+                SshAnswer::Once
+            })
+            .await;
+            answering(id, |question| {
+                assert!(matches!(question, SshQuestion::Password { .. }), "{question:?}");
+                assert_eq!(sent.load(Ordering::SeqCst), 0);
+                SshAnswer::Texts(vec![SshSecret::new("pw")])
+            })
+            .await;
+        };
+        let (said, ()) = tokio::join!(ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))), answers);
+        assert_eq!(said, None);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// A password for a server that takes none, and a passphrase for one that
+/// takes no keys, are never asked for: a question here would park and be told
+/// as waiting.
+#[test]
+fn what_the_server_will_not_take_is_not_asked_for() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let taking_only = async |method: MethodKind| {
+            let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+            config.methods = only(&[method]);
+            serve("127.0.0.1", config, TestServer::default()).await
+        };
+        let port = taking_only(MethodKind::PublicKey).await;
+        let said = refused(&tunnel(port, SshAuth::Password, ""), &env).await.expect("no passwords");
+        assert!(said.contains("doesn’t take passwords"), "{said}");
+
+        let port = taking_only(MethodKind::Password).await;
+        let key = home.write("key", KEY_ENCRYPTED);
+        let said = refused(&tunnel(port, SshAuth::KeyFile(key), ""), &env).await.expect("no keys");
+        assert!(said.contains("doesn’t take keys"), "{said}");
+    });
+}
+
+/// A server that has keyboard-interactive only: its password prompt is
+/// answered with Jnana's own question, the one that can save it.
+#[test]
+fn a_password_prompt_with_nothing_saved_is_asked_as_the_password() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+        config.methods = only(&[MethodKind::KeyboardInteractive]);
+        let port = serve("127.0.0.1", config, TestServer { prompt: Some(("Password:", false)), ..TestServer::default() }).await;
+        let ssh = tunnel(port, SshAuth::Password, "");
+        let id = Uuid::new_v4();
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |question| {
+                assert!(matches!(question, SshQuestion::Password { save_hop: Some(0), .. }), "{question:?}");
+                SshAnswer::Texts(vec![SshSecret::new("pw")])
+            })
+        );
+        assert_eq!(said, None);
+    });
+}
+
+/// The person thinks longer than the server waits: what they typed goes to a
+/// second connection, and they are not asked again.
+#[test]
+fn an_answer_after_the_server_hung_up_is_sent_on_a_new_connection() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+        // As sshd's LoginGraceTime, shortened.
+        config.inactivity_timeout = Some(Duration::from_secs(2));
+        let server = TestServer::default();
+        let sent = server.passwords.clone();
+        let ssh = tunnel(serve("127.0.0.1", config, server).await, SshAuth::Password, "");
+        let id = Uuid::new_v4();
+        let slowly = async {
+            let waiting = loop {
+                if let Some(waiting) = ssh_waiting().into_iter().find(|w| w.profile == id && w.live) {
+                    break waiting;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(sent.load(Ordering::SeqCst), 0);
+            assert_eq!(answer_ssh(waiting.id, SshAnswer::Texts(vec![SshSecret::new("pw")])), Ok(SshAnswered::Sent));
+        };
+        let connect = ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
+        // A second question would never be answered.
+        let both = async { tokio::join!(connect, slowly).0 };
+        let said = tokio::time::timeout(Duration::from_secs(30), both).await.expect("asked once");
+        assert_eq!(said, None);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    });
+}
+
 /// The handshake runs in the library's own task: the changed key is still
 /// filed under the connection that met it.
 #[test]
