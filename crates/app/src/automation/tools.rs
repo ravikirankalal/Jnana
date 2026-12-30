@@ -357,6 +357,7 @@ fn read_terminal_fields(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App)
         "input": t.input(cx),
         "running": t.is_running(),
         "transaction": txn,
+        "rolled_back": t.rolled_back_note().map(|note| note.text.clone()),
         "settings_changed": t.changed_settings(),
         "pid": t.pid(cx),
         "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(block_json).collect::<Vec<_>>(),

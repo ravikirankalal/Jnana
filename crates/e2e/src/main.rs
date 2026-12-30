@@ -6,9 +6,9 @@
 //! Not here: the databases (`databases.rs`), their SQL (`dialect.rs`), the
 //! app process and its socket (`app.rs`), a scenario's steps and waits
 //! (`ctx.rs`), the scenarios (`scenarios.rs`, `hangs.rs`), the numbers
-//! (`speed.rs`), the first use (`first.rs`, `first_home.rs`), the table
-//! (`report.rs`), pictures of the window (`shots.rs`), the stand-in server
-//! (`stand_in.rs`).
+//! (`speed.rs`), the first use (`first.rs`, `first_home.rs`), SSH
+//! (`ssh.rs`), the table (`report.rs`), pictures of the window (`shots.rs`),
+//! the stand-in server (`stand_in.rs`).
 //!
 //! ```text
 //! cargo build -p jnana -p jnana-e2e
@@ -18,6 +18,7 @@
 //! xvfb-run -a target/debug/jnana-e2e --group hangs --db postgres \
 //!     --freeze "docker pause pg" --wake "docker unpause pg"
 //! xvfb-run -a target/debug/jnana-e2e --group speed --db postgres --tables 20000
+//! xvfb-run -a target/debug/jnana-e2e --group ssh
 //! ```
 
 mod app;
@@ -31,12 +32,13 @@ mod report;
 mod scenarios;
 mod shots;
 mod speed;
+mod ssh;
 mod stand_in;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: jnana-e2e [--db NAME]... [--def name,engine,host,port,user,password,database]... [--only scenario,...] [--shots state,...] [--group all|first|hangs|speed] [--freeze CMD --wake CMD] [--tables N] [--bin PATH] [--list]";
+const USAGE: &str = "usage: jnana-e2e [--db NAME]... [--def name,engine,host,port,user,password,database]... [--only scenario,...] [--shots state,...] [--group all|first|hangs|speed|ssh] [--freeze CMD --wake CMD] [--tables N] [--bin PATH] [--list]";
 
 struct Args {
     databases: Vec<String>,
@@ -86,12 +88,19 @@ fn run() -> anyhow::Result<bool> {
     let group: Vec<&scenarios::Scenario> = match args.group.as_str() {
         "all" => scenarios::all().collect(),
         "hangs" => hangs::SCENARIOS.iter().collect(),
-        "speed" | "first" => Vec::new(),
-        other => anyhow::bail!("no group {other}: all, first, hangs or speed"),
+        "speed" | "first" | "ssh" => Vec::new(),
+        other => anyhow::bail!("no group {other}: all, first, hangs, speed or ssh"),
     };
     let speed = args.group == "speed";
     let first = args.group == "first";
-    let cases = if first { first::names(&args.only) } else { Vec::new() };
+    let ssh = args.group == "ssh";
+    let cases = if first {
+        first::names(&args.only)
+    } else if ssh {
+        ssh::names(&args.only)
+    } else {
+        Vec::new()
+    };
     let scenarios: Vec<_> = group.into_iter().filter(|s| args.only.is_empty() || args.only.iter().any(|o| o == s.name)).collect();
     if args.list {
         for db in &table {
@@ -125,6 +134,11 @@ fn run() -> anyhow::Result<bool> {
     let mut pictures = shots::Shots::new(args.shots.clone());
     if first {
         first::run(&runtime, &args.bin, &chosen, &args.only, &mut report);
+        print!("{}", report.render());
+        return Ok(!report.failed());
+    }
+    if ssh {
+        ssh::run(&runtime, &args.bin, &chosen, &args.only, &mut report);
         print!("{}", report.render());
         return Ok(!report.failed());
     }

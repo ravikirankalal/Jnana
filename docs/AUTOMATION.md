@@ -56,6 +56,9 @@ These tools tell a terminal's link as it is, the same way the app does (AGENTS.m
 - `agent`: the agent on the terminal (or null), always by its registered name, the one the status bar and the pill use ("Qa32Bot"), never the MCP client's program name once it has registered (AGENTS.md, "One agent name": it never names another agent). It stays after the agent's session ended, until that session expires. Before the agent registers there is no registered name, and `agent` falls back to the program's name.
 - `agent_program`: the MCP client's program name (for example "Qa32Bot client"), kept only as a secondary field for matching a terminal to its client. Read `agent` for the name.
 - `agent_connected`: whether that agent is connected.
+- `rolled_back` (`terminal_read` and `terminal_send`): the terminal's own line about a transaction that was rolled back under it, such as with a lost session; null when it shows none.
+
+While an SSH question's card is up, `press`, `click`, `type_text`, `dispatch_action` and `menu_pick` are refused: only the person answers it. `jnana-e2e --group ssh` checks this and what is around it against an SSH server of its own.
 
 `agent_status` comes with `terminal_read` and on each connection in `app_state`'s `open[]`. It is the Agent page header as drawn: `title`, `tone` (`working`, `active`, `waiting`, `idle` or `left`; null when none), `ring` and `chip` (the strip's chip text, or null). A lost connection reads tone `idle`, chip "Not connected" and title "{agent} · not connected"; a dropped agent reads tone `left` and chip "Dropped · can resume until …".
 
