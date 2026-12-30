@@ -64,7 +64,7 @@ impl UserSession {
         let text = sql.to_string();
         let mut task = crate::runtime().spawn(async move {
             let mut sink = stream::Sink::collect(rows);
-            let done = backend.execute(&text, &[], &mut sink, None).await;
+            let done = backend.execute_own(&text, &mut sink).await;
             (done, sink)
         });
         match tokio::time::timeout(limits::SESSION_STEP.get(), &mut task).await {

@@ -244,7 +244,7 @@ pub(crate) async fn terminal_setup_on(user: &UserSession, backend: &crate::Sessi
 async fn internal_on(user: &UserSession, backend: &crate::SessionBackend, sql: &str, done: &str) {
     let started = Instant::now();
     let mut sink = crate::stream::Sink::collect(0);
-    let r = backend.execute(sql, &[], &mut sink, None).await;
+    let r = backend.execute_own(sql, &mut sink).await;
     let status = match r {
         Ok(crate::Exec::Error(e)) => Err(e),
         Ok(_) => Ok(done.to_string()),

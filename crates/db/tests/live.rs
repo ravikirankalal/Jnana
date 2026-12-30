@@ -930,6 +930,36 @@ fn live_oracle_a_failed_ddl_is_told_as_the_server_left_it() {
     });
 }
 
+/// A Stop that landed as a statement ended leaves its flag set: Jnana's own
+/// question about the transaction is still sent and answered, so a private
+/// temporary table made next is not said to have committed.
+#[cfg(feature = "test-support")]
+#[test]
+fn live_oracle_a_late_stop_keeps_no_question_of_jnanas_unsent() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_flag PURGE").await;
+        done(&other, "CREATE TABLE jnana_flag (a int)").await;
+        let conn = connected(Engine::Oracle).await;
+        one(&conn, "INSERT INTO jnana_flag VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        conn.sessions().remove(0).leave_a_late_stop_for_test();
+        let r = one(&conn, "CREATE PRIVATE TEMPORARY TABLE ora$ptt_flag (a int)", 10).await;
+        let note = r.note.as_deref().unwrap_or_default();
+        assert!(!note.contains("committed") && !note.contains("Jnana asks"), "{r:?}");
+        assert_eq!(conn.snapshot().txn.map(|t| t.id), Some(open));
+        step("roll back", conn.rollback(open)).await.expect("rollback");
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_flag", 10).await).cell(0, 0), Some("0"));
+        commit_open(&other).await;
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_flag PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
 /// A Stop that reaches Oracle as a DDL finishes, then ROLLBACK at once: a
 /// rollback is claimed only where the earlier change really is gone. Swept
 /// over delays, so some breaks come late.

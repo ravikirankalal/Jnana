@@ -114,7 +114,7 @@ impl UserSession {
         let backend = self.backend();
         let started = Instant::now();
         let mut sink = crate::stream::Sink::collect(0);
-        let status = match backend.execute(sql, &[], &mut sink, None).await {
+        let status = match backend.execute_own(sql, &mut sink).await {
             Ok(crate::Exec::Error(e)) => Err(e),
             Ok(_) => {
                 self.server_read_only.store(want, Ordering::Relaxed);

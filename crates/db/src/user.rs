@@ -387,7 +387,7 @@ impl UserSession {
         let backend = self.backend();
         let _ = tokio::time::timeout(limits::CLOSE_ROLLBACK.get(), async {
             let mut sink = stream::Sink::collect(0);
-            let _ = backend.execute("ROLLBACK", &[], &mut sink, None).await;
+            let _ = backend.execute_own("ROLLBACK", &mut sink).await;
         })
         .await;
         let old = backend.clone();
@@ -441,6 +441,15 @@ impl UserSession {
     /// its connection would undo more than the statement's own work.
     pub(crate) fn change_was_open(&self) -> bool {
         self.open_before.load(Ordering::Relaxed)
+    }
+
+    /// Live tests: leaves what a Stop that lands as a statement ends leaves
+    /// behind (Oracle's flag, set after the statement cleared it).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn leave_a_late_stop_for_test(&self) {
+        if let SessionBackend::Oracle(o) = &*self.backend() {
+            o.stop_fetching();
+        }
     }
 
     /// Live tests: sends `sql` on this session's server connection past
