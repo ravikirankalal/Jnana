@@ -234,16 +234,31 @@ async fn reap(mut child: Child, group: Group) -> Option<i32> {
 /// What the running program has said and how it ended.
 #[derive(Clone)]
 pub(crate) struct Heard {
-    said: Arc<Mutex<String>>,
+    /// The bytes as they came, many more than are shown: a secret is looked
+    /// for across its chunks and lines before anything is cut.
+    said: Arc<Mutex<Vec<u8>>>,
+    /// What its words are never to give back.
+    hidden: Arc<Mutex<Vec<String>>>,
     /// `Some`: it ended, with its code where it had one.
     ended: watch::Receiver<Option<Option<i32>>>,
     group: Group,
 }
 
 impl Heard {
+    /// Its words are shared with `typed` (what the person answers, as it is
+    /// answered) and never give it back, nor `saved`.
+    pub(super) fn hide(&mut self, typed: Arc<Mutex<Vec<String>>>, saved: &str) {
+        typed.lock().push(saved.to_string());
+        self.hidden = typed;
+    }
+
     /// Its words on stderr, the last of them.
     pub(super) fn said(&self) -> Option<String> {
-        let said = self.said.lock().trim().to_string();
+        let said = String::from_utf8_lossy(&self.said.lock()).into_owned();
+        let said = crate::outside::masked(&said, &self.hidden.lock());
+        let clean = ask::shown(&said, usize::MAX);
+        let over = clean.chars().count().saturating_sub(MOST_SAID);
+        let said = clean.chars().skip(over).collect::<String>().trim().to_string();
         (!said.is_empty()).then_some(said)
     }
 
@@ -353,17 +368,15 @@ pub(super) fn run(command: &str) -> Result<(Through, Heard), String> {
         end(&group);
         return Err(format!("The program {program} couldn’t be started."));
     };
-    let said: Arc<Mutex<String>> = Arc::default();
+    let said: Arc<Mutex<Vec<u8>>> = Arc::default();
     let heard = said.clone();
     tokio::spawn(async move {
         let mut chunk = [0u8; 1024];
         while let Ok(n @ 1..) = errors.read(&mut chunk).await {
             let mut said = heard.lock();
-            said.push_str(&ask::shown(&String::from_utf8_lossy(&chunk[..n]), MOST_SAID));
-            let over = said.chars().count().saturating_sub(MOST_SAID);
-            if over > 0 {
-                *said = said.chars().skip(over).collect();
-            }
+            said.extend_from_slice(&chunk[..n]);
+            let over = said.len().saturating_sub(MOST_SAID * 8);
+            said.drain(..over);
         }
     });
     let (ends, ended) = watch::channel(None);
@@ -372,5 +385,5 @@ pub(super) fn run(command: &str) -> Result<(Through, Heard), String> {
         let code = reap(child, reaped).await;
         let _ = ends.send(Some(code));
     });
-    Ok((Through { out, into, group: group.clone() }, Heard { said, ended, group }))
+    Ok((Through { out, into, group: group.clone() }, Heard { said, hidden: Arc::default(), ended, group }))
 }

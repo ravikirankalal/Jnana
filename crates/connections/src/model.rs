@@ -283,6 +283,9 @@ pub struct ConnectionRegistry {
     commit_unsent_for_test: std::collections::HashSet<SessionKey>,
     #[cfg(any(test, feature = "test-support"))]
     closed_for_test: std::collections::HashSet<Uuid>,
+    /// What each simulated connection was "opened" on.
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_databases: HashMap<Uuid, String>,
     /// Each connect's failure from before it, so a cancelled connect puts
     /// it back ([`Self::cancel_connect`]).
     before_connect: HashMap<Uuid, String>,
@@ -334,6 +337,8 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             commit_unsent_for_test: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             closed_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_databases: Default::default(),
             pending_schema: HashMap::new(),
             failed_at: HashMap::new(),
             before_connect: HashMap::new(),
@@ -503,6 +508,8 @@ impl ConnectionRegistry {
         self.bridges.remove(&id);
         self.projection.remove(id);
         self.sessions.insert(id, Session::Simulated);
+        let database = self.profile(id).map(|p| p.database.clone()).unwrap_or_default();
+        self.simulated_databases.insert(id, database);
         let limit = self.profile(id).map_or(1, |p| p.session_limit());
         let engine = self.profile(id).map_or(jnana_db::Engine::Postgres, |p| p.engine).capabilities();
         let caps = Capabilities { engine, cancel: jnana_db::CancelPath::ControlSession, session_limit: limit };
@@ -962,6 +969,17 @@ impl ConnectionRegistry {
                 announced.push(key.connection);
                 cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
             }
+        }
+    }
+
+    /// The database `id`'s open connection was opened on, which is where its
+    /// sessions are whatever has been saved since. `None`: not open.
+    pub fn opened_database(&self, id: Uuid) -> Option<&str> {
+        match self.sessions.get(&id) {
+            Some(Session::Connected(c)) => Some(&c.profile.database),
+            #[cfg(any(test, feature = "test-support"))]
+            Some(Session::Simulated) => self.simulated_databases.get(&id).map(String::as_str),
+            _ => None,
         }
     }
 

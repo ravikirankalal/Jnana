@@ -166,7 +166,10 @@ impl russh::server::Handler for TestServer {
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
         self.passwords.fetch_add(1, Ordering::SeqCst);
         if let (Some(words), Some(leave)) = (self.parting, &self.leave) {
-            let _ = leave.send(words.replace("{password}", password));
+            // Said back split by what doesn't show.
+            let mut split = password.to_string();
+            split.insert_str(password.len() / 2, "\u{7}\u{200b}\n");
+            let _ = leave.send(words.replace("{password}", password).replace("{split}", &split));
             return Ok(russh::server::Auth::reject());
         }
         let in_hand = self.at_once.0.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1319,6 +1322,55 @@ fn a_servers_parting_words_are_only_quoted() {
         let said = said.expect("ended");
         assert!(!said.contains("hunter42"), "{said}");
         assert_eq!(sent.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// A secret said back with something that doesn't show inside it is taken
+/// out all the same: in parting words, in a server's prompt, and in what a
+/// program writes over two chunks and two lines.
+#[test]
+fn a_secret_split_by_what_doesnt_show_is_still_taken_out() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(TestServer { parting: Some("bye {split}"), ..TestServer::default() }).await;
+        let said = refused(&tunnel(port, SshAuth::Password, "hunter2-lab"), &env).await.expect("ended");
+        assert!(said.contains("bye ••••") && !said.contains("er2-lab"), "{said}");
+
+        let server = TestServer { then_prompt: true, prompt: Some(("Code (you sent p\u{200b}w):", false)), ..TestServer::default() };
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+        let id = Uuid::new_v4();
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |question| {
+                let SshQuestion::ServerAsks { prompts, .. } = question else { panic!("{question:?}") };
+                assert_eq!(prompts[0].text, "Code (you sent ••••):");
+                SshAnswer::Texts(vec![SshSecret::new("pw")])
+            })
+        );
+        assert_eq!(said, None);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_programs_words_never_give_a_secret_back_over_two_chunks() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let script = home.write("echo.sh", "#!/bin/bash\nprintf 'got hunt' >&2\nsleep 0.3\nprintf '\\aer2-\\nlab.\\n' >&2\nexit 1\n");
+        home.write(".ssh/config", &format!("Host gone\n  ProxyCommand bash '{}'\n", script.display()));
+        let mut ssh = SshTunnel::new("gone", "me");
+        ssh.auth = SshAuth::Password;
+        ssh.secret = "hunter2-lab".into();
+        let id = Uuid::new_v4();
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |_| SshAnswer::Allow)
+        );
+        assert!(said.is_some());
+        let words = ssh_program_said(id).expect("it said something");
+        assert_eq!(words, "got ••••.");
     });
 }
 

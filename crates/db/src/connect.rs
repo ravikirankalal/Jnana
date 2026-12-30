@@ -375,36 +375,15 @@ pub(crate) fn plain_os_error(message: &str) -> String {
     out
 }
 
-/// `message` with the password and every SSH secret replaced by dots. A secret
-/// of one or two characters is replaced only where it stands alone, so the
-/// rest of the words survive.
+/// `message` with the password and every SSH secret replaced by dots, also
+/// where one is split by what doesn't show. A secret of one or two characters
+/// is replaced only where it stands alone, so the rest of the words survive.
 pub fn without_secrets(message: &str, p: &ConnectionProfile) -> String {
     let mut secrets = vec![p.password.clone()];
     if let Some(ssh) = &p.ssh {
         secrets.extend(ssh.hops().into_iter().map(|h| h.secret));
     }
-    // Longest first, so one secret inside another leaves no tail.
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let mut out = message.to_string();
-    for secret in secrets.iter().filter(|s| !s.is_empty()) {
-        out = if secret.chars().count() >= 3 { out.replace(secret.as_str(), "••••") } else { replace_alone(&out, secret) };
-    }
-    out
-}
-
-fn replace_alone(message: &str, secret: &str) -> String {
-    let (mut out, mut done) = (String::with_capacity(message.len()), 0);
-    for (at, found) in message.match_indices(secret) {
-        let before = message[..at].chars().next_back();
-        let after = message[at + found.len()..].chars().next();
-        if !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric) {
-            out.push_str(&message[done..at]);
-            out.push_str("••••");
-            done = at + found.len();
-        }
-    }
-    out.push_str(&message[done..]);
-    out
+    crate::outside::masked(message, &secrets)
 }
 
 /// How the title of a name that doesn't resolve starts.

@@ -1657,6 +1657,23 @@ fn a_lost_or_connecting_terminal_answers_at_once(cx: &mut TestAppContext) {
     assert!(connecting["message"].as_str().is_some_and(|m| m.contains("25 s")), "{connecting}");
 }
 
+/// An open terminal whose tunnel says nothing doesn't say "Connected".
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_terminal_over_a_silent_tunnel_says_not_answering(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    let id = terminal.read_with(cx, |t, _| t.connection());
+    // The strip's words, as the driver reads them.
+    let words = |silent: bool, cx: &mut TestAppContext| {
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_tunnel_silent_for_test(id, silent, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| jnana::automation::terminal_read_for_test(&terminal, cx))["state_words"].clone()
+    };
+    assert_eq!(words(true, cx), "Not answering");
+    assert_eq!(words(false, cx), "Connected");
+}
+
 /// Defect-1 gate: the driver's terminal_read says the terminal's real
 /// link. A lost session is still there, so `connected` comes from the
 /// link, never from having a session.

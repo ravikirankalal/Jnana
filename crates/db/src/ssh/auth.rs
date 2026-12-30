@@ -28,10 +28,10 @@ const MOST_PROMPT: usize = 500;
 /// The most prompts a server may put at once.
 const MOST_PROMPTS: usize = 10;
 
-/// A server's text for the card: cleaned, and never the saved secret back.
-fn clean(text: &str, secret: &str, most: usize) -> String {
-    let text = if secret.chars().count() >= 3 { text.replace(secret, "••••") } else { text.to_string() };
-    ask::shown(&text, most)
+/// A server's text for the card: never a secret back, saved or typed, then
+/// cleaned and cut.
+fn clean(text: &str, secrets: &[String], most: usize) -> String {
+    ask::shown(&crate::outside::masked(text, secrets), most)
 }
 
 /// How long a password waits for its answer. A server that wants it changed
@@ -100,9 +100,9 @@ pub(super) struct Typed {
     pub server_key: Option<String>,
     /// The key the hop's secret was typed for: it goes to no other.
     pub typed_for: Option<String>,
-    /// What the person answered the server's questions with, to be taken out
-    /// of anything it says back.
-    pub mask: Vec<String>,
+    /// What the person typed, to be taken out of anything said back; shared
+    /// with the program that carries the connection.
+    pub mask: Arc<parking_lot::Mutex<Vec<String>>>,
 }
 
 /// `words` as the failure, with why.
@@ -172,6 +172,7 @@ async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Resu
     let (secret, keep, trying) = ask_own(question, typed).await?;
     hop.secret = secret.expose().to_string();
     let mut typed = typed.lock();
+    typed.mask.lock().push(secret.expose().to_string());
     typed.trying = trying.map(|trying| (trying, secret.clone()));
     (typed.secret, typed.keep) = (Some(secret), keep);
     Ok(())
@@ -301,7 +302,7 @@ fn typed(reply: ask::Reply, shown: &str, told: String, state: &Mutex<Typed>) -> 
     match reply {
         ask::Reply::Answered(SshAnswer::Texts(texts)) => {
             let texts: Vec<String> = texts.iter().map(|t| t.expose().to_string()).collect();
-            state.lock().mask.extend(texts.iter().cloned());
+            state.lock().mask.lock().extend(texts.iter().cloned());
             Ok(texts)
         }
         ask::Reply::Waits => Err(because(state, Why::Waits, told)),
@@ -606,11 +607,13 @@ async fn interactive<S: AsyncRead + Unpin>(
                     _ => {
                         asked_before = true;
                         let texts: Vec<String> = prompts.iter().map(|p| p.prompt.clone()).collect();
+                        let mut secrets = typed_here.lock().mask.lock().clone();
+                        secrets.push(hop.secret.clone());
                         let question = SshQuestion::ServerAsks {
                             server: asked_of(hop),
-                            name: clean(&name, &hop.secret, MOST_PROMPT),
-                            instructions: clean(&instructions, &hop.secret, MOST_SAID),
-                            prompts: prompts.iter().map(|p| SshPrompt { text: clean(&p.prompt, &hop.secret, MOST_PROMPT), echo: p.echo }).collect(),
+                            name: clean(&name, &secrets, MOST_PROMPT),
+                            instructions: clean(&instructions, &secrets, MOST_SAID),
+                            prompts: prompts.iter().map(|p| SshPrompt { text: clean(&p.prompt, &secrets, MOST_PROMPT), echo: p.echo }).collect(),
                             again: last.as_ref() == Some(&texts),
                         };
                         last = Some(texts);

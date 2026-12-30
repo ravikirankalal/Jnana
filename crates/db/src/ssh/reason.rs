@@ -41,17 +41,13 @@ impl Why {
 /// Where a sentence of Jnana's ends and a server's own words begin.
 const SERVER_SAID: &str = "The server said: “";
 
-/// A server's words after Jnana's sentence: cleaned, on one line, capped at
+/// A server's words after Jnana's sentence: `secrets` taken out of them as
+/// they came ([`crate::outside`]), then cleaned, on one line, capped at
 /// `most`, and named as the server's, for agents too. Nothing of it is read.
-pub(super) fn server_said(words: &str, most: usize) -> String {
-    let clean = super::ask::shown(words.trim().trim_end_matches('.'), most).replace(['\n', '\t'], " ");
+pub(super) fn server_said(words: &str, secrets: &[String], most: usize) -> String {
+    let masked = crate::outside::masked(words, secrets);
+    let clean = super::ask::shown(masked.trim().trim_end_matches('.'), most).replace(['\n', '\t'], " ");
     format!(" {SERVER_SAID}{clean}”.")
-}
-
-/// A server's words with `secrets` taken out: done to them as they came,
-/// before [`server_said`] cleans, trims or cuts anything.
-pub(super) fn masked(words: &str, secrets: &[String]) -> String {
-    secrets.iter().filter(|s| !s.is_empty()).fold(words.to_string(), |words, secret| words.replace(secret.as_str(), "••••"))
 }
 
 /// The title and the hint of a failed tunnel. `host`: the SSH host that

@@ -34,9 +34,12 @@ impl Workspace {
         let target = tab.read(cx).table_target().map(|t| (t.schema().clone(), t.name().clone()));
         let shown_schema = target.as_ref().map(|(s, _)| s.clone()).or_else(|| current.clone());
         let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
-        let database_is_schema = shown_schema.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&profile.database));
-        if !profile.database.is_empty() && profile.database != profile.display_name() && !database_is_schema {
-            parts.push(profile.database.clone().into());
+        // The database the sessions are on: one saved since applies when the
+        // connection is opened again.
+        let database = connections.opened_database(id).unwrap_or(&profile.database);
+        let database_is_schema = shown_schema.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(database));
+        if !database.is_empty() && database != profile.display_name() && !database_is_schema {
+            parts.push(database.to_string().into());
         }
         let theme = cx.theme().clone();
         let show_schema = target.is_none() && connected && (current.is_some() || !choices.is_empty());
