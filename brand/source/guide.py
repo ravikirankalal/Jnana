@@ -382,7 +382,7 @@ No hype words: blazing, seamless, magic, simply, just.
 | Mark | `logo/jnana-mark.svg`, `logo/jnana-mark-dark.svg`, `-mono` (currentColor), `-black`, `-white` |
 | Lockups | `logo/jnana-lockup-horizontal(-dark).svg`, `logo/jnana-lockup-stacked(-dark).svg`, `logo/jnana-wordmark(-dark).svg` |
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
-| Icon tiles | `icons/variants/{{green,light,dark}}/`: SVG, PNG 16 to 1024, ICNS. {tiles}. `MAIN_TILE` in `source/build.py` picks the app icon: {B.MAIN_TILE} for now, not yet picked by the user over the other two. |
+| Icon tiles | `icons/variants/{{green,light,dark}}/`: SVG, PNG 16 to 1024, ICNS. {tiles}. `MAIN_TILE` in `source/build.py` picks the app icon: {B.MAIN_TILE}, picked by the user on 30 Dec 2026. |
 | macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): flat rows and found part as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `{g["bg"]}`, rows `{g["ink"]}`, found part `{g["lit"]}`. Clear and tinted: found part white, rows grey. |
 | macOS app icon, older macOS | `icons/macos/Jnana.icns` (the geometry of phase 21, direction A, `mac_icon_a`): the {B.MAIN_TILE} tile with the colours above, the glyph at 64 % of the tile, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
 | Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`. Not rebuilt: still the colours from before emerald. |

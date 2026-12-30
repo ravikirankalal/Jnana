@@ -264,8 +264,7 @@ def tile(size, t, radius, inset, mark_h, border=True):
 # both Docks. Its colours changed with the accent, from lapis to emerald.
 # Three tiles (bg the tile, ink the cube, lit the found part), each written to
 # icons/variants/<name>/. MAIN_TILE picks the one the app ships with on macOS,
-# Windows and Linux. It is the green one for now: the user has not yet picked
-# it over the other two.
+# Windows and Linux. It is the green one, picked by the user on 30 Dec 2026.
 ICON_TILES = {
     "green": dict(bg="#009E4F", ink="#FFFFFF", lit="#0B0B0C"),
     "light": dict(bg="#F7F7F4", ink="#1E222B", lit="#009E4F"),
