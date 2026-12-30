@@ -456,8 +456,8 @@ fn wrong_password(engine: Engine, said: &str) -> bool {
     match engine {
         Engine::Postgres => said.contains("28P01"),
         Engine::MySql => said.contains("ERROR 1045"),
-        // The driver's words for a MARKER with no error behind it.
-        Engine::Oracle => said.contains("ORA-01017") && !said.contains("MARKER"),
+        // A refusal with no error behind it carries no code.
+        Engine::Oracle => said.contains("ORA-01017"),
     }
 }
 

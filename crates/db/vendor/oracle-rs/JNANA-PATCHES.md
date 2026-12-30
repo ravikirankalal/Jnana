@@ -438,3 +438,8 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
 54. **A fetch not sent after a break is `Error::Stopped`** (`connection.rs`
     `fetch_more`; `error.rs`). It was a made-up `ORA-01013`, told as the
     server's answer.
+55. **No ORA code the server didn't send** (`connection.rs` `unbound_check`,
+    `auth_rejection`; `messages/auth.rs`; `error.rs`). A bind with no value
+    is `Error::UnboundBind` (was a made-up `ORA-01008`); a sign-in refused
+    with no error behind it is `Error::SignInRefused` (was an
+    `AuthenticationFailed` that Jnana told as `ORA-01017`).

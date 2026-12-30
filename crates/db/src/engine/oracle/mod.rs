@@ -101,6 +101,16 @@ pub(crate) fn classify_connect_error(p: &crate::ConnectionProfile, msg: &str) ->
         if has("ora-01017") || has("ora-01005") || has("ora-01004") {
             return Some(auth(""));
         }
+        // Refused with no error: not told as a wrong password.
+        if has("refused the sign-in without saying why") {
+            return Some(ConnectError::new(
+                Stage::SignIn { user: p.user.clone() },
+                ConnectErrorKind::Other,
+                "The server refused the sign-in without saying why.",
+                "Check the user and the password; the database’s own log may say why.",
+                msg,
+            ));
+        }
         if has("ora-12514") || has("ora-12505") {
             let what = if p.engine_settings.oracle.connect_by == OracleConnectBy::Sid { "SID" } else { "service" };
             return Some(ConnectError::new(

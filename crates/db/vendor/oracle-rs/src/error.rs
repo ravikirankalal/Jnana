@@ -155,6 +155,16 @@ pub enum Error {
     #[error("invalid username or password")]
     InvalidCredentials,
 
+    /// jnana patch 55: the server refused the sign-in and sent no error
+    /// that says why (a MARKER with nothing behind it): no ORA code.
+    #[error("The server refused the sign-in without saying why.")]
+    SignInRefused,
+
+    /// jnana patch 55: a bind with no value, found before the statement is
+    /// sent. The driver's own words: the server never saw it.
+    #[error(":{name} has no value; nothing was sent.")]
+    UnboundBind { name: String },
+
     /// Unsupported verifier type
     #[error("unsupported verifier type: {0:#x}")]
     UnsupportedVerifierType(u32),

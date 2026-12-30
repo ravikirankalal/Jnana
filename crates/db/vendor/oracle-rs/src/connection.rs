@@ -109,10 +109,7 @@ fn logical_rowid(data: &[u8]) -> String {
 /// the call would never end (a typed `:name` in SQL that binds nothing).
 fn unbound_check(statement: &Statement, params: &[Value]) -> Result<()> {
     match statement.first_unbound(params.len()) {
-        Some(name) => Err(Error::OracleError {
-            code: 1008,
-            message: format!("ORA-01008: not all variables bound: :{name} has no value"),
-        }),
+        Some(name) => Err(Error::UnboundBind { name: name.to_string() }),
         None => Ok(()),
     }
 }
@@ -1627,10 +1624,11 @@ impl Connection {
     /// jnana patch 47: the error behind a MARKER during sign-in, as
     /// python-oracledb reads it: RESET both ways, then the error packet.
     async fn auth_rejection(&self, inner: &mut ConnectionInner, marker: &[u8]) -> Error {
-        let no_details = || Error::AuthenticationFailed("Server sent MARKER - authentication rejected".to_string());
         match inner.handle_marker_reset(marker).await {
-            Ok(packet) if packet.len() > PACKET_HEADER_SIZE => self.auth_error(&packet[PACKET_HEADER_SIZE..]).unwrap_or_else(no_details),
-            _ => no_details(),
+            Ok(packet) if packet.len() > PACKET_HEADER_SIZE => {
+                self.auth_error(&packet[PACKET_HEADER_SIZE..]).unwrap_or(Error::SignInRefused)
+            }
+            _ => Error::SignInRefused,
         }
     }
 

@@ -86,6 +86,8 @@ pub(crate) struct Sink<'a> {
     receiver_gone: bool,
     /// See [`Sink::set_cancelled`].
     cancelled: bool,
+    /// See [`Sink::set_not_sent`].
+    not_sent: bool,
     /// MySQL: the warnings the statement raised (its OK/EOF packets' count).
     warnings: u32,
     /// What the driver has to say about a statement that ran (Oracle: a
@@ -160,6 +162,7 @@ impl<'a> Sink<'a> {
             first_rows_after: None,
             receiver_gone: false,
             cancelled: false,
+            not_sent: false,
             warnings: 0,
             note: None,
             more: Vec::new(),
@@ -239,6 +242,16 @@ impl<'a> Sink<'a> {
     /// Whether Jnana stopped it, in its first result or a later one.
     pub fn cancelled(&self) -> bool {
         self.cancelled || self.more.iter().any(|m| matches!(m, MoreResult::Cancelled(_)))
+    }
+
+    /// The driver refused the statement before sending it: it is told as
+    /// not sent ([`crate::ErrorKind::Refused`]).
+    pub fn set_not_sent(&mut self) {
+        self.not_sent = true;
+    }
+
+    pub fn not_sent(&self) -> bool {
+        self.not_sent
     }
 
     /// The result sets after the first one.

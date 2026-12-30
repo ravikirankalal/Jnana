@@ -1398,6 +1398,7 @@ impl UserSession {
                     (StreamOutcome::Unknown(e), Some(ErrorKind::OutcomeUnknown))
                 }
             }
+            StreamOutcome::Error(e) if sink.not_sent() => (StreamOutcome::Error(e), Some(ErrorKind::Refused)),
             StreamOutcome::Error(e) if own_cancel => (StreamOutcome::Error(e), Some(ErrorKind::Cancelled)),
             StreamOutcome::Error(e) => (StreamOutcome::Error(e), Some(ErrorKind::Server)),
             StreamOutcome::Unknown(e) => (StreamOutcome::Unknown(e), Some(ErrorKind::OutcomeUnknown)),

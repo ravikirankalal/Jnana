@@ -460,7 +460,8 @@ impl AuthMessage {
             msg_type = buf.read_u8()?;
         }
         if msg_type == MessageType::Error as u8 {
-            return Err(Error::AuthenticationFailed("Server returned error".to_string()));
+            // jnana patch 55.
+            return Err(Error::SignInRefused);
         }
 
         // Parse return parameters

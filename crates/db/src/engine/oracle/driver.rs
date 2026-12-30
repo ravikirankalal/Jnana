@@ -189,13 +189,9 @@ pub(crate) fn describe_error(e: &oracle_rs::Error) -> String {
         oracle_rs::Error::ConnectionRefused { error_code: Some(code), .. } => {
             format!("ORA-{code:05}: the listener refused the connection.")
         }
-        // A wrong password: with a large SDU the server answers the second
-        // logon phase with a MARKER, which the driver reports without the
-        // code. Say it as Oracle would, so the connect dialog offers the fix.
-        oracle_rs::Error::InvalidCredentials => "ORA-01017: invalid username/password; logon denied".to_string(),
-        oracle_rs::Error::AuthenticationFailed(detail) => {
-            format!("ORA-01017: invalid username/password; logon denied ({detail})")
-        }
+        // The sign-in failed in the driver, with no error of the server's:
+        // no ORA code is put to it.
+        oracle_rs::Error::AuthenticationFailed(detail) => format!("The sign-in didn't complete: {detail}."),
         oracle_rs::Error::ConnectionTimeout(limit) => format!(
             "Connecting timed out after {} s: the server did not complete the connection in time. It may be unreachable or overloaded.",
             limit.as_secs()
@@ -578,7 +574,12 @@ FROM dual";
             }
             match self.session.execute(stmt, &values).await {
                 Ok(r) => r,
-                Err(e) => return Ok(Exec::Error(describe_error(&e))),
+                Err(e) => {
+                    if matches!(e, oracle_rs::Error::UnboundBind { .. }) {
+                        sink.set_not_sent();
+                    }
+                    return Ok(Exec::Error(describe_error(&e)));
+                }
             }
         };
         if result.columns.is_empty() {
@@ -1053,15 +1054,22 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_logon_reads_as_ora_01017() {
+    fn a_refusal_with_no_reason_is_given_no_ora_code() {
         let p = ConnectionProfile::new(crate::Engine::Oracle);
-        for e in [
-            oracle_rs::Error::InvalidCredentials,
-            oracle_rs::Error::AuthenticationFailed("Server sent MARKER - authentication rejected".into()),
-        ] {
-            let msg = describe_error(&e);
-            assert!(msg.starts_with("ORA-01017"), "{msg}");
-            assert_eq!(crate::connect::classify(&p, &msg).kind, crate::ConnectErrorKind::AuthFailed);
-        }
+        let msg = describe_error(&oracle_rs::Error::SignInRefused);
+        assert_eq!(msg, "The server refused the sign-in without saying why.");
+        let told = crate::connect::classify(&p, &msg);
+        assert_eq!(told.kind, crate::ConnectErrorKind::Other);
+        assert_eq!(told.title, msg);
+        // The server's own refusal keeps its code and words.
+        let said = describe_error(&oracle_rs::Error::oracle(1017, "invalid credential or not authorized; logon denied"));
+        assert!(said.starts_with("ORA-01017"), "{said}");
+        assert_eq!(crate::connect::classify(&p, &said).kind, crate::ConnectErrorKind::AuthFailed);
+    }
+
+    #[test]
+    fn an_unfilled_bind_is_told_in_jnanas_words() {
+        let msg = describe_error(&oracle_rs::Error::UnboundBind { name: "NAME".into() });
+        assert_eq!(msg, ":NAME has no value; nothing was sent.");
     }
 }

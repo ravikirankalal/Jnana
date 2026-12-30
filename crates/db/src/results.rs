@@ -286,8 +286,9 @@ pub enum ErrorKind {
     /// The link dropped while the statement ran: it may or may not have
     /// taken effect ([`Outcome::Unknown`]).
     OutcomeUnknown,
-    /// The gate refused it right before it was sent (the session changed
-    /// since the run was checked); nothing was sent.
+    /// Refused right before it was sent, by the gate (the session changed
+    /// since the run was checked) or by the driver (a bind with no value);
+    /// nothing was sent.
     Refused,
     /// A cancel no server worded: Jnana stopped the statement itself,
     /// between two calls, or the server answered an interrupted statement as

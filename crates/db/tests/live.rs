@@ -2359,7 +2359,8 @@ fn live_mysql_a_failed_statement_that_commits_is_told() {
 /// Live 9 Dec: `SELECT note::varchar2(10) FROM …` on Oracle ran for 120 s
 /// until stopped: `:varchar2` was taken for a bind with no value, and the
 /// server waited for it. Neither a `::` cast nor a typed `:name` with no
-/// value may wait: Oracle's own error, or ORA-01008 naming the bind, at once.
+/// value may wait: Oracle's own error, or Jnana's refusal naming the bind,
+/// at once.
 #[test]
 fn live_oracle_unbound_binds_fail_fast() {
     if !enabled() || !oracle_up() {
@@ -2380,7 +2381,7 @@ fn live_oracle_unbound_binds_fail_fast() {
         let started = std::time::Instant::now();
         let r = one(&conn, "SELECT :name FROM dual", 10).await;
         fast(started, "an unbound :name");
-        assert!(error(&r).contains("ORA-01008") && error(&r).contains(":NAME has no value"), "{r:?}");
+        assert_eq!(error(&r), ":NAME has no value; nothing was sent.", "{r:?}");
         let r = one(&conn, "UPDATE jnana_nothing SET a = :a WHERE 1 = 0", 10).await;
         assert!(error(&r).contains(":A has no value"), "{r:?}");
         // The session is fine afterwards; sent as typed: no `sent`.
