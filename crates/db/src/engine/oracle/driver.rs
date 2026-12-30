@@ -806,6 +806,10 @@ impl crate::engine::SessionDriver for OraSession {
         self.session.is_closed()
     }
 
+    fn cut_why(&self) -> Option<String> {
+        OraSession::cut_why(self)
+    }
+
     fn peer_closed(&self) -> Option<bool> {
         // A cut connection is gone, TLS or not: the idle watch marks it lost.
         if self.session.is_closed() {

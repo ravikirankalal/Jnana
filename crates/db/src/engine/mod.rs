@@ -349,6 +349,11 @@ pub(crate) trait SessionDriver: Send + Sync {
     fn is_cut(&self) -> bool {
         false
     }
+
+    /// Why the driver itself gave the connection up, when it did.
+    fn cut_why(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Engine {
