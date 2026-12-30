@@ -36,6 +36,29 @@ const PASSWORDS_POLL: Duration = Duration::from_millis(50);
 /// Who asks for a connect. A secret a server refused is sent again only for
 /// the person ([`jnana_db::send_again`]), so every caller says which it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `ByPerson` lifts the guard on a refused secret and lets an SSH tunnel ask,
+/// so only the person's own click or key may reach it. A type no other caller
+/// could make is not what holds this; these call sites are. Add yours here:
+///
+/// | Passes `ByPerson` | Reached from |
+/// | --- | --- |
+/// | `password_prompt::ask` (tunnel refused) | Enter password… buttons and menu items (header, status bar, panels, start page, palette, form, terminal); `Workspace::open_connection`, the person's way in |
+/// | `ssh_asks::again` | a card's answer, its Answer… / Try again button, the palette's row |
+/// | `connect_box` Try again | the box's button |
+/// | `connect_pressed` | `Workspace::pressed_to_open`: start page, panel, switcher, tab, New terminal, Reopen |
+/// | `Workspace::reconnect_now` | Retry, Reconnect, Connect buttons; the Restore card's buttons |
+/// | `QueryTab::reconnect` (`lease.rs`) | Reconnect buttons of the strip and Activity, a table's Try again |
+/// | `run.rs` | the person's own run (`run_by` none, not a table read) |
+/// | schema tabs' `connect` | their Connect button |
+/// | explorer | its Try again and Reconnect buttons |
+/// | dialog | Save and connect |
+/// | `Discovery::try_again` (lifts the guard) | a found row's Try again |
+/// | debug automation `connect` | only with `as_person: true` |
+///
+/// Agents' paths (`open_terminal`, resume, their runs, their reconnect) pass
+/// `ByItself`, and open through `Workspace::open_connection_unasked`, which
+/// never asks (`password_prompt::waits_for_the_user`).
 pub enum Asked {
     /// The person's own Connect, Try again or Reconnect.
     ByPerson,

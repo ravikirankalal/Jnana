@@ -200,6 +200,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalTab>> {
         ConnectionRegistry::global(cx).read(cx).profile(connection)?;
+        // One that waits for the user gets no terminal: nothing is asked or
+        // sent in their name (`open_terminal` says so to the agent).
+        if self.conns.position(connection).is_none() && jnana_connections::password_prompt::waits_for_the_user(connection, cx) {
+            return None;
+        }
         // QA Run 11b: an agent never moves the user's view: its terminal
         // opens behind, the front connection and tab stay, unless the call
         // asked for focus.
@@ -207,7 +212,7 @@ impl Workspace {
         // A terminal opened behind leaves the first page where it is.
         let page = self.start_page.clone();
         if self.conns.position(connection).is_none() {
-            self.open_connection(connection, window, cx);
+            self.open_connection_unasked(connection, window, cx);
         } else if focus {
             self.conns.activate(connection);
             self.bring_forward(connection, cx);

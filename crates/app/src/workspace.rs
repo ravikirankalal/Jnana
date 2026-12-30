@@ -1106,8 +1106,21 @@ impl Workspace {
 
     /// Brings the connection's tab forward, opening it (on its scratch tab)
     /// and connecting when it is not open yet.
+    ///
+    /// The person's way in: it may ask for a password, and that press may
+    /// send a refused SSH one again. An agent's is
+    /// [`Self::open_connection_unasked`].
     pub fn open_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.arriving(window, cx, |this, window, cx| this.open_connection_now(id, window, cx));
+    }
+
+    /// [`Self::open_connection`] for an agent (and the debug automation): one
+    /// that waits for the user is left alone, so nothing is asked, pressed or
+    /// sent in their name.
+    pub(crate) fn open_connection_unasked(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !jnana_connections::password_prompt::waits_for_the_user(id, cx) {
+            self.open_connection(id, window, cx);
+        }
     }
 
     fn open_connection_now(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {

@@ -148,7 +148,8 @@ impl Case<'_> {
     }
 
     fn connect(&mut self) -> Step<Value> {
-        self.call("connect", json!({ "connection": NAME }))
+        // Standing for the person: the tunnel may ask.
+        self.call("connect", json!({ "connection": NAME, "as_person": true }))
     }
 
     fn connected(&mut self) -> Step {

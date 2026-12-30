@@ -42,6 +42,14 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // 14i: one agent per connection.
     cx.update(|cx| crate::agents::check_hold(client, profile.id, cx))?;
+    // Its password, or a secret its SSH host refused, is the person's to
+    // give: nothing is opened, sent or asked for an agent.
+    if cx.update(|cx| jnana_connections::password_prompt::waits_for_the_user(profile.id, cx)) {
+        return Err(crate::agents::asks::needs_error(
+            "password",
+            format!("{} waits for the user: they connect it in Jnana. Nothing was sent.", profile.name),
+        ));
+    }
     // How long to wait for the connection to open.
     let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
     // The terminal's session opens with the agent's access as it is now.

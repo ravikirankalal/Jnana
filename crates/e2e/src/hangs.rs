@@ -128,16 +128,16 @@ fn connect(ctx: &mut Ctx) -> Step {
     close_connection(ctx)?;
     ctx.step("connect while frozen")?;
     frozen(ctx, |ctx| {
-        let out = ctx.call_within("connect", json!({ "connection": id }), LIMIT)?;
+        let out = ctx.call_within("connect", json!({ "connection": id, "as_person": true }), LIMIT)?;
         Ok(format!("status={} error={} timed_out={}", out["status"], out["error"], out["timed_out"]))
     })?;
     // `connect` on a failed connection is its "Try again". The attempt made
     // while frozen may still be under way, and end in its timeout during this
     // call: then it is pressed once more, as a person would.
     ctx.step("it connects once woken")?;
-    let mut out = ctx.call_within("connect", json!({ "connection": id }), LIMIT)?;
+    let mut out = ctx.call_within("connect", json!({ "connection": id, "as_person": true }), LIMIT)?;
     if out["status"] == "failed" {
-        out = ctx.call_within("connect", json!({ "connection": id }), LIMIT)?;
+        out = ctx.call_within("connect", json!({ "connection": id, "as_person": true }), LIMIT)?;
     }
     expect(out["status"] == "connected", "connected", &out)
 }

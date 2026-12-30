@@ -41,7 +41,9 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
     };
     // An SSH question's card is the person's alone to answer: nothing that
     // presses, clicks or types works while one is up.
-    if matches!(tool, "press" | "click" | "type_text" | "dispatch_action" | "menu_pick")
+    let presses = matches!(tool, "press" | "click" | "type_text" | "dispatch_action" | "menu_pick" | "palette_pick" | "grid_action" | "terminal_send")
+        || tool == "connect" && as_person(args);
+    if presses
         && cx.update(|cx| jnana_connections::SshAsks::try_global(cx).is_some_and(|asks| asks.read(cx).card_is_open()))
     {
         return Err("An SSH question is open in Jnana. Only the person at the computer can answer it.".into());
@@ -492,16 +494,36 @@ fn add_connection(args: &Value, cx: &mut AsyncApp) -> Res {
     }
 }
 
+/// Whether the caller said this connect stands for the person's own press.
+fn as_person(args: &Value) -> bool {
+    args.get("as_person").and_then(Value::as_bool).unwrap_or(false)
+}
+
 async fn connect(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let ws = workspace(t, cx)?;
     let arg = required(args, "connection")?.to_string();
     let id = cx.update(|cx| resolve_connection(&arg, cx))?;
     let had_failed = cx.update(|cx| matches!(ConnectionRegistry::global(cx).read(cx).status(id), ConnStatus::Failed(_)));
-    in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.open_connection(id, window, cx)))?;
+    if !as_person(args) && cx.update(|cx| jnana_connections::password_prompt::waits_for_the_user(id, cx)) {
+        return Ok(json!({ "connection": id.to_string(), "status": "waits_for_user" }));
+    }
+    // A refused secret is sent again, and a tunnel may ask, only for a press
+    // the caller says is the person's.
+    let asked = if as_person(args) { jnana_connections::Asked::ByPerson } else { jnana_connections::Asked::ByItself };
+    in_window(t, cx, |window, cx| {
+        ws.update(cx, |w, cx| {
+            if asked == jnana_connections::Asked::ByPerson {
+                w.pressed_to_open(id, cx);
+                w.open_connection(id, window, cx);
+            } else {
+                w.open_connection_unasked(id, window, cx);
+            }
+        })
+    })?;
     // Opening keeps a failed connection as it is, for its "Try again": this
     // call asked to connect, so it presses that.
     if had_failed {
-        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByPerson, cx)));
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, asked, cx)));
     }
     let started = Instant::now();
     let mut nudged = false;
@@ -537,6 +559,9 @@ async fn new_terminal(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
         None => cx.update(|cx| ws.read(cx).front_connection()).ok_or("no connection in front; pass \"connection\"")?,
     };
     let before: Vec<u64> = cx.update(|cx| ws.read(cx).terminals_of(connection).iter().map(|t| t.entity_id().as_u64()).collect());
+    if cx.update(|cx| jnana_connections::password_prompt::waits_for_the_user(connection, cx)) {
+        return Err("The connection waits for the user: they connect it in Jnana (connect with as_person: true stands for them).".into());
+    }
     in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.open_terminal(Some(connection), window, cx)))?;
     let tab = cx
         .update(|cx| ws.read(cx).terminals_of(connection).into_iter().find(|t| !before.contains(&t.entity_id().as_u64())))

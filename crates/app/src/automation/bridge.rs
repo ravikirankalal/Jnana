@@ -169,10 +169,13 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "connect",
-            "description": "Opens the connection's tab and connects (a connection that had failed is tried again, as its Try again does); waits until Connected or Failed (30 s). Returns its status.",
+            "description": "Opens the connection's tab and connects (a connection that had failed is tried again); waits until Connected or Failed (30 s). Returns its status, or waits_for_user when only the person can open it. as_person: true makes it stand for the person's own press: a refused secret is sent again and an SSH tunnel may ask.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "connection": { "type": "string", "description": "Connection id or name." } },
+                "properties": {
+                    "connection": { "type": "string", "description": "Connection id or name." },
+                    "as_person": { "type": "boolean", "description": "Stands for the person's press (default false)." },
+                },
                 "required": ["connection"],
             },
         }),

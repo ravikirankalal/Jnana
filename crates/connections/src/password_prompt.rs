@@ -65,6 +65,15 @@ pub fn refused_by_tunnel(id: Uuid, cx: &App) -> bool {
     ["refused the sign-in", "asks for more than Jnana", "passphrase for the key"].iter().any(|words| error.contains(words))
 }
 
+/// Whether only the person can open connection `id` now: its password is
+/// theirs to give, or its SSH tunnel refused one. What opens a connection for
+/// an agent asks this first and, if so, says it waits for them: it never
+/// reaches [`ask_password`] or [`enter_password`], which connect as the
+/// person's own press.
+pub fn waits_for_the_user(id: Uuid, cx: &App) -> bool {
+    needs_password(id, cx) || refused_by_tunnel(id, cx)
+}
+
 type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 struct PasswordPrompt {
