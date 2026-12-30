@@ -1761,7 +1761,7 @@ fn commit_words(engine: Engine, verdict: CommitVerdict, error: &str) -> String {
 /// Why a session whose wait a cancel ended was lost: by whose.
 fn cancelled_end(run: Option<&Arc<crate::run::RunShared>>) -> session::SessionEnd {
     match run.and_then(|r| r.ended_by()) {
-        Some(crate::CancelledBy::Agent(agent)) => session::SessionEnd::AgentStop(agent),
+        Some(crate::CancelledBy::Agent(agent)) => session::SessionEnd::AgentStop(agent.to_string()),
         _ => session::SessionEnd::Stop,
     }
 }

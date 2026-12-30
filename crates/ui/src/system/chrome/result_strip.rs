@@ -439,7 +439,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_narrow_row_keeps_a_tabs_width_and_every_command(cx: &mut TestAppContext) {
         let window = harness::mount_sized(cx, 320., 100., |_, _| {
-            ResultStrip::named("out", 1, |_, _| {})
+            ResultStrip::named("out", 1, |_, _, _| {})
                 .item(ResultItem::new(1, "Refunds by region and month").rows(500))
                 .trailing(div().id("commands").test_support().w(gpui_kit::px(200.)).h(gpui_kit::px(20.)))
                 .into_any_element()
