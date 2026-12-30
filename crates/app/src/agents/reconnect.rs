@@ -121,7 +121,9 @@ fn cancel_connection_open(id: Uuid, cx: &mut App) -> bool {
         if r.cancel_connect(id, cx) {
             return false;
         }
-        let landed = r.status(id) == ConnStatus::Connected;
+        // Not where something is open on it by now: the person got there
+        // first, and it stays.
+        let landed = r.status(id) == ConnStatus::Connected && !r.any_txn(id);
         if landed {
             r.disconnect(id, cx);
         }

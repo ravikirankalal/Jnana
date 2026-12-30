@@ -150,6 +150,58 @@ fn the_agent_is_told_when_a_time_limit_leaves_its_statement_running(cx: &mut Tes
     assert!(tab.read_with(cx, |t, _| t.is_running()), "it runs on");
 }
 
+/// The person types `sql` in the agent's terminal and runs it, then the agent
+/// closes that terminal with force.
+fn person_runs_then_agent_force_closes(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, sql: &str) -> Value {
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit(sql, window, cx)));
+    pump(ui, cx, |_| !sent.borrow().is_empty());
+    let title = tab.read_with(cx, |t, _| t.title().to_string());
+    let close = call(ui, cx, "close_terminal", json!({ "terminal": title, "force": true }));
+    let answer = answer(ui, cx, close);
+    let front = ui.workspace.read_with(cx, |ws, _| ws.front_terminal());
+    assert_eq!(front.as_ref(), Some(tab), "the terminal is still there: {answer}");
+    answer
+}
+
+#[gpui_kit::test]
+fn an_agent_cannot_force_close_over_the_persons_running_statement(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let answer = person_runs_then_agent_force_closes(&ui, cx, &tab, &sent, "select 1;");
+    let said = answer.to_string();
+    assert!(said.contains("a statement the user ran is still running there") && said.contains("only the user"), "{said}");
+    assert!(tab.read_with(cx, |t, _| t.is_running()), "and runs on");
+}
+
+#[gpui_kit::test]
+fn an_agent_cannot_force_close_over_the_persons_open_change(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(move |sql: &str| {
+                seen.borrow_mut().push(sql.to_string());
+                Some(Gated::Ran(StatementResult {
+                    sql: sql.to_string(),
+                    outcome: Outcome::Affected(1),
+                    elapsed: Duration::from_millis(1),
+                    error_kind: None,
+                    note: None,
+                    kind: StatementKind::Write,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }));
+            t.simulate_txn_open(true);
+        })
+    });
+    let answer = person_runs_then_agent_force_closes(&ui, cx, &tab, &sent, WRITE);
+    let said = answer.to_string();
+    assert!(said.contains("holds the user's own changes"), "{said}");
+    assert!(tab.read_with(cx, |t, _| t.persons_change_open()), "the change is still there");
+}
+
 /// The server answers every statement, and a stop arrives after it ran the
 /// next one, before its answer is taken.
 fn answers_before_the_stop(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, outcome: fn() -> Outcome) {

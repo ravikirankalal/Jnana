@@ -868,6 +868,26 @@ impl TerminalTab {
         self.running.is_some()
     }
 
+    /// Whether a statement of the person's (not an agent's) is under way
+    /// here: at the server, waiting for one that isn't answering, or still
+    /// to be sent behind the one running.
+    pub fn persons_run_under_way(&self) -> bool {
+        let Some(running) = &self.running else { return false };
+        self.blocks.iter().any(|b| b.id == running.block && b.run_by != block::RunBy::Agent)
+            || self.rest.iter().any(|p| p.run_by != block::RunBy::Agent)
+    }
+
+    /// Whether the open transaction holds a change the person made.
+    pub fn persons_change_open(&self) -> bool {
+        // A simulated terminal (headless tests) has no session to say: any
+        // block of the person's in its open transaction.
+        #[cfg(any(test, feature = "test-support"))]
+        if self.simulated.is_some() {
+            return self.simulated_txn_open && self.blocks.iter().any(|b| b.run_by != block::RunBy::Agent);
+        }
+        self.session().is_some_and(|s| s.persons_change_open())
+    }
+
     /// What the running statement's block says since its time limit passed
     /// with the statement left running, if it did.
     pub fn past_limit(&self) -> Option<Arc<str>> {
