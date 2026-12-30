@@ -472,21 +472,38 @@ impl ControlLane {
             }
         }
         let started = Instant::now();
-        if !still() {
-            return Err(CancelError::NotRunning);
-        }
-        let (r, dead) = match conn.as_mut() {
-            Some(c) => match tokio::time::timeout(LANE_IO, c.execute(&sql)).await {
+        let oracle = matches!(target, Target::OracleSidSerial(..));
+        let mut tries = 0u32;
+        let (r, dead) = loop {
+            // Asked before every try: a cancel names only its session, and
+            // would stop the next statement.
+            if !still() {
+                if tries > 0 {
+                    let ended = format!("the statement ended before the server took it ({tries} tries)");
+                    tracer.record(Origin::Internal, &sql, started, Ok(ended));
+                }
+                return Err(CancelError::NotRunning);
+            }
+            let Some(c) = conn.as_mut() else { break (Err("The control session is not open.".into()), false) };
+            tries += 1;
+            match tokio::time::timeout(LANE_IO, c.execute(&sql)).await {
+                // Oracle behind a dispatcher: see `cancel_refused_for_now`.
+                Ok(Err(e))
+                    if oracle
+                        && crate::engine::oracle::cancel_refused_for_now(&e)
+                        && started.elapsed() < crate::engine::oracle::CANCEL_AGAIN_FOR =>
+                {
+                    tokio::time::sleep(crate::engine::oracle::CANCEL_AGAIN_AFTER).await;
+                }
                 // A refusal on a healthy lane keeps it; a dead one is dropped.
                 Ok(Err(e)) => {
                     let alive = matches!(tokio::time::timeout(LANE_IO, c.ping()).await, Ok(true));
-                    (Err(e), !alive)
+                    break (Err(e), !alive);
                 }
-                Ok(r) => (r, false),
+                Ok(r) => break (r, false),
                 // Mid-exchange: never reused.
-                Err(_) => (Err(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())), true),
-            },
-            None => (Err("The control session is not open.".into()), false),
+                Err(_) => break (Err(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())), true),
+            }
         };
         if dead {
             conn.take();
@@ -496,7 +513,11 @@ impl ControlLane {
             Origin::Internal,
             &sql,
             started,
-            r.clone().map(|signalled| if signalled { "cancel requested" } else { "nothing to cancel" }.into()),
+            r.clone().map(|signalled| match (signalled, tries) {
+                (false, _) => "nothing to cancel".into(),
+                (true, 1) => "cancel requested".into(),
+                (true, n) => format!("cancel requested (sent {n} times)"),
+            }),
         );
         let r = r.map_err(|e| match target {
             Target::OracleSidSerial(..) => crate::engine::oracle::cancel_refused(&e),

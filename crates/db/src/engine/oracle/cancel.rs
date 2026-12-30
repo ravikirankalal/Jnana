@@ -4,6 +4,8 @@
 //! Not here: the lane itself and when a cancel is possible (`crate::control`,
 //! the parent's `cancel_precheck`); the TNS break (`crate::control`).
 
+use std::time::Duration;
+
 /// What the lookup's row says where the control session can't see the
 /// session's instance.
 const ELSEWHERE: &str = "elsewhere";
@@ -58,10 +60,23 @@ pub(crate) fn cancel_statement(sid_serial: &str) -> String {
     format!("ALTER SYSTEM CANCEL SQL '{sid_serial}'")
 }
 
-/// The server's refusal of the cancel, in words where it is one of those that
-/// say the session isn't the one named.
+/// How long a cancel the server won't take yet is tried again, and how far
+/// apart.
+pub(crate) const CANCEL_AGAIN_FOR: Duration = Duration::from_secs(1);
+pub(crate) const CANCEL_AGAIN_AFTER: Duration = Duration::from_millis(5);
+
+/// ORA-00029, "session is not a user session": behind a dispatcher a session
+/// is one only while a shared server works on it, so the same cancel is taken
+/// a few tries later.
+pub(crate) fn cancel_refused_for_now(said: &str) -> bool {
+    said.contains("ORA-00029")
+}
+
+/// The server's refusal of the cancel, in words where it is one Jnana knows.
 pub(crate) fn cancel_refused(said: &str) -> String {
-    if ["ORA-00029", "ORA-00030", "ORA-00026"].iter().any(|code| said.contains(code)) {
+    if cancel_refused_for_now(said) {
+        format!("Oracle didn’t take the cancel, tried for a second ({said})")
+    } else if ["ORA-00030", "ORA-00026"].iter().any(|code| said.contains(code)) {
         format!("Oracle refused to cancel: it doesn’t take the session’s number as this session’s ({said})")
     } else {
         said.to_string()

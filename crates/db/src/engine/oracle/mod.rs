@@ -4,7 +4,10 @@
 
 pub(crate) mod alter;
 mod cancel;
-pub(crate) use cancel::{SessionNow, cancel_refused, cancel_statement, session_lookups, session_now};
+pub(crate) use cancel::{
+    CANCEL_AGAIN_AFTER, CANCEL_AGAIN_FOR, SessionNow, cancel_refused, cancel_refused_for_now, cancel_statement, session_lookups,
+    session_now,
+};
 pub(crate) mod catalog;
 pub(crate) mod dialect;
 pub(crate) mod driver;
