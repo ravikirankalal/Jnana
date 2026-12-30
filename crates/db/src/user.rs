@@ -1315,7 +1315,7 @@ impl UserSession {
                 Some(Gone::Unanswered) => Some("Whether the earlier changes were committed is unknown.".to_string()),
                 None if silent && commits_itself => {
                     self.ask_once_answered(stopped_statement(e));
-                    Some("Your earlier changes may still be open here: COMMIT would save them, ROLLBACK would undo them.".to_string())
+                    Some("Your earlier changes may still be open here, or already saved by this statement: Jnana asks the server once it answers.".to_string())
                 }
                 None => None,
             };

@@ -281,13 +281,30 @@ async fn ran(session: &Arc<jnana_db::UserSession>, sql: &str) -> Vec<jnana_db::S
     drop(handle);
     match ran {
         Gated::Ran(results) => results,
+        Gated::NeedsConfirmation(c) => {
+            let (handle, done) = session.start_script(sql, 10, RunRequest::with_token(Some(c.token)));
+            let again = within(30, sql, done).await.expect("the run ran");
+            drop(handle);
+            match again {
+                Gated::Ran(results) => results,
+                other => panic!("{sql}: {other:?}"),
+            }
+        }
         other => panic!("{sql}: {other:?}"),
     }
 }
 
+/// The first session, held as a tab holds it.
+async fn held(conn: &Connection) -> Arc<jnana_db::UserSession> {
+    let lease = conn.acquire(jnana_db::Borrower(1)).await.expect("the tab's session");
+    let session = (*lease).clone();
+    std::mem::forget(lease);
+    session
+}
+
 /// A session of `conn` with a fresh table and one row inserted, not committed.
 async fn with_a_change(conn: &Connection) -> Arc<jnana_db::UserSession> {
-    let s1 = conn.sessions().remove(0);
+    let s1 = held(conn).await;
     ran(&s1, "DROP TABLE jnana_tt_silent").await;
     ran(&s1, "CREATE TABLE jnana_tt_silent (id int)").await;
     if let Some(t) = s1.snapshot().txn {
@@ -319,7 +336,7 @@ async fn a_change_outlives_25_s_of_silence(engine: Engine) {
 async fn a_session_with_nothing_open_is_given_up(engine: Engine) {
     let (ice, p, _) = silent_relay(engine).await;
     let conn = open(p).await;
-    let s1 = conn.sessions().remove(0);
+    let s1 = held(&conn).await;
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(16)).await;
     assert_eq!(s1.snapshot().link, jnana_db::Link::Lost, "{engine:?}");
@@ -396,7 +413,7 @@ fn stop_and_disconnect_end_a_wait_on_a_silent_server() {
 async fn a_run_pressed_in_the_silence_reconnects(engine: Engine) {
     let (ice, p, _) = silent_relay(engine).await;
     let conn = open(p).await;
-    let s1 = conn.sessions().remove(0);
+    let s1 = held(&conn).await;
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(4)).await;
     let ping = if engine == Engine::Oracle { "SELECT 1 FROM dual" } else { "SELECT 1" };
@@ -510,7 +527,7 @@ fn a_failed_statement_then_silence_keeps_the_change_on_mysql() {
     run(async {
         let (ice, p, direct) = silent_relay(Engine::MySql).await;
         let conn = open(p).await;
-        let s1 = conn.sessions().remove(0);
+        let s1 = held(&conn).await;
         ran(&s1, "DROP TABLE jnana_tt_dup").await;
         ran(&s1, "CREATE TABLE jnana_tt_dup (id int PRIMARY KEY)").await;
         ran(&s1, "INSERT INTO jnana_tt_dup VALUES (1)").await;
@@ -574,13 +591,16 @@ fn a_failed_alter_then_silence_is_settled_once_the_server_answers_on_mysql() {
     run(async {
         let (ice, p, _) = silent_relay(Engine::MySql).await;
         let conn = open(p).await;
-        let s1 = conn.sessions().remove(0);
+        let s1 = held(&conn).await;
         ran(&s1, "DROP TABLE jnana_tt_dup").await;
         ran(&s1, "CREATE TABLE jnana_tt_dup (id int PRIMARY KEY)").await;
         ran(&s1, "INSERT INTO jnana_tt_dup VALUES (1)").await;
         assert!(s1.snapshot().txn.is_some());
         *ice.after.lock() = Some("Duplicate column");
-        let (handle, done) = s1.start_script("ALTER TABLE jnana_tt_dup ADD id int", 0, RunRequest::default());
+        let alter = "ALTER TABLE jnana_tt_dup ADD id int";
+        let (_asked, asks) = s1.start_script(alter, 0, RunRequest::default());
+        let Gated::NeedsConfirmation(c) = asks.await.expect("the run ran") else { panic!("asks first") };
+        let (handle, done) = s1.start_script(alter, 0, RunRequest::with_token(Some(c.token)));
         tokio::time::sleep(Duration::from_secs(12)).await;
         let ran_it = within(30, "the run ends", done).await.expect("the run ran");
         drop(handle);
