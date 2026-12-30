@@ -34,6 +34,7 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
             (format!("{host} refused the sign-in."), "Check the user and the key or password for this host.")
         }
         "Waits for you" => (format!("{host} waits for your answer."), "Only you can give it, in Jnana."),
+        "Stopped waiting" => (format!("{host} stopped waiting for your answer."), "Try again, and answer before the server gives up."),
         "Cancelled" => (format!("Signing in to {host} was cancelled."), "Try again asks again."),
         "Program failed" => (format!("The program for {host} didn’t open the way."), "Its own words say why."),
         "Name not allowed" => ("That host or user name can’t be used.".to_string(), "Check the name on the SSH page."),
@@ -56,7 +57,7 @@ pub fn ssh_reason(message: &str) -> &'static str {
     if has("Connect again once they have answered") {
         "Waits for you"
     } else if has("stopped waiting for your answer") {
-        "No answer"
+        "Stopped waiting"
     } else if has("was cancelled") || has("was not trusted") || has("was not allowed") {
         "Cancelled"
     } else if has("Jnana won’t pass on") || has("can’t be passed to the program") {

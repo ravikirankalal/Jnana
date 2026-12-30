@@ -273,8 +273,32 @@ pub(super) type Keep = Box<dyn FnOnce(&SshAnswer) -> Result<(), String> + Send>;
 
 struct Entry {
     info: SshWaiting,
-    reply: Option<oneshot::Sender<SshAnswer>>,
+    /// The connects holding a server open for the answer, each under a
+    /// number of its own; none: the question is parked.
+    replies: Vec<(u64, oneshot::Sender<SshAnswer>)>,
     keep: Option<Keep>,
+}
+
+impl Entry {
+    /// Gives `answer` to every connect that waits; `false` when none was left
+    /// to take it.
+    fn send(replies: Vec<(u64, oneshot::Sender<SshAnswer>)>, answer: &SshAnswer) -> bool {
+        replies.into_iter().fold(false, |sent, (_, reply)| reply.send(answer.clone()).is_ok() || sent)
+    }
+}
+
+/// Whether two connects may wait for one answer: not a server's own prompts,
+/// whose codes are each connection's own.
+fn shared(question: &SshQuestion) -> bool {
+    !matches!(question, SshQuestion::ServerAsks { .. })
+}
+
+/// The server and key a new-server question is about.
+fn server_key(question: &SshQuestion) -> Option<(&str, u16, &str)> {
+    match question {
+        SshQuestion::NewServer { server, fingerprint, .. } => Some((&server.host, server.port, fingerprint)),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -302,23 +326,36 @@ pub fn ssh_waiting_changes() -> watch::Receiver<u64> {
 
 /// The person's answer to question `id`.
 pub fn answer_ssh(id: u64, answer: SshAnswer) -> Result<SshAnswered, SshAnswerError> {
-    let entry = {
+    let (entry, others) = {
         let mut desk = DESK.lock();
         let at = desk.waiting.iter().position(|e| e.info.id == id).ok_or(SshAnswerError::Gone)?;
-        desk.waiting.remove(at)
+        let entry = desk.waiting.remove(at);
+        // A key that is trusted is trusted for every connection that waits
+        // to hear about it.
+        let mut others = Vec::new();
+        if matches!(answer, SshAnswer::Trust | SshAnswer::Once)
+            && let Some(key) = server_key(&entry.info.question)
+        {
+            while let Some(at) = desk.waiting.iter().position(|e| !e.info.stopped && server_key(&e.info.question) == Some(key)) {
+                others.push(desk.waiting.remove(at));
+            }
+        }
+        (entry, others)
     };
     changed();
-    match entry.reply {
-        Some(reply) => reply.send(answer).map(|()| SshAnswered::Sent).map_err(|_| SshAnswerError::Gone),
-        None => {
-            if answer != SshAnswer::Cancel
-                && let Some(keep) = entry.keep
-            {
-                keep(&answer).map_err(SshAnswerError::Failed)?;
-            }
-            Ok(SshAnswered::ConnectAgain)
-        }
+    // Those are told "once": one answer writes the key once.
+    for other in others {
+        Entry::send(other.replies, &SshAnswer::Once);
     }
+    if !entry.replies.is_empty() {
+        return Entry::send(entry.replies, &answer).then_some(SshAnswered::Sent).ok_or(SshAnswerError::Gone);
+    }
+    if answer != SshAnswer::Cancel
+        && let Some(keep) = entry.keep
+    {
+        keep(&answer).map_err(SshAnswerError::Failed)?;
+    }
+    Ok(SshAnswered::ConnectAgain)
 }
 
 /// Takes question `id` away (the card closed on a parked one).
@@ -331,7 +368,7 @@ pub fn dismiss_ssh(id: u64) {
 pub(crate) fn settled(profile: Uuid) {
     let mut desk = DESK.lock();
     let before = desk.waiting.len();
-    desk.waiting.retain(|e| e.info.profile != profile || e.reply.is_some());
+    desk.waiting.retain(|e| e.info.profile != profile || !e.replies.is_empty());
     if desk.waiting.len() != before {
         drop(desk);
         changed();
@@ -385,6 +422,11 @@ pub(crate) async fn for_profile<F: Future>(id: Uuid, name: String, f: F) -> F::O
 /// The connection what runs here belongs to; nil where none is named.
 pub(super) fn profile() -> Uuid {
     scope().profile.0
+}
+
+/// Whether what runs here is what a person pressed for.
+pub(super) fn by_person_here() -> bool {
+    scope().mode == Mode::Person
 }
 
 /// Whether what runs here is discovery, which takes and runs nothing.
@@ -511,49 +553,63 @@ pub(super) enum Reply {
     HungUp,
 }
 
-/// Takes its entry off the desk when the attempt is dropped.
-struct Withdraw(u64);
+/// Takes a waiting connect (question, waiter) off the desk when its attempt
+/// is dropped, and the question with the last of them.
+struct Withdraw(u64, u64);
 
 impl Drop for Withdraw {
     fn drop(&mut self) {
         let mut desk = DESK.lock();
-        let before = desk.waiting.len();
+        let Some(at) = desk.waiting.iter().position(|e| e.info.id == self.0) else { return };
+        let entry = &mut desk.waiting[at];
+        entry.replies.retain(|(waiter, _)| *waiter != self.1);
         // One marked `stopped` stays to say so.
-        desk.waiting.retain(|e| e.info.id != self.0 || e.info.stopped);
-        if desk.waiting.len() != before {
+        if entry.replies.is_empty() && !entry.info.stopped {
+            desk.waiting.remove(at);
             drop(desk);
             changed();
         }
     }
 }
 
-fn add(question: SshQuestion, scope: &Scope, reply: Option<oneshot::Sender<SshAnswer>>, keep: Option<Keep>) -> u64 {
-    let id = {
+/// Puts `question` on the desk, or joins the connection's same one; the
+/// question's id, and `reply`'s number on it.
+fn add(question: SshQuestion, scope: &Scope, reply: Option<oneshot::Sender<SshAnswer>>, keep: Option<Keep>) -> (u64, u64) {
+    let ids = {
         let mut desk = DESK.lock();
         let (profile, connection) = scope.profile.clone();
-        // Asked again with nothing changed and nobody holding a server open:
-        // the same question, so that a card already open stays good.
-        if reply.is_none()
-            && let Some(same) = desk
-                .waiting
-                .iter_mut()
-                .find(|e| e.reply.is_none() && !e.info.stopped && e.info.profile == profile && e.info.question == question)
-        {
-            same.keep = keep;
-            return same.info.id;
-        }
-        // One question a connection and server at a time.
-        desk.waiting.retain(|e| {
-            e.reply.is_some() || e.info.profile != profile || e.info.question.server().named() != question.server().named()
-        });
         desk.next += 1;
-        let id = desk.next;
+        let waiter = desk.next;
+        // The same question already there: a second connect waits for the one
+        // answer, and one that may not ask leaves the card as it is (a parked
+        // one keeps its id, so that an open card stays good).
+        let same = desk.waiting.iter_mut().find(|e| {
+            let live = !e.replies.is_empty();
+            !e.info.stopped
+                && e.info.profile == profile
+                && e.info.question == question
+                && (live && shared(&question) || !live && reply.is_none())
+        });
+        if let Some(same) = same {
+            match reply {
+                Some(reply) => same.replies.push((waiter, reply)),
+                None if same.replies.is_empty() => same.keep = keep,
+                None => {}
+            }
+            return (same.info.id, waiter);
+        }
+        // One parked question a connection and server at a time.
+        desk.waiting.retain(|e| {
+            !e.replies.is_empty() || e.info.profile != profile || e.info.question.server().named() != question.server().named()
+        });
+        let id = waiter;
         let live = reply.is_some();
-        desk.waiting.push(Entry { info: SshWaiting { id, profile, connection, question, live, stopped: false }, reply, keep });
-        id
+        let replies = reply.map(|reply| (waiter, reply)).into_iter().collect();
+        desk.waiting.push(Entry { info: SshWaiting { id, profile, connection, question, live, stopped: false }, replies, keep });
+        (id, waiter)
     };
     changed();
-    id
+    ids
 }
 
 /// Asks `question`. `hung_up` ends when the server stops waiting.
@@ -567,16 +623,19 @@ pub(super) async fn ask(question: SshQuestion, keep: Option<Keep>, hung_up: impl
         }
         Mode::Person => {
             let (send, answer) = oneshot::channel();
-            let id = add(question, &scope, Some(send), keep);
-            let _withdraw = Withdraw(id);
+            let (id, waiter) = add(question, &scope, Some(send), keep);
+            let _withdraw = Withdraw(id, waiter);
             scope.asking.fetch_add(1, Ordering::SeqCst);
             let reply = tokio::select! {
                 answer = answer => Reply::Answered(answer.unwrap_or(SshAnswer::Cancel)),
                 () = hung_up => {
+                    // This one's server: others may still hold theirs open.
                     if let Some(entry) = DESK.lock().waiting.iter_mut().find(|e| e.info.id == id) {
-                        entry.info.stopped = true;
-                        entry.info.live = false;
-                        entry.reply = None;
+                        entry.replies.retain(|(w, _)| *w != waiter);
+                        if entry.replies.is_empty() {
+                            entry.info.stopped = true;
+                            entry.info.live = false;
+                        }
                     }
                     changed();
                     Reply::HungUp

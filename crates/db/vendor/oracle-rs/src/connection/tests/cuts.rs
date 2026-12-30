@@ -181,7 +181,9 @@ async fn every_cut(flagged: bool) {
         }
         let len = messages.len() + usize::from(flagged);
         let every_byte: Vec<usize> = (1..len).collect();
-        for cut in (0..=len).map(|at| vec![at]).chain([every_byte]) {
+        // A flagged response's last packet is never empty: the flag ends it.
+        let ends = if flagged { len } else { len + 1 };
+        for cut in (0..ends).map(|at| vec![at]).chain([every_byte]) {
             let cut_run = run(kind, packets(&messages, &cut, flagged), flagged, true).await;
             assert_eq!(cut_run, whole, "{kind} cut at {cut:?}, flagged: {flagged}");
         }

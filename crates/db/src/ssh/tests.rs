@@ -1013,6 +1013,67 @@ fn a_wrong_code_does_not_hold_the_saved_password_back() {
     });
 }
 
+/// After a refused password-and-code, nothing sends the password by itself
+/// until a sign-in with it works; the person's own connect still does.
+#[test]
+fn a_password_in_doubt_is_not_sent_by_itself() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { then_prompt: true, prompt: Some(("Verification code:", false)), ..TestServer::default() };
+        let sent = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+        let typing = async |code: &str| {
+            let id = Uuid::new_v4();
+            let (said, ()) = tokio::join!(
+                ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+                answering(id, |_| SshAnswer::Texts(vec![SshSecret::new(code)]))
+            );
+            said
+        };
+        let by_itself = async || ask::for_profile(Uuid::new_v4(), "Shop".into(), refused(&ssh, &env)).await.expect("waits");
+
+        assert!(typing("000000").await.is_some());
+        let said = by_itself().await;
+        assert!(said.contains("hasn’t sent the saved password"), "{said}");
+        assert_eq!(ssh_reason(&said), "Waits for you");
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+
+        // Connect or Try again sends it, and that it works ends the doubt.
+        assert_eq!(typing("pw").await, None);
+        assert_eq!(sent.load(Ordering::SeqCst), 2);
+        let said = by_itself().await;
+        assert!(!said.contains("hasn’t sent"), "it waits for the code alone: {said}");
+        assert_eq!(sent.load(Ordering::SeqCst), 3);
+    });
+}
+
+/// Two connects of one connection, one question: one card, and one answer
+/// settles both. A new server's answer settles other connections' too.
+#[test]
+fn one_answer_settles_every_connect_that_waits_for_it() {
+    run(async {
+        let home = Home::new();
+        let env = asking_env(&home);
+        let ssh = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "pw");
+        let (shop, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let waiting = || ssh_waiting().into_iter().filter(|w| w.profile == shop || w.profile == other).collect::<Vec<_>>();
+        let connect = |id| ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
+        let answer = async {
+            // Long enough for all three to be asking.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let asked = waiting();
+            assert_eq!(asked.len(), 2, "one a connection: {asked:?}");
+            let shops = asked.iter().find(|w| w.profile == shop).expect("shop's");
+            assert_eq!(answer_ssh(shops.id, SshAnswer::Once), Ok(SshAnswered::Sent));
+        };
+        let all = async { tokio::join!(connect(shop), connect(shop), connect(other), answer) };
+        let (first, second, third, ()) = tokio::time::timeout(Duration::from_secs(20), all).await.expect("none left waiting");
+        assert_eq!((first, second, third), (None, None, None));
+        assert!(waiting().is_empty());
+    });
+}
+
 /// Who nobody pressed for is told what a person is being asked, not kept
 /// waiting; the person's own connect waits its turn.
 #[test]
@@ -1050,6 +1111,10 @@ fn a_server_that_gives_up_during_its_own_question_is_noticed() {
         let connect = ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
         let said = tokio::time::timeout(Duration::from_secs(20), connect).await.expect("noticed").expect("gave up");
         assert!(said.contains("stopped waiting for your answer"), "{said}");
+        // Not the network's fault: the title says what happened.
+        let (title, hint) = super::tunnel_trouble(&said, "127.0.0.1", None);
+        assert_eq!(title, "127.0.0.1 stopped waiting for your answer.");
+        assert!(hint.starts_with("Try again"), "{hint}");
         let left = ssh_waiting().into_iter().find(|w| w.profile == id).expect("the card says so");
         assert!(left.stopped && !left.live);
         dismiss_ssh(left.id);

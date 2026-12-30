@@ -2,7 +2,9 @@
 //! nothing sends the same secret again by itself (a reconnect, a run, an
 //! agent's call): servers lock accounts and addresses for that. A changed
 //! secret is another one and goes at once; [`send_again`] is the person's own
-//! Try again. Only hashes of the secrets are kept, in memory.
+//! Try again. A secret refused together with something else (a code) is only
+//! in doubt: the caller holds it back from what goes by itself
+//! ([`Sent::doubted`]). Only hashes of the secrets are kept, in memory.
 //!
 //! A sign-in also lives through its caller's time limit, since servers that
 //! hold back a refusal would otherwise never be heard ([`sign_in`]).
@@ -45,6 +47,8 @@ struct Memory {
     refused: HashMap<Key, Refusal>,
     /// Taken at least once since it was last refused.
     proven: HashSet<Key>,
+    /// Secrets in doubt: where, and the secret's own hash, however it goes.
+    doubted: HashSet<(String, u64)>,
     /// Being tried for the first time; closed when that try ends.
     trying: HashMap<Key, watch::Receiver<()>>,
 }
@@ -80,7 +84,19 @@ impl Sent {
     pub(crate) fn accepted(&self) {
         let mut memory = MEMORY.lock();
         memory.refused.remove(&self.key);
+        memory.doubted.remove(&(self.key.0.clone(), self.secret));
         memory.proven.insert(self.key.clone());
+    }
+
+    /// Refused with more than this secret given: it may be the wrong one.
+    pub(crate) fn doubt(&self) {
+        MEMORY.lock().doubted.insert((self.key.0.clone(), self.secret));
+    }
+
+    /// Whether this secret was last refused like that, and hasn't worked
+    /// since.
+    pub(crate) fn doubted(&self) -> bool {
+        MEMORY.lock().doubted.contains(&(self.key.0.clone(), self.secret))
     }
 }
 

@@ -635,6 +635,7 @@ where
     let attempt = Box::pin(async move {
         let signed = sign_in(&hop, &env, stream, &waiting, &ask_about, &typed).await;
         let entered = typed.lock().secret.clone();
+        let password_went = matches!(hop.auth, SshAuth::Password) && (entered.is_some() || !hop.secret.is_empty());
         let told = match entered {
             Some(secret) => {
                 let mut with = hop;
@@ -646,6 +647,8 @@ where
         match &signed {
             Ok(_) => told.accepted(),
             Err(e) if wrong_secret(e) => told.refused(e),
+            // The password or what was asked besides it: not known which.
+            Err(e) if password_went && ssh_reason(e) == "Password or code refused" => told.doubt(),
             Err(_) => {}
         }
         signed
@@ -790,6 +793,14 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         let sent = sent_to(&hop).await;
         if let Some(words) = sent.refused_before() {
             return Err(words);
+        }
+        // A password in doubt could lock the account: only the person's own
+        // Connect or Try again sends it.
+        if matches!(hop.auth, SshAuth::Password) && !hop.secret.is_empty() && !ask::by_person_here() && sent.doubted() {
+            return Err(format!(
+                "{} didn’t accept the password or the code last time, so Jnana hasn’t sent the saved password by itself. Only the user’s own Connect sends it. Nothing ran. Connect again once they have answered.",
+                hop.shown
+            ));
         }
         let ask_about: Arc<Mutex<Option<russh::keys::PublicKey>>> = Arc::default();
         let typed: Arc<Mutex<auth::Typed>> = Arc::default();
