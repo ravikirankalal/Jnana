@@ -43,6 +43,7 @@ impl TerminalTab {
             rows: 0,
             // An agent's run takes the hold its call had (Run 9).
             held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
+            past_limit: None,
             _task: task,
             _awake: awake,
         });
@@ -261,6 +262,15 @@ impl TerminalTab {
         self.collab.late_stop = true;
     }
 
+    /// For the headless tests: what a server session says at the running
+    /// statement's time limit when it leaves it running.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_past_limit(&mut self, words: &str, cx: &mut Context<Self>) {
+        if let Some(block) = self.running.as_ref().map(|r| r.block) {
+            self.say_past_limit(block, words.into(), cx);
+        }
+    }
+
     /// Whether that answer is still held: no stop has arrived.
     #[cfg(feature = "test-support")]
     pub(super) fn holds_answer_for_stop(&mut self) -> bool {
@@ -305,7 +315,7 @@ impl TerminalTab {
                     // second stop closes the connection. The block also says
                     // where the server would not take the cancel: the
                     // statement runs on and Esc asks again.
-                    if let Err(e @ (jnana_db::CancelError::Refused { .. } | jnana_db::CancelError::NotTaken(_))) = request.await {
+                    if let Err(e @ (jnana_db::CancelError::Refused { .. } | jnana_db::CancelError::NotTaken(_) | jnana_db::CancelError::PersonOnly(_))) = request.await {
                         // A block has no button: Esc (or ⌃C).
                         _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.naming("Esc"))], Mark::Ok, cx));
                     }

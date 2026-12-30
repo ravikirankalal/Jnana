@@ -2899,6 +2899,30 @@ mod query_results {
         assert!(line(&mut vcx).is_some_and(|l| l.ends_with(WHY)));
     }
 
+    /// A time limit that passed with the statement left running: the line
+    /// says so, and Stop beside it cancels as Esc does.
+    #[gpui_kit::test]
+    fn a_statement_left_running_past_its_limit_is_said_with_stop(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(&mut vcx, |t, cx| {
+            t.simulate_running(handle, false, cx);
+            t.simulate_past_limit("The time limit of 30 s has passed.", cx);
+        });
+        vcx.run_until_parked();
+        let line = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("running-line").label().map(|l| l.to_string())
+        });
+        assert_eq!(line.as_deref(), Some("The time limit of 30 s has passed."));
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("past-limit-stop", cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(probe.cancels(), 1);
+    }
+
     /// While an agent's run goes on, the same line says whose it is.
     #[gpui_kit::test]
     fn run_pressed_during_an_agents_run_names_whose_it_is(cx: &mut TestAppContext) {

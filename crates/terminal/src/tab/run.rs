@@ -251,10 +251,12 @@ async fn run_sql(
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
                     r.sent.get_or_insert(sent);
+                    r.past_limit = None;
                     cx.notify();
                 }
             })
             .ok()?;
+            let _past_limit = this.update(cx, |t, cx| t.watch_past_limit(id, session.clone(), cx)).ok()?;
             let clock = done.clock();
             let answer = done.await;
             let resumed = Instant::now();

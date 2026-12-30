@@ -714,6 +714,19 @@ fn a_statement_waiting_for_a_lock_is_said_and_stop_keeps_the_values(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn a_change_left_running_past_its_time_limit_is_said_with_stop(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    db.hold();
+    set(&controls, &mut vcx, 1, 1, "B");
+    db.pass_time_limit("The time limit of 30 s has passed.");
+    pass(&mut vcx, 1);
+    assert_eq!(label(&mut vcx, "edit-band-words"), "The time limit of 30 s has passed.");
+    click(&mut vcx, "edit-band-act");
+    assert!(db.calls().contains(&"stop".to_string()), "{:?}", db.calls());
+}
+
+#[gpui_kit::test]
 fn a_statement_never_sent_still_offers_roll_back(cx: &mut TestAppContext) {
     let (_tab, controls, db, mut vcx) = editing(cx);
     set(&controls, &mut vcx, 0, 1, "A");

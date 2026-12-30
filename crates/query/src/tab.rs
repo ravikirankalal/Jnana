@@ -764,6 +764,10 @@ pub struct QueryTab {
     /// lock; asked while it runs by `lock_watch`.
     lock_wait: bool,
     lock_watch: Option<Task<()>>,
+    /// The running statement's time limit passed and it was left running:
+    /// the words for that; looked for by `limit_watch`.
+    past_limit: Option<Arc<str>>,
+    limit_watch: Option<Task<()>>,
     /// Run was pressed while a statement ran: the running line says why
     /// nothing started.
     run_ignored: bool,
@@ -1043,6 +1047,8 @@ impl QueryTab {
             lost_strip: None,
             lock_wait: false,
             lock_watch: None,
+            past_limit: None,
+            limit_watch: None,
             run_ignored: false,
             name_note: None,
             editor_narrow: false,

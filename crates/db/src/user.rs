@@ -119,6 +119,9 @@ pub struct UserSession {
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
     timeout_warned: AtomicBool,
+    /// The run left running past its time limit, and what to say of it (see
+    /// [`UserSession::past_limit`]).
+    past_limit: Mutex<Option<(session::RunId, Arc<str>)>>,
     /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
     /// not asked again on this session.
     txn_check_off: AtomicBool,
@@ -286,6 +289,7 @@ impl UserSession {
             recheck_due: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
+            past_limit: Mutex::new(None),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
@@ -368,6 +372,20 @@ impl UserSession {
         } else {
             control::Closing::Nothing
         }
+    }
+
+    /// What to say of the statement running now when its time limit has
+    /// passed and Jnana left it running, to keep an open change: shown where
+    /// the run's state is, with a Stop beside it.
+    pub fn past_limit(&self) -> Option<Arc<str>> {
+        let held = self.past_limit.lock();
+        held.as_ref().filter(|(run, _)| self.actor.is_running(*run)).map(|(_, words)| words.clone())
+    }
+
+    fn hold_past_limit(&self, run: session::RunId, limit: Duration) {
+        let words = past_limit_words(limit);
+        self.tracer.record(Origin::Internal, "-- statement time limit passed: not stopped", Instant::now(), Err(words.clone()));
+        *self.past_limit.lock() = Some((run, words.into()));
     }
 
     /// Whether a Stop on this session only says why it can't cancel, the
@@ -929,11 +947,16 @@ impl UserSession {
                     if let Some(me) = me {
                         fired.store(true, Ordering::SeqCst);
                         // Where nothing can ever tell the server to stop, the
-                        // limit ends the wait itself.
+                        // limit ends the wait itself, unless closing would
+                        // undo a change: that is the person's to decide.
                         if let Some(why) = me.timeout_cancel(run).await
                             && let Some(waiting) = waiting
                         {
-                            waiting.give_up(run, why);
+                            if me.closing_costs() == control::Closing::Nothing {
+                                waiting.give_up(run, why);
+                            } else {
+                                me.hold_past_limit(run, limit);
+                            }
                         }
                     }
                 }))
@@ -1053,6 +1076,8 @@ impl UserSession {
         // Jnana's own break, not the user's Stop: said so.
         if let Some(limit) = edit_limit
             && timer_fired.load(Ordering::SeqCst)
+            // Left running: whatever ended it was not Jnana.
+            && self.past_limit.lock().as_ref().is_none_or(|(held, _)| *held != run)
             && let StreamOutcome::Error(e) = &mut outcome
         {
             *e = format!("No answer within {} seconds (is the row locked by another session?), so Jnana stopped the statement. {e}", limit.as_secs());
@@ -1926,6 +1951,13 @@ pub(crate) fn cancel_unreached_message(name: &str) -> String {
         "No longer waiting: the cancel couldn’t reach {name}, so the connection was closed. \
          The statement may or may not have run; check before you run it again."
     )
+}
+
+/// What is said at the time limit of a statement Jnana can't stop, when
+/// closing its connection would undo a change.
+fn past_limit_words(limit: Duration) -> String {
+    let t = if limit.subsec_millis() == 0 { format!("{} s", limit.as_secs()) } else { format!("{:.1} s", limit.as_secs_f64()) };
+    format!("The time limit of {t} has passed. Jnana can’t stop this statement without closing the connection, which would undo your open change.")
 }
 
 /// The wait for a statement ended because nothing can tell the server to

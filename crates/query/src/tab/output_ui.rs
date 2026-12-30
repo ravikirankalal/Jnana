@@ -250,7 +250,10 @@ impl QueryTab {
     /// ring already says it is alive.
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waits = self.lock_wait && !running.cancelling;
-        let mut label = if waits {
+        let held = self.past_limit.as_ref().filter(|_| !running.cancelling);
+        let mut label = if let Some(words) = held {
+            words.to_string()
+        } else if waits {
             "Waiting for a lock held by another session.".to_string()
         } else {
             running_label(running.cancelling, self.running_statement().map(|ix| ix + 1))
@@ -263,8 +266,13 @@ impl QueryTab {
             }
             label.push_str(" Nothing else runs until it ends (Esc stops it).");
         }
-        let cancel = waits.then(|| {
-            jnana_ui::IconButton::labelled("lock-wait-cancel", AppIcon::Stop, "Cancel")
+        let stop = match (held.is_some(), waits) {
+            (true, _) => Some(("past-limit-stop", "Stop")),
+            (false, true) => Some(("lock-wait-cancel", "Cancel")),
+            (false, false) => None,
+        };
+        let cancel = stop.map(|(id, label)| {
+            jnana_ui::IconButton::labelled(id, AppIcon::Stop, label)
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         });

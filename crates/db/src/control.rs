@@ -124,6 +124,9 @@ pub enum CancelError {
     /// The server was reached and would not take the cancel: the statement
     /// runs on, its connection stays, and the cancel may be asked again.
     NotTaken(String),
+    /// Only the person may stop it: an agent asked, where stopping means
+    /// closing the connection with a change open. The words say so.
+    PersonOnly(String),
     Failed(String),
 }
 
@@ -173,6 +176,7 @@ impl std::fmt::Display for CancelError {
             CancelError::Unavailable(u) => f.write_str(&cannot(u)),
             CancelError::Refused { .. } | CancelError::NotTaken(_) => f.write_str(&self.naming("Cancel")),
             CancelError::NotRunning => f.write_str("Nothing is running."),
+            CancelError::PersonOnly(words) => f.write_str(words),
             CancelError::Failed(e) => f.write_str(e),
         }
     }

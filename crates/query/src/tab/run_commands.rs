@@ -296,7 +296,7 @@ impl QueryTab {
                             r.cancelling = false;
                         }
                         this.messages.push(
-                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming("Cancel")))
+                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" })))
                                 .with_problem(messages::Problem::CancelFailed),
                         );
                     }

@@ -153,7 +153,9 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
         if !running && cx.update(|cx| file.read(cx).left().is_some()) {
             break false;
         }
-        if begun.elapsed() > wait {
+        // Or the statement's time limit passed and it was left running: the
+        // agent is told now (the tab's messages say it).
+        if begun.elapsed() > wait || cx.update(|cx| file.read(cx).past_limit().is_some()) {
             break true;
         }
     };

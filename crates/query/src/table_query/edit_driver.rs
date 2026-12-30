@@ -87,6 +87,8 @@ pub(super) struct Driver {
     pub(super) step: u64,
     /// The statement in flight is slow; true when it waits for a lock.
     pub(super) slow: Option<bool>,
+    /// Its time limit passed and it was left running: the words for that.
+    pub(super) past_limit: Option<Arc<str>>,
     /// The COMMIT or ROLLBACK at the server, by where it went.
     pub(super) ending: Option<Arc<dyn EditDb>>,
     /// Where that end stands for Esc.
@@ -482,6 +484,7 @@ impl ResultsControls {
         self.edits.busy = false;
         self.edits.stop_asked = false;
         self.edits.slow = None;
+        self.edits.past_limit = None;
         self.edits.ending = None;
         self.edits.esc = EscStops::default();
         self.edits.stop_failed = None;
@@ -911,7 +914,7 @@ impl ResultsControls {
     /// Whether there is a slow statement to stop: what the band's button and
     /// Esc both ask.
     pub(crate) fn can_stop_slow(&self) -> bool {
-        self.edits.busy && self.edits.slow.is_some()
+        self.edits.busy && (self.edits.slow.is_some() || self.edits.past_limit.is_some())
     }
 
     /// The slow statement's Stop: it is cancelled, the server rolls back and

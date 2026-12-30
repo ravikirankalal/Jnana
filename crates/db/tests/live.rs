@@ -2868,6 +2868,47 @@ fn live_oracle_cancel_capability() {
     });
 }
 
+/// The statement time limit of a user without ALTER SYSTEM
+/// (JNANA_ORACLE_NOPRIV="user/password", with CREATE TABLE): with a change
+/// open the connection is not closed, the limit is said, and an agent may
+/// not stop it; with none it closes, as it always did.
+#[test]
+fn live_oracle_time_limit_keeps_an_open_change() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    let Ok(nopriv) = std::env::var("JNANA_ORACLE_NOPRIV") else {
+        eprintln!("skipped: set JNANA_ORACLE_NOPRIV=user/password");
+        return;
+    };
+    block_on(async {
+        let (user, password) = nopriv.split_once('/').expect("user/password");
+        let mut p = profile(Engine::Oracle);
+        (p.user, p.password) = (user.into(), password.into());
+        p.statement_timeout = Some(Duration::from_secs(2));
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        scratch(&conn, Engine::Oracle, "jnana_tt_limit").await;
+        one(&conn, "INSERT INTO jnana_tt_limit (id, v) VALUES (3, 3)", 0).await;
+        let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 6), 10, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let words = conn.s1().past_limit().expect("said at the limit");
+        assert!(words.starts_with("The time limit of 2 s has passed.") && words.ends_with("undo your open change."), "{words}");
+        let agent = step("agent's stop", handle.cancel_by(jnana_db::CancelledBy::Agent("RaviBot".into()))).await;
+        assert_eq!(agent, Err(jnana_db::CancelError::PersonOnly(words.to_string())));
+        let r = step("it finishes", done).await.expect("ran").ran().expect("ran");
+        drop(handle);
+        assert!(!matches!(r[0].outcome, Outcome::Error(_)), "{r:?}");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM jnana_tt_limit").await, "3", "the open change stays");
+        let t = conn.snapshot().txn.expect("the transaction stays");
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+        // Nothing open: the limit ends the wait and closes, as before.
+        let r = one(&conn, &sleep_sql(Engine::Oracle, 6), 10).await;
+        assert!(format!("{:?}", r.outcome).contains("The connection was closed."), "{r:?}");
+        apply(&conn, "DROP TABLE jnana_tt_limit").await;
+        conn.close().await;
+    });
+}
+
 /// The break's evidence: `JNANA_ORACLE_BREAK=1` turns it on for this run.
 /// Every one of the `oracle_break_*` tests must pass on every Oracle version
 /// and setup before `control::ORACLE_BREAK_VERIFIED` is set.

@@ -278,6 +278,9 @@ struct Running {
     /// Run 9: how long the app held the agent's call before it came here,
     /// and why ("to close Preferences"): part of what the user waited.
     held: Option<(Duration, SharedString)>,
+    /// The statement's time limit passed and it was left running: the words
+    /// for that, as said in the block.
+    past_limit: Option<Arc<str>>,
     _task: Task<()>,
     /// macOS: no App Nap while a statement runs, so the result is shown
     /// the moment it arrives, also with Jnana in the background.
@@ -863,6 +866,12 @@ impl TerminalTab {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// What the running statement's block says since its time limit passed
+    /// with the statement left running, if it did.
+    pub fn past_limit(&self) -> Option<Arc<str>> {
+        self.running.as_ref().and_then(|r| r.past_limit.clone())
     }
 
     /// How long the running statement has run.

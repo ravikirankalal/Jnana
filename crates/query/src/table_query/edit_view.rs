@@ -320,7 +320,7 @@ impl ResultsControls {
         if let Some(why) = &self.edits.stop_failed {
             let words = "Couldn’t cancel the statement".to_string();
             // A statement still on its way can be stopped again.
-            let act = (self.edits.busy && self.edits.slow.is_some()).then_some(BandAct::Stop);
+            let act = self.can_stop_slow().then_some(BandAct::Stop);
             return Some(Said { words, detail: Some(why.clone()), tone: Tone::Warning, act });
         }
         if let Some(stop) = self.edits.journal.stop() {
@@ -329,6 +329,9 @@ impl ResultsControls {
             let act = (stop.cause == StopCause::CommitUnknown).then_some(BandAct::Reload);
             let (words, detail) = stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit, self.edits.stopped_by_agent);
             return Some(Said { words, detail, tone, act });
+        }
+        if let Some(words) = &self.edits.past_limit {
+            return Some(Said::warning(words.to_string(), Some(BandAct::Stop)));
         }
         if let Some(locked) = self.edits.slow {
             let words = if locked { "Waiting for a lock held by another session." } else { "This change is still running on the server." };

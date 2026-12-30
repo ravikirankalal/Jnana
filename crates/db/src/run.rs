@@ -626,6 +626,16 @@ impl RunCancel {
             {
                 return Ok(());
             }
+            // Stopping now means closing the connection: with a change open
+            // that is the person's to decide, and an agent's Stop neither
+            // does it nor counts as the person's first one.
+            if matches!(by, Some(CancelledBy::Agent(_))) && session.closing_costs() != crate::control::Closing::Nothing {
+                let words = session.past_limit().map_or_else(
+                    || "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
+                    |w| w.to_string(),
+                );
+                return Err(CancelError::PersonOnly(words));
+            }
             // The control lane can't reach the server: stop waiting for the
             // statement now (the session's link is treated as lost), so the
             // user is never stuck behind a server out of reach.

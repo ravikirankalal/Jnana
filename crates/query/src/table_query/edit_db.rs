@@ -42,6 +42,11 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     /// Whether the statement running waits for another session's lock, asked
     /// on `connection`. False when the server can't say.
     fn blocked(&self, connection: Option<Arc<Connection>>) -> Call<bool>;
+    /// The words for a statement left running past its time limit
+    /// ([`UserSession::past_limit`]).
+    fn past_limit(&self) -> Option<Arc<str>> {
+        None
+    }
     /// Whether its futures need the database runtime (a stand-in's don't).
     fn on_database_runtime(&self) -> bool {
         true
@@ -120,6 +125,10 @@ impl EditDb for SessionDb {
                 None => false,
             })
         })
+    }
+
+    fn past_limit(&self) -> Option<Arc<str>> {
+        self.0.past_limit()
     }
 }
 

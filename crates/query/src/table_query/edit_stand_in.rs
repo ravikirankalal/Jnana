@@ -22,6 +22,7 @@ struct State {
     server: VecDeque<Vec<String>>,
     txn: u64,
     locked: bool,
+    past_limit: Option<Arc<str>>,
     breaks: bool,
     informs: bool,
     ended: Option<SessionEnd>,
@@ -116,6 +117,11 @@ impl StandInEdits {
     /// Asked who a slow statement waits for: another session.
     pub fn lock_rows(&self) {
         self.state().locked = true;
+    }
+
+    /// The statement running passed its time limit and was left running.
+    pub fn pass_time_limit(&self, words: &str) {
+        self.state().past_limit = Some(words.into());
     }
 
     /// The row the next statement reads back, every column.
@@ -218,6 +224,10 @@ impl EditDb for StandInEdits {
     }
 
     // Answered at once, also while the statements are held.
+    fn past_limit(&self) -> Option<Arc<str>> {
+        self.state().past_limit.clone()
+    }
+
     fn blocked(&self, _: Option<Arc<jnana_db::Connection>>) -> Call<bool> {
         let locked = self.state().locked;
         Box::pin(async move { Ok(locked) })

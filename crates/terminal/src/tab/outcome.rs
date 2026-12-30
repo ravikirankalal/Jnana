@@ -21,6 +21,28 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// Looks now and then whether the running statement's time limit passed
+    /// with the statement left running (`jnana_db` decides that), and says so
+    /// in its block. The watch ends with the returned task.
+    pub(super) fn watch_past_limit(&self, id: u64, session: Arc<UserSession>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                if let Some(words) = session.past_limit() {
+                    _ = this.update(cx, |t, cx| t.say_past_limit(id, words, cx));
+                    break;
+                }
+            }
+        })
+    }
+
+    pub(super) fn say_past_limit(&mut self, id: u64, words: Arc<str>, cx: &mut Context<Self>) {
+        let Some(running) = self.running.as_mut().filter(|r| r.block == id && r.past_limit.is_none()) else { return };
+        running.past_limit = Some(words.clone());
+        // A block has no button: Esc leads to the warning, as ever.
+        self.push_lines(id, vec![Line::new(LineKind::Note, format!("{words} Press Esc to stop it."))], Mark::Ok, cx);
+    }
+
     /// What the run going is said to have been: "Cancelled" when the user
     /// cancelled their own statement, "Stopped" for everything else (an agent
     /// stopped, or its statement was).

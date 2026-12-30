@@ -481,6 +481,7 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                 out["stopped"] = json!(true);
                 out["message"] = json!("Your statement had not been sent yet: it was kept back and won't be sent.");
             }
+            cx.update(|cx| say_past_limit(&mut out, tab.read(cx).past_limit()));
             if asked {
                 out["stopped"] = json!(true);
                 out["withdrawn_from_prompt"] = json!(true);
@@ -1203,7 +1204,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         if !cx.update(|cx| tab.read(cx).is_running()) {
             break false;
         }
-        if begun.elapsed() > wait {
+        // Or the statement's time limit passed and it was left running: the
+        // agent is told now, as the user is.
+        if begun.elapsed() > wait || cx.update(|cx| tab.read(cx).past_limit().is_some()) {
             break true;
         }
         sleep(cx, POLL).await;
@@ -1253,6 +1256,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if timed_out {
         out["next"] = json!(STILL_RUNNING_NEXT);
     }
+    cx.update(|cx| say_past_limit(&mut out, tab.read(cx).past_limit()));
     // A row lock of the user's open transaction it waits or waited on
     // (LN4): said truthfully, never as done.
     super::lock_wait::say_waited(&mut out, &tab, block_id, timed_out, cx);
@@ -1644,6 +1648,15 @@ fn with_cancelled(mut out: Value, cancelled: Option<Vec<String>>) -> Value {
         out["message"] = json!("The write waiting for the user's Run it was cancelled; it won't run.");
     }
     out
+}
+
+/// Adds what the user is told when a statement's time limit passed and it
+/// was left running (`words`, see `jnana_db`): the agent's `stop` doesn't
+/// end it, since that would undo an open change.
+fn say_past_limit(out: &mut Value, words: Option<std::sync::Arc<str>>) {
+    let Some(words) = words else { return };
+    out["time_limit_passed"] = json!(&*words);
+    out["next"] = json!("read_terminal (or wait) to see it finish; only the user can stop it");
 }
 
 /// What a run that is still running says to do next.

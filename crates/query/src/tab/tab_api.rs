@@ -77,6 +77,12 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// What the running line says since the statement's time limit passed
+    /// with the statement left running, if it did.
+    pub fn past_limit(&self) -> Option<std::sync::Arc<str>> {
+        self.past_limit.clone().filter(|_| self.running.is_some())
+    }
+
     pub fn is_running(&self) -> bool {
         // Between a file run's first statements and the one it stopped
         // at, it is still running.

@@ -39,6 +39,10 @@ use crate::txn::{self, RunWrites, TxEvent, Transactions};
 const LOCK_ASK_AFTER: Duration = Duration::from_secs(3);
 const LOCK_ASK_EVERY: Duration = Duration::from_secs(5);
 
+/// How often a running statement is looked at for its time limit having
+/// passed with the statement left running.
+const LIMIT_LOOK_EVERY: Duration = Duration::from_millis(500);
+
 /// What the strip under the output bar says after a lost session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LostStrip {
@@ -443,7 +447,39 @@ impl QueryTab {
             c.own_cancel = false;
         });
         self.drop_stale_strip();
+        self.watch_past_limit(session.clone(), cx);
         self.watch_lock_wait(session, cx);
+    }
+
+    /// Says on the running line, and once among the messages, that the time
+    /// limit passed and the statement was left running (`jnana_db` decides
+    /// that).
+    fn watch_past_limit(&mut self, session: Arc<UserSession>, cx: &mut Context<Self>) {
+        self.past_limit = None;
+        self.limit_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIMIT_LOOK_EVERY).await;
+                let words = session.past_limit();
+                let running = this.update(cx, |this, cx| {
+                    if let Some(words) = words {
+                        this.say_past_limit(words, cx);
+                    }
+                    this.running.is_some()
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn say_past_limit(&mut self, words: Arc<str>, cx: &mut Context<Self>) {
+        if self.past_limit.is_some() || self.running.is_none() {
+            return;
+        }
+        self.messages.push(Message::new(Tone::Warning, words.to_string(), None));
+        self.past_limit = Some(words);
+        cx.notify();
     }
 
     /// "Jnana reconnected; nothing has run since." stops being so with the

@@ -82,6 +82,12 @@ impl QueryTab {
         self.say_never_sent(cx);
     }
 
+    /// What a server session says at a statement's time limit when it leaves
+    /// the statement running.
+    pub fn simulate_past_limit(&mut self, words: &str, cx: &mut Context<Self>) {
+        self.say_past_limit(words.into(), cx);
+    }
+
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. (The flag is kept for callers: Stop is
     /// never off, also where the server can't be told.)
