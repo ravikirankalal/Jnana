@@ -110,7 +110,14 @@ impl QueryTab {
         let opened = self.render_opened(window, cx);
         let raw = if opened.is_none() && !front && self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
         let output = match self.output_kind {
-            _ if front => self.log_element(window),
+            // What runs is said under Activity as it is under the results.
+            _ if front => {
+                let log = self.log_element(window);
+                match self.render_status(window, cx) {
+                    Some(status) => v_flex().size_full().child(div().flex_1().min_h_0().child(log)).child(BottomLine::new().end(Some(status))).into_any_element(),
+                    None => log.into_any_element(),
+                }
+            }
             // Some only for Results, with Activity not in front.
             OutputKind::Results if opened.is_some() => opened.unwrap_or_else(|| div().into_any_element()),
             OutputKind::Results => {
@@ -155,6 +162,8 @@ impl QueryTab {
                             .into_any_element()
                     };
                     let end = h_flex()
+                        .min_w_0()
+                        .justify_end()
                         .gap_2()
                         .items_center()
                         .children(self.render_status(window, cx))

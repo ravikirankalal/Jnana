@@ -994,7 +994,12 @@ impl QueryTab {
                 // Still open unless the server ended it with its answer.
                 let open = ConnectionRegistry::global(cx).read(cx).user_session(*connection).is_none_or(|s| s.snapshot().txn.is_some());
                 self.push_not_sent(super::not_sent::ending_failed("Couldn’t finish the transaction", message, open), cx);
-                self.messages.push(Message::new(Tone::Error, "Couldn’t finish the transaction", Some(message.clone())));
+                let (tone, title) = if jnana_db::commit_is_unknown(message.trim()) {
+                    (Tone::Unknown, "Whether your COMMIT was saved is unknown.")
+                } else {
+                    (Tone::Error, "Couldn’t finish the transaction")
+                };
+                self.messages.push(Message::new(tone, title, Some(message.clone())));
                 cx.notify();
             }
             _ => {}

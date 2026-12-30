@@ -251,6 +251,13 @@ pub(crate) fn unknown_commit_words(end: Option<&crate::SessionEnd>) -> String {
 pub(crate) const COMMIT_UNSURE: &str =
     "The commit failed, and whether it was saved is unknown: check the data before you redo any of it.";
 
+/// Whether `words`, a failed COMMIT's, say its outcome is not known. Nothing
+/// that quotes them may then say the transaction is still open, or that
+/// nothing was committed.
+pub fn commit_is_unknown(words: &str) -> bool {
+    words.starts_with("Outcome unknown.") || words.starts_with(COMMIT_UNSURE)
+}
+
 /// The error of grid edits whose COMMIT's outcome never came: they may or may
 /// not be written, so it is never said that nothing was. `end`: why the
 /// session ended, as it knows.

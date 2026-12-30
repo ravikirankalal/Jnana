@@ -575,7 +575,9 @@ impl Workspace {
                                         .right_0()
                                         .flex()
                                         .items_center()
-                                        .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Uncommitted).tight()),
+                                        // The mark's own column, as the spinner's:
+                                        // inset from the tab's edge as it is.
+                                        .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Uncommitted)),
                                 )
                             })
                             .when(scratch, |row| {

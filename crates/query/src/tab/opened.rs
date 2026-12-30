@@ -378,7 +378,7 @@ impl QueryTab {
         // was copied.
         let status = if self.is_table_tab() { None } else { self.render_status(window, cx) };
         let find = (!is_raw).then_some(find);
-        let end = h_flex().gap_1().items_center().children(find).children(self.copied_words(cx));
+        let end = h_flex().min_w_0().justify_end().gap_1().items_center().children(find).children(self.copied_words(cx));
         let end = match status {
             Some(status) => end.child(status),
             None => end.children(again),

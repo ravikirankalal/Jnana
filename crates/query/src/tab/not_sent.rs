@@ -517,8 +517,13 @@ pub(crate) fn lost_commit(message: &crate::messages::Message) -> NotSentRow {
 /// server and came back an error. The transaction is still open and
 /// nothing in it is settled, which is what the sentence has to say.
 /// One that ended the transaction (`open` false) is said by the error's own
-/// words.
+/// words. So is a COMMIT that was sent and never answered (the wait given
+/// up, the link gone): the session may not have said yet that its
+/// transaction is over, and nothing here may say it is still open.
 pub(crate) fn ending_failed(title: &str, error: &str, open: bool) -> NotSentRow {
+    if jnana_db::commit_is_unknown(error.trim()) {
+        return NotSentRow::new("txn-failed", NoteTone::Warning, "Whether your COMMIT was saved is unknown.", error.trim().to_string());
+    }
     let said = match error.trim() {
         "" => String::new(),
         e => format!("The driver said: {e}. "),
@@ -760,6 +765,19 @@ mod polarity {
             let row = ending_failed("Couldn’t finish the transaction", error, true);
             assert!(!row.sentence.contains("Nothing was sent"), "{}", row.sentence);
             assert!(row.sentence.contains("still open"), "and it says what is unsettled: {}", row.sentence);
+        }
+    }
+
+    /// A COMMIT given up while it ran may have committed: the row never says
+    /// the transaction is still open, whatever the session has published.
+    #[test]
+    fn a_commit_given_up_is_never_said_to_be_still_open() {
+        let words = "Outcome unknown. You stopped waiting while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
+        for open in [true, false] {
+            let row = ending_failed("Couldn’t finish the transaction", words, open);
+            assert_eq!(row.title.as_ref(), "Whether your COMMIT was saved is unknown.");
+            assert!(!row.sentence.contains("still open") && !row.sentence.contains("nothing in it"), "{}", row.sentence);
+            assert!(row.sentence.contains("may or may not be committed"), "{}", row.sentence);
         }
     }
 

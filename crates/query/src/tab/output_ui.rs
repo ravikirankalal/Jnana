@@ -36,9 +36,10 @@ struct InMenu {
 
 impl QueryTab {
     pub(super) fn render_output_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The status is said under the results. With no line to say it on
-        // (Activity in front, the panel hidden) it stays on the row.
-        let status = if self.activity_front || self.panel == PanelSize::Collapsed { self.render_status(window, cx) } else { None };
+        // The status is said under the results, or under Activity. With the
+        // panel hidden it takes a line of its own under this row: the row
+        // can't grow, and nothing said may be cut.
+        let status = if self.panel == PanelSize::Collapsed { self.render_status(window, cx) } else { None };
         let fit = match self.tab_row.width.get() {
             Some(width) if width < rems(20.).to_pixels(window.rem_size()) => Fit::Menu,
             Some(width) if width < rems(30.).to_pixels(window.rem_size()) => Fit::EditAndCopy,
@@ -74,7 +75,6 @@ impl QueryTab {
         let trailing = h_flex()
             .gap_1()
             .items_center()
-            .children(status)
             .children(commands)
             .children(hairline)
             .child(self.render_panel_controls(in_menu, cx))
@@ -90,6 +90,7 @@ impl QueryTab {
                 }
             })
             .child(strip)
+            .children(status.map(|status| h_flex().w_full().min_w_0().justify_end().px_3().py_0p5().child(status)))
     }
 
     /// The rows in front that the commands act on, and whether Edit stands
@@ -142,7 +143,7 @@ impl QueryTab {
         let theme = cx.theme().clone();
         let find = self.results_ui.read(cx).find_bar().clone();
         let copied = self.copied_words(cx);
-        let mut end = h_flex().gap_1().items_center().child(find);
+        let mut end = h_flex().min_w_0().justify_end().gap_1().items_center().child(find);
         if let Some(status) = status {
             return (None, Some(end.child(status).children(copied).into_any_element()));
         }
@@ -288,7 +289,9 @@ impl QueryTab {
             .text_size(rems(0.8))
             .text_color(cx.theme().muted_foreground)
             .child(label);
-        h_flex().gap_1().items_center().child(line).children(cancel)
+        // A long answer wraps beside the button, which stays where it was:
+        // at the line's end, on its last row.
+        h_flex().min_w_0().gap_1().items_end().child(line.min_w_0()).children(cancel.map(|cancel| div().flex_none().child(cancel)))
     }
 
     /// What acts on a result, as icons that never grow (phase 36), at the
