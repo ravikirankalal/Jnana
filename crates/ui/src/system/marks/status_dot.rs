@@ -78,7 +78,7 @@ impl StatusDot {
     fn color(&self, cx: &App) -> Hsla {
         match self.ink {
             Ink::Tone(tone) => tone.fg(cx),
-            Ink::Accent => cx.theme().primary,
+            Ink::Accent => cx.theme().ring,
             Ink::Environment(environment) => environment_color(environment, cx.theme()),
         }
     }

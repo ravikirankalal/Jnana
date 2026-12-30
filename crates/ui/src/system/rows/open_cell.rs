@@ -87,7 +87,7 @@ impl RenderOnce for OpenCell {
         let theme = cx.theme();
         let id = self.id;
         let numeric = self.numeric;
-        let ring = if self.wrong { Tone::Danger.fg(cx) } else { theme.primary };
+        let ring = if self.wrong { Tone::Danger.fg(cx) } else { theme.ring };
         let offers = self.offers.into_iter().enumerate().map(|(n, (label, on_click))| {
             Button::new(SharedString::from(format!("{id}-offer-{n}")))
                 .ghost()

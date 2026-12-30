@@ -191,7 +191,7 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
                 .w(rems(32. / 15.))
                 .h(px(2.))
                 .rounded_full()
-                .bg(if engaged { theme.primary } else { theme.border })
+                .bg(if engaged { theme.ring } else { theme.border })
                 // Focused from the keyboard: a ring round the bar.
                 .when(grip_focused, |bar| bar.h(px(4.)).border_1().border_color(theme.ring)),
         );
@@ -220,7 +220,7 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
         .min_h_0()
         .bg(theme.background)
         .border_t_1()
-        .border_color(if resizing { theme.primary } else { theme.border })
+        .border_color(if resizing { theme.ring } else { theme.border })
         .when_some(panel.focus.as_ref(), |d, focus| d.track_focus(focus))
         .on_action(move |_: &CloseDockedPanel, window, cx| {
             if let Some(close) = &close_key {

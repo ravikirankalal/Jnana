@@ -103,7 +103,7 @@ pub(crate) fn tab(scope: &str, title: &'static str, front: bool, cx: &App) -> An
             tab.child(div().flex_none().ml_1().child(tab_close_button(Button::new(SharedString::from(format!("{scope}-close"))).accessibility_label("Close tab"), AppIcon::Close)))
         })
         // The front tab's line along its foot.
-        .when(front, |tab| tab.child(div().absolute().bottom_0().left_0().right_0().h(ACTIVE_TAB_LINE).bg(theme.primary)))
+        .when(front, |tab| tab.child(div().absolute().bottom_0().left_0().right_0().h(ACTIVE_TAB_LINE).bg(theme.ring)))
         .into_any_element()
 }
 

@@ -46,7 +46,7 @@ impl AgentTone {
     pub fn dot(self, cx: &App) -> (Hsla, bool) {
         let theme = cx.theme();
         match self {
-            AgentTone::Working => (theme.primary, false),
+            AgentTone::Working => (theme.ring, false),
             AgentTone::Active => (theme.success, false),
             AgentTone::Waiting => (theme.warning, false),
             AgentTone::Idle => (theme.muted_foreground, true),

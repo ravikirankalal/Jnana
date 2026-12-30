@@ -36,31 +36,55 @@ Legacy clients hide what they do. Jnana shows it, quietly:
 
 ## Tokens
 
-The palette borrows from manuscript pigments — the materials knowledge was
-written in — instead of a generic SaaS blue. Each pigment has a job.
+Ink, paper and greys, with one accent: emerald `#009E4F`. The other hues are
+manuscript pigments, and each has a job.
 
 | Token | Light | Dark | Role |
 |---|---|---|---|
-| Paper (background) | `#EDEDE8` | `#17191E` | main surface: editor and results |
-| Chrome | `#DFDFD9` | `#1B1E24` | rail, sidebar, tab, title and status bars |
+| Paper (background) | `#EDEDE8` | `#191917` | main surface: editor and results |
+| Chrome | `#DFDFD9` | `#1E1E1C` | rail, sidebar, tab, title and status bars |
 | Ink (foreground) | `#1E222B` | `#E4E2DC` | body text |
-| Lapis (primary) | `#2D56C8` | `#7D9BF0` | default commit, selection, focus ring |
-| Verdigris | `#22665A` | `#6CC3A9` | success |
+| Accent fill (`primary`) | `#009E4F` | `#009E4F` | default commit, fills and washes; ink on it `#0B0B0C` |
+| Accent line (`ring`) | `#008342` | `#009E4F` | focus ring, borders, underlines, thin marks |
+| Accent text (`link`) | `#006B35` | `#00B85C` | links, accent words and icons |
+| News (`info`) | `#4B515C` | `#A0A09E` | what happened, with no action (muted ink) |
+| Success | `#1B655D` | `#6AC8BB` | success |
 | Ochre | `#794C0B` | `#E0AE5C` | warning · open transaction |
 | Madder | `#9E2F29` | `#F07C72` | danger · errors |
-| Lamp-black wash (muted) | `#D8D8D1` | `#21242B` | secondary surfaces |
+| Lamp-black wash (muted) | `#D8D8D1` | `#2A2A28` | secondary surfaces |
+
+The dark theme's surfaces, rules and quiet text are neutral greys with the
+faint warmth of the light theme's paper (red never under blue; a test holds
+it), not a blue-black.
+
+The accent comes as three tokens because one value cannot do all three jobs.
+`primary` is a fill only (hover `#00A854`, pressed `#00913F`), with
+`primary_foreground` on it: 5.6:1 (6.3 hovered, 4.8 pressed; white would be
+3.5). As a line it is 2.98:1 on the light background, so lines and marks take
+`ring`: 3.4:1 or more on every light surface, 4.1 on every dark one. Text and
+icons take `link`: 4.6:1 or more on every light surface, 5.5 on every dark
+one. Washes are `primary` at an opacity. News is not an action, so `info` is
+not the accent. Success is turned a step toward blue to stand apart from the
+accent's text, and is never told by colour alone. The tab colours a user
+picks (`base.blue`, `base.green`) are colour names, not the accent.
 
 The light theme is the dimmed paper (phase 28, board `light-theme`): the work
 is the lightest thing on screen and the chrome sits a step behind it. It is
 darker than the brand's paper (`brand/BRAND.md`), which is for print and the
 site. Text, states, syntax and the fixed accents read at 4.5:1 or more on every
-light surface; lapis used as link text is `#2850BD`. The values are
+light surface. The values are
 `crates/ui/src/themes/jnana.json` and `crates/ui/src/accents.rs`.
 
-Syntax highlighting uses the same pigments: keywords lapis, strings
-verdigris, numbers ochre, comments muted ink italic, functions ink
-semibold. Engine identity uses a neutral badge; status uses icon + text, never
-color alone.
+In syntax highlighting keywords and booleans are the accent, in its text
+shade, semibold (`#006B35` light, `#00B85C` dark), and data types the same at
+normal weight. The rest is not the accent: strings, numbers and constants sand (`#665640`,
+`#D8C4A2`); table names lime-olive semibold (`#4B570D`, `#C3D17A`); functions
+ink semibold, identifiers ink, operators and punctuation muted ink; comments
+grey italic (`#585D66`, `#80807E`). Selected text takes a light accent wash
+(`#009E4F26` light, `#009E4F3C` dark), light enough for a keyword on it to
+keep 4.5:1 on the editor and on the cursor's line. The dark comment grey is the one syntax colour under
+4.5:1 (4.45 on the editor, 3.27 selected). Engine identity uses a neutral badge;
+status uses icon + text, never color alone.
 
 **Type**: Inter for chrome and JetBrains Mono for SQL, result cells,
 identifiers and timings, both embedded in the app (`crates/ui/assets/fonts`,
@@ -93,7 +117,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **Full screen** (decision 17): the bar's 80px window-button inset goes, and the sidebar toggle sits in a rail-wide box at the window edge, centred on the rail's axis; Back, Forward and the tabs follow. Only the inset changes; macOS's menu bar slides over the bar without reflowing it.
 - **Shortcuts** (phase 21; `jnana_ui::actions`): ⌘[ / ⌘] Back and Forward (a table tab's trail first, then the tabs visited); ⌥↵ (Alt+Enter) follows a foreign key from the selected cell of a table tab, ⌥⇧↵ into a new tab; ⌃⌘[ / ⌃⌘] previous and next connection; ⌃⌘1–9 connection N in the switcher's order (the switcher shows each row's key); ⌘⇧[ / ⌘⇧] previous and next tab across the whole bar; ⌘⇧T reopens the query, file or table tab closed last on the connection, this session only (terminals aren't reopened: their blocks go when they close). Off macOS the connection keys are Ctrl+Alt+[ / ] and Ctrl+Alt+1–9 (Ctrl+1–9 is Run statement N there); checked free in Jnana, the kit's input and the terminal prompt.
 - **The active tab's line** (`jnana_ui::ACTIVE_TAB_LINE`, 2px) lies on the bar's 1px bottom hairline under the front tab.
-  - It takes the current connection's environment: `danger` on Production, `warning` on Staging, `primary` otherwise, and `muted_foreground` in an inactive window.
+  - It takes the current connection's environment: `danger` on Production, `warning` on Staging, `ring` (the accent's line) otherwise, and `muted_foreground` in an inactive window.
   - Production also gives the bar a 2px `danger` top edge and a `danger` hairline under it; never a red background.
 - **The tabs** sit 1px lower, on the title bar's hairline row, so the line meets that hairline flush.
 - **The bar is 38px** (`jnana_ui::TITLE_BAR_HEIGHT`, phase 21 decision 9) and holds the kit's large tabs, **`jnana_ui::TAB_HEIGHT`** (36px, the kit's fixed large `TabVariant::Tab` height).
@@ -121,7 +145,7 @@ there, together.
 | Materialized view | own glyph: the eye in a table's closed frame | tree, palette |
 | Primary key | `key-round` | tree column |
 | Run statement | `play` | query-tab row, palette |
-| Run file | `file-play` | query-tab row (beside Run, no words; Run on the primary blue, Run file on a file's magenta: the user, 27 Dec 2026), palette |
+| Run file | `file-play` | query-tab row (beside Run, no words; Run on the accent, Run file on a file's magenta: the user, 27 Dec 2026), palette |
 | Cancel · stopped at the row limit | `circle-stop` | running receipt, result receipt |
 | Cancel what runs | `jnana-stop` (a filled square) | the query-tab row: Run's or Run file's place while it runs |
 | Explain · plan | `list-tree` | query-tab row, palette |
@@ -152,7 +176,7 @@ there, together.
 | Reconnect | `refresh-cw` | a failed, dropped or closed connection |
 | A connection waiting for a click | `jnana-power` | the Restore card |
 | A code run (braces and play, in Code block cyan; not an actor) | `jnana-code-run` | the Agent panel's run heads only |
-| What an Agent-panel entry is about | one glyph per `EntryKind` (24 kinds; `KindMark`) | the Agent panel's rows and its legend board; ink by what it did (read blue, write yellow, delete and denied red, allowed and connect green, terminal violet, not run muted), never by how it ended |
+| What an Agent-panel entry is about | one glyph per `EntryKind` (24 kinds; `KindMark`) | the Agent panel's rows and its legend board; ink by what it did (read muted, write yellow, delete and denied red, allowed and connect green, terminal violet, not run muted), never by how it ended |
 | Sidebar · Inspector · Output panel · Dock right | `panel-left` · `panel-right` · `panel-bottom` · `columns-2` | window toggles, palette |
 | Activity | `activity` | palette |
 | Maximize · restore | `maximize-2` · `minimize-2` | panes |
@@ -195,11 +219,12 @@ The brand kit lives in `brand/` (guide: `brand/guide.html` and
 `brand/BRAND.md`; every file is generated by `brand/source/build.py`).
 
 **The mark.** Three rows of a table stacked into an isometric cube; the middle
-row stops at half its length and the part the query found is lit in lapis.
+row stops at half its length and the part the query found is lit in emerald.
 Fixed geometry: exact 30° isometric, rows 0.30 of the cube's height, gaps 0.05,
 seams 6/208 of the height as real gaps. One drawing at every size; it is never
 redrawn, thinned or re-proportioned for small sizes. Colours are the theme's
-ink and lapis: `#1E222B` / `#2D56C8` light, `#E4E2DC` / `#7D9BF0` dark.
+ink and `primary`: `#1E222B` / `#009E4F` light, `#E4E2DC` / `#009E4F` dark (a
+logo, so not held to 3:1; on the light background it is 2.98:1).
 Files: `brand/logo/jnana-mark.svg`, `-dark.svg`, `-mono.svg` (`currentColor`).
 
 **The loading animation.** The found part travels around the cube: the middle
@@ -214,7 +239,7 @@ then comes back round. Nothing else moves.
 | Motion | Constant speed, one turn per 2 s, linear, loops forever |
 | Rest pose | Frame 0 is the static mark (lit tail at band position 0.5); the loop starts and stops there |
 | Seams | Every ink/lit boundary keeps the mark's seam; a piece narrower than 1.2 seams is not drawn |
-| Off screen | For about one eighth of a turn the lit part is behind the cube and no lapis shows; that is intended |
+| Off screen | For about one eighth of a turn the lit part is behind the cube and no accent shows; that is intended |
 | Reduced motion | Show the static mark, not the animation (the SVG does this itself) |
 
 Where the mark is used (`jnana_ui::BrandMark`, theme ink and primary): the
@@ -363,7 +388,7 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 
 * First draft used a near-black background with a single electric-blue
   accent — the stock "dev tool" look. Replaced with pigment tokens whose
-  hues each carry a meaning (lapis = commit/selection, ochre = numbers and
+  hues each carry a meaning (the accent = commit/selection, ochre = warnings and
   open transactions, madder = errors).
 * Dropped a planned dashboard-style "connection cards" home screen: the task
   is writing SQL, so the empty state is an editor plus a single "Add
@@ -385,8 +410,8 @@ Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel header
   - **Agent panel rows** (19 Dec; boards `agent_kinds`: LIST, RUN, KEY). A row is a kind glyph, what it did, who beside the clock, and a second line of its outcome. It never expands: the rows show only what the boards show. A whole-file run counts "3 reads, 2 writes, 1 failed" (blue, yellow, red; a failure is said once, so no Failed mark beside it); an edit shows "+a −r". A click goes to where the entry happened (the terminal's block, or the query tab's statement with its stored results, never run again); Connect, Reconnect, Disconnect, Left, Access and Deny rows only select and have no pointer. The last statement that ran is selected by default; clicking the selected row does nothing. The transaction line runs only through spans of several entries, never beside a lone write. Boards show these states, not the navigation.
   - It replaces the panel's title row and its always-shown filter row, so it takes no more height than the one row it started from (33 px saved per panel).
 - **The filter is behind a button, at every width.** Filter (or ⌘F with focus in the panel) shows a kit Input (small, cleanable, Filter prefix) over the name, focused; Esc or clearing hides it; while it holds text it stays shown, so a filtered list always shows its filter. The Agent panel's Filter button sits at the end of its hold line, and its field (xsmall, 20 px) opens over the hold text on that line with the match count at its end, and matches a step's text, state words, reason and SQL. Release… from ⋯ opens a `ConfirmPopover::anchored`.
-- **The blue focus-ring rule.** The blue line is the kit Input's focus ring (the `primary` border). It shows only on a filter field with keyboard focus: just opened, or being typed in. A field that holds text but has lost focus has the plain border; a closed filter and the header row never carry a blue line. Lapis elsewhere is not a line: the agent's bot mark, a selected row's tint, "this tab".
-- **Colour and type.** No new colour. State colours keep their meanings: ochre waits and Staging, green connected, `danger` errors, lapis the agent.
+- **The focus-ring rule.** The accent line is the kit Input's focus ring (the `ring` border). It shows only on a filter field with keyboard focus: just opened, or being typed in. A field that holds text but has lost focus has the plain border; a closed filter and the header row never carry an accent line. The accent elsewhere there is not a line: a selected row's tint, "this tab".
+- **Colour and type.** No new colour. State colours keep their meanings: ochre waits and Staging, green connected, `danger` errors, violet the agent.
 - **⌘F** (`FocusPanelFilter`, bound in the `ConnectionsPage`, `ExplorerTree`, `ScriptsTree` and `AgentPanel` contexts). Opens the panel's filter with focus in a left panel; selects its text when it is already open; keeps Find in results with a grid focused, and the SQL editor's find.
 - **Tree rows.** Tables and views are leaf rows: no caret, nothing to expand; schemas and groups still do. A table's columns are read in Table details, which is the place for columns and each column's Copy name.
 
@@ -468,7 +493,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Activity (since phase 29: Show activity).
 - Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor). Phase 21: ⌘[ / ⌘] are Back / Forward (the editor's indent keys were already taken back), ⌃- / ⌃⇧- stay as aliases.
 - Query tab menu (chevron): Rename… (F2), Duplicate, Move to connection, Copy SQL, Close other tabs, Close tab. A table tab is named after its table and can't be renamed (Rename is greyed, as on the scratch tab). A terminal tab in front has the same chevron: Rename… (the same dialog; empty goes back to Jnana's number), Close tab.
-- A run finishing out of sight puts a primary dot on its query tab (and connection tab) until seen.
+- A run finishing out of sight puts an accent dot on its query tab (and connection tab) until seen.
 - Status row over results for multi-statement runs or warnings; opens to one line per statement.
 - Empty states are command lists with shortcuts; no connection lists saved connections.
 - Sidebar: Favorites, Recent, schemas; row "⋯" menu; Group and sort (by schema/type, by name/size).

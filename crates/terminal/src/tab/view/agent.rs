@@ -139,7 +139,7 @@ impl TerminalTab {
                             .font_family(theme.mono_font_family.clone())
                             .text_size(query_size)
                             .line_height(query_h)
-                            .child(h_flex().flex_none().h(query_h).items_center().child(cursor_mark(theme.primary, true)))
+                            .child(h_flex().flex_none().h(query_h).items_center().child(cursor_mark(theme.link, true)))
                             .child(statement)
                             .children(recalled),
                     ),

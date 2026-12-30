@@ -68,7 +68,7 @@ fn tab(id: &'static str, icon: AppIcon, kind: TabKind, title: &'static str, fron
         .items_center()
         .child(tab_prefix(tab_kind_icon(icon, kind, front, cx)))
         .child(div().flex_none().ml(rems(20. / 15.)).when(!front, |d| d.text_color(theme.muted_foreground)).child(tab_label(title)))
-        .when(front, |tab| tab.child(div().absolute().bottom_0().left_0().right_0().h(ACTIVE_TAB_LINE).bg(theme.primary)))
+        .when(front, |tab| tab.child(div().absolute().bottom_0().left_0().right_0().h(ACTIVE_TAB_LINE).bg(theme.ring)))
         .into_any_element()
 }
 

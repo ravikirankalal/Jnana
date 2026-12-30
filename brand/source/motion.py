@@ -78,8 +78,8 @@ def animated_svg(box=256, h=208, theme=None):
     """CSS-animated SVG. theme=None follows prefers-color-scheme."""
     cx = cy = box / 2
     if theme is None:
-        colours = (".i{fill:#1E222B}.l{fill:#2D56C8}"
-                   "@media (prefers-color-scheme:dark){.i{fill:#E4E2DC}.l{fill:#7D9BF0}}")
+        colours = (f".i{{fill:{B.LIGHT['ink']}}}.l{{fill:{B.LIGHT['lit']}}}"
+                   f"@media (prefers-color-scheme:dark){{.i{{fill:{B.DARK['ink']}}}.l{{fill:{B.DARK['lit']}}}}}")
     else:
         colours = f".i{{fill:{theme['ink']}}}.l{{fill:{theme['lit']}}}"
     slot = 100 / FRAMES

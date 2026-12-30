@@ -255,7 +255,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds:
                 let column = &grid.columns[c];
                 let at_right = column.kind.right_aligned();
                 let sorted = grid.sort_of(c);
-                let color = if sorted.is_some() { theme.primary } else { theme.table_head_foreground };
+                let color = if sorted.is_some() { theme.link } else { theme.table_head_foreground };
                 let name = Face::new(&base, base.font_family.clone(), compact, color, rem).bold();
                 let kind = Face::new(&base, mono.clone(), small, theme.muted_foreground, rem);
                 // The ⌄ button lies over the name's row and takes no room.
@@ -266,7 +266,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds:
                 let mut marks: Vec<(SharedString, Hsla)> = Vec::new();
                 if let Some(descending) = sorted {
                     let arrow = if descending { IconName::ArrowDown } else { IconName::ArrowUp };
-                    marks.push((arrow.path(), theme.primary));
+                    marks.push((arrow.path(), theme.link));
                 }
                 if grid.is_pinned(c) {
                     marks.push((AppIcon::Pin.path(), theme.muted_foreground));

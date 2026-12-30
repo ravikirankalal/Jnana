@@ -8,7 +8,7 @@
 //! - Colour: a block's faces are the app's own card and panel colours, the
 //!   table in the middle with a little of the table tabs' olive. Two hues with
 //!   one meaning each: olive for a primary key and the lines that arrive at
-//!   it, apricot for a foreign key and the lines that leave by it. Lapis only
+//!   it, apricot for a foreign key and the lines that leave by it. The accent only
 //!   for what the user points at or has chosen.
 //! - Type: Inter throughout, at the app's table sizes; on the side faces it
 //!   follows the face, on the top it is level.
@@ -322,7 +322,7 @@ fn tab(id: &'static str, icon: AppIcon, said: &'static str, front: bool, cx: &Ap
         .child(div().flex_none().ml(rems(20. / 15.)).when(!front, |d| d.text_color(theme.muted_foreground)).child(tab_label("orders")))
         .when(front, |tab| {
             tab.child(div().flex_none().ml_1().child(tab_close_button(Button::new(part(id, "close")).accessibility_label("Close tab"), AppIcon::Close)))
-                .child(div().absolute().bottom_0().left_0().right_0().h(ACTIVE_TAB_LINE).bg(theme.primary))
+                .child(div().absolute().bottom_0().left_0().right_0().h(ACTIVE_TAB_LINE).bg(theme.ring))
         })
         .into_any_element()
 }

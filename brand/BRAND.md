@@ -8,7 +8,7 @@ This file is the short version for GitHub.
 ## The mark is a found row
 
 Three rows of a table, stacked into a cube the way a database stores them. The middle row stops at half its
-length, and the part your query found is lit in lapis.
+length, and the part your query found is lit in emerald.
 
 - Isometric cube at exact 30°, three equal rows: each 0.30 of the cube's height, gaps 0.05.
 - Seams are real gaps, 6/208 of the height, never strokes. The found part is the only colour.
@@ -29,30 +29,37 @@ Files: `motion/jnana-loading.svg` (follows the theme), `-light` / `-dark` as SVG
 
 | Colour | Light | Dark | Role |
 |---|---|---|---|
-| Paper | `#F7F7F4` | `#17191E` | Background, main surface |
+| Paper | `#F7F7F4` | `#191917` | Background, main surface |
 | Ink | `#1E222B` | `#E4E2DC` | Text, the mark's rows |
-| Lapis | `#2D56C8` | `#7D9BF0` | Brand accent, the found part, primary actions, focus |
-| Wash | `#ECECE7` | `#21242B` | Secondary surfaces: sidebar, gutters |
-| Muted ink | `#5B616C` | `#9AA0AB` | Secondary text, captions |
-| Rule | `#DADAD2` | `#2C3039` | Borders and dividers |
-| Verdigris | `#2E8070` | `#6CC3A9` | Strings, success |
+| Emerald | `#009E4F` | `#009E4F` | Brand accent: the found part, primary actions |
+| Emerald, lines | `#008342` | `#009E4F` | The accent as a line or icon: focus ring, borders, underlines |
+| Emerald, text | `#006B35` | `#00B85C` | The accent as text: links, labels |
+| Wash | `#ECECE7` | `#252523` | Secondary surfaces: sidebar, gutters |
+| Muted ink | `#5B616C` | `#A0A09E` | Secondary text, captions |
+| Rule | `#DADAD2` | `#30302E` | Borders and dividers |
+| Verdigris | `#1B655D` | `#6AC8BB` | Success |
 | Ochre | `#8F5A0D` | `#E0AE5C` | Numbers, warning, open transaction |
 | Madder | `#B3362F` | `#F07C72` | Danger, errors |
 
-On lapis, use `#FFFFFF` (light) and `#10131A` (dark).
+On emerald, use `#0B0B0C` (light) and `#0B0B0C` (dark).
 
 | Contrast (WCAG 2) | Light | Dark |
 |---|---|---|
-| Ink on Paper | 14.83 | 13.57 |
-| Muted ink on Paper | 5.80 | 6.69 |
-| Lapis on Paper | 5.97 | 6.55 |
-| Verdigris on Paper | 4.41 | 8.39 |
-| Ochre on Paper | 5.38 | 8.69 |
-| Madder on Paper | 5.61 | 6.56 |
-| On lapis on Lapis | 6.41 | 6.92 |
-| Ink on Wash | 13.43 | 11.99 |
+| Ink on Paper | 14.83 | 13.59 |
+| Muted ink on Paper | 5.80 | 6.72 |
+| Emerald on Paper | 3.26 | 5.03 |
+| Emerald, lines on Paper | 4.52 | 5.03 |
+| Emerald, text on Paper | 6.20 | 6.72 |
+| Verdigris on Paper | 6.38 | 8.88 |
+| Ochre on Paper | 5.38 | 8.70 |
+| Madder on Paper | 5.61 | 6.57 |
+| Emerald on App background | 2.98 | 5.03 |
+| Emerald, lines on App background | 4.13 | 5.03 |
+| Emerald, text on App background | 5.67 | 6.72 |
+| On emerald on Emerald | 5.62 | 5.62 |
+| Ink on Wash | 13.43 | 11.85 |
 
-Text needs 4.5:1; large text and icons 3:1. Light verdigris `#2E8070` is 4.41:1 on paper: use it for icons and large text, and `#2E7A6B` (4.76:1, the app's string colour) for small text.
+Text needs 4.5:1; large text and icons 3:1. Emerald `#009E4F` is a fill; on light ground use `#008342` for lines and icons and `#006B35` for text. "App background" is the app's window colour (`#EDEDE8` light, `#191917` dark).
 
 ## Type
 
@@ -97,13 +104,14 @@ No hype words: blazing, seamless, magic, simply, just.
 | Mark | `logo/jnana-mark.svg`, `logo/jnana-mark-dark.svg`, `-mono` (currentColor), `-black`, `-white` |
 | Lockups | `logo/jnana-lockup-horizontal(-dark).svg`, `logo/jnana-lockup-stacked(-dark).svg`, `logo/jnana-wordmark(-dark).svg` |
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
-| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): flat rows and found part as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `#1E222B`, rows `#EFEDE7`, found part `#8EA9F5`. Clear and tinted: found part white, rows grey. |
-| macOS app icon, older macOS | `icons/macos/Jnana.icns` (phase 21, direction A, `mac_icon_a`): the ink tile with the dark colours above, the glyph at 64 % of the tile, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
-| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html` |
-| Applications | `applications/`: README header, social preview (use the dark one on GitHub), About, first run, splash |
+| Icon tiles | `icons/variants/{green,light,dark}/`: SVG, PNG 16 to 1024, ICNS. green: tile `#009E4F`, cube `#FFFFFF`, found part `#0B0B0C`; light: tile `#F7F7F4`, cube `#1E222B`, found part `#009E4F`; dark: tile `#17191E`, cube `#E4E2DC`, found part `#009E4F`. `MAIN_TILE` in `source/build.py` picks the app icon: green, picked by the user on 30 Dec 2026. |
+| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): flat rows and found part as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `#009E4F`, rows `#FFFFFF`, found part `#0B0B0C`. Clear and tinted: found part white, rows grey. |
+| macOS app icon, older macOS | `icons/macos/Jnana.icns` (the geometry of phase 21, direction A, `mac_icon_a`): the green tile with the colours above, the glyph at 64 % of the tile, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
+| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`. Not rebuilt: still the colours from before emerald. |
+| Applications | `applications/`: README header and social preview (not rebuilt: still the colours from before emerald), About, first run, splash |
 | Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |
 | Tokens | `palette/palette.json` |
 
-Rebuild everything with `python3 brand/source/build.py` (needs `fonttools`, `Pillow`, Node and Playwright).
+Rebuild with `python3 brand/source/build.py` (needs `fonttools`, `Pillow`, Node and Playwright).
 
 Trademark clearance has not been checked; do a professional search before registering the mark.

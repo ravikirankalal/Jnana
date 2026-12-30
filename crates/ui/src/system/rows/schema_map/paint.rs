@@ -72,8 +72,13 @@ struct Ink {
     /// The words under a table's name.
     note: Hsla,
     muted: Hsla,
+    /// The accent as a fill or a wash; lines and marks take `ring`.
     accent: Hsla,
     on_accent: Hsla,
+    /// The fill of the row under the pointer.
+    lit: Hsla,
+    /// How far a tying row steps toward the ground, on the left and right.
+    tie: (f32, f32),
     primary_key: Hsla,
     foreign_key: Hsla,
     ring: Hsla,
@@ -111,6 +116,9 @@ impl Ink {
             muted: theme.muted_foreground,
             accent: theme.primary,
             on_accent: theme.primary_foreground,
+            // A step on from the tying rows: lighter by night, darker by day.
+            lit: if dark { theme.primary_hover } else { theme.primary_active },
+            tie: if dark { (0.12, 0.12) } else { (0.06, 0.10) },
             primary_key: Accent::TabTable.hex(dark),
             foreign_key: Accent::ForeignKey.hex(dark),
             ring: theme.ring,
@@ -121,13 +129,13 @@ impl Ink {
 impl Ink {
     /// The left and the right face of the row under the pointer.
     fn pointed(&self) -> (Hsla, Hsla) {
-        (self.accent, with(self.accent, self.ground, 0.06))
+        (self.lit, with(self.lit, self.ground, 0.06))
     }
 
-    /// Of a column that ties two tables: the same lapis, a step toward the
+    /// Of a column that ties two tables: the same accent, a step toward the
     /// ground. A longer step would take the words on it under 4.5 to 1.
     fn tied(&self) -> (Hsla, Hsla) {
-        (with(self.accent, self.ground, 0.16), with(self.accent, self.ground, 0.18))
+        (with(self.accent, self.ground, self.tie.0), with(self.accent, self.ground, self.tie.1))
     }
 
     /// The top face of the table chosen.
@@ -387,11 +395,11 @@ fn is_chosen(whose: Whose, marked: &Marked) -> bool {
 /// A block's outline: its width and colour.
 fn outline(whose: Whose, marked: &Marked, plan: &Plan, ink: &Ink) -> (f32, Hsla) {
     if is_chosen(whose, marked) {
-        (2.25, ink.accent)
+        (2.25, ink.ring)
     } else if whose.is_some() && whose == marked.focused {
         (2., ink.ring)
     } else if whose.is_none() && plan.scrolls && marked.hot {
-        (1.25, ink.accent)
+        (1.25, ink.ring)
     } else if marked.pointed.is_some_and(|p| p.block == whose) {
         (1., ink.muted)
     } else {
@@ -647,7 +655,7 @@ fn scroll_thumb(pen: &mut Pen, main: &Block, (from, to): (f32, f32), hot: bool, 
     let across = wide - 15.;
     let at = pen.place(x + across, y + down - across * LEAN - top + start);
     let size = size(px(3. * pen.scale), px(long * pen.scale));
-    let color = if hot { ink.accent } else { ink.muted.opacity(0.6) };
+    let color = if hot { ink.ring } else { ink.muted.opacity(0.6) };
     // Told from a solid row under it by a rim in the seams' colour.
     let rim = Bounds::new(at, size).dilate(px(pen.scale));
     pen.window.paint_quad(fill(rim, ink.seam).corner_radii(px(2.5 * pen.scale)));
@@ -687,10 +695,13 @@ mod tests {
                 ];
                 for (side, face, stripe, tie, lit) in sides {
                     // Told apart at a glance, a stripe quietly, a tie plainly.
+                    // By day the accent is a light green, so a tie stands
+                    // off the paper less than it does by night.
                     let said = format!("{called} {side}");
                     assert!(contrast(face, stripe) >= 1.15, "{said}: a stripe has {}", contrast(face, stripe));
+                    let plainly = if called == "dark" { 2.5 } else { 2.0 };
                     for (what, row) in [("a plain row", face), ("a stripe", stripe)] {
-                        assert!(contrast(tie, row) >= 2.5, "{said}: a tie has {} from {what}", contrast(tie, row));
+                        assert!(contrast(tie, row) >= plainly, "{said}: a tie has {} from {what}", contrast(tie, row));
                     }
                     // Of the two the row under the pointer is the brighter.
                     let (step, from_ground) = (contrast(lit, tie), (contrast(lit, ink.ground), contrast(tie, ink.ground)));

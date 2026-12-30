@@ -193,7 +193,7 @@ impl RenderOnce for QueryBar {
                     Button::new(part("show-table"))
                         .ghost()
                         .compact()
-                        .text_color(theme.primary)
+                        .text_color(theme.link)
                         .xsmall()
                         .label("Show table")
                         .on_click(move |e, window, cx| on_show(e, window, cx)),

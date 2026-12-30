@@ -865,7 +865,7 @@ impl PaletteView {
                     div()
                         .font_family(theme.mono_font_family.clone())
                         .text_xs()
-                        .text_color(theme.primary)
+                        .text_color(theme.link)
                         .child(scope.prefix().map(String::from).unwrap_or_default()),
                 )
                 .child(scope.label())

@@ -141,7 +141,7 @@ fn working(p: &'static str, grid_id: &'static str, icon: AppIcon, tone: Tone, wo
         .px_3()
         .items_center()
         .border_b_2()
-        .border_color(theme.primary)
+        .border_color(theme.ring)
         .child(jnana_ui::tab_icon_box(jnana_ui::tab_kind_icon(AppIcon::Table, jnana_ui::TabKind::Table, true, cx)))
         .child(Label::new("orders").id(key(p, "tab")).ml_1().text_sm());
     v_flex()

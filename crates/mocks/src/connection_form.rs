@@ -272,8 +272,8 @@ fn select(id: SharedString, value: Val, about: Option<&'static str>, cx: &App) -
 fn colour(p: &str, chosen: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (name, fill) = match chosen {
-        1 => ("Tab colour: blue", Some(theme.primary)),
-        2 => ("Tab colour: green", Some(theme.success)),
+        1 => ("Tab colour: blue", Some(theme.blue)),
+        2 => ("Tab colour: green", Some(theme.green)),
         3 => ("Tab colour: amber", Some(theme.warning)),
         4 => ("Tab colour: red", Some(theme.danger)),
         _ => ("Tab colour: none", None),

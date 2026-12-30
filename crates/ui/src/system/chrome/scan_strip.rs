@@ -105,7 +105,7 @@ impl ScanStrip {
 impl RenderOnce for ScanStrip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, primary) = (theme.muted_foreground, theme.primary);
+        let (muted, link) = (theme.muted_foreground, theme.link);
         let spoken = self.spoken();
         let id = self.id.clone();
         let part = |suffix: &str| SharedString::from(format!("{id}-{suffix}"));
@@ -153,7 +153,7 @@ impl RenderOnce for ScanStrip {
                                 .xsmall()
                                 .compact()
                                 .tab_stop(false)
-                                .text_color(primary)
+                                .text_color(link)
                                 .label("Stop")
                                 .on_click(move |e, w, cx| f(e, w, cx)),
                         )

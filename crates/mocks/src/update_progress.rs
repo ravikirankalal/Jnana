@@ -7,7 +7,7 @@
 //! approval).
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Work under way is plain ink with the bar's own lapis;
+//! - Colour: none new. Work under way is plain ink with the bar's own accent;
 //!   only a failure takes a tone.
 //! - Type: the status bar's and settings rows' own sizes.
 //! - Layout: the item stands where "Update ready" will, so the eye learns one

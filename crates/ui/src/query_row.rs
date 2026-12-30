@@ -399,7 +399,7 @@ impl RenderOnce for QueryRow {
                     let color = if t.failed {
                         theme.danger
                     } else if t.latest {
-                        theme.primary
+                        theme.ring
                     } else {
                         muted.opacity(0.6)
                     };

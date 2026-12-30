@@ -106,7 +106,7 @@ impl RenderOnce for ViewRow {
                     .flex_none()
                     .text_size(dp(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.primary)
+                    .text_color(theme.link)
                     .when(self.current, |d| d.child("✓")),
             )
             .child(words(self.summary.clone()).id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "summary".into())).flex_1().min_w_0().truncate().text_size(dp(13.)))

@@ -44,7 +44,7 @@ def build_guide(palette):
         dont("Don't change the stripes or seams", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], L["lit"], _row=.26, _gap=.11)}</svg>'),
         dont("Don't recolour the found part", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], "#B3362F")}</svg>'),
         dont("Don't rotate or tilt it", f'<svg {vb} style="transform:rotate(-14deg)">{m()}</svg>'),
-        dont("Don't use the light version on dark", f'<svg {vb}>{m()}</svg>', bg="#17191E"),
+        dont("Don't use the light version on dark", f'<svg {vb}>{m()}</svg>', bg="#191917"),
         dont("Don't add shadows, glows or outlines", f'<svg {vb} style="filter:drop-shadow(4px 6px 3px rgba(0,0,0,.45))">{m()}</svg>'),
     ])
 
@@ -63,8 +63,15 @@ def build_guide(palette):
                     f'<td class="num">{b["ratio"]:.2f}</td><td>{grade(b["ratio"])}</td></tr>' for a, b in zip(lp, dp))
 
     icon = lambda p, s: f'<img src="{p}" width="{s}" height="{s}" alt="">'
-    mac_l = "".join(icon(f"icons/macos/png/jnana-{s}.png", s) for s in (128, 64, 32, 16))
-    mac_d = "".join(icon(f"icons/macos/png-dark/jnana-{s}.png", s) for s in (128, 64, 32, 16))
+    tiles = "".join(
+        f'<h3>{name.capitalize()} tile{" (the app icon)" if name == B.MAIN_TILE else ""}</h3>'
+        + pair(*[f'<div style="display:flex;gap:14px;align-items:end">'
+                 + "".join(icon(f"icons/variants/{name}/png/jnana-{s}.png", s) for s in (128, 64, 32, 16))
+                 + "</div>"] * 2)
+        for name in B.ICON_TILES)
+    accent = next(c for c in palette["colors"] if c["name"] == "Emerald")
+    lines = next(c for c in palette["colors"] if c["name"] == "Emerald, lines")
+    text = next(c for c in palette["colors"] if c["name"] == "Emerald, text")
     win = "".join(icon(f"icons/windows/png/jnana-{s}.png", s) for s in (64, 32, 16))
     winl = "".join(icon(f"icons/windows/png-light/jnana-{s}.png", s) for s in (64, 32, 16))
     fav_l = "".join(icon(f"logo/png/jnana-mark-{s}.png", s) for s in (64, 32, 16))
@@ -76,12 +83,12 @@ def build_guide(palette):
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 /* VOICE work: a brand book for a developer tool
-   IDEA the app's own specimen sheet: paper and ink, lapis only where something was found
+   IDEA the app's own specimen sheet: paper and ink, emerald only where something was found
    PICTURE the mark, large, on light and dark side by side
-   COLOUR the app's tokens: paper, ink, lapis; night for dark
+   COLOUR the app's tokens: paper, ink, emerald; night for dark
    TYPE Inter SemiBold + Inter, JetBrains Mono for values
    LAYOUT title over a full-width light|dark band; sections as text beside their picture, stacking under 720px */
-:root{{color-scheme:light dark;--bg:light-dark(#F7F7F4,#17191E);--ink:light-dark(#1E222B,#E4E2DC);--mut:light-dark(#5B616C,#9AA0AB);--rule:light-dark(#DADAD2,#2C3039);--lit:light-dark(#2D56C8,#7D9BF0);--panel:light-dark(#FBFBF9,#1E2128);--i:light-dark(#1E222B,#E4E2DC);--l:light-dark(#2D56C8,#7D9BF0)}}
+:root{{color-scheme:light dark;--bg:light-dark(#F7F7F4,#191917);--ink:light-dark(#1E222B,#E4E2DC);--mut:light-dark(#5B616C,#A0A09E);--rule:light-dark(#DADAD2,#30302E);--lit:light-dark({text["light"]},{text["dark"]});--panel:light-dark(#FBFBF9,#21211F);--i:light-dark(#1E222B,#E4E2DC);--l:light-dark({accent["light"]},{accent["dark"]})}}
 :root[data-theme=light]{{color-scheme:light}}:root[data-theme=dark]{{color-scheme:dark}}
 *{{box-sizing:border-box;min-width:0}}
 body{{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;margin:0;overflow-x:clip}}
@@ -97,7 +104,7 @@ section{{border-top:1px solid var(--rule)}}
 .two{{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:40px;align-items:start}}
 .pair{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--rule);border-radius:12px;overflow:hidden}}
 .pane{{position:relative;display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:center;padding:36px 24px 40px}}
-.pane.lt{{background:#F7F7F4;color:#1E222B}}.pane.dk{{background:#17191E;color:#E4E2DC}}
+.pane.lt{{background:#F7F7F4;color:#1E222B}}.pane.dk{{background:#191917;color:#E4E2DC}}
 .pane img{{display:block;max-width:100%;height:auto}}
 .cap{{position:absolute;left:14px;bottom:10px;font-size:13px;opacity:.65}}
 .hero .pane{{min-height:clamp(260px,38vw,420px)}}
@@ -149,7 +156,7 @@ a{{color:var(--lit)}}
 <li><b>Form</b><span>Isometric cube at exact 30°, three equal rows.</span></li>
 <li><b>Rows</b><span><span class="num">0.30</span> of the cube's height each, gaps of <span class="num">0.05</span>.</span></li>
 <li><b>Seams</b><span>Real gaps, <span class="num">6/208</span> of the height. Never drawn as strokes.</span></li>
-<li><b>Found part</b><span>The front half of the middle row, in lapis. The only colour in the mark.</span></li>
+<li><b>Found part</b><span>The front half of the middle row, in emerald. The only colour in the mark.</span></li>
 <li><b>Source</b><span><code>brand/source/build.py</code> draws every file from these numbers. Every size is the same drawing.</span></li>
 </ul></div>
 </div></section>
@@ -178,18 +185,18 @@ a{{color:var(--lit)}}
 <li><b>Mark</b><span>At least <span class="num">16 px</span> on screen, <span class="num">24 px</span> where the stripes must read, <span class="num">6 mm</span> in print.</span></li>
 <li><b>Lockup</b><span>At least <span class="num">96 px</span> wide, <span class="num">25 mm</span> in print.</span></li>
 </ul>
-<p class="mut">At 16 px the mark reads as a dark cube with a lapis band. It is not redrawn for small sizes.</p></div>
+<p class="mut">At 16 px the mark reads as a cube with an emerald band. It is not redrawn for small sizes.</p></div>
 <div>{pair('<img src="logo/png/jnana-mark-64.png" width="64" alt=""><img src="logo/png/jnana-mark-32.png" width="32" alt=""><img src="logo/png/jnana-mark-16.png" width="16" alt="">',
             '<img src="logo/png/jnana-mark-dark-64.png" width="64" alt=""><img src="logo/png/jnana-mark-dark-32.png" width="32" alt=""><img src="logo/png/jnana-mark-dark-16.png" width="16" alt="">')}</div>
 </div></section>
 
 <section class="band"><div class="wrap stackv">
 <h2>Colour comes from the app</h2>
-<p>The brand uses Jnana's own tokens, so the logo, the website and the app are one thing. Ink and paper carry everything; lapis marks what was found or what to press. The pigments are for status, never decoration.</p>
+<p>The brand uses Jnana's own tokens, so the logo, the website and the app are one thing. Ink and paper carry everything; emerald marks what was found or what to press. The pigments are for status, never decoration.</p>
 <div class="scroll"><table><thead><tr><th>Colour</th><th>Light</th><th>Dark</th></tr></thead><tbody>{rows}</tbody></table></div>
 <h3>Contrast pairs (WCAG 2)</h3>
 <div class="scroll"><table><thead><tr><th>Pair</th><th>Light</th><th></th><th>Dark</th><th></th></tr></thead><tbody>{crows}</tbody></table></div>
-<p class="mut">Text needs 4.5:1, large text and icons 3:1. Light verdigris <code>#2E8070</code> is 4.41:1 on paper: use it for icons and large text, and <code>#2E7A6B</code> (4.76:1, the app's string colour) for small text. Values live in <code>brand/palette/palette.json</code>.</p>
+<p class="mut">Text needs 4.5:1, large text and icons 3:1. Emerald <code>{accent["light"]}</code> is a fill, with <code>{palette["on_emerald"]["light"]}</code> on it. On light ground use <code>{lines["light"]}</code> for lines and icons and <code>{text["light"]}</code> for text. "App background" is the app's window colour (<code>{B.APP_BG["light"]}</code> light, <code>{B.APP_BG["dark"]}</code> dark). Values live in <code>brand/palette/palette.json</code>.</p>
 </div></section>
 
 <section class="band"><div class="wrap two">
@@ -205,15 +212,17 @@ a{{color:var(--lit)}}
 
 <section class="band"><div class="wrap stackv">
 <h2>App icons</h2>
-<p>macOS gets a light and a dark icon on Apple's 1024 grid (824 px body). Windows and Linux use the ink tile, which holds on light and dark taskbars; a paper tile is there as an alternative. The favicon follows the browser's theme.</p>
-{pair(f'<div style="display:flex;gap:14px;align-items:end">{mac_l}</div>', f'<div style="display:flex;gap:14px;align-items:end">{mac_d}</div>')}
+<p>One icon for light and dark, on Apple's 1024 grid (824 px body). There are three tiles; the app ships with the {B.MAIN_TILE} one on macOS, Windows and Linux, and a light tile is also there for Windows. On the green tile the cube is white and the found part near black, so that it stands out from the tile.</p>
+{tiles}
+<h3>Windows and Linux, and the small mark</h3>
 {pair(f'<div style="display:flex;gap:14px;align-items:end">{win}{winl}</div>', f'<div style="display:flex;gap:14px;align-items:end">{win}{winl}</div>')}
 {pair(f'<div style="display:flex;gap:14px;align-items:end">{fav_l}</div>', f'<div style="display:flex;gap:14px;align-items:end">{fav_d}</div>')}
-<p class="mut">Rows: macOS at 128, 64, 32, 16 · Windows and Linux, ink and paper tiles · favicon.</p>
+<p class="mut">Tiles at 128, 64, 32, 16 · Windows and Linux, the app icon and the light tile · the mark.</p>
 </div></section>
 
 <section class="band"><div class="wrap stackv">
 <h2>In use</h2>
+<p class="mut">The README header, the social preview and <code>web/</code> still have the colours from before emerald: they are not rebuilt, because the product page starts from scratch.</p>
 <h3>README header</h3>
 {pair('<img src="applications/readme-header-light.png" alt="Jnana README header, light">', '<img src="applications/readme-header-dark.png" alt="Jnana README header, dark">')}
 <pre>&lt;picture&gt;
@@ -264,7 +273,8 @@ a{{color:var(--lit)}}
 <tr><td>Lockups and wordmark</td><td><code>logo/jnana-lockup-horizontal(-dark).svg</code> · <code>-stacked</code> · <code>jnana-wordmark</code></td></tr>
 <tr><td>PNG exports</td><td><code>logo/png/</code> (16 to 1024)</td></tr>
 <tr><td>macOS icon</td><td><code>icons/macos/Jnana.icns</code> · <code>Jnana-dark.icns</code> · PNG sets</td></tr>
-<tr><td>Windows icon</td><td><code>icons/windows/jnana.ico</code> (ink) · <code>jnana-light.ico</code></td></tr>
+<tr><td>Windows icon</td><td><code>icons/windows/jnana.ico</code> ({B.MAIN_TILE}) · <code>jnana-light.ico</code></td></tr>
+<tr><td>Icon tiles</td><td><code>icons/variants/</code> green, light, dark (SVG, PNG, ICNS)</td></tr>
 <tr><td>Linux icon</td><td><code>icons/linux/hicolor/</code> (scalable and 16 to 512)</td></tr>
 <tr><td>Web</td><td><code>web/favicon.svg</code> (follows theme) · <code>favicon.ico</code> · <code>apple-touch-icon.png</code> · <code>site.webmanifest</code> · <code>head.html</code></td></tr>
 <tr><td>Applications</td><td><code>applications/</code> README header, social preview, About, first run, splash</td></tr>
@@ -282,6 +292,10 @@ def build_md(palette):
     lp = [p for p in palette["contrast"] if p["theme"] == "light"]
     dp = [p for p in palette["contrast"] if p["theme"] == "dark"]
     crow = "\n".join(f'| {a["fg"]} on {a["bg"]} | {a["ratio"]:.2f} | {b["ratio"]:.2f} |' for a, b in zip(lp, dp))
+    on = palette["on_emerald"]
+    shade = {c["name"]: c for c in palette["colors"]}
+    g = B.ICON_TILES[B.MAIN_TILE]
+    tiles = "; ".join(f'{n}: tile `{t["bg"]}`, cube `{t["ink"]}`, found part `{t["lit"]}`' for n, t in B.ICON_TILES.items())
     pic = lambda name, alt: (f'<picture><source media="(prefers-color-scheme: dark)" srcset="{name}-dark.png">'
                              f'<img alt="{alt}" src="{name}.png" width="420"></picture>')
     md = f"""# Jnana brand
@@ -294,7 +308,7 @@ This file is the short version for GitHub.
 ## The mark is a found row
 
 Three rows of a table, stacked into a cube the way a database stores them. The middle row stops at half its
-length, and the part your query found is lit in lapis.
+length, and the part your query found is lit in emerald.
 
 - Isometric cube at exact 30°, three equal rows: each 0.30 of the cube's height, gaps 0.05.
 - Seams are real gaps, 6/208 of the height, never strokes. The found part is the only colour.
@@ -317,13 +331,13 @@ Files: `motion/jnana-loading.svg` (follows the theme), `-light` / `-dark` as SVG
 |---|---|---|---|
 {rows}
 
-On lapis, use `{palette["on_lapis"]["light"]}` (light) and `{palette["on_lapis"]["dark"]}` (dark).
+On emerald, use `{on["light"]}` (light) and `{on["dark"]}` (dark).
 
 | Contrast (WCAG 2) | Light | Dark |
 |---|---|---|
 {crow}
 
-Text needs 4.5:1; large text and icons 3:1. Light verdigris `#2E8070` is 4.41:1 on paper: use it for icons and large text, and `#2E7A6B` (4.76:1, the app's string colour) for small text.
+Text needs 4.5:1; large text and icons 3:1. Emerald `{shade["Emerald"]["light"]}` is a fill; on light ground use `{shade["Emerald, lines"]["light"]}` for lines and icons and `{shade["Emerald, text"]["light"]}` for text. "App background" is the app's window colour (`{B.APP_BG["light"]}` light, `{B.APP_BG["dark"]}` dark).
 
 ## Type
 
@@ -368,13 +382,15 @@ No hype words: blazing, seamless, magic, simply, just.
 | Mark | `logo/jnana-mark.svg`, `logo/jnana-mark-dark.svg`, `-mono` (currentColor), `-black`, `-white` |
 | Lockups | `logo/jnana-lockup-horizontal(-dark).svg`, `logo/jnana-lockup-stacked(-dark).svg`, `logo/jnana-wordmark(-dark).svg` |
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
-| macOS app icon (phase 21, direction A) | One drawing for both Docks: the ink tile `#1E222B`, rows in paper `#EFEDE7`, the found part in light lapis `#8EA9F5`, the glyph at 64 % of the tile, the Dock's soft shadow (`source/build.py`, `mac_icon_a`). `Jnana-dark.icns` is the same icon, kept for the file name. |
-| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html` |
-| Applications | `applications/`: README header, social preview (use the dark one on GitHub), About, first run, splash |
+| Icon tiles | `icons/variants/{{green,light,dark}}/`: SVG, PNG 16 to 1024, ICNS. {tiles}. `MAIN_TILE` in `source/build.py` picks the app icon: {B.MAIN_TILE}, picked by the user on 30 Dec 2026. |
+| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): flat rows and found part as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `{g["bg"]}`, rows `{g["ink"]}`, found part `{g["lit"]}`. Clear and tinted: found part white, rows grey. |
+| macOS app icon, older macOS | `icons/macos/Jnana.icns` (the geometry of phase 21, direction A, `mac_icon_a`): the {B.MAIN_TILE} tile with the colours above, the glyph at 64 % of the tile, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
+| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`. Not rebuilt: still the colours from before emerald. |
+| Applications | `applications/`: README header and social preview (not rebuilt: still the colours from before emerald), About, first run, splash |
 | Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |
 | Tokens | `palette/palette.json` |
 
-Rebuild everything with `python3 brand/source/build.py` (needs `fonttools`, `Pillow`, Node and Playwright).
+Rebuild with `python3 brand/source/build.py` (needs `fonttools`, `Pillow`, Node and Playwright).
 
 Trademark clearance has not been checked; do a professional search before registering the mark.
 """

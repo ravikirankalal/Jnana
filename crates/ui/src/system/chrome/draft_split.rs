@@ -74,7 +74,7 @@ impl RenderOnce for DraftSplit {
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-edge-focus")), cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let focused = focus.is_focused(window);
         let theme = cx.theme();
-        let (line, hover) = (if focused { theme.ring } else { theme.border }, theme.primary);
+        let (line, hover) = (if focused { theme.ring } else { theme.border }, theme.ring);
         let (keyed, reset, dragged, whole) = (share.clone(), share.clone(), share.clone(), id.clone());
         let set = |share: &DraftShare, to: Option<f32>, window: &mut Window| {
             share.0.set(to.map(|to| to.clamp(0., 1.)));

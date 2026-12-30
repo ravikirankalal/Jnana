@@ -34,7 +34,7 @@ pub struct AgentMark {
 
 impl AgentMark {
     /// In the muted icon ink: no agent is live here (it left, or none is
-    /// here; board AG, AGL3 and AGL8). Blue marks only a live agent.
+    /// here; board AG, AGL3 and AGL8). Violet marks only a live agent.
     pub fn muted(mut self) -> Self {
         self.muted = true;
         self
@@ -57,7 +57,7 @@ impl Sizable for AgentMark {
 
 impl RenderOnce for AgentMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        // The bare bot glyph in lapis: no square, border or fill.
+        // The bare bot glyph in the agent's violet: no square, border or fill.
         h_flex()
             .id(self.id.clone())
             .role(Role::Image)
@@ -133,7 +133,7 @@ mod tests {
     /// The GL board: bare glyphs, as big as the icons around them (xsmall,
     /// small, medium: 0.75, 0.875 and 1 rem, so 12, 14 and 16 px at a 16 px
     /// rem and 11.25, 13.125 and 15 px at Jnana's 15 px base), the bot in
-    /// lapis and the person in muted ink, so they tell apart by glyph and
+    /// violet and the person in emerald, so they tell apart by glyph and
     /// colour at every size, never by a box. Layout rounds to whole pixels.
     #[gpui_kit::test]
     fn both_marks_are_bare_glyphs_at_12_14_and_16(cx: &mut TestAppContext) {

@@ -584,8 +584,8 @@ fn the_tab_lines_take_the_front_environment_colour(cx: &mut TestAppContext) {
     restore_with_staging_in_front(&ui, cx);
     assert_tab_lines(&ui, cx, Environment::Staging, |t| t.warning);
     cx.update(|cx| {
-        assert_eq!(jnana_ui::tab_line_env_color(Some(Environment::Local), cx), cx.theme().primary);
-        assert_eq!(jnana_ui::tab_line_env_color(None, cx), cx.theme().primary);
+        assert_eq!(jnana_ui::tab_line_env_color(Some(Environment::Local), cx), cx.theme().ring);
+        assert_eq!(jnana_ui::tab_line_env_color(None, cx), cx.theme().ring);
     });
 }
 
