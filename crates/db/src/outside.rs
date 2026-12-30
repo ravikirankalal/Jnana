@@ -33,9 +33,12 @@ struct Unit {
     /// The bytes of the character it came from.
     from: usize,
     to: usize,
-    /// A secret may go on over it: it doesn't show, or it may be part of a
-    /// terminal's escape.
+    /// A secret may go on over it: it doesn't show, it is white space (a
+    /// wrapped line, say), or it may be part of a terminal's escape.
     passed: bool,
+    /// White space: a run of it stands for any run of it, since what shows
+    /// the words may turn one kind into another.
+    space: bool,
     /// Part of an escape, which is where a word begins or ends.
     escape: bool,
 }
@@ -96,8 +99,9 @@ fn units(text: &str) -> Vec<Unit> {
     let mut out: Vec<Unit> = Vec::with_capacity(text.len());
     for (from, c) in text.char_indices() {
         let to = from + c.len_utf8();
-        let passed = unseen(c) || escape[from];
-        decompose_canonical(c, |c| out.push(Unit { c, from, to, passed, escape: escape[from] }));
+        let space = c.is_whitespace();
+        let passed = space || unseen(c) || escape[from];
+        decompose_canonical(c, |c| out.push(Unit { c, from, to, passed, space, escape: escape[from] }));
     }
     let mut start = 0;
     while start < out.len() {
@@ -111,7 +115,26 @@ fn units(text: &str) -> Vec<Unit> {
     out
 }
 
-/// Where `secret` stands in `text`, as byte ranges.
+/// What is looked for of `secret`: what shows of it, each run of white space
+/// as one space, none at either end.
+fn sought(secret: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::new();
+    for unit in units(secret) {
+        if unit.space {
+            if out.last().is_some_and(|c| *c != ' ') {
+                out.push(' ');
+            }
+        } else if !unseen(unit.c) {
+            out.push(unit.c);
+        }
+    }
+    if out.last() == Some(&' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Where `secret` ([`sought`]) stands in `text`, as byte ranges.
 fn find(text: &str, units: &[Unit], secret: &[char], found: &mut Vec<(usize, usize)>) {
     let short = secret.len() <= SHORT;
     let word = |c: char| c.is_alphanumeric();
@@ -137,7 +160,8 @@ fn find(text: &str, units: &[Unit], secret: &[char], found: &mut Vec<(usize, usi
         };
         for (n, start) in begun.iter().enumerate() {
             let Some(start) = *start else { continue };
-            if unit.c == secret[n] {
+            let hit = if secret[n] == ' ' { unit.space } else { unit.c == secret[n] };
+            if hit {
                 step(n + 1, start);
             }
             if unit.passed {
@@ -158,13 +182,13 @@ fn find(text: &str, units: &[Unit], secret: &[char], found: &mut Vec<(usize, usi
 }
 
 /// `text` with each of `secrets` replaced by dots, however it is split by what
-/// doesn't show and however it is composed. Where two overlap, all of both
-/// goes.
+/// doesn't show, wrapped or spaced, and composed. Where two overlap, all of
+/// both goes.
 pub(crate) fn masked(text: &str, secrets: &[String]) -> String {
     let read = units(text);
     let mut found = Vec::new();
     for secret in secrets {
-        let secret: Vec<char> = units(secret).into_iter().filter(|u| !unseen(u.c)).map(|u| u.c).collect();
+        let secret = sought(secret);
         if !secret.is_empty() {
             find(text, &read, &secret, &mut found);
         }
@@ -237,6 +261,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A screen that shows any white space as one space (`ssh`'s quoting of a
+    /// server turns line breaks and tabs into spaces).
+    fn spaced(words: &str) -> String {
+        let shown: String = words.chars().filter(|c| c.is_whitespace() || !super::unseen(*c)).collect();
+        shown.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// What a passphrase's spaces may come back as.
+    const SPACES: [&str; 8] = [" ", "  ", "\n", "\r\n", "\t", "\u{a0}", "\u{2003}", "\n    \u{200b}"];
+
+    #[test]
+    fn a_passphrase_is_found_however_it_is_spaced_or_wrapped() {
+        for secret in ["correct horse battery", "  lead and trail\n", "a b c d e f"] {
+            let words: Vec<&str> = secret.split_whitespace().collect();
+            let whole = words.join(" ");
+            for between in SPACES {
+                let echoed = words.join(between);
+                // Also wrapped inside a word.
+                for cut in (1..echoed.len()).filter(|at| echoed.is_char_boundary(*at)) {
+                    let (a, b) = echoed.split_at(cut);
+                    for wrap in ["", "\n", "\r\n\t"] {
+                        let text = format!("said:{between}{a}{wrap}{b}{between}done");
+                        let shown = masked(&text, secret);
+                        assert!(!spaced(&shown).contains(&whole), "{secret:?} in {text:?}: {shown:?}");
+                        assert!(!screen(&shown).contains(&screen(&echoed)), "{secret:?} in {text:?}: {shown:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_passphrase_is_taken_out_whole() {
+        assert_eq!(masked("bye correct\nhorse\t battery.", "correct horse battery"), "bye ••••.");
     }
 
     #[test]
