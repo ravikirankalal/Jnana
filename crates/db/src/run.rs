@@ -627,9 +627,10 @@ impl RunCancel {
                 return Ok(());
             }
             // Stopping now means closing the connection: with a change open
-            // that is the person's to decide, and an agent's Stop neither
-            // does it nor counts as the person's first one.
-            if matches!(by, Some(CancelledBy::Agent(_))) && session.closing_costs() != crate::control::Closing::Nothing {
+            // before the statement that is the person's to decide, and an
+            // agent's Stop neither does it nor counts as the person's first
+            // one.
+            if matches!(by, Some(CancelledBy::Agent(_))) && session.change_was_open() {
                 let words = session.past_limit().map_or_else(
                     || "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
                     |w| w.to_string(),

@@ -121,7 +121,9 @@ pub struct UserSession {
     timeout_warned: AtomicBool,
     /// The run left running past its time limit, and what to say of it (see
     /// [`UserSession::past_limit`]).
-    past_limit: Mutex<Option<(session::RunId, Arc<str>)>>,
+    past_limit: Mutex<Option<(session::RunId, Arc<str>, bool)>>,
+    /// A transaction was open before the statement last sent.
+    open_before: AtomicBool,
     /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
     /// not asked again on this session.
     txn_check_off: AtomicBool,
@@ -290,6 +292,7 @@ impl UserSession {
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
             past_limit: Mutex::new(None),
+            open_before: AtomicBool::new(false),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
@@ -375,17 +378,30 @@ impl UserSession {
     }
 
     /// What to say of the statement running now when its time limit has
-    /// passed and Jnana left it running, to keep an open change: shown where
-    /// the run's state is, with a Stop beside it.
+    /// passed and it still runs: shown where the run's state is, with a Stop
+    /// beside it.
     pub fn past_limit(&self) -> Option<Arc<str>> {
-        let held = self.past_limit.lock();
-        held.as_ref().filter(|(run, _)| self.actor.is_running(*run)).map(|(_, words)| words.clone())
+        let said = self.past_limit.lock();
+        said.as_ref().filter(|(run, ..)| self.actor.is_running(*run)).map(|(_, words, _)| words.clone())
     }
 
-    fn hold_past_limit(&self, run: session::RunId, limit: Duration) {
-        let words = past_limit_words(limit);
-        self.tracer.record(Origin::Internal, "-- statement time limit passed: not stopped", Instant::now(), Err(words.clone()));
-        *self.past_limit.lock() = Some((run, words.into()));
+    /// The first words for `run` stand: what is shown doesn't change under
+    /// the reader, except that being left running is said over a retry.
+    fn hold_past_limit(&self, run: session::RunId, limit: Duration, how: PastLimit<'_>) {
+        let kept = matches!(how, PastLimit::Kept);
+        let mut said = self.past_limit.lock();
+        if !self.actor.is_running(run) || said.as_ref().is_some_and(|(held, _, was_kept)| *held == run && (*was_kept || !kept)) {
+            return;
+        }
+        let words = how.words(limit);
+        self.tracer.record(Origin::Internal, "-- statement time limit passed: still running", Instant::now(), Err(words.clone()));
+        *said = Some((run, words.into(), kept));
+    }
+
+    /// Whether a change was open before the statement running now: closing
+    /// its connection would undo more than the statement's own work.
+    pub(crate) fn change_was_open(&self) -> bool {
+        self.open_before.load(Ordering::Relaxed)
     }
 
     /// Whether a Stop on this session only says why it can't cancel, the
@@ -909,6 +925,7 @@ impl UserSession {
             return (StreamOutcome::Error(gate::session_replaced_message(&name, None)), Some(ErrorKind::Refused));
         };
         self.writing.store(class != StatementClass::Read, Ordering::Relaxed);
+        self.open_before.store(in_txn.is_some(), Ordering::Relaxed);
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
         let closing_guard = closes_guard(purpose, stmt);
@@ -946,16 +963,21 @@ impl UserSession {
                     tokio::time::sleep(limit + grace).await;
                     if let Some(me) = me {
                         fired.store(true, Ordering::SeqCst);
-                        // Where nothing can ever tell the server to stop, the
-                        // limit ends the wait itself, unless closing would
-                        // undo a change: that is the person's to decide.
-                        if let Some(why) = me.timeout_cancel(run).await
-                            && let Some(waiting) = waiting
-                        {
-                            if me.closing_costs() == control::Closing::Nothing {
-                                waiting.give_up(run, why);
-                            } else {
-                                me.hold_past_limit(run, limit);
+                        // Never silently past its limit: whatever is not
+                        // ended here is said.
+                        match me.timeout_cancel(run, limit).await {
+                            // Where nothing can ever tell the server to stop,
+                            // the limit ends the wait itself, unless a change
+                            // open before the statement would be undone: that
+                            // is the person's to decide.
+                            Some(why) => match waiting {
+                                Some(waiting) if !me.change_was_open() => waiting.give_up(run, why),
+                                _ => me.hold_past_limit(run, limit, PastLimit::Kept),
+                            },
+                            // The statement's end aborts this watchdog.
+                            None => {
+                                tokio::time::sleep(crate::run::CANCEL_DELIVERY).await;
+                                me.hold_past_limit(run, limit, PastLimit::Asked);
                             }
                         }
                     }
@@ -1036,8 +1058,7 @@ impl UserSession {
             // Nothing could tell the server to stop.
             None if stop.as_ref().is_some_and(|r| r.given_up(run).is_some()) => {
                 let why = stop.as_ref().and_then(|r| r.given_up(run));
-                let changes = in_txn.is_some() || class != StatementClass::Read;
-                StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, changes))
+                StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, in_txn.is_some(), class != StatementClass::Read))
             }
             // Oracle's break went out and nothing answered it.
             None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
@@ -1077,7 +1098,7 @@ impl UserSession {
         if let Some(limit) = edit_limit
             && timer_fired.load(Ordering::SeqCst)
             // Left running: whatever ended it was not Jnana.
-            && self.past_limit.lock().as_ref().is_none_or(|(held, _)| *held != run)
+            && self.past_limit.lock().as_ref().is_none_or(|(held, _, kept)| *held != run || !*kept)
             && let StreamOutcome::Error(e) = &mut outcome
         {
             *e = format!("No answer within {} seconds (is the row locked by another session?), so Jnana stopped the statement. {e}", limit.as_secs());
@@ -1444,7 +1465,7 @@ impl UserSession {
     /// that didn't go (the cancel connection can't open) is said once, with
     /// the reason, and tried again for as long as the statement runs.
     /// `Some`: nothing can ever send it, so the wait is to be ended.
-    async fn timeout_cancel(&self, run: session::RunId) -> Option<CancelUnavailable> {
+    async fn timeout_cancel(&self, run: session::RunId, limit: Duration) -> Option<CancelUnavailable> {
         loop {
             let why = match self.cancel_running(run).await {
                 Ok(()) | Err(CancelError::NotRunning) => return None,
@@ -1457,6 +1478,7 @@ impl UserSession {
                 Err(CancelError::Unavailable(u)) if !matches!(u, CancelUnavailable::LaneFailed { .. }) => return Some(u),
                 Err(e) => e.to_string(),
             };
+            self.hold_past_limit(run, limit, PastLimit::Retrying(&why));
             if !self.timeout_warned.swap(true, Ordering::SeqCst) {
                 self.tracer.record(Origin::Internal, "-- statement timeout: the cancel didn’t go", Instant::now(), Err(why));
             }
@@ -1961,20 +1983,43 @@ pub(crate) fn cancel_unreached_message(name: &str) -> String {
     )
 }
 
-/// What is said at the time limit of a statement Jnana can't stop, when
-/// closing its connection would undo a change.
-fn past_limit_words(limit: Duration) -> String {
-    let t = if limit.subsec_millis() == 0 { format!("{} s", limit.as_secs()) } else { format!("{:.1} s", limit.as_secs_f64()) };
-    format!("The time limit of {t} has passed. Jnana can’t stop this statement without closing the connection, which would undo your open change.")
+/// What a statement still running past its time limit is said to be.
+enum PastLimit<'a> {
+    /// Left running: closing its connection would undo a change that was
+    /// open before it.
+    Kept,
+    /// The cancel didn't go (the reason), and is tried again.
+    Retrying(&'a str),
+    /// The server took the cancel and the statement still runs.
+    Asked,
+}
+
+impl PastLimit<'_> {
+    fn words(&self, limit: Duration) -> String {
+        let t = if limit.subsec_millis() == 0 { format!("{} s", limit.as_secs()) } else { format!("{:.1} s", limit.as_secs_f64()) };
+        let then = match self {
+            PastLimit::Kept => "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
+            // A Stop can't reach the server either: it closes at once.
+            PastLimit::Retrying(why) => format!(
+                "Jnana couldn’t stop this statement yet and is trying again ({}). Stopping it now closes the connection.",
+                why.trim_end_matches('.')
+            ),
+            PastLimit::Asked => "Jnana asked the server to stop this statement, and it is still running.".to_string(),
+        };
+        format!("The time limit of {t} has passed. {then}")
+    }
 }
 
 /// The wait for a statement ended because nothing can tell the server to
-/// stop it. `changes`: a transaction was open, or the statement could write.
-fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, changes: bool) -> String {
+/// stop it. `open`: a transaction was open before it; `writes`: the statement
+/// itself could write.
+fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, open: bool, writes: bool) -> String {
     let closed = if commits {
         "The connection was closed. Whether the COMMIT went through is unknown."
-    } else if changes {
+    } else if open {
         "The connection was closed. Changes not yet committed are undone."
+    } else if writes {
+        "The connection was closed. What this statement changed and had not committed is undone."
     } else {
         "The connection was closed."
     };

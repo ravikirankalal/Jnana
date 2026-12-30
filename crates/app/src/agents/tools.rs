@@ -1651,12 +1651,12 @@ fn with_cancelled(mut out: Value, cancelled: Option<Vec<String>>) -> Value {
 }
 
 /// Adds what the user is told when a statement's time limit passed and it
-/// was left running (`words`, see `jnana_db`): the agent's `stop` doesn't
-/// end it, since that would undo an open change.
+/// still runs (`words`, see `jnana_db`, which also says whether only the
+/// user may stop it).
 fn say_past_limit(out: &mut Value, words: Option<std::sync::Arc<str>>) {
     let Some(words) = words else { return };
     out["time_limit_passed"] = json!(&*words);
-    out["next"] = json!("read_terminal (or wait) to see it finish; only the user can stop it");
+    out["next"] = json!("read_terminal (or wait) to see it finish; time_limit_passed says why it still runs");
 }
 
 /// What a run that is still running says to do next.

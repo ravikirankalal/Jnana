@@ -2901,9 +2901,18 @@ fn live_oracle_time_limit_keeps_an_open_change() {
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM jnana_tt_limit").await, "3", "the open change stays");
         let t = conn.snapshot().txn.expect("the transaction stays");
         step("rollback", conn.rollback(t.id)).await.expect("rollback");
-        // Nothing open: the limit ends the wait and closes, as before.
+        // Nothing open before it: the limit ends the wait and closes, also
+        // for a block, whose own work goes with it.
+        let started = Instant::now();
         let r = one(&conn, &sleep_sql(Engine::Oracle, 6), 10).await;
-        assert!(format!("{:?}", r.outcome).contains("The connection was closed."), "{r:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let said = format!("{:?}", r.outcome);
+        assert!(said.contains("The connection was closed. What this statement changed and had not committed is undone."), "{said}");
+        assert!(said.contains("The statement timeout of 2 s ran out."), "{said}");
+        conn.close().await;
+        let mut p = profile(Engine::Oracle);
+        (p.user, p.password) = (user.into(), password.into());
+        let conn = step("connect again", Connection::open(p, ActivityLog::default())).await.expect("connect");
         apply(&conn, "DROP TABLE jnana_tt_limit").await;
         conn.close().await;
     });
