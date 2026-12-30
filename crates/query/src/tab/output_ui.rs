@@ -251,7 +251,10 @@ impl QueryTab {
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waits = self.lock_wait && !running.cancelling;
         let held = self.past_limit.as_ref().filter(|_| !running.cancelling);
-        let mut label = if let Some(words) = held {
+        let mut label = if let Some(told) = &running.told {
+            // What the Stop was answered stays until the run ends.
+            format!("{} {told}", running_label(false, self.running_statement().map(|ix| ix + 1)))
+        } else if let Some(words) = held {
             words.to_string()
         } else if waits {
             "Waiting for a lock held by another session.".to_string()

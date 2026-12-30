@@ -42,9 +42,36 @@ impl QueryTab {
             .and_then(|s| s.server_settings())
     }
 
-    /// The query connection whose state the tab shows: the one it holds,
-    /// else the one its last run went to (while open), else its
-    /// connection's first open one.
+    /// The session that is this tab's own: the one it holds, else the one
+    /// its last run went to while no other tab holds it. The tab's bar, words,
+    /// marks, Commit and Roll back belong to this one and no other: without
+    /// it they offer nothing.
+    pub fn own_session_key(&self, cx: &App) -> Option<SessionKey> {
+        let id = self.connection(cx)?;
+        if let Some(key) = self.session_key(cx) {
+            return Some(key);
+        }
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        match self.last_session.filter(|k| k.connection == id) {
+            Some(key) => connections.holder_of(key).is_none_or(|h| h == self.me).then_some(key),
+            // A simulated connection (headless tests) has no pool to hold a
+            // session from: its one session is the tab's.
+            #[cfg(any(test, feature = "test-support"))]
+            None if connections.is_simulated(id) => connections.primary(id).filter(|k| connections.holder_of(*k).is_none_or(|h| h == self.me)),
+            None => None,
+        }
+    }
+
+    /// Headless tests: `key` is the session this tab's last run went to.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_own_session_for_test(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        self.last_session = Some(key);
+        cx.notify();
+    }
+
+    /// A query connection to read settings and names from (literal style,
+    /// schema): the tab's own, else its connection's first open one. Never
+    /// for anything about a transaction ([`Self::own_session_key`]).
     pub fn session_key_or_primary(&self, cx: &App) -> Option<SessionKey> {
         let id = self.connection(cx)?;
         let connections = ConnectionRegistry::global(cx).read(cx);

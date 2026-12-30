@@ -752,6 +752,20 @@ fn closing_over_a_waiting_commit_says_it_was_not_sent(cx: &mut TestAppContext) {
     assert!(ui.tabs(cx).contains(&tab));
 }
 
+/// Close connection over that Commit says the same.
+#[gpui_kit::test]
+fn closing_the_connection_over_a_waiting_commit_says_it_was_not_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_commit_unsent_for_test(SessionKey::first(id), cx)));
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.look(cx, |window, _| {
+        let line = window.find("close-line-0").value().unwrap_or_default().to_string();
+        assert!(line.starts_with("A commit is waiting") && line.contains("It hasn’t been sent") && !line.contains("unknown"), "{line}");
+    });
+}
+
 /// An open change takes the header's line, and a silent tunnel is still said:
 /// beside it where there's room, in its tooltip and name always.
 #[gpui_kit::test]

@@ -112,6 +112,10 @@ pub(crate) enum Target {
     OracleSidSerial(String, Option<u64>),
 }
 
+/// How the words for a press that did nothing begin: added to what is shown
+/// already (what a second Stop costs), never put in its place.
+pub const PRESS_NOT_COUNTED: &str = "Nothing was closed: that press didn’t count.";
+
 /// Why a cancel did not reach the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelError {
@@ -168,7 +172,7 @@ impl CancelError {
         }
         if let CancelError::TooSoon { key, .. } = self {
             let press = key.unwrap_or(press);
-            return format!("Nothing was closed: that press didn’t count. Wait a moment, then press {press} once more.");
+            return format!("{PRESS_NOT_COUNTED} Wait a moment, then press {press} once more.");
         }
         let (said, costs) = match self {
             CancelError::Refused { why, costs } => (cannot(why), costs),

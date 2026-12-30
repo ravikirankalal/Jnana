@@ -558,6 +558,9 @@ struct Ending {
     esc: EscStops,
     /// A COMMIT, not a ROLLBACK.
     commit: bool,
+    /// What a Stop was last answered: what stopping again would cost, or
+    /// why the press didn't count.
+    told: Option<String>,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -630,6 +633,11 @@ impl Transactions {
     }
 
     /// Where `connection`'s Commit or Roll back stands for Esc.
+    /// What the last Stop of `connection`'s end was answered, if not sent.
+    pub(crate) fn esc_told(&self, connection: SessionKey) -> Option<String> {
+        self.busy.get(&connection).and_then(|e| e.told.clone())
+    }
+
     pub(crate) fn esc_stops(&self, connection: SessionKey) -> EscStops {
         self.busy.get(&connection).map(|e| e.esc).unwrap_or_default()
     }
@@ -651,16 +659,18 @@ impl Transactions {
             // A held key or a second press too soon: told once.
             Err(CancelError::NotRunning | CancelError::TooSoon { first: false, .. }) => None,
             Err(e) => {
-                if breaking {
-                    // The break didn't go: the next Esc is heard again.
-                    _ = this.update(cx, |this, cx| {
-                        if let Some(ending) = this.busy.get_mut(&connection) {
+                _ = this.update(cx, |this, cx| {
+                    if let Some(ending) = this.busy.get_mut(&connection) {
+                        // The break didn't go: the next Esc is heard again.
+                        if breaking {
                             ending.esc.break_failed();
-                            cx.emit(TxEvent::Changed(connection));
-                            cx.notify();
                         }
-                    });
-                }
+                        // Said on the bar too, where the person looks.
+                        ending.told = Some(crate::esc_stops::told(ending.told.as_deref(), e.naming("Esc")));
+                        cx.emit(TxEvent::Changed(connection));
+                        cx.notify();
+                    }
+                });
                 Some(e)
             }
             Ok(()) => {
@@ -892,7 +902,7 @@ impl Transactions {
             });
         });
         let clock = Self::esc_after(connection, jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks, informs), cx);
-        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default(), commit });
+        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default(), commit, told: None });
         cx.notify();
     }
 
@@ -1151,6 +1161,16 @@ pub const COMMIT_NOT_SENT: &str = "It hasn’t been sent: the server isn’t ans
 
 /// What is said of going on over a COMMIT under way.
 pub const COMMIT_UNDER_WAY: &str = "Whether it goes through will be unknown.";
+
+/// What closing or quitting over `connection`'s COMMIT says, `place` being
+/// where it is: one still waiting for a silent server was never sent, and
+/// isn't said to have an unknown outcome.
+pub fn commit_words(connection: SessionKey, place: &str, cx: &App) -> (String, &'static str) {
+    match ConnectionRegistry::global(cx).read(cx).commit_unsent(connection) {
+        true => (format!("A commit is waiting, in {place}"), COMMIT_NOT_SENT),
+        false => (format!("A commit is still under way, in {place}"), COMMIT_UNDER_WAY),
+    }
+}
 
 /// Whether a COMMIT of `key`'s is under way, from the bar, the grid, the
 /// editor or the terminal: it can't be taken back. The bar's counts from the

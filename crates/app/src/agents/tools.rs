@@ -442,7 +442,12 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
             // The run ends when the server answers the cancel: wait a
             // moment so the answer says how it ended.
             let begun = Instant::now();
-            while running && begun.elapsed() < STOP_WAIT && cx.update(|cx| tab.read(cx).is_running()) {
+            // (A Stop the server doesn't take is known only once its delivery
+            // limit has passed: a moment longer than the run is waited.)
+            while running
+                && begun.elapsed() < STOP_WAIT + Duration::from_secs(1)
+                && cx.update(|cx| tab.read(cx).is_running() && tab.read(cx).stop_refused().is_none())
+            {
                 sleep(cx, POLL).await;
             }
             let read_block = |cx: &mut AsyncApp| block.and_then(|id| cx.update(|cx| tab.read(cx).block_by_id(id).map(|b| tab_block_json(tab.entity_id(), b, cx))));
@@ -467,6 +472,10 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                 })
             });
             let mut out = with_cancelled(stop_answer(running, shown.as_ref()), cancelled);
+            // Nothing stopped: never said to have.
+            if running && let Some(why) = cx.update(|cx| tab.read(cx).stop_refused().map(str::to_string)) {
+                runs_on(&mut out, &why);
+            }
             if let Some((_, message)) = table {
                 out["table_edit"] = json!(message);
             }
@@ -1427,6 +1436,20 @@ fn stop_answer(stopped: bool, block: Option<&Value>) -> Value {
         }
     }
     out
+}
+
+/// Turns `stop`'s answer into one for a statement the Stop didn't stop: it
+/// runs on, and closing the connection is the person's alone.
+fn runs_on(out: &mut Value, why: &str) {
+    out["stopped"] = json!(false);
+    out["status"] = json!("running");
+    if let Some(o) = out.as_object_mut() {
+        for gone in ["settling", "error", "cancelled_by"] {
+            o.remove(gone);
+        }
+    }
+    out["message"] = json!(format!("Not stopped: the statement runs on. {why} Only the person can close the connection."));
+    out["next"] = json!("read_terminal to see it end, or ask the person to stop it");
 }
 
 /// Completes `stop`'s answer: the statements it left unsent (`not_run`), and

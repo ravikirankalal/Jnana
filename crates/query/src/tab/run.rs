@@ -444,6 +444,7 @@ impl QueryTab {
             stop,
             cancelling: false,
             stop_again: false,
+            told: None,
             asked: 0,
             lease,
             _task: task,

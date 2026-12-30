@@ -103,6 +103,7 @@ impl QueryTab {
             stop: self.stop_id(),
             cancelling: false,
             stop_again: false,
+            told: None,
             asked: 0,
             lease: None,
             _task: Task::ready(()),

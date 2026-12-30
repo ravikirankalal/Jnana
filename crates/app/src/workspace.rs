@@ -1583,7 +1583,7 @@ impl Workspace {
             // Session notices go to the tab that last ran on its connection.
             if matches!(event, QueryTabEvent::RunningChanged)
                 && tab.read(cx).is_running()
-                && let Some(key) = tab.read(cx).session_key_or_primary(cx)
+                && let Some(key) = tab.read(cx).own_session_key(cx)
             {
                 this.last_ran.insert(key, tab.downgrade());
             }

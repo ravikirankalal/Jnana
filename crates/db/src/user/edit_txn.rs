@@ -522,7 +522,7 @@ impl UserSession {
     /// `failure`, with why the session ended when its end is what it tells.
     fn told_end(&self, mut failure: EditFailure) -> EditFailure {
         if matches!(failure.kind, EditFailureKind::ConnectionLost | EditFailureKind::CommitUnknown) {
-            failure.end = self.snapshot().ended;
+            failure.end = self.last_end();
         }
         failure
     }

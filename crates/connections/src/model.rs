@@ -522,6 +522,12 @@ impl ConnectionRegistry {
         cx.notify();
     }
 
+    /// Whether `id` is a [`Self::simulate_session`] one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_simulated(&self, id: Uuid) -> bool {
+        matches!(self.sessions.get(&id), Some(Session::Simulated))
+    }
+
     /// Stop on an agent's reconnect (canvas terminal-offline): a connect
     /// still in flight is dropped (nothing opens behind the user's back)
     /// and the connection is as it was before it: its earlier failure, or

@@ -263,6 +263,7 @@ pub struct RunProbe {
     cancels: std::sync::atomic::AtomicUsize,
     dropped: std::sync::atomic::AtomicBool,
     cancelled_by: Mutex<Option<CancelledBy>>,
+    answers: Mutex<Option<CancelError>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -270,6 +271,11 @@ impl RunProbe {
     /// Who the last explicit cancel named (`None`: no one, or none yet).
     pub fn cancelled_by(&self) -> Option<CancelledBy> {
         self.cancelled_by.lock().clone()
+    }
+
+    /// Every explicit cancel from now on is answered `error`.
+    pub fn answers(&self, error: CancelError) {
+        *self.answers.lock() = Some(error);
     }
 
     /// Cancel requests the run got (explicit or from a drop).
@@ -457,11 +463,14 @@ impl RunShared {
         // A second click or a repeat right after it takes this one's place.
         tokio::time::sleep(REPEATS_WITHIN).await;
         {
-            let s = self.state.lock();
+            let mut s = self.state.lock();
             if s.running != Some(run) {
                 return Err(CancelError::TooSoon { first: false, key: None });
             }
             if s.pressed == Some((run, press.at)) {
+                // It counts: what follows it (the same key held on) is
+                // never told that nothing was closed.
+                s.refused = Some(run);
                 return Ok(());
             }
         }
@@ -689,7 +698,7 @@ impl RunCancel {
         if let Some(p) = &self.shared.probe {
             p.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *p.cancelled_by.lock() = by;
-            return Ok(());
+            return p.answers.lock().clone().map_or(Ok(()), Err);
         }
         let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
         // Only a person's press can give anything up; agents and Jnana only

@@ -9,6 +9,16 @@
 pub(crate) const UNANSWERED_BREAK: &str =
     "The server hasn’t answered the cancel; it may still be rolling back. Esc again stops waiting.";
 
+/// What stands where the person looks after a Stop answered with `now`,
+/// `before` being what stood there: a press that didn't count is added to the
+/// cost told, never put in its place.
+pub(crate) fn told(before: Option<&str>, now: String) -> String {
+    match before {
+        Some(cost) if now.starts_with(jnana_db::PRESS_NOT_COUNTED) && !cost.contains(jnana_db::PRESS_NOT_COUNTED) => format!("{cost} {now}"),
+        _ => now,
+    }
+}
+
 /// Where one end under way stands for Esc.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum EscStops {

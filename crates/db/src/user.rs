@@ -133,6 +133,8 @@ pub struct UserSession {
     commit_unsent: AtomicBool,
     /// The last transaction the person (no agent) wrote in.
     persons_txn: Mutex<Option<TxnId>>,
+    /// Why the last statement that lost the session lost it.
+    last_end: Mutex<Option<session::SessionEnd>>,
     /// MySQL: the transaction to ask the server about before anything else
     /// is sent, and whether the statement that may have committed it was
     /// stopped.
@@ -309,6 +311,7 @@ impl UserSession {
             open_before: AtomicBool::new(false),
             commit_unsent: AtomicBool::new(false),
             persons_txn: Mutex::new(None),
+            last_end: Mutex::new(None),
             to_settle: Mutex::new(None),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
@@ -419,6 +422,12 @@ impl UserSession {
     /// its connection would undo more than the statement's own work.
     pub(crate) fn change_was_open(&self) -> bool {
         self.open_before.load(Ordering::Relaxed)
+    }
+
+    /// Why a statement last found the session lost, still known after a
+    /// reconnect has replaced it.
+    pub fn last_end(&self) -> Option<session::SessionEnd> {
+        self.snapshot().ended.or_else(|| self.last_end.lock().clone())
     }
 
     /// Whether the open transaction holds a change the person made: no agent
@@ -1546,6 +1555,8 @@ impl UserSession {
                 } else {
                     self.driver_cut().unwrap_or_else(|| session::SessionEnd::told_by_server(engine, &e))
                 };
+                // Kept past a reconnect, which clears the session's own.
+                *self.last_end.lock() = Some(end.clone());
                 self.actor.apply(session::Input::Ending { end, epoch });
                 let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
                 if applied.actions.contains(&session::Action::Reconnect) {

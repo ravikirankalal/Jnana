@@ -364,6 +364,56 @@ fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
     assert!(pending(cx, k3), "S3 still waits for its own Commit");
 }
 
+/// A tab whose own session is gone, or that never had one, offers no other
+/// tab's change to commit.
+#[gpui_kit::test]
+fn a_tab_offers_commit_for_its_own_session_only(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 4);
+    let a = new_tab(&ui, cx);
+    let b = new_tab(&ui, cx);
+    let c = new_tab(&ui, cx);
+    let keys = pool(&ui, cx, id, 4, vec![(Some(&c), Some(Pin::Transaction))], vec![]);
+    open_txn(&ui, cx, keys[0], 2, &c);
+    // b's last run went to a session that has since closed.
+    let gone = SessionKey::new(id, SessionId::new(2));
+    ui.act(cx, |_, cx| b.update(cx, |t, cx| t.set_own_session_for_test(gone, cx)));
+    for tab in [&b, &a] {
+        front(&ui, cx, tab);
+        ui.look(cx, |window, _| assert!(window.try_find("commit-strip").is_none(), "another tab's change"));
+        assert!(!tab.update(cx, |t, cx| t.show_commit_bar(cx)));
+    }
+    front(&ui, cx, &c);
+    ui.look(cx, |window, _| assert!(window.try_find("commit-strip-commit").is_some()));
+    assert!(pending(cx, keys[0]));
+}
+
+/// What a Stop was answered stands in the running line, a second press
+/// reaches the database, and one that didn't count adds to the cost.
+#[gpui_kit::test]
+fn a_stops_cost_stands_in_the_running_line_and_every_press_is_heard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    simulated(&ui, cx, 1);
+    let tab = new_tab(&ui, cx);
+    let (handle, probe) = RunHandle::for_test(SessionId::FIRST);
+    tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
+    // The first press is on its way (nothing answered): the second still goes.
+    ui.click(cx, "cancel-statement");
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    assert_eq!(probe.cancels(), 2);
+    probe.answers(jnana_db::CancelError::Unreached { costs: jnana_db::Closing::Undoes });
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    let line = label_of(&ui, cx, "running-line".into()).unwrap_or_default();
+    assert!(line.contains("Press Cancel again to close the connection."), "{line}");
+    probe.answers(jnana_db::CancelError::TooSoon { first: true, key: None });
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    let line = label_of(&ui, cx, "running-line".into()).unwrap_or_default();
+    assert!(line.contains("close the connection.") && line.contains("that press didn’t count"), "{line}");
+}
+
 #[gpui_kit::test]
 fn closing_a_tab_holding_a_transaction_asks_and_one_holding_nothing_does_not(cx: &mut TestAppContext) {
     let ui = boot(cx);

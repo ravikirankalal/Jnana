@@ -475,7 +475,7 @@ impl ResultsControls {
             if let Err(failure) = call(&db, db.stop(open.id, agent), cx).await {
                 _ = this.update(cx, |this, cx| {
                     if this.edits.busy {
-                        this.edits.stop_failed = Some(failure.error);
+                        this.edits.stop_failed = Some(crate::esc_stops::told(this.edits.stop_failed.as_deref(), failure.error));
                         cx.notify();
                         this.tab_changed(cx);
                     }
@@ -909,7 +909,7 @@ impl ResultsControls {
                     Err(failure) => {
                         // A break that didn't go: the next Esc is heard again.
                         this.edits.esc.break_failed();
-                        this.edits.stop_failed = Some(failure.error);
+                        this.edits.stop_failed = Some(crate::esc_stops::told(this.edits.stop_failed.as_deref(), failure.error));
                         cx.notify();
                         this.tab_changed(cx);
                     }
@@ -1035,7 +1035,7 @@ impl ResultsControls {
             TxEvent::RolledBack { connection, .. } | TxEvent::OutcomeUnknown { connection, .. } => Some(*connection),
             _ => None,
         };
-        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.snapshot().ended);
+        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.last_end());
         let stop = |cause| Stop { cause, words: String::new(), end: end.clone() };
         match event {
             TxEvent::Committed { connection, txn, .. } if ours(connection, txn) => {

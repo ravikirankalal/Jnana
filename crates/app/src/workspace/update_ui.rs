@@ -200,7 +200,7 @@ impl Workspace {
                     // Its COMMIT can't be taken back: there is nothing to ask.
                     if jnana_query::txn::commit_under_way(key, cx) {
                         let place = tab.map(|t| t.to_string()).unwrap_or_else(|| connection.clone());
-                        ends.push((format!("A commit is still under way, in {place}"), jnana_query::txn::COMMIT_UNDER_WAY));
+                        ends.push(jnana_query::txn::commit_words(key, &place, cx));
                         continue;
                     }
                     let what = match tab {

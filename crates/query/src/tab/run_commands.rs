@@ -80,7 +80,7 @@ impl QueryTab {
     /// it is collapsed. False when this tab's session has no open
     /// transaction (with writes or not, aborted or not).
     pub fn show_commit_bar(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(key) = self.session_key_or_primary(cx) else { return false };
+        let Some(key) = self.own_session_key(cx) else { return false };
         if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).open(key).is_some()) {
             return false;
         }
@@ -158,7 +158,7 @@ impl QueryTab {
 
     /// The session whose Commit or Roll back from the strip is under way.
     fn ending_session(&self, cx: &App) -> Option<SessionKey> {
-        let key = self.session_key_or_primary(cx)?;
+        let key = self.own_session_key(cx)?;
         let transactions = crate::txn::Transactions::try_global(cx)?;
         transactions.read(cx).is_busy(key).then_some(key)
     }
@@ -268,13 +268,16 @@ impl QueryTab {
             }
             return;
         };
-        if running.cancelling && !running.stop_again {
-            return;
-        }
+        // Every press reaches the database, also while the one before is on
+        // its way: it alone knows a double click, a held key and a second
+        // Stop apart.
+        let extra = running.cancelling && !running.stop_again;
         let Some(canceller) = running.handle.as_ref().map(RunHandle::canceller) else { return };
         let again = std::mem::take(&mut running.stop_again);
         running.cancelling = true;
-        running.asked = self.cancel_requests;
+        if !extra {
+            running.asked = self.cancel_requests;
+        }
         let asked = running.asked;
         let own = by == CancelledBy::User && self.run_by.is_none();
         self.results_ui.update(cx, |c, _| c.own_cancel = own);
@@ -283,6 +286,9 @@ impl QueryTab {
             let result = request.await;
             _ = this.update(cx, |this, cx| {
                 match result {
+                    // A further press while the first is on its way: already
+                    // said.
+                    Ok(()) if extra => {}
                     Ok(()) => {
                         this.messages
                             .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested));
@@ -294,12 +300,15 @@ impl QueryTab {
                     // A held key or a second press too soon: nothing was
                     // done, and the first of them is told how to do it.
                     Err(e @ jnana_db::CancelError::TooSoon { first, .. }) => {
+                        let how = e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" });
                         if let Some(r) = this.running.as_mut() {
-                            r.cancelling = false;
+                            r.cancelling &= extra;
                             r.stop_again |= again;
+                            if first {
+                                r.told = Some(crate::esc_stops::told(r.told.as_deref(), how.clone()));
+                            }
                         }
                         if first {
-                            let how = e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" });
                             this.messages.push(
                                 Message::new(Tone::Info, "The connection is still open", Some(how))
                                     .with_problem(messages::Problem::CancelFailed),
@@ -307,11 +316,17 @@ impl QueryTab {
                         }
                     }
                     Err(e) => {
+                        let how = e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" });
                         if let Some(r) = this.running.as_mut() {
                             r.cancelling = false;
+                            // Said in the running line too, where the person
+                            // looks.
+                            if !matches!(e, jnana_db::CancelError::NotRunning) {
+                                r.told = Some(how.clone());
+                            }
                         }
                         this.messages.push(
-                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" })))
+                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(how))
                                 .with_problem(messages::Problem::CancelFailed),
                         );
                     }

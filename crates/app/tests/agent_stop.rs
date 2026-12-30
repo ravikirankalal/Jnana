@@ -150,6 +150,26 @@ fn the_agent_is_told_when_a_time_limit_leaves_its_statement_running(cx: &mut Tes
     assert!(tab.read_with(cx, |t, _| t.is_running()), "it runs on");
 }
 
+/// Where the server can't be told and only the person may close the
+/// connection, the agent's stop says the statement runs on.
+#[gpui_kit::test]
+fn an_agents_stop_that_stops_nothing_says_so(cx: &mut TestAppContext) {
+    const WHY: &str = "Jnana can’t stop this statement without closing the connection, which would undo your open change.";
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let run = card_up(&ui, cx, &tab);
+    allow(&ui, cx, &tab);
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.simulate_stop_refusal(WHY)));
+    let stop = call(&ui, cx, "stop", json!({}));
+    let stop = answer(&ui, cx, stop);
+    assert_eq!((stop["stopped"].clone(), stop["status"].clone()), (json!(false), json!("running")), "{stop}");
+    let said = stop["message"].as_str().unwrap_or_default();
+    assert!(said.contains("runs on") && said.contains(WHY) && said.contains("Only the person can close the connection"), "{stop}");
+    assert!(tab.read_with(cx, |t, _| t.is_running()), "and it does");
+    drop(run);
+}
+
 /// The person types `sql` in the agent's terminal and runs it, then the agent
 /// closes that terminal with force.
 fn person_runs_then_agent_force_closes(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, sql: &str) -> Value {
