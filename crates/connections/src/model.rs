@@ -1379,6 +1379,22 @@ impl ConnectionRegistry {
     /// Reconnect), keeping the same connection object so open tabs keep
     /// working; connects one that has no connection.
     pub fn reconnect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
+        self.reconnect_with(id, asked, false, cx);
+    }
+
+    /// The person's Reconnect when the server has stopped answering some of
+    /// `id`'s sessions: those are replaced too, and what is open on them is
+    /// given up. Asked about first where a change is open.
+    pub fn reconnect_giving_up_silent(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.reconnect_with(id, Asked::ByPerson, true, cx);
+    }
+
+    /// The sessions of `id` the server has stopped answering.
+    pub fn silent_sessions(&self, id: Uuid) -> Vec<jnana_db::SessionId> {
+        self.connection(id).map(|c| c.silent_sessions()).unwrap_or_default()
+    }
+
+    fn reconnect_with(&mut self, id: Uuid, asked: Asked, silent_too: bool, cx: &mut Context<Self>) {
         // A closed tunnel with nothing on it: there is no session to
         // reconnect, so this is a connect.
         self.drop_dead_tunnel(id, cx);
@@ -1403,7 +1419,8 @@ impl ConnectionRegistry {
             if by_person {
                 conn.close_silent_tunnel();
             }
-            conn.reconnect_lost().await.map_err(|e| (format!("{e:#}"), e.by))
+            let done = if silent_too { conn.reconnect_lost_and_silent().await } else { conn.reconnect_lost().await };
+            done.map_err(|e| (format!("{e:#}"), e.by))
         };
         let fut = if asked == Asked::ByPerson { futures::future::Either::Left(on_tokio(cx, jnana_db::by_person(again))) } else { futures::future::Either::Right(on_tokio(cx, again)) };
         cx.spawn(async move |this, cx| {

@@ -77,16 +77,31 @@ impl Workspace {
         // Only lost sessions are replaced (their transactions went with
         // them): a live transaction elsewhere is not in the way.
         // A silent tunnel is closed by Reconnect, with what is open on it.
+        // So are sessions the server has stopped answering, asked about too.
         let registry = ConnectionRegistry::global(cx).read(cx);
         let replaces_all = self.apply_pending.contains(&id) || registry.connection(id).is_none() || registry.tunnel_silent(id);
-        if !replaces_all || !has_open_transaction(id, cx) {
-            self.reconnect_now(id, cx);
+        let silent = if replaces_all { Vec::new() } else { registry.silent_sessions(id) };
+        let mut keys = if replaces_all || !silent.is_empty() { sessions_with_transaction(id, cx) } else { Vec::new() };
+        if !replaces_all {
+            keys.retain(|k| silent.contains(&k.session));
+        }
+        let give_up = !silent.is_empty();
+        let go = move |this: &mut Self, cx: &mut Context<Self>| {
+            if give_up {
+                this.release_held(id, cx);
+                ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect_giving_up_silent(id, cx));
+                cx.notify();
+            } else {
+                this.reconnect_now(id, cx);
+            }
+        };
+        if keys.is_empty() {
+            go(self, cx);
             return;
         }
         let this = cx.entity().downgrade();
-        let keys = sessions_with_transaction(id, cx);
         txn::guard_each(keys, GuardReason::Reconnect, window, cx, move |_, cx| {
-            _ = this.update(cx, |this, cx| this.reconnect_now(id, cx));
+            _ = this.update(cx, |this, cx| go(this, cx));
         });
     }
 

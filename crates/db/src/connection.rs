@@ -1075,13 +1075,29 @@ impl Connection {
     /// Reconnects every lost session, terminals' included (the status bar's
     /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
+        self.reconnect_where(false).await
+    }
+
+    /// [`Connection::reconnect_lost`], and also the sessions the server has
+    /// stopped answering, giving up what is open on them. The person's
+    /// Reconnect alone, asked about first where a change is open.
+    pub async fn reconnect_lost_and_silent(&self) -> Result<(), ConnectError> {
+        self.reconnect_where(true).await
+    }
+
+    /// The sessions the server has stopped answering.
+    pub fn silent_sessions(&self) -> Vec<SessionId> {
+        self.everyone().iter().filter(|s| s.server_silent().is_some()).map(|s| s.id).collect()
+    }
+
+    async fn reconnect_where(&self, silent_too: bool) -> Result<(), ConnectError> {
         let mut first_err = None;
         let all = self.everyone();
         // A tunnel that is gone and that a session on it hasn't noticed yet:
         // it is lost, so that Reconnect has what to do.
         all.iter().for_each(|s| s.lost_with_tunnel());
         for s in all {
-            if matches!(s.snapshot().link, Link::Lost) {
+            if matches!(s.snapshot().link, Link::Lost) || (silent_too && s.server_silent().is_some()) {
                 if let Err(e) = s.reconnect_staged(|_, _| {}).await {
                     first_err.get_or_insert(e);
                 }

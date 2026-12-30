@@ -384,6 +384,93 @@ fn stop_and_disconnect_end_a_wait_on_a_silent_server() {
     });
 }
 
+/// A Run waiting behind the ping doesn't count as something in flight: a
+/// session with nothing open is still given up, and reconnected.
+async fn a_run_pressed_in_the_silence_reconnects(engine: Engine) {
+    let (ice, p, _) = silent_relay(engine).await;
+    let conn = open(p).await;
+    let s1 = conn.sessions().remove(0);
+    ice.freeze();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let ping = if engine == Engine::Oracle { "SELECT 1 FROM dual" } else { "SELECT 1" };
+    let (handle, done) = s1.start_script(ping, 10, RunRequest::default());
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    ice.thaw();
+    let ran_it = within(60, "the run ends", done).await.expect("the run ran");
+    drop(handle);
+    let Gated::Ran(results) = ran_it else { panic!("{ran_it:?}") };
+    assert!(matches!(results[0].outcome, jnana_db::Outcome::Error(_)), "{engine:?}: not sent: {results:?}");
+    let r = ran(&s1, ping).await;
+    assert!(matches!(r[0].outcome, jnana_db::Outcome::Rows(_)), "{engine:?}: {r:?}");
+    within(30, "close", conn.close()).await;
+}
+
+/// The person's Reconnect, and then Disconnect, with a Commit waiting for a
+/// silent server: the Commit is never sent, also once the server answers.
+async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
+    let (ice, p, direct) = silent_relay(engine).await;
+    let conn = open(p).await;
+    let s1 = with_a_change(&conn).await;
+    let txn = s1.snapshot().txn.expect("open").id;
+    ice.freeze();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let session = s1.clone();
+    let commit = tokio::spawn(async move { session.commit(txn).await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!commit.is_finished(), "{engine:?}: it waits");
+    if reconnect {
+        assert!(!conn.silent_sessions().is_empty());
+        let on = conn.clone();
+        let again = tokio::spawn(async move { on.reconnect_lost_and_silent().await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        ice.thaw();
+        within(60, "Reconnect", again).await.expect("the task").expect("reconnects");
+        assert!(s1.snapshot().txn.is_none(), "{engine:?}: given up");
+    } else {
+        within(30, "Disconnect", conn.close()).await;
+        ice.thaw();
+    }
+    let told = within(30, "the Commit ends", commit).await.expect("the task");
+    assert!(told.is_err(), "{engine:?}: never committed: {told:?}");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let other = open(direct).await;
+    let o1 = other.sessions().remove(0);
+    let seen = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    assert!(matches!(&seen[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("0")), "{engine:?}: {seen:?}");
+    ran(&o1, "DROP TABLE jnana_tt_silent").await;
+    within(30, "close", other.close()).await;
+    if reconnect {
+        within(30, "close", conn.close()).await;
+    }
+}
+
+#[test]
+fn a_run_pressed_in_a_silence_with_nothing_open_reconnects() {
+    run(async {
+        for engine in Engine::ALL {
+            a_run_pressed_in_the_silence_reconnects(engine).await;
+        }
+    });
+}
+
+#[test]
+fn reconnect_gives_up_a_silent_session_and_never_sends_its_waiting_commit() {
+    run(async {
+        for engine in Engine::ALL {
+            a_waiting_commit_is_never_sent(engine, true).await;
+        }
+    });
+}
+
+#[test]
+fn disconnect_never_sends_a_waiting_commit() {
+    run(async {
+        for engine in Engine::ALL {
+            a_waiting_commit_is_never_sent(engine, false).await;
+        }
+    });
+}
+
 #[test]
 fn slow_session_setup_sql_is_named() {
     run(async {

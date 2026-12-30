@@ -321,8 +321,12 @@ impl UserSession {
                 self.undo_all(txn).await;
                 return Err(EditFailure::new(EditFailureKind::Refused, "A statement in the transaction had failed, so it was rolled back."));
             }
-            if !self.answered().await {
+            let waited = self.answered().await;
+            if waited == Waited::Stopped {
                 return Err(EditFailure::new(EditFailureKind::NotRun, STOPPED));
+            }
+            if waited == Waited::Gone || self.closing.load(Ordering::SeqCst) {
+                return Err(EditFailure::new(EditFailureKind::NotRun, outstanding::gone_unsent(&self.profile().display_name())));
             }
             match self.ask_to_end(txn, session::TxnEnd::Commit) {
                 Ok(()) => {}

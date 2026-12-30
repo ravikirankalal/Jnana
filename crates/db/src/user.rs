@@ -36,6 +36,8 @@ mod state;
 mod stop;
 mod transactions;
 
+use outstanding::Waited;
+
 pub use edit_txn::{EditBy, EditFailure, EditFailureKind};
 pub use state::SchemaOwed;
 
@@ -698,7 +700,7 @@ impl UserSession {
                         gate::explain_read_only_refusal(e);
                     }
                     // `send` refuses (sends nothing) on a replaced session.
-                    sent = kind != Some(ErrorKind::Refused);
+                    sent = kind != Some(ErrorKind::Refused) && !sink.not_sent();
                     // A statement the server couldn't parse opened no table
                     // and no transaction: the ROLLBACK after a read alone
                     // would end nothing, and only empty the server's list.
@@ -905,6 +907,28 @@ impl UserSession {
         let binds = input.bound.map(|b| b.binds.as_slice()).unwrap_or(&[]);
         let engine = self.engine();
         let caps = engine.capabilities();
+        // Never behind an answer still outstanding (`outstanding`). Waited for
+        // before the run is registered: nothing counts as in flight, or
+        // against the time limit, while it waits, and nothing that waited is
+        // ever told as maybe sent.
+        if self.read_unanswered() {
+            let before = self.actor.snapshot().epoch;
+            let waited = self.answered().await;
+            if waited == Waited::Stopped {
+                return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
+            }
+            if waited == Waited::Gone || !self.actor.usable() || self.actor.snapshot().epoch != before {
+                sink.set_not_sent();
+                // The ping it waited behind found the session gone: as for a
+                // run on a session already lost, reconnect once, never send.
+                let found_lost = waited == Waited::Ready
+                    && purpose == session::Purpose::Statement
+                    && !self.actor.usable()
+                    && self.profile().reconnect == ReconnectMode::Automatic;
+                let message = if found_lost { self.recover().await } else { outstanding::gone_unsent(&self.profile().display_name()) };
+                return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
+            }
+        }
         let open_before = self.snapshot().txn;
         let in_txn = open_before.as_ref().map(|t| t.id);
         // What that transaction held, and whether a failure already ended it
@@ -1008,10 +1032,12 @@ impl UserSession {
         let gone_meanwhile = AtomicBool::new(false);
         let statement = async {
             // Never behind an answer still outstanding (`outstanding`).
-            if !self.answered().await {
+            // (One of its own, sent since the run was registered.)
+            let waited = self.answered().await;
+            if waited == Waited::Stopped {
                 return None;
             }
-            if !self.actor.usable() || self.actor.snapshot().epoch != epoch {
+            if waited == Waited::Gone || !self.actor.usable() || self.actor.snapshot().epoch != epoch {
                 gone_meanwhile.store(true, Ordering::SeqCst);
                 return None;
             }
@@ -1037,7 +1063,8 @@ impl UserSession {
             // Stopped while waiting: nothing was sent.
             let _ = RUN.try_with(|r| r.statement_ended());
             if gone_meanwhile.load(Ordering::SeqCst) {
-                let message = gate::session_lost_message(&self.profile().display_name());
+                sink.set_not_sent();
+                let message = outstanding::gone_unsent(&self.profile().display_name());
                 return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
             }
             return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
@@ -1551,7 +1578,7 @@ impl UserSession {
     /// False while it still can't be told; a check that fails sets the
     /// session aside.
     async fn verify_safety(&self) -> bool {
-        if !self.answered().await {
+        if self.answered().await != Waited::Ready {
             return false;
         }
         self.recheck_due.store(false, Ordering::Relaxed);
@@ -1856,6 +1883,8 @@ impl UserSession {
     pub(crate) async fn close(&self, drain: Duration, label: &str) {
         let started = Instant::now();
         self.abandon_runs();
+        // What waits for a silent server (a Commit too) ends now, unsent.
+        self.abort_outstanding();
         let lock = tokio::time::timeout(drain, self.run_lock.lock()).await.ok();
         // Its connection is going: nothing waits behind it any more.
         self.abort_outstanding();

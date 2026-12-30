@@ -108,7 +108,7 @@ impl UserSession {
         };
         // Never behind an answer still outstanding; stopped, the run sends
         // nothing either.
-        if !self.answered().await {
+        if self.answered().await != super::Waited::Ready {
             return;
         }
         let backend = self.backend();

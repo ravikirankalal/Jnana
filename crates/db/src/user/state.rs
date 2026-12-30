@@ -162,7 +162,8 @@ impl UserSession {
     /// After a switch ended with an error: waits for any answer still
     /// outstanding, then reads which schema the session really has.
     pub async fn settle_schema(&self) {
-        self.answered().await;
+        // However the wait ends, what follows looks for itself.
+        let _ = self.answered().await;
         let _lock = self.run_lock.lock().await;
         let _ = self.refresh_current_schema().await;
     }
@@ -311,8 +312,13 @@ impl UserSession {
         if answered { self.last_flag().await } else { None }
     }
 
-    /// What the last OK or EOF packet said of a transaction.
+    /// What the last OK or EOF packet said of a transaction. `None` while a
+    /// ping is unanswered: it holds the driver, and no Stop would end a wait
+    /// for it.
     async fn last_flag(&self) -> Option<bool> {
+        if self.read_unanswered() {
+            return None;
+        }
         match &*self.backend() {
             SessionBackend::MySql(b) => b.in_transaction().await,
             _ => None,

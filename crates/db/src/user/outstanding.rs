@@ -23,8 +23,27 @@ pub(super) struct Outstanding {
     /// Tells this one from a later one.
     token: Arc<()>,
     abort: tokio::task::AbortHandle,
-    /// Its sender goes when the answer is in, or the wait is aborted.
-    answered: tokio::sync::watch::Receiver<()>,
+    /// Its sender goes when the answer is in, or the wait is aborted; only
+    /// an answer sends `true` first.
+    answered: tokio::sync::watch::Receiver<bool>,
+}
+
+/// How a wait for the outstanding answer ended ([`UserSession::answered`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Waited {
+    /// Nothing is outstanding any more: what waited may be sent.
+    Ready,
+    /// The run was stopped meanwhile: nothing is to be sent.
+    Stopped,
+    /// The connection was given up (closed, reconnected) with the answer
+    /// still missing: nothing is to be sent on it.
+    Gone,
+}
+
+/// Said of what waited for the server and was never sent, its connection
+/// given up meanwhile.
+pub(super) fn gone_unsent(name: &str) -> String {
+    format!("Not sent: the connection to {name} was given up while the server wasn’t answering.")
 }
 
 /// An unanswered statement's Activity status.
@@ -60,14 +79,19 @@ impl UserSession {
     /// `task` goes on waiting for `sql`'s answer, which nobody uses;
     /// `came` says from its result whether the answer did.
     pub(super) fn keep_waiting_for<T: Send + 'static>(&self, sql: &str, task: tokio::task::JoinHandle<T>, came: fn(&T) -> bool) {
-        let (sender, answered) = tokio::sync::watch::channel(());
+        let (sender, answered) = tokio::sync::watch::channel(false);
         let token = Arc::new(());
         let abort = task.abort_handle();
         *self.unanswered.lock() = Some(Outstanding { sql: sql.to_string(), told: false, token: token.clone(), abort, answered });
         let (slot, tracer, sql) = (self.unanswered.clone(), self.tracer.clone(), sql.to_string());
         crate::runtime().spawn(async move {
             let started = Instant::now();
-            let came = task.await.is_ok_and(|result| came(&result));
+            let result = task.await;
+            // Not aborted: whoever waits may go on.
+            if result.is_ok() {
+                sender.send_replace(true);
+            }
+            let came = result.is_ok_and(|result| came(&result));
             {
                 let mut slot = slot.lock();
                 if slot.as_ref().is_some_and(|o| Arc::ptr_eq(&o.token, &token)) {
@@ -97,20 +121,26 @@ impl UserSession {
         self.past_limit().or_else(|| self.server_silent())
     }
 
-    /// Waits, before anything is sent, for the outstanding answer. `false`:
-    /// the run was stopped meanwhile, so nothing is to be sent.
-    pub(crate) async fn answered(&self) -> bool {
-        let Some(mut waiting) = self.unanswered.lock().as_ref().map(|o| o.answered.clone()) else { return true };
-        let ready = async move {
+    /// Waits, before anything is sent, for the outstanding answer.
+    pub(crate) async fn answered(&self) -> Waited {
+        let Some(mut waiting) = self.unanswered.lock().as_ref().map(|o| o.answered.clone()) else { return Waited::Ready };
+        let mut came = false;
+        let ready = async {
             // Ends when the sender goes.
             while waiting.changed().await.is_ok() {}
+            came = *waiting.borrow();
         };
-        match RUN.try_with(Arc::clone) {
+        let not_stopped = match RUN.try_with(Arc::clone) {
             Ok(run) => run.unless_halted(ready).await,
             Err(_) => {
                 ready.await;
                 true
             }
+        };
+        match (not_stopped, came) {
+            (false, _) => Waited::Stopped,
+            (true, true) => Waited::Ready,
+            (true, false) => Waited::Gone,
         }
     }
 

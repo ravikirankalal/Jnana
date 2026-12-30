@@ -980,9 +980,17 @@ pub fn guard(
 ) {
     let name = ConnectionRegistry::global(cx).read(cx).profile(connection.connection).map(|p| p.display_name()).unwrap_or_default();
     let transactions = Transactions::ensure(cx);
+    // A server that isn't answering can't commit or roll back: Reconnect
+    // only gives the transaction up, and says so. (Nothing of a Commit
+    // waiting for it has been sent.)
+    let silent = ConnectionRegistry::global(cx).read(cx).user_session(connection).is_some_and(|s| s.server_silent().is_some());
+    if reason == GuardReason::Reconnect && silent {
+        ask_to_go_on(connection, reason, guard_title(&name), SILENT_RECONNECT, window, cx, then);
+        return;
+    }
     // A COMMIT under way can't be taken back, so no Roll back is offered.
     if commit_under_way(connection, cx) {
-        ask_over_commit(connection, reason, &name, window, cx, then);
+        ask_to_go_on(connection, reason, format!("A commit is still under way, in {name}"), COMMIT_UNDER_WAY, window, cx, then);
         return;
     }
     // Rolling back already: nothing to ask. It goes on when the server
@@ -1054,19 +1062,21 @@ pub fn guard(
     });
 }
 
-/// "A commit is still under way, in nfs-prod": Cancel, or go on without
-/// knowing whether it goes through. `then` runs after going on, and the
-/// session is not asked about again.
-fn ask_over_commit(
+/// What can only be gone on over, not committed or rolled back (a COMMIT
+/// under way, a server that isn't answering): `title` and `body` say which;
+/// Cancel, or go on. `then` runs after going on, and the session is not asked
+/// about again.
+fn ask_to_go_on(
     connection: SessionKey,
     reason: GuardReason,
-    name: &str,
+    title: String,
+    body: &'static str,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let title: SharedString = format!("A commit is still under way, in {name}").into();
-    let body: SharedString = COMMIT_UNDER_WAY.into();
+    let title: SharedString = title.into();
+    let body: SharedString = body.into();
     let go = match reason {
         GuardReason::CloseTab => "Close",
         GuardReason::CloseConnection => "Close connection",
@@ -1113,6 +1123,10 @@ fn ask_over_commit(
             )
     });
 }
+
+/// What Reconnect asks over a transaction on a server that isn't answering.
+pub const SILENT_RECONNECT: &str = "The server isn’t answering, so this can’t be committed or rolled back now. \
+     Reconnect gives it up: what isn’t committed is lost. Cancel keeps this session, and it goes on waiting.";
 
 /// What is said of going on over a COMMIT under way.
 pub const COMMIT_UNDER_WAY: &str = "Whether it goes through will be unknown.";

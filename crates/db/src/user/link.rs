@@ -161,7 +161,8 @@ impl UserSession {
             }
             Err(_) => {
                 // Busy: the ping waits its turn and is heard by no one.
-                if !busy {
+                // Asked again: a run may have started while it waited.
+                if !busy && self.actor.snapshot().running.is_none() {
                     self.wait_for_ping(AbortOnDrop(ping), epoch, backend, limits::PING_IDLE.get().saturating_sub(wait));
                 }
                 None
