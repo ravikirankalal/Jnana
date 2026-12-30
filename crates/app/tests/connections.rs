@@ -810,17 +810,31 @@ fn every_connection_button_can_be_pressed(cx: &mut TestAppContext) {
         });
     };
     let row = gpui_kit::SharedString::from(format!("connections-page-open-{id}-answer"));
-    for button in [gpui_kit::SharedString::from("connection-header-answer"), "ssh-strip-answer".into(), row] {
+    // A card takes no answer for a moment after it opens, and stays on screen
+    // for a moment after it closes (its fade).
+    let settle = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |_, _| ());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        ui.look(cx, |_, _| ());
+    };
+    let header = gpui_kit::SharedString::from("connection-header-answer");
+    // Cancel by the mouse first: the last one leaves the tabs for the page.
+    for (button, cancel) in [(header.clone(), true), (header, false), ("ssh-strip-answer".into(), false), (row, false)] {
         asks(&ui, cx);
         if button.starts_with("connections-page") {
             ui.press(cx, "secondary-shift-o");
         }
         ui.click(cx, button.clone());
         ui.look(cx, |w, _| assert!(shown(w, "ssh-card"), "{button} opens the card"));
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
-        cx.run_until_parked();
-        ui.press(cx, "escape");
-        ui.look(cx, |w, _| assert!(!shown(w, "ssh-card"), "Esc closes it"));
+        settle(&ui, cx);
+        if cancel {
+            ui.click(cx, "ssh-card-quiet");
+        } else {
+            ui.press(cx, "escape");
+        }
+        settle(&ui, cx);
+        ui.look(cx, |w, _| assert!(!shown(w, "ssh-card"), "{button}: the card closes"));
     }
 }
 

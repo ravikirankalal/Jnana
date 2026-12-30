@@ -148,6 +148,11 @@ impl SshCard {
             self.dead = true;
             return;
         }
+        self.close_now(window, cx);
+    }
+
+    fn close_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dead = false;
         SshAsks::global(cx).update(cx, |asks, _| asks.open = None);
         window.close_dialog(cx);
         // The next one, once this card is off the screen.
@@ -168,7 +173,9 @@ impl SshCard {
                 cx.notify();
             }
             result => {
-                self.close(window, cx);
+                // Answered by its own button or key, it is the dialog on top,
+                // wherever in it the keyboard is.
+                self.close_now(window, cx);
                 asks.update(cx, |asks, cx| asks.forget(id, cx));
                 if matches!(result, Ok(SshAnswered::ConnectAgain)) && !cancelled {
                     super::again(profile, cx);

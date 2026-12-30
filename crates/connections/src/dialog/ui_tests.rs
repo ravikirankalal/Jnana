@@ -572,7 +572,11 @@ fn a_slow_program_and_a_changed_key_say_what_they_are(cx: &mut TestAppContext) {
             cx.notify();
         })
     });
-    look(cx, window, |window, _| assert!(window.try_find("ssh-changed-keys").is_some()));
+    // The list has no element of its own: its words do.
+    look(cx, window, |window, _| {
+        assert_eq!(window.find("ssh-changed-keys-value-0").value(), Some("SHA256:old"));
+        assert_eq!(window.find("ssh-changed-keys-value-1").value(), Some("SHA256:new"));
+    });
 }
 
 fn jnana_db_changed(cx: &mut gpui_kit::App) {
