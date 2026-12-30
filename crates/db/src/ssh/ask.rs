@@ -11,12 +11,14 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
+
+use super::SshTunnel;
 
 /// The server a question is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +122,9 @@ pub enum SshAnswer {
     /// Allow this command for this host.
     Allow,
     Texts(Vec<SshSecret>),
+    /// [`SshAnswer::Texts`] for Jnana's own questions, to be saved once it
+    /// has signed in ([`take_ssh_worked`]).
+    Keep(Vec<SshSecret>),
     /// Cancel, or "Not now".
     Cancel,
 }
@@ -194,6 +199,51 @@ impl SshQuestion {
 }
 
 /// What answering did.
+/// A secret the person asked to keep, after it signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshWorked {
+    pub profile: Uuid,
+    /// The profile's hop (of `SshTunnel::hops`) it signed in to.
+    pub hop: usize,
+    /// That hop as the profile had it then.
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub secret: SshSecret,
+}
+
+static WORKED: LazyLock<Mutex<Vec<SshWorked>>> = LazyLock::new(Default::default);
+
+/// The secrets to save, each handed out once. [`ssh_waiting_changes`] fires
+/// when there is one.
+pub fn take_ssh_worked() -> Vec<SshWorked> {
+    std::mem::take(&mut *WORKED.lock())
+}
+
+/// Puts `worked` into its hop of `ssh`, unless that hop now leads elsewhere
+/// or signs in as someone else. `true`: save the profile.
+pub fn keep_ssh_secret(ssh: &mut SshTunnel, worked: &SshWorked) -> bool {
+    let secret = worked.secret.expose().to_string();
+    let same = |host: &str, port: u16, user: &str| host == worked.host && port == worked.port && user == worked.user;
+    if let Some(jump) = ssh.jumps.get_mut(worked.hop) {
+        let found = same(&jump.host, jump.port, &jump.user);
+        if found {
+            jump.secret = secret;
+        }
+        found
+    } else if worked.hop == ssh.jumps.len() && same(&ssh.host, ssh.port, &ssh.user) {
+        ssh.secret = secret;
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn worked(worked: SshWorked) {
+    WORKED.lock().push(worked);
+    changed();
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SshAnswered {
     /// The connect that asked goes on.
@@ -330,16 +380,64 @@ pub(super) fn profile() -> Uuid {
     scope().profile.0
 }
 
+/// Whether what runs here is discovery, which takes and runs nothing.
+pub(super) fn quiet() -> bool {
+    scope().mode == Mode::Quiet
+}
+
+/// Ends once a person is being asked about `profile` by an attempt under way:
+/// what another open of it would wait behind without a limit.
+pub(crate) async fn waits_for_person(profile: Uuid) -> String {
+    let mut changes = ssh_waiting_changes();
+    loop {
+        let asked = DESK.lock().waiting.iter().find(|e| e.info.profile == profile && e.info.live).map(|e| e.info.words());
+        if let Some(words) = asked {
+            return words;
+        }
+        if changes.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 /// Whether a person is being asked something for what runs here.
 pub(crate) fn asking() -> bool {
     SCOPE.try_with(|s| s.asking.load(Ordering::SeqCst) > 0).unwrap_or(false)
+}
+
+tokio::task_local! {
+    /// The time limits around what runs here, each set once it has passed.
+    static LIMITS: Vec<Arc<AtomicBool>>;
+}
+
+/// The limits around the caller, to ask later whether one ended the wait.
+pub(crate) fn limits() -> Vec<Arc<AtomicBool>> {
+    LIMITS.try_with(Clone::clone).unwrap_or_default()
+}
+
+/// Whether one of `limits` has passed.
+pub(crate) fn ended_by_a_limit(limits: &[Arc<AtomicBool>]) -> bool {
+    limits.iter().any(|passed| passed.load(Ordering::SeqCst))
+}
+
+/// A caller's own time limit on a connect: unlike a Stop, what was signing in
+/// is still heard out, so that a late refusal is remembered. `None`: it
+/// passed.
+pub async fn within_limit<F: Future>(limit: Duration, f: F) -> Option<F::Output> {
+    within(limit, f).await.ok()
 }
 
 /// How often a limit that stands still for a person looks again.
 const TICK: Duration = Duration::from_millis(100);
 
 /// `f` within `limit`, not counting the time a person is being asked.
+/// Where this ends the wait, what it was waiting for is heard out
+/// ([`ended_by_a_limit`]); any other drop is someone stopping it.
 pub(crate) async fn within<F: Future>(limit: Duration, f: F) -> Result<F::Output, ()> {
+    let passed = Arc::new(AtomicBool::new(false));
+    let mut limits = limits();
+    limits.push(passed.clone());
+    let f = LIMITS.scope(limits, f);
     tokio::pin!(f);
     let mut left = limit;
     loop {
@@ -351,6 +449,7 @@ pub(crate) async fn within<F: Future>(limit: Duration, f: F) -> Result<F::Output
             Err(_) => {
                 left = left.saturating_sub(started.elapsed().max(step));
                 if left.is_zero() {
+                    passed.store(true, Ordering::SeqCst);
                     return Err(());
                 }
             }
@@ -433,8 +532,22 @@ pub(super) async fn ask(question: SshQuestion, keep: Option<Keep>, hung_up: impl
     }
 }
 
-/// A server's text as it may be shown: newlines and tabs kept, other control
-/// characters gone, no longer than `most` characters.
+/// Characters that turn text around or take no room: what is read would not
+/// be what is there.
+pub(super) fn unseen(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+/// Text from outside as it may be shown: newlines and tabs kept, other control
+/// characters gone, unseen ones spelled out, at most `most` characters.
 pub(super) fn shown(text: &str, most: usize) -> String {
-    text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).take(most).collect()
+    let mut out = String::new();
+    for c in text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).take(most) {
+        if unseen(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }

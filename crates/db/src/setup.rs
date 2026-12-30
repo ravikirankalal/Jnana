@@ -24,7 +24,7 @@ pub(crate) fn meta_opener(shared: std::sync::Weak<Shared>) -> meta::Opener {
             }
             let dial = shared.transport.read().dial();
             let (p, ep) = (&dial.resolved, &dial.endpoint);
-            let b = tokio::time::timeout(connect::SIGN_IN_TIMEOUT, async {
+            let b = crate::ssh::ask::within(connect::SIGN_IN_TIMEOUT, async {
                 engine::open_meta(p, ep, &shared.info).await
             })
             .await

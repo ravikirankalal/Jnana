@@ -78,7 +78,7 @@ impl Connection {
         let stage = |what: &str| log::debug!("open terminal on {name:?} for {who:?}: {what}");
         stage("waiting for the open lock");
         let id = {
-            let closing = bounded("the open lock", LOCK_WAIT, self.opening.lock()).await?;
+            let closing = bounded("the open lock", LOCK_WAIT, self.unless_asked(self.opening.lock())).await??;
             if *closing {
                 return Err(OpenSessionError::Closed);
             }
@@ -93,7 +93,7 @@ impl Connection {
         let _reserved = Reserved { conn: self, id };
         stage(&format!("terminal {}: waiting for the transport", id.number() - TERMINAL_BASE));
         let dial = {
-            let _r = bounded("a reconnect under way", LOCK_WAIT, self.shared.reconnecting.lock()).await?;
+            let _r = bounded("a reconnect under way", LOCK_WAIT, self.unless_asked(self.shared.reconnecting.lock())).await??;
             bounded("the transport", LOCK_WAIT, self.shared.ensure_transport(true, &|_, _| {}))
                 .await?
                 .map_err(OpenSessionError::Connect)?;

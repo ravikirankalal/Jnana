@@ -64,6 +64,14 @@ fn base64(bytes: &[u8]) -> String {
 /// The name a line records: `host`, or `[host]:port`, hashed as
 /// `HashKnownHosts` does.
 fn name_field(host: &str, port: u16, hashed: bool) -> Result<String, String> {
+    // A pattern, a list, a marker or a second line would trust the key for
+    // other hosts, ssh's included.
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.chars().any(|c| c.is_whitespace() || c.is_control() || super::ask::unseen(c) || ",*?!#@|[]".contains(c))
+    {
+        return Err("That host name can’t be written to known_hosts.".to_string());
+    }
     let host = host.to_lowercase();
     let name = if port == 22 { host } else { format!("[{host}]:{port}") };
     if !hashed {

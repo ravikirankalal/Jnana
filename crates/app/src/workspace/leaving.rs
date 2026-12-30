@@ -56,6 +56,12 @@ pub(crate) fn quit_requested(cx: &App) -> bool {
 pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| quit(cx));
     cx.on_action(|_: &CloseWindow, cx| quit(cx));
+    // No program that opened an SSH server's way outlives Jnana.
+    cx.on_app_quit(|_| {
+        jnana_db::end_ssh_programs();
+        async {}
+    })
+    .detach();
 }
 
 /// Quits through the main window's checks; before it exists, at once.

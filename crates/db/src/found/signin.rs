@@ -19,9 +19,9 @@ pub async fn try_sign_in(p: &ConnectionProfile) -> SignIn {
         return SignIn::NeedsYou { what: "Enter the user name".into() };
     }
     let _turn = super::reach::CONTACTS.acquire().await;
-    match tokio::time::timeout(LIMIT, attempt(p)).await {
+    match crate::ssh::ask::within(LIMIT, attempt(p)).await {
         Ok(s) => s,
-        Err(_) => SignIn::Unreachable { message: format!("No answer within {} s.", LIMIT.as_secs()) },
+        Err(()) => SignIn::Unreachable { message: format!("No answer within {} s.", LIMIT.as_secs()) },
     }
 }
 

@@ -881,7 +881,7 @@ async fn session(
     // Sign in and open.
     progress(sign_in_stage.clone(), StageState::Running);
     let t = Instant::now();
-    let opened = tokio::time::timeout(SIGN_IN_TIMEOUT, super::open_backend_at(p, endpoint, tracer, label)).await;
+    let opened = super::ssh::ask::within(SIGN_IN_TIMEOUT, super::open_backend_at(p, endpoint, tracer, label)).await;
     let (backend, info) = match opened {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {

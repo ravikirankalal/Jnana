@@ -400,8 +400,8 @@ fn a_refusal_slower_than_its_caller_is_still_heard() {
         let port = ssh_server(server).await;
         let ssh = tunnel(port, SshAuth::Password, "stale");
 
-        let gave_up = tokio::time::timeout(Duration::from_millis(500), refused(&ssh, &env)).await;
-        assert!(gave_up.is_err(), "the caller stopped waiting first");
+        let gave_up = ask::within(Duration::from_millis(500), refused(&ssh, &env)).await;
+        assert!(gave_up.is_err(), "the caller's limit passed first");
         // Meanwhile the next try waits for that one's answer.
         let said = refused(&ssh, &env).await.expect("refused");
         assert!(said.contains("refused the password") && said.contains("hasn’t sent it again"), "{said}");
@@ -604,10 +604,223 @@ fn a_program_that_fails_says_its_own_words() {
             let said = said.expect(host);
             assert!(said.contains(words), "{said}");
             assert_eq!(ssh_reason(&said), "Program failed", "{said}");
+            // Its words stay out of what is logged and told; the person's
+            // screen has them.
+            assert!(!said.contains("login expired"), "{said}");
             if host == "gone" {
-                assert!(said.contains("login expired"), "{said}");
+                assert_eq!(ssh_program_said(id).as_deref(), Some("login expired"));
             }
         }
+    });
+}
+
+/// A name that a shell or known_hosts would read as more than a name is
+/// refused before anything runs, whatever was allowed before.
+#[cfg(unix)]
+#[test]
+fn a_name_that_could_run_a_command_or_trust_others_is_refused() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let ran = home.0.join("ran");
+        home.write(".ssh/config", &format!("Host far\n  ProxyCommand touch '{}' %r %h\n", ran.display()));
+        for (host, user) in [("far", "$(touch /tmp/x)"), ("far", "-oProxyCommand=x"), ("x\ny", "me"), ("a;b", "me")] {
+            let mut ssh = SshTunnel::new(host, user);
+            ssh.auth = SshAuth::Agent;
+            let id = Uuid::new_v4();
+            let said = ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))).await.expect(user);
+            assert_eq!(ssh_reason(&said), "Name not allowed", "{said}");
+            assert!(ssh_waiting().iter().all(|w| w.profile != id), "nothing was asked");
+        }
+        assert!(!ran.exists());
+    });
+}
+
+/// The user names companies have sign in; one a shell would read is refused
+/// only where the config puts it into a program.
+#[test]
+fn a_companys_user_name_signs_in_unless_it_goes_into_a_program() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(TestServer::default()).await;
+        let company = ["ACME\\dana", "dana@acme.example", "Dana Scott", "svc$"];
+        let signing = |user: &str| {
+            let mut ssh = tunnel(port, SshAuth::Password, "pw");
+            ssh.user = user.into();
+            ssh
+        };
+        for user in company {
+            assert_eq!(refused(&signing(user), &env).await, None, "{user}");
+        }
+        for user in ["-oProxyCommand=x", "dana\nscott"] {
+            let said = refused(&signing(user), &env).await.expect("refused");
+            assert_eq!(ssh_reason(&said), "Name not allowed", "{said}");
+        }
+        // The same names, where the line takes `%r`.
+        let ran = home.0.join("ran");
+        home.write(".ssh/config", &format!("Host far\n  ProxyCommand touch '{}' %r\n", ran.display()));
+        for user in company.into_iter().filter(|user| !user.contains('@')) {
+            let mut ssh = SshTunnel::new("far", user);
+            ssh.auth = SshAuth::Agent;
+            let said = refused(&ssh, &env).await.expect(user);
+            assert!(said.contains("can’t be passed to the program in ~/.ssh/config, line 2"), "{said}");
+            assert_eq!(ssh_reason(&said), "Name not allowed", "{said}");
+        }
+        assert!(!ran.exists());
+        // One the shell reads nothing into is asked about as any command is.
+        let mut ssh = SshTunnel::new("far", "dana@acme.example");
+        ssh.auth = SshAuth::Agent;
+        assert_eq!(ssh_reason(&refused(&ssh, &env).await.expect("waits")), "Waits for you");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn allowing_a_command_is_allowing_what_it_runs_and_no_pattern_is_trusted() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(TestServer::default()).await;
+        let script = home.write("carry.sh", &format!("#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/{port}\ncat <&3 &\ncat >&3\nkill $!\n"));
+        home.write(".ssh/config", &format!("Host *\n  ProxyCommand bash '{}' %r\n", script.display()));
+        let id = Uuid::new_v4();
+        let mut ssh = SshTunnel::new("far", "me");
+        ssh.auth = SshAuth::Password;
+        ssh.secret = "pw".into();
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |_| SshAnswer::Allow)
+        );
+        assert_eq!(said, None);
+        // Another user in `%r` is another command: asked again.
+        ssh.user = "you".into();
+        let said = ask::for_profile(id, "Shop".into(), refused(&ssh, &env)).await.expect("waits");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
+
+        // A host that is a list of hosts is not written down, for ssh either.
+        let mut listed = SshTunnel::new("a,github.com", "me");
+        listed.auth = SshAuth::Password;
+        listed.secret = "pw".into();
+        let asking = Env { trusting: false, ..home.env() };
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&listed, &asking))),
+            async {
+                answering(id, |_| SshAnswer::Allow).await;
+                answering(id, |_| SshAnswer::Trust).await;
+            }
+        );
+        let said = said.expect("not written");
+        assert!(said.contains("can’t be written to known_hosts"), "{said}");
+        assert!(!home.0.join(".ssh/known_hosts").exists());
+    });
+}
+
+/// Stop ends the sign-in, its program and its question; only a time limit
+/// leaves it to be heard out.
+#[cfg(unix)]
+#[test]
+fn stop_ends_the_program_and_what_it_started_and_withdraws_the_question() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let pids = home.0.join("pids");
+        let script = home.write("mute.sh", &format!("#!/bin/bash\nsleep 30 &\necho \"$$ $!\" > '{}'\nwait\n", pids.display()));
+        home.write(".ssh/config", &format!("Host far\n  ProxyCommand bash '{}'\n", script.display()));
+        let mut ssh = SshTunnel::new("far", "me");
+        ssh.auth = SshAuth::Agent;
+        let id = Uuid::new_v4();
+        let stopped = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+                answering(id, |_| SshAnswer::Allow)
+            )
+        })
+        .await;
+        assert!(stopped.is_err(), "the program never opens the way");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let text = std::fs::read_to_string(&pids).expect("the program ran");
+        for pid in text.split_whitespace().map(|pid| pid.parse::<i32>().unwrap()) {
+            // Gone, or only waiting to be reaped by whoever owns it.
+            let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let alive = if cfg!(target_os = "linux") { !state.is_empty() && !state.contains(") Z ") } else { unsafe { libc::kill(pid, 0) == 0 } };
+            assert!(!alive, "{pid} is still running");
+        }
+
+        // A question nobody answered goes with the Stop.
+        let asking = Env { trusting: false, ..home.env() };
+        let other = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "pw");
+        let id = Uuid::new_v4();
+        let stopped = tokio::time::timeout(Duration::from_secs(1), ask::for_profile(id, "Shop".into(), by_person(refused(&other, &asking)))).await;
+        assert!(stopped.is_err());
+        assert!(ssh_waiting().iter().all(|w| w.profile != id));
+    });
+}
+
+#[test]
+fn a_stopped_sign_in_is_not_heard_out_so_the_next_one_sends_again() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { slow: Duration::from_secs(2), ..TestServer::default() };
+        let asked = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "stopped");
+        assert!(tokio::time::timeout(Duration::from_millis(500), refused(&ssh, &env)).await.is_err());
+        let said = refused(&ssh, &env).await.expect("refused");
+        assert!(!said.contains("hasn’t sent it again"), "{said}");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// A typed secret is handed out for saving only once it has signed in, and
+/// goes only into the hop it was typed for.
+#[test]
+fn a_typed_password_is_kept_only_after_it_worked_and_only_for_that_hop() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let ssh = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "");
+        let id = Uuid::new_v4();
+        let typing = |secret: &'static str| {
+            let ssh = &ssh;
+            let env = &env;
+            async move {
+                tokio::join!(
+                    ask::for_profile(id, "Shop".into(), by_person(refused(ssh, env))),
+                    answering(id, |_| SshAnswer::Keep(vec![SshSecret::new(secret)]))
+                )
+                .0
+            }
+        };
+        let mine = || take_ssh_worked().into_iter().filter(|w| w.profile == id).collect::<Vec<_>>();
+        assert!(typing("wrong-one").await.is_some());
+        assert!(mine().is_empty(), "it didn’t work");
+        assert_eq!(typing("pw").await, None);
+        let worked = mine().pop().expect("kept");
+        let mut saved = ssh.clone();
+        assert!(keep_ssh_secret(&mut saved, &worked));
+        assert_eq!(saved.secret, "pw");
+        let mut moved = ssh.clone();
+        moved.host = "elsewhere.example.com".into();
+        assert!(!keep_ssh_secret(&mut moved, &worked) && moved.secret.is_empty());
+    });
+}
+
+/// The handshake runs in the library's own task: the changed key is still
+/// filed under the connection that met it.
+#[test]
+fn a_changed_key_is_kept_for_its_connection() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(TestServer::default()).await;
+        let other = new_key(Algorithm::Ed25519).public_key().to_openssh().unwrap();
+        home.write(".ssh/known_hosts", &format!("[127.0.0.1]:{port} {other}\n"));
+        let id = Uuid::new_v4();
+        ask::for_profile(id, "Shop".into(), refused(&tunnel(port, SshAuth::Password, "pw"), &env)).await.expect("changed");
+        let changed = ssh_changed_key(id).expect("kept");
+        assert_eq!((changed.line, changed.host.as_str()), (1, "127.0.0.1"));
+        assert!(changed.recorded.starts_with("SHA256:") && changed.recorded != changed.shown, "{changed:?}");
     });
 }
 

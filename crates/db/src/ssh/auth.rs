@@ -18,6 +18,14 @@ use super::{Client, SshAuth, agent, asked_of, keys};
 /// The most of a server's words shown, and of one prompt.
 const MOST_SAID: usize = 4000;
 const MOST_PROMPT: usize = 500;
+/// The most prompts a server may put at once.
+const MOST_PROMPTS: usize = 10;
+
+/// A server's text for the card: cleaned, and never the saved secret back.
+fn clean(text: &str, secret: &str, most: usize) -> String {
+    let text = if secret.chars().count() >= 3 { text.replace(secret, "••••") } else { text.to_string() };
+    ask::shown(&text, most)
+}
 
 /// How long a password waits for its answer. A server that wants it changed
 /// says so in a message the SSH library lets pass, and then nothing comes.
@@ -234,6 +242,9 @@ async fn interactive(handle: &mut Handle<Client>, hop: &Hop, password: Option<&s
                 if prompts.iter().any(|p| asks_new_password(&p.prompt)) {
                     return Err(expired(shown));
                 }
+                if prompts.len() > MOST_PROMPTS {
+                    return Err(format!("{shown} asked more than {MOST_PROMPTS} questions at once; signing in was given up."));
+                }
                 match (prompts.as_slice(), password) {
                     ([], _) => Vec::new(),
                     ([one], Some(password)) if !asked_before && !one.echo && asks_password(&one.prompt) => {
@@ -249,9 +260,9 @@ async fn interactive(handle: &mut Handle<Client>, hop: &Hop, password: Option<&s
                         let texts: Vec<String> = prompts.iter().map(|p| p.prompt.clone()).collect();
                         let question = SshQuestion::ServerAsks {
                             server: asked_of(hop),
-                            name: ask::shown(&name, MOST_PROMPT),
-                            instructions: ask::shown(&instructions, MOST_SAID),
-                            prompts: prompts.iter().map(|p| SshPrompt { text: ask::shown(&p.prompt, MOST_PROMPT), echo: p.echo }).collect(),
+                            name: clean(&name, &hop.secret, MOST_PROMPT),
+                            instructions: clean(&instructions, &hop.secret, MOST_SAID),
+                            prompts: prompts.iter().map(|p| SshPrompt { text: clean(&p.prompt, &hop.secret, MOST_PROMPT), echo: p.echo }).collect(),
                             again: last.as_ref() == Some(&texts),
                         };
                         last = Some(texts);

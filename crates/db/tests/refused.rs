@@ -157,9 +157,9 @@ fn a_refusal_slower_than_its_caller_is_still_heard() {
     let (port, _, said) = answering(wrong, false, Duration::from_secs(2));
     let p = profile(port, "ann", "stale");
     let gave_up = jnana_db::runtime().block_on(async {
-        tokio::time::timeout(Duration::from_millis(500), Connection::open(p.clone(), ActivityLog::default())).await
+        jnana_db::within_limit(Duration::from_millis(500), Connection::open(p.clone(), ActivityLog::default())).await
     });
-    assert!(gave_up.is_err(), "the caller stopped waiting first");
+    assert!(gave_up.is_none(), "the caller's limit passed first");
     // Meanwhile the next try waits for that one's answer.
     let again = open(&p);
     assert!(again.contains("hasn’t sent it again"), "{again}");

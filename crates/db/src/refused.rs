@@ -14,7 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::{BuildHasher, Hash, RandomState};
 use std::pin::Pin;
-use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -95,9 +96,11 @@ impl Drop for Turn {
     }
 }
 
-/// A sign-in that goes on by itself when its caller stops waiting.
+/// A sign-in that goes on by itself when a time limit ended its caller's wait,
+/// and ends with its caller when someone stopped it.
 struct Attempt<R: Send + 'static> {
     under_way: Option<(BoxFuture<'static, R>, Option<Turn>)>,
+    limits: Vec<Arc<AtomicBool>>,
 }
 
 impl<R: Send + 'static> Future for Attempt<R> {
@@ -115,11 +118,14 @@ impl<R: Send + 'static> Future for Attempt<R> {
 
 impl<R: Send + 'static> Drop for Attempt<R> {
     fn drop(&mut self) {
-        if let Some((attempt, turn)) = self.under_way.take() {
+        if let Some((attempt, turn)) = self.under_way.take()
+            && crate::ssh::ask::ended_by_a_limit(&self.limits)
+        {
             crate::runtime().spawn(async move {
                 let _turn = turn;
-                // What it signs in to is dropped with its answer.
-                let _ = tokio::time::timeout(FINISH, attempt).await;
+                // What it signs in to is dropped with its answer. Nobody is
+                // there any more: nothing is asked.
+                let _ = tokio::time::timeout(FINISH, crate::ssh::ask::quietly(attempt)).await;
             });
         }
     }
@@ -128,8 +134,9 @@ impl<R: Send + 'static> Drop for Attempt<R> {
 /// Runs `attempt`, which notes what the server said ([`Sent::refused`],
 /// [`Sent::accepted`]), unless what it would send was refused: then those
 /// words, with nothing sent. A secret not yet proven is tried by one caller
-/// at a time, the others waiting for its answer. A caller that drops this
-/// leaves the sign-in running, so that a late refusal is still heard.
+/// at a time, the others waiting for its answer. A time limit that ends the
+/// wait leaves the sign-in running, so that a late refusal is still heard; a
+/// Stop ends it, sending nothing more.
 pub(crate) async fn sign_in<R: Send + 'static>(sent: &Sent, attempt: BoxFuture<'static, R>) -> Result<R, String> {
     let turn = loop {
         if let Some(words) = sent.refused_before() {
@@ -152,7 +159,7 @@ pub(crate) async fn sign_in<R: Send + 'static>(sent: &Sent, attempt: BoxFuture<'
         // Nothing is ever sent on it: it ends by closing.
         let _ = under_way.changed().await;
     };
-    Ok(Attempt { under_way: Some((attempt, turn)) }.await)
+    Ok(Attempt { under_way: Some((attempt, turn)), limits: crate::ssh::ask::limits() }.await)
 }
 
 /// The person asked for `profile` again themselves: what was refused of its

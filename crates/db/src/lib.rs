@@ -125,6 +125,7 @@ pub use ssh::{
     SshStepState, SshWaiting, allowed_programs, answer_ssh, by_person, dismiss_ssh, forget_program, ssh_changed_key, ssh_waiting,
     ssh_waiting_changes, test_tunnel_live,
 };
+pub use ssh::{SshWorked, end_ssh_programs, keep_ssh_secret, ssh_program_said, take_ssh_worked, within_limit};
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing};

@@ -57,6 +57,17 @@ pub(super) struct Hop {
     pub declared: usize,
     /// Added by the config's `ProxyJump`.
     pub added: bool,
+    /// The host, port and user as the profile has this hop; `None` for one
+    /// the config added.
+    pub written: Option<(String, u16, String)>,
+}
+
+/// Whether a name can only be a name: no leading "-", no space, control or
+/// unseen character, nothing a shell reads. Every host's must be; a user's
+/// where it goes into a program.
+pub(super) fn safe_name(name: &str) -> bool {
+    !name.starts_with('-')
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control() || super::ask::unseen(c) || "'\"`$\\;&<>|(){}".contains(c))
 }
 
 /// A `ProxyCommand` line, and where it stands.
@@ -226,7 +237,24 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         Vec::new()
     };
     // As ssh: the first of the user's own files is the one written.
-    let record_to = known_hosts.first().cloned();
+    let record_to = known_hosts.first().filter(|file| file.as_os_str() != "/dev/null").cloned();
+    // Names go into a shell's command line and into known_hosts: one that
+    // could mean something there is refused, as ssh does.
+    let alias_of_key = found.host_key_alias.as_deref();
+    let hosts = [("host", typed.as_str()), ("host", host.as_str())];
+    let bad = hosts
+        .into_iter()
+        .chain(alias_of_key.map(|name| ("HostKeyAlias", name)))
+        .find(|(_, name)| !safe_name(name))
+        // A company's user names hold "\", "@", spaces and "$": what a shell
+        // reads is refused only where the name goes into one (`%r`).
+        .or_else(|| Some(("user", user.as_str())).filter(|(_, name)| name.starts_with('-') || name.chars().any(char::is_control)));
+    let unsafe_name = bad.map(|(what, name)| {
+        format!(
+            "Jnana won’t pass on the {what} name “{}”: it has characters that could run a command or trust another server, so nothing ran.",
+            super::ask::shown(name, 80)
+        )
+    });
     let says = found.strict_host_key_checking.as_deref().unwrap_or_default().to_ascii_lowercase();
     let takes_new = matches!(says.as_str(), "no" | "off" | "false" | "accept-new");
     known_hosts.extend(env.system_known_hosts.iter().cloned());
@@ -273,7 +301,8 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         revoked_keys,
         strict: found.strict_host_key_checking.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true")),
         known_hosts_command: found.known_hosts_command.as_ref().filter(none).is_some(),
-        refused,
+        refused: unsafe_name.or(refused),
+        written: (!added).then(|| (hop.host.clone(), hop.port, hop.user.clone())),
         shown: typed.clone(),
         host: host.clone(),
         port,

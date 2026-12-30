@@ -904,7 +904,9 @@ impl Connection {
     /// way instead of waiting for it.
     pub async fn open_session(&self) -> Result<Arc<UserSession>, OpenSessionError> {
         let mut close_wanted = self.close_wanted.subscribe();
-        let closing = self.opening.lock().await;
+        // Another open may be waiting on a person, without a limit: said,
+        // rather than waited behind.
+        let closing = self.unless_asked(self.opening.lock()).await?;
         if *closing {
             return Err(OpenSessionError::Closed);
         }
@@ -920,12 +922,28 @@ impl Connection {
         }
     }
 
+    /// `free`, unless what holds it is asking a person about this
+    /// connection's SSH tunnel: then that is the answer.
+    pub(crate) async fn unless_asked<F: std::future::Future>(&self, free: F) -> Result<F::Output, OpenSessionError> {
+        tokio::select! {
+            biased;
+            got = free => Ok(got),
+            words = crate::ssh::ask::waits_for_person(self.profile.id) => Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::SignIn { user: self.profile.user.clone() },
+                connect::ConnectErrorKind::WaitingForUser,
+                words,
+                "It waits for your answer in Jnana. Nothing ran.",
+                "",
+            ))),
+        }
+    }
+
     /// The open itself; the caller holds the `opening` lock.
     async fn open_session_now(&self) -> Result<Arc<UserSession>, OpenSessionError> {
         let open: Vec<SessionId> = self.sessions.read().iter().map(|s| s.id).collect();
         let id = next_session_id(&open, *MAX_SESSIONS_RANGE.end())?;
         let dial = {
-            let _r = self.shared.reconnecting.lock().await;
+            let _r = self.unless_asked(self.shared.reconnecting.lock()).await?;
             self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
             self.shared.transport.read().dial()
         };

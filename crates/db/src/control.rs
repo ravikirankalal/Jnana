@@ -357,7 +357,7 @@ impl ControlLane {
     pub(crate) async fn open(&self, to: &LaneTarget, tracer: &Tracer) -> Result<(), String> {
         let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let started = Instant::now();
-        let opened = tokio::time::timeout(Duration::from_secs(30), ControlConn::open(self.engine, &to.profile, &to.endpoint))
+        let opened = crate::ssh::ask::within(Duration::from_secs(30), ControlConn::open(self.engine, &to.profile, &to.endpoint))
             .await
             .map_err(|_| "The control session did not open within 30 s.".to_string())
             .and_then(|r| r.map_err(|e| format!("{e:#}")));
