@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Jnana for Mac</title>
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ECECE7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161614">
+<link rel="icon" href="brand/icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="brand/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="brand/icon-256.png">
+<link rel="stylesheet" href="styles.css">
+<script src="page.js" defer></script>
+</head>
+<body class="after">
+<header class="top">
+  <a href="./" class="brand">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="brand/jnana-lockup-horizontal-dark.svg">
+      <img src="brand/jnana-lockup-horizontal.svg" alt="Jnana, back to the home page" width="113" height="38">
+    </picture>
+  </a>
+</header>
+
+<main class="wrap">
+  <div class="for-other">
+    <h1>Jnana is for the Mac</h1>
+    <p class="lede">It needs a Mac with Apple Silicon and macOS 11 or newer. Send yourself the link and open it there.</p>
+    <button class="btn large" type="button" id="send">Send the link</button>
+    <p>There is no version for Windows, Linux, phones or Intel Macs. You can still <a href="{{DOWNLOAD_URL}}">download the zip</a> here and move it to your Mac.</p>
+  </div>
+
+  <div class="for-mac">
+    <h1><span class="before-start">Download Jnana for Mac</span><span class="once-started">Jnana is downloading</span></h1>
+    <p class="lede">Version {{RELEASE}}, {{DOWNLOAD_SIZE}}, for Macs with Apple Silicon and macOS 11 or newer.</p>
+    <p class="before-start"><a class="btn large" id="zip" href="{{DOWNLOAD_URL}}">Download the zip</a></p>
+    <p class="once-started">Nothing happened? <a href="{{DOWNLOAD_URL}}">Download the zip</a>.</p>
+
+    <h2>Then</h2>
+    <ol class="todo">
+      <li><strong>Open the zip,</strong> if your browser hasn’t done it already.</li>
+      <li><strong>Move Jnana to your Applications folder.</strong></li>
+      <li><strong>Open Jnana.</strong> Apple hasn’t checked it, so macOS blocks the first start. Open System Settings, choose Privacy &amp; Security, and press Open Anyway.</li>
+    </ol>
+
+    <div class="card donate">
+      <h2>Jnana is free and open source</h2>
+      <p>One developer makes it. If it is useful to you, any amount is welcome. It helps with time to work on Jnana, databases to test on, and an Apple Developer ID, so that macOS stops blocking the first start.</p>
+<!-- if donate -->
+      <a class="btn large" href="{{DONATE_URL}}">Donate</a>
+<!-- end if -->
+<!-- if no donate -->
+      <button class="btn large" type="button" id="donate" aria-describedby="soon">Donate</button>
+      <p id="soon" role="status">Donations open soon.</p>
+<!-- end if -->
+    </div>
+  </div>
+</main>
+</body>
+</html>
