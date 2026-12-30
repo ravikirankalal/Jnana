@@ -6,6 +6,19 @@ use std::path::Path;
 
 use russh::keys::{Certificate, PrivateKey};
 
+use super::ask;
+
+/// [`load`] with a passphrase, whose work (Argon2, bcrypt) takes seconds:
+/// on a thread of its own, and not on the server's clock.
+pub(super) async fn open(path: &Path, passphrase: Option<String>) -> Result<PrivateKey, String> {
+    if passphrase.is_none() {
+        return load(path, None);
+    }
+    let owned = path.to_path_buf();
+    let work = tokio::task::spawn_blocking(move || load(&owned, passphrase.as_deref()));
+    ask::off_the_clock(work).await.unwrap_or_else(|e| Err(format!("Can’t use the key {}: {e}", path.display())))
+}
+
 /// The private key in `path`.
 pub(super) fn load(path: &Path, passphrase: Option<&str>) -> Result<PrivateKey, String> {
     let shown = path.display();

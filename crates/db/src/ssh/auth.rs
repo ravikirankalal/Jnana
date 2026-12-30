@@ -65,13 +65,6 @@ enum With {
     Keys,
 }
 
-/// Ends once the server has closed the connection.
-async fn hung_up(handle: &Handle<Client>) {
-    while !handle.is_closed() {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-}
-
 /// What the person typed of Jnana's own questions in one sign-in.
 #[derive(Default)]
 pub(super) struct Typed {
@@ -86,22 +79,21 @@ pub(super) struct Typed {
     pub unlocked: Vec<(PathBuf, SshSecret)>,
 }
 
-/// Why nothing can be sent when a secret is to be asked for: a passphrase the
-/// key file needs, or a password that isn't saved.
+/// Whether signing in may ask for a secret: a password or a passphrase that
+/// isn't saved. A saved passphrase that doesn't open its key is found later,
+/// by the sign-in, rather than by unlocking the key twice.
 pub(super) fn needs_secret(hop: &Hop) -> bool {
     match &hop.auth {
         SshAuth::Password => hop.secret.is_empty(),
-        SshAuth::KeyFile(path) => locked(path, &hop.secret),
+        SshAuth::KeyFile(path) => hop.secret.is_empty() && locked(path),
         // One the config names may be asked for.
-        SshAuth::Agent => hop.identity_files.iter().any(|path| hop.unlocked.iter().all(|(p, _)| p != path) && locked(path, "")),
+        SshAuth::Agent => hop.identity_files.iter().any(|path| hop.unlocked.iter().all(|(p, _)| p != path) && locked(path)),
     }
 }
 
-/// Whether `secret` doesn't open the key file and another could. Anything
-/// else is said by the sign-in.
-fn locked(path: &Path, secret: &str) -> bool {
-    let passphrase = (!secret.is_empty()).then_some(secret);
-    keys::load(path, passphrase).is_err_and(|e| matches!(ssh_reason(&e), "Key needs a passphrase" | "Wrong passphrase"))
+/// Whether the key file wants a passphrase (no unlocking).
+fn locked(path: &Path) -> bool {
+    keys::load(path, None).is_err_and(|e| ssh_reason(&e) == "Key needs a passphrase")
 }
 
 /// Asks for one of Jnana's own secrets; `true` with it: save it once it has
@@ -128,19 +120,46 @@ async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Resu
     Ok(())
 }
 
-/// Nothing is sent on a connection the server has closed.
-fn still_there(handle: &Handle<Client>, hop: &Hop, typed: &Mutex<Typed>) -> Result<(), String> {
-    if handle.is_closed() {
-        typed.lock().hung_up = true;
-        return Err(format!("{} stopped waiting for your answer.", hop.shown));
+/// The server ended the connection on which something typed was to go, or
+/// went: to be sent on another.
+fn gone(hop: &Hop, typed: &Mutex<Typed>) -> String {
+    typed.lock().hung_up = true;
+    format!("{} stopped waiting for your answer.", hop.shown)
+}
+
+/// Nothing is sent on a connection the server has closed. The library may not
+/// have seen it yet, or be reading nothing: the stream is asked.
+fn still_there<S: AsyncRead + Unpin>(
+    handle: &Handle<Client>,
+    watch: &Watch<S>,
+    hop: &Hop,
+    typed: &Mutex<Typed>,
+) -> Result<(), String> {
+    if handle.is_closed() || watch.is_closed() {
+        return Err(gone(hop, typed));
     }
     Ok(())
 }
 
+/// A send that failed (a refusal is no failure): with something typed on this
+/// connection, the server stopped waiting.
+fn unsent(e: russh::Error, hop: &Hop, typed: &Mutex<Typed>) -> String {
+    let entered = {
+        let typed = typed.lock();
+        typed.secret.is_some() || !typed.unlocked.is_empty()
+    };
+    if entered { gone(hop, typed) } else { e.to_string() }
+}
+
 /// Before the hop's typed secret is sent: the server is still there, and
 /// hasn't refused it already.
-async fn may_send(handle: &Handle<Client>, hop: &Hop, typed: &Mutex<Typed>) -> Result<(), String> {
-    still_there(handle, hop, typed)?;
+async fn may_send<S: AsyncRead + Unpin>(
+    handle: &Handle<Client>,
+    watch: &Watch<S>,
+    hop: &Hop,
+    typed: &Mutex<Typed>,
+) -> Result<(), String> {
+    still_there(handle, watch, hop, typed)?;
     match super::sent_to(hop).await.refused_before() {
         Some(words) => Err(words),
         None => Ok(()),
@@ -149,19 +168,25 @@ async fn may_send(handle: &Handle<Client>, hop: &Hop, typed: &Mutex<Typed>) -> R
 
 /// The key in `path`, which the SSH config names and wants its passphrase,
 /// asked for now that it is about to be offered.
-async fn unlock(handle: &Handle<Client>, hop: &Hop, path: &Path, typed: &Mutex<Typed>) -> Result<PrivateKey, String> {
+async fn unlock<S: AsyncRead + Unpin>(
+    handle: &Handle<Client>,
+    watch: &Watch<S>,
+    hop: &Hop,
+    path: &Path,
+    typed: &Mutex<Typed>,
+) -> Result<PrivateKey, String> {
     if let Some((_, secret)) = hop.unlocked.iter().find(|(p, _)| p == path) {
-        return keys::load(path, Some(secret.expose()));
+        return keys::open(path, Some(secret.expose().to_string())).await;
     }
     let mut again = false;
     loop {
         // Nothing to save it in: the form has no field for this key.
         let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.to_path_buf(), save_hop: None, again };
         let (secret, _) = ask_own(question).await?;
-        match keys::load(path, Some(secret.expose())) {
+        match keys::open(path, Some(secret.expose().to_string())).await {
             Ok(key) => {
                 typed.lock().unlocked.push((path.to_path_buf(), secret));
-                still_there(handle, hop, typed)?;
+                still_there(handle, watch, hop, typed)?;
                 return Ok(key);
             }
             Err(e) if ssh_reason(&e) == "Wrong passphrase" => again = true,
@@ -176,14 +201,20 @@ type Offered = Result<(Step, &'static str), String>;
 /// Offers the keys the agent and the files have, then those the SSH config
 /// names that need their passphrase. An error of its own ends the sign-in:
 /// the passphrase was not given.
-async fn keys_offered(handle: &mut Handle<Client>, hop: &Hop, waiting: &AtomicBool, typed: &Mutex<Typed>) -> Result<Offered, String> {
+async fn keys_offered<S: AsyncRead + Unpin>(
+    handle: &mut Handle<Client>,
+    watch: &Watch<S>,
+    hop: &Hop,
+    waiting: &AtomicBool,
+    typed: &Mutex<Typed>,
+) -> Result<Offered, String> {
     let mut offered = agent::offer(handle, hop, waiting).await;
     if matches!(offered, Ok((Step::Done | Step::Partial(_), _))) || handle.is_closed() {
         return Ok(offered);
     }
     for path in agent::locked(hop).await {
-        let key = unlock(handle, hop, &path, typed).await?;
-        let step = agent::offer_file(handle, &hop.user, &path, key).await.map_err(|e| e.to_string())?;
+        let key = unlock(handle, watch, hop, &path, typed).await?;
+        let step = agent::offer_file(handle, &hop.user, &path, key).await.map_err(|e| unsent(e, hop, typed))?;
         let done = !matches!(step, Step::Refused(_));
         offered = Ok((step, "every key file"));
         if done {
@@ -287,26 +318,26 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                     let question =
                         SshQuestion::Password { server: asked_of(&hop), user: user.clone(), save_hop: save_hop(&hop), again: false };
                     own(&mut hop, question, typed_here).await?;
-                    may_send(handle, &hop, typed_here).await?;
+                    may_send(handle, watch, &hop, typed_here).await?;
                 }
                 tokio::time::timeout(PASSWORD_ANSWER, handle.authenticate_password(user.clone(), hop.secret.clone()))
                     .await
                     .map_err(|_| format!("{shown} didn’t answer the password. It may have expired and want changing: sign in once with ssh to see."))?
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| unsent(e, &hop, typed_here))?
                     .into()
             }
             // The form has one secret, the key's: this one can't be saved.
             With::Asked => {
                 let question = SshQuestion::Password { server: asked_of(&hop), user: user.clone(), save_hop: None, again: false };
                 let told = question.told();
-                let reply = ask::ask(question, None, hung_up(handle)).await;
+                let reply = ask::ask(question, None, watch.closed()).await;
                 let answer = typed(reply, shown, told)?.into_iter().next().unwrap_or_default();
                 handle.authenticate_password(user.clone(), answer).await.map_err(|e| e.to_string())?.into()
             }
             // A saved password is sent once: not again as an answer.
             With::Interactive => interactive(handle, &mut hop, answers_prompt, typed_here, watch, &mut answered).await?,
-            With::KeyFile => key_file(handle, &mut hop, typed_here).await?,
-            With::Keys => match keys_offered(handle, &hop, waiting, typed_here).await? {
+            With::KeyFile => key_file(handle, watch, &mut hop, typed_here).await?,
+            With::Keys => match keys_offered(handle, watch, &hop, waiting, typed_here).await? {
                 Ok((step, offered)) => {
                     tried = offered;
                     step
@@ -368,33 +399,43 @@ fn words(methods: &MethodSet) -> String {
     methods.iter().map(<&str>::from).collect::<Vec<_>>().join(", ")
 }
 
-async fn key_file(handle: &mut Handle<Client>, hop: &mut Hop, typed: &Mutex<Typed>) -> Result<Step, String> {
+async fn key_file<S: AsyncRead + Unpin>(
+    handle: &mut Handle<Client>,
+    watch: &Watch<S>,
+    hop: &mut Hop,
+    typed: &Mutex<Typed>,
+) -> Result<Step, String> {
     let SshAuth::KeyFile(path) = hop.auth.clone() else { return Err("No key file is chosen.".into()) };
     let path = &path;
     // The server takes keys: now the passphrase is needed.
     let mut again = false;
-    while locked(path, &hop.secret) {
-        let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.clone(), save_hop: save_hop(hop), again };
-        own(hop, question, typed).await?;
-        again = true;
-    }
+    let key = loop {
+        let passphrase = (!hop.secret.is_empty()).then(|| hop.secret.clone());
+        match keys::open(path, passphrase).await {
+            Ok(key) => break Arc::new(key),
+            Err(e) if matches!(ssh_reason(&e), "Key needs a passphrase" | "Wrong passphrase") => {
+                let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.clone(), save_hop: save_hop(hop), again };
+                own(hop, question, typed).await?;
+                again = true;
+            }
+            Err(e) => return Err(e),
+        }
+    };
     if again {
-        may_send(handle, hop, typed).await?;
+        may_send(handle, watch, hop, typed).await?;
     }
-    let passphrase = (!hop.secret.is_empty()).then_some(hop.secret.as_str());
-    let key = Arc::new(keys::load(path, passphrase)?);
     // As ssh: the certificate first, then the bare key.
     if let Some(certificate) = keys::certificate_beside(path) {
-        let result = handle.authenticate_openssh_cert(hop.user.clone(), key.clone(), certificate).await.map_err(|e| e.to_string())?;
+        let result = handle.authenticate_openssh_cert(hop.user.clone(), key.clone(), certificate).await.map_err(|e| unsent(e, hop, typed))?;
         if let step @ (Step::Done | Step::Partial(_)) = Step::from(result) {
             return Ok(step);
         }
     }
-    let hash = handle.best_supported_rsa_hash().await.map_err(|e| e.to_string())?.flatten();
+    let hash = handle.best_supported_rsa_hash().await.map_err(|e| unsent(e, hop, typed))?.flatten();
     let result = handle
         .authenticate_publickey(hop.user.clone(), PrivateKeyWithHashAlg::new(key, hash))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| unsent(e, hop, typed))?;
     Ok(result.into())
 }
 
@@ -455,7 +496,7 @@ async fn interactive<S: AsyncRead + Unpin>(
                                 again: false,
                             };
                             own(hop, question, typed_here).await?;
-                            may_send(handle, hop, typed_here).await?;
+                            may_send(handle, watch, hop, typed_here).await?;
                         }
                         vec![hop.secret.clone()]
                     }
@@ -484,7 +525,7 @@ async fn interactive<S: AsyncRead + Unpin>(
                 }
             }
         };
-        reply = handle.authenticate_keyboard_interactive_respond(answers).await.map_err(|e| e.to_string())?;
+        reply = handle.authenticate_keyboard_interactive_respond(answers).await.map_err(|e| unsent(e, hop, typed_here))?;
     }
     Err(format!("{shown} kept asking questions; signing in was given up."))
 }

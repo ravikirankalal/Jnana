@@ -882,6 +882,79 @@ fn a_password_prompt_with_nothing_saved_is_asked_as_the_password() {
     });
 }
 
+/// The way to the server at `to`, on whose first connection the server's side
+/// closes when `cut` says, its own end staying: as sshd after LoginGraceTime.
+/// With the port, how many connections came.
+async fn closing_way(to: u16, cut: Arc<tokio::sync::Notify>) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let came = Arc::new(AtomicUsize::new(0));
+    let count = came.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            let server = tokio::net::TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_server, mut to_server) = server.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut from_client, &mut to_server).await });
+            let cut = cut.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt as _;
+                if first {
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut from_server, &mut to_client) => {}
+                        () = cut.notified() => {
+                            let _ = to_client.shutdown().await;
+                        }
+                    }
+                } else {
+                    let _ = tokio::io::copy(&mut from_server, &mut to_client).await;
+                }
+                // Held, so that nothing but the one side is closed.
+                std::future::pending::<()>().await;
+                drop((from_server, to_client));
+            });
+        }
+    });
+    (port, came)
+}
+
+/// The server closes while the person types Jnana's own password card, for a
+/// server that takes passwords and for one that asks by its own prompt.
+#[test]
+fn a_password_typed_after_the_server_closed_goes_on_a_new_connection() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        for prompts in [false, true] {
+            let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+            let method = if prompts { MethodKind::KeyboardInteractive } else { MethodKind::Password };
+            config.methods = only(&[method]);
+            let server = TestServer { prompt: prompts.then_some(("Password:", false)), ..TestServer::default() };
+            let cut = Arc::new(tokio::sync::Notify::new());
+            let (port, came) = closing_way(serve("127.0.0.1", config, server).await, cut.clone()).await;
+            let ssh = tunnel(port, SshAuth::Password, "");
+            let id = Uuid::new_v4();
+            let late = async {
+                let waiting = loop {
+                    if let Some(waiting) = ssh_waiting().into_iter().find(|w| w.profile == id && w.live) {
+                        break waiting;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                cut.notify_one();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                assert_eq!(answer_ssh(waiting.id, SshAnswer::Texts(vec![SshSecret::new("pw")])), Ok(SshAnswered::Sent));
+            };
+            let connect = ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
+            let both = async { tokio::join!(connect, late).0 };
+            let said = tokio::time::timeout(Duration::from_secs(30), both).await.expect("asked once");
+            assert_eq!(said, None, "prompts: {prompts}");
+            assert_eq!(came.load(Ordering::SeqCst), 2, "prompts: {prompts}");
+        }
+    });
+}
+
 /// The person thinks longer than the server waits: what they typed goes to a
 /// second connection, and they are not asked again.
 #[test]

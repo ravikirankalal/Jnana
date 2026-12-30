@@ -429,6 +429,29 @@ pub(crate) fn asking() -> bool {
 tokio::task_local! {
     /// The time limits around what runs here, each set once it has passed.
     static LIMITS: Vec<Arc<AtomicBool>>;
+    /// How much of this computer's own slow work goes on inside them.
+    static WORKING: Arc<AtomicUsize>;
+}
+
+/// Counts down when the work ends or is dropped.
+struct Working(Option<Arc<AtomicUsize>>);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        if let Some(count) = &self.0 {
+            count.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// `f`, which is work of this computer's (unlocking a key), not the server's:
+/// the limits around it stand still meanwhile.
+pub(super) async fn off_the_clock<F: Future>(f: F) -> F::Output {
+    let working = Working(WORKING.try_with(Clone::clone).ok());
+    if let Some(count) = &working.0 {
+        count.fetch_add(1, Ordering::SeqCst);
+    }
+    f.await
 }
 
 /// The limits around the caller, to ask later whether one ended the wait.
@@ -458,7 +481,8 @@ pub(crate) async fn within<F: Future>(limit: Duration, f: F) -> Result<F::Output
     let passed = Arc::new(AtomicBool::new(false));
     let mut limits = limits();
     limits.push(passed.clone());
-    let f = LIMITS.scope(limits, f);
+    let working = WORKING.try_with(Clone::clone).unwrap_or_default();
+    let f = WORKING.scope(working.clone(), LIMITS.scope(limits, f));
     tokio::pin!(f);
     let mut left = limit;
     loop {
@@ -466,7 +490,7 @@ pub(crate) async fn within<F: Future>(limit: Duration, f: F) -> Result<F::Output
         let started = tokio::time::Instant::now();
         match tokio::time::timeout(step, &mut f).await {
             Ok(out) => return Ok(out),
-            Err(_) if asking() => {}
+            Err(_) if asking() || working.load(Ordering::SeqCst) > 0 => {}
             Err(_) => {
                 left = left.saturating_sub(started.elapsed().max(step));
                 if left.is_zero() {
