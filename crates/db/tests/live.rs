@@ -779,6 +779,39 @@ fn live_mysql() {
     });
 }
 
+/// Confirm commits (autocommit off): what the server said of a failed read
+/// can still be read, or is told where Jnana's ROLLBACK emptied it, and no
+/// transaction stays open.
+#[test]
+fn live_mysql_diagnostics_after_a_failed_read() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        // A statement the server couldn't parse opened nothing: no ROLLBACK,
+        // so its list is the server's own.
+        let r = one(&conn, "SELECT 1 +", 10).await;
+        assert!(matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+        let r = one(&conn, "SHOW WARNINGS", 10).await;
+        assert_eq!(rows(&r).cell(0, 1), Some("1064"), "{r:?}");
+        assert_eq!(rows(&one(&conn, "SHOW ERRORS", 10).await).cell(0, 1), Some("1064"), "asking empties nothing");
+        // A read that may have locked a table is rolled back, and what the
+        // server had listed is told.
+        let r = one(&conn, "SELECT * FROM no_such_table", 10).await;
+        assert!(matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+        let r = one(&conn, "SHOW WARNINGS", 10).await;
+        let told = r.note.as_deref().unwrap_or_default();
+        assert!(rows(&r).row_count() > 0 || told.contains("Error 1146"), "{r:?}");
+        let r = one(&conn, "SELECT 1", 10).await;
+        assert!(r.note.is_none(), "{r:?}");
+        assert!(!conn.in_transaction());
+        step("close", conn.close()).await;
+    });
+}
+
 /// An ALTER TABLE commits what was open before it begins: stopped, it is
 /// never told as rolled back.
 #[test]

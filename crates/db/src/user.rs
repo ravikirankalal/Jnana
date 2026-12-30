@@ -132,6 +132,10 @@ pub struct UserSession {
     /// statement that counted warnings, read right after it, before any of
     /// Jnana's follow-up queries could replace the server's list.
     warning_rows: parking_lot::Mutex<Vec<(String, String, String)>>,
+    /// MySQL: what the server listed (level, code, message) for the last
+    /// statement of the user's, when Jnana's own ROLLBACK after it emptied
+    /// that list. Told with a diagnostics statement typed next.
+    cleared_diagnostics: parking_lot::Mutex<Vec<(String, String, String)>>,
     /// MySQL: what the last terminal step returned after its result (a
     /// CALL's further result sets and closing OK, the rest of a delimited
     /// group up to its first error), in order. Replaced by every step.
@@ -286,6 +290,7 @@ impl UserSession {
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
             warning_rows: parking_lot::Mutex::new(Vec::new()),
+            cleared_diagnostics: parking_lot::Mutex::new(Vec::new()),
             more_results: parking_lot::Mutex::new(Vec::new()),
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
@@ -657,9 +662,26 @@ impl UserSession {
                     }
                     // `send` refuses (sends nothing) on a replaced session.
                     sent = kind != Some(ErrorKind::Refused);
+                    // A statement the server couldn't parse opened no table
+                    // and no transaction: the ROLLBACK after a read alone
+                    // would end nothing, and only empty the server's list.
+                    let nothing_opened = guard == gate::Guard::EndRead && unparsed(engine, &outcome);
+                    let asks_diagnostics = gate::reads_diagnostics(stmt, engine);
+                    if origin == Origin::User && engine == Engine::MySql {
+                        let mut cleared = self.cleared_diagnostics.lock();
+                        if !asks_diagnostics {
+                            cleared.clear();
+                        } else if !cleared.is_empty() {
+                            note = Some(cleared_words(&cleared));
+                        }
+                    }
                     if let Some(a) = after
+                        && !nothing_opened
                         && self.actor.usable()
                     {
+                        if origin == Origin::User && engine == Engine::MySql {
+                            self.keep_diagnostics(&outcome, sink.warnings()).await;
+                        }
                         let mut s = stream::Sink::collect(0);
                         let _ = Box::pin(self.exec(Stmt::from(a), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
                     }
@@ -677,7 +699,12 @@ impl UserSession {
                         && self.snapshot().txn.is_some_and(|t| {
                             guard_rollback_due(t.id == id, t.opened_by, t.writes.len(), t.writes.uncounted())
                         })
-                        && Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                        && {
+                            if origin == Origin::User && engine == Engine::MySql {
+                                self.keep_diagnostics(&outcome, sink.warnings()).await;
+                            }
+                            Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                        }
                         && failed
                     {
                         note = Some(GUARD_ROLLED_BACK.to_string());
@@ -1032,12 +1059,7 @@ impl UserSession {
         if engine == Engine::MySql && origin == Origin::User {
             let rows = if sink.warnings() > 0 && !lost {
                 match self.session_rows("SHOW WARNINGS").await {
-                    Ok(rs) => (0..rs.row_count())
-                        .map(|i| {
-                            let cell = |c: usize| rs.cell(i, c).unwrap_or_default().to_string();
-                            (cell(0), cell(1), cell(2))
-                        })
-                        .collect(),
+                    Ok(rs) => diagnostics_rows(&rs),
                     Err(_) => Vec::new(),
                 }
             } else {
@@ -1452,6 +1474,23 @@ impl UserSession {
         !self.recheck_due.load(Ordering::Relaxed)
     }
 
+    /// MySQL: keeps what the server lists for the statement that just ran
+    /// (`outcome`, counting `warnings`), before a ROLLBACK of Jnana's empties
+    /// it. A failed one counts none, and its error is on the list.
+    async fn keep_diagnostics(&self, outcome: &StreamOutcome, warnings: u32) {
+        let rows = if warnings > 0 {
+            self.warning_rows()
+        } else if matches!(outcome, StreamOutcome::Error(_)) {
+            match self.session_rows("SHOW WARNINGS").await {
+                Ok(rs) => diagnostics_rows(&rs),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            return;
+        };
+        *self.cleared_diagnostics.lock() = rows;
+    }
+
     /// Treats the session as lost, ended as `end` says. Returns `message`.
     fn set_aside(&self, message: String, end: session::SessionEnd) -> String {
         let (epoch, ()) = self.actor.current(|| ());
@@ -1772,6 +1811,30 @@ fn commit_words(engine: Engine, verdict: CommitVerdict, error: &str) -> String {
         CommitVerdict::RolledBack if engine == Engine::MySql => format!("The commit failed; the server rolled the changes back.\n{error}"),
         CommitVerdict::RolledBack | CommitVerdict::StillOpen => error.to_string(),
     }
+}
+
+/// The rows of a `SHOW WARNINGS`: level, code and message.
+fn diagnostics_rows(rs: &crate::ResultSet) -> Vec<(String, String, String)> {
+    (0..rs.row_count())
+        .map(|i| {
+            let cell = |c: usize| rs.cell(i, c).unwrap_or_default().to_string();
+            (cell(0), cell(1), cell(2))
+        })
+        .collect()
+}
+
+/// Whether `outcome` is a MySQL or MariaDB parse error (1064): the server
+/// executed nothing of the statement.
+fn unparsed(engine: Engine, outcome: &StreamOutcome) -> bool {
+    matches!(outcome, StreamOutcome::Error(e)
+        if engine == Engine::MySql && crate::DbError::parse(engine, e).code.as_deref() == Some("1064"))
+}
+
+/// Said with a diagnostics statement after Jnana's ROLLBACK emptied the
+/// server's list: what the server had listed, in its own words.
+fn cleared_words(rows: &[(String, String, String)]) -> String {
+    let listed = rows.iter().map(|(level, code, message)| format!("{level} {code}: {message}")).collect::<Vec<_>>().join("\n");
+    format!("Jnana sent a ROLLBACK after the statement before this, which can empty the server’s list. Before it, the server listed:\n{listed}")
 }
 
 /// Why a session whose wait a cancel ended was lost: by whose.

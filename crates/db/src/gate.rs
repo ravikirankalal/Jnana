@@ -604,6 +604,11 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
     if safety::outside_transaction_verb(stmt, engine).is_some() {
         return Guard::None;
     }
+    // Neither a BEGIN before it nor a ROLLBACK after it: both empty what it
+    // asks for, and it touches no table, so nothing is held by it.
+    if reads_diagnostics(stmt, engine) {
+        return Guard::None;
+    }
     match class {
         StatementClass::Read if crate::bare_read::calls_nothing_that_writes(stmt, engine) => match engine {
             Engine::MySql => Guard::EndRead,
@@ -615,6 +620,25 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
         // commit an empty transaction.
         StatementClass::Ddl if caps.transactional_ddl => Guard::Begin,
         StatementClass::Ddl | StatementClass::Transaction | StatementClass::Session => Guard::None,
+    }
+}
+
+/// Whether `stmt` only reads the server's diagnostics (MySQL, MariaDB): the
+/// list and counts of what the statement before it said.
+pub(crate) fn reads_diagnostics(stmt: &str, engine: Engine) -> bool {
+    if engine != Engine::MySql {
+        return false;
+    }
+    let text = stmt.trim().trim_end_matches(';').to_ascii_uppercase();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let squashed = words.concat();
+    match words.as_slice() {
+        ["SHOW", "WARNINGS" | "ERRORS", ..] | ["GET", "DIAGNOSTICS", ..] | ["GET", "CURRENT" | "STACKED", "DIAGNOSTICS", ..] => true,
+        ["SHOW", ..] => squashed.starts_with("SHOWCOUNT(*)WARNINGS") || squashed.starts_with("SHOWCOUNT(*)ERRORS"),
+        ["SELECT", ..] => squashed.strip_prefix("SELECT").is_some_and(|list| {
+            list.split(',').all(|item| matches!(item.replace("@@SESSION.", "@@").as_str(), "@@ERROR_COUNT" | "@@WARNING_COUNT"))
+        }),
+        _ => false,
     }
 }
 
@@ -1126,6 +1150,12 @@ mod tests {
         assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
         assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
         assert_eq!(guard_of(CC, Postgres, "VACUUM t"), Guard::None, "can't run in a transaction");
+        // What reads the server's diagnostics gets no BEGIN and no ROLLBACK,
+        // which would empty them.
+        for sql in ["SHOW WARNINGS", "show errors limit 3;", "SHOW COUNT(*) ERRORS", "SELECT @@error_count, @@session.warning_count", "GET DIAGNOSTICS @n = NUMBER"] {
+            assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}");
+        }
+        assert_eq!(guard_of(CC, MySql, "SELECT @@error_count, a FROM t"), Guard::EndRead);
         assert_eq!(guard_of(CC, Postgres, "CREATE INDEX CONCURRENTLY i ON t (a)"), Guard::None);
         assert_eq!(guard(CC, Postgres, "UPDATE t SET a = 1", StatementClass::Write, true), Guard::None, "inside a transaction");
         assert_eq!(guard_statements(Guard::ReadTxn, Postgres), (Some("BEGIN READ ONLY"), Some("ROLLBACK")));
