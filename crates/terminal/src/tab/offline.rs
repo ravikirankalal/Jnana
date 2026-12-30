@@ -956,7 +956,9 @@ pub(super) fn open_error_lines(e: &str) -> Vec<String> {
 /// one, both keys and where the record stands, a line each: what the person
 /// compares before they remove it.
 fn with_changed_key(message: String, changed: Option<jnana_db::SshChangedKey>) -> String {
-    let Some(changed) = changed.filter(|_| message.contains("host key of") && message.contains("changed")) else { return message };
+    // One connected to once is in no file, and its message has both keys.
+    let recorded = changed.filter(|c| !c.file.as_os_str().is_empty());
+    let Some(changed) = recorded.filter(|_| message.contains("host key of") && message.contains("changed")) else { return message };
     format!(
         "{message}\nRecorded key ({}, line {}): {}\nKey it showed now: {}",
         changed.file.display(),

@@ -27,6 +27,10 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::ConnectionProfile;
+use crate::ssh::Why;
+
+/// How a try ended, told to those who wait for it: why, and its words.
+type Told = Option<(Option<Why>, String)>;
 
 /// What is added to a refusal's words when it is given again without a try.
 const HELD: &str = "Jnana hasn’t sent it again: change it, or press Try again.";
@@ -54,7 +58,7 @@ struct Memory {
     /// ends is open. By the connection that sent it, with what it was told.
     standing: HashMap<(Key, Uuid), String>,
     /// Being tried for the first time; closed when that try ends.
-    trying: HashMap<Key, watch::Sender<Option<String>>>,
+    trying: HashMap<Key, watch::Sender<Told>>,
 }
 
 static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
@@ -112,7 +116,7 @@ impl Sent {
     /// ([`Self::tell`]) and `takes` says holds here too: nothing is sent.
     /// `by_itself`: the connection nobody pressed for, which is also told
     /// what stands open ([`Self::stands`]) instead of sending.
-    pub(crate) async fn turn(&self, by_itself: Option<Uuid>, takes: impl Fn(&str) -> bool) -> Result<Option<Turn>, String> {
+    pub(crate) async fn turn(&self, by_itself: Option<Uuid>, takes: impl Fn(Option<Why>) -> bool) -> Result<Option<Turn>, String> {
         loop {
             let mut under_way = match self.look(by_itself)? {
                 Look::Go(turn) => return Ok(turn),
@@ -121,8 +125,8 @@ impl Sent {
             // It tells, or ends and its channel closes.
             let _ = under_way.changed().await;
             let told = under_way.borrow().clone();
-            if let Some(words) = told
-                && takes(&words)
+            if let Some((why, words)) = told
+                && takes(why)
             {
                 return Err(words);
             }
@@ -160,9 +164,9 @@ impl Sent {
 
     /// Tells those who wait for this turn how it ended, when that holds for
     /// them too.
-    pub(crate) fn tell(&self, words: &str) {
+    pub(crate) fn tell(&self, why: Option<Why>, words: &str) {
         if let Some(waiting) = MEMORY.lock().trying.get(&self.key) {
-            waiting.send_replace(Some(words.to_string()));
+            waiting.send_replace(Some((why, words.to_string())));
         }
     }
 
@@ -182,7 +186,7 @@ impl Sent {
 enum Look {
     Go(Option<Turn>),
     /// Another sends it: how that one ends comes here.
-    Wait(watch::Receiver<Option<String>>),
+    Wait(watch::Receiver<Told>),
 }
 
 /// The one sign-in under way with a secret not yet proven. Dropped, however

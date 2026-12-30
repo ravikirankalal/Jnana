@@ -337,7 +337,10 @@ impl ProfileStore {
         if let Some(ssh) = profile.ssh.as_mut()
             && let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx)
         {
-            asks.read(cx).hand_over(id, ssh);
+            asks.update(cx, |asks, _| {
+                asks.hand_over(id, ssh);
+                asks.saved(id);
+            });
         }
         // A password other than this run's one is the user's to keep.
         if self.session_passwords.contains(&profile.id) && self.profile(profile.id).is_none_or(|p| p.password != profile.password) {

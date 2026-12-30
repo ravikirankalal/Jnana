@@ -76,8 +76,11 @@ impl<S: AsyncRead + Unpin> Watch<S> {
         let mut cx = Context::from_waker(&waker);
         let mut state = self.0.state.lock();
         loop {
+            // A server that pours this much at one that is asking has
+            // stopped waiting: its close would never be seen behind it.
             if state.ahead.len() >= MOST_AHEAD {
-                return Poll::Pending;
+                both.wake_library();
+                return Poll::Ready(());
             }
             let mut chunk = [0u8; 4096];
             let mut read = ReadBuf::new(&mut chunk);

@@ -37,8 +37,10 @@ pub struct SshAsks {
     /// The last press for a connect of each connection.
     presses: HashMap<Uuid, Press>,
     /// Secrets that signed in and have no saved hop yet: kept until the
-    /// connection they are for is saved.
+    /// connection they are for is saved or its form is closed.
     unsaved: Vec<SshWorked>,
+    /// How many connection forms are open: each may save its copy again.
+    forms: usize,
 }
 
 /// One press of Connect, Reconnect, Test or Try again.
@@ -65,6 +67,7 @@ pub(crate) fn install(cx: &mut App) -> Entity<SshAsks> {
         held: HashSet::new(),
         presses: HashMap::new(),
         unsaved: Vec::new(),
+        forms: 0,
     });
     cx.set_global(GlobalAsks(asks.clone()));
     let typed = asks.clone();
@@ -138,10 +141,33 @@ impl SshAsks {
         self.open.is_some()
     }
 
+    /// A connection form opened.
+    pub(crate) fn form_opened(&mut self) {
+        self.forms += 1;
+    }
+
+    /// The form of connection `profile` closed: what it hadn't saved goes.
+    pub(crate) fn form_closed(&mut self, profile: Uuid) {
+        self.forms = self.forms.saturating_sub(1);
+        self.forget_unsaved(profile);
+    }
+
+    /// Connection `profile` was saved: with no form left to save it again,
+    /// nothing more is kept for it.
+    pub(crate) fn saved(&mut self, profile: Uuid) {
+        if self.forms == 0 {
+            self.forget_unsaved(profile);
+        }
+    }
+
+    fn forget_unsaved(&mut self, profile: Uuid) {
+        self.unsaved.retain(|w| w.profile != profile);
+    }
+
     /// Puts into `ssh`, connection `profile`'s, the secrets that signed in
-    /// before it had a hop to keep them; never over one it has. Kept until
-    /// Jnana quits: a form saves its own copy more than once. Whether any
-    /// went in.
+    /// before it had a hop to keep them; never over one it has. Kept while a
+    /// form is open: it saves its own copy more than once. Whether any went
+    /// in.
     pub(crate) fn hand_over(&self, profile: Uuid, ssh: &mut SshTunnel) -> bool {
         let mut went = false;
         for worked in self.unsaved.iter().filter(|w| w.profile == profile) {

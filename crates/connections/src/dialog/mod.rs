@@ -611,6 +611,9 @@ impl ConnectionDialog {
         // A secret asked for during a test signs in: the form keeps it.
         if let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx) {
             subscriptions.push(cx.observe_in(&asks, window, |this: &mut Self, _, window, cx| this.take_ssh_secrets(window, cx)));
+            // One that was never saved is forgotten with its form.
+            asks.update(cx, |asks, _| asks.form_opened());
+            cx.on_release(move |this: &mut Self, cx| asks.update(cx, |asks, _| asks.form_closed(this.profile.id))).detach();
         }
 
         let mut this = Self {

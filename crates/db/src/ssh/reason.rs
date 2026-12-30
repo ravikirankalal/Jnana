@@ -1,9 +1,60 @@
-//! A tunnel failure in a few words, read from what this module's parts (or,
-//! for the first host, the system) said about it.
+//! A tunnel failure: why it happened, as what fails says it ([`Why`]), and in
+//! a few words for a title, read from Jnana's own sentences only, never from
+//! a server's ([`server_said`]).
 //! Not here: the sentences themselves, which are with what fails.
 
 /// What a hop says when the next one is out of its reach.
 pub(super) const COULD_NOT_REACH: &str = "couldn’t reach";
+
+/// Why a sign-in failed, where what happens next depends on it. Set where it
+/// arises, never read back from words: a server writes some of those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// Only a person's answer goes further.
+    Waits,
+    Cancelled,
+    /// The server refused the hop's own password, or one Jnana typed for it.
+    PasswordRefused,
+    KeyRefused,
+    AnswersRefused,
+    /// A password typed for this sign-in only, or one it never answered.
+    PasswordNotTaken,
+    /// Refused with more than the password given: which one is not known.
+    CodeRefused,
+    PasswordExpired,
+    TooManyKeys,
+}
+
+impl Why {
+    /// The server itself answered that a password, key or answer is wrong.
+    pub(super) fn wrong_secret(self) -> bool {
+        matches!(self, Self::PasswordRefused | Self::KeyRefused | Self::AnswersRefused)
+    }
+
+    /// Nothing said about the secret but that no person finished the sign-in:
+    /// the person's own connect goes on to ask.
+    pub(crate) fn unanswered(self) -> bool {
+        matches!(self, Self::Waits | Self::Cancelled)
+    }
+}
+
+/// Where a sentence of Jnana's ends and a server's own words begin.
+const SERVER_SAID: &str = "The server said: “";
+
+/// A server's words after Jnana's sentence: cleaned, on one line, capped at
+/// `most`, and named as the server's, for agents too. Nothing of it is read.
+pub(super) fn server_said(words: &str, most: usize) -> String {
+    let clean = super::ask::shown(words.trim().trim_end_matches('.'), most).replace(['\n', '\t'], " ");
+    format!(" {SERVER_SAID}{clean}”.")
+}
+
+/// `message` with `secrets` taken out of the server's words in it.
+pub(super) fn mask_server_words(message: String, secrets: &[String]) -> String {
+    let Some(at) = message.find(SERVER_SAID) else { return message };
+    let (ours, theirs) = message.split_at(at + SERVER_SAID.len());
+    let theirs = secrets.iter().filter(|s| !s.is_empty()).fold(theirs.to_string(), |words, secret| words.replace(secret.as_str(), "••••"));
+    format!("{ours}{theirs}")
+}
 
 /// The title and the hint of a failed tunnel. `host`: the SSH host that
 /// failed, or did the forwarding; `database`: the forward's target, when it
@@ -44,15 +95,9 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
     }
 }
 
-/// Whether the server itself answered that a password, key or code is wrong.
-/// Too many tries, no answer, a passphrase that doesn't open a key and a step
-/// Jnana can't take say nothing of the secret.
-pub(super) fn wrong_secret(message: &str) -> bool {
-    ["refused the password", "refused the key", "refused every key", "refused the answers"].iter().any(|words| message.contains(words))
-}
-
-/// A hop's failure in a few words.
+/// A hop's failure in a few words, from Jnana's own sentence.
 pub fn ssh_reason(message: &str) -> &'static str {
+    let message = message.split(SERVER_SAID).next().unwrap_or_default();
     let has = |words: &str| message.contains(words);
     if has("Connect again once they have answered") {
         "Waits for you"

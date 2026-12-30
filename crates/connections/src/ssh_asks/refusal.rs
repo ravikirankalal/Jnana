@@ -20,12 +20,26 @@ use crate::core_api::tilde;
 /// Under the step that was refused.
 pub(crate) const MEANS: &str = "Another server may be answering in its name. Nothing secret was sent to it. Ask whoever runs the server.";
 
+/// Where the other key is: a line of a file, or nowhere but in this run, when
+/// the person connected once.
+fn recorded_at(key: &SshChangedKey) -> String {
+    if key.file.as_os_str().is_empty() {
+        "Key you connected to once".to_string()
+    } else {
+        format!("Recorded key ({}, line {})", tilde(&key.file), key.line)
+    }
+}
+
 /// Both fingerprints, where the recorded one is, and what to do.
 pub(crate) fn changed_key_facts(key: &SshChangedKey) -> AnyElement {
     let keys = FactList::new("ssh-changed-keys")
-        .fact_mono(format!("Recorded key ({}, line {})", tilde(&key.file), key.line), key.recorded.clone())
+        .fact_mono(recorded_at(key), key.recorded.clone())
         .fact_mono("Key it showed now", key.shown.clone());
-    let after = format!("If its administrator confirms the new key, remove line {} from the file and connect again.", key.line);
+    let after = if key.file.as_os_str().is_empty() {
+        "If its administrator confirms the new key, quit Jnana and connect again.".to_string()
+    } else {
+        format!("If its administrator confirms the new key, remove line {} from the file and connect again.", key.line)
+    };
     v_flex().w_full().gap_3().py_2().child(keys).child(Caption::new("ssh-changed-after", after)).into_any_element()
 }
 
@@ -36,9 +50,8 @@ pub fn changed_key_box(profile: Uuid, cx: &App) -> Option<AnyElement> {
     let target = ProfileStore::global(cx).read(cx).profile(profile).map(|p| format!("{}:{}", p.host, p.port))?;
     let server = format!("SSH {}", key.host);
     let text = format!(
-        "Couldn’t connect\n{server}: Host key changed\n{MEANS}\nRecorded key ({}, line {}): {}\nKey it showed now: {}",
-        tilde(&key.file),
-        key.line,
+        "Couldn’t connect\n{server}: Host key changed\n{MEANS}\n{}: {}\nKey it showed now: {}",
+        recorded_at(&key),
         key.recorded,
         key.shown
     );

@@ -4,7 +4,7 @@
 //! Not here: reading known_hosts ([`super::known_hosts`]), the question
 //! ([`super::ask`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -13,20 +13,42 @@ use parking_lot::Mutex;
 use russh::keys::{Algorithm, EcdsaCurve, PublicKey, ssh_key};
 use uuid::Uuid;
 
-/// The hosts agreed to for this run only: host, port and the key's
-/// fingerprint.
-static ONCE: LazyLock<Mutex<HashSet<(String, u16, String)>>> = LazyLock::new(Default::default);
+/// The keys agreed to in this run, by host and port.
+static ONCE: LazyLock<Mutex<HashMap<(String, u16), Vec<Agreed>>>> = LazyLock::new(Default::default);
+
+struct Agreed {
+    fingerprint: String,
+    kind: Algorithm,
+    /// "Connect once": nothing else remembers it, so another key is a change.
+    once: bool,
+}
 
 pub(super) fn fingerprint(key: &PublicKey) -> String {
     key.fingerprint(ssh_key::HashAlg::Sha256).to_string()
 }
 
-pub(super) fn once(host: &str, port: u16, key: &PublicKey) {
-    ONCE.lock().insert((host.to_lowercase(), port, fingerprint(key)));
+pub(super) fn once(host: &str, port: u16, key: &PublicKey, once: bool) {
+    let agreed = Agreed { fingerprint: fingerprint(key), kind: key.algorithm(), once };
+    ONCE.lock().entry((host.to_lowercase(), port)).or_default().push(agreed);
 }
 
 pub(super) fn agreed_once(host: &str, port: u16, key: &PublicKey) -> bool {
-    ONCE.lock().contains(&(host.to_lowercase(), port, fingerprint(key)))
+    let fingerprint = fingerprint(key);
+    ONCE.lock().get(&(host.to_lowercase(), port)).is_some_and(|keys| keys.iter().any(|a| a.fingerprint == fingerprint))
+}
+
+/// The key `host` was connected to once with, where `key` is not one agreed
+/// to.
+pub(super) fn changed_since_once(host: &str, port: u16, key: &PublicKey) -> Option<String> {
+    if agreed_once(host, port, key) {
+        return None;
+    }
+    ONCE.lock().get(&(host.to_lowercase(), port))?.iter().find(|a| a.once).map(|a| a.fingerprint.clone())
+}
+
+/// The kinds of key agreed to for `host`, asked for first.
+pub(super) fn once_kinds(host: &str, port: u16) -> Vec<Algorithm> {
+    ONCE.lock().get(&(host.to_lowercase(), port)).map(|keys| keys.iter().map(|a| a.kind.clone()).collect()).unwrap_or_default()
 }
 
 /// "ED25519", "ECDSA, 256 bits", "RSA, 3072 bits".

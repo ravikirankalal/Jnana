@@ -20,7 +20,7 @@ use super::route::Hop;
 use crate::refused::Turn;
 use super::ask::{self, SshAnswer, SshPrompt, SshQuestion, SshSecret, Trying};
 use super::watched::Watch;
-use super::{Client, LATER, SshAuth, agent, asked_of, keys, ssh_reason};
+use super::{Client, LATER, SshAuth, Why, agent, asked_of, keys, ssh_reason};
 
 /// The most of a server's words shown, and of one prompt.
 const MOST_SAID: usize = 4000;
@@ -90,6 +90,23 @@ pub(super) struct Typed {
     /// This connection was given up to wait for another's outcome: with
     /// none open, then another.
     pub wait: Option<Wait>,
+    /// Why it failed, where what happens next depends on it.
+    pub why: Option<Why>,
+    /// The connection was cut off before anything secret could go on it.
+    pub cut: bool,
+    /// The fingerprint of the key this connection's server showed.
+    pub server_key: Option<String>,
+    /// The key the hop's secret was typed for: it goes to no other.
+    pub typed_for: Option<String>,
+    /// What the person answered the server's questions with, to be taken out
+    /// of anything it says back.
+    pub mask: Vec<String>,
+}
+
+/// `words` as the failure, with why.
+fn because(typed: &Mutex<Typed>, why: Why, words: String) -> String {
+    typed.lock().why = Some(why);
+    words
 }
 
 /// What of another connect's this one waits for.
@@ -124,7 +141,8 @@ fn locked(path: &Path) -> bool {
 /// asking; one still on its way is waited for without this connection
 /// ([`Wait::Secret`]).
 async fn ask_own(question: SshQuestion, typed: &Mutex<Typed>) -> Result<(SshSecret, bool, Option<Trying>), String> {
-    match ask::typed_before(&question) {
+    let server_key = typed.lock().server_key.clone();
+    match ask::typed_before(&question, server_key.as_deref()) {
         Some(ask::Before::Known(known)) => return Ok((known?, false, None)),
         Some(ask::Before::OnItsWay) => {
             typed.lock().wait = Some(Wait::Secret(question));
@@ -138,11 +156,11 @@ async fn ask_own(question: SshQuestion, typed: &Mutex<Typed>) -> Result<(SshSecr
     let answer = match ask::ask(question, None, std::future::pending()).await {
         ask::Reply::Answered(SshAnswer::Texts(texts)) => one(texts, false),
         ask::Reply::Answered(SshAnswer::Keep(texts)) => one(texts, true),
-        ask::Reply::Waits => return Err(told),
+        ask::Reply::Waits => return Err(because(typed, Why::Waits, told)),
         _ => None,
     };
-    let (secret, keep) = answer.ok_or_else(|| format!("Signing in to {host} was cancelled."))?;
-    Ok((secret, keep, Trying::of(&asked)))
+    let (secret, keep) = answer.ok_or_else(|| because(typed, Why::Cancelled, format!("Signing in to {host} was cancelled.")))?;
+    Ok((secret, keep, Trying::of(&asked, server_key.as_deref())))
 }
 
 /// [`ask_own`] for the hop's own password or passphrase, taken into it.
@@ -277,12 +295,16 @@ fn save_hop(hop: &Hop) -> Option<usize> {
 
 /// What was typed, or why there is nothing: `told` for who started this
 /// without a person there.
-fn typed(reply: ask::Reply, shown: &str, told: String) -> Result<Vec<String>, String> {
+fn typed(reply: ask::Reply, shown: &str, told: String, state: &Mutex<Typed>) -> Result<Vec<String>, String> {
     match reply {
-        ask::Reply::Answered(SshAnswer::Texts(texts)) => Ok(texts.iter().map(|t| t.expose().to_string()).collect()),
-        ask::Reply::Waits => Err(told),
+        ask::Reply::Answered(SshAnswer::Texts(texts)) => {
+            let texts: Vec<String> = texts.iter().map(|t| t.expose().to_string()).collect();
+            state.lock().mask.extend(texts.iter().cloned());
+            Ok(texts)
+        }
+        ask::Reply::Waits => Err(because(state, Why::Waits, told)),
         ask::Reply::HungUp => Err(format!("{shown} stopped waiting for your answer.")),
-        ask::Reply::Answered(_) => Err(format!("Signing in to {shown} was cancelled.")),
+        ask::Reply::Answered(_) => Err(because(state, Why::Cancelled, format!("Signing in to {shown} was cancelled."))),
     }
 }
 
@@ -315,7 +337,7 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
     // here on says nothing of the saved secret.
     let mut answered = false;
     // Why the keys alone didn't do, while the server's prompts are tried.
-    let mut keys_said: Option<String> = None;
+    let mut keys_said: Option<(String, Option<Why>)> = None;
     let by_agent = matches!(hop.auth, SshAuth::Agent);
     let not_offered = |what: &str, takes: &MethodSet| format!("{shown} doesn’t take {what} for {user}: it accepts {}.", words(takes));
     // No server asks for more steps than these.
@@ -370,7 +392,10 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 }
                 tokio::time::timeout(PASSWORD_ANSWER, handle.authenticate_password(user.clone(), hop.secret.clone()))
                     .await
-                    .map_err(|_| format!("{shown} didn’t answer the password. It may have expired and want changing: sign in once with ssh to see."))?
+                    .map_err(|_| {
+                        let words = format!("{shown} didn’t answer the password. It may have expired and want changing: sign in once with ssh to see.");
+                        because(typed_here, Why::PasswordNotTaken, words)
+                    })?
                     .map_err(|e| unsent(e, &hop, typed_here))?
                     .into()
             }
@@ -379,7 +404,7 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 let question = SshQuestion::Password { server: asked_of(&hop), user: user.clone(), save_hop: None, again: false };
                 let told = question.told();
                 let reply = ask::ask(question, None, watch.closed()).await;
-                let answer = typed(reply, shown, told)?.into_iter().next().unwrap_or_default();
+                let answer = typed(reply, shown, told, typed_here)?.into_iter().next().unwrap_or_default();
                 handle.authenticate_password(user.clone(), answer).await.map_err(|e| e.to_string())?.into()
             }
             // A saved password is sent once: not again as an answer.
@@ -396,7 +421,7 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 Err(_) if key_first => return Err(not_offered("passwords", &left)),
                 // Nor one that has prompts of its own as well.
                 Err(e) if by_agent && accepted.is_none() && left.contains(&MethodKind::KeyboardInteractive) && !handle.is_closed() => {
-                    keys_said = Some(e);
+                    keys_said = Some((e, typed_here.lock().why.take()));
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -421,18 +446,22 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 left = more;
             }
             Step::Refused(_) if key_first => return Err(not_offered("passwords", &left)),
-            Step::Refused(_) if answered => return Err(format!("{shown} didn’t accept the password or the code for {user}.")),
+            Step::Refused(_) if answered => {
+                return Err(because(typed_here, Why::CodeRefused, format!("{shown} didn’t accept the password or the code for {user}.")));
+            }
             Step::Refused(more)
                 if with == With::Keys && by_agent && accepted.is_none() && more.contains(&MethodKind::KeyboardInteractive) =>
             {
-                keys_said = Some(format!("{shown} refused {what} for {user}. It accepts: {}.", words(&more)));
+                let said = format!("{shown} refused {what} for {user}. It accepts: {}.", words(&more));
+                keys_said = Some((said, Some(Why::KeyRefused)));
                 left = more;
             }
             Step::Refused(more) => {
                 // Refused without a question: what the keys came to stands.
                 if with == With::Interactive
-                    && let Some(said) = keys_said.take()
+                    && let Some((said, why)) = keys_said.take()
                 {
+                    typed_here.lock().why = why;
                     return Err(said);
                 }
                 let first = accepted.map(|a| format!("accepted {a}, then ")).unwrap_or_default();
@@ -441,7 +470,14 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 } else {
                     String::new()
                 };
-                return Err(format!("{shown} {first}refused {what} for {user}.{takes}"));
+                let why = match with {
+                    With::Password => Why::PasswordRefused,
+                    With::Asked => Why::PasswordNotTaken,
+                    With::Interactive if answers_prompt => Why::PasswordRefused,
+                    With::Interactive => Why::AnswersRefused,
+                    With::KeyFile | With::Keys => Why::KeyRefused,
+                };
+                return Err(because(typed_here, why, format!("{shown} {first}refused {what} for {user}.{takes}")));
             }
         }
     }
@@ -536,7 +572,7 @@ async fn interactive<S: AsyncRead + Unpin>(
             }
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
                 if prompts.iter().any(|p| asks_new_password(&p.prompt)) {
-                    return Err(expired(shown));
+                    return Err(because(typed_here, Why::PasswordExpired, expired(shown)));
                 }
                 if prompts.len() > MOST_PROMPTS {
                     return Err(format!("{shown} asked more than {MOST_PROMPTS} questions at once; signing in was given up."));
@@ -576,7 +612,7 @@ async fn interactive<S: AsyncRead + Unpin>(
                         let told = question.told();
                         // The library doesn't read while this waits.
                         let reply = ask::ask(question, None, watch.closed()).await;
-                        let texts = self::typed(reply, shown, told)?;
+                        let texts = self::typed(reply, shown, told, typed_here)?;
                         *person_answered = true;
                         texts
                     }

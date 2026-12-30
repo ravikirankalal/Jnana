@@ -40,9 +40,9 @@ use tokio::net::TcpListener;
 use super::{SshAuth, SshHop, SshTunnel};
 use known_hosts::{KnownHosts, Verdict};
 pub use reason::ssh_reason;
-pub(crate) use reason::tunnel_trouble;
+pub(crate) use reason::{Why, tunnel_trouble};
 use crate::refused::Sent;
-use reason::{COULD_NOT_REACH, wrong_secret};
+use reason::{COULD_NOT_REACH, mask_server_words, server_said};
 use route::Hop;
 
 /// Limit for reaching and signing in to one hop.
@@ -175,6 +175,8 @@ struct Client {
     parting: Arc<Mutex<Option<String>>>,
     /// The server's banner says the password has to be changed.
     expired: Arc<AtomicBool>,
+    /// The fingerprint of the key it showed.
+    seen: Arc<Mutex<Option<String>>>,
 }
 
 /// Whether a banner says the password can no longer be used, and not only
@@ -225,6 +227,12 @@ impl client::Handler for Client {
                 }
             }
         };
+        *self.seen.lock() = Some(match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => trust::fingerprint(key),
+            PublicKeyOrCertificate::Certificate(certificate) => {
+                trust::fingerprint(&russh::keys::PublicKey::new(certificate.public_key().clone(), ""))
+            }
+        });
         match checked {
             Ok(()) => Ok(true),
             Err(refusal) => {
@@ -240,9 +248,19 @@ impl Client {
         let shown = &self.shown;
         match self.known.check(&self.name, self.port, key) {
             Verdict::Known => Ok(()),
-            Verdict::Unknown => match &self.unrecorded {
-                Some(why) => Err(why.clone()),
-                None => {
+            // One connected to once with another key is a changed one, not
+            // a new server: no card, and nothing goes to it.
+            Verdict::Unknown => match (trust::changed_since_once(&self.name, self.port, key), &self.unrecorded) {
+                (Some(recorded), _) => {
+                    let now = trust::fingerprint(key);
+                    let changed = SshChangedKey { host: shown.clone(), file: PathBuf::new(), line: 0, recorded: recorded.clone(), shown: now.clone() };
+                    trust::note_changed(self.profile, Some(changed));
+                    Err(format!(
+                        "The host key of {shown} changed since you connected once: it was {recorded}, and is now {now}. Nothing was sent. If that was expected, quit Jnana to forget the key, then connect again."
+                    ))
+                }
+                (None, Some(why)) => Err(why.clone()),
+                (None, None) => {
                     let written = self.takes_new.as_ref();
                     if let Some((file, hashed)) = written
                         && let Err(e) = trust::remember(file, &self.name, self.port, key, *hashed)
@@ -595,7 +613,8 @@ fn handshake_error(shown: &str, e: russh::Error) -> String {
             // The protocol's own markers are no algorithms.
             let theirs: Vec<&str> =
                 theirs.iter().map(String::as_str).filter(|n| !n.starts_with("ext-info") && !n.starts_with("kex-strict")).collect();
-            format!("The SSH handshake failed: {shown} and Jnana share no {kind} algorithm. The server offers {}.", theirs.join(", "))
+            // The names are the server's: quoted, with nothing read from them.
+            format!("The SSH handshake failed: {shown} and Jnana share no {kind} algorithm. It offers:{}", server_said(&theirs.join(", "), 1000))
         }
         e => format!("The SSH handshake with {shown} failed: {e}"),
     }
@@ -619,7 +638,11 @@ where
     if let Some(file) = &hop.revoked_keys {
         known.revoke_listed(file)?;
     }
-    let preferred = preferred(&known.algorithms(&hop.known_as, hop.known_port), !known.authorities(&hop.known_as, hop.known_port).is_empty());
+    // A kind trusted once is asked for again, as a recorded one is.
+    let mut recorded = known.algorithms(&hop.known_as, hop.known_port);
+    recorded.extend(trust::once_kinds(&hop.known_as, hop.known_port));
+    let preferred = preferred(&recorded, !known.authorities(&hop.known_as, hop.known_port).is_empty());
+    let seen: Arc<Mutex<Option<String>>> = Arc::default();
     let shown = &hop.shown;
     let unrecorded = if hop.known_hosts_command {
         Some(format!(
@@ -650,6 +673,7 @@ where
         known,
         refused: refused.clone(),
         unknown: unknown.clone(),
+        seen: seen.clone(),
     };
     let (stream, watch) = watched::watch(stream);
     let mut handle = match client::connect_stream(config(preferred), stream, client).await {
@@ -657,9 +681,13 @@ where
         Err(e) => {
             use russh::Error::{Disconnect, HUP, IO};
             return Err(refused.lock().take().unwrap_or_else(|| {
+                // Nothing secret can have gone yet: one that was cut off may
+                // be tried again.
+                let cut = !watch.heard() || matches!(e, Disconnect | HUP | IO(_));
+                typed.lock().cut = cut;
                 if !watch.heard() {
                     format!("The SSH handshake with {} failed: the connection {CUT_OFF}.", hop.shown)
-                } else if matches!(e, Disconnect | HUP | IO(_)) {
+                } else if cut {
                     format!("The SSH handshake with {} failed: the connection {CUT_IN_KEX}.", hop.shown)
                 } else {
                     handshake_error(&hop.shown, e)
@@ -667,6 +695,18 @@ where
             }));
         }
     };
+    {
+        let key = seen.lock().clone();
+        let mut typed = typed.lock();
+        // What was typed for one server's key never goes to another's.
+        if typed.typed_for.as_ref().is_some_and(|for_key| Some(for_key) != key.as_ref()) {
+            return Err(format!(
+                "The host key of {} changed since you typed what signs in to it, so that wasn’t sent. Connect again.",
+                hop.shown
+            ));
+        }
+        typed.server_key = key;
+    }
     if let Err(e) = auth::sign_in(&mut handle, hop, waiting, typed, &watch).await {
         // A server that ends the connection says why, just after.
         for _ in 0..20 {
@@ -676,10 +716,15 @@ where
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let why = parting.lock().take();
-        return Err(why.map_or(e, |why| ended(&hop.shown, &why)));
+        return Err(why.map_or(e, |why| {
+            let keys = !matches!(hop.auth, SshAuth::Password);
+            typed.lock().why = keys.then_some(Why::TooManyKeys);
+            ended(&hop.shown, &why, keys)
+        }));
     }
     // Let in only to be told to change it: nothing would be forwarded.
     if matches!(hop.auth, SshAuth::Password) && expired.load(Ordering::SeqCst) {
+        typed.lock().why = Some(Why::PasswordExpired);
         return Err(auth::expired(&hop.shown));
     }
     let new_key = unknown.lock().take();
@@ -717,14 +762,14 @@ pub(crate) fn identity(ssh: &SshTunnel, home: Option<&std::path::Path>) -> (Stri
 }
 
 /// The server ended the connection while signing in, saying `why`.
-fn ended(shown: &str, why: &str) -> String {
-    let said = format!("{shown} ended the connection: “{}”.", why.trim().trim_end_matches('.'));
-    let lower = why.to_lowercase();
-    if lower.contains("too many") || lower.contains("authentication fail") {
-        format!("{said} It allows only so many tries (MaxAuthTries): name the right key in ~/.ssh/config (IdentityFile), or choose a key file.")
+fn ended(shown: &str, why: &str, keys_offered: bool) -> String {
+    // What Jnana knows of its own side; the server's words only follow it.
+    let tries = if keys_offered {
+        " It may allow only so many tries (MaxAuthTries): name the right key in ~/.ssh/config (IdentityFile), or choose a key file."
     } else {
-        said
-    }
+        ""
+    };
+    format!("{shown} ended the connection.{tries}{}", server_said(why, 300))
 }
 
 /// How long a tunnel's last hop has to answer before new sessions go another.
@@ -814,23 +859,6 @@ async fn sent_to(hop: &Hop) -> Sent {
     Sent::new(format!("ssh {}@{}", hop.user, host_port(&hop.host, hop.port)), how, &hop.secret)
 }
 
-/// Whether a sign-in ended with nothing said about the secret but that the
-/// user wasn't there to finish it: the person's own connect goes on to ask.
-fn unanswered(words: &str) -> bool {
-    matches!(ssh_reason(words), "Waits for you" | "Cancelled")
-}
-
-/// Whether what one sign-in was told holds for the others that wait to send
-/// the same secret.
-fn verdict(words: &str) -> bool {
-    wrong_secret(words)
-        || unanswered(words)
-        || matches!(
-            ssh_reason(words),
-            "Password refused" | "Password or code refused" | "Password expired" | "Too many keys tried"
-        )
-}
-
 /// The right to send `sent` ([`Sent::turn`]): one connect sends an unproven
 /// secret at a time, and the others send it only once it has signed in. The
 /// wait ends with the other's attempt; one nobody pressed for is told instead
@@ -838,7 +866,7 @@ fn verdict(words: &str) -> bool {
 /// server counts those while they wait ([`turn_now`] for one that has).
 async fn turn_to_send(sent: &Sent) -> Result<Option<crate::refused::Turn>, String> {
     let person = ask::by_person_here();
-    let waiting = sent.turn((!person).then(ask::profile), move |words| !(person && unanswered(words)));
+    let waiting = sent.turn((!person).then(ask::profile), move |why| !(person && why.is_some_and(Why::unanswered)));
     if person {
         // The other one has limits of its own.
         return ask::off_the_clock(waiting).await;
@@ -878,6 +906,15 @@ where
     let attempt = Box::pin(async move {
         let signed = sign_in(&hop, &env, stream, &waiting, &ask_about, &typed).await;
         let entered = typed.lock().secret.clone();
+        // A server may repeat in its own words what it was just sent: taken
+        // out before anything keeps or shows them.
+        let signed = signed.map_err(|e| {
+            let typed = typed.lock();
+            let entered = entered.iter().map(|s| s.expose().to_string());
+            let secrets: Vec<String> = [hop.secret.clone()].into_iter().chain(entered).chain(typed.mask.iter().cloned()).collect();
+            mask_server_words(e, &secrets)
+        });
+        let why = if signed.is_err() { typed.lock().why } else { None };
         let went = entered.is_some() || !hop.secret.is_empty() || !matches!(hop.auth, SshAuth::Password);
         let password_went = matches!(hop.auth, SshAuth::Password) && went;
         let told = match entered {
@@ -891,21 +928,21 @@ where
         match &signed {
             Ok(_) => told.accepted(),
             // One that asked and was given nothing has sent nothing.
-            Err(e) if wrong_secret(e) && went => told.refused(e),
+            Err(e) if why.is_some_and(Why::wrong_secret) && went => told.refused(e),
             // The password or what was asked besides it: not known which.
-            Err(e) if password_went && ssh_reason(e) == "Password or code refused" => {
+            Err(_) if password_went && why == Some(Why::CodeRefused) => {
                 told.doubt();
                 told.stands_no_more();
             }
             // It went, and the server now asks what only a person answers.
-            Err(e) if password_went && ssh_reason(e) == "Waits for you" => told.stands(profile, e),
-            Err(e) if person && ssh_reason(e) == "Cancelled" => told.stands_no_more(),
+            Err(e) if password_went && why == Some(Why::Waits) => told.stands(profile, e),
+            Err(_) if person && why == Some(Why::Cancelled) => told.stands_no_more(),
             Err(_) => {}
         }
         // A typed secret the server refused ends the connects that would
         // have been given it too.
         if let Err(e) = &signed
-            && wrong_secret(e)
+            && why.is_some_and(Why::wrong_secret)
             && let Some((trying, _)) = &typed.lock().trying
         {
             trying.refused(e);
@@ -919,10 +956,11 @@ where
                 }
             }
         }
+        // A reason at all is one that holds for those who wait too.
         if let Err(e) = &signed
-            && verdict(e)
+            && why.is_some()
         {
-            told.tell(e);
+            told.tell(why, e);
         }
         // The next one may go, now that the outcome is noted.
         let turn = typed.lock().turn.take();
@@ -984,6 +1022,15 @@ async fn allowed_command(hop: &Hop, env: &Env) -> Result<Option<String>, String>
         ));
     }
     let command = expand(&proxy.line)?;
+    // What the card can't show whole is not run.
+    if command.chars().count() > MOST_COMMAND {
+        return Err(format!(
+            "The program line for {} in {}, line {}, is longer than {MOST_COMMAND} characters, so it can’t be shown whole and nothing ran. Shorten it.",
+            hop.shown,
+            proxy.file.display(),
+            proxy.at
+        ));
+    }
     let before = program::allowed(env.settings.as_deref(), &hop.host, hop.port);
     // Allowed is the line and what it runs: another user or host in its
     // tokens is another command.
@@ -1029,7 +1076,7 @@ async fn agree_to_key(hop: &Hop, key: russh::keys::PublicKey) -> Result<bool, St
         SshAnswer::Trust | SshAnswer::Once => {
             // Also where it is written: `UserKnownHostsFile /dev/null` keeps
             // nothing, and the key was agreed to all the same.
-            trust::once(&name, port, &key);
+            trust::once(&name, port, &key, *answer == SshAnswer::Once);
             match &file {
                 Some(file) if *answer == SshAnswer::Trust => trust::remember(file, &name, port, &key, hashed),
                 _ => Ok(()),
@@ -1068,6 +1115,8 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
     let mut cuts = 0;
     // A typed secret still on its way, carried to the next connection.
     let mut carried = None;
+    // The server key a typed secret was typed for.
+    let mut typed_for = None;
     for _ in 0..8 {
         let sent = sent_to(&hop).await;
         if let Some(words) = sent.refused_before() {
@@ -1083,12 +1132,16 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         }
         let ask_about: Arc<Mutex<Option<russh::keys::PublicKey>>> = Arc::default();
         let typed: Arc<Mutex<auth::Typed>> = Arc::default();
-        typed.lock().trying = carried.take();
+        {
+            let mut typed = typed.lock();
+            (typed.trying, typed.typed_for) = (carried.take(), typed_for.clone());
+        }
         let outcome = try_hop(&hop, env, prev, command.as_deref(), &sent, &ask_about, &typed).await;
         let typed = std::mem::take(&mut *typed.lock());
         if let Some(secret) = typed.secret {
             hop.secret = secret.expose().to_string();
             keep = typed.keep;
+            typed_for.clone_from(&typed.server_key);
         }
         hop.unlocked.extend(typed.unlocked);
         accepted |= typed.accepted;
@@ -1100,7 +1153,8 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
                 continue;
             }
             Some(auth::Wait::Secret(question)) => {
-                match ask::typed_outcome(&question).await {
+                typed_for.clone_from(&typed.server_key);
+                match ask::typed_outcome(&question, typed.server_key.as_deref()).await {
                     Some(Ok(secret)) => match &question {
                         // A key the config names, not the hop's own secret.
                         SshQuestion::Passphrase { key_file, .. }
@@ -1123,7 +1177,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         }
         // Dropped before anything was sent (a busy sshd does that): it goes
         // once or twice more, after a pause that grows and isn't the others'.
-        if cuts < 2 && outcome.as_ref().is_err_and(|e| e.contains(CUT_OFF) || e.contains(CUT_IN_KEX)) {
+        if cuts < 2 && typed.cut && outcome.is_err() {
             cuts += 1;
             let apart = (uuid::Uuid::new_v4().as_u128() % 300) as u64;
             tokio::time::sleep(Duration::from_millis(400) * cuts + Duration::from_millis(apart)).await;

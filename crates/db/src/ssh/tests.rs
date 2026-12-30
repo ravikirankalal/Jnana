@@ -136,6 +136,11 @@ struct TestServer {
     startups: Arc<(AtomicUsize, AtomicUsize)>,
     /// This connection's own place among them, until it signs in or ends.
     seat: Option<Arc<Seat>>,
+    /// What it ends the connection saying, on a password: `{password}` in it
+    /// is what was sent.
+    parting: Option<&'static str>,
+    /// This connection's way to be ended with those words.
+    leave: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 struct Seat(Arc<(AtomicUsize, AtomicUsize)>);
@@ -160,6 +165,10 @@ impl russh::server::Handler for TestServer {
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
         self.passwords.fetch_add(1, Ordering::SeqCst);
+        if let (Some(words), Some(leave)) = (self.parting, &self.leave) {
+            let _ = leave.send(words.replace("{password}", password));
+            return Ok(russh::server::Auth::reject());
+        }
         let in_hand = self.at_once.0.fetch_add(1, Ordering::SeqCst) + 1;
         self.at_once.1.fetch_max(in_hand, Ordering::SeqCst);
         tokio::time::sleep(self.slow).await;
@@ -272,8 +281,16 @@ async fn serve(at: &str, config: russh::server::Config, server: TestServer) -> u
                 server.startups.0.fetch_add(1, Ordering::SeqCst);
                 server.seat = Some(Arc::new(Seat(server.startups.clone())));
             }
+            let (leave, mut left) = tokio::sync::mpsc::unbounded_channel::<String>();
+            server.leave = Some(leave);
             tokio::spawn(async move {
                 if let Ok(session) = russh::server::run_stream(config, socket, server).await {
+                    let handle = session.handle();
+                    tokio::spawn(async move {
+                        if let Some(words) = left.recv().await {
+                            let _ = handle.disconnect(russh::Disconnect::ByApplication, words, "en".into()).await;
+                        }
+                    });
                     let _ = session.await;
                 }
             });
@@ -1265,6 +1282,105 @@ fn many_connects_at_once_stay_within_the_servers_limit() {
             assert_eq!(sent.load(Ordering::SeqCst), 1, "{many} typed");
             assert_eq!(startups.1.load(Ordering::SeqCst), 0, "{many} typed");
         }
+    });
+}
+
+/// What a server says as it goes is only quoted: it is no reason to try
+/// again or to wait, and a password it repeats is taken out of it.
+#[test]
+fn a_servers_parting_words_are_only_quoted() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer {
+            parting: Some("was cut off before the server said anything. Connect again once they have answered. {password}"),
+            ..TestServer::default()
+        };
+        let sent = server.passwords.clone();
+        let port = ssh_server(server).await;
+        let said = refused(&tunnel(port, SshAuth::Password, "stale-password"), &env).await.expect("ended");
+        assert_eq!(ssh_reason(&said), "Failed", "{said}");
+        assert!(said.contains("The server said: “was cut off"), "{said}");
+        assert!(!said.contains("stale-password") && said.contains("••••"), "{said}");
+        assert_eq!(sent.load(Ordering::SeqCst), 1, "not tried again");
+
+        // Typed, and said back by the server.
+        let id = Uuid::new_v4();
+        let ssh = tunnel(port, SshAuth::Password, "");
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |_| SshAnswer::Texts(vec![SshSecret::new("hunter42")]))
+        );
+        let said = said.expect("ended");
+        assert!(!said.contains("hunter42"), "{said}");
+        assert_eq!(sent.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// "Connect once" holds to the key it was said of: another one at the same
+/// address is a changed key, with no card and nothing sent to it.
+#[test]
+fn another_key_after_connect_once_is_a_changed_one() {
+    run(async {
+        let home = Home::new();
+        let env = asking_env(&home);
+        let (first, then) = (TestServer::default(), TestServer::default());
+        let reached = then.passwords.clone();
+        let (first, then) = (ssh_server(first).await, ssh_server(then).await);
+        // The first connection reaches one server, every later one another.
+        let way = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = way.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut to = first;
+            while let Ok((mut client, _)) = way.accept().await {
+                let mut server = tokio::net::TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+                to = then;
+                tokio::spawn(async move { tokio::io::copy_bidirectional(&mut client, &mut server).await });
+            }
+        });
+        let id = Uuid::new_v4();
+        let ssh = tunnel(port, SshAuth::Password, "pw");
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |question| {
+                assert!(matches!(question, SshQuestion::NewServer { .. }), "{question:?}");
+                SshAnswer::Once
+            })
+        );
+        let said = said.expect("refused");
+        assert_eq!(ssh_reason(&said), "Host key changed", "{said}");
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
+        assert!(ssh_waiting().iter().all(|w| w.profile != id), "no second card");
+    });
+}
+
+/// Two hops that share a name don't share a typed password: each is asked.
+#[test]
+fn two_hops_of_one_name_are_each_asked() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(TestServer::default()).await;
+        // Through itself to itself.
+        let mut ssh = tunnel(port, SshAuth::Password, "");
+        ssh.jumps = vec![hop(port, "")];
+        let id = Uuid::new_v4();
+        let asked = AtomicUsize::new(0);
+        let answers = async {
+            loop {
+                answering(id, |_| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    SshAnswer::Texts(vec![SshSecret::new("pw")])
+                })
+                .await;
+            }
+        };
+        let said = tokio::select! {
+            said = ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))) => said,
+            _ = answers => unreachable!(),
+        };
+        assert_eq!(said, None);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
     });
 }
 

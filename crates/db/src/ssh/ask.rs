@@ -331,10 +331,15 @@ impl Desk {
 
 /// What a secret question is for: the server and user, or the server and key
 /// file. `None` for a question that asks for no secret of Jnana's.
-fn secret_for(question: &SshQuestion) -> Option<String> {
+/// Also which hop, by which way, and the key the server showed: two that only
+/// share a name share nothing.
+fn secret_for(question: &SshQuestion, server_key: Option<&str>) -> Option<String> {
+    let at = |server: &SshServer| {
+        format!("{} hop {} {} {}", server.named(), server.hop, server.reached, server_key.unwrap_or_default())
+    };
     match question {
-        SshQuestion::Password { server, user, .. } => Some(format!("password {} {user}", server.named())),
-        SshQuestion::Passphrase { server, key_file, .. } => Some(format!("passphrase {} {}", server.named(), key_file.display())),
+        SshQuestion::Password { server, user, .. } => Some(format!("password {} {user}", at(server))),
+        SshQuestion::Passphrase { server, key_file, .. } => Some(format!("passphrase {} {}", at(server), key_file.display())),
         _ => None,
     }
 }
@@ -368,8 +373,8 @@ impl Drop for UnderWay {
 pub(super) struct Trying(Uuid, String);
 
 impl Trying {
-    pub(super) fn of(question: &SshQuestion) -> Option<Self> {
-        let trying = Self(profile(), secret_for(question)?);
+    pub(super) fn of(question: &SshQuestion, server_key: Option<&str>) -> Option<Self> {
+        let trying = Self(profile(), secret_for(question, server_key)?);
         *DESK.lock().trying.entry((trying.0, trying.1.clone())).or_default() += 1;
         Some(trying)
     }
@@ -415,8 +420,8 @@ pub(super) enum Before {
 }
 
 /// `None`: ask.
-pub(super) fn typed_before(question: &SshQuestion) -> Option<Before> {
-    let key = (profile(), secret_for(question)?);
+pub(super) fn typed_before(question: &SshQuestion, server_key: Option<&str>) -> Option<Before> {
+    let key = (profile(), secret_for(question, server_key)?);
     if key.0.is_nil() || quiet() {
         return None;
     }
@@ -432,10 +437,10 @@ pub(super) fn typed_before(question: &SshQuestion) -> Option<Before> {
 }
 
 /// Waits while one is on its way, with no connection open. `None`: ask.
-pub(super) async fn typed_outcome(question: &SshQuestion) -> Option<Result<SshSecret, String>> {
+pub(super) async fn typed_outcome(question: &SshQuestion, server_key: Option<&str>) -> Option<Result<SshSecret, String>> {
     let mut changes = ssh_waiting_changes();
     loop {
-        match typed_before(question)? {
+        match typed_before(question, server_key)? {
             Before::Known(known) => return Some(known),
             Before::OnItsWay => {}
         }
