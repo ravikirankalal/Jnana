@@ -15,7 +15,7 @@ pub enum Listener {
     /// Something listens and its process is not this user's to see (a server
     /// run by another account: an installer's PostgreSQL, a system MySQL).
     Hidden,
-    /// A database server of this computer, or a container engine's proxy.
+    /// A database server of this computer.
     Server,
     /// The port leads elsewhere: an SSH forward (running or configured),
     /// `kubectl port-forward`, a cloud proxy.
@@ -23,22 +23,29 @@ pub enum Listener {
     /// Docker or Podman lists it as published by a container of a database
     /// image: of this computer, also when `ssh` carries it (Colima, Lima).
     Database,
-    /// Published by a container of another image (a proxy, say).
+    /// Published by a container of another image (a proxy, say), or held by
+    /// a container engine's proxy while the engine names no container for it:
+    /// something of this computer, not known to be a database.
     Container,
     /// A process that is seen and is none of these, or the system's table
     /// couldn't be read.
     Unknown,
 }
 
-/// Whether a container of `image` holds the database itself, not a proxy or a
-/// tool in front of one.
-fn database_image(image: &str) -> bool {
+/// What a port published by a container of `image` is: a database's
+/// ([`Listener::Database`]) when the container holds the database itself, not
+/// a proxy, a tunnel or a tool in front of one ([`Listener::Container`]).
+pub fn of_image(image: &str) -> Listener {
     let name = image.rsplit('/').next().unwrap_or(image);
     let name = name.split([':', '@']).next().unwrap_or(name).to_ascii_lowercase();
-    const NOT: [&str; 8] = ["proxy", "bouncer", "exporter", "admin", "client", "backup", "router", "pool"];
+    const NOT: [&str; 14] = [
+        "proxy", "bouncer", "exporter", "admin", "client", "backup", "router", "pool", "tunnel", "forward", "relay", "socat", "ssh",
+        "gateway",
+    ];
     const DATABASES: [&str; 8] = ["postgres", "postgis", "pgvector", "timescale", "mysql", "mariadb", "percona", "oracle"];
     // Oracle's own image is `…/database/free`.
-    !NOT.iter().any(|n| name.contains(n)) && (name == "free" || DATABASES.iter().any(|d| name.contains(d)))
+    let database = !NOT.iter().any(|n| name.contains(n)) && (name == "free" || DATABASES.iter().any(|d| name.contains(d)));
+    if database { Listener::Database } else { Listener::Container }
 }
 
 /// The listeners seen, by port.
@@ -87,11 +94,11 @@ impl Listening {
 }
 
 /// What a process of this name does with a port it listens on.
-fn of_process(name: &str) -> Listener {
-    const SERVERS: [&str; 11] = [
-        "postgres", "postmaster", "mysqld", "mariadbd", "tnslsnr", "oracle", "com.docker.backend", "vpnkit", "docker-proxy",
-        "gvproxy", "rootlessport",
-    ];
+pub fn of_process(name: &str) -> Listener {
+    const SERVERS: [&str; 6] = ["postgres", "postmaster", "mysqld", "mariadbd", "tnslsnr", "oracle"];
+    // They carry whatever a container publishes, a tunnel's port too: what is
+    // behind one is only what the engine's list says (`published`).
+    const ENGINES: [&str; 5] = ["com.docker.backend", "vpnkit", "docker-proxy", "gvproxy", "rootlessport"];
     const FORWARDS: [&str; 6] = ["ssh", "autossh", "tsh", "nc", "ncat", "socat"];
     // Matched by how the name starts: `cloud-sql-proxy.darwin.arm64`, and
     // names the system cuts short.
@@ -101,6 +108,8 @@ fn of_process(name: &str) -> Listener {
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     if SERVERS.contains(&name) {
         Listener::Server
+    } else if ENGINES.contains(&name) {
+        Listener::Container
     } else if FORWARDS.contains(&name) || STARTS.iter().any(|s| name.starts_with(s)) {
         Listener::Forward
     } else {
@@ -138,8 +147,11 @@ fn published(home: &Path, all: &mut Listening) {
     for program in ["docker", "podman"] {
         if let State::Running(containers) = list(program, home, &dirs, until) {
             for c in containers {
-                let what = if database_image(&c.image) { Listener::Database } else { Listener::Container };
-                all.note(c.found.port, what);
+                // Published on a network address only: what answers on
+                // localhost at that port is something else.
+                if super::is_local(&c.found.host) {
+                    all.note(c.found.port, of_image(&c.image));
+                }
             }
         }
     }

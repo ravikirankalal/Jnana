@@ -127,6 +127,14 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
 
 12. By itself Jnana contacts only databases on this computer; others wait for a click. A connection that was open at quit still reconnects.
 13. A found database is signed in to once by itself, read only; never Oracle without a password, and never through a forwarded port.
+
+   Reading taken for 13 (30 Dec 2026). A database in a container on this computer is a database on this computer, when that is sure:
+   - Docker or Podman, asked on this computer (which covers Docker Desktop, OrbStack, Colima and Rancher Desktop's `docker`), names a running container of a database image that publishes the port on every address or on loopback: signed in to, whatever process carries the port (`docker-proxy`, `ssh` under Colima).
+   - The engine can't be asked (no permission, not answering, not installed, containerd's `nerdctl`): a port held by `docker-proxy`, `vpnkit`, `com.docker.backend`, `gvproxy` or `rootlessport`, or by a process this user can't see, is not signed in to. It may be checked for an answer.
+   - A container of a proxy, tunnel or tool image (`socat`, `pgbouncer`, `cloud-sql-proxy`, `mysql-router`, ...): not signed in to. A database image made to forward elsewhere can't be told apart.
+   - A container published on a network address only is found at that address, and waits for a click (12).
+   - A forwarder (`ssh -L`, `socat`, `kubectl port-forward`, `cloud-sql-proxy`, ...): neither checked nor signed in to. VS Code's and JetBrains' tunnels are processes Jnana doesn't know: the same.
+   - A server run directly (`postgres`, `mysqld`, ... seen, or its socket owned by that database's account): signed in to.
 14. When the Keychain refuses, new passwords are kept until Jnana quits, never in a file, with Try again.
 
 States below: "in code" means written and read, not yet run; "fixed" means a tester saw it work.

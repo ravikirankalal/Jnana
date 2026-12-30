@@ -384,6 +384,23 @@ fn local_docker(ps: &str, inspect: &str) -> String {
     format!("case \"$1\" in\ncontext) echo 'unix:///var/run/docker.sock' ;;\nps) {ps} ;;\ninspect) {inspect} ;;\nesac")
 }
 
+/// A container published on a network address only is reached there, not on
+/// `localhost`, so it is not contacted by itself; one published on every
+/// address or on loopback is `localhost`'s.
+#[cfg(unix)]
+#[test]
+fn a_container_is_found_at_the_address_it_is_published_on() {
+    let home = Home::new();
+    let docker = local_docker(
+        "printf 'lan\\tpostgres:16\\t192.0.2.7:5471->5432/tcp\\nall\\tpostgres:16\\t0.0.0.0:5472->5432/tcp\\nown\\tpostgres:16\\t[::1]:5473->5432/tcp\\n'",
+        "true",
+    );
+    let (found, _) = scanned_with(&home, stand_in(&home, &docker));
+    let mut at: Vec<(&str, u16)> = found.values().map(|c| (c.profile.host.as_str(), c.profile.port)).collect();
+    at.sort_by_key(|(_, port)| *port);
+    assert_eq!(at, [("192.0.2.7", 5471), ("localhost", 5472), ("localhost", 5473)]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_service_with_no_published_port_is_joined_to_its_running_container() {

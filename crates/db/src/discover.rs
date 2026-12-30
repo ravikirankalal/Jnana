@@ -203,7 +203,17 @@ pub(crate) fn container_entries(name: &str, image: &str, ports: &str, env: &str)
             (None, 1521) => Engine::Oracle,
             _ => continue,
         };
-        if out.iter().any(|f: &Found| f.port == host_port) {
+        // Published on every address or on loopback: `localhost` reaches it.
+        // On a network address alone, only that address does.
+        let address = host_side.rsplit_once(':').map_or("", |(a, _)| a).trim_matches(['[', ']']);
+        let host = match address {
+            "" | "0.0.0.0" | "::" | "127.0.0.1" | "::1" => "localhost",
+            other => other,
+        };
+        if let Some(at) = out.iter().position(|f: &Found| f.port == host_port) {
+            if host == "localhost" {
+                out[at].host = host.into();
+            }
             continue;
         }
         let (product, database, user) = match engine {
@@ -228,7 +238,7 @@ pub(crate) fn container_entries(name: &str, image: &str, ports: &str, env: &str)
             engine,
             product: product.into(),
             version,
-            host: "localhost".into(),
+            host: host.into(),
             port: host_port,
             database,
             user,
