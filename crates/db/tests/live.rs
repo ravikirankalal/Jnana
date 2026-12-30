@@ -814,6 +814,77 @@ fn live_mysql_diagnostics_after_a_failed_read() {
 
 /// An ALTER TABLE commits what was open before it begins: stopped, it is
 /// never told as rolled back.
+/// A Stop that lands on the COMMIT itself proves nothing on MySQL and
+/// MariaDB: whenever it isn't a success, it is told as unknown, never as
+/// rolled back. Swept over delays, so some cancels land inside the COMMIT.
+#[test]
+fn live_mysql_a_stopped_commit_is_never_said_to_be_rolled_back() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_stop_commit").await;
+        apply(&conn, "CREATE TABLE jnana_stop_commit (id int)").await;
+        for id in 0..1500u64 {
+            one(&conn, "START TRANSACTION", 10).await;
+            one(&conn, &format!("INSERT INTO jnana_stop_commit VALUES ({id})"), 10).await;
+            let commit = if id % 2 == 0 { "COMMIT" } else { "COMMIT AND CHAIN" };
+            let (handle, done) = conn.s1().start_script(commit, 10, RunRequest::default());
+            tokio::time::sleep(Duration::from_micros(id % 50 * 40)).await;
+            let _ = step("cancel", handle.cancel()).await;
+            let out = step("stopped", done).await.expect("ran").ran().expect("ran");
+            if let Outcome::Error(said) | Outcome::Unknown(said) = &out[0].outcome {
+                assert!(!said.contains("rolled the changes back"), "{commit} {id}: {said}");
+            }
+            if let Some(t) = conn.s1().snapshot().txn {
+                step("roll back", conn.s1().rollback(t.id)).await.ok();
+            }
+        }
+        apply(&conn, "DROP TABLE jnana_stop_commit").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// Oracle's private temporary tables are made, emptied and dropped without a
+/// commit: the open transaction goes on with its count of writes, and nothing
+/// says it was committed. CREATE … AS SELECT does commit.
+#[test]
+fn live_oracle_a_private_temporary_table_commits_nothing() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_ptt_kept PURGE").await;
+        done(&other, "CREATE TABLE jnana_ptt_kept (a int)").await;
+        let conn = connected(Engine::Oracle).await;
+        one(&conn, "INSERT INTO jnana_ptt_kept VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        for ddl in [
+            "CREATE PRIVATE TEMPORARY TABLE ora$ptt_jnana (a int)",
+            "TRUNCATE TABLE ora$ptt_jnana",
+            "DROP TABLE ora$ptt_jnana",
+        ] {
+            let r = one(&conn, ddl, 10).await;
+            assert!(!matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_)), "{ddl}: {r:?}");
+            assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{ddl}: {:?}", r.note);
+            let t = conn.snapshot().txn.expect("still open");
+            assert_eq!((t.id, t.writes.len()), (open, 1), "{ddl}");
+        }
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_ptt_kept", 10).await).cell(0, 0), Some("0"));
+        commit_open(&other).await;
+        let r = one(&conn, "CREATE PRIVATE TEMPORARY TABLE ora$ptt_jnana AS SELECT a FROM jnana_ptt_kept", 10).await;
+        assert!(r.note.as_deref().unwrap_or_default().contains("committed the open transaction"), "{r:?}");
+        assert!(!conn.in_transaction());
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_ptt_kept", 10).await).cell(0, 0), Some("1"));
+        commit_open(&other).await;
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_ptt_kept PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
 #[test]
 fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
     if !enabled() {

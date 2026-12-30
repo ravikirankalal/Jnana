@@ -643,7 +643,7 @@ impl SessionCore {
                 self.end_txn(TxnEnd::Rollback(RollbackCause::User), out);
                 self.open_txn(opened_by, now, policy, out);
             }
-            TxnStep::Opens | TxnStep::None => self.touch(now, policy),
+            TxnStep::Opens | TxnStep::None | TxnStep::Kept => self.touch(now, policy),
         }
         if matches!(step, TxnStep::Opens | TxnStep::None)
             && matches!(class, StatementClass::Write | StatementClass::Ddl)

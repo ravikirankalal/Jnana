@@ -490,6 +490,11 @@ impl UserSession {
         if engine == Engine::MySql && error.starts_with("ERROR 1399 ") {
             return CommitVerdict::StillOpen;
         }
+        // MySQL, MariaDB: an interrupted COMMIT may have been saved, and
+        // "no transaction" (or a chained one) says nothing either way.
+        if engine == Engine::MySql && stopped_statement(error) {
+            return CommitVerdict::Unknown;
+        }
         match self.server_txn().await {
             Some(session::ServerTxn::Open { .. } | session::ServerTxn::Aborted) => CommitVerdict::StillOpen,
             // Oracle: none open says nothing of whether it committed first.
@@ -1032,6 +1037,19 @@ impl UserSession {
         // A run the gate approved runs only on the session it approved it
         // for: checked with the backend's pick, under the session's lock.
         let approved = APPROVED.try_with(|e| *e).ok();
+        // Oracle: not every statement of the committing list commits (CREATE,
+        // DROP and TRUNCATE of a private temporary table don't), and its
+        // words can't tell. The transaction's id before it, to compare.
+        let txn_before = if engine == Engine::Oracle
+            && in_txn.is_some()
+            && purpose == session::Purpose::Statement
+            && session::TxnStep::with(stmt, engine, false) == session::TxnStep::Commits
+            && !sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "COMMIT")
+        {
+            self.local_txn_id().await
+        } else {
+            None
+        };
         // Whether it commits the open transaction, known before it is sent:
         // a session that ends under it (lost, closed) then reports the
         // transaction's outcome unknown, never rolled back.
@@ -1327,6 +1345,20 @@ impl UserSession {
         let _ = RUN.try_with(|r| r.statement_ended());
         let autocommit_off = self.autocommit_off();
         let mut step = session::TxnStep::with(stmt, engine, autocommit_off);
+        // The server says the same transaction is still open: nothing was
+        // committed, whatever the statement's words.
+        if let Some(before) = &txn_before
+            && !lost
+        {
+            let mut after = self.local_txn_id().await;
+            if after.is_none() {
+                // A break that came late is spent on the first asking.
+                after = self.local_txn_id().await;
+            }
+            if after.as_ref() == Some(before) {
+                step = session::TxnStep::Kept;
+            }
+        }
         // MySQL: a SET of the session's autocommit (typed, or Jnana's
         // restore after one): the server says what it is now. Turning it on
         // with a transaction open committed that transaction.
@@ -1503,7 +1535,7 @@ impl UserSession {
             || (commit_failed.is_none() && asked != Some(Some(true)) && gone.is_none()
                 && matches!(&outcome, StreamOutcome::Error(e)
                     if !lost && (sql::server_rolled_back(engine, e)
-                        // MySQL's 1317 and 3100 speak of a COMMIT only.
+                        // MySQL's 3100 speaks of a COMMIT only.
                         || (step == session::TxnStep::Commits
                             && (engine != Engine::MySql || is_commit_of(stmt, purpose))
                             && sql::failed_commit_rolled_back(engine, e)))))
@@ -2173,9 +2205,9 @@ fn is_commit_of(stmt: &str, purpose: session::Purpose) -> bool {
 /// What a failed COMMIT is told as: the server's words, after what became of
 /// the changes.
 fn commit_words(engine: Engine, verdict: CommitVerdict, error: &str) -> String {
-    // Stopped by a cancel: MySQL 1317, Oracle ORA-01013, PostgreSQL 57014.
-    let stopped = error.starts_with("ERROR 1317 ")
-        || error.contains("ORA-01013")
+    // Stopped by a cancel: Oracle ORA-01013, PostgreSQL 57014. (A stopped
+    // MySQL COMMIT is never "rolled back": see `commit_verdict`.)
+    let stopped = error.contains("ORA-01013")
         || (engine == Engine::Postgres && crate::DbError::parse(engine, error).sqlstate.as_deref() == Some("57014"));
     match verdict {
         CommitVerdict::Unknown => format!("{}\n{error}", crate::results::COMMIT_UNSURE),

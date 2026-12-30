@@ -605,7 +605,7 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine) -> bool {
     match TxnStep::of(stmt, engine) {
         TxnStep::Opens | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => true,
         TxnStep::Commits | TxnStep::RollsBack => false,
-        TxnStep::None => in_txn,
+        TxnStep::None | TxnStep::Kept => in_txn,
     }
 }
 

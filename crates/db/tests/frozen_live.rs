@@ -765,8 +765,17 @@ fn a_held_escape_let_go_right_after_a_repeat_closes_nothing() {
     run(async {
         let (ice, conn, s1, handle, _done) = stuck_with_a_change().await;
         jnana_db::stop_key_down("Esc");
+        // Held as a keyboard holds it: a repeat every 300 ms, through the
+        // first Stop's wait and after it.
+        let held = tokio::spawn(async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                jnana_db::stop_key_down("Esc");
+            }
+        });
         let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
         tokio::time::sleep(Duration::from_millis(1500)).await;
+        held.abort();
         jnana_db::stop_key_down("Esc");
         let press = jnana_db::StopPress::now();
         jnana_db::stop_key_up("Esc");
