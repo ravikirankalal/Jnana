@@ -706,6 +706,14 @@ impl ConnectionRegistry {
         cx.notify();
     }
 
+    /// For headless tests: whose words the failed connect of `id` carries.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_failed_by_for_test(&mut self, id: Uuid, by: jnana_db::Speaker, cx: &mut Context<Self>) {
+        self.failed_by.insert(id, by);
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+    }
+
     /// For headless tests: makes `id` active without connecting it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_active_for_test(&mut self, id: Uuid, cx: &mut Context<Self>) {

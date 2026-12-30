@@ -712,19 +712,35 @@ impl Workspace {
                         None => ws.focus_front(window, cx),
                     });
                 });
+                // The time and what was written stay whole (decision 16):
+                // where one line can't hold both, what was written goes
+                // under the time. Never under the state's dot.
+                let (kept, rest) = match text.find(" · ") {
+                    Some(at) => (text[..at].to_string(), Some(text[at + 1..].to_string())),
+                    None => (text, None),
+                };
+                let part = |id: &'static str, text: String| div().id(id).test_support().flex_none().whitespace_nowrap().child(text);
                 let button = Button::new("connection-header-txn")
                     .text()
                     .xsmall()
-                    .flex_none()
+                    .min_w_0()
+                    .max_w_full()
+                    .h_auto()
                     .gap(rems(0.375))
                     .tooltip(SharedString::from(aria.clone()))
                     .accessibility_label(SharedString::from(aria))
                     .child(StateMark::new(MarkKind::Uncommitted).tight())
-                    // The time and what was written stay whole (decision
-                    // 16); other things give way first.
-                    .child(div().id("connection-header-txn-words").test_support().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_x_1()
+                            .text_color(theme.warning)
+                            .child(part("connection-header-txn-time", kept))
+                            .children(rest.map(|rest| part("connection-header-txn-writes", rest))),
+                    );
                 whole = true;
-                first = keyboard_button(button, activate).flex_none().into_any_element();
+                first = keyboard_button(button, activate).min_w_0().into_any_element();
             }
             Some(Lead::AgentTxn { tab, agent, open }) => {
                 let (name, text, aria) = agent_txn_words(&agent, open, narrow);
@@ -822,8 +838,8 @@ impl Workspace {
                     }
                 }
             });
-            let buttons: Vec<AnyElement> = line
-                .actions
+            let buttons: Vec<AnyElement> = self
+                .without_box_retry(id, line.actions.clone(), cx)
                 .iter()
                 .enumerate()
                 .map(|(i, (action, target))| {
@@ -928,10 +944,10 @@ impl Workspace {
             .gap_2()
             .justify_between()
             .text_xs()
-            // Your transaction's words stay whole: what stands after them
-            // goes to the next line.
+            // Beside your transaction, what stands after it goes to the next
+            // line before its words are broken.
             .when(whole, |d| d.flex_wrap())
-            .child(h_flex().flex_1().when(!whole, |d| d.min_w_0()).items_center().child(div().when(!whole, |d| d.min_w_0()).child(first)).children(agent_part))
+            .child(h_flex().min_w_0().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().child(first)).children(agent_part))
             .children(release)
             .children(others_button)
             .into_any_element()
@@ -1153,6 +1169,15 @@ impl Workspace {
             let t = t.read(cx);
             t.stopped_by_user() && !t.cancelled_by_user()
         })
+    }
+
+    /// `actions` without Try again while the box over the tabs offers it for
+    /// `id` (it is not drawn under the first page).
+    pub(super) fn without_box_retry(&self, id: Uuid, mut actions: Vec<(ConnAction, Target)>, cx: &App) -> Vec<(ConnAction, Target)> {
+        if self.start_page.is_none() && jnana_connections::connect_box_up(id, cx) {
+            actions.retain(|(action, _)| *action != ConnAction::Retry);
+        }
+        actions
     }
 
     /// The header's Cancel beside "Connecting to …": the connect is dropped,

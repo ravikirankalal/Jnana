@@ -169,7 +169,11 @@ fn a_refused_tunnel_is_not_the_databases_password(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let refused = |cx: &mut TestAppContext, id: Uuid, error: &str| {
         cx.update(|cx| {
-            crate::ConnectionRegistry::global(cx).update(cx, |c, cx| c.fail_for_test(id, error, std::time::SystemTime::now(), cx));
+            crate::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+                c.fail_for_test(id, error, std::time::SystemTime::now(), cx);
+                let by = if error.starts_with("bastion") { jnana_db::Speaker::Ssh } else { jnana_db::Speaker::Server };
+                c.set_failed_by_for_test(id, by, cx);
+            });
             crate::password_prompt::refused_by_tunnel(id, cx)
         })
     };
@@ -194,7 +198,10 @@ fn a_refused_tunnels_password_button_calls_back_after_the_press(cx: &mut TestApp
     cx.run_until_parked();
     let shell = cx.new(|_| Shell(0));
     cx.update(|cx| {
-        crate::ConnectionRegistry::global(cx).update(cx, |c, cx| c.fail_for_test(id, "bastion.example.com refused the sign-in.", std::time::SystemTime::now(), cx))
+        crate::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.fail_for_test(id, "bastion.example.com refused the sign-in.", std::time::SystemTime::now(), cx);
+            c.set_failed_by_for_test(id, jnana_db::Speaker::Ssh, cx);
+        })
     });
     cx.update_window(window, |_, window, cx| {
         shell.update(cx, |_, cx| {

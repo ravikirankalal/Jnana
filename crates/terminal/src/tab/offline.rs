@@ -780,6 +780,10 @@ impl TerminalTab {
                 lines.push(line().child(StatusMark::new(shared.clone())).child(word(shared.words().into(), color)).into_any_element());
                 for action in self.conn_actions(&shared) {
                     let action = *action;
+                    // The box over the tab has its own Try again.
+                    if action == ConnAction::Retry && jnana_connections::connect_box_up(self.connection, cx) {
+                        continue;
+                    }
                     let id = match action {
                         ConnAction::EnterPassword => "terminal-enter-password",
                         ConnAction::Reconnect => "terminal-reconnect",

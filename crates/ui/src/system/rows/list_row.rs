@@ -36,7 +36,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, relative, rems,
+    div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::system::{MetaLine, OnClick, Tone, words};
@@ -260,9 +260,6 @@ impl RenderOnce for ListRow {
             .when_some(self.on_click, |d, f| d.cursor_pointer().on_click(move |e, w, cx| f(e, w, cx)))
             .children(self.leading)
             .map(|d| {
-                // Beside an aside the title holds its width; a very long one
-                // is still cut, so the row's end stays in the row.
-                let holds = has_aside && !two_lines;
                 let title: AnyElement = match self.editing {
                     Some(editor) => div().flex_1().min_w_0().child(editor).into_any_element(),
                     None => {
@@ -284,7 +281,6 @@ impl RenderOnce for ListRow {
                         }
                     }
                 };
-                let title = if holds { div().flex().flex_shrink_0().max_w(relative(0.7)).child(title).into_any_element() } else { title };
                 // The tag stands against the title, on the title's own line.
                 match summary {
                     Some(summary) => {
@@ -299,9 +295,26 @@ impl RenderOnce for ListRow {
                 }
             })
             .when(!two_lines, |d| d.child(meta))
-            // What doesn't fit wraps to a line that is not shown.
+            // The aside takes only what the title leaves (its own width
+            // counts for nothing): what doesn't fit wraps to a line that is
+            // not shown, the first word too, after the empty one ahead of it.
             .when(has_aside && !two_lines, |d| {
-                d.child(h_flex().flex_1().min_w_0().h(rems(1.2)).flex_wrap().justify_end().items_center().gap_x_2().overflow_hidden().children(self.aside))
+                d.child(
+                    h_flex()
+                        .id(SharedString::from(format!("{}-aside", self.id)))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .h(rems(1.2))
+                        .flex_wrap()
+                        .content_start()
+                        .justify_end()
+                        .items_center()
+                        .gap_x_2()
+                        .overflow_hidden()
+                        .child(div().w_0().h(rems(1.2)))
+                        .children(self.aside),
+                )
             })
             // Two lines already take all the room up to the trailing content.
             .when(has_trailing && !has_aside && !two_lines, |d| d.child(div().flex_1()))
@@ -425,24 +438,27 @@ mod tests {
             let (title, env, end) = (window.find("tight-title").bounds(), window.find("tight-env").bounds(), window.find("tight-end").bounds());
             assert!(title.size.width >= px(60.), "the name is there: {title:?}");
             assert!(env.left() >= title.right() && end.right() <= row.right() + px(0.5), "{env:?} {end:?} in {row:?}");
-            let tabs = window.find("tight-tabs").bounds();
-            assert!(tabs.top() >= row.bottom() - px(0.5) || tabs.left() >= env.right(), "whole or not shown: {tabs:?}");
+            let (tabs, aside) = (window.find("tight-tabs").bounds(), window.find("tight-aside").bounds());
+            let hidden = tabs.top() >= aside.bottom() - px(0.5);
+            assert!(hidden || (tabs.left() >= aside.left() - px(0.5) && tabs.right() <= aside.right() + px(0.5)), "whole or not shown: {tabs:?} in {aside:?}");
         });
     }
 
     #[gpui_kit::test]
     fn a_summarys_button_takes_no_room_from_the_title(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
-            div()
+            let asks = "bastion.example.com is new: do you trust it?";
+            gpui_kit::component::v_flex()
                 .w(px(220.))
-                .child(ListRow::new("ask", "shop-production").summary(Tone::Warning, "bastion.example.com is new: do you trust it?").summary_action(words("Answer…").id("ask-answer")))
+                .child(ListRow::new("ask", "shop-production").summary(Tone::Warning, asks).summary_action(words("Answer…").id("ask-answer")))
+                .child(ListRow::new("plain", "shop-production").summary(Tone::Warning, asks))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
             let (title, summary, answer) = (window.find("ask-title").bounds(), window.find("ask-summary").bounds(), window.find("ask-answer").bounds());
             assert!(answer.top() >= title.bottom() - px(0.5), "on the second line: {answer:?} {title:?}");
             assert!(summary.right() <= answer.left(), "{summary:?} {answer:?}");
-            assert!(title.right() >= answer.left(), "the title has the row's width: {title:?}");
+            assert_eq!(title.size.width, window.find("plain-title").bounds().size.width, "the button took nothing from the title");
         });
     }
 

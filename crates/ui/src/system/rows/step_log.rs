@@ -332,14 +332,17 @@ fn beneath(id: &str, help: SharedString, said: Option<(SharedString, SharedStrin
             .child(words(format!("{who}:")).id(part("said-by")).flex_none().text_xs().text_color(theme.muted_foreground))
             .child(words(message).id(part("said")).min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground))
     });
-    let help = h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_3()
-        .items_start()
-        .child(words(help).id(part("help")).flex_1().min_w_0().line_clamp(2).text_xs().text_color(theme.foreground))
-        .children(fix);
-    v_flex().w_full().pl(rems(1.375)).child(help).children(said).into_any_element()
+    // With nothing to say and nothing to press, no line for it.
+    let help = (!help.is_empty() || fix.is_some()).then(|| {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .items_start()
+            .child(words(help).id(part("help")).flex_1().min_w_0().line_clamp(2).text_xs().text_color(theme.foreground))
+            .children(fix)
+    });
+    v_flex().w_full().pl(rems(1.375)).children(help).children(said).into_any_element()
 }
 
 impl RenderOnce for StepLog {

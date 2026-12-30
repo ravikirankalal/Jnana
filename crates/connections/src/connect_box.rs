@@ -13,7 +13,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    App, ClipboardItem, Context, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, rems,
 };
 use jnana_db::{SshStep, SshStepState};
@@ -26,6 +26,24 @@ use crate::dialog::tunnel::{details, scrub};
 use crate::ssh_asks::SshAsks;
 use crate::{Asked, ConnStatus, ConnectionRegistry};
 
+/// The failures whose box was put away.
+#[derive(Default)]
+struct PutAway(HashSet<Uuid>);
+
+impl Global for PutAway {}
+
+fn put_away(id: Uuid, cx: &App) -> bool {
+    cx.try_global::<PutAway>().is_some_and(|put| put.0.contains(&id))
+}
+
+/// Whether the box stands for `id`'s failed connect, with its own Try again:
+/// the other places that offer one give way while it does.
+pub fn connect_box_up(id: Uuid, cx: &App) -> bool {
+    let Some(registry) = ConnectionRegistry::try_global(cx) else { return false };
+    let registry = registry.read(cx);
+    matches!(registry.status(id), ConnStatus::Failed(_)) && registry.connect_steps(id).is_some_and(|steps| !steps.is_empty()) && !put_away(id, cx)
+}
+
 pub struct ConnectBox {
     /// The connection whose tabs are in front.
     front: Option<Uuid>,
@@ -33,8 +51,6 @@ pub struct ConnectBox {
     program_since: Option<(Uuid, Instant)>,
     /// Draws again each second while one does.
     clock: Option<Task<()>>,
-    /// Failures whose box was put away.
-    hidden: HashSet<Uuid>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,13 +59,19 @@ impl ConnectBox {
         let registry = ConnectionRegistry::global(cx);
         let mut subscriptions = vec![cx.observe(&registry, |this: &mut Self, registry, cx| {
             // A new connect is shown again.
-            this.hidden.retain(|id| registry.read(cx).status(*id) != ConnStatus::Connecting);
+            let again: Vec<Uuid> = cx
+                .try_global::<PutAway>()
+                .map(|put| put.0.iter().copied().filter(|id| registry.read(cx).status(*id) == ConnStatus::Connecting).collect())
+                .unwrap_or_default();
+            for id in again {
+                cx.default_global::<PutAway>().0.remove(&id);
+            }
             cx.notify();
         })];
         if let Some(asks) = SshAsks::try_global(cx) {
             subscriptions.push(cx.observe(&asks, |_, _, cx| cx.notify()));
         }
-        Self { front: None, program_since: None, clock: None, hidden: HashSet::new(), _subscriptions: subscriptions }
+        Self { front: None, program_since: None, clock: None, _subscriptions: subscriptions }
     }
 
     /// The connection in front, said by the window as it draws (it draws the
@@ -100,7 +122,7 @@ impl Render for ConnectBox {
             _ => return none(),
         };
         let Some(mut steps) = registry.connect_steps(id).filter(|s| !s.is_empty()).map(<[SshStep]>::to_vec) else { return none() };
-        if !running && self.hidden.contains(&id) {
+        if !running && put_away(id, cx) {
             return none();
         }
         let profile = registry.profile(id).cloned();
@@ -148,9 +170,11 @@ impl Render for ConnectBox {
             head.child(Button::new("connect-box-copy").ghost().xsmall().label("Copy details").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }))
-            .child(IconButton::in_bar("connect-box-hide", AppIcon::Expanded, "Hide steps").on_click(cx.listener(move |this, _, _, cx| {
-                this.hidden.insert(id);
+            .child(IconButton::in_bar("connect-box-hide", AppIcon::Expanded, "Hide steps").on_click(cx.listener(move |_, _, window, cx| {
+                cx.default_global::<PutAway>().0.insert(id);
                 cx.notify();
+                // The other places offer their Try again once more.
+                window.refresh();
             })))
         };
         div()
@@ -245,9 +269,13 @@ mod tests {
         look(cx, window, |window, _| {
             assert_eq!(window.find("connect-box-title").label(), Some("Couldn’t connect"));
             assert!(window.find("connect-box-steps-0").label().is_some_and(|l| l.starts_with("Run cloudflared, failed")));
-            assert_eq!(window.find("connect-box-steps-0-said").label(), Some("login expired"));
+            assert!(window.try_find("connect-box-steps-0-said").is_some(), "the program's words stand under it");
             assert!(window.try_find("connect-box-steps-0-fix").is_some(), "Try again");
         });
+        // What they are is read where it can be: in what Copy details takes.
+        look(cx, window, |window, cx| window.click("connect-box-copy", cx));
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())).unwrap_or_default();
+        assert!(copied.contains("login expired"), "{copied}");
         look(cx, window, |window, cx| window.click("connect-box-hide", cx));
         look(cx, window, |window, _| assert!(window.try_find("connect-box").is_none(), "put away"));
     }

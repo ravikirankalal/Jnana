@@ -260,6 +260,7 @@ impl Workspace {
                 } else if let Some((word, text, actions)) = told {
                     // Run 12e: after the user's Esc on an open, Retry.
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
+                    let actions = self.without_box_retry(id, actions, cx);
                     bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
@@ -413,6 +414,7 @@ impl Workspace {
                     let word = if state == ConnState::Idle && self.waits_for_click(id, cx) { ConnWord::WaitingForConnect } else { word };
                     let text = if word == ConnWord::WaitingForConnect { word.label().to_string() } else { text };
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
+                    let actions = self.without_box_retry(id, actions, cx);
                     bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);

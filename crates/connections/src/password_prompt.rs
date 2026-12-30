@@ -56,11 +56,12 @@ pub fn enter_password_or(id: Uuid, window: &mut Window, cx: &mut App, closed: im
 /// database: then there is no database password to ask for, and connecting
 /// again asks the tunnel's own question.
 pub fn refused_by_tunnel(id: Uuid, cx: &App) -> bool {
-    if ProfileStore::global(cx).read(cx).profile(id).is_none_or(|p| p.ssh.is_none()) {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    if registry.failed_by(id) != jnana_db::Speaker::Ssh {
         return false;
     }
-    let crate::ConnStatus::Failed(error) = ConnectionRegistry::global(cx).read(cx).status(id) else { return false };
-    // The tunnel's titles; no database says these.
+    let crate::ConnStatus::Failed(error) = registry.status(id) else { return false };
+    // Of what the tunnel says, what a secret answers.
     ["refused the sign-in", "asks for more than Jnana", "passphrase for the key"].iter().any(|words| error.contains(words))
 }
 

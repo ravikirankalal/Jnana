@@ -202,10 +202,13 @@ impl SshCard {
     /// The words of the box: where the secret will go.
     fn keeps_words(&self, cx: &App) -> &'static str {
         let server = self.waiting.question.server();
-        let saved = ProfileStore::global(cx).read(cx).profile(self.waiting.profile).and_then(|p| p.ssh.as_ref()).is_some_and(|ssh| {
-            ssh.hops().get(server.hop).is_some_and(|hop| hop.host == server.host && hop.port == server.port)
-        });
-        if saved { "Save in the keychain" } else { "Keep it, and save it with the connection" }
+        let Some(profile) = ProfileStore::global(cx).read(cx).profile(self.waiting.profile) else {
+            return "Keep it, and save it with the connection";
+        };
+        // A saved connection's own hop goes to the keychain; a server it
+        // only reaches by the way has nothing more to be saved with.
+        let own = profile.ssh.as_ref().is_some_and(|ssh| ssh.hops().get(server.hop).is_some_and(|hop| hop.host == server.host && hop.port == server.port));
+        if own { "Save in the keychain" } else { "Keep it" }
     }
 
     /// Ignores every answer until no key has come for a moment, so that what

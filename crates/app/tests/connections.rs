@@ -761,6 +761,36 @@ fn every_connection_button_can_be_pressed(cx: &mut TestAppContext) {
     }
 }
 
+/// After a tunnel's failure the box has the one Try again, and the Database
+/// panel blames the SSH host, not the database's server.
+#[gpui_kit::test]
+fn a_failed_tunnel_has_one_try_again_and_blames_its_own_host(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.fail_for_test(id, "bastion.example.com refused the sign-in. Check the user and the key or password for this host.", std::time::SystemTime::now(), cx);
+            r.set_failed_by_for_test(id, jnana_db::Speaker::Ssh, cx);
+            let state = jnana_db::SshStepState::Failed { detail: "Password refused".into(), help: String::new(), said: None, ms: 4 };
+            r.set_connect_steps_for_test(id, vec![jnana_db::SshStep { label: "SSH app@bastion.example.com:22".into(), state }], cx);
+        })
+    });
+    ui.press(cx, "secondary-shift-d");
+    let others = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| (shown(w, "explorer-retry-connect"), shown(w, "connection-header-action-1"), shown(w, "status-action-1")))
+    };
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("explorer-connect-cause").label(), Some("bastion.example.com refused the sign-in."));
+        assert!(shown(w, "connect-box-steps-0-fix"), "the box's Try again");
+        assert!(shown(w, "explorer-enter-password"), "asks the tunnel's question");
+    });
+    assert_eq!(others(&ui, cx), (false, false, false), "the other places give way");
+    ui.click(cx, "connect-box-hide");
+    let (panel, header, _) = others(&ui, cx);
+    assert!(panel && header, "put away, they offer it again");
+}
+
 /// With two buttons to offer, line 2's words keep a line of their own, and
 /// both stay inside the header.
 #[gpui_kit::test]
@@ -810,8 +840,11 @@ fn line_2_shows_your_transaction_without_a_pause_mark(cx: &mut TestAppContext) {
     assert!(!agent, "no agent on your transaction");
     ui.look(cx, |w, _| assert!(w.within("connection-header-txn").try_find("state-mark-uncommitted").is_some(), "the ring"));
     ui.look(cx, |w, _| {
-        let (header, said) = (w.find("connection-header").bounds(), w.find("connection-header-txn-words").bounds());
-        assert!(said.right() <= header.right(), "the time and the writes stay whole: {said:?} in {header:?}");
+        let dot = w.find("connection-header-dot").bounds();
+        for part in ["connection-header-txn-time", "connection-header-txn-writes"] {
+            let said = w.find(part).bounds();
+            assert!(said.right() <= dot.left(), "whole and clear of the dot: {part} {said:?}, dot {dot:?}");
+        }
     });
     // Another tab in front; the click brings the transaction's tab back.
     ui.press(cx, "secondary-t");
@@ -866,8 +899,12 @@ fn a_waiting_ssh_question_is_offered_where_the_connection_is(cx: &mut TestAppCon
     });
     // The palette's row: ↵ answers it, and the card opens then.
     ui.press(cx, "secondary-n");
-    ui.type_text(cx, "shop");
-    ui.look(cx, |w, _| assert!(w.find("palette-primary").label().is_some_and(|l| l.contains("Answer…")), "the palette"));
+    // The whole name: the tests share saved connections, others say "shop".
+    ui.type_text(cx, PROFILE_NAME);
+    ui.look(cx, |w, _| {
+        let primary = w.find("palette-primary").label().map(str::to_string);
+        assert!(primary.as_deref().is_some_and(|l| l.contains("Answer…")), "the palette: {primary:?}");
+    });
     ui.press(cx, "enter");
     ui.look(cx, |w, _| assert!(shown(w, "ssh-card") && !shown(w, "command")));
 }

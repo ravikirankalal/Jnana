@@ -95,6 +95,13 @@ pub(crate) fn cause(trouble: Trouble, engine: jnana_db::Engine, target: Option<(
     }
 }
 
+/// The first sentence of an error Jnana worded itself (a tunnel's title:
+/// "bastion.example.com refused the sign-in.").
+pub(crate) fn first_sentence(error: &str) -> String {
+    let line = error.lines().next().unwrap_or_default();
+    line.split_inclusive(". ").next().unwrap_or(line).trim_end().to_string()
+}
+
 /// "Connection refused, tried 10:07 and 10:08"; the times as "HH:MM",
 /// oldest first (the last two).
 pub(crate) fn tried_line(detail: &str, times: &[String]) -> String {

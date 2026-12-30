@@ -933,7 +933,12 @@ impl Explorer {
         let trouble = failure::trouble_of(&error);
         let profile = self.connections.read(cx).profile(id).cloned();
         let target = profile.as_ref().and_then(|p| p.reach_target());
+        // The SSH tunnel's failure is its host's: never blamed on the database.
+        let by_ssh = self.connections.read(cx).failed_by(id) == jnana_db::Speaker::Ssh;
         let cause = profile.as_ref().map(|p| {
+            if by_ssh {
+                return failure::first_sentence(&error);
+            }
             failure::cause(trouble, p.engine, target.as_ref().map(|(h, port)| (h.as_str(), *port)), &p.user)
         });
         // What the system said, in plain words: the last check's when it
@@ -953,7 +958,10 @@ impl Explorer {
         let times: Vec<String> = times.into_iter().map(jnana_ui::status::clock).collect();
         let tried = failure::tried_line(&detail, &times);
         let conns = self.connections.clone();
-        let section = (trouble == failure::Trouble::PasswordRefused).then_some(jnana_connections::Section::Password);
+        // Enter password… asks the database's, or, for the tunnel, its own
+        // question (`password_prompt`); Edit opens the page at fault.
+        let section = (trouble == failure::Trouble::PasswordRefused)
+            .then_some(if by_ssh { jnana_connections::Section::Ssh } else { jnana_connections::Section::Password });
         let tip = error.clone();
         v_flex()
             .px_2()
@@ -964,7 +972,17 @@ impl Explorer {
                 v_flex()
                     .gap_1()
                     // As an ErrorNote reads: what, why, then the buttons.
-                    .children(cause.map(|c| div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.danger).child(c)))
+                    .children(cause.map(|c| {
+                        div()
+                            .id("explorer-connect-cause")
+                            .test_support()
+                            .role(gpui_kit::Role::Label)
+                            .aria_label(SharedString::from(c.clone()))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.danger)
+                            .child(c)
+                    }))
                     .child(
                         div()
                             .id("explorer-connect-error")
@@ -980,13 +998,16 @@ impl Explorer {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(
-                        Button::new("explorer-retry-connect")
-                            .outline()
-                            .xsmall()
-                            .label("Try again")
-                            .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByPerson, cx))),
-                    )
+                    // It gives way to the box's, over the tabs.
+                    .when(!jnana_connections::connect_box_up(id, cx), |row| {
+                        row.child(
+                            Button::new("explorer-retry-connect")
+                                .outline()
+                                .xsmall()
+                                .label("Try again")
+                                .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByPerson, cx))),
+                        )
+                    })
                     .when(section.is_some(), |row| {
                         row.child(
                             Button::new("explorer-enter-password")
