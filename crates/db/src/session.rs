@@ -104,6 +104,9 @@ pub enum Input {
     /// The COMMIT just finished failed and nobody can say whether the server
     /// committed: the open transaction ends with its outcome unknown.
     CommitUnknown { statement: String },
+    /// After the statement just finished the server has no transaction open
+    /// and doesn't say how it ended.
+    EndedUnseen,
     /// The statement just finished commits by itself and failed after it had
     /// committed what was open (MySQL, MariaDB).
     CommittedBefore,
@@ -508,6 +511,7 @@ impl SessionCore {
                     self.end_txn(end, &mut out);
                 }
             }
+            Input::EndedUnseen => self.end_unseen(&mut out),
             Input::CommitUnknown { statement } => {
                 if self.txn.is_some() {
                     self.end_with_session(Some(statement), &SessionEnd::UnknownCommit, &mut out);
@@ -784,7 +788,9 @@ impl SessionCore {
                 }
                 let id = t.id;
                 if before == Some(id) {
-                    self.end_txn(TxnEnd::Commit, out);
+                    // Nothing Jnana read says it committed: a statement the
+                    // server commits by itself has ended it already.
+                    self.end_unseen(out);
                 } else {
                     out.retain(|o| !matches!(o, Output::Event(SessionEvent::TxnOpened(x)) if *x == id));
                     self.savepoints.clear();
@@ -830,6 +836,18 @@ impl SessionCore {
     /// ROLLBACK), rolled back by the server.
     fn commit_end(&self) -> TxnEnd {
         if self.txn.as_ref().is_some_and(|t| t.writes.aborted) { TxnEnd::Rollback(RollbackCause::Server) } else { TxnEnd::Commit }
+    }
+
+    /// Takes the open transaction out as ended no one can say how.
+    fn end_unseen(&mut self, out: &mut Vec<Output>) {
+        let Some(t) = self.txn.take() else { return };
+        self.savepoints.clear();
+        self.rewound_empty = None;
+        if self.ending == Some(t.id) {
+            self.ending = None;
+        }
+        self.pending_ddl.clear();
+        out.push(Output::Event(SessionEvent::TxnEndedUnseen(LostTxn::of(&t))));
     }
 
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
@@ -1202,7 +1220,7 @@ mod tests {
         assert!(matches!(opened.as_slice(), [SessionEvent::TxnOpened(id)] if *id == t.id), "{opened:?}");
         assert_eq!((t.writes.len(), t.uncounted()), (1, false), "the block itself is counted");
         let e = h.checked("BEGIN COMMIT; END;", engine, true, 0, ServerTxn::None);
-        assert_eq!(e, [SessionEvent::TxnCommitted(t.id)]);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnEndedUnseen(u)] if u.id == t.id), "never told as committed: {e:?}");
         assert!(h.core.snapshot().txn.is_none(), "the server's closed wins over 2 counted writes");
     }
 
@@ -1240,17 +1258,18 @@ mod tests {
     }
 
     #[test]
-    fn a_real_server_side_commit_still_ends_a_begun_transaction() {
+    fn a_procedure_that_ends_a_begun_transaction_leaves_it_unknown() {
         // MySQL: Jnana's START TRANSACTION, a counted write, then a
-        // procedure that commits inside: the server has no transaction any
-        // more, and the 14n rule reports it committed.
+        // procedure that commits or rolls back inside: the server has no
+        // transaction any more and doesn't say how it ended.
         let engine = Engine::MySql;
         let mut h = Harness::new();
         h.checked_from(Origin::Internal, "START TRANSACTION", engine, true, 0, ServerTxn::None);
         let t = h.txn();
         assert_eq!(t.opened_by, TxnOrigin::Confirming);
         h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
-        assert_eq!(h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+        let e = h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnEndedUnseen(u)] if u.id == t.id), "{e:?}");
         assert!(h.core.snapshot().txn.is_none());
     }
 
@@ -1338,7 +1357,8 @@ mod tests {
         let t = h.txn();
         h.checked("SELECT log_visit()", engine, true, 0, ServerTxn::Open { wrote: true });
         assert!(h.txn().uncounted());
-        assert_eq!(h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+        let e = h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnEndedUnseen(u)] if u.id == t.id), "{e:?}");
     }
 
     #[test]

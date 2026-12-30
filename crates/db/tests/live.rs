@@ -5239,6 +5239,65 @@ fn live_a_late_cancel_never_loses_a_commit_silently() {
     });
 }
 
+/// A procedure that ends the transaction inside itself leaves it unknown:
+/// neither committed nor rolled back is ever said of it. One that does
+/// neither leaves it open.
+async fn a_procedure_that_ends_it_is_never_told_how(engine: Engine) {
+    let what = engine.label();
+    let conn = connected(engine).await;
+    let call = |name: &str| match engine {
+        Engine::Oracle => format!("BEGIN {name}; END;"),
+        _ => format!("CALL {name}()"),
+    };
+    for sql in ["DROP PROCEDURE jnana_rb", "DROP PROCEDURE jnana_cm", "DROP PROCEDURE jnana_no", "DROP TABLE jnana_inside"] {
+        apply(&conn, sql).await;
+    }
+    done(&conn, "CREATE TABLE jnana_inside (id int)").await;
+    for (name, body) in [("jnana_rb", "ROLLBACK"), ("jnana_cm", "COMMIT"), ("jnana_no", "NULL")] {
+        let sql = match engine {
+            Engine::Oracle => format!("CREATE PROCEDURE {name} IS BEGIN {body}; END;"),
+            _ => format!("CREATE PROCEDURE {name}() BEGIN {}; END", if body == "NULL" { "SELECT 1" } else { body }),
+        };
+        done(&conn, &sql).await;
+    }
+    for name in ["jnana_rb", "jnana_cm", "jnana_no"] {
+        script(&conn, "INSERT INTO jnana_inside VALUES (1)", 0).await;
+        let open = conn.snapshot().txn.expect("the insert waits for Commit").id;
+        let mut events = conn.events();
+        let got = script(&conn, &call(name), 10).await;
+        let seen = typed(&drain(&mut events));
+        assert!(
+            !seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(_) | SessionEvent::TxnRolledBack { .. })),
+            "{what} {name}: {seen:?}"
+        );
+        if name == "jnana_no" {
+            assert_eq!(conn.snapshot().txn.map(|t| t.id), Some(open), "{what}: still open");
+            step("roll back", conn.rollback(open)).await.expect("rollback");
+            continue;
+        }
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnEndedUnseen(t) if t.id == open)), "{what} {name}: {seen:?}");
+        assert!(got.iter().any(|r| r.note.as_deref().is_some_and(|n| n.contains("unknown"))), "{what} {name}: {got:?}");
+        assert!(conn.snapshot().txn.is_none(), "{what} {name}");
+    }
+    for sql in ["DROP PROCEDURE jnana_rb", "DROP PROCEDURE jnana_cm", "DROP PROCEDURE jnana_no", "DROP TABLE jnana_inside"] {
+        done(&conn, sql).await;
+    }
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_a_transaction_a_procedure_ended_is_unknown() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        a_procedure_that_ends_it_is_never_told_how(Engine::MySql).await;
+        if oracle_up() {
+            a_procedure_that_ends_it_is_never_told_how(Engine::Oracle).await;
+        }
+    });
+}
+
 #[test]
 fn live_lock_waits_name_the_blocker() {
     if !enabled() {

@@ -122,9 +122,10 @@ impl Shared {
         target: &control::Target,
         tracer: &Tracer,
         still: &(dyn Fn() -> bool + Send + Sync),
+        sending: &tokio::sync::RwLock<()>,
     ) -> Result<(), control::CancelError> {
         let to = self.lane_target();
-        let r = self.control.cancel(target, &to, tracer, still).await;
+        let r = self.control.cancel(target, &to, tracer, still, sending).await;
         let path = self.control.path();
         let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.pool_limit() };
         self.set_capabilities(caps);
@@ -149,7 +150,8 @@ impl Shared {
     /// An early-stopped fetch's cancel (errors are logged by the lane).
     pub(crate) async fn cancel_target(&self, target: &control::Target, tracer: &Tracer) {
         // Awaited inside the fetch it stops: that statement is still the one.
-        let _ = self.cancel_with(target, tracer, &|| true).await;
+        // Sent while its statement is still being answered: nothing waits.
+        let _ = self.cancel_with(target, tracer, &|| true, &tokio::sync::RwLock::new(())).await;
     }
 
     /// Records a user statement's run in History (queued; written in the

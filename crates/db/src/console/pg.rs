@@ -312,11 +312,10 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
 }
 
 fn sql(_c: &Console, text: String, expanded: bool, output: Option<std::path::PathBuf>) -> Step {
-    let up = scan::squash_upper(&text);
-    if up.starts_with("COPY ") && (up.contains(" FROM STDIN") || up.contains(" TO STDOUT")) {
+    if crate::gate::needs_copy_protocol(&text) {
         return Step::Refused {
             command: "COPY".into(),
-            why: "COPY … FROM STDIN and TO STDOUT need psql's copy protocol, which this terminal doesn't use.".into(),
+            why: crate::gate::COPY_PROTOCOL.into(),
             instead: "Use \\copy instead: \\copy t from 'data.csv' csv header".into(),
         };
     }

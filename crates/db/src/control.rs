@@ -437,6 +437,7 @@ impl ControlLane {
         to: &LaneTarget,
         tracer: &Tracer,
         still: &(dyn Fn() -> bool + Send + Sync),
+        sending: &tokio::sync::RwLock<()>,
     ) -> Result<Sent, CancelError> {
         let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let mut reopened = false;
@@ -513,7 +514,10 @@ impl ControlLane {
         let mut tries = 0u32;
         let (r, dead) = loop {
             // Asked before every try: a cancel names only its session, and
-            // would stop the next statement.
+            // would stop the next statement. Read-locked from the asking to
+            // the answer, and no longer: the statement's own answer waits for
+            // a request on its way, never for a connection being opened.
+            let _on_its_way = sending.read().await;
             if !still() {
                 if tries > 0 {
                     let ended = format!("the statement ended before the server took it ({tries} tries)");

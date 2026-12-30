@@ -161,6 +161,9 @@ impl Reason {
 /// Why a run is refused (nothing of it is sent).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefuseReason {
+    /// PostgreSQL's `COPY … FROM STDIN` or `TO STDOUT`, which needs a
+    /// protocol Jnana doesn't speak: the server would wait for data.
+    CopyProtocol,
     /// A write or DDL on a read-only connection.
     ReadOnly,
     /// It would turn the server's read-only mode off (read-only connection).
@@ -409,6 +412,7 @@ pub fn session_lost_message(name: &str) -> String {
 
 fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
     let message = match &reason {
+        RefuseReason::CopyProtocol => format!("{COPY_PROTOCOL} Use \\copy in a terminal instead: \\copy t from 'data.csv' csv header"),
         RefuseReason::ReadOnly => safety::read_only_message(name),
         RefuseReason::ReadOnlySwitch => read_only_switch_message(name),
         RefuseReason::AutocommitSwitch => autocommit_switch_message(name),
@@ -492,6 +496,18 @@ pub fn evaluate(
     if reasons.is_empty() { Verdict::Allow } else { Verdict::Confirm(reasons) }
 }
 
+/// Said of a `COPY` that would need psql's copy protocol.
+pub(crate) const COPY_PROTOCOL: &str = "COPY … FROM STDIN and TO STDOUT need psql's copy protocol, which this terminal doesn't use.";
+
+/// Whether `stmt` is a `COPY … FROM STDIN` or `COPY … TO STDOUT`.
+pub(crate) fn needs_copy_protocol(stmt: &str) -> bool {
+    if crate::sql::leading_keywords(stmt, 1).first().is_none_or(|w| w != "COPY") {
+        return false;
+    }
+    let text = stmt.to_ascii_uppercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    [" FROM STDIN", " TO STDOUT"].iter().any(|words| text.contains(words))
+}
+
 /// The refusal for one statement now, if any (also re-checked by `exec`
 /// right before the statement is sent, as defence in depth).
 pub fn refusal_for(
@@ -506,6 +522,9 @@ pub fn refusal_for(
         return None;
     }
     let refuse = |reason| Some(refusal(reason, stmt, connection_name));
+    if engine == Engine::Postgres && needs_copy_protocol(stmt) {
+        return refuse(RefuseReason::CopyProtocol);
+    }
     let class = safety::classify(stmt, engine);
     if mode.read_only {
         let writes = match source {
@@ -1294,6 +1313,12 @@ mod tests {
         for typo in ["SELEC 1", "selcet * from t", "UPDTE t SET v = 1", "DELTE FROM t", "INSRT INTO t VALUES (1)", "-- x\nSELECTT 1"] {
             assert_eq!(guard_class(typo, StatementClass::Write), StatementClass::Read, "{typo}");
         }
+        // COPY over psql's protocol never reaches the server, from a tab or
+        // an agent; one to or from a file does.
+        for copy in ["COPY t FROM STDIN", "-- x\ncopy (select 1)  to   stdout"] {
+            assert!(matches!(eval(PLAIN, Postgres, Source::Typed, copy), Verdict::Refuse(r) if r.reason == RefuseReason::CopyProtocol), "{copy}");
+        }
+        assert!(!matches!(eval(PLAIN, Postgres, Source::Typed, "COPY t FROM '/tmp/t.csv'"), Verdict::Refuse(_)));
         for not_typo in ["UPDATE t SET v = 1", "VACUUM t", "COPY t FROM STDIN", "REFRESH MATERIALIZED VIEW v", "FOO 1", "SET x = 1"] {
             assert_eq!(guard_class(not_typo, StatementClass::Write), StatementClass::Write, "{not_typo}");
         }

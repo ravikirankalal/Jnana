@@ -61,7 +61,9 @@ pub enum TxnEnding {
     /// (db's `TxnOutcomeUnknown`): it may or may not have committed. Never
     /// shown or told as committed or as rolled back; `statements` and
     /// `rows_changed` are what it held, of unknown fate, never "lost".
-    Unknown { txn: TxnId, statements: usize, rows_changed: u64 },
+    /// `inside`: a statement ended it itself (a procedure or block), and the
+    /// server doesn't say how (db's `TxnEndedUnseen`).
+    Unknown { txn: TxnId, statements: usize, rows_changed: u64, inside: bool },
 }
 
 impl TxnEnding {
@@ -322,7 +324,14 @@ impl Projection {
                 changes.txn(session);
                 changes.typed.push((
                     session,
-                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed }),
+                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed, inside: false }),
+                ));
+            }
+            SessionEvent::TxnEndedUnseen(txn) => {
+                changes.txn(session);
+                changes.typed.push((
+                    session,
+                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed, inside: true }),
                 ));
             }
             SessionEvent::DdlExecuted { .. } => changes.typed.push((session, Typed::Ddl)),

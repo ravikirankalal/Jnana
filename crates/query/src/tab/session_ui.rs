@@ -884,7 +884,7 @@ impl QueryTab {
                 // listed as undone (phase 23). It does not open the panel —
                 // a commit is what the user asked for, not news that
                 // interrupts them.
-                let held = crate::txn::TxnHeld { writes: None, writers };
+                let held = crate::txn::TxnHeld { writes: None, writers, inside: false };
                 let row = super::not_sent::transaction_ended(TxnEnding::Committed, &line, &held);
                 self.add_not_sent(row, false, cx);
                 self.messages.push(Message::new(Tone::Success, line, None));
@@ -965,7 +965,10 @@ impl QueryTab {
                 self.mark_txn_ended(*txn, TxnEnding::Unknown, cx);
                 // A dropped connection, or a COMMIT the server failed without
                 // saying what became of it.
-                let title = "Whether your COMMIT was saved is unknown.";
+                let title = match held.inside {
+                    true => "Whether your changes were committed is unknown: a statement ended the transaction itself.",
+                    false => "Whether your COMMIT was saved is unknown.",
+                };
                 self.push_not_sent(super::not_sent::transaction_ended(TxnEnding::Unknown, title, &held), cx);
                 // Rows read inside it may be true and may not: the bottom
                 // line says exactly that while they are on screen.

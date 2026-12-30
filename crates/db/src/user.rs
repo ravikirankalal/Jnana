@@ -272,6 +272,7 @@ impl UserSession {
                 session::SessionEvent::TxnCommitted(_)
                     | session::SessionEvent::TxnRolledBack { .. }
                     | session::SessionEvent::TxnOutcomeUnknown { .. }
+                    | session::SessionEvent::TxnEndedUnseen(_)
                     | session::SessionEvent::SessionLost { .. }
                     | session::SessionEvent::Reconnected { .. }
                     | session::SessionEvent::ReconnectFailed { .. }
@@ -1223,6 +1224,17 @@ impl UserSession {
             let words = if aborted { COMMIT_ROLLED_BACK } else { COMMIT_ANSWERED_ROLLBACK };
             outcome = StreamOutcome::Error(words.into());
         }
+        // Strict: what was to end the transaction by committing it is done
+        // only where the server says so by name. Any other answer, or none,
+        // leaves it unknown.
+        let unconfirmed = engine == Engine::Postgres
+            && in_txn.is_some()
+            && !rolled_back_instead
+            && !matches!(outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_))
+            && committed_tag(stmt).is_some_and(|tag| !answer.tags.iter().any(|t| t == tag));
+        if unconfirmed {
+            outcome = StreamOutcome::Error("The server didn’t answer it with COMMIT.".into());
+        }
         // MySQL's SLEEP answers 1 when interrupted, with no error: a read that
         // was stopped is never told as done. (A write it was part of did
         // happen, and stays told as it is.) The server worded nothing, so the
@@ -1265,7 +1277,7 @@ impl UserSession {
         // check is bounded: a dead link that is not yet closed never holds
         // the run.
         let lost = gave_up
-            || (failed && !rolled_back_instead && !self.answers_after_failure(&backend, PING_AFTER_FAILURE, in_txn.is_some()).await);
+            || (failed && !rolled_back_instead && !unconfirmed && !self.answers_after_failure(&backend, PING_AFTER_FAILURE, in_txn.is_some()).await);
         // MySQL: the statement's warnings, read now. Any query Jnana sends
         // after it (the autocommit read, the transaction check) may replace
         // the server's list, and a failed one puts its own error there.
@@ -1357,6 +1369,7 @@ impl UserSession {
         // A COMMIT of the open transaction that failed: what became of it.
         let commit_failed = match &outcome {
             _ if rolled_back_instead => Some(CommitVerdict::RolledBack),
+            _ if unconfirmed => Some(CommitVerdict::Unknown),
             StreamOutcome::Error(e) if failed && !lost && in_txn.is_some() && is_commit_of(stmt, purpose) => {
                 Some(self.commit_verdict(e).await)
             }
@@ -1446,7 +1459,11 @@ impl UserSession {
             // about the block; only whether it wrote is asked, in a block.
             match answer.status {
                 Some(b'I') => Some(session::ServerTxn::None),
-                Some(b'E') => Some(session::ServerTxn::Aborted),
+                Some(b'E') => {
+                    // The statement was fine and its transaction isn't: said.
+                    failed_since = !failed;
+                    Some(session::ServerTxn::Aborted)
+                }
                 Some(_) if quiet && !cancelled => {
                     let asked = self.server_txn().await;
                     if backend.last_answer().status == Some(b'E') {
@@ -1548,7 +1565,10 @@ impl UserSession {
             }
             // Never told as rolled back, nor left open to be "rolled back".
             Some(Gone::Unsure | Gone::Unanswered) => {
-                self.actor.apply(session::Input::CommitUnknown { statement: stmt.trim().to_string() });
+                self.actor.apply(match gone {
+                    Some(Gone::Unsure) => session::Input::EndedUnseen,
+                    _ => session::Input::CommitUnknown { statement: stmt.trim().to_string() },
+                });
                 // It may still hold them: the next COMMIT must not save them.
                 // Not while the server is silent: nothing is closed by time.
                 if gone == Some(Gone::Unanswered)
@@ -1613,7 +1633,7 @@ impl UserSession {
                 // the server only says that none is open any more, not which.
                 (_, Some((writes, uncounted))) if (writes > 0 || uncounted) && step_ends_nothing(step) && open_after != in_txn => {
                     Some(format!(
-                        "This statement ended the open transaction ({}) with a COMMIT or ROLLBACK of its own. The server doesn't say which: check what was saved.",
+                        "This statement ended the open transaction ({}) with a COMMIT or ROLLBACK of its own. The server doesn't say which: whether those changes were committed is unknown, so check what was saved.",
                         what(writes, uncounted)
                     ))
                 }
@@ -1700,9 +1720,13 @@ impl UserSession {
     /// that didn't go (the cancel connection can't open) is said once, with
     /// the reason, and tried again for as long as the statement runs.
     /// `Some`: nothing can ever send it, so the wait is to be ended.
-    async fn timeout_cancel(&self, run: session::RunId, limit: Duration) -> Option<CancelUnavailable> {
+    async fn timeout_cancel(self: &Arc<Self>, run: session::RunId, limit: Duration) -> Option<CancelUnavailable> {
         loop {
-            let why = match self.cancel_running(run).await {
+            // On a task of its own: the statement's end aborts the watchdog,
+            // and a request on its way must still be waited for.
+            let on = self.clone();
+            let sent = crate::runtime().spawn(async move { on.cancel_running(run).await }).await;
+            let why = match sent.unwrap_or_else(|e| Err(CancelError::Failed(e.to_string()))) {
                 Ok(()) | Err(CancelError::NotRunning) => return None,
                 // A fetch is under way: the loop stops once it returns, so
                 // the connection isn't given up for want of a cancel.
@@ -2154,6 +2178,18 @@ fn diagnostics_rows(rs: &crate::ResultSet) -> Vec<(String, String, String)> {
             (cell(0), cell(1), cell(2))
         })
         .collect()
+}
+
+/// The command tag PostgreSQL answers `stmt` with when it has ended the
+/// transaction by committing it; `None` for a statement that doesn't.
+fn committed_tag(stmt: &str) -> Option<&'static str> {
+    let words = sql::leading_keywords(stmt, 2);
+    match (words.first().map(String::as_str), words.get(1).map(String::as_str)) {
+        (Some("COMMIT" | "END"), Some("PREPARED")) => None,
+        (Some("COMMIT" | "END"), _) => Some("COMMIT"),
+        (Some("PREPARE"), Some("TRANSACTION")) => Some("PREPARE TRANSACTION"),
+        _ => None,
+    }
 }
 
 /// Whether `outcome` is a MySQL or MariaDB parse error (1064): the server

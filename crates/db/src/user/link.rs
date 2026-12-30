@@ -139,9 +139,6 @@ impl UserSession {
         if let Some(u) = self.cancel_unavailable() {
             return Err(CancelError::Unavailable(u));
         }
-        // Held while it is on its way: the statement's answer waits for it
-        // before Jnana sends anything else, so it can't land on that.
-        let _on_its_way = self.cancels.read().await;
         // Never once the statement's answer is in: what runs on the server
         // then is not what was to be stopped.
         let answered = || *self.answered_run.lock() == Some(run);
@@ -149,6 +146,12 @@ impl UserSession {
             return Err(CancelError::NotRunning);
         }
         if self.shared.control.path() == CancelPath::Break {
+            // Held while it goes: the statement's answer waits for it before
+            // Jnana sends anything else.
+            let _on_its_way = self.cancels.read().await;
+            if answered() {
+                return Err(CancelError::NotRunning);
+            }
             let started = Instant::now();
             let r = control::interrupt(&self.backend()).map_err(|e| e.to_string());
             self.tracer.record(Origin::Internal, "-- cancel (break)", started, r.clone().map(|_| "cancel requested".into()));
@@ -160,7 +163,8 @@ impl UserSession {
         // Nor is it sent, or tried again, once the call it was for is over.
         let backend = self.backend();
         let between_calls = || matches!(&*backend, crate::SessionBackend::Oracle(o) if !o.is_running());
-        match self.shared.cancel_with(&target, &self.tracer, &|| self.actor.is_running(run) && !answered() && !between_calls()).await {
+        let still = || self.actor.is_running(run) && !answered() && !between_calls();
+        match self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await {
             // It ended on the way there: the fetch loop has been told.
             Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),
             result => result,

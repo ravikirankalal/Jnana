@@ -393,6 +393,17 @@ impl PgConnection {
                         // empty query string passed to an unprepared execute
                     }
 
+                    // jnana: a COPY FROM STDIN that got past the caller's
+                    // check: the server waits for data nobody will send.
+                    // Failed at once; its error and ReadyForQuery follow.
+                    BackendMessageFormat::CopyInResponse => { // jnana
+                        self.inner.stream.send(message::CopyFail::new("COPY FROM STDIN is not supported here")).await?; // jnana
+                    } // jnana
+                    // jnana: a COPY TO STDOUT's data is read and dropped.
+                    BackendMessageFormat::CopyOutResponse // jnana
+                    | BackendMessageFormat::CopyData // jnana
+                    | BackendMessageFormat::CopyDone => {} // jnana
+
                     // Message::ErrorResponse is handled in self.stream.recv()
 
                     // incomplete query execution has finished
