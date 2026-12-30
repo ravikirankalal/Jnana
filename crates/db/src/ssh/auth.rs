@@ -17,6 +17,7 @@ use russh::{MethodKind, MethodSet};
 use tokio::io::AsyncRead;
 
 use super::route::Hop;
+use crate::refused::Turn;
 use super::ask::{self, SshAnswer, SshPrompt, SshQuestion, SshSecret};
 use super::watched::Watch;
 use super::{Client, SshAuth, agent, asked_of, keys, ssh_reason};
@@ -77,6 +78,9 @@ pub(super) struct Typed {
     /// Passphrases typed for keys the SSH config names, kept for another
     /// connection of this attempt and never saved.
     pub unlocked: Vec<(PathBuf, SshSecret)>,
+    /// Held from before the typed secret is sent until its outcome is noted
+    /// (or this attempt is dropped).
+    pub turn: Option<Turn>,
 }
 
 /// Whether signing in may ask for a secret: a password or a passphrase that
@@ -151,19 +155,18 @@ fn unsent(e: russh::Error, hop: &Hop, typed: &Mutex<Typed>) -> String {
     if entered { gone(hop, typed) } else { e.to_string() }
 }
 
-/// Before the hop's typed secret is sent: the server is still there, and
-/// hasn't refused it already.
+/// Before the hop's typed secret is sent: it is this connect's turn to send
+/// it (several may have been given the same one), it hasn't been refused, and
+/// the server is still there after the wait.
 async fn may_send<S: AsyncRead + Unpin>(
     handle: &Handle<Client>,
     watch: &Watch<S>,
     hop: &Hop,
     typed: &Mutex<Typed>,
 ) -> Result<(), String> {
-    still_there(handle, watch, hop, typed)?;
-    match super::sent_to(hop).await.refused_before() {
-        Some(words) => Err(words),
-        None => Ok(()),
-    }
+    let turn = super::turn_to_send(&super::sent_to(hop).await).await?;
+    typed.lock().turn = turn;
+    still_there(handle, watch, hop, typed)
 }
 
 /// The key in `path`, which the SSH config names and wants its passphrase,

@@ -1074,6 +1074,109 @@ fn one_answer_settles_every_connect_that_waits_for_it() {
     });
 }
 
+/// Connects that start together (tabs restored after a restart) send a saved
+/// password once until it is known to work: a wrong one counts once.
+#[test]
+fn connects_that_start_together_send_a_wrong_saved_password_once() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { slow: Duration::from_millis(500), ..TestServer::default() };
+        let sent = server.passwords.clone();
+        let port = ssh_server(server).await;
+        let wrong = tunnel(port, SshAuth::Password, "stale");
+        let all = tokio::join!(refused(&wrong, &env), refused(&wrong, &env), refused(&wrong, &env), refused(&wrong, &env));
+        for said in [all.0, all.1, all.2, all.3] {
+            let said = said.expect("refused");
+            assert!(said.contains("refused the password"), "{said}");
+        }
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+
+        // One that works goes for each of them, after the first.
+        let right = tunnel(port, SshAuth::Password, "pw");
+        let all = tokio::join!(refused(&right, &env), refused(&right, &env), refused(&right, &env));
+        assert_eq!(all, (None, None, None));
+        assert_eq!(sent.load(Ordering::SeqCst), 4);
+    });
+}
+
+/// With a code after it, the password goes once too: the others are told
+/// what the first was.
+#[test]
+fn connects_that_start_together_send_a_password_before_a_code_once() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer {
+            then_prompt: true,
+            prompt: Some(("Verification code:", false)),
+            slow: Duration::from_millis(500),
+            ..TestServer::default()
+        };
+        let sent = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+        let all = tokio::join!(refused(&ssh, &env), refused(&ssh, &env), refused(&ssh, &env));
+        for said in [all.0, all.1, all.2] {
+            assert_eq!(ssh_reason(&said.expect("waits")), "Waits for you");
+        }
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// Two connects given one typed password by one card send it once; refused,
+/// both say so.
+#[test]
+fn a_typed_password_shared_by_two_connects_is_sent_once() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { slow: Duration::from_millis(500), ..TestServer::default() };
+        let sent = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "");
+        let id = Uuid::new_v4();
+        let connect = || ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
+        let answer = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            answering(id, |_| SshAnswer::Texts(vec![SshSecret::new("bad")])).await;
+        };
+        let both = async { tokio::join!(connect(), connect(), answer) };
+        let (first, second, ()) = tokio::time::timeout(Duration::from_secs(20), both).await.expect("neither left waiting");
+        for said in [first, second] {
+            let said = said.expect("refused");
+            assert!(said.contains("refused the password"), "{said}");
+        }
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// A connect that is stopped while it has the turn lets the next one go.
+#[test]
+fn a_stopped_connect_does_not_hold_the_others() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { slow: Duration::from_secs(2), ..TestServer::default() };
+        let sent = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+        let first = tokio::spawn({
+            let (ssh, env) = (ssh.clone(), env.clone());
+            async move { refused(&ssh, &env).await }
+        });
+        while sent.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(sent.load(Ordering::SeqCst), 1, "the second waits for the first");
+            first.abort();
+        };
+        let both = async { tokio::join!(refused(&ssh, &env), stop).0 };
+        let said = tokio::time::timeout(Duration::from_secs(10), both).await.expect("not held");
+        assert_eq!(said, None);
+        assert_eq!(sent.load(Ordering::SeqCst), 2);
+    });
+}
+
 /// Who nobody pressed for is told what a person is being asked, not kept
 /// waiting; the person's own connect waits its turn.
 #[test]

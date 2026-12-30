@@ -614,9 +614,42 @@ async fn sent_to(hop: &Hop) -> Sent {
     Sent::new(format!("ssh {}@{}", hop.user, host_port(&hop.host, hop.port)), how, &hop.secret)
 }
 
+/// Whether a sign-in ended with nothing said about the secret but that the
+/// user wasn't there to finish it: the person's own connect goes on to ask.
+fn unanswered(words: &str) -> bool {
+    matches!(ssh_reason(words), "Waits for you" | "Cancelled")
+}
+
+/// Whether what one sign-in was told holds for the others that wait to send
+/// the same secret.
+fn verdict(words: &str) -> bool {
+    wrong_secret(words)
+        || unanswered(words)
+        || matches!(
+            ssh_reason(words),
+            "Password refused" | "Password or code refused" | "Password expired" | "Too many keys tried"
+        )
+}
+
+/// The right to send `sent` ([`Sent::turn`]): one connect sends an unproven
+/// secret at a time, and the others send it only once it has signed in. The
+/// wait ends with the other's attempt; one nobody pressed for is told instead
+/// when a person is being asked.
+async fn turn_to_send(sent: &Sent) -> Result<Option<crate::refused::Turn>, String> {
+    let person = ask::by_person_here();
+    let waiting = sent.turn(move |words| !(person && unanswered(words)));
+    if person {
+        // The other one has limits of its own.
+        return ask::off_the_clock(waiting).await;
+    }
+    ask::unless_person_asked(ask::profile(), waiting)
+        .await
+        .unwrap_or_else(|words| Err(format!("{words}. Connect again once they have answered.")))
+}
+
 /// [`sign_in`] as one attempt: not made for what was refused, heard out even
-/// when this hop's limit passes first. One that has a secret to ask for is
-/// only remembered, by what was typed: others don't queue behind the person.
+/// when this hop's limit passes first. One that has a secret to ask for takes
+/// its turn once it has it ([`auth`]): others join the question meanwhile.
 async fn signed<S>(
     hop: &Hop,
     env: &Env,
@@ -651,12 +684,23 @@ where
             Err(e) if password_went && ssh_reason(e) == "Password or code refused" => told.doubt(),
             Err(_) => {}
         }
+        if let Err(e) = &signed
+            && verdict(e)
+        {
+            told.tell(e);
+        }
+        // The next one may go, now that the outcome is noted.
+        let turn = typed.lock().turn.take();
+        drop(turn);
         signed
     });
     if asks {
         return attempt.await;
     }
-    crate::refused::sign_in(sent, attempt).await.unwrap_or_else(Err)
+    match turn_to_send(sent).await {
+        Ok(turn) => crate::refused::heard_out(turn, attempt).await,
+        Err(words) => Err(words),
+    }
 }
 
 /// The server a question about `hop` names.

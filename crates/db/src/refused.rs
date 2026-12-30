@@ -50,7 +50,7 @@ struct Memory {
     /// Secrets in doubt: where, and the secret's own hash, however it goes.
     doubted: HashSet<(String, u64)>,
     /// Being tried for the first time; closed when that try ends.
-    trying: HashMap<Key, watch::Receiver<()>>,
+    trying: HashMap<Key, watch::Sender<Option<String>>>,
 }
 
 static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
@@ -88,6 +88,47 @@ impl Sent {
         memory.proven.insert(self.key.clone());
     }
 
+    /// The right to send this secret: nothing is sent without it while it is
+    /// unproven. `Ok(None)`: it has signed in. While another sends it, this
+    /// waits; an error is what was refused before, or what that one was told
+    /// ([`Self::tell`]) and `takes` says holds here too: nothing is sent.
+    pub(crate) async fn turn(&self, takes: impl Fn(&str) -> bool) -> Result<Option<Turn>, String> {
+        loop {
+            if let Some(words) = self.refused_before() {
+                return Err(words);
+            }
+            let mut under_way = {
+                let mut memory = MEMORY.lock();
+                if memory.proven.contains(&self.key) {
+                    return Ok(None);
+                }
+                match memory.trying.get(&self.key) {
+                    Some(other) => other.subscribe(),
+                    None => {
+                        memory.trying.insert(self.key.clone(), watch::channel(None).0);
+                        return Ok(Some(Turn { key: self.key.clone() }));
+                    }
+                }
+            };
+            // It tells, or ends and its channel closes.
+            let _ = under_way.changed().await;
+            let told = under_way.borrow().clone();
+            if let Some(words) = told
+                && takes(&words)
+            {
+                return Err(words);
+            }
+        }
+    }
+
+    /// Tells those who wait for this turn how it ended, when that holds for
+    /// them too.
+    pub(crate) fn tell(&self, words: &str) {
+        if let Some(waiting) = MEMORY.lock().trying.get(&self.key) {
+            waiting.send_replace(Some(words.to_string()));
+        }
+    }
+
     /// Refused with more than this secret given: it may be the wrong one.
     pub(crate) fn doubt(&self) {
         MEMORY.lock().doubted.insert((self.key.0.clone(), self.secret));
@@ -100,10 +141,10 @@ impl Sent {
     }
 }
 
-/// The one sign-in under way with a secret not yet proven.
-struct Turn {
+/// The one sign-in under way with a secret not yet proven. Dropped, however
+/// that sign-in ends, it lets the next one go.
+pub(crate) struct Turn {
     key: Key,
-    _ends: watch::Sender<()>,
 }
 
 impl Drop for Turn {
@@ -150,32 +191,17 @@ impl<R: Send + 'static> Drop for Attempt<R> {
 /// Runs `attempt`, which notes what the server said ([`Sent::refused`],
 /// [`Sent::accepted`]), unless what it would send was refused: then those
 /// words, with nothing sent. A secret not yet proven is tried by one caller
-/// at a time, the others waiting for its answer. A time limit that ends the
-/// wait leaves the sign-in running, so that a late refusal is still heard; a
-/// Stop ends it, sending nothing more.
+/// at a time, the others waiting for its answer ([`Sent::turn`]).
 pub(crate) async fn sign_in<R: Send + 'static>(sent: &Sent, attempt: BoxFuture<'static, R>) -> Result<R, String> {
-    let turn = loop {
-        if let Some(words) = sent.refused_before() {
-            return Err(words);
-        }
-        let mut under_way = {
-            let mut memory = MEMORY.lock();
-            if memory.proven.contains(&sent.key) {
-                break None;
-            }
-            match memory.trying.get(&sent.key) {
-                Some(other) => other.clone(),
-                None => {
-                    let (ends, ended) = watch::channel(());
-                    memory.trying.insert(sent.key.clone(), ended);
-                    break Some(Turn { key: sent.key.clone(), _ends: ends });
-                }
-            }
-        };
-        // Nothing is ever sent on it: it ends by closing.
-        let _ = under_way.changed().await;
-    };
-    Ok(Attempt { under_way: Some((attempt, turn)), limits: crate::ssh::ask::limits() }.await)
+    let turn = sent.turn(|_| true).await?;
+    Ok(heard_out(turn, attempt).await)
+}
+
+/// Runs `attempt` under `turn`. A time limit that ends the wait leaves the
+/// sign-in running, so that a late refusal is still heard; a Stop ends it,
+/// sending nothing more.
+pub(crate) async fn heard_out<R: Send + 'static>(turn: Option<Turn>, attempt: BoxFuture<'static, R>) -> R {
+    Attempt { under_way: Some((attempt, turn)), limits: crate::ssh::ask::limits() }.await
 }
 
 /// The person asked for `profile` again themselves: what was refused of its
