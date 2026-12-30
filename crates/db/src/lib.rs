@@ -120,6 +120,11 @@ pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal,
 pub use session::ManualClock;
 pub use refused::send_again;
 pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
+pub use ssh::{
+    AllowedProgram, SshAnswer, SshAnswerError, SshAnswered, SshChangedKey, SshPrompt, SshQuestion, SshSecret, SshServer, SshStep,
+    SshStepState, SshWaiting, allowed_programs, answer_ssh, by_person, dismiss_ssh, forget_program, ssh_changed_key, ssh_waiting,
+    ssh_waiting_changes, test_tunnel_live,
+};
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing};

@@ -134,8 +134,10 @@ impl UserSession {
         // One end for all of it: the lock above keeps every other session's
         // reconnect and open waiting.
         let started = Instant::now();
-        let deadline = tokio::time::Instant::now() + self.reconnect_limit();
-        let opened = tokio::time::timeout_at(deadline, async {
+        let limit = self.reconnect_limit();
+        let deadline = tokio::time::Instant::now() + limit;
+        // The limit stands still while a person answers the SSH tunnel.
+        let opened = crate::ssh::ask::within(limit, async {
             self.shared.ensure_transport(false, &progress).await?;
             let t = self.shared.transport.read().dial();
             let (backend, info) = crate::connect::open_session(&t, &self.tracer, &label, &progress).await?;
@@ -195,6 +197,8 @@ impl UserSession {
         self.confirm_applied.store(p.engine == Engine::MySql && p.engine.capabilities().confirm_commits_turns_autocommit_off && p.confirms_commits(), Ordering::Relaxed);
         self.output_enabled.store(output_on, Ordering::Relaxed);
         self.server_read_only.store(false, Ordering::Relaxed);
+        // A person's answer may have taken longer than the whole limit.
+        let deadline = deadline.max(tokio::time::Instant::now() + limits::SESSION_STEP.get());
         let read = crate::as_own(OwnKind::ServerCheck, self.refresh_current_schema());
         let answered = tokio::time::timeout_at(deadline, read).await.is_ok() && !self.read_unanswered();
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;

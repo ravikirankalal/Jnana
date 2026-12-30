@@ -739,6 +739,7 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
     let who = match &e.stage {
         Stage::Reach { .. } => "This computer said",
         Stage::Tunnel { .. } => "SSH said",
+        Stage::Program { .. } => "The program said",
         _ => "The server said",
     };
     let said = (!own).then(|| (who, e.message.clone()));

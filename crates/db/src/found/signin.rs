@@ -29,8 +29,11 @@ async fn attempt(p: &ConnectionProfile) -> SignIn {
     let mut p = p.clone();
     p.read_only = true;
     p.session_sql.clear();
-    let transport = match connect::establish_transport(&p, &|_, _| {}).await {
+    // Looking around never asks, leaves a question or takes an unknown SSH
+    // server: such a find stays untried.
+    let transport = match crate::ssh::ask::quietly(connect::establish_transport(&p, &|_, _| {})).await {
         Ok(t) => t,
+        Err(e) if e.kind == ConnectErrorKind::WaitingForUser => return SignIn::Untried,
         Err(e) => return from_error(&p, &e, None),
     };
     let dial = transport.dial();

@@ -335,6 +335,15 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
     } else if !linked(t)
         && !waiting
         && let Some(e) = t.open_error()
+        && e.contains("Connect again once they have answered.")
+    {
+        // The SSH tunnel asks the user: nothing an agent can answer.
+        answer["status"] = json!("waiting_for_user");
+        let question = jnana_db::ssh_waiting().into_iter().find(|w| w.profile == t.connection());
+        answer["message"] = json!(question.map_or_else(|| e.to_string(), |w| w.question.told()));
+    } else if !linked(t)
+        && !waiting
+        && let Some(e) = t.open_error()
     {
         // QA run 24: a connect that failed read as an ordinary answer
         // (connected false), while its step and the code run counted it

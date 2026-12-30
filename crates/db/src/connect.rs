@@ -87,6 +87,9 @@ pub enum Stage {
     /// SSH hop `hop` (0-based; jumps first, then the tunnel host), and last
     /// (`forward`) the forward from the tunnel host to the database.
     Tunnel { hop: usize, label: String, forward: bool },
+    /// The `ProxyCommand` that opens the way to the first SSH hop, named
+    /// ("cloudflared"): a step of its own before it.
+    Program { name: String },
     Tls,
     SignIn { user: String },
     /// Select the database (or service). `target` is empty for "no database".
@@ -101,6 +104,7 @@ impl Stage {
             Stage::Reach { host, port } => format!("Reach {}", host_port(host, *port)),
             Stage::Tunnel { label, forward: true, .. } => format!("Tunnel to {label}"),
             Stage::Tunnel { label, .. } => format!("SSH {label}"),
+            Stage::Program { name } => format!("Run {name}"),
             Stage::Tls => "TLS".into(),
             Stage::SignIn { user } => format!("Sign in as {user}"),
             Stage::Open { target } if target.is_empty() => "Open the server".into(),
@@ -117,6 +121,9 @@ impl Stage {
             .map(|(hop, label)| Stage::Tunnel { hop, label, forward: false })
             .collect();
         steps.push(Stage::Tunnel { hop: steps.len(), label: host_port(host, port), forward: true });
+        if let Some(name) = super::ssh::program_step(ssh) {
+            steps.insert(0, Stage::Program { name });
+        }
         steps
     }
 
@@ -126,6 +133,8 @@ impl Stage {
         match self {
             Stage::Reach { .. } => Some(REACH_TIMEOUT),
             Stage::Tunnel { .. } => Some(super::ssh::HOP_TIMEOUT),
+            // A program may have the person sign in on a page first.
+            Stage::Program { .. } => Some(super::ssh::PERSON_TIMEOUT),
             Stage::Tls => Some(TLS_TIMEOUT),
             Stage::SignIn { .. } => Some(SIGN_IN_TIMEOUT),
             Stage::Open { .. } => None,
@@ -171,6 +180,9 @@ pub enum ConnectErrorKind {
     TunnelFailed { hop: usize },
     /// A stage took too long.
     Timeout,
+    /// The SSH tunnel needs a person ([`crate::ssh_waiting`]) and none was
+    /// asked: nothing ran.
+    WaitingForUser,
     Other,
 }
 
@@ -244,6 +256,7 @@ impl ConnectError {
             ConnectErrorKind::UnknownDatabase => "Not found",
             ConnectErrorKind::TunnelFailed { .. } => super::ssh::ssh_reason(&self.message),
             ConnectErrorKind::Timeout => "Timed out",
+            ConnectErrorKind::WaitingForUser => "Waits for you",
             ConnectErrorKind::Other => "Failed",
         }
     }
@@ -599,6 +612,12 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
     ConnectError::new(sign_in, ConnectErrorKind::Other, "Couldn’t connect.", "The server’s message is below.", msg)
 }
 
+/// Whether a tunnel's failure is its program's own: it didn't open the way,
+/// or it waits to be allowed.
+fn of_program(why: &str) -> bool {
+    why.contains("The program ") || why.contains("which only the user can allow")
+}
+
 /// Runs the Reach, Tunnel and TLS stages. A failure reports the later
 /// stages (Sign in, Open) as skipped. `progress` sees each stage start and end.
 /// No secret is left in the error.
@@ -710,21 +729,34 @@ async fn transport(
                 progress(first.clone(), StageState::Running);
             }
             let last_ok = std::sync::Mutex::new(Instant::now());
-            let opened = super::ssh::open(ssh, (&p.host, p.port), |i, _, r| {
+            // A program that opens the way is a step before the hop it leads to.
+            let extra = usize::from(matches!(steps.first(), Some(Stage::Program { .. })));
+            let at_step = |hop: usize, why: &str| if extra == 1 && hop == 0 && of_program(why) { 0 } else { hop + extra };
+            let tunnelled = super::ssh::open(ssh, (&p.host, p.port), |i, _, r| {
                 let mut since = last_ok.lock().unwrap();
-                let Some(stage) = steps.get(i).cloned() else { return };
                 match r {
                     Ok((d, detail)) => {
-                        progress(stage, StageState::Done { elapsed: d, detail });
-                        if let Some(next) = steps.get(i + 1) {
+                        if extra == 1 && i == 0 {
+                            progress(steps[0].clone(), StageState::Done { elapsed: d, detail: String::new() });
+                        }
+                        if let Some(stage) = steps.get(i + extra) {
+                            progress(stage.clone(), StageState::Done { elapsed: d, detail });
+                        }
+                        if let Some(next) = steps.get(i + extra + 1) {
                             progress(next.clone(), StageState::Running);
                         }
                     }
-                    Err(why) => progress(stage, StageState::Failed { elapsed: since.elapsed(), detail: super::ssh::ssh_reason(why).into() }),
+                    Err(why) => {
+                        if let Some(stage) = steps.get(at_step(i, why)) {
+                            let failed = StageState::Failed { elapsed: since.elapsed(), detail: super::ssh::ssh_reason(why).into() };
+                            progress(stage.clone(), failed);
+                        }
+                    }
                 }
                 *since = Instant::now();
-            })
-            .await;
+            });
+            // What the tunnel asks is asked of this connection.
+            let opened = super::ssh::ask::for_profile(p.id, p.display_name().to_string(), tunnelled).await;
             match opened {
                 Ok(t) => {
                     endpoint = Endpoint { host: p.host.clone(), port: p.port, dial: Some(t.local), onward: t.onward() };
@@ -733,12 +765,19 @@ async fn transport(
                 Err((hop, msg)) => {
                     let host = hops.get(hop).map_or_else(|| ssh.host.clone(), |h| h.host.clone());
                     let database = (hop == hops.len()).then(|| host_port(&p.host, p.port));
-                    let (title, hint) = super::ssh::tunnel_trouble(&msg, &host, database.as_deref());
-                    for step in steps.iter().skip(hop + 1) {
+                    let at = at_step(hop, &msg);
+                    for step in steps.iter().skip(at + 1) {
                         progress(step.clone(), StageState::Skipped);
                     }
                     skip_rest(true);
-                    let failed = steps.get(hop).cloned().unwrap_or(Stage::Tls);
+                    let failed = steps.get(at).cloned().unwrap_or(Stage::Tls);
+                    // Not a failure of the tunnel: it waits for a person.
+                    if super::ssh::ssh_reason(&msg) == "Waits for you" {
+                        let waits = super::ssh::ssh_waiting().into_iter().find(|w| w.profile == p.id);
+                        let title = waits.map_or_else(|| "It waits for your answer".to_string(), |w| w.words());
+                        return Err(ConnectError::new(failed, ConnectErrorKind::WaitingForUser, title, msg.clone(), ""));
+                    }
+                    let (title, hint) = super::ssh::tunnel_trouble(&msg, &host, database.as_deref());
                     return Err(ConnectError::new(
                         failed,
                         ConnectErrorKind::TunnelFailed { hop },

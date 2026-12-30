@@ -28,8 +28,15 @@ pub(super) struct Hop {
     pub identities_only: bool,
     /// The agents' sockets, the one to try first first.
     pub agents: Vec<PathBuf>,
-    /// The config reaches it through a command, which isn't run.
-    pub proxy_command: bool,
+    /// The config reaches it through a program.
+    pub proxy: Option<Proxy>,
+    /// How the way led to it, as a question says it (set as it is reached).
+    pub reached: String,
+    /// The user's own known_hosts, where an agreed key is written.
+    pub record_to: Option<PathBuf>,
+    pub hash_known: bool,
+    /// `StrictHostKeyChecking accept-new` or `no`: a new key is taken.
+    pub takes_new: bool,
     /// The host as written means something only in the config.
     pub alias: bool,
     /// `~/.ssh`, where the keys ssh tries by itself are.
@@ -50,6 +57,16 @@ pub(super) struct Hop {
     pub declared: usize,
     /// Added by the config's `ProxyJump`.
     pub added: bool,
+}
+
+/// A `ProxyCommand` line, and where it stands.
+#[derive(Clone)]
+pub(super) struct Proxy {
+    pub line: String,
+    pub file: PathBuf,
+    pub at: usize,
+    /// The address is tried first: the host can show who it is there.
+    pub direct_first: bool,
 }
 
 impl Hop {
@@ -122,11 +139,17 @@ fn lead_to(
             }
         }
     }
-    // The command is never run. The direct way is tried only for a host that
-    // can show who it is.
-    resolved.proxy_command = found.proxy_jump.is_none() && found.proxy_command.is_some();
-    if resolved.proxy_command && !resolved.is_recorded() {
-        resolved.refused.get_or_insert_with(|| super::needs_its_command(&resolved.shown));
+    if found.proxy_jump.is_none() && let Some(line) = found.proxy_command.clone() {
+        if found.proxy_use_fdpass == Some(true) {
+            resolved.refused.get_or_insert_with(|| {
+                format!("The ProxyCommand of {} uses ProxyUseFdpass, which Jnana doesn’t support.", resolved.shown)
+            });
+        }
+        let (file, at) = found.proxy_command_at.clone().unwrap_or_default();
+        // Without a record nothing would tell that host from another at its
+        // address: only the program leads to it.
+        let direct_first = !resolved.alias && resolved.is_recorded();
+        resolved.proxy = Some(Proxy { line, file, at, direct_first });
     }
     out.push(resolved);
     Ok(())
@@ -202,6 +225,10 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
     } else {
         Vec::new()
     };
+    // As ssh: the first of the user's own files is the one written.
+    let record_to = known_hosts.first().cloned();
+    let says = found.strict_host_key_checking.as_deref().unwrap_or_default().to_ascii_lowercase();
+    let takes_new = matches!(says.as_str(), "no" | "off" | "false" | "accept-new");
     known_hosts.extend(env.system_known_hosts.iter().cloned());
     let revoked_keys = found.revoked_host_keys.as_ref().filter(none).and_then(|f| checked("RevokedHostKeys", f));
     let auth = match &hop.auth {
@@ -233,7 +260,11 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         identity_files: found.identity_files.iter().map(|f| path(f)).collect(),
         identities_only: found.identities_only.unwrap_or(false),
         agents,
-        proxy_command: false,
+        proxy: None,
+        reached: String::new(),
+        record_to,
+        hash_known: found.hash_known_hosts == Some(true),
+        takes_new,
         alias,
         ssh_dir: env.home.as_ref().map(|h| h.join(".ssh")),
         known_as,

@@ -1,0 +1,440 @@
+//! What an SSH tunnel asks a person, who may answer, and the desk where a
+//! question waits: a new server, the server's own prompts, a passphrase or
+//! password of Jnana's own, a program to allow. Only a person in the window
+//! answers ([`by_person`]); anything Jnana or an agent started parks the
+//! question and ends, having sent nothing more.
+//!
+//! Not here: what each answer does (`trust`, `program`, `auth`), or how it is
+//! drawn (the app).
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use tokio::sync::{oneshot, watch};
+use uuid::Uuid;
+
+/// The server a question is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshServer {
+    /// As the profile or the SSH config names it.
+    pub host: String,
+    pub port: u16,
+    /// "directly, as the first SSH host", "through jump-1.example.com, as
+    /// jump 2 of 3".
+    pub reached: String,
+    /// The profile's hop (of `SshTunnel::hops`) it is, or leads to.
+    pub hop: usize,
+}
+
+/// One of a server's own prompts, control characters stripped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshPrompt {
+    pub text: String,
+    /// What is typed may be shown.
+    pub echo: bool,
+}
+
+/// What is asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshQuestion {
+    /// A server whose key no known_hosts file has. Nothing secret has gone to
+    /// it. Answered with [`SshAnswer::Trust`], [`SshAnswer::Once`] or
+    /// [`SshAnswer::Cancel`].
+    NewServer {
+        server: SshServer,
+        /// "ED25519", "ECDSA, 256 bits", "RSA, 3072 bits".
+        key_type: String,
+        /// "SHA256:…".
+        fingerprint: String,
+        /// Where [`SshAnswer::Trust`] writes.
+        known_hosts: PathBuf,
+    },
+    /// The server's own words (keyboard-interactive), whole. Answered with
+    /// [`SshAnswer::Texts`], one per prompt. Never saved.
+    ServerAsks {
+        server: SshServer,
+        name: String,
+        instructions: String,
+        prompts: Vec<SshPrompt>,
+        /// The same prompt as the last answer's.
+        again: bool,
+    },
+    /// Jnana's own question: the passphrase of a key file. One text.
+    Passphrase {
+        server: SshServer,
+        key_file: PathBuf,
+        /// The profile's hop whose secret it would be; `None`: it can't be
+        /// saved (a jump the SSH config added).
+        save_hop: Option<usize>,
+        /// The last one didn't open the key.
+        again: bool,
+    },
+    /// Jnana's own question: a password that isn't saved. One text.
+    Password { server: SshServer, user: String, save_hop: Option<usize>, again: bool },
+    /// A `ProxyCommand` not allowed yet for this host. Answered with
+    /// [`SshAnswer::Allow`] or [`SshAnswer::Cancel`] ("Not now").
+    Program {
+        server: SshServer,
+        /// As it will run, the config's tokens expanded.
+        command: String,
+        /// Its name alone ("cloudflared"), for the step and the dialog.
+        program: String,
+        file: PathBuf,
+        line: usize,
+        /// The command allowed before, when it has changed since.
+        before: Option<String>,
+    },
+}
+
+/// A typed secret: never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SshSecret(String);
+
+impl SshSecret {
+    pub fn new(typed: impl Into<String>) -> Self {
+        Self(typed.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SshSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SshSecret(…)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshAnswer {
+    /// Trust and remember.
+    Trust,
+    /// Connect once: kept in memory until Jnana quits.
+    Once,
+    /// Allow this command for this host.
+    Allow,
+    Texts(Vec<SshSecret>),
+    /// Cancel, or "Not now".
+    Cancel,
+}
+
+/// A question that waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshWaiting {
+    pub id: u64,
+    pub profile: Uuid,
+    /// The connection's name.
+    pub connection: String,
+    pub question: SshQuestion,
+    /// A connect holds its server open for the answer. Otherwise nobody
+    /// pressed Connect, and nothing is held.
+    pub live: bool,
+    /// The server stopped waiting; only "Try again" is left.
+    pub stopped: bool,
+}
+
+impl SshWaiting {
+    /// The few words of the header, a row and a strip.
+    pub fn words(&self) -> String {
+        if self.stopped {
+            return format!("{} stopped waiting for your answer", self.question.server().host);
+        }
+        self.question.words()
+    }
+}
+
+impl SshQuestion {
+    pub fn server(&self) -> &SshServer {
+        match self {
+            Self::NewServer { server, .. }
+            | Self::ServerAsks { server, .. }
+            | Self::Passphrase { server, .. }
+            | Self::Password { server, .. }
+            | Self::Program { server, .. } => server,
+        }
+    }
+
+    pub fn words(&self) -> String {
+        let host = &self.server().host;
+        match self {
+            Self::NewServer { .. } => format!("{host} is new"),
+            Self::ServerAsks { prompts, .. } if prompts.iter().any(|p| p.text.to_lowercase().contains("code")) => {
+                format!("{host} asks for a code")
+            }
+            Self::ServerAsks { .. } => format!("{host} asks a question"),
+            Self::Passphrase { .. } => "your SSH key needs its passphrase".into(),
+            Self::Password { .. } => format!("{host} asks for a password"),
+            Self::Program { .. } => "a program needs your OK".into(),
+        }
+    }
+
+    /// What a connect nobody pressed, an agent's included, is told.
+    pub fn told(&self) -> String {
+        let host = &self.server().host;
+        let what = match self {
+            Self::NewServer { .. } => {
+                format!("{host} is an SSH server Jnana has not met before. Only the user can say, in Jnana, whether to trust it.")
+            }
+            Self::ServerAsks { .. } | Self::Password { .. } => {
+                format!("{host} asks for something only the user can give, in Jnana.")
+            }
+            Self::Passphrase { .. } => format!("The SSH key for {host} needs its passphrase, which only the user can type, in Jnana."),
+            Self::Program { program, .. } => {
+                format!("Reaching {host} runs {program}, which only the user can allow, in Jnana.")
+            }
+        };
+        format!("{what} Nothing ran. Connect again once they have answered.")
+    }
+}
+
+/// What answering did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshAnswered {
+    /// The connect that asked goes on.
+    Sent,
+    /// Nobody was holding a server open: connect again ([`by_person`]), which
+    /// uses what was agreed to, or asks afresh.
+    ConnectAgain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshAnswerError {
+    /// It was answered or withdrawn meanwhile.
+    Gone,
+    /// What was agreed to couldn't be kept (known_hosts, Jnana's settings).
+    Failed(String),
+}
+
+/// Keeps what an answer agrees to, when no connect is left to do it.
+pub(super) type Keep = Box<dyn FnOnce(&SshAnswer) -> Result<(), String> + Send>;
+
+struct Entry {
+    info: SshWaiting,
+    reply: Option<oneshot::Sender<SshAnswer>>,
+    keep: Option<Keep>,
+}
+
+#[derive(Default)]
+struct Desk {
+    next: u64,
+    waiting: Vec<Entry>,
+}
+
+static DESK: LazyLock<Mutex<Desk>> = LazyLock::new(Default::default);
+static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
+
+fn changed() {
+    CHANGES.send_modify(|n| *n += 1);
+}
+
+/// Every question that waits, oldest first.
+pub fn ssh_waiting() -> Vec<SshWaiting> {
+    DESK.lock().waiting.iter().map(|e| e.info.clone()).collect()
+}
+
+/// Fires whenever [`ssh_waiting`] would say something else.
+pub fn ssh_waiting_changes() -> watch::Receiver<u64> {
+    CHANGES.subscribe()
+}
+
+/// The person's answer to question `id`.
+pub fn answer_ssh(id: u64, answer: SshAnswer) -> Result<SshAnswered, SshAnswerError> {
+    let entry = {
+        let mut desk = DESK.lock();
+        let at = desk.waiting.iter().position(|e| e.info.id == id).ok_or(SshAnswerError::Gone)?;
+        desk.waiting.remove(at)
+    };
+    changed();
+    match entry.reply {
+        Some(reply) => reply.send(answer).map(|()| SshAnswered::Sent).map_err(|_| SshAnswerError::Gone),
+        None => {
+            if answer != SshAnswer::Cancel
+                && let Some(keep) = entry.keep
+            {
+                keep(&answer).map_err(SshAnswerError::Failed)?;
+            }
+            Ok(SshAnswered::ConnectAgain)
+        }
+    }
+}
+
+/// Takes question `id` away (the card closed on a parked one).
+pub fn dismiss_ssh(id: u64) {
+    DESK.lock().waiting.retain(|e| e.info.id != id);
+    changed();
+}
+
+/// The connection of `profile` got through: nothing of it waits any more.
+pub(crate) fn settled(profile: Uuid) {
+    let mut desk = DESK.lock();
+    let before = desk.waiting.len();
+    desk.waiting.retain(|e| e.info.profile != profile || e.reply.is_some());
+    if desk.waiting.len() != before {
+        drop(desk);
+        changed();
+    }
+}
+
+/// Who started what runs now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// A person pressed for it: ask them.
+    Person,
+    /// Jnana or an agent: the question waits.
+    Itself,
+    /// Looking around (discovery): neither ask nor wait.
+    Quiet,
+}
+
+#[derive(Clone)]
+struct Scope {
+    mode: Mode,
+    profile: (Uuid, String),
+    /// How many questions this attempt is waiting on a person for.
+    asking: Arc<AtomicUsize>,
+}
+
+tokio::task_local! {
+    static SCOPE: Scope;
+}
+
+fn scope() -> Scope {
+    SCOPE.try_with(Clone::clone).unwrap_or_else(|_| Scope { mode: Mode::Itself, profile: Default::default(), asking: Arc::default() })
+}
+
+/// Runs what a person pressed for (Connect, Reconnect, Try again, Test, Test
+/// tunnel): its SSH questions are asked of them, and its limits stand still
+/// while they answer. Wrap the future handed to the runtime.
+pub async fn by_person<F: Future>(f: F) -> F::Output {
+    SCOPE.scope(Scope { mode: Mode::Person, ..scope() }, f).await
+}
+
+/// Runs what may neither ask nor leave a question (discovery).
+pub(crate) async fn quietly<F: Future>(f: F) -> F::Output {
+    SCOPE.scope(Scope { mode: Mode::Quiet, ..scope() }, f).await
+}
+
+/// Names the connection that what `f` asks belongs to.
+pub(crate) async fn for_profile<F: Future>(id: Uuid, name: String, f: F) -> F::Output {
+    SCOPE.scope(Scope { profile: (id, name), ..scope() }, f).await
+}
+
+/// The connection what runs here belongs to; nil where none is named.
+pub(super) fn profile() -> Uuid {
+    scope().profile.0
+}
+
+/// Whether a person is being asked something for what runs here.
+pub(crate) fn asking() -> bool {
+    SCOPE.try_with(|s| s.asking.load(Ordering::SeqCst) > 0).unwrap_or(false)
+}
+
+/// How often a limit that stands still for a person looks again.
+const TICK: Duration = Duration::from_millis(100);
+
+/// `f` within `limit`, not counting the time a person is being asked.
+pub(crate) async fn within<F: Future>(limit: Duration, f: F) -> Result<F::Output, ()> {
+    tokio::pin!(f);
+    let mut left = limit;
+    loop {
+        let step = left.min(TICK);
+        let started = tokio::time::Instant::now();
+        match tokio::time::timeout(step, &mut f).await {
+            Ok(out) => return Ok(out),
+            Err(_) if asking() => {}
+            Err(_) => {
+                left = left.saturating_sub(started.elapsed().max(step));
+                if left.is_zero() {
+                    return Err(());
+                }
+            }
+        }
+    }
+}
+
+/// What came of asking.
+pub(super) enum Reply {
+    Answered(SshAnswer),
+    /// Nobody to ask now: the question waits (or, quietly, is dropped).
+    Waits,
+    /// The server hung up before the answer came.
+    HungUp,
+}
+
+/// Takes its entry off the desk when the attempt is dropped.
+struct Withdraw(u64);
+
+impl Drop for Withdraw {
+    fn drop(&mut self) {
+        let mut desk = DESK.lock();
+        let before = desk.waiting.len();
+        // One marked `stopped` stays to say so.
+        desk.waiting.retain(|e| e.info.id != self.0 || e.info.stopped);
+        if desk.waiting.len() != before {
+            drop(desk);
+            changed();
+        }
+    }
+}
+
+fn add(question: SshQuestion, scope: &Scope, reply: Option<oneshot::Sender<SshAnswer>>, keep: Option<Keep>) -> u64 {
+    let id = {
+        let mut desk = DESK.lock();
+        let (profile, connection) = scope.profile.clone();
+        // One question a connection and server at a time.
+        desk.waiting.retain(|e| {
+            e.reply.is_some() || e.info.profile != profile || e.info.question.server().host != question.server().host
+        });
+        desk.next += 1;
+        let id = desk.next;
+        let live = reply.is_some();
+        desk.waiting.push(Entry { info: SshWaiting { id, profile, connection, question, live, stopped: false }, reply, keep });
+        id
+    };
+    changed();
+    id
+}
+
+/// Asks `question`. `hung_up` ends when the server stops waiting.
+pub(super) async fn ask(question: SshQuestion, keep: Option<Keep>, hung_up: impl Future<Output = ()>) -> Reply {
+    let scope = scope();
+    match scope.mode {
+        Mode::Quiet => Reply::Waits,
+        Mode::Itself => {
+            add(question, &scope, None, keep);
+            Reply::Waits
+        }
+        Mode::Person => {
+            let (send, answer) = oneshot::channel();
+            let id = add(question, &scope, Some(send), keep);
+            let _withdraw = Withdraw(id);
+            scope.asking.fetch_add(1, Ordering::SeqCst);
+            let reply = tokio::select! {
+                answer = answer => Reply::Answered(answer.unwrap_or(SshAnswer::Cancel)),
+                () = hung_up => {
+                    if let Some(entry) = DESK.lock().waiting.iter_mut().find(|e| e.info.id == id) {
+                        entry.info.stopped = true;
+                        entry.info.live = false;
+                        entry.reply = None;
+                    }
+                    changed();
+                    Reply::HungUp
+                }
+            };
+            scope.asking.fetch_sub(1, Ordering::SeqCst);
+            reply
+        }
+    }
+}
+
+/// A server's text as it may be shown: newlines and tabs kept, other control
+/// characters gone, no longer than `most` characters.
+pub(super) fn shown(text: &str, most: usize) -> String {
+    text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).take(most).collect()
+}

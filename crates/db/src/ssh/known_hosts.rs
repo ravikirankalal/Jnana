@@ -117,6 +117,12 @@ impl KnownHosts {
         (of(&spec(host, 22)), false)
     }
 
+    /// The fingerprint of the key recorded on that line.
+    pub(super) fn fingerprint_at(&self, file: &Path, line: usize) -> Option<String> {
+        let record = self.records.iter().find(|r| r.line == line && r.file == file)?;
+        record.key.as_ref().map(|k| k.fingerprint(HashAlg::Sha256).to_string())
+    }
+
     /// Whether `host:port` itself is recorded, by a key or an authority.
     pub(super) fn names_host(&self, host: &str, port: u16) -> bool {
         let here = spec(host, port);

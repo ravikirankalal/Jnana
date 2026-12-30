@@ -9,7 +9,11 @@
 //! Not here: what the dialog shows of any of it (`jnana-connections`).
 
 mod agent;
+pub(crate) mod ask;
 mod auth;
+mod program;
+mod steps;
+mod trust;
 pub(crate) mod config;
 mod keys;
 mod known_hosts;
@@ -26,10 +30,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use russh::client::{self, Handle};
-use russh::keys::{Algorithm, PublicKeyOrCertificate, ssh_key};
+use russh::keys::{Algorithm, PublicKeyOrCertificate};
 use tokio::net::TcpListener;
 
 use super::{SshAuth, SshHop, SshTunnel};
@@ -43,19 +46,13 @@ use route::Hop;
 /// Limit for reaching and signing in to one hop.
 pub(crate) const HOP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// A server's keyboard-interactive questions that the saved password doesn't
-/// answer (a one-time code, Duo).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SshAsk {
-    pub host: String,
-    pub name: String,
-    pub instructions: String,
-    /// Each prompt, and whether what is typed may be shown.
-    pub prompts: Vec<(String, bool)>,
-}
-
-/// Asks the user: one answer for each prompt, or `None` when they give up.
-pub type SshAsker = Arc<dyn Fn(SshAsk) -> BoxFuture<'static, Option<Vec<String>>> + Send + Sync>;
+pub use ask::{
+    SshAnswer, SshAnswerError, SshAnswered, SshPrompt, SshQuestion, SshSecret, SshServer, SshWaiting, answer_ssh, by_person,
+    dismiss_ssh, ssh_waiting, ssh_waiting_changes,
+};
+pub use program::{AllowedProgram, allowed_programs, forget_program};
+pub use steps::{SshStep, SshStepState, test_tunnel_live};
+pub use trust::{SshChangedKey, ssh_changed_key};
 
 /// What of this computer signing in reads.
 #[derive(Clone, Default)]
@@ -65,8 +62,12 @@ pub(crate) struct Env {
     pub auth_sock: Option<PathBuf>,
     pub system_known_hosts: Vec<PathBuf>,
     pub user: String,
-    /// Nothing can ask yet.
-    pub ask: Option<SshAsker>,
+    /// Jnana's own settings folder: the allowed programs.
+    pub settings: Option<PathBuf>,
+    /// Tests of other things: an unrecorded key is taken without a question.
+    pub trusting: bool,
+    /// Where a running program's words are heard, for who watches the steps.
+    pub heard: Arc<Mutex<Option<program::Heard>>>,
 }
 
 impl Env {
@@ -76,7 +77,9 @@ impl Env {
             auth_sock: std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from),
             system_known_hosts: ["/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2"].map(PathBuf::from).into(),
             user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default(),
-            ask: None,
+            settings: crate::Store::default_dir().ok(),
+            trusting: false,
+            heard: Arc::default(),
         }
     }
 }
@@ -105,6 +108,12 @@ struct Client {
     known: KnownHosts,
     /// What an unrecorded key is refused with, where it is.
     unrecorded: Option<String>,
+    /// An unrecorded key is taken and written down as ssh does
+    /// (`StrictHostKeyChecking accept-new` or `no`).
+    takes_new: Option<(PathBuf, bool)>,
+    trusting: bool,
+    /// The unrecorded key to ask the person about.
+    ask_about: Arc<Mutex<Option<russh::keys::PublicKey>>>,
     /// Why the host key was refused, if it was.
     refused: Arc<Mutex<Option<String>>>,
     unknown: Arc<Mutex<Option<String>>>,
@@ -180,14 +189,39 @@ impl Client {
             Verdict::Unknown => match &self.unrecorded {
                 Some(why) => Err(why.clone()),
                 None => {
-                    *self.unknown.lock() = Some(key.fingerprint(ssh_key::HashAlg::Sha256).to_string());
-                    Ok(())
+                    let written = self.takes_new.as_ref();
+                    if let Some((file, hashed)) = written
+                        && let Err(e) = trust::remember(file, &self.name, self.port, key, *hashed)
+                    {
+                        log::warn!(target: "jnana::ssh", "{e}");
+                    }
+                    if written.is_some() || self.trusting || trust::agreed_once(&self.name, self.port, key) {
+                        *self.unknown.lock() = Some(trust::fingerprint(key));
+                        Ok(())
+                    } else {
+                        // Nothing more goes to it: the person is asked first.
+                        *self.ask_about.lock() = Some(key.clone());
+                        Err(format!("{shown} has a host key that known_hosts doesn’t record."))
+                    }
                 }
             },
-            Verdict::Changed { file, line } => Err(format!(
-                "The host key of {shown} changed ({} line {line}). If that was expected, remove the old key from that file.",
-                file.display()
-            )),
+            Verdict::Changed { file, line } => {
+                let recorded = self.known.fingerprint_at(&file, line).unwrap_or_default();
+                trust::note_changed(
+                    ask::profile(),
+                    Some(SshChangedKey {
+                        host: shown.clone(),
+                        file: file.clone(),
+                        line,
+                        recorded,
+                        shown: trust::fingerprint(key),
+                    }),
+                );
+                Err(format!(
+                    "The host key of {shown} changed ({} line {line}). If that was expected, remove the old key from that file.",
+                    file.display()
+                ))
+            }
             Verdict::Revoked { file, line } => Err(format!("The host key of {shown} is revoked ({} line {line}).", file.display())),
             Verdict::Unvouched { file, line } => Err(format!(
                 "The host certificate of {shown} isn’t trusted: it showed only a bare key, and {} line {line} names it under a certificate authority.",
@@ -380,7 +414,14 @@ fn handshake_error(shown: &str, e: russh::Error) -> String {
 
 /// Signs in to `hop` over `stream` (a TCP connection, or a channel through
 /// the previous hop). With the handle, the fingerprint of an unrecorded key.
-async fn sign_in<S>(hop: &Hop, env: &Env, stream: S, waiting: &AtomicBool) -> Result<(Handle<Client>, Option<String>), String>
+/// An unrecorded key to ask about is left in `ask_about`, with nothing sent.
+async fn sign_in<S>(
+    hop: &Hop,
+    env: &Env,
+    stream: S,
+    waiting: &AtomicBool,
+    ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
+) -> Result<(Handle<Client>, Option<String>), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -408,6 +449,10 @@ where
         name: hop.known_as.clone(),
         port: hop.known_port,
         unrecorded,
+        takes_new: hop.takes_new.then(|| hop.record_to.clone()).flatten().map(|file| (file, hop.hash_known)),
+        // `accept-new` without a file to write is still taken, as ssh does.
+        trusting: env.trusting || hop.takes_new,
+        ask_about: ask_about.clone(),
         shown: hop.shown.clone(),
         known,
         refused: refused.clone(),
@@ -417,7 +462,7 @@ where
         Ok(h) => h,
         Err(e) => return Err(refused.lock().take().unwrap_or_else(|| handshake_error(&hop.shown, e))),
     };
-    if let Err(e) = auth::sign_in(&mut handle, hop, env, waiting).await {
+    if let Err(e) = auth::sign_in(&mut handle, hop, waiting).await {
         // A server that ends the connection says why, just after.
         for _ in 0..20 {
             if parting.lock().is_some() {
@@ -512,7 +557,7 @@ fn way_in_with(ssh: &SshTunnel, env: &Env) -> Option<WayIn> {
     let first = match route::route(ssh, env) {
         Ok(route) => {
             let otherwise = route.otherwise.and_then(|way| way.into_iter().next()).map(|h| (h.host, h.port));
-            route.hops.into_iter().next().map(|h| WayIn { host: h.host, port: h.port, proxied: h.proxy_command, otherwise })
+            route.hops.into_iter().next().map(|h| WayIn { host: h.host, port: h.port, proxied: h.proxy.is_some(), otherwise })
         }
         // A config that can't be read says so when connecting.
         Err(_) => ssh.hops().into_iter().next().map(|h| WayIn {
@@ -525,17 +570,24 @@ fn way_in_with(ssh: &SshTunnel, env: &Env) -> Option<WayIn> {
     first.filter(|w| !w.host.is_empty())
 }
 
-/// What is said of a host only a command reaches, once the direct way failed.
-fn needs_its_command(shown: &str) -> String {
-    format!("{shown} is reached by a ProxyCommand in ~/.ssh/config, which Jnana doesn’t run yet. Use ProxyJump, or open the tunnel yourself.")
-}
-
 /// How long the direct way is tried for a host that has a `ProxyCommand`.
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a hop waits while a person may have to act: approve a key in the
 /// agent, or answer the server's question.
-const PERSON_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const PERSON_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The name of the program that opens the way to `ssh`'s first hop, when
+/// reaching it runs one: a step of its own.
+pub(crate) fn program_step(ssh: &SshTunnel) -> Option<String> {
+    program_of(ssh, &Env::of_this_computer())
+}
+
+fn program_of(ssh: &SshTunnel, env: &Env) -> Option<String> {
+    let first = route::route(ssh, env).ok()?.hops.into_iter().next()?;
+    // One reached directly while it can be has no such step.
+    first.proxy.filter(|p| !p.direct_first).map(|p| program::name(&p.line))
+}
 
 /// What a sign-in to `hop` sends, for [`crate::refused`]: the secret, and the
 /// keys that go or could go, so that another key (`ssh-add`, a new file) is
@@ -552,13 +604,20 @@ async fn sent_to(hop: &Hop) -> Sent {
 
 /// [`sign_in`] as one attempt: not made for what was refused, heard out even
 /// when this hop's limit passes first.
-async fn signed<S>(hop: &Hop, env: &Env, stream: S, waiting: &Arc<AtomicBool>, sent: &Sent) -> Result<(Handle<Client>, Option<String>), String>
+async fn signed<S>(
+    hop: &Hop,
+    env: &Env,
+    stream: S,
+    waiting: &Arc<AtomicBool>,
+    sent: &Sent,
+    ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
+) -> Result<(Handle<Client>, Option<String>), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let (hop, env, waiting, told) = (hop.clone(), env.clone(), waiting.clone(), sent.clone());
+    let (hop, env, waiting, told, ask_about) = (hop.clone(), env.clone(), waiting.clone(), sent.clone(), ask_about.clone());
     let attempt = Box::pin(async move {
-        let signed = sign_in(&hop, &env, stream, &waiting).await;
+        let signed = sign_in(&hop, &env, stream, &waiting, &ask_about).await;
         match &signed {
             Ok(_) => told.accepted(),
             Err(e) if wrong_secret(e) => told.refused(e),
@@ -569,53 +628,201 @@ where
     crate::refused::sign_in(sent, attempt).await.unwrap_or_else(Err)
 }
 
-/// Reaches `hop` (directly, or through `prev`) and signs in.
+/// The server a question about `hop` names.
+pub(super) fn asked_of(hop: &Hop) -> SshServer {
+    SshServer { host: hop.shown.clone(), port: hop.port, reached: hop.reached.clone(), hop: hop.declared }
+}
+
+/// Asks, with nothing to keep should nobody be there.
+async fn ask_typed(question: SshQuestion) -> Result<SshSecret, String> {
+    let (told, host) = (question.told(), question.server().host.clone());
+    match ask::ask(question, None, std::future::pending()).await {
+        ask::Reply::Answered(SshAnswer::Texts(texts)) if !texts.is_empty() => Ok(texts.into_iter().next().expect("one")),
+        ask::Reply::Waits => Err(told),
+        _ => Err(format!("Signing in to {host} was cancelled.")),
+    }
+}
+
+/// Jnana's own questions, before anything is sent: a password that isn't
+/// saved, or a key's passphrase.
+async fn own_secret(hop: &mut Hop) -> Result<(), String> {
+    let save_hop = (!hop.added).then_some(hop.declared);
+    match hop.auth.clone() {
+        SshAuth::Password if hop.secret.is_empty() => {
+            let question = SshQuestion::Password { server: asked_of(hop), user: hop.user.clone(), save_hop, again: false };
+            hop.secret = ask_typed(question).await?.expose().to_string();
+        }
+        SshAuth::KeyFile(path) => {
+            let mut again = false;
+            loop {
+                let passphrase = (!hop.secret.is_empty()).then_some(hop.secret.as_str());
+                match keys::load(&path, passphrase) {
+                    Err(e) if matches!(ssh_reason(&e), "Key needs a passphrase" | "Wrong passphrase") => {
+                        let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.clone(), save_hop, again };
+                        hop.secret = ask_typed(question).await?.expose().to_string();
+                        again = true;
+                    }
+                    // Anything else is said by the sign-in.
+                    _ => break,
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The command to run for `hop`, once it is allowed.
+async fn allowed_command(hop: &Hop, env: &Env) -> Result<Option<String>, String> {
+    let Some(proxy) = &hop.proxy else { return Ok(None) };
+    // A host typed in full whose key is on record is reached directly while
+    // it can be.
+    if proxy.direct_first && reached_directly(hop).await {
+        return Ok(None);
+    }
+    let expand = |line: &str| {
+        program::expand(line, &hop.host, hop.port, &hop.user, &hop.shown)
+            .map_err(|part| format!("The ProxyCommand of {} in ~/.ssh/config has {part}, which Jnana can’t expand.", hop.shown))
+    };
+    let command = expand(&proxy.line)?;
+    let before = program::allowed(env.settings.as_deref(), &hop.host, hop.port);
+    if before.as_ref().is_some_and(|p| p.command == proxy.line) {
+        return Ok(Some(command));
+    }
+    let question = SshQuestion::Program {
+        server: asked_of(hop),
+        command: command.clone(),
+        program: program::name(&command),
+        file: proxy.file.clone(),
+        line: proxy.at,
+        before: before.and_then(|p| expand(&p.command).ok()),
+    };
+    let told = question.told();
+    let (settings, host, port, line) = (env.settings.clone(), hop.host.clone(), hop.port, proxy.line.clone());
+    let allow = move |answer: &SshAnswer| match answer {
+        SshAnswer::Allow => program::allow(settings.as_deref(), &host, port, &line),
+        _ => Ok(()),
+    };
+    let keep = allow.clone();
+    match ask::ask(question, Some(Box::new(keep)), std::future::pending()).await {
+        ask::Reply::Answered(answer @ SshAnswer::Allow) => allow(&answer).map(|()| Some(command)),
+        ask::Reply::Waits => Err(told),
+        _ => Err(format!("The program for {} was not allowed, so nothing ran.", hop.shown)),
+    }
+}
+
+/// Asks whether to take `key`, shown by `hop` and recorded nowhere. `Ok`:
+/// the hop is to be tried again; `true` when the key was written down.
+async fn agree_to_key(hop: &Hop, key: russh::keys::PublicKey) -> Result<bool, String> {
+    let question = SshQuestion::NewServer {
+        server: asked_of(hop),
+        key_type: trust::kind_words(&key),
+        fingerprint: trust::fingerprint(&key),
+        known_hosts: hop.record_to.clone().unwrap_or_default(),
+    };
+    let told = question.told();
+    let (file, name, port, hashed) = (hop.record_to.clone(), hop.known_as.clone(), hop.known_port, hop.hash_known);
+    let agree = move |answer: &SshAnswer| match (answer, &file) {
+        (SshAnswer::Trust, Some(file)) => trust::remember(file, &name, port, &key, hashed),
+        // With no file to write (`UserKnownHostsFile none`) it lasts the run.
+        (SshAnswer::Trust | SshAnswer::Once, _) => {
+            trust::once(&name, port, &key);
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    let keep = agree.clone();
+    match ask::ask(question, Some(Box::new(keep)), std::future::pending()).await {
+        ask::Reply::Answered(answer @ (SshAnswer::Trust | SshAnswer::Once)) => {
+            agree(&answer).map(|()| answer == SshAnswer::Trust && hop.record_to.is_some())
+        }
+        ask::Reply::Waits => Err(told),
+        _ => Err(format!("{} was not trusted. Nothing secret was sent to it.", hop.shown)),
+    }
+}
+
+/// Reaches `hop` (directly, through its program, or through `prev`) and signs
+/// in, asking the person for what only they can give.
 async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>) -> Result<(Handle<Client>, Option<String>), String> {
     if let Some(why) = &hop.refused {
         return Err(why.clone());
     }
-    let sent = sent_to(hop).await;
+    let mut hop = hop.clone();
+    // A jump's way is the hop before it; only the first can have a program.
+    let command = match prev {
+        None => allowed_command(&hop, env).await?,
+        Some(_) => None,
+    };
+    own_secret(&mut hop).await?;
+    let sent = sent_to(&hop).await;
     if let Some(words) = sent.refused_before() {
         return Err(words);
     }
+    // At most: agree to the key, then sign in.
+    let mut remembered = false;
+    for _ in 0..3 {
+        let ask_about: Arc<Mutex<Option<russh::keys::PublicKey>>> = Arc::default();
+        let outcome = try_hop(&hop, env, prev, command.as_deref(), &sent, &ask_about).await;
+        let key = ask_about.lock().take();
+        match key {
+            Some(key) => remembered = agree_to_key(&hop, key).await?,
+            None => return outcome.map(|(handle, new)| (handle, new.or_else(|| remembered.then(String::new)))),
+        }
+    }
+    Err(format!("{} shows a different key each time.", hop.shown))
+}
+
+/// One try at `hop`, within its limit.
+async fn try_hop(
+    hop: &Hop,
+    env: &Env,
+    prev: Option<(&Handle<Client>, &str)>,
+    command: Option<&str>,
+    sent: &Sent,
+    ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
+) -> Result<(Handle<Client>, Option<String>), String> {
     let at = host_port(&hop.host, hop.port);
     let waiting = Arc::new(AtomicBool::new(false));
     let work = async {
-        match prev {
-            None => {
-                let connect = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port));
-                let tcp = if hop.proxy_command {
-                    match tokio::time::timeout(DIRECT_TIMEOUT, connect).await {
-                        Ok(Ok(tcp)) => tcp,
-                        _ => return Err(needs_its_command(&hop.shown)),
-                    }
-                } else {
-                    connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?
-                };
-                let _ = tcp.set_nodelay(true);
-                signed(hop, env, tcp, &waiting, &sent).await
+        match (prev, command) {
+            (None, Some(command)) => {
+                let (through, mut heard) = program::run(command)?;
+                *env.heard.lock() = Some(heard.clone());
+                match signed(hop, env, through, &waiting, sent, ask_about).await {
+                    // No connection came through it: the program's own words say why.
+                    Err(e) if e.starts_with("The SSH handshake") && ask_about.lock().is_none() => Err(heard.failure(command).await),
+                    other => other,
+                }
             }
-            Some((prev, from)) => {
+            (None, None) => {
+                let connect = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port));
+                let tcp = connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?;
+                let _ = tcp.set_nodelay(true);
+                signed(hop, env, tcp, &waiting, sent, ask_about).await
+            }
+            (Some((prev, from)), _) => {
                 let channel = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
                     .map_err(|e| forward_error(from, &at, e))?;
-                signed(hop, env, channel.into_stream(), &waiting, &sent).await
+                signed(hop, env, channel.into_stream(), &waiting, sent, ask_about).await
             }
         }
     };
     tokio::pin!(work);
-    let silent = || Err(format!("{at} did not answer within {} s.", HOP_TIMEOUT.as_secs()));
-    match tokio::time::timeout(HOP_TIMEOUT, &mut work).await {
+    // A program may have the person sign in on a page first.
+    let limit = if command.is_some() { PERSON_TIMEOUT } else { HOP_TIMEOUT };
+    // The limits stand still while the person is being asked.
+    match ask::within(limit, &mut work).await {
         Ok(signed) => signed,
-        Err(_) if waiting.load(Ordering::SeqCst) => tokio::time::timeout(PERSON_TIMEOUT - HOP_TIMEOUT, &mut work).await.unwrap_or_else(|_| {
+        Err(()) if waiting.load(Ordering::SeqCst) => ask::within(PERSON_TIMEOUT.saturating_sub(limit), &mut work).await.unwrap_or_else(|()| {
             Err(format!(
                 "Signing in to {} waited {} s for someone to approve the key in the SSH agent, or to answer.",
                 hop.shown,
                 PERSON_TIMEOUT.as_secs()
             ))
         }),
-        Err(_) => silent(),
+        Err(()) => Err(format!("{at} did not answer within {} s.", limit.as_secs())),
     }
 }
 
@@ -639,7 +846,10 @@ impl Signed {
     /// What the connect step says besides its time.
     fn detail(&self) -> String {
         let through = self.through.as_ref().map(|jumps| format!("through {jumps}"));
-        let first = self.new_host_key.as_deref().map(first_time_words);
+        // Without a fingerprint: the person had it remembered just now.
+        let first = self.new_host_key.as_deref().map(|key| {
+            if key.is_empty() || key.ends_with(' ') { "New server, now remembered".to_string() } else { first_time_words(key) }
+        });
         through.into_iter().chain(first).collect::<Vec<_>>().join(" · ")
     }
 }
@@ -676,7 +886,12 @@ async fn climb(
     let mut jumps: Vec<&str> = Vec::new();
     for (at, hop) in hops.iter().enumerate() {
         let prev = handles.last().map(|h| (h.as_ref(), hops[at - 1].shown.as_str()));
-        match connect_hop(hop, env, prev).await {
+        let mut hop_as_asked = hop.clone();
+        hop_as_asked.reached = match (at, hops.len()) {
+            (0, _) => "directly, as the first SSH host".to_string(),
+            (at, of) => format!("through {}, as jump {} of {of}", hops[at - 1].shown, at + 1),
+        };
+        match connect_hop(&hop_as_asked, env, prev).await {
             Ok((handle, new_key)) => {
                 handles.push(Arc::new(handle));
                 new_keys.extend(new_key.map(|k| if hop.added { format!("{} {k}", hop.label) } else { k }));
@@ -726,11 +941,17 @@ pub(crate) async fn open(
     mut on_hop: impl FnMut(usize, &str, Result<(Duration, String), &str>),
 ) -> Result<Tunnel, (usize, String)> {
     let labels: Vec<String> = ssh.hops().iter().map(SshHop::label).collect();
-    open_in(ssh, &Env::of_this_computer(), target, &mut |i, r| {
+    let opened = open_in(ssh, &Env::of_this_computer(), target, &mut |i, r| {
         let label = labels.get(i).cloned().unwrap_or_else(|| host_port(target.0, target.1));
         on_hop(i, &label, r.map(|s| (s.took, s.detail())));
     })
-    .await
+    .await;
+    if opened.is_ok() {
+        // Nothing of this connection waits any more, nor has a changed key.
+        ask::settled(ask::profile());
+        trust::note_changed(ask::profile(), None);
+    }
+    opened
 }
 
 /// What a connect step says of a key no known_hosts file records.

@@ -5,9 +5,6 @@
 /// What a hop says when the next one is out of its reach.
 pub(super) const COULD_NOT_REACH: &str = "couldn’t reach";
 
-/// What a prompt that can't be answered yet ends with.
-pub(super) const CANT_ANSWER: &str = "which Jnana can’t answer yet";
-
 /// The title and the hint of a failed tunnel. `host`: the SSH host that
 /// failed, or did the forwarding; `database`: the forward's target, when it
 /// is the forward that failed.
@@ -36,7 +33,10 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
         "Password refused" | "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Wrong passphrase" => {
             (format!("{host} refused the sign-in."), "Check the user and the key or password for this host.")
         }
-        "Asks a question" | "Needs another step" => (format!("{host} asks for more than Jnana can give yet."), "The details say what."),
+        "Waits for you" => (format!("{host} waits for your answer."), "Only you can give it, in Jnana."),
+        "Cancelled" => (format!("Signing in to {host} was cancelled."), "Try again asks again."),
+        "Program failed" => (format!("The program for {host} didn’t open the way."), "Its own words say why."),
+        "Needs another step" => (format!("{host} asks for more than Jnana can give yet."), "The details say what."),
         "Not supported yet" => (format!("{host} can’t be reached by Jnana yet."), "The details say why."),
         _ => (format!("Signing in to {host} failed."), "The details say why."),
     }
@@ -52,7 +52,15 @@ pub(super) fn wrong_secret(message: &str) -> bool {
 /// A hop's failure in a few words.
 pub fn ssh_reason(message: &str) -> &'static str {
     let has = |words: &str| message.contains(words);
-    if has("host key of") && has("is revoked") {
+    if has("Connect again once they have answered") {
+        "Waits for you"
+    } else if has("stopped waiting for your answer") {
+        "No answer"
+    } else if has("was cancelled") || has("was not trusted") || has("was not allowed") {
+        "Cancelled"
+    } else if has("The program ") {
+        "Program failed"
+    } else if has("host key of") && has("is revoked") {
         "Host key revoked"
     } else if has("host key of") && has("changed") {
         "Host key changed"
@@ -62,13 +70,11 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Host key not recorded"
     } else if has("that known_hosts file") || has("RevokedHostKeys file") {
         "Known hosts unreadable"
-    } else if has(CANT_ANSWER) || has("also asks for a password") {
-        "Asks a question"
     } else if has("MaxAuthTries") {
         "Too many keys tried"
     } else if has("password has expired") {
         "Password expired"
-    } else if has("ProxyCommand") || has("KnownHostsCommand") || has("on this system yet") {
+    } else if has("ProxyUseFdpass") || has("can’t expand") && has("ProxyCommand") || has("KnownHostsCommand") || has("on this system yet") {
         "Not supported yet"
     } else if has("forbids forwarding") {
         "Forwarding forbidden"

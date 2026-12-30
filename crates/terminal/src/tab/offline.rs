@@ -274,6 +274,7 @@ impl TerminalTab {
 
     /// The link failed with `message`: the failure lines show it.
     pub(super) fn fail_link(&mut self, message: String) {
+        let message = with_changed_key(message, jnana_db::ssh_changed_key(self.connection));
         let kind = Offline::of(&message);
         self.offline.failure = Some(ConnFailure { text: message.clone(), kind, past: false });
         self.offline.failed_at = Some(SystemTime::now());
@@ -945,6 +946,20 @@ pub(super) fn open_error_lines(e: &str) -> Vec<String> {
     // An open the user stopped (Esc) says so on its own: it didn't fail.
     let lead = if first.starts_with(STOPPED_LEAD) { first.to_string() } else { format!("Couldn’t open its connection: {first}") };
     std::iter::once(lead).chain(lines.map(str::to_string)).collect()
+}
+
+/// `message`, and for an SSH host that shows another key than the recorded
+/// one, both keys and where the record stands, a line each: what the person
+/// compares before they remove it.
+fn with_changed_key(message: String, changed: Option<jnana_db::SshChangedKey>) -> String {
+    let Some(changed) = changed.filter(|_| message.contains("host key of") && message.contains("changed")) else { return message };
+    format!(
+        "{message}\nRecorded key ({}, line {}): {}\nKey it showed now: {}",
+        changed.file.display(),
+        changed.line,
+        changed.recorded,
+        changed.shown
+    )
 }
 
 /// How the line of an open the user stopped starts ([`stopped_text`], Esc;

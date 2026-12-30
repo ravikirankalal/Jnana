@@ -196,7 +196,8 @@ const STEP_WAIT: Duration = Duration::from_secs(20);
 
 /// `f`, or a timeout error naming `what` after `limit`.
 async fn bounded<T>(what: &str, limit: Duration, f: impl std::future::Future<Output = T>) -> Result<T, OpenSessionError> {
-    tokio::time::timeout(limit, f).await.map_err(|_| did_not_open(what, limit))
+    // Standing still while a person answers the SSH tunnel.
+    crate::ssh::ask::within(limit, f).await.map_err(|_| did_not_open(what, limit))
 }
 
 /// The open that waited for `what` longer than `limit`.

@@ -8,6 +8,7 @@ use russh::keys::ssh_key::certificate::{Builder, CertType};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, EcdsaCurve, PrivateKey, PublicKey};
 use russh::{MethodKind, MethodSet};
+use uuid::Uuid;
 
 use super::*;
 
@@ -82,7 +83,8 @@ impl Home {
     }
 
     fn env(&self) -> Env {
-        Env { home: Some(self.0.clone()), user: "me".into(), ..Env::default() }
+        // Tests of other things take a new server's key; `asking` doesn't.
+        Env { home: Some(self.0.clone()), user: "me".into(), settings: Some(self.0.join("jnana")), trusting: true, ..Env::default() }
     }
 }
 
@@ -418,12 +420,194 @@ fn a_passphrase_that_does_not_open_the_key_is_not_a_refusal_by_the_server() {
         let mut ssh = tunnel(port, SshAuth::KeyFile(key), "wrong");
         for _ in 0..2 {
             let said = refused(&ssh, &home.env()).await.expect("no key");
-            assert_eq!(ssh_reason(&said), "Wrong passphrase", "{said}");
+            assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
             assert!(!said.contains("hasn’t sent it again"), "nothing was sent: {said}");
         }
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         ssh.secret = "hunter42".into();
         assert_eq!(refused(&ssh, &home.env()).await, None);
+    });
+}
+
+/// A home whose new servers are asked about, as the app's are.
+fn asking_env(home: &Home) -> Env {
+    Env { trusting: false, ..home.env() }
+}
+
+/// A new server: the question comes before anything secret, only a person can
+/// answer it, and what they say is kept as they said.
+#[test]
+fn a_new_server_is_asked_about_before_anything_is_sent() {
+    run(async {
+        let home = Home::new();
+        let env = asking_env(&home);
+        let server = TestServer::default();
+        let asked = server.passwords.clone();
+        let port = ssh_server(server).await;
+        let ssh = tunnel(port, SshAuth::Password, "pw");
+        let id = Uuid::new_v4();
+
+        // Nobody pressed Connect: it waits, and nothing is sent or written.
+        let said = ask::for_profile(id, "Shop".into(), refused(&ssh, &env)).await.expect("waits");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert!(!home.0.join(".ssh/known_hosts").exists());
+        let waiting = ssh_waiting().into_iter().find(|w| w.profile == id).expect("it waits");
+        assert!(!waiting.live);
+        assert_eq!(waiting.words(), "127.0.0.1 is new");
+        dismiss_ssh(waiting.id);
+
+        // Cancel: nothing sent.
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |_| SshAnswer::Cancel)
+        );
+        assert_eq!(ssh_reason(&said.expect("cancelled")), "Cancelled");
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+        // Trust and remember: written as ssh writes it, for this user alone.
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |question| {
+                let SshQuestion::NewServer { server, key_type, fingerprint, .. } = question else { panic!("{question:?}") };
+                assert_eq!((server.reached.as_str(), key_type.as_str()), ("directly, as the first SSH host", "ED25519"));
+                assert!(fingerprint.starts_with("SHA256:"));
+                SshAnswer::Trust
+            })
+        );
+        assert_eq!(said, None);
+        let known = home.0.join(".ssh/known_hosts");
+        let text = std::fs::read_to_string(&known).unwrap();
+        assert!(text.starts_with(&format!("[127.0.0.1]:{port} ssh-ed25519 ")) && text.ends_with('\n'), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&known).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // Known from now on.
+        assert_eq!(refused(&ssh, &env).await, None);
+    });
+}
+
+#[test]
+fn connect_once_writes_nothing_and_a_hashed_file_stays_hashed() {
+    run(async {
+        let home = Home::new();
+        let env = asking_env(&home);
+        let ssh = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "pw");
+        let id = Uuid::new_v4();
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |_| SshAnswer::Once)
+        );
+        assert_eq!(said, None);
+        assert!(!home.0.join(".ssh/known_hosts").exists());
+        assert_eq!(refused(&ssh, &env).await, None, "for this run");
+
+        // `HashKnownHosts`, a line without its newline: kept as it is.
+        home.write(".ssh/config", "Host *\n  HashKnownHosts yes\n");
+        home.write(".ssh/known_hosts", "# mine");
+        let other = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "pw");
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&other, &env))),
+            answering(id, |_| SshAnswer::Trust)
+        );
+        assert_eq!(said, None);
+        let text = std::fs::read_to_string(home.0.join(".ssh/known_hosts")).unwrap();
+        assert!(text.starts_with("# mine\n|1|"), "{text}");
+        assert_eq!(refused(&other, &env).await, None, "and read back");
+    });
+}
+
+#[test]
+fn accept_new_takes_and_records_a_new_server() {
+    run(async {
+        let home = Home::new();
+        home.write(".ssh/config", "Host *\n  StrictHostKeyChecking accept-new\n");
+        let ssh = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "pw");
+        assert_eq!(refused(&ssh, &asking_env(&home)).await, None);
+        assert!(home.0.join(".ssh/known_hosts").exists());
+    });
+}
+
+/// A `ProxyCommand` that is a script of this test's: it notes that it ran,
+/// says a word, and carries the connection.
+#[cfg(unix)]
+#[test]
+fn a_proxy_command_runs_only_once_allowed_and_again_when_it_changes() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(TestServer::default()).await;
+        let ran = home.0.join("ran");
+        let script = home.write(
+            "carry.sh",
+            &format!("#!/bin/bash\necho \"$1 $2\" >> '{}'\necho 'carrying' >&2\nexec 3<>/dev/tcp/127.0.0.1/{port}\ncat <&3 &\ncat >&3\nkill $!\n", ran.display()),
+        );
+        allow(&script, 0o700);
+        let config = |extra: &str| {
+            home.write(".ssh/config", &format!("Host far\n  ProxyCommand bash '{}' %h %p{extra}\n", script.display()));
+        };
+        config("");
+        let mut ssh = SshTunnel::new("far", "me");
+        ssh.auth = SshAuth::Password;
+        ssh.secret = "pw".into();
+        let id = Uuid::new_v4();
+
+        let said = ask::for_profile(id, "Shop".into(), refused(&ssh, &env)).await.expect("waits");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
+        assert!(!ran.exists(), "nothing ran");
+        dismiss_ssh(ssh_waiting().into_iter().find(|w| w.profile == id).expect("it waits").id);
+
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |question| {
+                let SshQuestion::Program { command, program, line, before, .. } = question else { panic!("{question:?}") };
+                assert!(command.ends_with("' far 22"), "{command}");
+                assert_eq!((program.as_str(), *line, before), ("bash", 2, &None));
+                SshAnswer::Allow
+            })
+        );
+        assert_eq!(said, None);
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "far 22\n");
+        // Allowed: not asked again.
+        assert_eq!(refused(&ssh, &env).await, None);
+
+        config(" more");
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |question| {
+                let SshQuestion::Program { before, .. } = question else { panic!("{question:?}") };
+                assert!(before.as_deref().is_some_and(|b| b.ends_with("' far 22")), "{before:?}");
+                SshAnswer::Cancel
+            })
+        );
+        assert_eq!(ssh_reason(&said.expect("not now")), "Cancelled");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_fails_says_its_own_words() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        home.write(".ssh/config", "Host gone\n  ProxyCommand sh -c 'echo login expired >&2; exit 1'\nHost none\n  ProxyCommand /nowhere/cloudflared\n");
+        for (host, words) in [("gone", "ended with code 1"), ("none", "was not found")] {
+            let mut ssh = SshTunnel::new(host, "me");
+            ssh.auth = SshAuth::Agent;
+            let id = Uuid::new_v4();
+            let (said, ()) = tokio::join!(
+                ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+                answering(id, |_| SshAnswer::Allow)
+            );
+            let said = said.expect(host);
+            assert!(said.contains(words), "{said}");
+            assert_eq!(ssh_reason(&said), "Program failed", "{said}");
+            if host == "gone" {
+                assert!(said.contains("login expired"), "{said}");
+            }
+        }
     });
 }
 
@@ -607,19 +791,36 @@ fn keyboard_interactive_takes_the_password_and_says_what_else_is_asked() {
         let code = TestServer { prompt: Some(("Verification code:", false)), ..TestServer::default() };
         let port = serve("127.0.0.1", config(), code).await;
         let said = refused(&tunnel(port, SshAuth::Password, "nope"), &env).await.expect("a code");
-        assert!(said.contains("asks for “Verification code:”, which Jnana can’t answer yet"), "{said}");
-        assert_eq!(ssh_reason(&said), "Asks a question");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
 
-        // With something to ask the user, the answer goes back.
-        let asking: SshAsker = Arc::new(|ask| {
-            Box::pin(async move {
-                assert_eq!(ask.prompts, [("Verification code:".to_string(), false)]);
-                Some(vec!["pw".to_string()])
+        // With a person there, the server's words are shown and the answer
+        // goes back.
+        let ssh = tunnel(port, SshAuth::Password, "nope");
+        let id = Uuid::new_v4();
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |question| {
+                let SshQuestion::ServerAsks { prompts, again, .. } = question else { panic!("{question:?}") };
+                assert_eq!(*prompts, [SshPrompt { text: "Verification code:".into(), echo: false }]);
+                assert!(!again);
+                SshAnswer::Texts(vec![SshSecret::new("pw")])
             })
-        });
-        let env = Env { ask: Some(asking), ..home.env() };
-        assert_eq!(refused(&tunnel(port, SshAuth::Password, "nope"), &env).await, None);
+        );
+        assert_eq!(said, None);
     });
+}
+
+/// Waits for the question of `profile` and answers it.
+async fn answering(profile: Uuid, answer: impl FnOnce(&SshQuestion) -> SshAnswer) {
+    let mut changes = ssh_waiting_changes();
+    let waiting = loop {
+        if let Some(waiting) = ssh_waiting().into_iter().find(|w| w.profile == profile && w.live) {
+            break waiting;
+        }
+        tokio::time::timeout(Duration::from_secs(10), changes.changed()).await.expect("a question").unwrap();
+    };
+    let reply = answer(&waiting.question);
+    assert_eq!(answer_ssh(waiting.id, reply), Ok(SshAnswered::Sent));
 }
 
 #[test]
@@ -639,7 +840,7 @@ fn key_files_of_each_kind_sign_in() {
             assert_eq!(refused(&tunnel(port, SshAuth::KeyFile(path.clone()), passphrase), &env).await, None, "{name}");
             if !passphrase.is_empty() {
                 let said = refused(&tunnel(port, SshAuth::KeyFile(path), ""), &env).await.expect(name);
-                assert_eq!(ssh_reason(&said), "Key needs a passphrase", "{name}: {said}");
+                assert_eq!(ssh_reason(&said), "Waits for you", "{name}: {said}");
             }
         }
 
@@ -698,7 +899,7 @@ fn the_config_names_the_host_the_user_the_key_and_the_jumps() {
         assert!(r[0].label.ends_with(&format!("through j@hop:{jump}")), "{r:?}");
 
         let said = refused(&SshTunnel::new("fenced", "me"), &env).await.expect("not run");
-        assert_eq!(ssh_reason(&said), "Not supported yet", "{said}");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
     });
 }
 
@@ -754,12 +955,12 @@ fn a_saved_password_is_never_shown_nor_sent_twice() {
         let shown = TestServer { prompt: Some(("Password:", true)), ..TestServer::default() };
         let port = serve("127.0.0.1", config, shown).await;
         let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("echoed");
-        assert_eq!(ssh_reason(&said), "Asks a question", "{said}");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
 
         let again = TestServer { then_prompt: true, prompt: Some(("Password:", false)), ..TestServer::default() };
         let port = ssh_server(again).await;
         let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await.expect("asked again");
-        assert_eq!(ssh_reason(&said), "Asks a question", "{said}");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
     });
 }
 
@@ -937,7 +1138,7 @@ fn a_wrong_or_missing_passphrase_is_said_in_words() {
         for (name, text) in [("openssh", KEY_ENCRYPTED), ("putty", KEY_PPK_ENCRYPTED)] {
             let path = home.write(name, text);
             let said = refused(&tunnel(port, SshAuth::KeyFile(path), "wrong"), &env).await;
-            assert_eq!(why(said), Some("Wrong passphrase".into()), "{name}");
+            assert_eq!(why(said), Some("Waits for you".into()), "{name}");
         }
         // Only the headers are read for these.
         let pem = "-----BEGIN EC PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\nAAAA\n-----END EC PRIVATE KEY-----\n";
@@ -945,7 +1146,7 @@ fn a_wrong_or_missing_passphrase_is_said_in_words() {
         assert!(said.contains("ssh-keygen -p"), "{said}");
         let pkcs8 = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
         let said = refused(&tunnel(port, SshAuth::KeyFile(home.write("p8", pkcs8)), ""), &env).await;
-        assert_eq!(why(said), Some("Key needs a passphrase".into()));
+        assert_eq!(why(said), Some("Waits for you".into()));
     });
 }
 

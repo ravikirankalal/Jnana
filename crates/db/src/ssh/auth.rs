@@ -4,16 +4,20 @@
 //! ([`super::keys`]), the host's key ([`super::known_hosts`]).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::PrivateKeyWithHashAlg;
 use russh::{MethodKind, MethodSet};
 
-use super::reason::CANT_ANSWER;
 use super::route::Hop;
-use super::{Client, Env, SshAsk, SshAuth, agent, keys};
+use super::ask::{self, SshAnswer, SshPrompt, SshQuestion};
+use super::{Client, SshAuth, agent, asked_of, keys};
+
+/// The most of a server's words shown, and of one prompt.
+const MOST_SAID: usize = 4000;
+const MOST_PROMPT: usize = 500;
 
 /// How long a password waits for its answer. A server that wants it changed
 /// says so in a message the SSH library lets pass, and then nothing comes.
@@ -47,17 +51,30 @@ enum With {
     Keys,
 }
 
-fn also_password(shown: &str) -> String {
-    format!("{shown} also asks for a password, which Jnana can’t ask for yet.")
+/// Ends once the server has closed the connection.
+async fn hung_up(handle: &Handle<Client>) {
+    while !handle.is_closed() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// What was typed, or why there is nothing: `told` for who started this
+/// without a person there.
+fn typed(reply: ask::Reply, shown: &str, told: String) -> Result<Vec<String>, String> {
+    match reply {
+        ask::Reply::Answered(SshAnswer::Texts(texts)) => Ok(texts.iter().map(|t| t.expose().to_string()).collect()),
+        ask::Reply::Waits => Err(told),
+        ask::Reply::HungUp => Err(format!("{shown} stopped waiting for your answer.")),
+        ask::Reply::Answered(_) => Err(format!("Signing in to {shown} was cancelled.")),
+    }
 }
 
 pub(super) fn expired(shown: &str) -> String {
     format!("{shown} says the password has expired. Change it with ssh, then save the new one.")
 }
 
-/// `waiting` is set while a person may have to act: an agent asking to use a
-/// key, or a question of the server's.
-pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env, waiting: &AtomicBool) -> Result<(), String> {
+/// `waiting` is set while the SSH agent may be asking to use a key.
+pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, waiting: &AtomicBool) -> Result<(), String> {
     let shown = &hop.shown;
     let user = hop.user.clone();
     let mut left = match handle.authenticate_none(user.clone()).await.map_err(|e| e.to_string())? {
@@ -106,25 +123,18 @@ pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env, w
                 .map_err(|_| format!("{shown} didn’t answer the password. It may have expired and want changing: sign in once with ssh to see."))?
                 .map_err(|e| e.to_string())?
                 .into(),
-            // Asked of the person, when something can ask.
+            // The form has one secret, the key's: this one can't be saved.
             With::Asked => {
-                let Some(ask) = &env.ask else { return Err(also_password(shown)) };
-                let question = SshAsk {
-                    host: shown.clone(),
-                    name: String::new(),
-                    instructions: String::new(),
-                    prompts: vec![("Password:".into(), false)],
-                };
-                waiting.store(true, Ordering::SeqCst);
-                let answers = ask(question).await;
-                waiting.store(false, Ordering::SeqCst);
-                let answer = answers.and_then(|a| a.into_iter().next()).ok_or_else(|| format!("Signing in to {shown} was cancelled."))?;
+                let question = SshQuestion::Password { server: asked_of(hop), user: user.clone(), save_hop: None, again: false };
+                let told = question.told();
+                let reply = ask::ask(question, None, hung_up(handle)).await;
+                let answer = typed(reply, shown, told)?.into_iter().next().unwrap_or_default();
                 handle.authenticate_password(user.clone(), answer).await.map_err(|e| e.to_string())?.into()
             }
             // A saved password is sent once: not again as an answer.
             With::Interactive => {
                 let password = password.filter(|_| !used[..used.len() - 1].contains(&With::Password));
-                interactive(handle, hop, env, password, waiting).await?
+                interactive(handle, hop, password).await?
             }
             With::KeyFile => key_file(handle, hop).await?,
             With::Keys => match agent::offer(handle, hop, waiting).await {
@@ -204,20 +214,16 @@ fn asks_password(prompt: &str) -> bool {
 }
 
 /// keyboard-interactive: the saved password for a single password prompt;
-/// anything else goes to whoever can ask the user, when there is one.
-async fn interactive(
-    handle: &mut Handle<Client>,
-    hop: &Hop,
-    env: &Env,
-    password: Option<&str>,
-    waiting: &AtomicBool,
-) -> Result<Step, String> {
+/// anything else is asked of the person, in the server's words.
+async fn interactive(handle: &mut Handle<Client>, hop: &Hop, password: Option<&str>) -> Result<Step, String> {
     let shown = &hop.shown;
     let mut reply =
         handle.authenticate_keyboard_interactive_start(hop.user.clone(), None::<String>).await.map_err(|e| e.to_string())?;
     // The prompt the saved password answered, and whether anything has been
     // asked: it answers the first question only.
     let (mut answered, mut asked_before): (Option<String>, bool) = (None, false);
+    // What the person was last asked.
+    let mut last: Option<Vec<String>> = None;
     for _ in 0..8 {
         let answers = match reply {
             KeyboardInteractiveAuthResponse::Success => return Ok(Step::Done),
@@ -240,20 +246,18 @@ async fn interactive(
                     }
                     _ => {
                         asked_before = true;
-                        let asked: String = prompts.first().map(|p| p.prompt.trim().chars().take(80).collect()).unwrap_or_default();
-                        let after_a_key = !matches!(hop.auth, SshAuth::Password) && prompts.iter().any(|p| asks_password(&p.prompt));
-                        let cant = || if after_a_key { also_password(shown) } else { format!("{shown} asks for “{asked}”, {CANT_ANSWER}.") };
-                        let Some(ask) = &env.ask else { return Err(cant()) };
-                        let question = SshAsk {
-                            host: shown.clone(),
-                            name,
-                            instructions,
-                            prompts: prompts.iter().map(|p| (p.prompt.clone(), p.echo)).collect(),
+                        let texts: Vec<String> = prompts.iter().map(|p| p.prompt.clone()).collect();
+                        let question = SshQuestion::ServerAsks {
+                            server: asked_of(hop),
+                            name: ask::shown(&name, MOST_PROMPT),
+                            instructions: ask::shown(&instructions, MOST_SAID),
+                            prompts: prompts.iter().map(|p| SshPrompt { text: ask::shown(&p.prompt, MOST_PROMPT), echo: p.echo }).collect(),
+                            again: last.as_ref() == Some(&texts),
                         };
-                        waiting.store(true, Ordering::SeqCst);
-                        let answers = ask(question).await;
-                        waiting.store(false, Ordering::SeqCst);
-                        answers.ok_or_else(|| format!("Signing in to {shown} was cancelled."))?
+                        last = Some(texts);
+                        let told = question.told();
+                        let reply = ask::ask(question, None, hung_up(handle)).await;
+                        typed(reply, shown, told)?
                     }
                 }
             }

@@ -29,6 +29,8 @@ struct Entry {
     block: usize,
     key: String,
     value: String,
+    /// Its file and line.
+    at: (PathBuf, usize),
 }
 
 #[derive(Debug, Default)]
@@ -55,6 +57,10 @@ pub(crate) struct HostConfig {
     /// `ProxyJump`, when it came before any `ProxyCommand`.
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
+    /// The file and line `proxy_command` stands on.
+    pub proxy_command_at: Option<(PathBuf, usize)>,
+    pub proxy_use_fdpass: Option<bool>,
+    pub hash_known_hosts: Option<bool>,
     pub host_key_alias: Option<String>,
     pub known_hosts: Vec<String>,
 }
@@ -64,14 +70,14 @@ impl SshConfig {
     pub(crate) fn load(home: &Path) -> Result<Option<Self>, String> {
         let Some(text) = read(&home.join(".ssh/config"))? else { return Ok(None) };
         let mut config = Self::default();
-        config.add(home, &text, &[], 0, 0)?;
+        config.add(home, &home.join(".ssh/config"), &text, &[], 0, 0)?;
         Ok(Some(config))
     }
 
-    fn add(&mut self, home: &Path, text: &str, outer: &[Cond], outer_block: usize, depth: usize) -> Result<(), String> {
+    fn add(&mut self, home: &Path, file: &Path, text: &str, outer: &[Cond], outer_block: usize, depth: usize) -> Result<(), String> {
         let mut own: Option<Cond> = None;
         let mut block = outer_block;
-        for line in text.lines() {
+        for (number, line) in text.lines().enumerate() {
             let line = uncommented(line).trim();
             if line.is_empty() {
                 continue;
@@ -105,14 +111,14 @@ impl SshConfig {
                         let path = if path.is_absolute() { path } else { home.join(".ssh").join(path) };
                         for path in matching(&path)? {
                             if let Some(more) = read(&path)? {
-                                self.add(home, &more, &conds, block, depth + 1)?;
+                                self.add(home, &path, &more, &conds, block, depth + 1)?;
                             }
                         }
                     }
                 }
                 _ => {
                     let conds = outer.iter().cloned().chain(own.clone()).collect();
-                    self.entries.push(Entry { conds, block, key, value: value.to_string() });
+                    self.entries.push(Entry { conds, block, key, value: value.to_string(), at: (file.to_path_buf(), number + 1) });
                 }
             }
         }
@@ -153,7 +159,17 @@ impl SshConfig {
                 "knownhostscommand" => first(&mut found.known_hosts_command),
                 "identityagent" => first(&mut found.identity_agent),
                 "proxyjump" if found.proxy_command.is_none() => first(&mut found.proxy_jump),
-                "proxycommand" if found.proxy_jump.is_none() => first(&mut found.proxy_command),
+                // The shell's to read, quotes and all.
+                "proxycommand" if found.proxy_jump.is_none() && found.proxy_command.is_none() => {
+                    found.proxy_command = Some(entry.value.clone());
+                    found.proxy_command_at = Some(entry.at.clone());
+                }
+                "proxyusefdpass" => {
+                    found.proxy_use_fdpass.get_or_insert(value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true"));
+                }
+                "hashknownhosts" => {
+                    found.hash_known_hosts.get_or_insert(value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true"));
+                }
                 "hostkeyalias" => first(&mut found.host_key_alias),
                 "userknownhostsfile" if found.known_hosts.is_empty() => {
                     found.known_hosts = arguments(&entry.value);

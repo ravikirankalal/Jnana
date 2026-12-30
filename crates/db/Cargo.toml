@@ -16,7 +16,8 @@ sqlx.workspace = true
 # error used to drop the connection) and for error-message parsing on 20c+
 # servers. Changes are marked "jnana patch"; see vendor/oracle-rs/JNANA-PATCHES.md.
 oracle-rs = { path = "vendor/oracle-rs" }
-tokio = { workspace = true, features = ["net", "io-util"] }
+# "process": an SSH config's ProxyCommand, run once it is allowed.
+tokio = { workspace = true, features = ["net", "io-util", "process"] }
 # A session's TCP state, read without reading its data (link_probe.rs).
 libc = "0.2"
 anyhow.workspace = true

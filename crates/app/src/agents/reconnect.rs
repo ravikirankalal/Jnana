@@ -158,6 +158,9 @@ pub enum Outcome {
     PasswordRefused { refused_at: SystemTime },
     /// Not run: the connection needs its password, which the user gives.
     NeedsPassword,
+    /// Not run: the SSH tunnel needs something only the user can answer;
+    /// `message` says what, and nothing was tried twice.
+    WaitingForUser { message: String },
 }
 
 /// "16:44:51".
@@ -218,6 +221,7 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
                 "note": note,
             })))
         }
+        Outcome::WaitingForUser { message } => Ok(json!({ "status": "waiting_for_user", "connected": false, "message": message })),
         Outcome::NeedsPassword => {
             let note = format!("Not run: {name} needs its password, which the user gives (Connect, then Enter password). Nothing ran.");
             Err(err(Code::NeedsUser, note.clone()).with(json!({ "status": "not_run", "reason": "needs_password", "needs": "password", "note": note })))
@@ -231,10 +235,24 @@ pub fn may_retry_refused(refused_at: SystemTime, changed_at: Option<SystemTime>)
     changed_at.is_some_and(|c| c > refused_at)
 }
 
+/// How what an SSH tunnel tells a connect nobody pressed ends
+/// (`jnana_db::SshQuestion::told`).
+const WAITS: &str = "Connect again once they have answered.";
+
+/// The outcome of a connect of `connection` that waits for the user: what
+/// the question tells whoever isn't them, else what `error` said.
+fn waits(connection: Uuid, error: &str) -> Outcome {
+    let question = jnana_db::ssh_waiting().into_iter().find(|w| w.profile == connection);
+    Outcome::WaitingForUser { message: question.map_or_else(|| error.to_string(), |w| w.question.told()) }
+}
+
 /// What a failed attempt means: refused (never retried), not answering
 /// (retried), or another failure (not retried).
 fn kind_of(error: &str) -> &'static str {
-    if jnana_ui::status::is_refused_sign_in(error) {
+    // The tunnel asks the user: its words end so.
+    if error.contains(WAITS) {
+        "waiting_for_user"
+    } else if jnana_ui::status::is_refused_sign_in(error) {
         "password_refused"
     } else if jnana_ui::status::is_not_answering(error) {
         "not_answering"
@@ -557,6 +575,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
                 });
                 match kind_of(&e) {
                     "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
+                    "waiting_for_user" => break waits(connection, &e),
                     "failed" => break Outcome::NotConnected { reason: "failed", detail, attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
                     _ => last_error = e,
                 }
@@ -669,6 +688,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
             Some(Ok(pid)) => break Outcome::Connected { pid, attempts: n },
             Some(Err(e)) => match kind_of(&e) {
                 "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
+                "waiting_for_user" => break waits(id, &e),
                 "failed" => break Outcome::NotConnected { reason: "failed", detail: detail_of(&e), attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
                 _ => last_error = e,
             },
@@ -885,6 +905,7 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
         }
         Outcome::Stopped { attempts, button } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · nothing ran. {button} is yours.")),
         Outcome::PasswordRefused { .. } => Some(format!("{agent}’s reconnect: the password was refused · nothing ran. Enter password… is yours.")),
+        Outcome::WaitingForUser { .. } => Some(format!("{agent}’s reconnect: the SSH tunnel waits for your answer · nothing ran. Answer… is yours.")),
         _ => None,
     }
 }
@@ -955,6 +976,7 @@ pub fn activity_words(agent: &str, what: &str, outcome: &Outcome) -> (String, St
             format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
         ),
         Outcome::NeedsPassword => (format!("{agent}’s reconnect: not run"), format!("{what} needs its password, which only you give")),
+        Outcome::WaitingForUser { .. } => (format!("{agent}’s reconnect: waits for you"), format!("{what}’s SSH tunnel needs your answer · nothing ran")),
     }
 }
 
