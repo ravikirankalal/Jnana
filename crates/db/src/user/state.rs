@@ -337,10 +337,10 @@ impl UserSession {
     }
 
     /// Oracle: the id of the session's transaction, which stays the same for
-    /// as long as it is open; `None` with none open, or when it could not
-    /// be asked.
-    pub(super) async fn local_txn_id(&self) -> Option<String> {
-        self.asked_txn().await.and_then(|(_, id)| id)
+    /// as long as it is open. `Some(None)`: none is open; `None`: it could
+    /// not be asked.
+    pub(super) async fn local_txn_id(&self) -> Option<Option<String>> {
+        self.asked_txn().await.map(|(_, id)| id)
     }
 
     /// [`Self::server_txn`], with the answer's own cell.

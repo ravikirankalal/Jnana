@@ -885,6 +885,53 @@ fn live_oracle_a_private_temporary_table_commits_nothing() {
     });
 }
 
+/// Oracle commits before a DDL runs, also one that then fails: the words, the
+/// session's events and what a second session reads agree. A statement that
+/// doesn't parse commits nothing.
+#[test]
+fn live_oracle_a_failed_ddl_is_told_as_the_server_left_it() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_ddl_failed PURGE").await;
+        done(&other, "CREATE TABLE jnana_ddl_failed (a int)").await;
+        let conn = connected(Engine::Oracle).await;
+        // (statement, whether the server commits first; `None`: its choice.)
+        for (ddl, commits) in [
+            ("CREATE TABLE jnana_ddl_failed (a int)", Some(true)),
+            ("CREATE TABLE (", Some(false)),
+            ("DROP TABLE jnana_no_such_table", None),
+        ] {
+            done(&other, "DELETE FROM jnana_ddl_failed").await;
+            one(&conn, "INSERT INTO jnana_ddl_failed VALUES (1)", 10).await;
+            let open = conn.snapshot().txn.expect("open").id;
+            let mut events = conn.sessions().remove(0).events();
+            let r = one(&conn, ddl, 10).await;
+            let said = error(&r).to_string();
+            let saved = rows(&one(&other, "SELECT count(*) FROM jnana_ddl_failed", 10).await).cell(0, 0) == Some("1");
+            commit_open(&other).await;
+            if let Some(commits) = commits {
+                assert_eq!(saved, commits, "{ddl}: {said}");
+            }
+            let seen = typed(&drain(&mut events));
+            let told = "The earlier changes were committed when this statement began; the statement itself failed.";
+            assert_eq!(said.ends_with(told), saved, "{ddl}: {said}");
+            assert!(!said.contains("unknown") && !r.note.as_deref().unwrap_or_default().contains("committed"), "{ddl}: {said} {:?}", r.note);
+            assert_eq!(seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(t) if *t == open)), saved, "{ddl}: {seen:?}");
+            assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnEndedUnseen(_) | SessionEvent::TxnRolledBack { .. })), "{ddl}: {seen:?}");
+            assert_eq!(conn.snapshot().txn.map(|t| t.id), (!saved).then_some(open), "{ddl}");
+            if let Some(t) = conn.snapshot().txn {
+                step("roll back", conn.rollback(t.id)).await.expect("rollback");
+            }
+        }
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_ddl_failed PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
 #[test]
 fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
     if !enabled() {

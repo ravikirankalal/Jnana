@@ -1290,6 +1290,34 @@ mod tests {
     }
 
     #[test]
+    fn a_committing_statement_not_yet_confirmed_claims_nothing() {
+        // Oracle, a DDL the server couldn't be asked about: the transaction
+        // stays with its count until the server says it is gone.
+        let engine = Engine::Oracle;
+        let mut h = Harness::new();
+        h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        let run = RunId(100);
+        h.apply(Input::StatementStarted { run, commits: None });
+        let e = typed(h.apply(Input::StatementFinished {
+            run,
+            statement: "CREATE TABLE x (a int)".into(),
+            class: StatementClass::Ddl,
+            step: TxnStep::Kept,
+            origin: Origin::User,
+            purpose: Purpose::Statement,
+            ok: true,
+            rows_changed: 0,
+            server_rolled_back: false,
+            server: None,
+        }));
+        assert!(e.is_empty(), "{e:?}");
+        assert_eq!((h.txn().id, h.txn().writes.len()), (t.id, 1));
+        let e = typed(h.apply(Input::CommittedBefore));
+        assert_eq!(e.first(), Some(&SessionEvent::TxnCommitted(t.id)), "{e:?}");
+    }
+
+    #[test]
     fn a_prepared_transaction_is_told_as_prepared() {
         let engine = Engine::Postgres;
         let mut h = Harness::new();

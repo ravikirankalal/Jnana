@@ -141,10 +141,10 @@ pub struct UserSession {
     /// statement has answered, so that none is still travelling when Jnana
     /// sends the next thing.
     cancels: tokio::sync::RwLock<()>,
-    /// MySQL: the transaction to ask the server about before anything else
-    /// is sent, and whether the statement that may have committed it was
-    /// stopped.
-    to_settle: Mutex<Option<(TxnId, bool)>>,
+    /// The transaction to ask the server about before anything else is sent
+    /// (MySQL, Oracle), what to tell if it was committed, and Oracle's id
+    /// of it.
+    to_settle: Mutex<Option<(TxnId, String, Option<String>)>>,
     /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
     /// not asked again on this session.
     txn_check_off: AtomicBool,
@@ -503,13 +503,13 @@ impl UserSession {
         }
     }
 
-    /// MySQL: a statement that commits by itself failed (or was `stopped`)
-    /// while the server stopped answering. Once it answers, it is asked
-    /// whether the transaction is still open; where it isn't, it was
-    /// committed.
-    fn ask_once_answered(&self, stopped: bool) {
+    /// A statement that commits by itself, and the server couldn't be asked
+    /// afterwards. Once it answers, it is asked whether the transaction is
+    /// still open (`before`: Oracle's id of it); where it isn't, it was
+    /// committed, and `said` tells it.
+    fn ask_once_answered(&self, said: String, before: Option<String>) {
         let (Some(me), Some(txn)) = (self.shared.session(self.id), self.snapshot().txn.map(|t| t.id)) else { return };
-        *self.to_settle.lock() = Some((txn, stopped));
+        *self.to_settle.lock() = Some((txn, said, before));
         crate::runtime().spawn(async move {
             if me.answered().await != Waited::Ready {
                 return;
@@ -524,15 +524,18 @@ impl UserSession {
     /// transaction, and the server's "open" would then keep the committed
     /// writes listed. The caller holds the run lock.
     pub(super) async fn settle_committed(&self) {
-        let Some((txn, stopped)) = *self.to_settle.lock() else { return };
+        let Some((txn, said, before)) = self.to_settle.lock().clone() else { return };
         let still = self.snapshot().txn.is_some_and(|t| t.id == txn);
-        let open = if still { self.server_flag(true).await } else { Some(true) };
+        let open = match before {
+            _ if !still => Some(true),
+            Some(before) => self.local_txn_id().await.map(|now| now.as_ref() == Some(&before)),
+            None => self.server_flag(true).await,
+        };
         // No answer yet: asked again next time.
         let Some(open) = open else { return };
         *self.to_settle.lock() = None;
         if !open && self.snapshot().txn.is_some_and(|t| t.id == txn) {
             self.actor.apply(session::Input::CommittedBefore);
-            let said = committed_before_words(stopped);
             self.tracer.record(Origin::Internal, "-- asked again once the server answered", Instant::now(), Ok(said));
         }
     }
@@ -1345,9 +1348,13 @@ impl UserSession {
         let _ = RUN.try_with(|r| r.statement_ended());
         let autocommit_off = self.autocommit_off();
         let mut step = session::TxnStep::with(stmt, engine, autocommit_off);
-        // The server says the same transaction is still open: nothing was
-        // committed, whatever the statement's words.
-        if let Some(before) = &txn_before
+        // Oracle, a statement of the committing list: the server says whether
+        // the same transaction is still open, whatever the statement's words.
+        // Gone after a failure, it was committed before the statement ran;
+        // not to be asked, nothing is claimed until the server answers.
+        let mut committed_first = false;
+        let mut unsettled = None;
+        if let Some(Some(before)) = &txn_before
             && !lost
         {
             let mut after = self.local_txn_id().await;
@@ -1355,8 +1362,13 @@ impl UserSession {
                 // A break that came late is spent on the first asking.
                 after = self.local_txn_id().await;
             }
-            if after.as_ref() == Some(before) {
-                step = session::TxnStep::Kept;
+            match after {
+                Some(Some(id)) if id == *before => step = session::TxnStep::Kept,
+                Some(_) => committed_first = failed,
+                None => {
+                    step = session::TxnStep::Kept;
+                    unsettled = Some(before.clone());
+                }
             }
         }
         // MySQL: a SET of the session's autocommit (typed, or Jnana's
@@ -1433,6 +1445,34 @@ impl UserSession {
         // What became of those changes, where the transaction is gone and
         // the error didn't roll it back itself.
         let mut gone = None;
+        if committed_first {
+            gone = Some(Gone::Committed);
+            if held_changes && let StreamOutcome::Error(e) = &mut outcome {
+                e.push('\n');
+                e.push_str(&committed_before_words(own_cancel || said.cancelled_by.is_some()));
+            }
+        }
+        if let Some(before) = &unsettled {
+            let words = "Your earlier changes may still be open here, or already saved by this statement: Jnana asks the server once it answers.";
+            match &mut outcome {
+                StreamOutcome::Error(e) => {
+                    e.push('\n');
+                    e.push_str(words);
+                }
+                _ => {
+                    let note = match sink.take_note() {
+                        Some(other) => format!("{other}\n{words}"),
+                        None => words.to_string(),
+                    };
+                    sink.set_note(note);
+                }
+            }
+            let settled = match failed {
+                true => committed_before_words(own_cancel || said.cancelled_by.is_some()),
+                false => "This statement committed the open transaction, as the server answered later.".to_string(),
+            };
+            self.ask_once_answered(settled, Some(before.clone()));
+        }
         if let (Some(open), StreamOutcome::Error(e)) = (asked, &mut outcome)
             && open != Some(true)
         {
@@ -1454,7 +1494,7 @@ impl UserSession {
                 Some(Gone::Unsure) => Some("The server says no transaction is open after this error: check what was saved.".to_string()),
                 Some(Gone::Unanswered) => Some("Whether the earlier changes were committed is unknown.".to_string()),
                 None if silent && commits_itself => {
-                    self.ask_once_answered(stopped_statement(e));
+                    self.ask_once_answered(committed_before_words(stopped_statement(e)), None);
                     Some("Your earlier changes may still be open here, or already saved by this statement: Jnana asks the server once it answers.".to_string())
                 }
                 None => None,
@@ -1484,6 +1524,7 @@ impl UserSession {
             || said.in_read_guard
             || commit_failed.is_some()
             || gone.is_some()
+            || unsettled.is_some()
             || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some())
         {
             None
