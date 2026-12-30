@@ -16,15 +16,42 @@ const DOTS: &str = "••••";
 /// that a short one doesn't eat the words around it.
 const SHORT: usize = 5;
 
+/// Unicode's Default_Ignorable_Code_Point (DerivedCoreProperties.txt), in
+/// its order: what a screen draws nothing for.
+const IGNORABLE: [(char, char); 17] = [
+    ('\u{00ad}', '\u{00ad}'),
+    ('\u{034f}', '\u{034f}'),
+    ('\u{061c}', '\u{061c}'),
+    ('\u{115f}', '\u{1160}'),
+    ('\u{17b4}', '\u{17b5}'),
+    ('\u{180b}', '\u{180f}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{206f}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{fe00}', '\u{fe0f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{ffa0}', '\u{ffa0}'),
+    ('\u{fff0}', '\u{fff8}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0000}', '\u{e0fff}'),
+];
+
+/// Not in that list and as blank: the line and paragraph separators, the
+/// interlinear annotation marks, the empty Braille pattern, the Khitan filler
+/// and the empty notehead.
+const BLANK: [(char, char); 5] = [
+    ('\u{2028}', '\u{2029}'),
+    ('\u{2800}', '\u{2800}'),
+    ('\u{fff9}', '\u{fffb}'),
+    ('\u{16fe4}', '\u{16fe4}'),
+    ('\u{1d159}', '\u{1d159}'),
+];
+
 /// A character a secret may be split by without looking split.
 fn unseen(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-                | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}'
-        )
+    c.is_control() || IGNORABLE.iter().chain(&BLANK).any(|(from, to)| (*from..=*to).contains(&c))
 }
 
 /// One character of the words, in the normal form both sides are compared in.
@@ -222,7 +249,11 @@ mod tests {
     }
 
     /// What may come between two pieces of a secret without looking like it.
-    const BETWEEN: [&str; 16] = [
+    const BETWEEN: [&str; 20] = [
+        "\u{2800}",
+        "\u{fff9}\u{fffb}",
+        "\u{fff0}\u{1bca0}",
+        "\u{1d173}\u{16fe4}",
         "",
         "\u{7}",
         "\u{200b}",

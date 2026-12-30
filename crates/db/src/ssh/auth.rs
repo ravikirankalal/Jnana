@@ -311,6 +311,11 @@ fn typed(reply: ask::Reply, shown: &str, told: String, state: &Mutex<Typed>) -> 
     }
 }
 
+/// The connection ended while signing in, with no answer.
+fn broke(typed: &Mutex<Typed>, shown: &str) -> String {
+    because(typed, Why::Broke, format!("The connection to {shown} broke while signing in: nothing says whether the sign-in was accepted."))
+}
+
 pub(super) fn expired(shown: &str) -> String {
     format!("{shown} says the password has expired. Change it with ssh, then save the new one.")
 }
@@ -330,6 +335,11 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
         AuthResult::Success => return Ok(()),
         AuthResult::Failure { remaining_methods, .. } => remaining_methods,
     };
+    // The library says the same of a connection that ended without an
+    // answer as of a refusal: nothing has been sent on this one.
+    if left.is_empty() && (handle.is_closed() || watch.is_closed()) {
+        return Err(broke(typed_here, shown));
+    }
     if left.is_empty() {
         left = MethodSet::client_supported();
     }
@@ -432,6 +442,14 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 Err(e) => return Err(e),
             },
         };
+        // A refusal is only what the server said. The library reports a
+        // connection that ended without an answer as one naming no way left.
+        if let Step::Refused(more) = &step
+            && more.is_empty()
+            && (handle.is_closed() || watch.is_closed())
+        {
+            return Err(broke(typed_here, shown));
+        }
         let what = match with {
             With::Password => "the password",
             // Typed for this sign-in: nothing saved is wrong.

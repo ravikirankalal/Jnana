@@ -141,6 +141,21 @@ struct TestServer {
     parting: Option<&'static str>,
     /// This connection's way to be ended with those words.
     leave: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// The way to it is broken on the first password or key that arrives,
+    /// before any answer.
+    breaks: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl TestServer {
+    /// Breaks the way, once, and keeps the answer back.
+    async fn break_first(&self, seen: &AtomicUsize) {
+        if let Some(cut) = &self.breaks
+            && seen.load(Ordering::SeqCst) == 1
+        {
+            cut.notify_one();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
 }
 
 struct Seat(Arc<(AtomicUsize, AtomicUsize)>);
@@ -165,6 +180,7 @@ impl russh::server::Handler for TestServer {
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
         self.passwords.fetch_add(1, Ordering::SeqCst);
+        self.break_first(&self.passwords).await;
         if let (Some(words), Some(leave)) = (self.parting, &self.leave) {
             // Said back split by what doesn't show.
             let mut split = password.to_string();
@@ -192,6 +208,7 @@ impl russh::server::Handler for TestServer {
 
     async fn auth_publickey(&mut self, _user: &str, key: russh::server::VerifiedPublicKey<'_>) -> Result<russh::server::Auth, Self::Error> {
         self.keys.fetch_add(1, Ordering::SeqCst);
+        self.break_first(&self.keys).await;
         let right = self.key.as_ref().is_some_and(|k| k.key_data() == key.public_key.key_data());
         Ok(match right && !self.certificate_only {
             true if self.then_password => russh::server::Auth::Reject {
@@ -1393,6 +1410,40 @@ fn a_server_that_hangs_up_on_a_password_is_sent_it_once() {
             assert!(said.is_some());
         }
         assert_eq!(sent.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// A connection that breaks before the server answers was refused nothing:
+/// the person's next Connect signs in, and Jnana doesn't send the password
+/// again by itself. The same for a key, which is never called refused.
+#[test]
+fn a_connection_that_breaks_while_signing_in_is_no_refusal() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let way = async |server: TestServer, cut: Arc<tokio::sync::Notify>| closing_way(ssh_server(server).await, cut).await.0;
+
+        let cut: Arc<tokio::sync::Notify> = Arc::default();
+        let server = TestServer { breaks: Some(cut.clone()), ..TestServer::default() };
+        let sent = server.passwords.clone();
+        let ssh = tunnel(way(server, cut).await, SshAuth::Password, "pw");
+        let id = Uuid::new_v4();
+        let pressed = || ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
+        let said = pressed().await.expect("broke");
+        assert_eq!(ssh_reason(&said), "Connection broke", "{said}");
+        let said = ask::for_profile(id, "Shop".into(), refused(&ssh, &env)).await.expect("not by itself");
+        assert!(said.contains("hasn’t sent the saved password") && said.contains("broke the connection"), "{said}");
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        assert_eq!(pressed().await, None);
+        assert_eq!(sent.load(Ordering::SeqCst), 2);
+        assert_eq!(refused(&ssh, &env).await, None, "no longer in doubt");
+
+        let cut: Arc<tokio::sync::Notify> = Arc::default();
+        let server = TestServer { breaks: Some(cut.clone()), ..taking(public(KEY, None)) };
+        let ssh = tunnel(way(server, cut).await, SshAuth::KeyFile(home.write("key", KEY)), "");
+        let said = refused(&ssh, &env).await.expect("broke");
+        assert_eq!(ssh_reason(&said), "Connection broke", "{said}");
+        assert_eq!(refused(&ssh, &env).await, None);
     });
 }
 

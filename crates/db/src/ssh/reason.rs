@@ -21,6 +21,8 @@ pub(crate) enum Why {
     PasswordNotTaken,
     /// Refused with more than the password given: which one is not known.
     CodeRefused,
+    /// The connection ended before the server answered: nothing was refused.
+    Broke,
     PasswordExpired,
     TooManyKeys,
 }
@@ -75,6 +77,7 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
         "Forwarding forbidden" => (format!("{host} doesn’t allow forwarding."), "Its administrator sets what it forwards to (sshd_config)."),
         "Host key not recorded" => (format!("The host key of {host} isn’t recorded."), "Connect once with ssh to record it."),
         "Password expired" => (format!("{host} refused the sign-in."), "The password has expired."),
+        "Connection broke" => (format!("The connection to {host} broke while signing in."), "Connect again."),
         "Password refused" | "Password or code refused" | "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Wrong passphrase" => {
             (format!("{host} refused the sign-in."), "Check the user and the key or password for this host.")
         }
@@ -113,6 +116,8 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Host key not recorded"
     } else if has("that known_hosts file") || has("RevokedHostKeys file") {
         "Known hosts unreadable"
+    } else if has("broke while signing in") {
+        "Connection broke"
     } else if has("MaxAuthTries") {
         "Too many keys tried"
     } else if has("password has expired") {

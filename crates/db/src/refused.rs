@@ -53,7 +53,8 @@ struct Memory {
     /// Taken at least once since it was last refused.
     proven: HashSet<Key>,
     /// Secrets in doubt: where, and the secret's own hash, however it goes.
-    doubted: HashSet<(String, u64)>,
+    /// `true`: in doubt because the connection broke before an answer.
+    doubted: HashMap<(String, u64), bool>,
     /// Sent, and the server then asked something nobody has answered: how it
     /// ends is open. By the connection that sent it, with what it was told.
     standing: HashMap<(Key, Uuid), String>,
@@ -172,13 +173,19 @@ impl Sent {
 
     /// Refused with more than this secret given: it may be the wrong one.
     pub(crate) fn doubt(&self) {
-        MEMORY.lock().doubted.insert((self.key.0.clone(), self.secret));
+        MEMORY.lock().doubted.insert((self.key.0.clone(), self.secret), false);
     }
 
-    /// Whether this secret was last refused like that, and hasn't worked
-    /// since.
-    pub(crate) fn doubted(&self) -> bool {
-        MEMORY.lock().doubted.contains(&(self.key.0.clone(), self.secret))
+    /// The connection broke before the server answered: whether it took the
+    /// secret is not known, so nothing sends it again by itself.
+    pub(crate) fn unanswered(&self) {
+        MEMORY.lock().doubted.insert((self.key.0.clone(), self.secret), true);
+    }
+
+    /// Whether this secret is in doubt and hasn't worked since; `true` with
+    /// it: the connection broke, the server never refused it.
+    pub(crate) fn doubted(&self) -> Option<bool> {
+        MEMORY.lock().doubted.get(&(self.key.0.clone(), self.secret)).copied()
     }
 }
 

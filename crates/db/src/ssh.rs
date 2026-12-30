@@ -946,6 +946,11 @@ where
                 told.doubt();
                 told.stands_no_more();
             }
+            // No answer came: it may have been taken, or not.
+            Err(_) if password_went && why == Some(Why::Broke) && typed.lock().password_sent => {
+                told.unanswered();
+                told.stands_no_more();
+            }
             // It went, and the server now asks what only a person answers.
             Err(e) if password_went && why == Some(Why::Waits) => told.stands(profile, e),
             Err(_) if person && why == Some(Why::Cancelled) => told.stands_no_more(),
@@ -1136,9 +1141,14 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         }
         // A password in doubt could lock the account: only the person's own
         // Connect or Try again sends it.
-        if matches!(hop.auth, SshAuth::Password) && !hop.secret.is_empty() && !ask::by_person_here() && sent.doubted() {
+        if matches!(hop.auth, SshAuth::Password)
+            && !hop.secret.is_empty()
+            && !ask::by_person_here()
+            && let Some(broke) = sent.doubted()
+        {
+            let last = if broke { "broke the connection while Jnana was signing in" } else { "didn’t accept the password or the code" };
             return Err(format!(
-                "{} didn’t accept the password or the code last time, so Jnana hasn’t sent the saved password by itself. Only the user’s own Connect sends it. Nothing ran. Connect again once they have answered.",
+                "{} {last} last time, so Jnana hasn’t sent the saved password by itself. Only the user’s own Connect sends it. Nothing ran. Connect again once they have answered.",
                 hop.shown
             ));
         }
