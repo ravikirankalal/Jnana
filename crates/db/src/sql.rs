@@ -1158,13 +1158,14 @@ mod tests {
 
     #[test]
     fn an_error_that_may_be_the_commit_own_proves_nothing() {
-        for code in ["1180", "1205", "1317", "3024", "1969"] {
+        // 1213 and 3100 too: for a statement that commits by itself.
+        for code in ["1180", "1205", "1213", "1317", "3024", "3100", "1969"] {
             assert!(commit_unproven(Engine::MySql, &format!("ERROR {code} (HY000): x")), "{code}");
         }
-        for code in ["00060", "02049", "02051", "02052", "02054"] {
+        for code in ["00060", "02049", "02051", "02052", "02054", "12008", "12048"] {
             assert!(commit_unproven(Engine::Oracle, &format!("ORA-{code}: x")), "{code}");
         }
-        // Said outright: rolled back.
+        // Said outright: rolled back (an ordinary statement, a COMMIT).
         assert!(server_rolled_back(Engine::MySql, "ERROR 1213 (40001): x"));
         assert!(failed_commit_rolled_back(Engine::MySql, "ERROR 3100 (HY000): x"));
         assert!(failed_commit_rolled_back(Engine::Oracle, "ORA-02050: transaction 1.2.3 rolled back"));

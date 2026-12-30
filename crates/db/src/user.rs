@@ -1504,7 +1504,9 @@ impl UserSession {
             // again once it answers.
             let silent = open.is_none() && self.read_unanswered();
             // The error is judged first.
-            let rolled = sql::server_rolled_back(engine, e) || commits_itself && sql::failed_commit_rolled_back(engine, e);
+            // With a statement that commits by itself a rollback proves
+            // nothing: its implicit commit may have gone through first.
+            let rolled = !commits_itself && sql::server_rolled_back(engine, e);
             let unproven = sql::commit_unproven(engine, e);
             gone = match open {
                 _ if rolled => None,
@@ -1596,9 +1598,14 @@ impl UserSession {
             // As typed, when the console wrapped it (a bind-variable block).
             None => input.typed.unwrap_or(stmt).trim().to_string(),
         };
+        // MySQL, MariaDB: its error says nothing of what its implicit commit
+        // saved.
+        let self_committing = engine == Engine::MySql
+            && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens)
+            && !is_commit_of(stmt, purpose);
         // The server's answer outranks what the error's words suggest.
         let server_rolled_back = commit_failed == Some(CommitVerdict::RolledBack)
-            || (commit_failed.is_none() && asked != Some(Some(true)) && gone.is_none()
+            || (commit_failed.is_none() && !self_committing && asked != Some(Some(true)) && gone.is_none()
                 && matches!(&outcome, StreamOutcome::Error(e)
                     if !lost && (sql::server_rolled_back(engine, e)
                         // A COMMIT's, or the commit a statement runs first.

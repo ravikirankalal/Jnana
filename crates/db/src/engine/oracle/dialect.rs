@@ -99,11 +99,12 @@ impl Dialect for OraDialect {
         ["ORA-02091", "ORA-02050"].iter().any(|code| message.contains(code))
     }
 
-    /// Deadlock (00060) and the distributed commit's errors that don't say
-    /// how it ended. (ORA-02053 says committed; a stop, ORA-01013, rolls back
-    /// no transaction.)
+    /// Deadlock (00060), the distributed commit's errors that don't say how
+    /// it ended, and a materialized view refreshing on commit (12008, 12048).
+    /// (ORA-02053 says committed; a stop, ORA-01013, rolls back no
+    /// transaction.)
     fn commit_unproven(&self, message: &str) -> bool {
-        ["ORA-00060", "ORA-02049", "ORA-02051", "ORA-02052", "ORA-02054"].iter().any(|code| message.contains(code))
+        ["ORA-00060", "ORA-02049", "ORA-02051", "ORA-02052", "ORA-02054", "ORA-12008", "ORA-12048"].iter().any(|code| message.contains(code))
     }
 
     /// `ALTER SESSION SET CURRENT_SCHEMA`.
