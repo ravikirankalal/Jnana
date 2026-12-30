@@ -219,7 +219,7 @@ impl UserSession {
             }
             self.tracer.record(Origin::Internal, &stmt, Instant::now(), Err(no_answer()));
             let kept = if self.in_transaction() { "The connection and its open transaction are kept." } else { "The connection is kept." };
-            self.keep_waiting_for(&stmt, run);
+            self.keep_waiting_for(&stmt, run, |_| true);
             return Err(anyhow::Error::new(SchemaOwed(format!(
                 "The server didn’t answer within {} s, so the schema is not switched yet. It switches if the server still answers. {kept}",
                 limits::SESSION_STEP.get().as_secs()

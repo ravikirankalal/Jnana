@@ -1004,9 +1004,15 @@ impl UserSession {
         let written_before = if program && mariadb { self.rows_written().await } else { None };
         // When the statement was really sent.
         let went = std::sync::OnceLock::<Instant>::new();
+        // Found gone by the ping the statement waited behind.
+        let gone_meanwhile = AtomicBool::new(false);
         let statement = async {
             // Never behind an answer still outstanding (`outstanding`).
             if !self.answered().await {
+                return None;
+            }
+            if !self.actor.usable() || self.actor.snapshot().epoch != epoch {
+                gone_meanwhile.store(true, Ordering::SeqCst);
                 return None;
             }
             let _ = went.set(Instant::now());
@@ -1030,6 +1036,10 @@ impl UserSession {
         if matches!(exec, Some(None)) {
             // Stopped while waiting: nothing was sent.
             let _ = RUN.try_with(|r| r.statement_ended());
+            if gone_meanwhile.load(Ordering::SeqCst) {
+                let message = gate::session_lost_message(&self.profile().display_name());
+                return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
+            }
             return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
         }
         if exec.is_none() && went.get().is_none() {
@@ -1111,7 +1121,7 @@ impl UserSession {
         // check is bounded: a dead link that is not yet closed never holds
         // the run.
         let lost = gave_up
-            || (failed && !tokio::time::timeout(PING_AFTER_FAILURE, backend.ping()).await.unwrap_or(false));
+            || (failed && !self.answers_after_failure(&backend, PING_AFTER_FAILURE, in_txn.is_some()).await);
         // MySQL: the statement's warnings, read now. Any query Jnana sends
         // after it (the autocommit read, the transaction check) may replace
         // the server's list, and a failed one puts its own error there.

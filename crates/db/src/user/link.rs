@@ -8,6 +8,18 @@
 
 use super::*;
 
+/// How long the upkeep waits for a ping while it holds the run lock.
+const PING_HAND_OVER: Duration = Duration::from_secs(1);
+
+/// A task aborted when whoever waits for it is.
+struct AbortOnDrop(tokio::task::JoinHandle<bool>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 impl UserSession {
     // -----------------------------------------------------------------------
     // Cancel
@@ -109,10 +121,7 @@ impl UserSession {
         if self.read_unanswered() {
             return true;
         }
-        let (epoch, backend) = self.actor.current(|| self.backend());
-        let alive = tokio::time::timeout(limits::PING.get(), backend.ping()).await.unwrap_or(false);
-        self.actor.apply(session::Input::Ping { alive, rtt: None, epoch });
-        alive
+        self.probe(limits::PING.get()).await.is_some_and(|p| p.0)
     }
 
     /// Pings the session now, reporting liveness and latency. Never reconnects.
@@ -120,12 +129,104 @@ impl UserSession {
         if self.read_unanswered() {
             return None;
         }
-        let started = Instant::now();
+        self.probe(limits::PING_IDLE.get()).await.and_then(|(alive, took)| alive.then_some(took))
+    }
+
+    /// The upkeep's ping, sent under the run lock: still unanswered after a
+    /// moment, it is waited for on its own and the lock is given back.
+    pub(crate) async fn keep_alive_ping(&self) {
+        if !self.read_unanswered() {
+            self.probe(PING_HAND_OVER).await;
+        }
+    }
+
+    /// Pings the session and waits `wait` for the answer: whether it is
+    /// alive and how long that took. `None`: no answer yet. The ping is never
+    /// cut off for it, since that would cut the connection and lose an open
+    /// change ([`Self::wait_for_ping`]).
+    async fn probe(&self, wait: Duration) -> Option<(bool, Duration)> {
         let (epoch, backend) = self.actor.current(|| self.backend());
-        let alive = tokio::time::timeout(Duration::from_secs(10), backend.ping()).await.unwrap_or(false);
-        let rtt = alive.then(|| started.elapsed());
-        self.actor.apply(session::Input::Ping { alive, rtt, epoch });
-        rtt
+        // A statement is on the session: its own answer says how the link is.
+        let busy = self.actor.snapshot().running.is_some();
+        let started = Instant::now();
+        let mut ping = self.send_ping(backend.clone());
+        let answer = tokio::time::timeout(wait, &mut ping).await;
+        match answer {
+            Ok(alive) => {
+                let (alive, took) = (alive.unwrap_or(false), started.elapsed());
+                if !busy {
+                    self.actor.apply(session::Input::Ping { alive, rtt: alive.then_some(took), epoch });
+                }
+                Some((alive, took))
+            }
+            Err(_) => {
+                // Busy: the ping waits its turn and is heard by no one.
+                if !busy {
+                    self.wait_for_ping(AbortOnDrop(ping), epoch, backend, limits::PING_IDLE.get().saturating_sub(wait));
+                }
+                None
+            }
+        }
+    }
+
+    /// A ping on a task of its own, given up only after
+    /// [`limits::PING_HELD`].
+    fn send_ping(&self, backend: Arc<SessionBackend>) -> tokio::task::JoinHandle<bool> {
+        crate::runtime().spawn(async move { tokio::time::timeout(limits::PING_HELD.get(), backend.ping()).await.unwrap_or(false) })
+    }
+
+    /// Goes on waiting for a ping's answer as an outstanding statement:
+    /// nothing more is sent on the session until it comes, a run waits for it
+    /// (Stop ends that), and closing the connection ends it. After
+    /// `idle_left` more, a session with nothing open is given up and its
+    /// half-read connection closed; one with a change open is kept.
+    fn wait_for_ping(&self, mut ping: AbortOnDrop, epoch: session::Epoch, backend: Arc<SessionBackend>, idle_left: Duration) {
+        let Some(me) = self.shared.session(self.id) else { return };
+        let followed = crate::runtime().spawn(async move {
+            let first = tokio::time::timeout(idle_left, &mut ping.0).await;
+            let alive = match first {
+                Ok(alive) => alive,
+                Err(_) => {
+                    me.actor.apply(session::Input::PingSilent { epoch });
+                    if me.actor.snapshot().epoch != epoch || !me.actor.usable() {
+                        drop(ping);
+                        let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
+                        return false;
+                    }
+                    (&mut ping.0).await
+                }
+            };
+            me.actor.apply(session::Input::Ping { alive: alive.unwrap_or(false), rtt: None, epoch });
+            true
+        });
+        self.keep_waiting_for(super::outstanding::PING, followed, |answered| *answered);
+    }
+
+    /// The ping after a failed statement, `held`: a transaction was open
+    /// before it. `false`: the link is taken as lost. With a change open
+    /// silence never says that: the ping is waited for.
+    pub(super) async fn answers_after_failure(&self, backend: &Arc<SessionBackend>, wait: Duration, held: bool) -> bool {
+        if self.read_unanswered() {
+            return true;
+        }
+        let epoch = self.actor.snapshot().epoch;
+        let mut ping = self.send_ping(backend.clone());
+        let answer = tokio::time::timeout(wait, &mut ping).await;
+        match answer {
+            Ok(alive) => alive.unwrap_or(false),
+            Err(_) if held => {
+                self.wait_for_ping(AbortOnDrop(ping), epoch, backend.clone(), limits::PING_IDLE.get());
+                true
+            }
+            Err(_) => {
+                ping.abort();
+                let backend = backend.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
+                });
+                false
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -171,6 +272,16 @@ impl UserSession {
                 "",
             )
         })?;
+        // The person's reconnect doesn't wait behind an unanswered ping: the
+        // old connection, and what was open on it, is given up now.
+        if self.read_unanswered() {
+            let (epoch, old) = self.actor.current(|| self.backend());
+            self.abort_outstanding();
+            self.actor.apply(session::Input::IdleLinkLost { epoch });
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
+            });
+        }
         self.actor.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
         // One end for all of it: the lock above keeps every other session's

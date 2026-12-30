@@ -78,6 +78,10 @@ pub enum Input {
     /// session ([`SessionCore::epoch`]) the ping went to; a ping of a
     /// session a reconnect has since replaced is ignored.
     Ping { alive: bool, rtt: Option<Duration>, epoch: Epoch },
+    /// A ping is unanswered after [`crate::limits::PING_IDLE`]. Silence
+    /// proves nothing: a session with a change open, or a statement on it,
+    /// is kept and the ping is waited for; one with neither is given up.
+    PingSilent { epoch: Epoch },
     /// Once a second, from the upkeep task.
     Tick,
     /// Oracle sends no BEGIN: the transaction the caller is about to write in
@@ -380,6 +384,11 @@ impl SessionCore {
                         self.latency = rtt;
                     }
                 } else {
+                    self.lose(None, policy, &mut out);
+                }
+            }
+            Input::PingSilent { epoch } => {
+                if epoch == self.epoch && self.txn.is_none() && self.in_flight.is_empty() {
                     self.lose(None, policy, &mut out);
                 }
             }
@@ -2040,6 +2049,19 @@ mod tests {
         let mut h = Harness::with(TxnPolicy::default());
         h.advance(Duration::from_secs(3600));
         assert!(h.tick().is_empty());
+    }
+
+    #[test]
+    fn a_silent_ping_loses_only_a_session_with_nothing_open() {
+        let mut h = Harness::new();
+        h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
+        h.user("UPDATE t SET v = 1", Engine::Postgres, 5);
+        assert!(typed(h.apply(Input::PingSilent { epoch: Epoch::FIRST })).is_empty());
+        assert_eq!(h.core.snapshot().link, Link::Connected);
+        assert!(h.core.snapshot().txn.is_some(), "the change stays");
+        h.user("ROLLBACK", Engine::Postgres, 0);
+        h.apply(Input::PingSilent { epoch: Epoch::FIRST });
+        assert_eq!(h.core.snapshot().link, Link::Lost);
     }
 
     #[test]

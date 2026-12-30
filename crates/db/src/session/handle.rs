@@ -550,6 +550,11 @@ async fn tick_upkeep(weak: Weak<crate::UserSession>) {
             // transaction between the idle check and its rollback. A busy
             // session is in use, so it needs neither this tick's rollback nor
             // its ping.
+            // Behind an unanswered ping nothing is sent: no second ping, and
+            // an idle rollback goes out once the server answers.
+            if user.read_unanswered() {
+                continue;
+            }
             let Ok(_lock) = user.run_lock.try_lock() else { continue };
             for action in user.actor.apply(Input::Tick).actions {
                 match action {
@@ -558,7 +563,7 @@ async fn tick_upkeep(weak: Weak<crate::UserSession>) {
                         let _ = user.stoppable(user.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal)).await;
                     }
                     Action::Ping => {
-                        user.ping().await;
+                        user.keep_alive_ping().await;
                     }
                     // Only commands ask for a commit; a lost session
                     // reconnects on its next use, never from here.

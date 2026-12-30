@@ -81,12 +81,11 @@ impl ResultsControls {
                     if !this.edits.busy || this.edits.step != step {
                         return false;
                     }
-                    if this.edits.past_limit.is_none() {
-                        this.edits.past_limit = this.edits.db.as_ref().and_then(|db| db.past_limit());
-                        if this.edits.past_limit.is_some() {
-                            cx.notify();
-                            this.tab_changed(cx);
-                        }
+                    let words = this.edits.db.as_ref().and_then(|db| db.past_limit());
+                    if this.edits.past_limit != words {
+                        this.edits.past_limit = words;
+                        cx.notify();
+                        this.tab_changed(cx);
                     }
                     true
                 });

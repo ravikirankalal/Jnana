@@ -236,6 +236,154 @@ fn a_check_given_up_keeps_the_transaction_and_the_statements_result() {
     });
 }
 
+/// The local server of `engine` behind a relay, pinging every 2 s when idle.
+async fn silent_relay(engine: Engine) -> (Arc<Ice>, ConnectionProfile, ConnectionProfile) {
+    let mut direct = ConnectionProfile::new(engine);
+    direct.host = "127.0.0.1".into();
+    direct.tls_mode = TlsMode::Off;
+    let (user, password, database, port) = match engine {
+        Engine::Postgres => ("postgres", "jnana", "shop", 5432),
+        Engine::MySql => ("jnana", "jnana", "shop", 3306),
+        Engine::Oracle => ("jnana", "jnana", "FREEPDB1", 1521),
+    };
+    (direct.user, direct.password, direct.database, direct.port) = (user.into(), password.into(), database.into(), port);
+    direct.name = "direct".into();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let mut relayed = direct.clone();
+    relayed.name = "silent".into();
+    relayed.port = listener.local_addr().expect("an address").port();
+    relayed.keep_alive = Some(Duration::from_secs(2));
+    let ice = Arc::new(Ice::default());
+    let shared = ice.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let Ok(server) = TcpStream::connect(("127.0.0.1", port)).await else { continue };
+            let (cr, cw) = client.into_split();
+            let (sr, sw) = server.into_split();
+            tokio::spawn(pass(cr, sw, shared.clone(), true));
+            tokio::spawn(pass(sr, cw, shared.clone(), false));
+        }
+    });
+    (ice, relayed, direct)
+}
+
+/// One statement on `session`, which must run.
+async fn ran(session: &Arc<jnana_db::UserSession>, sql: &str) -> Vec<jnana_db::StatementResult> {
+    let (handle, done) = session.start_script(sql, 10, RunRequest::default());
+    let ran = within(30, sql, done).await.expect("the run ran");
+    drop(handle);
+    match ran {
+        Gated::Ran(results) => results,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+/// A session of `conn` with a fresh table and one row inserted, not committed.
+async fn with_a_change(conn: &Connection) -> Arc<jnana_db::UserSession> {
+    let s1 = conn.sessions().remove(0);
+    ran(&s1, "DROP TABLE jnana_tt_silent").await;
+    ran(&s1, "CREATE TABLE jnana_tt_silent (id int)").await;
+    if let Some(t) = s1.snapshot().txn {
+        within(30, "commit the table", s1.commit(t.id)).await.expect("commits");
+    }
+    ran(&s1, "INSERT INTO jnana_tt_silent VALUES (1)").await;
+    assert!(s1.snapshot().txn.is_some(), "the insert waits for Commit");
+    s1
+}
+
+async fn a_change_outlives_25_s_of_silence(engine: Engine) {
+    let (ice, p, direct) = silent_relay(engine).await;
+    let conn = open(p).await;
+    let s1 = with_a_change(&conn).await;
+    ice.freeze();
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "{engine:?}: silence proves nothing");
+    let txn = s1.snapshot().txn.expect("the change is still open").id;
+    ice.thaw();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    within(30, "commit", s1.commit(txn)).await.expect("commits");
+    let other = open(direct).await;
+    let seen = ran(&other.sessions().remove(0), "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    assert!(matches!(&seen[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("1")), "{engine:?}: {seen:?}");
+    within(30, "close", conn.close()).await;
+    within(30, "close", other.close()).await;
+}
+
+async fn a_session_with_nothing_open_is_given_up(engine: Engine) {
+    let (ice, p, _) = silent_relay(engine).await;
+    let conn = open(p).await;
+    let s1 = conn.sessions().remove(0);
+    ice.freeze();
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert_eq!(s1.snapshot().link, jnana_db::Link::Lost, "{engine:?}");
+    ice.thaw();
+    let ping = if engine == Engine::Oracle { "SELECT 1 FROM dual" } else { "SELECT 1" };
+    // The first run finds it lost and reconnects; the next one runs.
+    let (handle, done) = s1.start_script(ping, 10, RunRequest::default());
+    let _ = within(60, "reconnect", done).await;
+    drop(handle);
+    let r = ran(&s1, ping).await;
+    assert!(matches!(r[0].outcome, jnana_db::Outcome::Rows(_)), "{engine:?}: {r:?}");
+    within(30, "close", conn.close()).await;
+}
+
+async fn stop_and_disconnect_end_the_wait(engine: Engine) {
+    let (ice, p, direct) = silent_relay(engine).await;
+    let conn = open(p).await;
+    let s1 = with_a_change(&conn).await;
+    ice.freeze();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (handle, done) = s1.start_script("INSERT INTO jnana_tt_silent VALUES (2)", 0, RunRequest::default());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let words = s1.server_silent().expect("said to whoever waits");
+    assert_eq!(&*words, "The server isn’t answering. This will run when it does.");
+    within(5, "Stop", handle.cancel()).await.expect("stopped");
+    let _ = within(5, "the run ends", done).await;
+    drop(handle);
+    assert!(s1.snapshot().txn.is_some(), "{engine:?}: Stop kept the change");
+    within(30, "Disconnect", conn.close()).await;
+    ice.thaw();
+    let other = open(direct).await;
+    let o1 = other.sessions().remove(0);
+    let seen = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    assert!(matches!(&seen[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("0")), "{engine:?}: nothing was sent: {seen:?}");
+    ran(&o1, "DROP TABLE jnana_tt_silent").await;
+    within(30, "close", other.close()).await;
+}
+
+#[test]
+fn a_silent_server_never_costs_an_open_change_postgres() {
+    run(a_change_outlives_25_s_of_silence(Engine::Postgres));
+}
+
+#[test]
+fn a_silent_server_never_costs_an_open_change_mysql() {
+    run(a_change_outlives_25_s_of_silence(Engine::MySql));
+}
+
+#[test]
+fn a_silent_server_never_costs_an_open_change_oracle() {
+    run(a_change_outlives_25_s_of_silence(Engine::Oracle));
+}
+
+#[test]
+fn a_silent_session_with_nothing_open_is_given_up() {
+    run(async {
+        for engine in Engine::ALL {
+            a_session_with_nothing_open_is_given_up(engine).await;
+        }
+    });
+}
+
+#[test]
+fn stop_and_disconnect_end_a_wait_on_a_silent_server() {
+    run(async {
+        for engine in Engine::ALL {
+            stop_and_disconnect_end_the_wait(engine).await;
+        }
+    });
+}
+
 #[test]
 fn slow_session_setup_sql_is_named() {
     run(async {

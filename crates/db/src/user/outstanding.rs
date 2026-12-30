@@ -9,6 +9,12 @@
 
 use super::*;
 
+/// The name a ping waited for goes by, in Activity.
+pub(super) const PING: &str = "-- keep-alive ping";
+
+/// What is said while something waits behind an answer that hasn't come.
+const SILENT: &str = "The server isn’t answering. This will run when it does.";
+
 /// The statement given up on and still at the server.
 pub(super) struct Outstanding {
     sql: String,
@@ -45,14 +51,15 @@ impl UserSession {
         match tokio::time::timeout(limits::SESSION_STEP.get(), &mut task).await {
             Ok(done) => Some(done.unwrap_or_else(|e| (Err(e.into()), stream::Sink::collect(0)))),
             Err(_) => {
-                self.keep_waiting_for(sql, task);
+                self.keep_waiting_for(sql, task, |_| true);
                 None
             }
         }
     }
 
-    /// `task` goes on waiting for `sql`'s answer, which nobody uses.
-    pub(super) fn keep_waiting_for<T: Send + 'static>(&self, sql: &str, task: tokio::task::JoinHandle<T>) {
+    /// `task` goes on waiting for `sql`'s answer, which nobody uses;
+    /// `came` says from its result whether the answer did.
+    pub(super) fn keep_waiting_for<T: Send + 'static>(&self, sql: &str, task: tokio::task::JoinHandle<T>, came: fn(&T) -> bool) {
         let (sender, answered) = tokio::sync::watch::channel(());
         let token = Arc::new(());
         let abort = task.abort_handle();
@@ -60,7 +67,7 @@ impl UserSession {
         let (slot, tracer, sql) = (self.unanswered.clone(), self.tracer.clone(), sql.to_string());
         crate::runtime().spawn(async move {
             let started = Instant::now();
-            let came = task.await.is_ok();
+            let came = task.await.is_ok_and(|result| came(&result));
             {
                 let mut slot = slot.lock();
                 if slot.as_ref().is_some_and(|o| Arc::ptr_eq(&o.token, &token)) {
@@ -77,6 +84,17 @@ impl UserSession {
     /// Whether a statement of Jnana's own is still unanswered.
     pub(crate) fn read_unanswered(&self) -> bool {
         self.unanswered.lock().is_some()
+    }
+
+    /// Why a run waits, while the server hasn't answered.
+    pub fn server_silent(&self) -> Option<Arc<str>> {
+        (self.read_unanswered() && self.actor.usable()).then(|| SILENT.into())
+    }
+
+    /// What to say beside a run that is waiting or running on: its time limit
+    /// passed, else the server's silence.
+    pub fn waiting_words(&self) -> Option<Arc<str>> {
+        self.past_limit().or_else(|| self.server_silent())
     }
 
     /// Waits, before anything is sent, for the outstanding answer. `false`:
@@ -111,7 +129,7 @@ impl UserSession {
         }
         let sql = {
             let mut slot = self.unanswered.lock();
-            let o = slot.as_mut().filter(|o| !o.told)?;
+            let o = slot.as_mut().filter(|o| !o.told && o.sql != PING)?;
             o.told = true;
             o.sql.clone()
         };

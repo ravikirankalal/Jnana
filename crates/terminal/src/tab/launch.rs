@@ -267,7 +267,7 @@ impl TerminalTab {
     #[cfg(feature = "test-support")]
     pub fn simulate_past_limit(&mut self, words: &str, cx: &mut Context<Self>) {
         if let Some(block) = self.running.as_ref().map(|r| r.block) {
-            self.say_past_limit(block, words.into(), cx);
+            self.say_past_limit(block, Some(words.into()), cx);
         }
     }
 

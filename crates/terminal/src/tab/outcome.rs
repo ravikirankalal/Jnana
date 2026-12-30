@@ -28,17 +28,20 @@ impl TerminalTab {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                if let Some(words) = session.past_limit() {
-                    _ = this.update(cx, |t, cx| t.say_past_limit(id, words, cx));
+                let words = session.waiting_words();
+                if this.update(cx, |t, cx| t.say_past_limit(id, words, cx)).is_err() {
                     break;
                 }
             }
         })
     }
 
-    pub(super) fn say_past_limit(&mut self, id: u64, words: Arc<str>, cx: &mut Context<Self>) {
-        let Some(running) = self.running.as_mut().filter(|r| r.block == id && r.past_limit.is_none()) else { return };
-        running.past_limit = Some(words.clone());
+    /// `words`: what the session says of the run waiting or running on, or
+    /// nothing any more. New words get a line in the block.
+    pub(super) fn say_past_limit(&mut self, id: u64, words: Option<Arc<str>>, cx: &mut Context<Self>) {
+        let Some(running) = self.running.as_mut().filter(|r| r.block == id && r.past_limit != words) else { return };
+        running.past_limit = words.clone();
+        let Some(words) = words else { return };
         // A block has no button: Esc leads to the warning, as ever.
         self.push_lines(id, vec![Line::new(LineKind::Note, format!("{words} Press Esc to stop it."))], Mark::Ok, cx);
     }

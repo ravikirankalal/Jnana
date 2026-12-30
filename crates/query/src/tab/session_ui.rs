@@ -462,11 +462,9 @@ impl QueryTab {
         self.limit_watch = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LIMIT_LOOK_EVERY).await;
-                let words = session.past_limit();
+                let words = session.waiting_words();
                 let running = this.update(cx, |this, cx| {
-                    if let Some(words) = words {
-                        this.say_past_limit(words, cx);
-                    }
+                    this.say_past_limit(words, cx);
                     this.running.is_some()
                 });
                 if !matches!(running, Ok(true)) {
@@ -476,12 +474,16 @@ impl QueryTab {
         }));
     }
 
-    pub(super) fn say_past_limit(&mut self, words: Arc<str>, cx: &mut Context<Self>) {
-        if self.past_limit.is_some() || self.running.is_none() {
+    /// `words`: what the session says of the run waiting or running on, or
+    /// nothing any more. New words are also kept among the messages.
+    pub(super) fn say_past_limit(&mut self, words: Option<Arc<str>>, cx: &mut Context<Self>) {
+        if self.running.is_none() || self.past_limit == words {
             return;
         }
-        self.messages.push(Message::new(Tone::Warning, words.to_string(), None));
-        self.past_limit = Some(words);
+        if let Some(words) = &words {
+            self.messages.push(Message::new(Tone::Warning, words.to_string(), None));
+        }
+        self.past_limit = words;
         cx.notify();
     }
 
@@ -1056,7 +1058,13 @@ impl QueryTab {
         };
         // Beside its buttons, which wait: where the end under way stands.
         let esc = transactions.read(cx).esc_stops(id);
+        // A Commit or Roll back waiting behind a server that isn't answering.
+        let silent = transactions.read(cx).is_busy(id).then(|| ConnectionRegistry::global(cx).read(cx).user_session(id).and_then(|s| s.server_silent())).flatten();
         let (head, body) = match esc.words() {
+            _ if silent.is_some() => {
+                let stop = esc.words().map(|w| format!(" {w}.")).unwrap_or_default();
+                (String::new(), format!("{}{stop}", silent.as_deref().unwrap_or_default()))
+            }
             // Alone: after the summary the bar would cut it off.
             Some(words) if matches!(esc, EscStops::BreakOut | EscStops::Unanswered) => (String::new(), words.to_string()),
             Some(words) => (head, format!("{body} {words}.").trim_start().to_string()),

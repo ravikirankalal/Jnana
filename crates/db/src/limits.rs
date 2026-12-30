@@ -44,6 +44,14 @@ pub static META_JOB: Limit = Limit::secs(60);
 /// A ping: the metadata session's keep-alive, a session's liveness check.
 pub static PING: Limit = Limit::secs(5);
 
+/// How long a session with no transaction open may leave a ping unanswered
+/// before it is given up.
+pub static PING_IDLE: Limit = Limit::secs(10);
+
+/// The most a ping is waited for on a session with a change open: Jnana's own
+/// check never gives one up by time, short of this.
+pub static PING_HELD: Limit = Limit::secs(600);
+
 /// Between two tries of a statement timeout's cancel that didn't go.
 pub static CANCEL_AGAIN: Limit = Limit::secs(10);
 

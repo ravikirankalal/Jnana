@@ -1655,8 +1655,9 @@ fn with_cancelled(mut out: Value, cancelled: Option<Vec<String>>) -> Value {
 /// user may stop it).
 fn say_past_limit(out: &mut Value, words: Option<std::sync::Arc<str>>) {
     let Some(words) = words else { return };
-    out["time_limit_passed"] = json!(&*words);
-    out["next"] = json!("read_terminal (or wait) to see it finish; time_limit_passed says why it still runs");
+    let key = if words.starts_with("The time limit") { "time_limit_passed" } else { "server_silent" };
+    out[key] = json!(&*words);
+    out["next"] = json!(format!("read_terminal (or wait) to see it finish; {key} says why it hasn't"));
 }
 
 /// What a run that is still running says to do next.

@@ -608,6 +608,13 @@ impl RunCancel {
             return Ok(());
         }
         let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
+        // It waits behind an answer the server hasn't given: nothing of it is
+        // there to cancel, and the stop above ends its wait.
+        if session.read_unanswered() {
+            let mut s = self.shared.state.lock();
+            s.cancel(true, by);
+            return Ok(());
+        }
         // Between two fetches nothing is on the server to cancel, whoever
         // may cancel there: the fetch loop stops itself.
         let running = self.shared.state.lock().running;
