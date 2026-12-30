@@ -648,9 +648,21 @@ impl Transactions {
         let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
         Some(cx.spawn(async move |this, cx| match request.await {
             // Already answered: its own line says how it ended.
-            // A held key or a second press too soon: nothing to say.
-            Err(CancelError::NotRunning | CancelError::TooSoon) => None,
-            Err(e) => Some(e),
+            // A held key or a second press too soon: told once.
+            Err(CancelError::NotRunning | CancelError::TooSoon { first: false, .. }) => None,
+            Err(e) => {
+                if breaking {
+                    // The break didn't go: the next Esc is heard again.
+                    _ = this.update(cx, |this, cx| {
+                        if let Some(ending) = this.busy.get_mut(&connection) {
+                            ending.esc.break_failed();
+                            cx.emit(TxEvent::Changed(connection));
+                            cx.notify();
+                        }
+                    });
+                }
+                Some(e)
+            }
             Ok(()) => {
                 if breaking {
                     // Timed from when the break went.

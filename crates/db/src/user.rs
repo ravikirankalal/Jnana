@@ -131,6 +131,8 @@ pub struct UserSession {
     open_before: AtomicBool,
     /// A COMMIT waits, unsent, for a server that isn't answering.
     commit_unsent: AtomicBool,
+    /// The last transaction the person (no agent) wrote in.
+    persons_txn: Mutex<Option<TxnId>>,
     /// MySQL: the transaction to ask the server about before anything else
     /// is sent, and whether the statement that may have committed it was
     /// stopped.
@@ -306,6 +308,7 @@ impl UserSession {
             past_limit: Mutex::new(None),
             open_before: AtomicBool::new(false),
             commit_unsent: AtomicBool::new(false),
+            persons_txn: Mutex::new(None),
             to_settle: Mutex::new(None),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
@@ -416,6 +419,12 @@ impl UserSession {
     /// its connection would undo more than the statement's own work.
     pub(crate) fn change_was_open(&self) -> bool {
         self.open_before.load(Ordering::Relaxed)
+    }
+
+    /// Whether the open transaction holds a change the person made: no agent
+    /// may roll it back, by closing the terminal or otherwise.
+    pub fn persons_change_open(&self) -> bool {
+        self.snapshot().txn.is_some_and(|t| *self.persons_txn.lock() == Some(t.id))
     }
 
     /// Whether a Stop on this session only says why it can't cancel, the
@@ -1417,6 +1426,16 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
+        if !failed
+            && origin == Origin::User
+            && matches!(class, StatementClass::Write | StatementClass::Ddl)
+            && self.history_agent().is_none()
+        {
+            let open = self.snapshot().txn.map(|t| t.id);
+            if open.is_some() {
+                *self.persons_txn.lock() = open;
+            }
+        }
         match gone {
             Some(Gone::Committed) => {
                 self.actor.apply(session::Input::CommittedBefore);

@@ -72,10 +72,23 @@ pub(crate) struct RunState {
     pressed: Option<(RunId, std::time::Instant)>,
     /// When they were told what a second Stop of `RunId` would cost.
     told_at: Option<(RunId, std::time::Instant)>,
+    /// The run whose refused press has been told.
+    refused: Option<RunId>,
+}
+
+/// One press of Stop by the person.
+#[derive(Clone, Copy)]
+struct Press {
+    at: std::time::Instant,
+    /// Their press before this one, of the same statement.
+    previous: Option<std::time::Instant>,
+    /// The stop key down at the time, and since when ([`crate::stop_keys`]);
+    /// none for a button, menu or palette.
+    key: Option<(&'static str, std::time::Instant)>,
 }
 
 /// How long after the words about its cost a second Stop counts, and the
-/// longest gap between presses that is taken for a key being held.
+/// longest gap between presses that is taken for a double click.
 const SECOND_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 const REPEATS_WITHIN: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -220,6 +233,11 @@ impl RunState {
             self.stop_by(run, now);
         }
         due
+    }
+
+    /// When the break for `run` was sent.
+    fn broke_at(&self, run: RunId) -> Option<std::time::Instant> {
+        self.broke.filter(|(r, _)| *r == run).map(|(_, at)| at)
     }
 
     pub(crate) fn broke(&self, run: RunId) -> bool {
@@ -417,29 +435,45 @@ impl RunShared {
     }
 
     /// Whether this press of the person's may be the one that closes: not
-    /// within [`SECOND_AFTER`] of the words, and not a held key's, whose
-    /// repeats follow each other within [`REPEATS_WITHIN`] (a key press says
-    /// nothing of being held by the time it is an action, so it is told by
-    /// its timing, the button's double click with it).
-    async fn second_press(&self, run: RunId, press: Option<(std::time::Instant, Option<std::time::Instant>)>) -> bool {
-        let Some((at, previous)) = press else { return false };
+    /// within [`SECOND_AFTER`] of the words, and see [`Self::single_press`].
+    /// A key must have gone up since the words came.
+    async fn second_press(&self, run: RunId, press: Press) -> Result<(), CancelError> {
         let told = self.state.lock().told_at.filter(|(told, _)| *told == run).map(|(_, at)| at);
-        let early = told.is_none_or(|told| at.saturating_duration_since(told) < SECOND_AFTER);
-        if early {
-            return false;
+        match told {
+            Some(told) if press.at.saturating_duration_since(told) >= SECOND_AFTER => self.single_press(run, press, told).await,
+            _ => Err(self.refused_press(run, press)),
         }
-        self.single_press(run, at, previous).await
     }
 
-    /// Whether the person's press at `at` stands alone, not one of a held
-    /// key's or of a double click.
-    async fn single_press(&self, run: RunId, at: std::time::Instant, previous: Option<std::time::Instant>) -> bool {
-        if previous.is_some_and(|previous| at.saturating_duration_since(previous) < REPEATS_WITHIN) {
-            return false;
+    /// Whether the person's press stands alone: not a key held since before
+    /// `words` were there to read (however slowly it repeats), not one of a
+    /// double click, and nothing follows it at once. A statement over by then
+    /// is left alone.
+    async fn single_press(&self, run: RunId, press: Press, words: std::time::Instant) -> Result<(), CancelError> {
+        let held = press.key.is_some_and(|(_, since)| since < words);
+        if held || press.previous.is_some_and(|previous| press.at.saturating_duration_since(previous) < REPEATS_WITHIN) {
+            return Err(self.refused_press(run, press));
         }
-        // The first repeat of a key held again: another follows at once.
+        // A second click or a repeat right after it takes this one's place.
         tokio::time::sleep(REPEATS_WITHIN).await;
-        self.state.lock().pressed == Some((run, at))
+        {
+            let s = self.state.lock();
+            if s.running != Some(run) {
+                return Err(CancelError::TooSoon { first: false, key: None });
+            }
+            if s.pressed == Some((run, press.at)) {
+                return Ok(());
+            }
+        }
+        Err(self.refused_press(run, press))
+    }
+
+    /// A press that does nothing: the first one of the run is told why.
+    fn refused_press(&self, run: RunId, press: Press) -> CancelError {
+        let mut s = self.state.lock();
+        let first = s.refused != Some(run);
+        s.refused = Some(run);
+        CancelError::TooSoon { first, key: press.key.map(|(key, _)| key) }
     }
 
     /// See [`RunState::stopped_waiting`].
@@ -531,8 +565,15 @@ impl RunShared {
         }
         if let (Some(run), Some(session)) = (to_cancel, self.session.upgrade()) {
             let me = self.clone();
+            // An agent's close never gives up a connection that holds the
+            // person's change: the server is only asked.
+            let ask_only = matches!(self.state.lock().closed_by, Some(CancelledBy::Agent(_))) && session.persons_change_open();
             crate::runtime().spawn(async move {
-                let _ = me.deliver_cancel(&session, run).await;
+                if ask_only {
+                    let _ = session.cancel_running(run).await;
+                } else {
+                    let _ = me.deliver_cancel(&session, run).await;
+                }
             });
         }
     }
@@ -660,7 +701,7 @@ impl RunCancel {
             let at = std::time::Instant::now();
             let previous = s.pressed.filter(|(run, _)| s.running == Some(*run)).map(|(_, at)| at);
             s.pressed = s.running.map(|run| (run, at));
-            (at, previous)
+            Press { at, previous, key: crate::stop_keys::held() }
         });
         // It waits behind an answer the server hasn't given: nothing of it is
         // there to cancel, and the stop above ends its wait.
@@ -726,12 +767,10 @@ impl RunCancel {
                 }
                 again.then_some(run)
             };
-            let Some(run) = again.filter(|_| person) else {
+            let (Some(run), Some(press)) = (again, press) else {
                 return Err(CancelError::Refused { why: u, costs: session.closing_costs() });
             };
-            if !self.shared.second_press(run, press).await {
-                return Err(CancelError::TooSoon);
-            }
+            self.shared.second_press(run, press).await?;
             self.shared.state.lock().ended_by = by;
             self.shared.give_up(run, u);
             return Ok(());
@@ -742,12 +781,10 @@ impl RunCancel {
             && session.change_was_open()
         {
             let told = self.shared.state.lock().told_cannot == Some(run);
-            if !person || !told {
+            let (Some(press), true) = (press, told) else {
                 return self.stop_keeping_change(&session, run, by).await;
-            }
-            if !self.shared.second_press(run, press).await {
-                return Err(CancelError::TooSoon);
-            }
+            };
+            self.shared.second_press(run, press).await?;
         }
         let asked = {
             let mut s = self.shared.state.lock();
@@ -762,10 +799,11 @@ impl RunCancel {
             // Already requested for this statement. A second Stop ends the
             // wait for a break nothing answered, and gives the connection up:
             // the person's own press only.
-            let (Some((at, previous)), Some(run)) = (press, running) else { return Ok(()) };
-            if !self.shared.single_press(run, at, previous).await {
-                return Ok(());
-            }
+            let (Some(press), Some(run)) = (press, running) else { return Ok(()) };
+            // Its words come once the break has had its time.
+            let words = self.shared.state.lock().broke_at(run).map(|at| at + crate::limits::BREAK_ANSWER.get());
+            let Some(words) = words.filter(|w| *w <= press.at) else { return Ok(()) };
+            self.shared.single_press(run, press, words).await?;
             let ended = {
                 let mut s = self.shared.state.lock();
                 let ended = s.second_stop(std::time::Instant::now());

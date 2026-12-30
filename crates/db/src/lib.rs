@@ -60,6 +60,7 @@ mod results;
 mod run;
 mod sessions;
 mod setup;
+mod stop_keys;
 mod user;
 pub mod sql;
 pub mod store;
@@ -138,6 +139,7 @@ pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::{FAKE_LOST, FakeMeta};
 pub use run::{RunCancel, RunClock, RunDone, RunDropped, RunHandle, RunMarks};
+pub use stop_keys::{stop_key_down, stop_key_up};
 pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;

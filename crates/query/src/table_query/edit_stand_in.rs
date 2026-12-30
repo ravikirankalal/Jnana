@@ -201,8 +201,8 @@ impl EditDb for StandInEdits {
         self.answer("undo", vec![said(&format!("undo to {savepoint}: {what}"), &by)], ())
     }
 
-    fn stop(&self, _: TxnId, agent: bool) -> Call<()> {
-        if agent {
+    fn stop(&self, _: TxnId, agent: Option<std::sync::Arc<str>>) -> Call<()> {
+        if agent.is_some() {
             self.state().agents_stops += 1;
         }
         self.answer("stop", vec!["stop".into()], ())

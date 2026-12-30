@@ -494,6 +494,12 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         (tb.title().to_string(), tb.is_running(), tb.txn(cx).map(|x| if x.uncounted { x.writes.max(UNCOUNTED) } else { x.writes }), production)
     });
     close_refusal(&title, running, writes, force, production)?;
+    // Closing rolls the open transaction back: not one that holds the
+    // user's own change, whatever `force` says.
+    if cx.update(|cx| tab.read(cx).session().is_some_and(|s| s.persons_change_open())) {
+        return Err(super::errors::err(super::errors::Code::TransactionOpen, format!("{title} wasn't closed: its open transaction holds the user's own changes"))
+            .hint("only the user can end that transaction; ask them to commit or roll back"));
+    }
     if running {
         // Phase 23: the agent's stop, by its registered name, never the
         // user's or the program's. Unregistered, nothing is closed.

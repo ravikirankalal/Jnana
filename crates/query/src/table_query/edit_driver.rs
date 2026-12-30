@@ -54,9 +54,10 @@ pub(super) struct Driver {
     stop_asked: bool,
     /// The statement's stop was an agent's Stop, not the user's cancel.
     pub(super) stopped_by_agent: bool,
-    /// The stop on its way is an agent's own call, not a person's press
-    /// (theirs may give the connection up, an agent's never).
-    pub(super) agents_press: bool,
+    /// The agent, by its registered name, whose own call the stop on its way
+    /// is; `None`: a person's press (which alone may give the connection
+    /// up).
+    pub(super) agents_press: Option<std::sync::Arc<str>>,
     /// The changes of the statement plan in flight, in its order.
     sent: Vec<Sent>,
     /// "Row 5003, total": the statement the server refused.
@@ -281,7 +282,7 @@ impl ResultsControls {
         self.edits.busy = true;
         self.edits.step += 1;
         self.edits.stopped_by_agent = false;
-        self.edits.agents_press = false;
+        self.edits.agents_press = None;
         let plan = match self.plan_for(&changes, cx) {
             Ok(plan) => plan,
             // A value that can't be bound: nothing is sent, and what had run
@@ -469,7 +470,7 @@ impl ResultsControls {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
         cx.spawn(async move |this, cx| {
             // Who asked is settled once the caller is done.
-            let agent = this.update(cx, |this, _| this.edits.agents_press).unwrap_or(false);
+            let agent = this.update(cx, |this, _| this.edits.agents_press.clone()).ok().flatten();
             // A stop that can't go is said; the band keeps its Stop.
             if let Err(failure) = call(&db, db.stop(open.id, agent), cx).await {
                 _ = this.update(cx, |this, cx| {
@@ -838,7 +839,7 @@ impl ResultsControls {
         if !self.edits.busy || self.edits.journal.is_committing() {
             return false;
         }
-        self.edits.agents_press = false;
+        self.edits.agents_press = None;
         self.edits.stopped_by_agent = true;
         self.edits.stop_asked = true;
         self.stop_statement(cx);
@@ -906,6 +907,8 @@ impl ResultsControls {
                     Ok(()) if breaking => this.esc_after(jnana_db::limits::BREAK_ANSWER.get(), EscStops::break_unanswered, cx),
                     Ok(()) => {}
                     Err(failure) => {
+                        // A break that didn't go: the next Esc is heard again.
+                        this.edits.esc.break_failed();
                         this.edits.stop_failed = Some(failure.error);
                         cx.notify();
                         this.tab_changed(cx);
@@ -930,7 +933,7 @@ impl ResultsControls {
     pub(crate) fn stop_slow(&mut self, cx: &mut Context<Self>) {
         if self.can_stop_slow() {
             self.edits.stopped_by_agent = false;
-            self.edits.agents_press = false;
+            self.edits.agents_press = None;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }
@@ -947,7 +950,7 @@ impl ResultsControls {
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
             self.edits.stopped_by_agent = false;
-            self.edits.agents_press = false;
+            self.edits.agents_press = None;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }

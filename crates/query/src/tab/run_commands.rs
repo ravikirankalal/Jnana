@@ -292,11 +292,18 @@ impl QueryTab {
                         }
                     }
                     // A held key or a second press too soon: nothing was
-                    // done, and nothing is said.
-                    Err(jnana_db::CancelError::TooSoon) => {
+                    // done, and the first of them is told how to do it.
+                    Err(e @ jnana_db::CancelError::TooSoon { first, .. }) => {
                         if let Some(r) = this.running.as_mut() {
                             r.cancelling = false;
                             r.stop_again |= again;
+                        }
+                        if first {
+                            let how = e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" });
+                            this.messages.push(
+                                Message::new(Tone::Info, "The connection is still open", Some(how))
+                                    .with_problem(messages::Problem::CancelFailed),
+                            );
                         }
                     }
                     Err(e) => {

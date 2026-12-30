@@ -700,28 +700,50 @@ fn an_agents_stop_after_the_persons_first_keeps_the_change() {
     });
 }
 
-/// Esc held for 10 s presses Stop again and again: none of the repeats is the
-/// second press.
+/// Esc held for 10 s presses Stop again and again, at any repeat rate: none
+/// of the repeats is the second press. Let go and pressed once, it is.
 #[test]
 fn a_held_escape_never_presses_the_second_stop() {
     run(async {
+        for every in [Duration::from_millis(500), Duration::from_millis(1500)] {
+            let (ice, conn, s1, handle, done) = stuck_with_a_change().await;
+            let mut presses = Vec::new();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(10) {
+                jnana_db::stop_key_down("Esc");
+                let canceller = handle.canceller();
+                presses.push(tokio::spawn(async move { canceller.cancel_by(jnana_db::CancelledBy::User).await }));
+                tokio::time::sleep(every).await;
+            }
+            for p in presses {
+                let _ = within(10, "a press", p).await.expect("the task");
+            }
+            assert!(change_is_open(&s1), "{every:?}: nothing closed");
+            jnana_db::stop_key_up("Esc");
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            jnana_db::stop_key_down("Esc");
+            let _ = within(10, "Esc once more", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            jnana_db::stop_key_up("Esc");
+            let _ = within(10, "the run ends", done).await;
+            assert!(!change_is_open(&s1), "{every:?}: the person's own press closes");
+            ice.thaw();
+            drop(handle);
+            within(30, "close", conn.close()).await;
+        }
+    });
+}
+
+/// A press too soon after the words does nothing and is told once.
+#[test]
+fn a_refused_press_says_how_to_press() {
+    run(async {
         let (ice, conn, s1, handle, _done) = stuck_with_a_change().await;
-        let mut presses = Vec::new();
-        let press = |presses: &mut Vec<_>| {
-            let canceller = handle.canceller();
-            presses.push(tokio::spawn(async move { canceller.cancel_by(jnana_db::CancelledBy::User).await }));
-        };
-        press(&mut presses);
-        // A keyboard's delay before it repeats.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            press(&mut presses);
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-        for p in presses {
-            let _ = within(10, "a press", p).await.expect("the task");
-        }
+        let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        let second = within(10, "at once", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        let Err(e @ jnana_db::CancelError::TooSoon { first: true, .. }) = &second else { panic!("{second:?}") };
+        assert!(e.naming("Stop").ends_with("Press Stop once more, on its own."), "{e}");
+        let third = within(10, "again", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        assert!(matches!(&third, Err(jnana_db::CancelError::TooSoon { first: false, .. })), "{third:?}");
         assert!(change_is_open(&s1), "nothing closed");
         ice.thaw();
         drop(handle);

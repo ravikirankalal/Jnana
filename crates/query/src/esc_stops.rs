@@ -58,6 +58,14 @@ impl EscStops {
         }
     }
 
+    /// The break couldn't be sent: no clock runs for it, so Esc counts
+    /// again.
+    pub(crate) fn break_failed(&mut self) {
+        if *self == Self::BreakOut {
+            *self = Self::Unanswered;
+        }
+    }
+
     /// The break has had its time.
     pub(crate) fn break_unanswered(&mut self) {
         if *self == Self::BreakOut {
