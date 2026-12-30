@@ -42,7 +42,7 @@ pub(super) fn step_line(row: &Row, engine: Engine) -> String {
     let state = match &row.state {
         None | Some(RowState::Skipped) => "not tried".to_string(),
         Some(RowState::Off) => "off, so not encrypted".to_string(),
-        Some(RowState::Running(_)) => "under way".to_string(),
+        Some(RowState::Running(_, waits)) => waits.clone().unwrap_or_else(|| "under way".to_string()),
         Some(RowState::Done { took, detail }) => {
             let words = timed("done".to_string(), *took);
             if detail.is_empty() { words } else { format!("{words}, {detail}") }
@@ -88,12 +88,14 @@ impl ConnectionDialog {
             let step = match &row.state {
                 None | Some(RowState::Skipped) => LogStep::waiting(label),
                 Some(RowState::Off) => LogStep::left_out(label).detail("Off, so not encrypted"),
-                Some(RowState::Running(since)) => {
+                Some(RowState::Running(since, waits)) => {
                     let so_far = since.elapsed();
                     let step = LogStep::running(label).time(so_far);
-                    match row.stage.limit().filter(|_| so_far >= SLOW) {
-                        Some(limit) => step.detail(format!("nothing back yet, Jnana stops waiting at {} s", limit.as_secs())),
-                        None => step,
+                    // Queued, it is on no limit: what it waits for instead.
+                    match (waits, row.stage.limit().filter(|_| so_far >= SLOW)) {
+                        (Some(waits), _) => step.detail(waits.clone()),
+                        (None, Some(limit)) => step.detail(format!("nothing back yet, Jnana stops waiting at {} s", limit.as_secs())),
+                        (None, None) => step,
                     }
                 }
                 Some(RowState::Done { took, detail }) => {
@@ -159,7 +161,7 @@ impl ConnectionDialog {
             Attempt::Idle => return div().into_any_element(),
             Attempt::Running { rows, test_only, started } => {
                 let doing = if *test_only { "Testing" } else { "Connecting" };
-                let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(_)))).map(|r| r.stage.label(self.profile.engine));
+                let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(..)))).map(|r| r.stage.label(self.profile.engine));
                 let said = at.map_or_else(|| doing.to_string(), |at| format!("{doing}: {at}"));
                 let so_far = started.elapsed().as_secs();
                 let head = head

@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
@@ -155,6 +155,9 @@ pub enum StageState {
     /// `detail` is short ("No answer", "Password refused"); the
     /// [`ConnectError`] has the rest.
     Failed { elapsed: Duration, detail: String },
+    /// Under way, but waiting its turn behind other sign-ins; `said` says
+    /// for what. [`StageState::Running`] again once it goes on.
+    Queued { said: String },
     /// Not part of this connection: TLS is off.
     Off,
     /// Not reached after a failure.
@@ -751,6 +754,8 @@ async fn transport(
             let reached: Arc<super::ssh::Reached> = Arc::default();
             let shown = AtomicBool::new(false);
             let took = std::sync::Mutex::new(Duration::ZERO);
+            // The step under way.
+            let at = AtomicUsize::new(0);
             let arrive = |state: StageState| {
                 if !shown.swap(true, Ordering::SeqCst) {
                     *took.lock().unwrap() = t.elapsed();
@@ -788,6 +793,7 @@ async fn transport(
                         if let Some(stage) = steps.get(i + extra) {
                             progress(stage.clone(), StageState::Done { elapsed: d, detail });
                         }
+                        at.store(i + extra + 1, Ordering::SeqCst);
                         if let Some(next) = steps.get(i + extra + 1) {
                             progress(next.clone(), StageState::Running);
                         }
@@ -804,12 +810,24 @@ async fn transport(
             // What the tunnel asks is asked of this connection.
             let opening = super::ssh::ask::for_profile(p.id, p.display_name().to_string(), tunnelled);
             tokio::pin!(opening);
-            let opened = tokio::select! {
-                biased;
-                opened = &mut opening => opened,
-                () = reached.wait() => {
-                    done();
-                    opening.await
+            let mut queued = reached.queued.subscribe();
+            let mut awaiting_reach = true;
+            let opened = loop {
+                tokio::select! {
+                    biased;
+                    opened = &mut opening => break opened,
+                    () = reached.wait(), if awaiting_reach => {
+                        awaiting_reach = false;
+                        done();
+                    }
+                    // The step under way says that it queues for its turn.
+                    _ = queued.changed() => {
+                        let said = queued.borrow_and_update().clone();
+                        let under_way = if shown.load(Ordering::SeqCst) { steps.get(at.load(Ordering::SeqCst)) } else { Some(&stage) };
+                        if let Some(step) = under_way {
+                            progress(step.clone(), said.map_or(StageState::Running, |said| StageState::Queued { said }));
+                        }
+                    }
                 }
             };
             reach_elapsed = *took.lock().unwrap();

@@ -1136,6 +1136,60 @@ fn a_server_is_given_three_sign_ins_at_a_time() {
     });
 }
 
+/// A connect that waits for a person holds no turn at the server: with three
+/// cards open, one that needs no answer signs in at once.
+#[test]
+fn a_question_holds_up_no_other_connect_to_the_server() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let port = ssh_server(taking(public(KEY, None))).await;
+        let (password, key) = (tunnel(port, SshAuth::Password, ""), tunnel(port, SshAuth::KeyFile(home.write("key", KEY)), ""));
+        let held = |id| ask::for_profile(id, "Shop".into(), by_person(refused(&password, &env)));
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let typed = || SshAnswer::Texts(vec![SshSecret::new("pw")]);
+        let fourth = async {
+            // All three are at their question.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let said = tokio::time::timeout(Duration::from_secs(5), by_person(refused(&key, &env))).await;
+            assert_eq!(said.expect("no queue behind a question"), None);
+            for id in [a, b, c] {
+                answering(id, |_| typed()).await;
+            }
+        };
+        let all = async { tokio::join!(held(a), held(b), held(c), fourth) };
+        let (a, b, c, ()) = tokio::time::timeout(Duration::from_secs(30), all).await.expect("answered");
+        assert_eq!((a, b, c), (None, None, None));
+    });
+}
+
+/// One that queues for its turn says what it waits for, and stops saying it
+/// when its turn comes.
+#[test]
+fn a_queued_sign_in_says_what_it_waits_for() {
+    run(async {
+        let home = Home::new();
+        let (env, last) = (home.env(), home.env());
+        let server = TestServer { slow: Duration::from_secs(3), ..TestServer::default() };
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+        // The first proves the password; the rest then go together.
+        assert_eq!(refused(&ssh, &env).await, None);
+        let fourth = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            refused(&ssh, &last).await
+        };
+        let look = async {
+            tokio::time::sleep(Duration::from_millis(2700)).await;
+            last.reached.queued.borrow().clone()
+        };
+        let all = async { tokio::join!(refused(&ssh, &env), refused(&ssh, &env), refused(&ssh, &env), fourth, look) };
+        let (a, b, c, d, said) = tokio::time::timeout(Duration::from_secs(30), all).await.expect("signed in");
+        assert_eq!(said.as_deref(), Some("Waiting for other sign-ins to 127.0.0.1"));
+        assert_eq!((a, b, c, d), (None, None, None, None));
+        assert_eq!(*last.reached.queued.borrow(), None);
+    });
+}
+
 /// A connect to a new server is two connections to it (one that shows the key,
 /// one after the person trusted it): nothing is opened beside them to look.
 #[test]
@@ -2148,6 +2202,30 @@ fn a_tunnel_that_stops_answering_keeps_its_sessions_while_another_takes_the_new_
         assert!(tokio::time::timeout(Duration::from_millis(500), old.read(&mut byte)).await.is_err());
         path.stopped.store(0, Ordering::SeqCst);
         assert_eq!(echoed(&mut old).await, Some(b'x'));
+    });
+}
+
+/// Not answering ends with the first thing that comes through, not with the
+/// next time the hop is asked.
+#[test]
+fn a_silent_tunnel_that_is_heard_from_is_not_called_silent_any_more() {
+    run(async {
+        let home = Home::new();
+        let (hop, db) = (ssh_server(TestServer::default()).await, echo_server().await);
+        let path = path_to(hop).await;
+        let env = Env { ask_every: Some(Duration::from_secs(1)), ..home.env() };
+        let tunnel = open_in(&tunnel(path.port, SshAuth::Password, "pw"), &env, ("127.0.0.1", db), &mut |_, _| {}).await.expect("tunnel");
+        path.stopped.store(path.made.load(Ordering::SeqCst), Ordering::SeqCst);
+        let silent = async {
+            while !tunnel.is_silent() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), silent).await.expect("said not to answer");
+        // The hop has just been asked: the next time is a second away.
+        path.stopped.store(0, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!tunnel.is_silent());
     });
 }
 

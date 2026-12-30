@@ -251,6 +251,8 @@ pub struct ConnectionRegistry {
     connect_steps: HashMap<Uuid, Vec<SshStep>>,
     #[cfg(any(test, feature = "test-support"))]
     silent_for_test: std::collections::HashSet<Uuid>,
+    #[cfg(any(test, feature = "test-support"))]
+    closed_for_test: std::collections::HashSet<Uuid>,
     /// Each connect's failure from before it, so a cancelled connect puts
     /// it back ([`Self::cancel_connect`]).
     before_connect: HashMap<Uuid, String>,
@@ -296,6 +298,8 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             connect_steps: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             silent_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            closed_for_test: Default::default(),
             pending_schema: HashMap::new(),
             failed_at: HashMap::new(),
             before_connect: HashMap::new(),
@@ -554,6 +558,7 @@ impl ConnectionRegistry {
         let ms = |d: Duration| d.as_millis() as u64;
         let state = match state {
             StageState::Running => SshStepState::Running { said: None },
+            StageState::Queued { said } => SshStepState::Queued { said },
             StageState::Done { elapsed, detail } => SshStepState::Passed { detail, ms: ms(elapsed) },
             StageState::Failed { elapsed, detail } => {
                 SshStepState::Failed { detail, help: String::new(), said: None, ms: ms(elapsed) }
@@ -627,9 +632,53 @@ impl ConnectionRegistry {
     fn tunnels_changed(&mut self, cx: &mut Context<Self>) {
         let open: Vec<Uuid> = self.sessions.iter().filter(|(_, s)| matches!(s, Session::Connected(_))).map(|(id, _)| *id).collect();
         for id in open {
+            if let Some(conn) = self.connection(id) {
+                conn.lose_with_tunnel();
+            }
             cx.emit(RegistryEvent::StatusChanged(id));
+            self.drop_dead_tunnel(id, cx);
         }
         cx.notify();
+    }
+
+    fn tunnel_closed(&self, id: Uuid) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.closed_for_test.contains(&id) {
+            return true;
+        }
+        self.connection(id).is_some_and(|c| c.tunnel_closed())
+    }
+
+    /// For headless tests: `id`'s tunnel has closed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn close_tunnel_for_test(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.closed_for_test.insert(id);
+        cx.emit(RegistryEvent::StatusChanged(id));
+        self.drop_dead_tunnel(id, cx);
+        cx.notify();
+    }
+
+    /// A connection whose tunnel has closed and that has no session left to
+    /// show as lost is not connected: it says why, and the next connect (the
+    /// person's Reconnect or Answer…) opens a tunnel afresh, asking what it
+    /// has to.
+    fn drop_dead_tunnel(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if !self.has_live_session(id) || !self.tunnel_closed(id) || !self.sessions(id).is_empty() {
+            return;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.closed_for_test.remove(&id);
+        let with_txn = self.projection.remove(id);
+        self.failed_at.insert(id, std::time::SystemTime::now());
+        self.failed_by.insert(id, jnana_db::Speaker::Jnana);
+        if let Some(Session::Connected(conn)) = self.sessions.insert(id, Session::Failed("The SSH tunnel closed.".into())) {
+            cx.spawn(async move |_, cx| on_tokio(cx, async move { conn.close().await }).await).detach();
+        }
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.emit(RegistryEvent::SessionsChanged(id));
+        for session in with_txn {
+            cx.emit(RegistryEvent::TxnChanged(SessionKey::new(id, session)));
+        }
     }
 
     /// Why the Reconnect of `id` that just ended didn't succeed.
@@ -1255,6 +1304,8 @@ impl ConnectionRegistry {
             // A statement may have changed a session's current schema.
             self.queue_schema_check(cx);
         }
+        // The last one lost to a closed tunnel may just have gone.
+        self.drop_dead_tunnel(id, cx);
         cx.notify();
     }
 
@@ -1297,6 +1348,9 @@ impl ConnectionRegistry {
     /// Reconnect), keeping the same connection object so open tabs keep
     /// working; connects one that has no connection.
     pub fn reconnect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
+        // A closed tunnel with nothing on it: there is no session to
+        // reconnect, so this is a connect.
+        self.drop_dead_tunnel(id, cx);
         let Some(Session::Connected(conn)) = self.sessions.get(&id) else {
             self.connect(id, asked, cx);
             return;
@@ -1646,6 +1700,30 @@ mod tests {
             assert_eq!(r.status(id), before);
             r.set_tunnel_silent_for_test(id, false, cx);
             assert!(!r.tunnel_silent(id));
+        }));
+    }
+
+    /// A closed tunnel: never "Connected" once nothing is on it, and the
+    /// person's Reconnect (or Answer…) connects afresh.
+    #[gpui_kit::test]
+    fn a_closed_tunnel_with_no_session_left_is_not_connected(cx: &mut TestAppContext) {
+        let registry = cx.update(|cx| install(cx, None, false));
+        let profiles = cx.update(|cx| ProfileStore::global(cx));
+        let mut p = ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.ssh = Some(jnana_db::SshTunnel::new("bastion.example.invalid", "dana"));
+        let id = p.id;
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(p, cx)));
+        cx.update(|cx| registry.update(cx, |r, cx| {
+            r.simulate_session(id, cx);
+            // A session is still there, to be shown as lost.
+            r.close_tunnel_for_test(id, cx);
+            assert_eq!(r.status(id), ConnStatus::Connected);
+            // The pool closes it.
+            r.push_connection_events(id, vec![ConnectionEvent::SessionClosed { session: jnana_db::SessionId::FIRST }], cx);
+            assert_eq!(r.status(id), ConnStatus::Failed("The SSH tunnel closed.".into()));
+            r.reconnect(id, Asked::ByPerson, cx);
+            assert_eq!(r.status(id), ConnStatus::Connecting);
+            assert!(r.cancel_connect(id, cx));
         }));
     }
 

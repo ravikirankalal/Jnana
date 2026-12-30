@@ -664,7 +664,7 @@ fn a_test_under_way_shows_its_steps_where_name_and_group_stand(cx: &mut TestAppC
     act(cx, window, |_, cx| {
         view.update(cx, |d, cx| {
             let Attempt::Running { rows, .. } = &mut d.attempt else { panic!("under way") };
-            rows[2].state = Some(RowState::Running(Instant::now() - Duration::from_secs(6)));
+            rows[2].state = Some(RowState::Running(Instant::now() - Duration::from_secs(6), None));
             cx.notify();
         })
     });

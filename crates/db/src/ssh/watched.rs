@@ -8,6 +8,7 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
@@ -44,9 +45,12 @@ struct State<S> {
     stream: S,
     /// Read ahead of the library, which gets it first.
     ahead: Vec<u8>,
-    /// Anything at all has come from the far end.
-    heard: bool,
+    /// How many reads from the far end have brought something.
+    arrived: Arrived,
 }
+
+/// Goes up with everything that comes from the far end.
+pub(super) type Arrived = Arc<AtomicUsize>;
 
 struct Shared<S> {
     state: Mutex<State<S>>,
@@ -60,7 +64,7 @@ pub(super) struct Watched<S>(Arc<Shared<S>>);
 pub(super) struct Watch<S>(Arc<Shared<S>>);
 
 pub(super) fn watch<S>(stream: S) -> (Watched<S>, Watch<S>) {
-    let shared = Arc::new(Shared { state: Mutex::new(State { stream, ahead: Vec::new(), heard: false }), both: Arc::default() });
+    let shared = Arc::new(Shared { state: Mutex::new(State { stream, ahead: Vec::new(), arrived: Arrived::default() }), both: Arc::default() });
     (Watched(shared.clone()), Watch(shared))
 }
 
@@ -79,7 +83,7 @@ impl<S: AsyncRead + Unpin> Watch<S> {
             let mut read = ReadBuf::new(&mut chunk);
             match Pin::new(&mut state.stream).poll_read(&mut cx, &mut read) {
                 Poll::Ready(Ok(())) if !read.filled().is_empty() => {
-                    state.heard = true;
+                    state.arrived.fetch_add(1, Ordering::SeqCst);
                     state.ahead.extend_from_slice(read.filled());
                     // It was taken from under the library's feet.
                     both.wake_library();
@@ -100,7 +104,12 @@ impl<S: AsyncRead + Unpin> Watch<S> {
 
     /// Whether the far end has said anything at all.
     pub(super) fn heard(&self) -> bool {
-        self.0.state.lock().heard
+        self.0.state.lock().arrived.load(Ordering::SeqCst) > 0
+    }
+
+    /// The count that stays good after this hold is gone.
+    pub(super) fn arrived(&self) -> Arrived {
+        self.0.state.lock().arrived.clone()
     }
 
     /// Whether the server has closed it by now.
@@ -118,7 +127,9 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
             let waker = Waker::from(both.clone());
             let before = buf.filled().len();
             let read = Pin::new(&mut state.stream).poll_read(&mut Context::from_waker(&waker), buf);
-            state.heard |= buf.filled().len() > before;
+            if buf.filled().len() > before {
+                state.arrived.fetch_add(1, Ordering::SeqCst);
+            }
             return read;
         }
         let n = state.ahead.len().min(buf.remaining());

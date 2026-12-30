@@ -1029,6 +1029,23 @@ impl Connection {
         }
     }
 
+    /// Whether the connection goes by an SSH tunnel that has closed.
+    pub fn tunnel_closed(&self) -> bool {
+        self.shared.transport.read().tunnel.as_ref().is_some_and(|t| !t.is_alive())
+    }
+
+    /// Where the tunnel has closed, every idle session on it is lost: said
+    /// at once, not when one is next used.
+    pub fn lose_with_tunnel(&self) {
+        if !self.tunnel_closed() {
+            return;
+        }
+        // Called from the window's thread.
+        let _runtime = crate::runtime().enter();
+        let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
+        all.iter().for_each(|s| s.lost_with_tunnel());
+    }
+
     /// Reconnects every lost session, terminals' included (the status bar's
     /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {

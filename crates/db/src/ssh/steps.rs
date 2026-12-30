@@ -15,6 +15,9 @@ use crate::{ConnectionProfile, SshTunnel};
 pub enum SshStepState {
     Waiting,
     Running { said: Option<String> },
+    /// Waiting its turn behind other sign-ins; `said` is Jnana's own words for
+    /// it, not the server's.
+    Queued { said: String },
     /// The person is being asked ([`super::ssh_waiting`] has what).
     Asking,
     Passed { detail: String, ms: u64 },
@@ -126,11 +129,17 @@ pub(super) async fn run(
             works = &mut attempt, if done.is_none() => done = Some(works),
             _ = look.tick(), if done.is_none() => {
                 let asking = super::ssh_waiting().iter().any(|w| w.profile == profile && w.live);
-                let said = heard.lock().as_ref().and_then(program::Heard::said);
-                let state = if asking { SshStepState::Asking } else { SshStepState::Running { said } };
+                let queued = env.reached.queued.borrow().clone();
+                let state = if asking {
+                    SshStepState::Asking
+                } else if let Some(said) = queued {
+                    SshStepState::Queued { said }
+                } else {
+                    SshStepState::Running { said: heard.lock().as_ref().and_then(program::Heard::said) }
+                };
                 if let Some(step) = steps.get_mut(at)
                     && step.state != state
-                    && matches!(step.state, SshStepState::Running { .. } | SshStepState::Asking)
+                    && matches!(step.state, SshStepState::Running { .. } | SshStepState::Queued { .. } | SshStepState::Asking)
                 {
                     step.state = state;
                     on_change(&steps);

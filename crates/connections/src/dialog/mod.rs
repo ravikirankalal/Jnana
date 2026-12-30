@@ -57,8 +57,8 @@ use crate::core_api::{self, ConnectError, Fix, Found, Listed, Stage, StageState,
 /// itself) and the short detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowState {
-    /// Since when.
-    Running(Instant),
+    /// Since when, and what it waits its turn for, while it does.
+    Running(Instant, Option<String>),
     Done { took: Duration, detail: String },
     Failed { took: Duration, detail: String },
     /// Not part of this connection (TLS off).
@@ -70,7 +70,8 @@ pub(crate) enum RowState {
 impl From<StageState> for RowState {
     fn from(s: StageState) -> Self {
         match s {
-            StageState::Running => RowState::Running(Instant::now()),
+            StageState::Running => RowState::Running(Instant::now(), None),
+            StageState::Queued { said } => RowState::Running(Instant::now(), Some(said)),
             StageState::Done { elapsed, detail } => RowState::Done { took: elapsed, detail },
             StageState::Failed { elapsed, detail } => RowState::Failed { took: elapsed, detail },
             StageState::Off => RowState::Off,
@@ -1669,7 +1670,7 @@ impl ConnectionDialog {
                     if ix == failed_at {
                         let took = match &row.state {
                             Some(RowState::Failed { took, .. }) => *took,
-                            Some(RowState::Running(since)) => since.elapsed(),
+                            Some(RowState::Running(since, _)) => since.elapsed(),
                             _ => Duration::ZERO,
                         };
                         row.state = Some(RowState::Failed { took, detail: copy.detail.clone() });
@@ -1700,7 +1701,7 @@ impl ConnectionDialog {
     pub(crate) fn cancel_connect(&mut self, cx: &mut Context<Self>) {
         if let Attempt::Running { rows, started, .. } = &self.attempt {
             // The step under way, or the next one when none has said so yet.
-            let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(_)))).or_else(|| rows.iter().find(|r| r.state.is_none()));
+            let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(..)))).or_else(|| rows.iter().find(|r| r.state.is_none()));
             let at = at.map(|r| format!(" at {}", r.stage.label(self.profile.engine))).unwrap_or_default();
             self.stopped = Some(format!("Stopped{at}, after {}", jnana_db::fmt::duration(started.elapsed())));
             self.tasks.clear();

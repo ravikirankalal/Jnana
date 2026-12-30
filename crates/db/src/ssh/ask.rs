@@ -410,7 +410,7 @@ pub(super) async fn typed_before(question: &SshQuestion) -> Option<SshSecret> {
                 return None;
             }
         }
-        if off_the_clock(changes.changed()).await.is_err() {
+        if off_the_clock(super::slots::without_turn(changes.changed())).await.is_err() {
             return None;
         }
     }
@@ -752,21 +752,25 @@ pub(super) async fn ask(question: SshQuestion, keep: Option<Keep>, hung_up: impl
             let (id, waiter) = add(question, &scope, Some(send), keep);
             let _withdraw = Withdraw(id, waiter);
             scope.asking.fetch_add(1, Ordering::SeqCst);
-            let reply = tokio::select! {
-                answer = answer => Reply::Answered(answer.unwrap_or(SshAnswer::Cancel)),
-                () = hung_up => {
-                    // This one's server: others may still hold theirs open.
-                    if let Some(entry) = DESK.lock().waiting.iter_mut().find(|e| e.info.id == id) {
-                        entry.replies.retain(|(w, _)| *w != waiter);
-                        if entry.replies.is_empty() {
-                            entry.info.stopped = true;
-                            entry.info.live = false;
+            // No turn at the server is held while the person thinks.
+            let reply = super::slots::without_turn(async move {
+                tokio::select! {
+                    answer = answer => Reply::Answered(answer.unwrap_or(SshAnswer::Cancel)),
+                    () = hung_up => {
+                        // This one's server: others may still hold theirs open.
+                        if let Some(entry) = DESK.lock().waiting.iter_mut().find(|e| e.info.id == id) {
+                            entry.replies.retain(|(w, _)| *w != waiter);
+                            if entry.replies.is_empty() {
+                                entry.info.stopped = true;
+                                entry.info.live = false;
+                            }
                         }
+                        changed();
+                        Reply::HungUp
                     }
-                    changed();
-                    Reply::HungUp
                 }
-            };
+            })
+            .await;
             scope.asking.fetch_sub(1, Ordering::SeqCst);
             reply
         }

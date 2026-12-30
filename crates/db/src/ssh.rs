@@ -20,6 +20,7 @@ mod keys;
 mod known_hosts;
 mod reason;
 mod route;
+mod slots;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -75,12 +76,18 @@ pub(crate) struct Env {
     pub reached: Arc<Reached>,
 }
 
-/// Whether a tunnel's first host has taken its connection, for the connect
-/// that shows it as a step of its own.
-#[derive(Default)]
+/// What a connect shows of its tunnel as it goes: that the first host has
+/// taken its connection, and that it queues for a turn at a server.
 pub(crate) struct Reached {
     yes: AtomicBool,
     said: tokio::sync::Notify,
+    pub(crate) queued: tokio::sync::watch::Sender<Option<String>>,
+}
+
+impl Default for Reached {
+    fn default() -> Self {
+        Self { yes: Default::default(), said: Default::default(), queued: tokio::sync::watch::channel(None).0 }
+    }
 }
 
 impl Reached {
@@ -97,24 +104,6 @@ impl Reached {
     pub(crate) async fn wait(&self) {
         self.said.notified().await;
     }
-}
-
-/// How many sign-ins to one SSH server go on at a time: a server counts those
-/// that haven't signed in and drops the ones beyond its limit (sshd's
-/// MaxStartups, 10 by default). The rest queue.
-const AT_ONCE_PER_HOST: usize = 3;
-
-/// This connect's turn to sign in to `host:port`. The queue is not on the
-/// server's clock, nor on the caller's.
-async fn host_turn(host: &str, port: u16) -> tokio::sync::OwnedSemaphorePermit {
-    static HOSTS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, u16), Arc<tokio::sync::Semaphore>>>> =
-        std::sync::LazyLock::new(Default::default);
-    let slots = HOSTS
-        .lock()
-        .entry((host.to_ascii_lowercase(), port))
-        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(AT_ONCE_PER_HOST)))
-        .clone();
-    ask::off_the_clock(slots.acquire_owned()).await.expect("never closed")
 }
 
 /// What a connection ended before the server's first words says: nothing was
@@ -336,6 +325,7 @@ pub fn ssh_tunnel_changes() -> tokio::sync::watch::Receiver<u64> {
 /// through: the tunnel is only said not to answer, until it does.
 async fn watch_last_hop(
     last: Arc<Handle<Client>>,
+    arrived: watched::Arrived,
     every: Duration,
     state: Arc<TunnelState>,
     open: Arc<tokio::sync::watch::Sender<()>>,
@@ -344,16 +334,26 @@ async fn watch_last_hop(
     let look = (every / 10).max(Duration::from_millis(10));
     let answer_within = PROBE_TIMEOUT.min(every);
     let mut unanswered = 0;
+    // What had come before the last ping.
+    let mut seen = arrived.load(Ordering::SeqCst);
     loop {
         let asked = Instant::now();
         while asked.elapsed() < every && !last.is_closed() {
-            tokio::time::sleep(look).await;
+            // Silent, anything at all from the far end ends it at once.
+            let silent = state.silent.load(Ordering::SeqCst);
+            tokio::time::sleep(if silent { look.min(Duration::from_millis(100)) } else { look }).await;
+            if silent && arrived.load(Ordering::SeqCst) != seen {
+                unanswered = 0;
+                state.silent.store(false, Ordering::SeqCst);
+                tunnels_changed();
+            }
         }
         if last.is_closed() {
             break;
         }
+        seen = arrived.load(Ordering::SeqCst);
         let answered = matches!(tokio::time::timeout(answer_within, last.send_ping()).await, Ok(Ok(())));
-        unanswered = if answered { 0 } else { unanswered + 1 };
+        unanswered = if answered || arrived.load(Ordering::SeqCst) != seen { 0 } else { unanswered + 1 };
         let silent = unanswered >= MOST_UNANSWERED;
         if state.silent.swap(silent, Ordering::SeqCst) != silent {
             tunnels_changed();
@@ -565,7 +565,7 @@ async fn sign_in<S>(
     waiting: &AtomicBool,
     ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
     typed: &Mutex<auth::Typed>,
-) -> Result<(Handle<Client>, Option<String>), String>
+) -> Result<SignedIn, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -634,8 +634,12 @@ where
         return Err(auth::expired(&hop.shown));
     }
     let new_key = unknown.lock().take();
-    Ok((handle, new_key))
+    Ok((handle, new_key, watch.arrived()))
 }
+
+/// A hop signed in to: its handle, the fingerprint of a key no file records,
+/// and the count of what comes from it.
+type SignedIn = (Handle<Client>, Option<String>, watched::Arrived);
 
 /// How long [`identity`] goes by the config it read last.
 const CONFIG_KEPT: Duration = Duration::from_secs(2);
@@ -787,9 +791,9 @@ async fn turn_to_send(sent: &Sent) -> Result<Option<crate::refused::Turn>, Strin
     let waiting = sent.turn(move |words| !(person && unanswered(words)));
     if person {
         // The other one has limits of its own.
-        return ask::off_the_clock(waiting).await;
+        return ask::off_the_clock(slots::without_turn(waiting)).await;
     }
-    ask::unless_person_asked(ask::profile(), waiting)
+    ask::unless_person_asked(ask::profile(), slots::without_turn(waiting))
         .await
         .unwrap_or_else(|words| Err(format!("{words}. Nothing ran. Connect again once they have answered.")))
 }
@@ -805,7 +809,7 @@ async fn signed<S>(
     sent: &Sent,
     ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
     typed: &Arc<Mutex<auth::Typed>>,
-) -> Result<(Handle<Client>, Option<String>), String>
+) -> Result<SignedIn, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -973,7 +977,7 @@ async fn agree_to_key(hop: &Hop, key: russh::keys::PublicKey) -> Result<bool, St
 
 /// Reaches `hop` (directly, through its program, or through `prev`) and signs
 /// in, asking the person for what only they can give.
-async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>) -> Result<(Handle<Client>, Option<String>), String> {
+async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>) -> Result<SignedIn, String> {
     if let Some(why) = &hop.refused {
         return Err(why.clone());
     }
@@ -1035,7 +1039,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
                 {
                     ask::worked(worked);
                 }
-                return outcome.map(|(handle, new)| (handle, new.or_else(|| remembered.then(String::new))));
+                return outcome.map(|(handle, new, arrived)| (handle, new.or_else(|| remembered.then(String::new)), arrived));
             }
         }
     }
@@ -1051,19 +1055,18 @@ async fn try_hop(
     sent: &Sent,
     ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
     typed: &Arc<Mutex<auth::Typed>>,
-) -> Result<(Handle<Client>, Option<String>), String> {
+) -> Result<SignedIn, String> {
     let at = host_port(&hop.host, hop.port);
     let waiting = Arc::new(AtomicBool::new(false));
-    // Its turn at this server, held until it has signed in or given up. One
-    // nobody pressed for is told when a person is being asked instead.
-    let _turn = match command {
+    // Its turn at this server, until it has signed in or given up, and not
+    // while it waits for a person.
+    let slot = match command {
         Some(_) => None,
-        None if ask::by_person_here() => Some(host_turn(&hop.host, hop.port).await),
-        None => Some(
-            ask::unless_person_asked(ask::profile(), host_turn(&hop.host, hop.port))
-                .await
-                .map_err(|words| format!("{words}. Nothing ran. Connect again once they have answered."))?,
-        ),
+        None => {
+            let slot = slots::Slot::new(&hop.host, hop.port, env.reached.clone());
+            slot.take(false).await;
+            Some(slot)
+        }
     };
     let work = async {
         match (prev, command) {
@@ -1107,6 +1110,7 @@ async fn try_hop(
             }
         }
     };
+    let work = slots::under(slot.clone(), work);
     tokio::pin!(work);
     // A program may have the person sign in on a page first.
     let limit = if command.is_some() { PERSON_TIMEOUT } else { HOP_TIMEOUT };
@@ -1166,7 +1170,8 @@ async fn climb(
     ssh: &SshTunnel,
     env: &Env,
     on_hop: &mut impl FnMut(usize, Result<Signed, &str>),
-) -> Result<Vec<Arc<Handle<Client>>>, (usize, String)> {
+) -> Result<(Vec<Arc<Handle<Client>>>, watched::Arrived), (usize, String)> {
+    let mut arrived = watched::Arrived::default();
     let route = match route::route(ssh, env) {
         Ok(route) => route,
         Err((i, e)) => {
@@ -1190,7 +1195,8 @@ async fn climb(
             (at, of) => format!("through {} ({} of {of})", hops[at - 1].shown, at + 1),
         };
         match connect_hop(&hop_as_asked, env, prev).await {
-            Ok((handle, new_key)) => {
+            Ok((handle, new_key, from_it)) => {
+                arrived = from_it;
                 handles.push(Arc::new(handle));
                 new_keys.extend(new_key.map(|k| if hop.added { format!("{} {k}", hop.label) } else { k }));
                 if hop.added {
@@ -1210,7 +1216,7 @@ async fn climb(
             }
         }
     }
-    Ok(handles)
+    Ok((handles, arrived))
 }
 
 /// The channel to the database from the last hop, opened once to see that it
@@ -1284,7 +1290,7 @@ async fn open_in(
     target: (&str, u16),
     on_hop: &mut impl FnMut(usize, Result<Signed, &str>),
 ) -> Result<Tunnel, (usize, String)> {
-    let handles = climb(ssh, env, on_hop).await?;
+    let (handles, arrived) = climb(ssh, env, on_hop).await?;
     // The forward: can the last hop reach the database?
     let i = ssh.hops().len();
     let from = ssh.host.clone();
@@ -1341,7 +1347,7 @@ async fn open_in(
     });
     let (open, state): (Arc<_>, Arc<TunnelState>) = (Arc::new(open), Arc::default());
     let every = env.ask_every.unwrap_or(ASK_EVERY);
-    let watching_last = tokio::spawn(watch_last_hop(probed, every, state.clone(), open.clone(), task.abort_handle()));
+    let watching_last = tokio::spawn(watch_last_hop(probed, arrived, every, state.clone(), open.clone(), task.abort_handle()));
     Ok(Tunnel { local, handles, task, from: ssh.host.clone(), carried, open, state, watching_last })
 }
 

@@ -99,6 +99,7 @@ pub(crate) fn scrub(state: &mut SshStepState, profile: &ConnectionProfile) {
     let clean = |words: &mut String| *words = jnana_db::without_secrets(words, profile);
     match state {
         SshStepState::Running { said } => said.iter_mut().for_each(clean),
+        SshStepState::Queued { said } => clean(said),
         SshStepState::Passed { detail, .. } => clean(detail),
         SshStepState::Failed { detail, help, said, .. } => {
             clean(detail);
@@ -130,6 +131,7 @@ pub(crate) fn details(title: &str, steps: &[SshStep]) -> String {
         let how = match &step.state {
             SshStepState::Waiting => "not tried".to_string(),
             SshStepState::Running { .. } => "under way".to_string(),
+            SshStepState::Queued { said } => said.clone(),
             SshStepState::Asking => "waiting for your answer".to_string(),
             SshStepState::Passed { detail, ms } if detail.is_empty() => format!("done, {ms} ms"),
             SshStepState::Passed { detail, ms } => format!("done, {detail}, {ms} ms"),
@@ -305,6 +307,7 @@ impl ConnectionDialog {
         let timed = |row: LogStep, ms: u64| if ms > 0 { row.time(Duration::from_millis(ms)) } else { row };
         match &step.state {
             SshStepState::Waiting => LogStep::waiting(label),
+            SshStepState::Queued { said } => LogStep::running(label).detail(said.clone()),
             SshStepState::Running { said } => {
                 let row = LogStep::running(label);
                 let secs = program_secs;
