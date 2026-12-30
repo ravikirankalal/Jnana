@@ -20,7 +20,7 @@ use super::route::Hop;
 use crate::refused::Turn;
 use super::ask::{self, SshAnswer, SshPrompt, SshQuestion, SshSecret, Trying};
 use super::watched::Watch;
-use super::{Client, SshAuth, agent, asked_of, keys, ssh_reason};
+use super::{Client, LATER, SshAuth, agent, asked_of, keys, ssh_reason};
 
 /// The most of a server's words shown, and of one prompt.
 const MOST_SAID: usize = 4000;
@@ -87,6 +87,17 @@ pub(super) struct Typed {
     /// The typed secret while it is on its way: other connects that would ask
     /// for the same wait for it.
     pub trying: Option<(Trying, SshSecret)>,
+    /// This connection was given up to wait for another's outcome: with
+    /// none open, then another.
+    pub wait: Option<Wait>,
+}
+
+/// What of another connect's this one waits for.
+pub(super) enum Wait {
+    /// The turn to send the secret it now has ([`Typed::trying`]).
+    Turn,
+    /// The secret another was given for this question, and whether it works.
+    Secret(SshQuestion),
 }
 
 /// Whether signing in may ask for a secret: a password or a passphrase that
@@ -110,10 +121,16 @@ fn locked(path: &Path) -> bool {
 /// signed in. The question stays up though the server stops waiting: what is
 /// typed goes to the next connection ([`Typed::hung_up`]). One another
 /// connect of this connection was given, and that worked, is taken without
-/// asking.
-async fn ask_own(question: SshQuestion) -> Result<(SshSecret, bool, Option<Trying>), String> {
-    if let Some(before) = ask::typed_before(&question).await {
-        return Ok((before?, false, None));
+/// asking; one still on its way is waited for without this connection
+/// ([`Wait::Secret`]).
+async fn ask_own(question: SshQuestion, typed: &Mutex<Typed>) -> Result<(SshSecret, bool, Option<Trying>), String> {
+    match ask::typed_before(&question) {
+        Some(ask::Before::Known(known)) => return Ok((known?, false, None)),
+        Some(ask::Before::OnItsWay) => {
+            typed.lock().wait = Some(Wait::Secret(question));
+            return Err(LATER.into());
+        }
+        None => {}
     }
     let asked = question.clone();
     let (told, host) = (question.told(), question.server().host.clone());
@@ -132,7 +149,7 @@ async fn ask_own(question: SshQuestion) -> Result<(SshSecret, bool, Option<Tryin
 async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Result<(), String> {
     // One that didn't do is no longer on its way (nor to be waited for).
     typed.lock().trying = None;
-    let (secret, keep, trying) = ask_own(question).await?;
+    let (secret, keep, trying) = ask_own(question, typed).await?;
     hop.secret = secret.expose().to_string();
     let mut typed = typed.lock();
     typed.trying = trying.map(|trying| (trying, secret.clone()));
@@ -180,8 +197,14 @@ async fn may_send<S: AsyncRead + Unpin>(
     hop: &Hop,
     typed: &Mutex<Typed>,
 ) -> Result<(), String> {
-    let turn = super::turn_to_send(&super::sent_to(hop).await).await?;
-    typed.lock().turn = turn;
+    match super::turn_now(&super::sent_to(hop).await)? {
+        Some(turn) => typed.lock().turn = turn,
+        // Another sends it: this connection doesn't stay open meanwhile.
+        None => {
+            typed.lock().wait = Some(Wait::Turn);
+            return Err(LATER.into());
+        }
+    }
     still_there(handle, watch, hop, typed)
 }
 
@@ -201,7 +224,7 @@ async fn unlock<S: AsyncRead + Unpin>(
     loop {
         // Nothing to save it in: the form has no field for this key.
         let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.to_path_buf(), save_hop: None, again };
-        let (secret, _, trying) = ask_own(question).await?;
+        let (secret, _, trying) = ask_own(question, typed).await?;
         match keys::open(path, Some(secret.expose().to_string())).await {
             Ok(key) => {
                 // It opened the key: that proves it, for those that wait too.

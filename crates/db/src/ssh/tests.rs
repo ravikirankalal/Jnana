@@ -129,6 +129,21 @@ struct TestServer {
     slow: Duration,
     /// Passwords it has in hand now, and the most it had at once.
     at_once: Arc<(AtomicUsize, AtomicUsize)>,
+    /// sshd's MaxStartups (0: none): a connection beyond this many open and
+    /// not signed in is dropped.
+    max_startups: usize,
+    /// How many are open and not signed in, and how many were dropped.
+    startups: Arc<(AtomicUsize, AtomicUsize)>,
+    /// This connection's own place among them, until it signs in or ends.
+    seat: Option<Arc<Seat>>,
+}
+
+struct Seat(Arc<(AtomicUsize, AtomicUsize)>);
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn only(methods: &[MethodKind]) -> MethodSet {
@@ -137,6 +152,11 @@ fn only(methods: &[MethodKind]) -> MethodSet {
 
 impl russh::server::Handler for TestServer {
     type Error = russh::Error;
+
+    async fn auth_succeeded(&mut self, _session: &mut russh::server::Session) -> Result<(), Self::Error> {
+        self.seat = None;
+        Ok(())
+    }
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
         self.passwords.fetch_add(1, Ordering::SeqCst);
@@ -243,7 +263,15 @@ async fn serve(at: &str, config: russh::server::Config, server: TestServer) -> u
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let (config, server) = (config.clone(), server.clone());
+            let (config, mut server) = (config.clone(), server.clone());
+            if server.max_startups > 0 {
+                if server.startups.0.load(Ordering::SeqCst) >= server.max_startups {
+                    server.startups.1.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+                server.startups.0.fetch_add(1, Ordering::SeqCst);
+                server.seat = Some(Arc::new(Seat(server.startups.clone())));
+            }
             tokio::spawn(async move {
                 if let Ok(session) = russh::server::run_stream(config, socket, server).await {
                     let _ = session.await;
@@ -1187,6 +1215,56 @@ fn a_queued_sign_in_says_what_it_waits_for() {
         assert_eq!(said.as_deref(), Some("Waiting for other sign-ins to 127.0.0.1"));
         assert_eq!((a, b, c, d), (None, None, None, None));
         assert_eq!(*last.reached.queued.borrow(), None);
+    });
+}
+
+/// A server that drops connections past ten not signed in drops none of 12,
+/// 25 or 60 at once, and each secret still goes once where its outcome isn't
+/// known: a saved password before a code, and a typed wrong one.
+#[test]
+fn many_connects_at_once_stay_within_the_servers_limit() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let limited = || TestServer { max_startups: 10, slow: Duration::from_millis(100), ..TestServer::default() };
+        for many in [12, 25, 60] {
+            let server = limited();
+            let startups = server.startups.clone();
+            let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+            let all = futures::future::join_all((0..many).map(|_| refused(&ssh, &env))).await;
+            assert!(all.iter().all(Option::is_none), "{many}: {all:?}");
+            assert_eq!(startups.1.load(Ordering::SeqCst), 0, "{many} saved");
+
+            let server = TestServer { then_prompt: true, prompt: Some(("Verification code:", false)), ..limited() };
+            let (startups, sent) = (server.startups.clone(), server.passwords.clone());
+            let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+            let id = Uuid::new_v4();
+            let all = futures::future::join_all((0..many).map(|_| ask::for_profile(id, "Shop".into(), refused(&ssh, &env)))).await;
+            for said in all {
+                assert_eq!(ssh_reason(&said.expect("waits")), "Waits for you");
+            }
+            assert_eq!(sent.load(Ordering::SeqCst), 1, "{many} before a code");
+            assert_eq!(startups.1.load(Ordering::SeqCst), 0, "{many} before a code");
+
+            let server = limited();
+            let (startups, sent) = (server.startups.clone(), server.passwords.clone());
+            let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "");
+            let id = Uuid::new_v4();
+            let connects = futures::future::join_all((0..many).map(|_| ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)))));
+            let answer = async {
+                // The card stays up while the others come to it or queue.
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                answering(id, |_| SshAnswer::Texts(vec![SshSecret::new("bad")])).await;
+            };
+            let both = async { tokio::join!(connects, answer) };
+            let (all, ()) = tokio::time::timeout(Duration::from_secs(60), both).await.expect("none left waiting");
+            for said in all {
+                let said = said.expect("refused");
+                assert!(said.contains("refused the password"), "{said}");
+            }
+            assert_eq!(sent.load(Ordering::SeqCst), 1, "{many} typed");
+            assert_eq!(startups.1.load(Ordering::SeqCst), 0, "{many} typed");
+        }
     });
 }
 
@@ -2250,14 +2328,15 @@ fn a_session_is_lost_with_the_tunnel_it_goes_by_and_no_other() {
         let id = p.id;
         let connecting = crate::Connection::connect_staged(p, crate::ActivityLog::default(), |_, _| {});
         let conn = saying_once(id, connecting).await.ok().expect("connected");
-        let first = conn.sessions()[0].clone();
+        // Held as a tab holds it.
+        let first = conn.acquire(crate::Borrower(1)).await.expect("held");
         let (_run, done) = first.start_script("BEGIN", 10, crate::RunRequest::default());
         let _ = done.await.expect("ran");
         assert!(first.snapshot().txn.is_some());
 
         // The first tunnel says nothing: a second one takes the new session.
         path.stopped.store(path.made.load(Ordering::SeqCst), Ordering::SeqCst);
-        let second = conn.open_session().await.ok().expect("beside it");
+        let second = conn.acquire(crate::Borrower(2)).await.expect("beside it");
         path.stopped.store(0, Ordering::SeqCst);
         let lost = async |session: &crate::UserSession| {
             let wait = async {
@@ -2269,12 +2348,13 @@ fn a_session_is_lost_with_the_tunnel_it_goes_by_and_no_other() {
             tokio::time::timeout(Duration::from_secs(20), wait).await.expect("lost");
         };
 
-        path.cut(1);
+        // Connection 0 showed the new server's key; 1 and 2 are the tunnels.
+        path.cut(2);
         lost(&second).await;
         assert_eq!(first.snapshot().link, crate::Link::Connected);
         assert!(first.snapshot().txn.is_some(), "its change is still open");
 
-        path.cut(0);
+        path.cut(1);
         lost(&first).await;
         assert!(matches!(first.snapshot().ended, Some(crate::SessionEnd::TunnelClosed)));
         conn.close().await;
@@ -2313,8 +2393,9 @@ fn a_kept_password_reconnects_without_asking() {
             conn = connecting => conn.ok().expect("connected"),
             _ = answers => unreachable!(),
         };
-        let session = conn.sessions()[0].clone();
-        path.cut(0);
+        let session = conn.acquire(crate::Borrower(1)).await.expect("held");
+        // Connection 0 showed the new server's key.
+        path.cut(1);
         let lost = async {
             while session.snapshot().link != crate::Link::Lost {
                 conn.lose_with_tunnel();

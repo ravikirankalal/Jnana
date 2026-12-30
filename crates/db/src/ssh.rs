@@ -112,6 +112,12 @@ impl Reached {
 /// What a connection ended before the server's first words says: nothing was
 /// sent, so it is tried again.
 const CUT_OFF: &str = "was cut off before the server said anything";
+/// The same of one dropped during the key exchange: nothing secret goes before
+/// it ends.
+const CUT_IN_KEX: &str = "was cut off during the key exchange, with nothing sent";
+/// What a sign-in says that closed its connection to wait for another's
+/// outcome: it opens a new one when it goes on. Never shown.
+const LATER: &str = "waits for another sign-in before it goes on";
 
 impl Env {
     pub(crate) fn of_this_computer() -> Self {
@@ -649,11 +655,14 @@ where
     let mut handle = match client::connect_stream(config(preferred), stream, client).await {
         Ok(h) => h,
         Err(e) => {
+            use russh::Error::{Disconnect, HUP, IO};
             return Err(refused.lock().take().unwrap_or_else(|| {
-                if watch.heard() {
-                    handshake_error(&hop.shown, e)
-                } else {
+                if !watch.heard() {
                     format!("The SSH handshake with {} failed: the connection {CUT_OFF}.", hop.shown)
+                } else if matches!(e, Disconnect | HUP | IO(_)) {
+                    format!("The SSH handshake with {} failed: the connection {CUT_IN_KEX}.", hop.shown)
+                } else {
+                    handshake_error(&hop.shown, e)
                 }
             }));
         }
@@ -825,22 +834,30 @@ fn verdict(words: &str) -> bool {
 /// The right to send `sent` ([`Sent::turn`]): one connect sends an unproven
 /// secret at a time, and the others send it only once it has signed in. The
 /// wait ends with the other's attempt; one nobody pressed for is told instead
-/// when a person is being asked.
+/// when a person is being asked. Only for one with no connection open: a
+/// server counts those while they wait ([`turn_now`] for one that has).
 async fn turn_to_send(sent: &Sent) -> Result<Option<crate::refused::Turn>, String> {
     let person = ask::by_person_here();
     let waiting = sent.turn((!person).then(ask::profile), move |words| !(person && unanswered(words)));
     if person {
         // The other one has limits of its own.
-        return ask::off_the_clock(slots::without_turn(waiting)).await;
+        return ask::off_the_clock(waiting).await;
     }
-    ask::unless_person_asked(ask::profile(), slots::without_turn(waiting))
+    ask::unless_person_asked(ask::profile(), waiting)
         .await
         .unwrap_or_else(|words| Err(format!("{words}. Nothing ran. Connect again once they have answered.")))
 }
 
+/// [`turn_to_send`] without the wait. `Ok(None)`: another has the turn.
+fn turn_now(sent: &Sent) -> Result<Option<Option<crate::refused::Turn>>, String> {
+    sent.turn_now((!ask::by_person_here()).then(ask::profile))
+}
+
 /// [`sign_in`] as one attempt: not made for what was refused, heard out even
-/// when this hop's limit passes first. One that has a secret to ask for takes
-/// its turn once it has it ([`auth`]): others join the question meanwhile.
+/// when this hop's limit passes first. `turn`: the right to send a secret it
+/// already has; one that has a secret to ask for takes it once it has that
+/// ([`auth`]): others join the question meanwhile.
+#[allow(clippy::too_many_arguments)]
 async fn signed<S>(
     hop: &Hop,
     env: &Env,
@@ -849,6 +866,7 @@ async fn signed<S>(
     sent: &Sent,
     ask_about: &Arc<Mutex<Option<russh::keys::PublicKey>>>,
     typed: &Arc<Mutex<auth::Typed>>,
+    turn: Option<crate::refused::Turn>,
 ) -> Result<SignedIn, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -914,10 +932,7 @@ where
     if asks {
         return attempt.await;
     }
-    match turn_to_send(sent).await {
-        Ok(turn) => crate::refused::heard_out(turn, attempt).await,
-        Err(words) => Err(words),
-    }
+    crate::refused::heard_out(turn, attempt).await
 }
 
 /// The server a question about `hop` names.
@@ -1051,7 +1066,9 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
     // stopped waiting while the person typed.
     let (mut remembered, mut keep, mut again, mut accepted) = (false, false, false, false);
     let mut cuts = 0;
-    for _ in 0..6 {
+    // A typed secret still on its way, carried to the next connection.
+    let mut carried = None;
+    for _ in 0..8 {
         let sent = sent_to(&hop).await;
         if let Some(words) = sent.refused_before() {
             return Err(words);
@@ -1066,6 +1083,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         }
         let ask_about: Arc<Mutex<Option<russh::keys::PublicKey>>> = Arc::default();
         let typed: Arc<Mutex<auth::Typed>> = Arc::default();
+        typed.lock().trying = carried.take();
         let outcome = try_hop(&hop, env, prev, command.as_deref(), &sent, &ask_about, &typed).await;
         let typed = std::mem::take(&mut *typed.lock());
         if let Some(secret) = typed.secret {
@@ -1074,15 +1092,41 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         }
         hop.unlocked.extend(typed.unlocked);
         accepted |= typed.accepted;
+        // Its connection is closed: it waits with none open, then opens
+        // another.
+        match typed.wait {
+            Some(auth::Wait::Turn) => {
+                carried = typed.trying;
+                continue;
+            }
+            Some(auth::Wait::Secret(question)) => {
+                match ask::typed_outcome(&question).await {
+                    Some(Ok(secret)) => match &question {
+                        // A key the config names, not the hop's own secret.
+                        SshQuestion::Passphrase { key_file, .. }
+                            if !matches!(&hop.auth, SshAuth::KeyFile(path) if path == key_file) =>
+                        {
+                            hop.unlocked.push((key_file.clone(), secret));
+                        }
+                        _ => hop.secret = secret.expose().to_string(),
+                    },
+                    Some(Err(words)) => return Err(words),
+                    None => {}
+                }
+                continue;
+            }
+            None => {}
+        }
         if typed.hung_up && !again && outcome.is_err() {
             again = true;
             continue;
         }
-        // Dropped before the server said anything (a busy sshd does that):
-        // nothing was sent, so it goes once or twice more after a pause.
-        if cuts < 2 && outcome.as_ref().is_err_and(|e| e.contains(CUT_OFF)) {
+        // Dropped before anything was sent (a busy sshd does that): it goes
+        // once or twice more, after a pause that grows and isn't the others'.
+        if cuts < 2 && outcome.as_ref().is_err_and(|e| e.contains(CUT_OFF) || e.contains(CUT_IN_KEX)) {
             cuts += 1;
-            tokio::time::sleep(Duration::from_millis(400) * cuts).await;
+            let apart = (uuid::Uuid::new_v4().as_u128() % 300) as u64;
+            tokio::time::sleep(Duration::from_millis(400) * cuts + Duration::from_millis(apart)).await;
             continue;
         }
         let key = ask_about.lock().take();
@@ -1116,13 +1160,22 @@ async fn try_hop(
 ) -> Result<SignedIn, String> {
     let at = host_port(&hop.host, hop.port);
     let waiting = Arc::new(AtomicBool::new(false));
-    // Its turn at this server, until it has signed in or given up, and not
-    // while it waits for a person.
+    // Its turn with the secret comes before there is a connection: a server
+    // counts every one that is open and not signed in.
+    let turn = if auth::needs_secret(hop) { None } else { turn_to_send(sent).await? };
+    // Its places at this server, until it has signed in or given up.
     let slot = match command {
         Some(_) => None,
         None => {
             let slot = slots::Slot::new(&hop.host, hop.port, env.reached.clone());
-            slot.take(false).await;
+            if ask::by_person_here() {
+                slot.take(false).await;
+            } else {
+                // One nobody pressed for is told when a person is being asked.
+                ask::unless_person_asked(ask::profile(), slot.take(false))
+                    .await
+                    .map_err(|words| format!("{words}. Nothing ran. Connect again once they have answered."))?;
+            }
             Some(slot)
         }
     };
@@ -1134,7 +1187,7 @@ async fn try_hop(
                 *env.heard.lock() = Some(heard.clone());
                 // Stopped, or failed: the program ends with this try.
                 let mut ends = program::EndOnDrop::new(heard.clone());
-                match signed(hop, env, through, &waiting, sent, ask_about, typed).await {
+                match signed(hop, env, through, &waiting, sent, ask_about, typed, turn).await {
                     // No connection came through it: the program ended or was
                     // never a way; its words are kept apart.
                     Err(e) if e.starts_with("The SSH handshake") && ask_about.lock().is_none() => {
@@ -1157,14 +1210,14 @@ async fn try_hop(
                 let tcp = connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?;
                 let _ = tcp.set_nodelay(true);
                 env.reached.mark();
-                signed(hop, env, tcp, &waiting, sent, ask_about, typed).await
+                signed(hop, env, tcp, &waiting, sent, ask_about, typed, turn).await
             }
             (Some((prev, from)), _) => {
                 let channel = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
                     .map_err(|e| forward_error(from, &at, e))?;
-                signed(hop, env, channel.into_stream(), &waiting, sent, ask_about, typed).await
+                signed(hop, env, channel.into_stream(), &waiting, sent, ask_about, typed, turn).await
             }
         }
     };

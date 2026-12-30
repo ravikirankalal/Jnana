@@ -868,13 +868,16 @@ async fn transport(
                         // less what the hint says of them.
                         let own = || msg.trim_end_matches(" Nothing ran. Connect again once they have answered.").to_string();
                         let what = waits.map_or_else(own, |w| format!("{}.", w.words()));
+                        // Words that say where the answer is given aren't
+                        // followed by the same again.
+                        let hint = if what.contains("in Jnana") { "Nothing ran." } else { "It waits for an answer in Jnana. Nothing ran." };
                         // One sentence, true for whoever reads it: the person
                         // in the window, or an agent told why it didn't open.
                         return Err(ConnectError::new(
                             failed,
                             ConnectErrorKind::WaitingForUser,
                             what,
-                            "It waits for an answer in Jnana. Nothing ran.",
+                            hint,
                             "",
                         ));
                     }

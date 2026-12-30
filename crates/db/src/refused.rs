@@ -114,24 +114,9 @@ impl Sent {
     /// what stands open ([`Self::stands`]) instead of sending.
     pub(crate) async fn turn(&self, by_itself: Option<Uuid>, takes: impl Fn(&str) -> bool) -> Result<Option<Turn>, String> {
         loop {
-            if let Some(words) = self.refused_before() {
-                return Err(words);
-            }
-            let mut under_way = {
-                let mut memory = MEMORY.lock();
-                if let Some(words) = by_itself.and_then(|profile| memory.standing.get(&(self.key.clone(), profile))) {
-                    return Err(words.clone());
-                }
-                if memory.proven.contains(&self.key) {
-                    return Ok(None);
-                }
-                match memory.trying.get(&self.key) {
-                    Some(other) => other.subscribe(),
-                    None => {
-                        memory.trying.insert(self.key.clone(), watch::channel(None).0);
-                        return Ok(Some(Turn { key: self.key.clone() }));
-                    }
-                }
+            let mut under_way = match self.look(by_itself)? {
+                Look::Go(turn) => return Ok(turn),
+                Look::Wait(other) => other,
             };
             // It tells, or ends and its channel closes.
             let _ = under_way.changed().await;
@@ -142,6 +127,35 @@ impl Sent {
                 return Err(words);
             }
         }
+    }
+
+    /// [`Self::turn`] without the wait, for one that holds a connection open:
+    /// `Ok(None)`: another has the turn.
+    pub(crate) fn turn_now(&self, by_itself: Option<Uuid>) -> Result<Option<Option<Turn>>, String> {
+        Ok(match self.look(by_itself)? {
+            Look::Go(turn) => Some(turn),
+            Look::Wait(_) => None,
+        })
+    }
+
+    fn look(&self, by_itself: Option<Uuid>) -> Result<Look, String> {
+        if let Some(words) = self.refused_before() {
+            return Err(words);
+        }
+        let mut memory = MEMORY.lock();
+        if let Some(words) = by_itself.and_then(|profile| memory.standing.get(&(self.key.clone(), profile))) {
+            return Err(words.clone());
+        }
+        if memory.proven.contains(&self.key) {
+            return Ok(Look::Go(None));
+        }
+        Ok(match memory.trying.get(&self.key) {
+            Some(other) => Look::Wait(other.subscribe()),
+            None => {
+                memory.trying.insert(self.key.clone(), watch::channel(None).0);
+                Look::Go(Some(Turn { key: self.key.clone() }))
+            }
+        })
     }
 
     /// Tells those who wait for this turn how it ended, when that holds for
@@ -162,6 +176,13 @@ impl Sent {
     pub(crate) fn doubted(&self) -> bool {
         MEMORY.lock().doubted.contains(&(self.key.0.clone(), self.secret))
     }
+}
+
+/// What a look at the secret's turn finds.
+enum Look {
+    Go(Option<Turn>),
+    /// Another sends it: how that one ends comes here.
+    Wait(watch::Receiver<Option<String>>),
 }
 
 /// The one sign-in under way with a secret not yet proven. Dropped, however

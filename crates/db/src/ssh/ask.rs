@@ -404,32 +404,42 @@ impl Drop for Trying {
     }
 }
 
-/// The secret another connect of this connection was given for the same thing
-/// and that has worked, waiting while one is on its way; an error with what
-/// the server said of one it refused. `None`: ask.
-pub(super) async fn typed_before(question: &SshQuestion) -> Option<Result<SshSecret, String>> {
+/// What another connect of this connection leaves for one that would ask the
+/// same.
+pub(super) enum Before {
+    /// The secret it was given, which worked, or what the server said of one
+    /// it refused.
+    Known(Result<SshSecret, String>),
+    /// One is on its way to the server.
+    OnItsWay,
+}
+
+/// `None`: ask.
+pub(super) fn typed_before(question: &SshQuestion) -> Option<Before> {
     let key = (profile(), secret_for(question)?);
     if key.0.is_nil() || quiet() {
         return None;
     }
-    let mut changes = ssh_waiting_changes();
     let started = scope().started;
+    let desk = DESK.lock();
+    if let Some((_, _, _, words)) = desk.refused.iter().find(|(p, what, upto, _)| *p == key.0 && *what == key.1 && started <= *upto) {
+        return Some(Before::Known(Err(words.clone())));
+    }
+    if let Some(secret) = desk.worked.get(&key) {
+        return Some(Before::Known(Ok(secret.clone())));
+    }
+    (desk.trying.contains_key(&key) && by_person_here()).then_some(Before::OnItsWay)
+}
+
+/// Waits while one is on its way, with no connection open. `None`: ask.
+pub(super) async fn typed_outcome(question: &SshQuestion) -> Option<Result<SshSecret, String>> {
+    let mut changes = ssh_waiting_changes();
     loop {
-        {
-            let desk = DESK.lock();
-            if let Some((_, _, _, words)) =
-                desk.refused.iter().find(|(p, what, upto, _)| *p == key.0 && *what == key.1 && started <= *upto)
-            {
-                return Some(Err(words.clone()));
-            }
-            if let Some(secret) = desk.worked.get(&key) {
-                return Some(Ok(secret.clone()));
-            }
-            if !desk.trying.contains_key(&key) || !by_person_here() {
-                return None;
-            }
+        match typed_before(question)? {
+            Before::Known(known) => return Some(known),
+            Before::OnItsWay => {}
         }
-        if off_the_clock(super::slots::without_turn(changes.changed())).await.is_err() {
+        if off_the_clock(changes.changed()).await.is_err() {
             return None;
         }
     }
