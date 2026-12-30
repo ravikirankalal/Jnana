@@ -26,8 +26,9 @@ pub(crate) enum Closed {
     File { path: PathBuf, title: String },
     /// A file tab closed with text its file never got (the save failed).
     Unsaved { path: PathBuf, title: String, text: String },
-    /// An untitled tab's text, and the name the user gave it.
-    Text { text: String, name: Option<String> },
+    /// An untitled tab's text, the name the user gave it and the number it
+    /// had ("Query 6").
+    Text { text: String, name: Option<String>, number: Option<usize> },
     Table { schema: String, name: String },
     Schema { schema: String, name: String },
     /// An Edit schema tab; a draft discarded with it stays discarded.
@@ -72,7 +73,7 @@ impl Workspace {
             if text.trim().is_empty() {
                 return;
             }
-            Closed::Text { text, name: t.custom_title().map(|n| n.to_string()) }
+            Closed::Text { text, name: t.custom_title().map(|n| n.to_string()), number: Some(t.number()) }
         };
         self.push_closed(connection, tab.entity_id(), closed);
     }
@@ -168,13 +169,16 @@ impl Workspace {
             }
             // The file itself is gone or unreadable: the text still comes
             // back, in an untitled tab.
-            Closed::Unsaved { text, .. } => self.reopen_text(connection, text, None, window, cx),
-            Closed::Text { text, name } => self.reopen_text(connection, text, name, window, cx),
+            Closed::Unsaved { text, .. } => self.reopen_text(connection, text, None, None, window, cx),
+            Closed::Text { text, name, number } => self.reopen_text(connection, text, name, number, window, cx),
         }
     }
 
-    fn reopen_text(&mut self, connection: Uuid, text: String, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn reopen_text(&mut self, connection: Uuid, text: String, name: Option<String>, number: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let tab = cx.new(|cx| QueryTab::new(Some(connection), text, false, window, cx));
+        if let Some(number) = number {
+            self.give_number_back(&tab, number, cx);
+        }
         if let Some(name) = name {
             tab.update(cx, |tab, cx| tab.set_custom_title(Some(name.into()), cx));
         }

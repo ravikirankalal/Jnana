@@ -293,7 +293,7 @@ impl Workspace {
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
                         self.leave_drafts.insert(query.entity_id(), path.clone());
                         if let Some(number) = restore::drafts::number(path) {
-                            query.update(cx, |q, cx| q.restore_number(number, cx));
+                            self.give_number_back(&query, number, cx);
                         }
                         if let Some(name) = restore::drafts::name(path) {
                             query.update(cx, |q, cx| q.set_custom_title(Some(name.into()), cx));
@@ -392,6 +392,22 @@ impl Workspace {
 
     /// Puts a restored query tab in `id`'s strip, held; a table tab reads
     /// the server when it is first shown, not all at once.
+    /// An untitled tab that comes back is called by the number it had
+    /// ("Query 6"), or by the next one no open tab is called by.
+    pub(super) fn give_number_back(&self, tab: &Entity<QueryTab>, number: usize, cx: &mut Context<Self>) {
+        let others: Vec<String> = self
+            .all_query_tabs()
+            .iter()
+            .filter(|q| q.entity_id() != tab.entity_id())
+            .map(|q| q.read(cx).title().to_string())
+            .collect();
+        let mut number = number;
+        while others.iter().any(|title| *title == format!("Query {number}")) {
+            number += 1;
+        }
+        tab.update(cx, |q, cx| q.restore_number(number, cx));
+    }
+
     fn restore_query(&mut self, id: Uuid, query: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
         query.update(cx, |q, cx| {
             q.set_held(true, cx);

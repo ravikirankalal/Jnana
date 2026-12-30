@@ -337,6 +337,34 @@ fn a_tab_with_no_name_and_no_file_keeps_its_number_when_it_comes_back(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_closed_tab_with_no_name_is_reopened_under_its_number_or_the_next_free_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let open_block = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, "BEGIN NULL; END;".to_string(), window, cx)));
+        cx.run_until_parked();
+        ui.front(cx)
+    };
+    let tab = open_block(&ui, cx);
+    let before = ui.title(cx, &tab);
+    ui.press(cx, "secondary-w");
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(ui.title(cx, &back), before);
+
+    // Another tab has taken the number meanwhile.
+    ui.press(cx, "secondary-w");
+    let other = open_block(&ui, cx);
+    let number: usize = before.strip_prefix("Query ").and_then(|n| n.parse().ok()).expect("a numbered tab");
+    ui.act(cx, |_, cx| other.update(cx, |t, cx| t.restore_number(number, cx)));
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    let after = ui.title(cx, &back);
+    assert_ne!(after, before, "two tabs are never called the same");
+    assert!(after.starts_with("Query "), "{after}");
+}
+
+#[gpui_kit::test]
 fn a_name_given_to_a_tab_with_no_file_comes_back_with_it(cx: &mut TestAppContext) {
     use jnana::scripts::{SaveNewMode, set_save_new_mode};
     let ui = boot(cx);
