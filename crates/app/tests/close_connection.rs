@@ -315,6 +315,27 @@ fn a_tab_named_after_its_query_keeps_that_name_when_it_comes_back(cx: &mut TestA
     assert!(titles.iter().any(|t| t == "Row ids and names"), "after the connection was closed: {titles:?}");
 }
 
+/// A tab nothing names (an Oracle block gets no name, and this one was never
+/// typed into, so it has no file) keeps its number.
+#[gpui_kit::test]
+fn a_tab_with_no_name_and_no_file_keeps_its_number_when_it_comes_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let text = "BEGIN DBMS_SESSION.SLEEP(30); END;";
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, text.to_string(), window, cx)));
+    cx.run_until_parked();
+    let title = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.tabs(cx).iter().find(|t| t.read_with(cx, |q, cx| q.sql(cx)) == text).map(|t| ui.title(cx, t)).expect("the tab")
+    };
+    let before = title(&ui, cx);
+    assert!(before.starts_with("Query "), "{before}");
+
+    ask(&ui, cx, id);
+    ui.confirm_close(cx);
+    open(&ui, cx, id);
+    assert_eq!(title(&ui, cx), before);
+}
+
 #[gpui_kit::test]
 fn a_name_given_to_a_tab_with_no_file_comes_back_with_it(cx: &mut TestAppContext) {
     use jnana::scripts::{SaveNewMode, set_save_new_mode};

@@ -249,7 +249,8 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("raw-results", "Show raw results", AppIcon::RawText, Route::Tab, Some(Box::new(ToggleRawResults))),
         command("find-results", "Find in results", AppIcon::Find, Route::Tab, Some(Box::new(FindInResults))),
         command("edit-rows", "Edit rows", AppIcon::Query, Route::Tab, Some(Box::new(ToggleEditMode))),
-        command("word-wrap", "Toggle word wrap", AppIcon::WordWrap, Route::Shell(C::ToggleWordWrap), None),
+        // "Wrap lines" is what its button says.
+        PaletteCommand { keywords: "wrap lines", ..command("word-wrap", "Toggle word wrap", AppIcon::WordWrap, Route::Shell(C::ToggleWordWrap), None) },
         PaletteCommand {
             context: Some("Input"),
             ..command("find-sql", "Find in SQL", AppIcon::Find, Route::Shell(C::Find), Some(Box::new(Search)))

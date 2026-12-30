@@ -680,6 +680,16 @@ pub mod drafts {
         Some(name.trim().to_string()).filter(|n| !n.is_empty())
     }
 
+    /// Keeps the number the tab of the draft at `path` had (`<draft>.number`):
+    /// a tab with no name of its own is called by it ("Query 6").
+    pub fn set_number(path: &std::path::Path, number: usize) -> std::io::Result<()> {
+        std::fs::write(path.with_extension("number"), number.to_string())
+    }
+
+    pub fn number(path: &std::path::Path) -> Option<usize> {
+        std::fs::read_to_string(path.with_extension("number")).ok()?.trim().parse().ok()
+    }
+
     /// The folder every connection's drafts folder is in.
     fn root(cx: &App) -> PathBuf {
         crate::scratch::dir(cx).with_file_name("drafts")
@@ -701,6 +711,7 @@ pub mod drafts {
         if is_removable(path, &root(cx)) {
             let _ = std::fs::remove_file(path);
             let _ = std::fs::remove_file(path.with_extension("name"));
+            let _ = std::fs::remove_file(path.with_extension("number"));
         }
     }
 

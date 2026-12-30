@@ -292,6 +292,9 @@ impl Workspace {
                     Ok(text) => {
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
                         self.leave_drafts.insert(query.entity_id(), path.clone());
+                        if let Some(number) = restore::drafts::number(path) {
+                            query.update(cx, |q, cx| q.restore_number(number, cx));
+                        }
                         if let Some(name) = restore::drafts::name(path) {
                             query.update(cx, |q, cx| q.set_custom_title(Some(name.into()), cx));
                         }
@@ -474,7 +477,11 @@ impl Workspace {
                 None
             } else {
                 let name = tab.custom_title().map(|n| n.to_string());
-                Some(restore::drafts::write(id, &text, name.as_deref(), cx).map_err(|e| format!("The text of {title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e)))?)
+                let number = tab.number();
+                let unsaved = |e: std::io::Error| format!("The text of {title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e));
+                let path = restore::drafts::write(id, &text, name.as_deref(), cx).map_err(unsaved)?;
+                restore::drafts::set_number(&path, number).map_err(unsaved)?;
+                Some(path)
             };
             let old = match new {
                 Some(path) => self.leave_drafts.insert(q.entity_id(), path),

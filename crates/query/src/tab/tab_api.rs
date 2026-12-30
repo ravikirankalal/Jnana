@@ -250,6 +250,20 @@ impl QueryTab {
         self.next_run_reason = reason;
     }
 
+    /// The number a tab with no name is called by ("Query 6").
+    pub fn number(&self) -> usize {
+        self.number
+    }
+
+    /// Gives a tab that came back the number it had; new tabs are numbered
+    /// after it.
+    pub fn restore_number(&mut self, number: usize, cx: &mut Context<Self>) {
+        self.number = number;
+        super::NEXT_QUERY_NUMBER.fetch_max(number.saturating_add(1), std::sync::atomic::Ordering::Relaxed);
+        self.update_title(cx);
+        cx.notify();
+    }
+
     /// The name the user gave the tab, if any.
     pub fn custom_title(&self) -> Option<&SharedString> {
         self.custom_title.as_ref()
