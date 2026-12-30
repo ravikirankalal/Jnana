@@ -412,6 +412,43 @@ fn a_stops_cost_stands_in_the_running_line_and_every_press_is_heard(cx: &mut Tes
     cx.run_until_parked();
     let line = label_of(&ui, cx, "running-line".into()).unwrap_or_default();
     assert!(line.contains("close the connection.") && line.contains("that press didn’t count"), "{line}");
+    // One that goes through: the line stops asking for another.
+    probe.takes_cancels();
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    let line = label_of(&ui, cx, "running-line".into()).unwrap_or_default();
+    assert!(!line.contains("again"), "{line}");
+}
+
+/// A table tab with no session of its own writes its filter as the server
+/// reads it at sign-in, not as another tab's session does now.
+#[gpui_kit::test]
+fn a_filter_is_quoted_for_the_tabs_own_session_never_another_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    ui.act(cx, move |_, cx| {
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
+        p.engine = jnana_db::Engine::MySql;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    simulated(&ui, cx, 4);
+    let a = ui.open_table(cx, "public", "orders");
+    let b = ui.open_table(cx, "public", "users");
+    let keys = pool(&ui, cx, id, 4, vec![(Some(&a), Some(Pin::Transaction))], vec![]);
+    let plain = jnana_db::LiteralStyle { mysql_backslash_escapes: false };
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.set_literal_style_for_test(keys[0], plain)));
+    // The value a\b'c.
+    let state = jnana_query::TableState::from_line("limit=50\tany=0\tview=pills\tfilter=name|varchar|eq|a\\\\b'c|");
+    assert_eq!(state.filters.len(), 1, "{state:?}");
+    for tab in [&a, &b] {
+        let state = state.clone();
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.set_table_state(state, window, cx)));
+    }
+    let written = |tab: &Entity<QueryTab>, cx: &mut TestAppContext| tab.read_with(cx, |t, _| t.table_query_sql()).expect("a table query").to_string();
+    let (own, other) = (written(&a, cx), written(&b, cx));
+    assert!(own.contains("a\\b") && !own.contains("a\\\\b"), "its session takes a backslash as it is: {own}");
+    assert!(other.contains("a\\\\b"), "the server's default at sign-in: {other}");
 }
 
 #[gpui_kit::test]

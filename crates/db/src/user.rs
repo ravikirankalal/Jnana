@@ -134,7 +134,7 @@ pub struct UserSession {
     /// The last transaction the person (no agent) wrote in.
     persons_txn: Mutex<Option<TxnId>>,
     /// Why the last statement that lost the session lost it.
-    last_end: Mutex<Option<session::SessionEnd>>,
+    last_end: Mutex<Option<(Epoch, session::SessionEnd)>>,
     /// MySQL: the transaction to ask the server about before anything else
     /// is sent, and whether the statement that may have committed it was
     /// stopped.
@@ -424,10 +424,11 @@ impl UserSession {
         self.open_before.load(Ordering::Relaxed)
     }
 
-    /// Why a statement last found the session lost, still known after a
-    /// reconnect has replaced it.
-    pub fn last_end(&self) -> Option<session::SessionEnd> {
-        self.snapshot().ended.or_else(|| self.last_end.lock().clone())
+    /// Why the server session of `epoch` was lost, when a statement found it
+    /// so: still known after a reconnect has replaced it, and never said of
+    /// another epoch's.
+    fn last_end(&self, epoch: Epoch) -> Option<session::SessionEnd> {
+        self.last_end.lock().as_ref().filter(|(e, _)| *e == epoch).map(|(_, end)| end.clone())
     }
 
     /// Whether the open transaction holds a change the person made: no agent
@@ -1556,7 +1557,7 @@ impl UserSession {
                     self.driver_cut().unwrap_or_else(|| session::SessionEnd::told_by_server(engine, &e))
                 };
                 // Kept past a reconnect, which clears the session's own.
-                *self.last_end.lock() = Some(end.clone());
+                *self.last_end.lock() = Some((epoch, end.clone()));
                 self.actor.apply(session::Input::Ending { end, epoch });
                 let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
                 if applied.actions.contains(&session::Action::Reconnect) {

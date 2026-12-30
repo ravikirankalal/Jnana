@@ -230,12 +230,8 @@ impl Workspace {
                 // The front tab's query connection (the one it holds, else
                 // its last, else the first open); its details as published,
                 // so a reconnect shows its new pid.
-                let key = self
-                    .active_tab()
-                    .and_then(|t| t.read(cx).session_key_or_primary(cx))
-                    .filter(|k| k.connection == id)
-                    .or_else(|| connections.primary(id))
-                    .unwrap_or(SessionKey::first(id));
+                let own = self.active_tab().and_then(|t| t.read(cx).own_session_key(cx)).filter(|k| k.connection == id);
+                let key = own.or_else(|| connections.primary(id)).unwrap_or(SessionKey::first(id));
                 // The pid names the connection the front tab holds (running
                 // on it, or pinned); a tab holding none names none.
                 let held = self.active_tab().and_then(|t| jnana_connections::pool_ui::front_connection(t.entity_id(), id, cx));
@@ -245,8 +241,10 @@ impl Workspace {
                     .or_else(|| conn.as_ref().map(|c| c.info.clone()))
                     .unwrap_or_default();
                 let engine = conn.as_ref().map(|c| c.engine()).or_else(|| connections.profile(id).map(|p| p.engine)).unwrap_or(jnana_db::Engine::DEFAULT);
-                // The front tab's session's link, not the connection's worst.
-                let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
+                // The front tab's session's link, not the connection's worst;
+                // a tab with no session says the connection's state alone,
+                // never another session's loss.
+                let state = crate::session::derive(&connections.status(id), own.and_then(|k| connections.snapshot(k)).map(|s| s.link));
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
                 // Board CS: the status bar follows the front tab, terminals
@@ -359,7 +357,6 @@ impl Workspace {
                 let terminal_keys: Vec<SessionKey> =
                     self.terminals.iter().filter(|(c, t)| *c == id && yours(t)).filter_map(|(_, t)| t.read(cx).session_key()).collect();
                 // The front tab's own session only, never another tab's.
-                let own = self.active_tab().and_then(|t| t.read(cx).own_session_key(cx)).filter(|k| k.connection == id);
                 let txn_key = status_txn_key(own, front_terminal, &terminal_keys, |k| connections.txn(k).is_some());
                 bar = if lost {
                     // A lost session (Manual profiles wait here): its

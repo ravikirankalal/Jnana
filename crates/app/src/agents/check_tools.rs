@@ -273,11 +273,8 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
     // session, else of the connection's.
     let settings = cx.update(|cx| {
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        tab.as_ref()
-            .and_then(|tab| tab.read(cx).session_key())
-            .or_else(|| registry.primary(profile.id))
-            .and_then(|k| registry.user_session(k))
-            .and_then(|s| s.server_settings())
+        let own = tab.as_ref().and_then(|tab| tab.read(cx).session_key());
+        registry.server_settings(profile.id, own)
     });
     let gate = jnana_db::gate::GateState { settings, ..gate };
     Ok(Rules {

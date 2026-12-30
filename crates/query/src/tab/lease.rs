@@ -26,20 +26,19 @@ impl QueryTab {
         ConnectionRegistry::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
     }
 
-    /// How the session whose state the tab shows writes literals (MySQL: its
-    /// SQL mode); the server's default with no session.
+    /// How the tab's own session writes literals (MySQL: its SQL mode);
+    /// with none, as the server said at sign-in. Never another tab's.
     pub fn literal_style(&self, cx: &App) -> jnana_db::LiteralStyle {
-        self.session_key_or_primary(cx)
-            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
-            .map(|s| s.literal_style())
-            .unwrap_or_default()
+        let Some(id) = self.connection(cx) else { return Default::default() };
+        let own = self.own_session_key(cx);
+        ConnectionRegistry::global(cx).read(cx).literal_style(id, own)
     }
 
-    /// How the server reads this tab's text, where a session says.
+    /// How the server reads this tab's text, by the same rule.
     pub fn server_settings(&self, cx: &App) -> Option<jnana_db::sql::ServerSettings> {
-        self.session_key_or_primary(cx)
-            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
-            .and_then(|s| s.server_settings())
+        let id = self.connection(cx)?;
+        let own = self.own_session_key(cx);
+        ConnectionRegistry::global(cx).read(cx).server_settings(id, own)
     }
 
     /// The session that is this tab's own: the one it holds, else the one

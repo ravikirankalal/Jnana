@@ -1035,7 +1035,7 @@ impl ResultsControls {
             TxEvent::RolledBack { connection, .. } | TxEvent::OutcomeUnknown { connection, .. } => Some(*connection),
             _ => None,
         };
-        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.last_end());
+        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.edit_end(open.id));
         let stop = |cause| Stop { cause, words: String::new(), end: end.clone() };
         match event {
             TxEvent::Committed { connection, txn, .. } if ours(connection, txn) => {

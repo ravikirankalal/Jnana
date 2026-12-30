@@ -453,6 +453,10 @@ impl Workspace {
                 // A pin while a transaction or session state keeps its
                 // connection with it.
                 let pin = self.render_tab_pin(tab.entity_id(), conn.id, cx);
+                // The scratch tab is its icon alone, with no slot for the
+                // pin: its open change takes the uncommitted mark.
+                let open_change = scratch
+                    && matches!(jnana_connections::pool_ui::tab_pin(tab.entity_id(), conn.id, cx), Some((jnana_db::Pin::Transaction, ..)));
                 // The kind icon always, in its hue (decisions 9, 10): a table
                 // mark on a table tab, a file mark on a file tab.
                 let (icon, kind) = if scratch {
@@ -556,6 +560,22 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet()),
+                                )
+                            })
+                            .when(open_change && !running, |row| {
+                                row.child(
+                                    div()
+                                        .id("scratch-uncommitted")
+                                        .test_support()
+                                        .role(gpui_kit::Role::Label)
+                                        .aria_label("Not committed")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right_0()
+                                        .flex()
+                                        .items_center()
+                                        .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Uncommitted).tight()),
                                 )
                             })
                             .when(scratch, |row| {

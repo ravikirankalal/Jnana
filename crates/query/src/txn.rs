@@ -674,6 +674,15 @@ impl Transactions {
                 Some(e)
             }
             Ok(()) => {
+                // It went through: the bar no longer asks for another press.
+                _ = this.update(cx, |this, cx| {
+                    if let Some(ending) = this.busy.get_mut(&connection)
+                        && ending.told.take().is_some()
+                    {
+                        cx.emit(TxEvent::Changed(connection));
+                        cx.notify();
+                    }
+                });
                 if breaking {
                     // Timed from when the break went.
                     _ = this.update(cx, |this, cx| {

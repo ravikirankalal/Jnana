@@ -278,6 +278,11 @@ impl RunProbe {
         *self.answers.lock() = Some(error);
     }
 
+    /// Cancels go through again.
+    pub fn takes_cancels(&self) {
+        *self.answers.lock() = None;
+    }
+
     /// Cancel requests the run got (explicit or from a drop).
     pub fn cancels(&self) -> usize {
         self.cancels.load(std::sync::atomic::Ordering::SeqCst)

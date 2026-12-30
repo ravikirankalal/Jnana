@@ -54,6 +54,7 @@ impl QueryTab {
             return;
         }
         let Some(sql) = self.results_ui.update(cx, |c, cx| c.apply_table_state(&state, cx)) else { return };
+        self.results_ui.update(cx, |c, _| c.note_composed(&sql));
         self.set_table_query_sql(sql, cx);
         if !self.table_run_queued && !self.run_when_shown {
             self.run_table_query(window, cx);

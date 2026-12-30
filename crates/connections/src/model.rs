@@ -286,6 +286,9 @@ pub struct ConnectionRegistry {
     /// What each simulated connection was "opened" on.
     #[cfg(any(test, feature = "test-support"))]
     simulated_databases: HashMap<Uuid, String>,
+    /// See [`Self::set_literal_style_for_test`].
+    #[cfg(any(test, feature = "test-support"))]
+    test_styles: HashMap<SessionKey, jnana_db::LiteralStyle>,
     /// Each connect's failure from before it, so a cancelled connect puts
     /// it back ([`Self::cancel_connect`]).
     before_connect: HashMap<Uuid, String>,
@@ -339,6 +342,8 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             closed_for_test: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             simulated_databases: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_styles: Default::default(),
             pending_schema: HashMap::new(),
             failed_at: HashMap::new(),
             before_connect: HashMap::new(),
@@ -844,6 +849,35 @@ impl ConnectionRegistry {
     /// transaction or without one.
     pub fn any_running(&self, id: Uuid) -> bool {
         self.projection.connection(id).is_some_and(|c| c.sessions.values().any(|(s, _)| s.as_ref().is_some_and(|s| s.running.is_some())))
+    }
+
+    /// How SQL for connection `id` writes literals: as `own`, the asker's
+    /// own session, reads them, else as the server said at sign-in. Never as
+    /// a session that is another tab's.
+    pub fn literal_style(&self, id: Uuid, own: Option<SessionKey>) -> jnana_db::LiteralStyle {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(style) = own.and_then(|k| self.test_styles.get(&k)) {
+            return *style;
+        }
+        own.and_then(|k| self.user_session(k))
+            .map(|s| s.literal_style())
+            .or_else(|| self.connection(id).map(|c| c.signin_literal_style()))
+            .unwrap_or_default()
+    }
+
+    /// How the server reads typed text, by the same rule as
+    /// [`Self::literal_style`].
+    pub fn server_settings(&self, id: Uuid, own: Option<SessionKey>) -> Option<jnana_db::sql::ServerSettings> {
+        match own.and_then(|k| self.user_session(k)) {
+            Some(s) => s.server_settings(),
+            None => self.connection(id).and_then(|c| c.signin_server_settings()),
+        }
+    }
+
+    /// Headless tests: `key`'s session writes literals as `style`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_literal_style_for_test(&mut self, key: SessionKey, style: jnana_db::LiteralStyle) {
+        self.test_styles.insert(key, style);
     }
 
     /// A session's server details (pid / thread / SID,serial), as opened.

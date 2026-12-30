@@ -97,6 +97,9 @@ pub(super) struct EditState {
     ran: Vec<(Option<u32>, sql::EditPlan)>,
     /// What an undo rolled back, each of which may run once more.
     undone: Vec<sql::EditPlan>,
+    /// The last edit transaction begun, and the epoch it began in: kept past
+    /// its end, to say why its session was lost.
+    began: Option<(TxnId, Epoch)>,
 }
 
 const FOREIGN_TXN: &str = "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own.";
@@ -195,7 +198,11 @@ impl UserSession {
                     } else {
                         self.actor.apply(session::Input::BeginImplicit);
                     }
-                    self.snapshot().txn.map(|t| t.id).ok_or_else(|| self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, SESSION_LOST)))
+                    let opened = self.snapshot().txn.map(|t| (t.id, t.epoch));
+                    if opened.is_some() {
+                        self.edits.lock().began = opened;
+                    }
+                    opened.map(|(id, _)| id).ok_or_else(|| self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, SESSION_LOST)))
                 })
                 .await
         };
@@ -519,10 +526,21 @@ impl UserSession {
         }
     }
 
+    /// Why the session that edit transaction `txn` ran in was lost, still
+    /// known after a reconnect has replaced it.
+    pub fn edit_end(&self, txn: TxnId) -> Option<session::SessionEnd> {
+        let began = self.edits.lock().began.filter(|(id, _)| *id == txn);
+        match began {
+            Some((_, epoch)) => self.last_end(epoch),
+            None => self.snapshot().ended,
+        }
+    }
+
     /// `failure`, with why the session ended when its end is what it tells.
     fn told_end(&self, mut failure: EditFailure) -> EditFailure {
         if matches!(failure.kind, EditFailureKind::ConnectionLost | EditFailureKind::CommitUnknown) {
-            failure.end = self.last_end();
+            let began = self.edits.lock().began;
+            failure.end = self.snapshot().ended.or_else(|| began.and_then(|(_, epoch)| self.last_end(epoch)));
         }
         failure
     }

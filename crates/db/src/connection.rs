@@ -549,6 +549,8 @@ pub struct Connection {
     pub profile: ConnectionProfile,
     /// S1's server details at connect.
     pub info: ServerInfo,
+    /// See [`Connection::signin_literal_style`].
+    signin: (crate::LiteralStyle, Option<crate::sql::ServerSettings>),
     pub tracer: Tracer,
     pub(crate) shared: Arc<Shared>,
     pub(crate) sessions: parking_lot::RwLock<Vec<Arc<UserSession>>>,
@@ -730,8 +732,12 @@ impl Connection {
         };
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
+        // As the server gave them at sign-in, before any statement of the
+        // user's: what a tab with no session of its own goes by.
+        let signin = (s1.literal_style(), s1.server_settings());
         let conn = Arc::new(Self {
             profile,
+            signin,
             info,
             tracer,
             shared,
@@ -813,6 +819,18 @@ impl Connection {
 
     pub fn engine(&self) -> Engine {
         self.profile.engine
+    }
+
+    /// How the server read literals at sign-in (MySQL: its SQL mode), for
+    /// SQL written where no session of its own is known yet: never taken from
+    /// a session in use, whose settings are its tab's.
+    pub fn signin_literal_style(&self) -> crate::LiteralStyle {
+        self.signin.0
+    }
+
+    /// How the server read text at sign-in, where it says.
+    pub fn signin_server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        self.signin.1
     }
 
     /// What the connection can do (cancel path, session limit).

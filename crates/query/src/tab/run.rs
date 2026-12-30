@@ -286,6 +286,9 @@ impl QueryTab {
         let row_limit = connections.read(cx).row_limit(cx);
         if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
+            // The tab has its session now: written as that one reads it.
+            let sql = self.results_ui.read(cx).for_session(sql, cx);
+            self.set_table_query_sql(sql.clone(), cx);
             self.ran_range.clear(cx);
             let agent = self.take_table_run_agent();
             let req = RunRequest { agent, ..self.run_request(cx) };

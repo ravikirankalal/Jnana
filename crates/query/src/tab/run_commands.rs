@@ -290,6 +290,11 @@ impl QueryTab {
                     // said.
                     Ok(()) if extra => {}
                     Ok(()) => {
+                        // This one went through: the line no longer asks for
+                        // another press.
+                        if let Some(r) = this.running.as_mut() {
+                            r.told = None;
+                        }
                         this.messages
                             .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested));
                         // Timed from when the break went.
