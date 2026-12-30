@@ -210,12 +210,12 @@ mod tests {
     }
 
     #[test]
-    fn table_names_are_the_accent_and_data_types_in_the_keyword_colour() {
-        // Phase 19 palette: table names (`type`) are the one accent,
-        // lime-olive at 600; data types (the type after `::`) in the
-        // keyword colour at normal weight; keywords sky at 600.
+    fn table_names_are_olive_and_keywords_and_data_types_the_accent() {
+        // Table names (`type`) are lime-olive at 600; keywords are the
+        // accent's text shade at 600, data types (the type after `::`) the
+        // same at normal weight.
         let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
-        for (name, table_c, keyword) in [("Jnana Light", "#4B570D", "#125583"), ("Jnana Dark", "#C3D17A", "#7CC4F2")] {
+        for (name, table_c, keyword) in [("Jnana Light", "#4B570D", "#006B35"), ("Jnana Dark", "#C3D17A", "#00B85C")] {
             let theme = set.themes.iter().find(|t| t.name == name).expect(name);
             let syntax = &theme.highlight.as_ref().expect("a syntax theme").syntax;
             let table = syntax.style("type").expect("type");
@@ -298,6 +298,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every syntax colour reads at AA on the editor, on its active line and
+    /// on selected text, in both themes, and keywords are the accent's text
+    /// shade. One stands lower: the dark comment grey (#7A808C: 4.4 on the
+    /// editor, 4.1 on the active line, 3.2 selected), older than the accent.
+    #[gpui_kit::test]
+    fn syntax_reads_on_the_editor_and_on_selected_text(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+            for (mode, name) in [(KitThemeMode::Light, "Jnana Light"), (KitThemeMode::Dark, "Jnana Dark")] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let style = &theme.highlight_theme.style;
+                let editor = style.editor_background.expect("the editor's ground");
+                let line = style.editor_active_line.expect("the active line");
+                let selected = editor.blend(theme.selection);
+                let keyword = style.syntax.style("keyword").and_then(|s| s.color);
+                assert_eq!(keyword, Some(theme.link), "{name}: keywords are the accent");
+                // The editor paints a selection over the cursor's line too.
+                let seen = contrast(theme.link, line.blend(theme.selection));
+                assert!(seen >= 4.49, "{name}: a selected keyword on the cursor's line: {seen}");
+
+                let ours = set["themes"].as_array().expect("themes").iter().find(|t| t["name"] == name).expect(name);
+                for (token, value) in ours["highlight"]["syntax"].as_object().expect("syntax") {
+                    let Some(colour) = value["color"].as_str() else { continue };
+                    let quiet = mode == KitThemeMode::Dark && token.starts_with("comment");
+                    for (ground, on, floor) in [(editor, "the editor", 4.4), (line, "the active line", 4.0), (selected, "selected text", 3.2)] {
+                        let least = if quiet { floor } else { 4.5 };
+                        let seen = contrast(hex(colour), ground);
+                        assert!(seen >= least, "{name} {token} {colour} on {on}: {seen}");
+                    }
+                }
+            }
+        });
     }
 
     /// The light theme (dimmed paper, phase 28): text, states, syntax and
@@ -397,15 +436,15 @@ mod tests {
             let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
             styles.iter().find(|(r, _)| r.contains(&at)).and_then(|(_, s)| s.color)
         };
-        // Phase 19's palette (light): sky keywords, sand literals, ink
+        // The light palette: keywords in the accent, sand literals, ink
         // functions, lime-olive table names.
-        let (keyword, literal, ink, table) = (hex("#125583"), hex("#665640"), hex("#1E222B"), hex("#4B570D"));
+        let (keyword, literal, ink, table) = (hex("#006B35"), hex("#665640"), hex("#1E222B"), hex("#4B570D"));
         assert_eq!(color_of("select"), Some(keyword));
         assert_eq!(color_of("desc"), Some(keyword), "DESC is a keyword");
         assert_eq!(color_of("100"), Some(literal), "integers are literals");
         assert_eq!(color_of("250.00"), Some(literal), "decimals too");
         assert_eq!(color_of("count"), Some(ink), "a function is ink");
-        assert_eq!(color_of("orders"), Some(table), "table names are the accent");
+        assert_eq!(color_of("orders"), Some(table), "table names are lime-olive");
         assert_ne!(color_of("o.id"), Some(table), "an alias qualifier isn't a table");
     }
 
@@ -424,7 +463,7 @@ mod tests {
             let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
             styles.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s)
         };
-        assert_eq!(style_of("date").and_then(|s| s.color), Some(hex("#7CC4F2")), "the type after :: in the keyword colour");
+        assert_eq!(style_of("date").and_then(|s| s.color), Some(hex("#00B85C")), "the type after :: in the keyword colour");
         assert_eq!(style_of("'2026").and_then(|s| s.color), Some(hex("#D8C4A2")), "strings are sand");
         assert_eq!(style_of("orders").and_then(|s| s.color), Some(hex("#C3D17A")), "the table name is lime-olive");
         let comment = style_of("-- when").expect("the comment is styled");

@@ -71,12 +71,15 @@ site. Text, states, syntax and the fixed accents read at 4.5:1 or more on every
 light surface. The values are
 `crates/ui/src/themes/jnana.json` and `crates/ui/src/accents.rs`.
 
-Syntax highlighting has its own colours, none of them the accent: keywords and
-booleans sky semibold (`#125583` light, `#7CC4F2` dark), data types in the
-same sky at normal weight; strings, numbers and constants sand (`#665640`,
+In syntax highlighting keywords and booleans are the accent, in its text
+shade, semibold (`#006B35` light, `#00B85C` dark), and data types the same at
+normal weight. The rest is not the accent: strings, numbers and constants sand (`#665640`,
 `#D8C4A2`); table names lime-olive semibold (`#4B570D`, `#C3D17A`); functions
 ink semibold, identifiers ink, operators and punctuation muted ink; comments
-grey italic (`#585D66`, `#7A808C`). Engine identity uses a neutral badge;
+grey italic (`#585D66`, `#7A808C`). Selected text takes a light accent wash
+(`#009E4F26` light, `#009E4F3C` dark), light enough for a keyword on it to
+keep 4.5:1 on the editor and on the cursor's line. The dark comment grey is the one syntax colour under
+4.5:1 (4.4 on the editor, 3.2 selected). Engine identity uses a neutral badge;
 status uses icon + text, never color alone.
 
 **Type**: Inter for chrome and JetBrains Mono for SQL, result cells,

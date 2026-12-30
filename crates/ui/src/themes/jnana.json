@@ -64,7 +64,7 @@
         "secondary.foreground": "#1E222B",
         "secondary.hover.background": "#DADAD3",
         "secondary.active.background": "#C6C6BD",
-        "selection.background": "#009E4F40",
+        "selection.background": "#009E4F26",
         "sidebar.background": "#DFDFD9",
         "sidebar.foreground": "#1E222B",
         "sidebar.border": "#C6C6BD",
@@ -137,7 +137,7 @@
         "success": "#1B655D",
         "syntax": {
           "keyword": {
-            "color": "#125583",
+            "color": "#006B35",
             "font_weight": 600
           },
           "string": {
@@ -153,7 +153,7 @@
             "color": "#665640"
           },
           "boolean": {
-            "color": "#125583",
+            "color": "#006B35",
             "font_weight": 600
           },
           "constant": {
@@ -179,7 +179,7 @@
             "font_weight": 600
           },
           "variant": {
-            "color": "#125583"
+            "color": "#006B35"
           },
           "attribute": {
             "color": "#665640"
@@ -280,7 +280,7 @@
         "secondary.foreground": "#E4E2DC",
         "secondary.hover.background": "#22252C",
         "secondary.active.background": "#2C3039",
-        "selection.background": "#009E4F4D",
+        "selection.background": "#009E4F3C",
         "sidebar.background": "#1B1E24",
         "sidebar.foreground": "#E4E2DC",
         "sidebar.border": "#2C3039",
@@ -353,7 +353,7 @@
         "success": "#6AC8BB",
         "syntax": {
           "keyword": {
-            "color": "#7CC4F2",
+            "color": "#00B85C",
             "font_weight": 600
           },
           "string": {
@@ -369,7 +369,7 @@
             "color": "#D8C4A2"
           },
           "boolean": {
-            "color": "#7CC4F2",
+            "color": "#00B85C",
             "font_weight": 600
           },
           "constant": {
@@ -395,7 +395,7 @@
             "font_weight": 600
           },
           "variant": {
-            "color": "#7CC4F2"
+            "color": "#00B85C"
           },
           "attribute": {
             "color": "#D8C4A2"
