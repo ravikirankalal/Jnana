@@ -3598,6 +3598,49 @@ fn live_cancel_mid_stream() {
     });
 }
 
+/// A Cancel while the rows' reader holds back, so that no fetch is on the
+/// server (where behind a dispatcher nothing can cancel either): the fetch
+/// loop stops itself. The run ends cancelled with the rows that came, and the
+/// session and its open change stay.
+#[test]
+fn live_oracle_cancel_while_the_reader_holds_back() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
+        scratch(&conn, Engine::Oracle, "jnana_tt_held").await;
+        let insert = "INSERT INTO jnana_tt_held (id, v) VALUES (3, 3)";
+        step(insert, conn.run_script(insert, 0, RunRequest::default())).await.ran().expect("ran");
+        let sql = "SELECT level, RPAD('x', 200, 'x') FROM dual CONNECT BY level <= 20000000";
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (handle, done) = conn.s1().start_streaming(sql, 20_000_000, RunRequest::default(), tx);
+        while let Some(ev) = step("first rows", rx.recv()).await {
+            if matches!(ev, StreamEvent::Rows { .. }) {
+                break;
+            }
+        }
+        // Nothing is read: the loop waits to hand its rows on.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        step("cancel", handle.cancel()).await.unwrap_or_else(|e| panic!("cancel failed: {e:#}"));
+        let mut outcome = None;
+        while let Some(ev) = step("the stream ends", rx.recv()).await {
+            if let StreamEvent::Done { summary, .. } = ev {
+                outcome = Some(summary.outcome);
+            }
+        }
+        let _ = step("run done", done).await;
+        drop(handle);
+        let outcome = outcome.expect("a Done");
+        assert!(matches!(&outcome, StreamOutcome::Error(e) if e.contains("ORA-01013") && e.contains("rows)")), "{outcome:?}");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM jnana_tt_held").await, "3", "the open change stays");
+        let t = conn.snapshot().txn.expect("the transaction stays");
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+        apply(&conn, "DROP TABLE jnana_tt_held").await;
+        conn.close().await;
+    });
+}
+
 /// Every write waits for COMMIT, with no BEGIN typed, the user's or an
 /// agent's: visible in the session, invisible to another one until COMMIT,
 /// gone after ROLLBACK, kept after COMMIT; the session's transaction

@@ -42,6 +42,10 @@ pub struct OraSession {
     instance: Option<u32>,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
+    /// A Cancel was asked for while the statement runs: no further call is
+    /// made for it. Between calls nothing runs on the server, where nothing
+    /// can cancel it either.
+    stop_asked: AtomicBool,
     /// How to open another connection, for the time zone regions' names, and
     /// those names once asked.
     again: (ConnectionProfile, Endpoint),
@@ -69,6 +73,9 @@ const FIRST_FETCH_BATCH: u32 = 100;
 /// A LOB is read through its locator this many units at a time.
 const LOB_PIECE: u64 = 128 << 10;
 const QUICK_FETCH: std::time::Duration = std::time::Duration::from_millis(200);
+/// Oracle's words for a cancelled statement, which Jnana's own stop between
+/// two fetches is told with.
+const STOPPED: &str = "ORA-01013: user requested cancel of current operation";
 
 fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
     match t {
@@ -390,6 +397,7 @@ FROM dual";
             audsid,
             instance,
             running: AtomicBool::new(false),
+            stop_asked: AtomicBool::new(false),
             again: (p.clone(), ep.clone()),
             regions: tokio::sync::OnceCell::new(),
         };
@@ -537,6 +545,10 @@ FROM dual";
                 break;
             }
             // A returned cursor's further batches are asked for as its first.
+            if self.stop_asked() {
+                self.session.release_cursor(id).await;
+                return Some(MoreResult::Error(format!("{STOPPED} (after {rows} rows)")));
+            }
             result = match self.session.fetch_cursor_with_size(&cursor, FETCH_BATCH).await {
                 Ok(next) => next,
                 Err(e) => return Some(MoreResult::Error(format!("{} (after {rows} rows)", describe_error(&e)))),
@@ -562,6 +574,10 @@ FROM dual";
         }
         let mut result = {
             let _running = Running::start(&self.running);
+            // Cancelled before anything went: nothing is sent.
+            if self.stop_asked() {
+                return Ok(Exec::Error(STOPPED.to_string()));
+            }
             match self.session.execute(stmt, &values).await {
                 Ok(r) => r,
                 Err(e) => return Ok(Exec::Error(describe_error(&e))),
@@ -606,6 +622,7 @@ FROM dual";
         sink.set_columns(columns).await;
         let mut batch = FIRST_FETCH_BATCH;
         let mut zones = LocalTimes::default();
+        let mut stopped = false;
         'fetch: loop {
             {
                 let _running = Running::start(&self.running);
@@ -630,6 +647,12 @@ FROM dual";
             let asked = Instant::now();
             let next = {
                 let _running = Running::start(&self.running);
+                // Cancelled while the rows before were on their way to their
+                // reader: the next batch isn't asked for.
+                if self.stop_asked() {
+                    stopped = true;
+                    break 'fetch;
+                }
                 self.session.fetch_more(cursor_id, &cols, batch).await
             };
             if asked.elapsed() < QUICK_FETCH {
@@ -659,6 +682,10 @@ FROM dual";
                 "The connection closed while a LOB value was read: some values are missing ({} rows).",
                 sink.row_count()
             )));
+        }
+        // Told as the server tells a cancel that reaches it.
+        if stopped {
+            return Ok(Exec::Error(format!("{STOPPED} (after {} rows)", sink.row_count())));
         }
         Ok(Exec::Rows)
     }
@@ -698,6 +725,10 @@ FROM dual";
                 break;
             }
             lines.push(text(r.out_values.get(3)).unwrap_or_default());
+            if self.stop_asked() {
+                lines.push("(Cancel: the rest of DBMS_OUTPUT was not read.)".to_string());
+                break;
+            }
         }
         Ok(lines)
     }
@@ -717,6 +748,24 @@ FROM dual";
     /// Whether a call is in flight on the session.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// Has the running statement's fetches stop. `true`: no call is under
+    /// way, so there is nothing to tell the server. Set before `running` is
+    /// read, and the fetch loop reads it after setting `running`, so one of
+    /// the two sees the other.
+    pub(crate) fn stop_fetching(&self) -> bool {
+        self.stop_asked.store(true, Ordering::SeqCst);
+        !self.is_running()
+    }
+
+    /// Forgets a stop asked for a statement that has ended.
+    pub(crate) fn clear_stop(&self) {
+        self.stop_asked.store(false, Ordering::SeqCst);
+    }
+
+    fn stop_asked(&self) -> bool {
+        self.stop_asked.load(Ordering::SeqCst)
     }
 
     /// Whether the driver can interrupt this session with a TNS break

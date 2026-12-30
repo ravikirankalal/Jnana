@@ -894,6 +894,10 @@ impl UserSession {
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
         let closing_guard = closes_guard(purpose, stmt);
+        // A Stop meant for an earlier statement is not this one's.
+        if let SessionBackend::Oracle(o) = &*self.backend() {
+            o.clear_stop();
+        }
         if !RUN.try_with(|r| r.statement_started(run, closing_guard)).unwrap_or(true) {
             // Dropped since the last check: nothing is sent.
             return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
@@ -970,6 +974,10 @@ impl UserSession {
         };
         if let Some(w) = watchdog {
             w.abort();
+        }
+        // Jnana's own queries after it are not stopped with it.
+        if let SessionBackend::Oracle(o) = &*backend {
+            o.clear_stop();
         }
         if matches!(exec, Some(None)) {
             // Stopped while waiting: nothing was sent.

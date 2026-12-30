@@ -39,6 +39,10 @@ impl UserSession {
     /// (checked under the session's lock, so a cancel never reaches another
     /// run). Through the control lane, or Oracle's break.
     pub(crate) async fn cancel_running(&self, run: session::RunId) -> Result<(), CancelError> {
+        // Between two fetches nothing is on the server: the loop stops.
+        if self.stop_fetching(run) {
+            return Ok(());
+        }
         if let Some(u) = self.cancel_unavailable() {
             return Err(CancelError::Unavailable(u));
         }
@@ -54,7 +58,22 @@ impl UserSession {
         let target = self.address.read().clone();
         // Looked at again right before it goes: a lane reopened on the way
         // takes long enough for the next statement to be on the session.
-        self.shared.cancel_with(&target, &self.tracer, &|| self.actor.is_running(run)).await
+        // Nor is it sent, or tried again, once the call it was for is over.
+        let backend = self.backend();
+        let between_calls = || matches!(&*backend, crate::SessionBackend::Oracle(o) if !o.is_running());
+        match self.shared.cancel_with(&target, &self.tracer, &|| self.actor.is_running(run) && !between_calls()).await {
+            // It ended on the way there: the fetch loop has been told.
+            Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),
+            result => result,
+        }
+    }
+
+    /// Has `run`'s fetch loop, where it has one (Oracle: PostgreSQL's and
+    /// MySQL's rows stream, and the server's cancel ends the stream), send no
+    /// further fetch. `true`: no call of it is under way, so there is nothing
+    /// to tell the server.
+    pub(crate) fn stop_fetching(&self, run: session::RunId) -> bool {
+        self.actor.is_running(run) && matches!(&*self.backend(), crate::SessionBackend::Oracle(o) if o.stop_fetching())
     }
 
     /// Whether a cancel is Oracle's break on the session's own socket.

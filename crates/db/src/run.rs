@@ -553,6 +553,15 @@ impl RunCancel {
             return Ok(());
         }
         let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
+        // Between two fetches nothing is on the server to cancel, whoever
+        // may cancel there: the fetch loop stops itself.
+        let running = self.shared.state.lock().running;
+        if let Some(run) = running
+            && session.stop_fetching(run)
+        {
+            self.shared.state.lock().cancel(true, by);
+            return Ok(());
+        }
         if let Some(u) = session.cancel_unavailable() {
             // The control lane can't reach the server: stop waiting for the
             // statement now (the session's link is treated as lost), so the
