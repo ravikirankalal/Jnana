@@ -404,6 +404,28 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     piggyback, status (9), warning (15), flush-out-binds (19), end of response
     (29) and token (33) wherever a response is read. Any other type is
     `Error::UnknownMessage` in every parser (batch, DML, PL/SQL and LOB ones
-    skipped it byte by byte or stopped without a word); the connection is kept
-    when the response's last packet was read. Not yet verified against a
-    server.
+    skipped it byte by byte or stopped without a word). Not yet verified
+    against a server.
+51. **A response is read whole, or the connection is cut**
+    (`connection/answer.rs`, every response parser, `buffer/read.rs`). A LOB
+    read whose packet ended inside the closing error message stopped at the
+    first byte 4, swallowed the failed parse and said success; the rest stayed
+    in the stream, and later statements showed other statements' values. Now
+    one reader (`read_answer`) reads until the parser has met what closes the
+    response (the error message 4 or a status; only the error message in a
+    query or fetch), reading on where the data runs short; on a server that
+    flags the end of its responses, to the flag or the message 29. A 29 before
+    anything closed the response is an error. Only rows and the server's own
+    error keep the connection; anything else, an unknown message included,
+    cuts it. Flush-out-binds (19) is answered with a 19; server piggyback
+    opcode 10 (session signature) is read; `skip_ub2`/`ub4`/`ub8` refuse
+    lengths the type doesn't have; array DML row counts are read whenever
+    asked for. `connection/tests/cuts.rs` cuts canned responses at every byte.
+52. **A second TLS handshake where the listener asks** (`connection.rs`,
+    `renegotiate_tls_if_asked`; `transport/tls.rs`, `into_tcp`). Over TCPS
+    the RESEND (or ACCEPT) after the listener hands the connection over has the
+    packet flag 0x08: the server drops the TLS session and waits for a new
+    handshake on the same socket. It was ignored, so no TCPS connect got
+    through ("cannot decrypt peer's message"). As python-oracledb's
+    `renegotiate_tls`: the socket is taken back and a handshake made again with
+    the same configuration and checks, then the connect request is resent.

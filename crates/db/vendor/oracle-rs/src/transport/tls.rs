@@ -208,6 +208,12 @@ impl TlsOracleStream {
         Self { inner: stream }
     }
 
+    /// jnana patch 52: the socket alone, the TLS session on it dropped with
+    /// nothing said, for another to be made over it.
+    pub fn into_tcp(self) -> TcpStream {
+        self.inner.into_inner().0
+    }
+
     /// Get a reference to the inner TLS stream
     pub fn get_ref(&self) -> &TlsStream<TcpStream> {
         &self.inner

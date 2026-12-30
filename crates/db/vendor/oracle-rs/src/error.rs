@@ -40,10 +40,15 @@ pub enum Error {
     ProtocolVersionNotSupported(u16, u16),
 
     /// jnana patch 50: a response holds a message type this driver doesn't
-    /// know. The statement it answers has no known outcome; the session
-    /// goes on where the response was read to its end.
+    /// know. The statement it answers has no known outcome, and the
+    /// connection is cut (patch 51: where the response ends isn't known).
     #[error("Oracle's response to this statement holds a message ({0}) this driver can't read: what the statement did isn't known")]
     UnknownMessage(u8),
+
+    /// jnana patch 51: the server waits for the OUT binds to be flushed;
+    /// answered by the reader and never seen by a caller.
+    #[error("Oracle waits for the OUT binds to be flushed")]
+    FlushOutBinds,
 
     /// General protocol error
     #[error("protocol error: {0}")]

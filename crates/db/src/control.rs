@@ -106,8 +106,8 @@ fn cancel_path_verified(break_usable: bool) -> bool {
 pub(crate) enum Target {
     Pid(i32),
     Thread(u64),
-    /// `sid,serial` as read at connect, empty when unknown, and the session's
-    /// audsid, by which the lane reads them again before a cancel. (A break
+    /// `sid,serial,@instance` as read at connect, empty when unknown, and the
+    /// session's audsid, by which the lane reads them again before a cancel. (A break
     /// goes on the user session's own socket instead.)
     OracleSidSerial(String, Option<u64>),
 }
@@ -446,22 +446,28 @@ impl ControlLane {
         let mut conn = self.conn.lock().await;
         // Oracle: the session's sid and serial as they are now (a shared
         // server's aren't always what it said at connect). Where the user
-        // may not read V$SESSION, what it said then.
-        if let Target::OracleSidSerial(known, Some(audsid)) = target
-            && let Some(c) = conn.as_mut()
-        {
-            let ask = crate::engine::oracle::session_lookup(*audsid);
-            let asked = Instant::now();
-            let answer = tokio::time::timeout(LANE_IO, c.texts(&ask)).await;
-            match answer {
-                Ok(Ok(rows)) => {
-                    tracer.record(Origin::Internal, &ask, asked, Ok(format!("{} row(s)", rows.len())));
-                    sql = crate::engine::oracle::cancel_statement(crate::engine::oracle::session_now(known, &rows));
-                }
-                Ok(Err(e)) => tracer.record(Origin::Internal, &ask, asked, Err(e)),
-                Err(_) => {
-                    conn.take();
-                    return Err(CancelError::Failed(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())));
+        // may read neither view, what it said then. A view that was read
+        // and doesn't hold the session: nothing runs, nothing is sent.
+        if let Target::OracleSidSerial(known, Some(audsid)) = target {
+            for ask in crate::engine::oracle::session_lookups(known, *audsid) {
+                let Some(c) = conn.as_mut() else { break };
+                let asked = Instant::now();
+                let answer = tokio::time::timeout(LANE_IO, c.texts(&ask)).await;
+                match answer {
+                    Ok(Ok(rows)) => {
+                        tracer.record(Origin::Internal, &ask, asked, Ok(format!("{} row(s)", rows.len())));
+                        match crate::engine::oracle::session_now(known, &rows) {
+                            crate::engine::oracle::SessionNow::Is(now) => sql = crate::engine::oracle::cancel_statement(&now),
+                            crate::engine::oracle::SessionNow::Gone => return Err(CancelError::NotRunning),
+                            crate::engine::oracle::SessionNow::Unknown => {}
+                        }
+                        break;
+                    }
+                    Ok(Err(e)) => tracer.record(Origin::Internal, &ask, asked, Err(e)),
+                    Err(_) => {
+                        conn.take();
+                        return Err(CancelError::Failed(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())));
+                    }
                 }
             }
         }

@@ -37,6 +37,9 @@ pub struct OraSession {
     /// The session's auditing id (`V$SESSION.AUDSID`), by which the control
     /// lane finds it again before a cancel; `None` where there is none.
     audsid: Option<u64>,
+    /// The instance the session is on, which a cancel names (RAC: its sid
+    /// and serial are another session's on another instance).
+    instance: Option<u32>,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
     /// How to open another connection, for the time zone regions' names, and
@@ -325,29 +328,31 @@ impl OraSession {
         // cannot read: that cost every connect a logged ORA-00942. The fallback
         // is for databases that revoked the package from PUBLIC.
         let sql = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'),
-       DBMS_DEBUG_JDWP.CURRENT_SESSION_SERIAL, SYS_CONTEXT('USERENV', 'SESSIONID')
+       DBMS_DEBUG_JDWP.CURRENT_SESSION_SERIAL, SYS_CONTEXT('USERENV', 'SESSIONID'), SYS_CONTEXT('USERENV', 'INSTANCE')
 FROM dual";
         let started = Instant::now();
-        let (db, user, sid, serial, audsid) = match session.query(sql, &[]).await {
+        let (db, user, sid, serial, audsid, instance) = match session.query(sql, &[]).await {
             Ok(r) => {
                 tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
                 let row = r.rows.first();
                 let g = |i| row.and_then(|r| r.get(i)).filter(|v| !v.is_null()).map(|v| v.to_string()).unwrap_or_default();
-                (g(0), g(1), g(2), g(3), g(4))
+                (g(0), g(1), g(2), g(3), g(4), g(5))
             }
             Err(e) => {
                 tracer.record(Origin::Internal, sql, started, Err(describe_error(&e)));
-                let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'), SYS_CONTEXT('USERENV', 'SESSIONID') FROM dual";
+                let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'), SYS_CONTEXT('USERENV', 'SESSIONID'), SYS_CONTEXT('USERENV', 'INSTANCE') FROM dual";
                 let started = Instant::now();
                 let r = session.query(fallback, &[]).await.map_err(|e| anyhow!(describe_error(&e)))?;
                 tracer.record(Origin::Internal, fallback, started, Ok("1 row".into()));
                 let row = r.rows.first();
                 let g = |i| row.and_then(|r| r.get(i)).map(|v| v.to_string()).unwrap_or_default();
-                (g(0), g(1), g(2), String::new(), g(3))
+                (g(0), g(1), g(2), String::new(), g(3), g(4))
             }
         };
-        // 0 is every internal session's: it finds nothing.
-        let audsid = audsid.parse::<u64>().ok().filter(|n| *n != 0);
+        // 0 is every internal session's and 4294967295 SYS's: neither finds
+        // this one.
+        let audsid = audsid.parse::<u64>().ok().filter(|n| *n != 0 && *n != u64::from(u32::MAX));
+        let instance = instance.parse::<u32>().ok();
         let server = session.server_info().await;
         // The driver leaves its version empty: read it from the server
         // (PRODUCT_COMPONENT_VERSION is PUBLIC), so the major version that
@@ -383,6 +388,7 @@ FROM dual";
             session,
             sid_serial,
             audsid,
+            instance,
             running: AtomicBool::new(false),
             again: (p.clone(), ep.clone()),
             regions: tokio::sync::OnceCell::new(),
@@ -715,6 +721,12 @@ FROM dual";
         self.session.break_handle().is_some()
     }
 
+    /// Why Jnana's driver gave the connection up, to complete "Jnana closed
+    /// it: …"; `None` when it didn't, or nothing is known of why.
+    pub fn cut_why(&self) -> Option<String> {
+        self.session.unreadable_answer().then(|| "it could not read the server’s answer".to_string())
+    }
+
     /// The driver's break handle for this session's socket (plain TCP only).
     pub(crate) fn break_handle(&self) -> Option<&oracle_rs::BreakHandle> {
         self.session.break_handle()
@@ -782,7 +794,12 @@ impl crate::engine::SessionDriver for OraSession {
     }
 
     fn target(&self) -> crate::control::Target {
-        crate::control::Target::OracleSidSerial(self.sid_serial().to_string(), self.audsid)
+        // `sid,serial,@instance`, as ALTER SYSTEM CANCEL SQL takes it.
+        let named = match self.instance {
+            Some(instance) if !self.sid_serial.is_empty() => format!("{},@{instance}", self.sid_serial),
+            _ => self.sid_serial.clone(),
+        };
+        crate::control::Target::OracleSidSerial(named, self.audsid)
     }
 
     fn is_cut(&self) -> bool {
