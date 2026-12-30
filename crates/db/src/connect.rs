@@ -864,7 +864,10 @@ async fn transport(
                     // Not a failure of the tunnel: it waits for a person.
                     if super::ssh::ssh_reason(&msg) == "Waits for you" {
                         let waits = super::ssh::ssh_waiting().into_iter().find(|w| w.profile == p.id);
-                        let what = waits.map_or_else(|| msg.clone(), |w| format!("{}.", w.words()));
+                        // With no question on the desk, the tunnel's own words,
+                        // less what the hint says of them.
+                        let own = || msg.trim_end_matches(" Nothing ran. Connect again once they have answered.").to_string();
+                        let what = waits.map_or_else(own, |w| format!("{}.", w.words()));
                         // One sentence, true for whoever reads it: the person
                         // in the window, or an agent told why it didn't open.
                         return Err(ConnectError::new(

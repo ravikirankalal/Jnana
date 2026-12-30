@@ -828,7 +828,7 @@ fn verdict(words: &str) -> bool {
 /// when a person is being asked.
 async fn turn_to_send(sent: &Sent) -> Result<Option<crate::refused::Turn>, String> {
     let person = ask::by_person_here();
-    let waiting = sent.turn(move |words| !(person && unanswered(words)));
+    let waiting = sent.turn((!person).then(ask::profile), move |words| !(person && unanswered(words)));
     if person {
         // The other one has limits of its own.
         return ask::off_the_clock(slots::without_turn(waiting)).await;
@@ -856,10 +856,12 @@ where
     let asks = auth::needs_secret(hop);
     let (hop, env, waiting, told, ask_about) = (hop.clone(), env.clone(), waiting.clone(), sent.clone(), ask_about.clone());
     let typed = typed.clone();
+    let (profile, person) = (ask::profile(), ask::by_person_here());
     let attempt = Box::pin(async move {
         let signed = sign_in(&hop, &env, stream, &waiting, &ask_about, &typed).await;
         let entered = typed.lock().secret.clone();
-        let password_went = matches!(hop.auth, SshAuth::Password) && (entered.is_some() || !hop.secret.is_empty());
+        let went = entered.is_some() || !hop.secret.is_empty() || !matches!(hop.auth, SshAuth::Password);
+        let password_went = matches!(hop.auth, SshAuth::Password) && went;
         let told = match entered {
             Some(secret) => {
                 let mut with = hop;
@@ -870,10 +872,25 @@ where
         };
         match &signed {
             Ok(_) => told.accepted(),
-            Err(e) if wrong_secret(e) => told.refused(e),
+            // One that asked and was given nothing has sent nothing.
+            Err(e) if wrong_secret(e) && went => told.refused(e),
             // The password or what was asked besides it: not known which.
-            Err(e) if password_went && ssh_reason(e) == "Password or code refused" => told.doubt(),
+            Err(e) if password_went && ssh_reason(e) == "Password or code refused" => {
+                told.doubt();
+                told.stands_no_more();
+            }
+            // It went, and the server now asks what only a person answers.
+            Err(e) if password_went && ssh_reason(e) == "Waits for you" => told.stands(profile, e),
+            Err(e) if person && ssh_reason(e) == "Cancelled" => told.stands_no_more(),
             Err(_) => {}
+        }
+        // A typed secret the server refused ends the connects that would
+        // have been given it too.
+        if let Err(e) = &signed
+            && wrong_secret(e)
+            && let Some((trying, _)) = &typed.lock().trying
+        {
+            trying.refused(e);
         }
         // A typed password the server took serves the connects that wait.
         {

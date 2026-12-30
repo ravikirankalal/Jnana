@@ -112,8 +112,8 @@ fn locked(path: &Path) -> bool {
 /// connect of this connection was given, and that worked, is taken without
 /// asking.
 async fn ask_own(question: SshQuestion) -> Result<(SshSecret, bool, Option<Trying>), String> {
-    if let Some(secret) = ask::typed_before(&question).await {
-        return Ok((secret, false, None));
+    if let Some(before) = ask::typed_before(&question).await {
+        return Ok((before?, false, None));
     }
     let asked = question.clone();
     let (told, host) = (question.told(), question.server().host.clone());

@@ -1256,8 +1256,9 @@ fn connects_that_start_together_send_a_wrong_saved_password_once() {
     });
 }
 
-/// With a code after it, the password goes once too: the others are told
-/// what the first was.
+/// With a code after it, the password goes once too: while the server's
+/// question is unanswered the others don't send it, however many wait for a
+/// turn.
 #[test]
 fn connects_that_start_together_send_a_password_before_a_code_once() {
     run(async {
@@ -1271,16 +1272,26 @@ fn connects_that_start_together_send_a_password_before_a_code_once() {
         };
         let sent = server.passwords.clone();
         let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
-        let all = tokio::join!(refused(&ssh, &env), refused(&ssh, &env), refused(&ssh, &env));
-        for said in [all.0, all.1, all.2] {
+        let id = Uuid::new_v4();
+        let itself = || ask::for_profile(id, "Shop".into(), refused(&ssh, &env));
+        let all = futures::future::join_all((0..12).map(|_| itself())).await;
+        // One that comes later doesn't send it either.
+        for said in all.into_iter().chain([itself().await]) {
             assert_eq!(ssh_reason(&said.expect("waits")), "Waits for you");
         }
         assert_eq!(sent.load(Ordering::SeqCst), 1);
+        // The person's answer settles it.
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |_| SshAnswer::Texts(vec![SshSecret::new("pw")]))
+        );
+        assert_eq!(said, None);
+        assert_eq!(sent.load(Ordering::SeqCst), 2);
     });
 }
 
-/// Two connects given one typed password by one card send it once; refused,
-/// both say so.
+/// Connects given one typed password by one card send it once; refused, all
+/// say so, one that was still on its way to the card too: none asks again.
 #[test]
 fn a_typed_password_shared_by_two_connects_is_sent_once() {
     run(async {
@@ -1295,13 +1306,20 @@ fn a_typed_password_shared_by_two_connects_is_sent_once() {
             tokio::time::sleep(Duration::from_secs(1)).await;
             answering(id, |_| SshAnswer::Texts(vec![SshSecret::new("bad")])).await;
         };
-        let both = async { tokio::join!(connect(), connect(), answer) };
-        let (first, second, ()) = tokio::time::timeout(Duration::from_secs(20), both).await.expect("neither left waiting");
-        for said in [first, second] {
+        let together = futures::future::join_all((0..12).map(|_| connect()));
+        // Comes while the password is on its way.
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            connect().await
+        };
+        let all = async { tokio::join!(together, late, answer) };
+        let (all, late, ()) = tokio::time::timeout(Duration::from_secs(20), all).await.expect("none left waiting");
+        for said in all.into_iter().chain([late]) {
             let said = said.expect("refused");
             assert!(said.contains("refused the password"), "{said}");
         }
         assert_eq!(sent.load(Ordering::SeqCst), 1);
+        assert!(ssh_waiting().iter().all(|w| w.profile != id), "no second card");
     });
 }
 

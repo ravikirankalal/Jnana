@@ -329,14 +329,15 @@ fn a_code_is_typed_unseen_and_only_one_card_is_up(cx: &mut TestAppContext) {
     act(cx, window, attend);
     ready(cx);
     act(cx, window, |window, _| {
-        assert!(window.try_find("ssh-ask").is_some() && window.try_find("ssh-facts").is_none(), "one card");
+        assert!(window.try_find("ssh-ask").is_some() && window.try_find("ssh-facts-label-0").is_none(), "one card");
     });
     cx.simulate_input(window, "493817");
     cx.run_until_parked();
     act(cx, window, |window, _| assert_eq!(window.find("ssh-answer-0").value(), None, "masked"));
     act(cx, window, |window, cx| window.press("enter", cx));
     assert_eq!(*answers.borrow(), [(3, SshAnswer::Texts(vec![jnana_db::SshSecret::new("493817")]))]);
-    act(cx, window, |window, _| assert!(window.try_find("ssh-facts").is_some(), "then the next"));
+    // The list itself has no element of its own: its labels do.
+    act(cx, window, |window, _| assert!(window.try_find("ssh-facts-label-0").is_some(), "then the next"));
 }
 
 #[test]

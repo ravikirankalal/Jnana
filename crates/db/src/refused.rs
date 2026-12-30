@@ -24,6 +24,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use tokio::sync::watch;
+use uuid::Uuid;
 
 use crate::ConnectionProfile;
 
@@ -49,6 +50,9 @@ struct Memory {
     proven: HashSet<Key>,
     /// Secrets in doubt: where, and the secret's own hash, however it goes.
     doubted: HashSet<(String, u64)>,
+    /// Sent, and the server then asked something nobody has answered: how it
+    /// ends is open. By the connection that sent it, with what it was told.
+    standing: HashMap<(Key, Uuid), String>,
     /// Being tried for the first time; closed when that try ends.
     trying: HashMap<Key, watch::Sender<Option<String>>>,
 }
@@ -77,6 +81,7 @@ impl Sent {
     pub(crate) fn refused(&self, words: &str) {
         let mut memory = MEMORY.lock();
         memory.proven.remove(&self.key);
+        memory.standing.retain(|(key, _), _| *key != self.key);
         memory.refused.insert(self.key.clone(), Refusal { secret: self.secret, words: words.to_string() });
     }
 
@@ -85,20 +90,38 @@ impl Sent {
         let mut memory = MEMORY.lock();
         memory.refused.remove(&self.key);
         memory.doubted.remove(&(self.key.0.clone(), self.secret));
+        memory.standing.retain(|(key, _), _| *key != self.key);
         memory.proven.insert(self.key.clone());
+    }
+
+    /// `profile`'s sign-in with this secret stands at the server's own
+    /// question, told `words`: until a person answers it, nothing else of
+    /// that connection sends the secret by itself.
+    pub(crate) fn stands(&self, profile: Uuid, words: &str) {
+        MEMORY.lock().standing.insert((self.key.clone(), profile), words.to_string());
+    }
+
+    /// The person answered without a sign-in to show for it: nothing stands.
+    pub(crate) fn stands_no_more(&self) {
+        MEMORY.lock().standing.retain(|(key, _), _| *key != self.key);
     }
 
     /// The right to send this secret: nothing is sent without it while it is
     /// unproven. `Ok(None)`: it has signed in. While another sends it, this
     /// waits; an error is what was refused before, or what that one was told
     /// ([`Self::tell`]) and `takes` says holds here too: nothing is sent.
-    pub(crate) async fn turn(&self, takes: impl Fn(&str) -> bool) -> Result<Option<Turn>, String> {
+    /// `by_itself`: the connection nobody pressed for, which is also told
+    /// what stands open ([`Self::stands`]) instead of sending.
+    pub(crate) async fn turn(&self, by_itself: Option<Uuid>, takes: impl Fn(&str) -> bool) -> Result<Option<Turn>, String> {
         loop {
             if let Some(words) = self.refused_before() {
                 return Err(words);
             }
             let mut under_way = {
                 let mut memory = MEMORY.lock();
+                if let Some(words) = by_itself.and_then(|profile| memory.standing.get(&(self.key.clone(), profile))) {
+                    return Err(words.clone());
+                }
                 if memory.proven.contains(&self.key) {
                     return Ok(None);
                 }
@@ -193,7 +216,7 @@ impl<R: Send + 'static> Drop for Attempt<R> {
 /// words, with nothing sent. A secret not yet proven is tried by one caller
 /// at a time, the others waiting for its answer ([`Sent::turn`]).
 pub(crate) async fn sign_in<R: Send + 'static>(sent: &Sent, attempt: BoxFuture<'static, R>) -> Result<R, String> {
-    let turn = sent.turn(|_| true).await?;
+    let turn = sent.turn(None, |_| true).await?;
     Ok(heard_out(turn, attempt).await)
 }
 

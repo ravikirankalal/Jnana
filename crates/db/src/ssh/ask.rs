@@ -311,6 +311,9 @@ struct Desk {
     under_way: HashMap<Uuid, usize>,
     /// Questions the person cancelled, and up to which connect.
     cancelled: Vec<(Uuid, SshQuestion, u64)>,
+    /// Typed secrets the server refused: what for, up to which connect, and
+    /// what was said.
+    refused: Vec<(Uuid, String, u64, String)>,
     /// Typed secrets that have worked, and those being tried, by connection
     /// and what they are for. In memory, never saved from here.
     worked: HashMap<(Uuid, String), SshSecret>,
@@ -321,6 +324,7 @@ impl Desk {
     /// Forgets what was kept for `profile`: nothing of it is under way.
     fn forget(&mut self, profile: Uuid) {
         self.cancelled.retain(|(p, _, _)| *p != profile);
+        self.refused.retain(|(p, ..)| *p != profile);
         self.worked.retain(|(p, _), _| *p != profile);
     }
 }
@@ -370,6 +374,14 @@ impl Trying {
         Some(trying)
     }
 
+    /// The server refused it: the connects under way that would ask for the
+    /// same end with `words` too, without a card of their own.
+    pub(super) fn refused(&self, words: &str) {
+        let mut desk = DESK.lock();
+        let upto = desk.next;
+        desk.refused.push((self.0, self.1.clone(), upto, words.to_string()));
+    }
+
     /// The server took it (or it opened its key): it serves those that wait.
     pub(super) fn worked(&self, secret: &SshSecret) {
         DESK.lock().worked.insert((self.0, self.1.clone()), secret.clone());
@@ -393,18 +405,25 @@ impl Drop for Trying {
 }
 
 /// The secret another connect of this connection was given for the same thing
-/// and that has worked, waiting while one is on its way. `None`: ask.
-pub(super) async fn typed_before(question: &SshQuestion) -> Option<SshSecret> {
+/// and that has worked, waiting while one is on its way; an error with what
+/// the server said of one it refused. `None`: ask.
+pub(super) async fn typed_before(question: &SshQuestion) -> Option<Result<SshSecret, String>> {
     let key = (profile(), secret_for(question)?);
     if key.0.is_nil() || quiet() {
         return None;
     }
     let mut changes = ssh_waiting_changes();
+    let started = scope().started;
     loop {
         {
             let desk = DESK.lock();
+            if let Some((_, _, _, words)) =
+                desk.refused.iter().find(|(p, what, upto, _)| *p == key.0 && *what == key.1 && started <= *upto)
+            {
+                return Some(Err(words.clone()));
+            }
             if let Some(secret) = desk.worked.get(&key) {
-                return Some(secret.clone());
+                return Some(Ok(secret.clone()));
             }
             if !desk.trying.contains_key(&key) || !by_person_here() {
                 return None;
