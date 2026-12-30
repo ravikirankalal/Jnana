@@ -29,6 +29,9 @@ parking_lot.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 log.workspace = true
+# One normal form for both sides of the secret masking (outside.rs); already
+# in the lock file.
+unicode-normalization = "0.1"
 # Jnana's own faults are reported by code (phase 27); never a server's error.
 jnana-report = { path = "../report" }
 # TLS probe and certificate preview: the same rustls / tokio-rustls / roots the

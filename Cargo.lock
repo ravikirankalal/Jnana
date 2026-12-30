@@ -4583,6 +4583,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tokio-rustls",
+ "unicode-normalization",
  "uuid",
  "webpki-roots 0.26.11",
 ]

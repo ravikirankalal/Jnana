@@ -376,13 +376,19 @@ pub(crate) fn plain_os_error(message: &str) -> String {
 }
 
 /// `message` with the password and every SSH secret replaced by dots, also
-/// where one is split by what doesn't show. A secret of one or two characters
-/// is replaced only where it stands alone, so the rest of the words survive.
+/// where one is split by what doesn't show ([`crate::outside`]). A secret
+/// that is a user, host or database name of the connection stays: the name is
+/// shown everywhere, and dots in its place would tell that the secret is it.
 pub fn without_secrets(message: &str, p: &ConnectionProfile) -> String {
     let mut secrets = vec![p.password.clone()];
+    let mut names = vec![p.user.clone(), p.host.clone(), p.database.clone()];
     if let Some(ssh) = &p.ssh {
-        secrets.extend(ssh.hops().into_iter().map(|h| h.secret));
+        for hop in ssh.hops() {
+            secrets.push(hop.secret);
+            names.extend([hop.user, hop.host]);
+        }
     }
+    secrets.retain(|secret| !names.contains(secret));
     crate::outside::masked(message, &secrets)
 }
 
