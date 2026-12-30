@@ -695,7 +695,7 @@ impl Workspace {
                     .aria_label(title)
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     // The terminal's kind icon in violet; an agent's tab adds
-                    // the bare bot in the agent's lapis after it (board PR),
+                    // the bare bot in the agent's violet after it (board PR),
                     // so it reads apart from the user's own.
                     .prefix(
                         jnana_ui::tab_prefix(jnana_ui::tab_kind_icon(AppIcon::Terminal, jnana_ui::TabKind::Terminal, is_front, cx)).when(is_agent, |this| {

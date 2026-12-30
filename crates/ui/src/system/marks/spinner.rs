@@ -88,7 +88,7 @@ impl RenderOnce for Spinner {
         let color = self.ink.map(|ink| match ink {
             Ink::Tone(tone) => tone.fg(cx),
             Ink::Accent(accent) => accent.color(cx),
-            Ink::Primary => cx.theme().primary,
+            Ink::Primary => cx.theme().link,
         });
         let icon = match self.arc {
             Some(arc) => Icon::empty().data(arc),

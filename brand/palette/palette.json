@@ -50,8 +50,8 @@
     },
     {
       "name": "Verdigris",
-      "light": "#1B645F",
-      "dark": "#5BC8BE",
+      "light": "#1B655D",
+      "dark": "#6AC8BB",
       "role": "Success"
     },
     {
@@ -110,7 +110,7 @@
       "theme": "light",
       "fg": "Verdigris",
       "bg": "Paper",
-      "ratio": 6.45
+      "ratio": 6.38
     },
     {
       "theme": "light",
@@ -188,7 +188,7 @@
       "theme": "dark",
       "fg": "Verdigris",
       "bg": "Paper",
-      "ratio": 8.75
+      "ratio": 8.87
     },
     {
       "theme": "dark",

@@ -65,7 +65,7 @@ const SQL_TYPE_CAPTURES: [&str; 2] = ["@type.builtin", "@type.qualifier"];
 pub const SQL_TYPE_CAPTURE: &str = "variant";
 
 /// Captures the grammar uses for words the prototype draws as keywords
-/// (`renderVals`: `DESC` lapis at 500): `@attribute` (asc, desc, nulls,
+/// (`renderVals`: `DESC` as a keyword at 500): `@attribute` (asc, desc, nulls,
 /// first, last, default, collate…) would be ochre, and `@storageclass`
 /// (materialized, temporary, recursive…) and `@conditional` (case, when,
 /// then, else) aren't names the kit's theme knows, so they'd be plain.
@@ -201,7 +201,9 @@ mod tests {
                 for (name, other) in others {
                     let apart = (view.h - other.h).abs() * 360.;
                     let apart = apart.min(360. - apart);
-                    assert!(apart >= 25., "{mode:?}: a view is {apart}° from {name}");
+                    // Success takes 20°: the wheel is full there, and success always carries a tick, a dot beside its label, or a word.
+                    let least = if name == "success" { 20. } else { 25. };
+                    assert!(apart >= least, "{mode:?}: a view is {apart}° from {name}");
                 }
             }
         });
@@ -244,9 +246,63 @@ mod tests {
         }
     }
 
+    /// The accent (emerald), in both themes: its text reads at AA on every
+    /// surface, its lines and marks keep 3:1, its fills carry their ink at
+    /// AA, success stands 20° of hue or more from it, and no token of the
+    /// old blue accent is left.
+    #[gpui_kit::test]
+    fn the_accent_reads_in_both_themes(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            for mode in [KitThemeMode::Light, KitThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let surfaces = [theme.background, theme.sidebar, theme.table_even, theme.popover, theme.list_hover, theme.muted];
+                let worst = |colour| surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
+                for (name, text) in [("link", theme.link), ("link hover", theme.link_hover), ("link active", theme.link_active)] {
+                    assert!(worst(text) >= 4.5, "{mode:?} {name}: {}", worst(text));
+                }
+                let lines = [
+                    ("ring", theme.ring),
+                    ("drag border", theme.drag_border),
+                    ("list active border", theme.list_active_border),
+                    ("table active border", theme.table_active_border),
+                    ("progress bar", theme.progress_bar),
+                ];
+                for (name, line) in lines {
+                    assert!(worst(line) >= 3., "{mode:?} {name}: {}", worst(line));
+                }
+                for (name, fill) in [("primary", theme.primary), ("hover", theme.primary_hover), ("active", theme.primary_active)] {
+                    let ink = contrast(theme.primary_foreground, fill);
+                    assert!(ink >= 4.5, "{mode:?} {name}: {ink}");
+                }
+                let apart = (theme.success.h - theme.link.h).abs() * 360.;
+                let apart = apart.min(360. - apart);
+                // 20°, not 25: the wheel is full there, and success always carries a tick, a dot beside its label, or a word.
+                assert!(apart >= 20., "{mode:?}: success is {apart}° from the accent's text");
+            }
+        });
+
+        // `base.*` are colour names (a tab colour the user picks), not the accent.
+        let old = ["#2D56C8", "#2850BD", "#274BB0", "#213F96", "#7D9BF0", "#93ADF3", "#6A8AE6"];
+        let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        for theme in set["themes"].as_array().expect("themes") {
+            for section in ["colors", "highlight"] {
+                for (key, value) in theme[section].as_object().expect("a section") {
+                    if let Some(text) = value.as_str().filter(|_| !key.starts_with("base.")) {
+                        assert!(!old.iter().any(|o| text.to_ascii_uppercase().starts_with(o)), "{key}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
     /// The light theme (dimmed paper, phase 28): text, states, syntax and
-    /// the fixed accents read at AA on every surface they sit on; lapis as
-    /// a mark or a fill keeps 3:1, and engine icons too.
+    /// the fixed accents read at AA on every surface they sit on; the
+    /// accent's lines and marks keep 3:1, and engine icons too.
     #[gpui_kit::test]
     fn the_light_theme_reads_at_aa_on_every_surface(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::ActiveTheme as _;
@@ -276,7 +332,9 @@ mod tests {
             }
             use jnana_db::EngineMark as Mark;
             let marks = [Mark::Postgres, Mark::MySql, Mark::MariaDb, Mark::Oracle].map(|e| crate::engine_color(e, false));
-            for colour in marks.into_iter().chain([theme.primary]) {
+            // The accent's fill (`primary`) carries its own ink; alone, as a
+            // line or a mark, the accent is `ring`.
+            for colour in marks.into_iter().chain([theme.ring]) {
                 let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
                 assert!(worst >= 3., "{colour:?}: {worst}");
             }

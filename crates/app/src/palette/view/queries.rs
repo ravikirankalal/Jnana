@@ -28,7 +28,7 @@ use jnana_db::fuzzy as matcher;
 const STRIP_TICKS: usize = 12;
 
 /// The run strip's ticks, oldest first, from runs newest first: height is
-/// time (against the slowest shown), red failed, blue latest.
+/// time (against the slowest shown), red failed, the accent for the latest.
 pub(super) fn ticks(runs: &[(Duration, bool)]) -> Vec<RunTick> {
     let shown = &runs[..runs.len().min(STRIP_TICKS)];
     let max = shown.iter().map(|(d, _)| d.as_secs_f32()).fold(0.0_f32, f32::max);
@@ -55,7 +55,7 @@ pub(super) fn run_strip(runs: &[(Duration, bool)], theme: &gpui_kit::component::
             let color = if t.failed {
                 theme.danger
             } else if t.latest {
-                theme.primary
+                theme.ring
             } else {
                 theme.muted_foreground.opacity(0.6)
             };

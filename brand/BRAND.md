@@ -37,7 +37,7 @@ Files: `motion/jnana-loading.svg` (follows the theme), `-light` / `-dark` as SVG
 | Wash | `#ECECE7` | `#21242B` | Secondary surfaces: sidebar, gutters |
 | Muted ink | `#5B616C` | `#9AA0AB` | Secondary text, captions |
 | Rule | `#DADAD2` | `#2C3039` | Borders and dividers |
-| Verdigris | `#1B645F` | `#5BC8BE` | Success |
+| Verdigris | `#1B655D` | `#6AC8BB` | Success |
 | Ochre | `#8F5A0D` | `#E0AE5C` | Numbers, warning, open transaction |
 | Madder | `#B3362F` | `#F07C72` | Danger, errors |
 
@@ -50,7 +50,7 @@ On emerald, use `#0B0B0C` (light) and `#0B0B0C` (dark).
 | Emerald on Paper | 3.26 | 5.03 |
 | Emerald, lines on Paper | 4.52 | 5.03 |
 | Emerald, text on Paper | 6.20 | 6.71 |
-| Verdigris on Paper | 6.45 | 8.75 |
+| Verdigris on Paper | 6.38 | 8.87 |
 | Ochre on Paper | 5.38 | 8.69 |
 | Madder on Paper | 5.61 | 6.56 |
 | Emerald on App background | 2.98 | 5.03 |

@@ -417,7 +417,7 @@ impl Workspace {
             bar = bar.right(pill);
             // While an agent is connected the bar's top line is the accent
             // colour: Jnana is being worked in (the user asked for it).
-            bar = bar.border_color(cx.theme().primary);
+            bar = bar.border_color(cx.theme().ring);
         }
         // ER5: while the front terminal runs a statement, the bar says so,
         // ticking (the panel's 100 ms tick redraws it).

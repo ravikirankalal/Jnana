@@ -390,7 +390,7 @@ pub(crate) fn row_text(typed: &str, inserted: &str, matches: &[Range<usize>], cx
             .filter(|(r, _)| r.end > cut && r.end <= text.len())
             .map(|(r, s)| (r.start.max(cut)..r.end, *s)),
     );
-    let styles = hits(&styles, matches, text.len(), theme.primary);
+    let styles = hits(&styles, matches, text.len(), theme.link);
     StyledText::new(SharedString::from(text)).with_highlights(styles)
 }
 
@@ -568,7 +568,7 @@ impl RenderOnce for SuggestionFooter {
 /// The name line of a whole query in the list: 12.5 px, medium.
 pub(crate) fn query_name(name: SharedString, matches: &[Range<usize>], cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
-    let styles = hits(&[], matches, name.len(), theme.primary);
+    let styles = hits(&[], matches, name.len(), theme.link);
     div()
         .min_w_0()
         .truncate()
@@ -585,7 +585,7 @@ pub(crate) fn query_name(name: SharedString, matches: &[Range<usize>], cx: &App)
 pub(crate) fn query_sql(sql: &str, matches: &[Range<usize>], cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
     let hl = sql_hl::highlights(sql, theme);
-    let styles = hits(&hl.line_styles, matches, hl.line.len(), theme.primary);
+    let styles = hits(&hl.line_styles, matches, hl.line.len(), theme.link);
     div()
         .min_w_0()
         .truncate()

@@ -232,7 +232,7 @@ fn query(b: &Block, f: &Faces, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let size = theme.mono_font_size * f.query.size;
     let height = size * (22. / 14.);
-    let keyword = HighlightStyle { color: Some(syntax(cx, "keyword", theme.primary)), ..Default::default() };
+    let keyword = HighlightStyle { color: Some(syntax(cx, "keyword", theme.link)), ..Default::default() };
     let string = HighlightStyle { color: Some(syntax(cx, "string", theme.success)), ..Default::default() };
     let number = HighlightStyle { color: Some(syntax(cx, "number", theme.warning)), ..Default::default() };
     let words = [("UPDATE", keyword), ("SET", keyword), ("WHERE", keyword), ("AND", keyword), ("RETURNING", keyword), ("SELECT", keyword), ("FROM", keyword), ("AS", keyword), ("'closed'", string), ("'2026-01-01'", string), ("'open'", string)];

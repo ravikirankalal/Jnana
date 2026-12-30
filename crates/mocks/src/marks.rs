@@ -4,7 +4,7 @@
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. A dot, a tag and a key all borrow what the app already
-//!   says with colour (green live, ochre waiting, red production, lapis the
+//!   says with colour (green live, ochre waiting, red production, the accent for the
 //!   agent and what is open). A tag's fill is the tone's one tint and its
 //!   outline the tone's one line; the three strengths of `Tone` are the only
 //!   opacities, so the terminal card's own 16 %/12 % and 50 % sums go.

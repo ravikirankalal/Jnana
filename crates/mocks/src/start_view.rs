@@ -577,7 +577,7 @@ fn panel_row(p: &str, line: Line, conns: &[Conn], cx: &App) -> AnyElement {
         row = row.after_title(env_word(env, cx));
     }
     if c.twin {
-        row = row.trailing(Label::new("⧉").id(key(&id, "twin")).text_sm().text_color(cx.theme().primary));
+        row = row.trailing(Label::new("⧉").id(key(&id, "twin")).text_sm().text_color(cx.theme().link));
     }
     row.trailing(edge(&id, c.state, cx)).into_any_element()
 }

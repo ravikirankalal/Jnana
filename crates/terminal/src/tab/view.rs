@@ -203,7 +203,7 @@ fn span_style(kind: SpanKind, colour: bool, theme: &Theme) -> Option<HighlightSt
         SpanKind::Binary => color(theme.muted_foreground),
         _ if !colour => None,
         SpanKind::Number => color(syntax(theme, "number", theme.warning)),
-        SpanKind::Bool => color(syntax(theme, "keyword", theme.primary)),
+        SpanKind::Bool => color(syntax(theme, "keyword", theme.link)),
         SpanKind::Temporal => color(syntax(theme, "string", theme.success)),
         SpanKind::Uuid => color(theme.muted_foreground),
         SpanKind::Text | SpanKind::Json | SpanKind::Other => None,
@@ -221,7 +221,7 @@ fn result_highlights(text: &str, spans: &[block::Span], colour: bool, theme: &Th
                     highlight::JsonPart::Key => color(theme.muted_foreground),
                     highlight::JsonPart::Punct => color(rule_color(theme)),
                     highlight::JsonPart::Number => color(syntax(theme, "number", theme.warning)),
-                    highlight::JsonPart::Bool => color(syntax(theme, "keyword", theme.primary)),
+                    highlight::JsonPart::Bool => color(syntax(theme, "keyword", theme.link)),
                 };
                 (r.start + s.range.start..r.end + s.range.start, style)
             }));
@@ -628,7 +628,7 @@ impl TerminalTab {
             .map(|(hl, l)| {
                 let drawn = self.render_line(block, l, result_h, &tab, &faint, cx);
                 if hl {
-                    // Phase 19: the agent's blue: a wash (20 % dark, 12 %
+                    // Phase 19: the agent's lines, in the accent: a wash (20 % dark, 12 %
                     // light), a 3 px edge on the left, semibold ink.
                     let wash = theme.primary.opacity(if theme.is_dark() { 0.2 } else { 0.12 });
                     div()
@@ -638,7 +638,7 @@ impl TerminalTab {
                         .bg(wash)
                         .text_color(theme.foreground)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(div().absolute().left_0().top_0().bottom_0().w(rems(0.2)).bg(theme.primary))
+                        .child(div().absolute().left_0().top_0().bottom_0().w(rems(0.2)).bg(theme.ring))
                         .child(drawn)
                         .into_any_element()
                 } else {

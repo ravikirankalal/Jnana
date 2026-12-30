@@ -81,7 +81,7 @@ fn apart(a: Hsla, b: Hsla) -> f32 {
 fn taken(cx: &App) -> Vec<(&'static str, Hsla)> {
     let theme = cx.theme();
     vec![
-        ("Primary (also the agent today)", theme.primary),
+        ("Primary (the accent)", theme.primary),
         ("Success", theme.success),
         ("Warning", theme.warning),
         ("Danger", theme.danger),

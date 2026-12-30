@@ -243,7 +243,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .gap_2()
-                                .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.primary))
+                                .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.link))
                                 .child(div().min_w_0().truncate().child(text)),
                         )
                         .child(

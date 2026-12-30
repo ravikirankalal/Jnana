@@ -136,7 +136,7 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
                     .test_support()
                     .truncate()
                     .text_xs()
-                    .text_color(if writes.is_some() { theme.primary } else { muted })
+                    .text_color(if writes.is_some() { theme.link } else { muted })
                     .child(writes.clone().unwrap_or_else(|| "Asks".into())),
             )
     };

@@ -132,7 +132,7 @@ impl ConnState {
 
     pub fn color(&self, theme: &Theme) -> Hsla {
         match self {
-            ConnState::Running(_) => theme.primary,
+            ConnState::Running(_) => theme.link,
             ConnState::InTransaction(_) => theme.warning,
             ConnState::Pinned(_) => theme.foreground,
             ConnState::Idle(_) => theme.muted_foreground,
@@ -375,7 +375,7 @@ fn tab_link(id: ElementId, tab: EntityId, title: SharedString, act: Rc<dyn Fn(En
         .min_w_0()
         .truncate()
         .text_xs()
-        .text_color(theme.primary)
+        .text_color(theme.link)
         .cursor_pointer()
         .role(gpui_kit::Role::Link)
         .aria_label(tip.clone())
@@ -598,7 +598,7 @@ pub fn popover(id: Uuid, tabs: &[TabInfo], actions: PopoverActions, cx: &App) ->
                     .role(gpui_kit::Role::Link)
                     .px(rems(0.1333))
                     .text_xs()
-                    .text_color(theme.primary)
+                    .text_color(theme.link)
                     .cursor_pointer()
                     .child("Change the limit in Edit connection…")
                     .on_click(move |_, window, cx| edit(window, cx)),

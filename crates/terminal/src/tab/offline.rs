@@ -795,7 +795,7 @@ impl TerminalTab {
                 .bg(theme.primary.opacity(0.07))
                 .text_sm()
                 .child(StatusDot::accent().ring().id("terminal-agent-reconnect-ring"))
-                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.primary).child(format!("{} is reconnecting…", a.agent)))
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.link).child(format!("{} is reconnecting…", a.agent)))
                 .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(agent_strip_text(a, &name)))
                 .child(stop_button("terminal-agent-reconnect-stop-strip", cx).outline())
                 .into_any_element(),

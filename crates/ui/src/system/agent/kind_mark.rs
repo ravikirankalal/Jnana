@@ -255,8 +255,8 @@ impl KindMark {
         } else if self.write {
             Tone::Warning.fg(cx)
         } else if matches!(self.kind, EntryKind::Run | EntryKind::RunFile) {
-            // A run that only reads: blue (the user's rule); one that edits
-            // is the write yellow above.
+            // A run that only reads: the news tone (muted ink); one that
+            // edits is the write yellow above.
             Tone::Info.fg(cx)
         } else {
             Tone::Muted.fg(cx)
@@ -379,7 +379,7 @@ mod tests {
         cx.update(|cx| {
             let read = KindMark::new("r", EntryKind::Run);
             let write = KindMark::new("w", EntryKind::Run).write(true);
-            assert_eq!(read.ink(cx), cx.theme().info, "a run that reads is blue");
+            assert_eq!(read.ink(cx), cx.theme().info, "a run that reads is in the news tone");
             assert_eq!(write.ink(cx), cx.theme().warning);
             assert_eq!(KindMark::new("r", EntryKind::Catalog).ink(cx), cx.theme().muted_foreground, "other reads stay muted");
         });
@@ -415,19 +415,19 @@ mod tests {
         });
     }
 
-    /// A statement or file run that only reads is blue; one that writes is
-    /// the write yellow.
+    /// A statement or file run that only reads is in the news tone (muted
+    /// ink); one that writes is the write yellow.
     #[gpui_kit::test]
-    fn a_run_that_reads_is_blue_and_one_that_writes_is_yellow(cx: &mut TestAppContext) {
+    fn a_run_that_reads_is_quiet_and_one_that_writes_is_yellow(cx: &mut TestAppContext) {
         harness::setup(cx);
         cx.update(|cx| {
-            let (blue, yellow) = (cx.theme().info, cx.theme().warning);
+            let (news, yellow) = (cx.theme().info, cx.theme().warning);
             for kind in [EntryKind::Run, EntryKind::RunFile] {
-                assert_eq!(KindMark::new("k", kind).ink(cx), blue, "{kind:?} reads");
+                assert_eq!(KindMark::new("k", kind).ink(cx), news, "{kind:?} reads");
                 assert_eq!(KindMark::new("k", kind).write(true).ink(cx), yellow, "{kind:?} writes");
                 assert_eq!(KindMark::new("k", kind).not_run(true).ink(cx), cx.theme().muted_foreground, "{kind:?} never ran");
             }
-            assert_ne!(blue, yellow);
+            assert_ne!(news, yellow);
         });
     }
 

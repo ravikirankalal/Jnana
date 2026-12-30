@@ -198,7 +198,7 @@ impl MarkShade {
     }
 }
 
-/// The Jnana mark in the theme's ink and primary (lapis), sized by cube height.
+/// The Jnana mark in the theme's ink and primary (the accent), sized by cube height.
 #[derive(IntoElement)]
 pub struct BrandMark {
     id: ElementId,
@@ -258,8 +258,8 @@ impl BrandMark {
         self
     }
 
-    /// The rows' colour instead of `foreground` (a muted mark). The blue
-    /// strip stays full lapis.
+    /// The rows' colour instead of `foreground` (a muted mark). The lit
+    /// strip stays the full accent.
     pub fn ink(mut self, ink: Hsla) -> Self {
         self.ink = Some(ink);
         self
@@ -485,7 +485,9 @@ mod tests {
 
     /// In both themes the found part is painted opaque in the accent, and
     /// stands off the surfaces under it and off the ink beside it; round the
-    /// turn it keeps its size except while it is behind the cube.
+    /// turn it keeps its size except while it is behind the cube. The mark is
+    /// a logo, so WCAG's 3:1 doesn't bind it: by day the emerald stands at
+    /// about 2.6:1 on the rail.
     #[gpui_kit::test]
     fn the_found_part_stands_out_in_both_themes_all_round(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -512,7 +514,8 @@ mod tests {
                 let (on_rail, on_page, on_ink) = (contrast(lit, rail), contrast(lit, page), contrast(lit, ink));
                 eprintln!("{mode:?}: lit {} ink {} rail {} page {}; lit:rail {on_rail:.2} lit:page {on_page:.2} lit:ink {on_ink:.2}", hex(lit), hex(ink), hex(rail), hex(page));
                 assert!(lit.a == 1. && ink.a == 1., "{mode:?}");
-                assert!(on_rail >= 3. && on_page >= 3. && on_ink >= 2., "{mode:?}: {on_rail} {on_page} {on_ink}");
+                let off = if theme.is_dark() { 3. } else { 2.5 };
+                assert!(on_rail >= off && on_page >= off && on_ink >= 2., "{mode:?}: {on_rail} {on_page} {on_ink}");
             });
         }
         // The lit area in device pixels at the rail's size at 2x (48 wide).
@@ -530,8 +533,9 @@ mod tests {
         }
     }
 
-    /// Each softer shade dulls the ink on the rail while the found part keeps
-    /// 3:1 against it; "Soft" holds the two as far apart as today.
+    /// Each softer shade dulls the ink on the rail while the found part stays
+    /// seen against it (a logo: under 3:1 by day); "Soft" keeps it well apart
+    /// from the ink.
     #[gpui_kit::test]
     fn softer_shades_dull_the_ink_and_keep_the_found_part(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::{Theme, ThemeMode};
@@ -554,11 +558,12 @@ mod tests {
                     let (ink, lit) = shade.colours(cx);
                     let (ink_rail, lit_rail, apart) = (contrast(ink, rail), contrast(lit, rail), contrast(lit, ink));
                     eprintln!("{mode:?} {shade:?}: ink {} lit {}; ink:rail {ink_rail:.2} lit:rail {lit_rail:.2} lit:ink {apart:.2}", ink.to_hex(), lit.to_hex());
-                    assert!(lit_rail >= 3. && ink_rail >= 4.5, "{mode:?} {shade:?}");
+                    let seen = if mode == ThemeMode::Dark { 2.8 } else { 1.9 };
+                    assert!(lit_rail >= seen && ink_rail >= 4.5, "{mode:?} {shade:?}: {lit_rail} {ink_rail}");
                     (ink_rail, apart)
                 });
                 assert!(shades[0].0 > shades[1].0 && shades[1].0 > shades[2].0, "{mode:?}: each duller");
-                assert!(shades[1].1 >= shades[0].1 - 0.05, "{mode:?}: soft keeps them apart: {shades:?}");
+                assert!(shades[1].1 >= 2.6, "{mode:?}: soft keeps them apart: {shades:?}");
             });
         }
     }

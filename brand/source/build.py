@@ -52,7 +52,7 @@ PALETTE = [  # name, light, dark, role (from docs/DESIGN.md and the approved pro
     ("Wash", "#ECECE7", "#21242B", "Secondary surfaces: sidebar, gutters"),
     ("Muted ink", "#5B616C", "#9AA0AB", "Secondary text, captions"),
     ("Rule", "#DADAD2", "#2C3039", "Borders and dividers"),
-    ("Verdigris", "#1B645F", "#5BC8BE", "Success"),
+    ("Verdigris", "#1B655D", "#6AC8BB", "Success"),
     ("Ochre", "#8F5A0D", "#E0AE5C", "Numbers, warning, open transaction"),
     ("Madder", "#B3362F", "#F07C72", "Danger, errors"),
 ]

@@ -4,7 +4,7 @@
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. The kind glyph is muted ink, because colour already
-//!   means something on this list (the lapis agent, the steel run time, the
+//!   means something on this list (the violet agent, the steel run time, the
 //!   ochre wait, the green commit, the rose rollback, the red failure) and a
 //!   second colour code would fight the first. Shape alone tells the kinds.
 //! - Type: the panel's own. Sans, 13 px medium for what happened, 12 px for

@@ -460,7 +460,7 @@ impl QueryTab {
                 .shadow_md()
                 .occlude()
                 // The board's mark for a name Jnana made.
-                .child(div().flex_none().text_color(theme.primary).child("✦"))
+                .child(div().flex_none().text_color(theme.link).child("✦"))
                 .child(div().flex_none().child(headline))
                 .when_some(was, |this, was| this.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(was)))
                 .when_some(start, |this, start| {

@@ -327,7 +327,7 @@ fn rows(window: &mut Window, cx: &mut App) -> AnyElement {
     let on = window.use_keyed_state(SharedString::from("cr-guides"), cx, |_, _| false);
     let shown = *on.read(cx);
     let theme = cx.theme();
-    let (icons, text) = (theme.danger.opacity(0.55), theme.primary.opacity(0.55));
+    let (icons, text) = (theme.danger.opacity(0.55), theme.ring.opacity(0.55));
     let guide = |id: &'static str, label: &'static str, color: gpui_kit::Hsla| {
         div().id(id).test_support().role(Role::Image).aria_label(label).absolute().top_0().bottom_0().w(gpui_kit::px(1.)).bg(color)
     };
