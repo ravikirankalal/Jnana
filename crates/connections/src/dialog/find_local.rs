@@ -1,4 +1,4 @@
-//! "Find on this computer…": the local scan and what it found, shown in the
+//! "Look for databases…": the local scan and what it found, shown in the
 //! connection dialog's page in the form's place. Picking a database, or going
 //! back to the details, is an event for the dialog.
 //!

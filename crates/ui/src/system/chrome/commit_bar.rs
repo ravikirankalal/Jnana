@@ -241,8 +241,8 @@ impl CommitBar {
 }
 
 impl CommitBar {
-    /// What one line takes beyond the sentence: the buttons, the time and its
-    /// control, and a little of the sentence.
+    /// What one line takes: the whole sentence, the buttons, the time and its
+    /// control.
     fn line_width(&self, window: &mut Window, cx: &App) -> Pixels {
         let mut said = vec!["Roll back".to_string()];
         if self.on_commit.is_some() {
@@ -254,15 +254,17 @@ impl CommitBar {
             said.extend(self.keep.as_ref().map(|(limit, _)| keep_words(*limit)));
         }
         let words = said.iter().fold(px(0.), |sum, w| sum + words_width(w, window, cx));
-        // The buttons' own room, the icon and the gaps, and 6 rem of words.
-        words + rems(12.).to_pixels(window.rem_size())
+        // Its head is semibold, a little wider than it is measured.
+        let sentence = words_width(&format!("{} {}", self.head, self.body), window, cx) + words_width(&self.head, window, cx) * 0.08;
+        // The band's edges, the icon, the buttons' own room and the gaps.
+        words + sentence + rems(10.).to_pixels(window.rem_size())
     }
 }
 
 impl RenderOnce for CommitBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // The strip takes its narrow form by itself where one line can't
-        // hold it; the card does as it is told.
+        // The strip takes its stacked form by itself, at any width, where one
+        // line can't hold the whole sentence; the card does as it is told.
         let need = self.line_width(window, cx);
         let (width, seen) = last_width(Self::part(&self.id, "width"), window, cx);
         let narrow = self.narrow || !self.prompt && seen.is_some_and(|w| w < need);
@@ -474,6 +476,29 @@ mod tests {
             }
             let (keep, commit) = (window.find("bar-clock-keep").bounds(), window.find("bar-commit").bounds());
             assert!(keep.top() >= commit.bottom(), "the time goes under the buttons: {keep:?} {commit:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_stacks_as_soon_as_its_sentence_needs_it_at_any_width(cx: &mut TestAppContext) {
+        let bar = |body: &'static str| {
+            CommitBar::new("bar", "Not committed yet: only you can see this.", body)
+                .left(Some(Duration::from_secs(298)))
+                .keeps(FIVE, |_, _, _| {})
+                .on_roll_back(|_, _, _| {})
+                .on_commit(|_, _, _| {})
+                .into_any_element()
+        };
+        const LONG: &str = "UPDATE changed 1,204 rows in shop_production.orders, UPDATE changed 980 rows in shop_production.order_lines, DELETE removed 17 rows in shop_production.carts, INSERT added 3 rows in shop_production.audit.";
+        let window = harness::mount_sized(cx, 900., 300., move |_, _| bar(LONG));
+        harness::look(cx, window, |window, _| {
+            let (sentence, commit) = (window.find("bar-sentence").bounds(), window.find("bar-commit").bounds());
+            assert!(commit.top() >= sentence.bottom(), "the buttons go under the whole sentence: {sentence:?} {commit:?}");
+        });
+        let window = harness::mount_sized(cx, 2400., 300., move |_, _| bar("UPDATE changed 1 row in shop."));
+        harness::look(cx, window, |window, _| {
+            let (sentence, commit) = (window.find("bar-sentence").bounds(), window.find("bar-commit").bounds());
+            assert!(commit.left() >= sentence.right() && commit.top() < sentence.bottom(), "one line where it fits: {sentence:?} {commit:?}");
         });
     }
 

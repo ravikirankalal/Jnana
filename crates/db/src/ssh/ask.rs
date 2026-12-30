@@ -26,8 +26,7 @@ pub struct SshServer {
     /// As the profile or the SSH config names it.
     pub host: String,
     pub port: u16,
-    /// "directly, as the first SSH host", "through jump-1.example.com, as
-    /// jump 2 of 3".
+    /// "directly", "through jump-1.example.com (2 of 3)".
     pub reached: String,
     /// The profile's hop (of `SshTunnel::hops`) it is, or leads to.
     pub hop: usize,
@@ -175,7 +174,7 @@ impl SshQuestion {
             Self::ServerAsks { .. } => format!("{host} asks a question"),
             Self::Passphrase { .. } => "your SSH key needs its passphrase".into(),
             Self::Password { .. } => format!("{host} asks for a password"),
-            Self::Program { .. } => "a program needs your OK".into(),
+            Self::Program { program, .. } => format!("{program} needs your OK"),
         }
     }
 

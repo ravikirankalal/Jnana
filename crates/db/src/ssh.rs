@@ -962,8 +962,8 @@ async fn climb(
         let prev = handles.last().map(|h| (h.as_ref(), hops[at - 1].shown.as_str()));
         let mut hop_as_asked = hop.clone();
         hop_as_asked.reached = match (at, hops.len()) {
-            (0, _) => "directly, as the first SSH host".to_string(),
-            (at, of) => format!("through {}, as jump {} of {of}", hops[at - 1].shown, at + 1),
+            (0, _) => "directly".to_string(),
+            (at, of) => format!("through {} ({} of {of})", hops[at - 1].shown, at + 1),
         };
         match connect_hop(&hop_as_asked, env, prev).await {
             Ok((handle, new_key)) => {

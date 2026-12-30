@@ -470,7 +470,7 @@ fn a_new_server_is_asked_about_before_anything_is_sent() {
             ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
             answering(id, |question| {
                 let SshQuestion::NewServer { server, key_type, fingerprint, .. } = question else { panic!("{question:?}") };
-                assert_eq!((server.reached.as_str(), key_type.as_str()), ("directly, as the first SSH host", "ED25519"));
+                assert_eq!((server.reached.as_str(), key_type.as_str()), ("directly", "ED25519"));
                 assert!(fingerprint.starts_with("SHA256:"));
                 SshAnswer::Trust
             })

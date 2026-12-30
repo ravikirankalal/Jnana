@@ -707,7 +707,7 @@ fn a_waiting_ssh_question_is_offered_where_the_connection_is(cx: &mut TestAppCon
         profile: id,
         connection: PROFILE_NAME.into(),
         question: jnana_db::SshQuestion::NewServer {
-            server: jnana_db::SshServer { host: "bastion.example.com".into(), port: 22, reached: "directly, as the first SSH host".into(), hop: 0 },
+            server: jnana_db::SshServer { host: "bastion.example.com".into(), port: 22, reached: "directly".into(), hop: 0 },
             key_type: "ED25519".into(),
             fingerprint: "SHA256:made-up".into(),
             known_hosts: "/home/dana/.ssh/known_hosts".into(),

@@ -466,9 +466,18 @@ impl QueryTab {
                 .bg(theme.popover)
                 .text_color(theme.popover_foreground)
                 .border_color(theme.border)
-                // The board's mark for a name Jnana made.
-                .child(div().flex_none().text_color(theme.primary).child("✦"))
-                .child(div().min_w_0().child(headline))
+                // The board's mark for a name Jnana made. One piece with the
+                // words, so a wrapping row never leaves it alone on a line.
+                .child(
+                    h_flex()
+                        .id("name-note-said")
+                        .test_support()
+                        .min_w_0()
+                        .items_start()
+                        .gap_1p5()
+                        .child(div().id("name-note-star").test_support().flex_none().text_color(theme.primary).child("✦"))
+                        .child(div().id("name-note-headline").test_support().min_w_0().child(headline)),
+                )
                 .when_some(was, |this, was| {
                     let whole = was.clone();
                     this.child(

@@ -57,7 +57,7 @@ fn question(id: &'static str, title: &'static str, facts: FactList, fingerprint:
 fn first() -> AnyElement {
     let facts = FactList::new("sn-first-facts")
         .fact("Server", "bastion.example.com, port 22")
-        .fact("Reached", "directly, as the first SSH host")
+        .fact("Reached", "directly")
         .fact("Key", "ED25519");
     question("sn-first", "Do you trust bastion.example.com?", facts, NEW_KEY)
 }
@@ -65,7 +65,7 @@ fn first() -> AnyElement {
 fn jump() -> AnyElement {
     let facts = FactList::new("sn-jump-facts")
         .fact("Server", "jump-2.example.com, port 2222")
-        .fact("Reached", "through jump-1.example.com, as jump 2 of 3")
+        .fact("Reached", "through jump-1.example.com (2 of 3)")
         .fact("Key", "ECDSA, 256 bits");
     question("sn-jump", "Do you trust jump-2.example.com?", facts, JUMP_KEY)
 }

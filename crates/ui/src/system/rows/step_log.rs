@@ -241,12 +241,15 @@ struct Line {
     time: Option<(SharedString, bool)>,
     /// The state in words, for a screen reader; empty when the label says it.
     spoken: &'static str,
+    /// The label is never cut: it takes the lines it needs.
+    wraps: bool,
 }
 
 impl Line {
-    /// A quiet line that stands for several steps.
+    /// A quiet line that stands for several steps. Their names are all it
+    /// says, so it wraps and cuts none.
     fn several(id: SharedString, mark: AnyElement, label: String) -> Self {
-        Self { id, mark, label: label.into(), ink: Tone::Muted, strong: false, detail: SharedString::default(), end: SharedString::default(), said_ink: Tone::Muted, time: None, spoken: "" }
+        Self { id, mark, label: label.into(), ink: Tone::Muted, strong: false, detail: SharedString::default(), end: SharedString::default(), said_ink: Tone::Muted, time: None, spoken: "", wraps: true }
     }
 
     fn draw(self, cx: &App) -> AnyElement {
@@ -270,13 +273,21 @@ impl Line {
             .aria_label(said)
             .w_full()
             .min_w_0()
-            .h(rems(LINE))
+            .map(|d| if self.wraps { d.min_h(rems(LINE)).items_start() } else { d.h(rems(LINE)).items_center() })
             .gap_1p5()
-            .items_center()
-            .child(MarkColumn::new(self.mark))
-            .child(words(self.label).id(part("label")).min_w_0().truncate().text_sm().text_color(self.ink.fg(cx)).when(self.strong, |l| l.font_weight(FontWeight::MEDIUM)))
+            // The mark stands by the first line.
+            .child(div().flex().flex_none().h(rems(LINE)).items_center().child(MarkColumn::new(self.mark)))
+            .child(
+                words(self.label)
+                    .id(part("label"))
+                    .min_w_0()
+                    .map(|l| if self.wraps { l.flex_1() } else { l.truncate() })
+                    .text_sm()
+                    .text_color(self.ink.fg(cx))
+                    .when(self.strong, |l| l.font_weight(FontWeight::MEDIUM)),
+            )
             .when(!self.detail.is_empty(), |d| d.child(words(self.detail).id(part("detail")).min_w_0().truncate().text_xs().text_color(said_ink)))
-            .child(div().flex_1())
+            .when(!self.wraps, |d| d.child(div().flex_1()))
             .when(!self.end.is_empty(), |d| d.child(words(self.end).id(part("end")).flex_none().text_xs().text_color(said_ink)))
             .children(self.time.map(|(time, long)| {
                 words(time)
@@ -393,6 +404,7 @@ impl RenderOnce for StepLog {
                     },
                     time,
                     spoken,
+                    wraps: false,
                 }
                 .draw(cx),
             );
@@ -496,6 +508,22 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("log-1-fix", cx));
         assert_eq!(fixed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_steps_not_tried_wrap_and_none_is_cut(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 255., 300., |_, _| {
+            StepLog::chain("log", "Steps")
+                .step(LogStep::failed("Run cloudflared").detail("Not found"))
+                .step(LogStep::waiting("SSH dana@bastion.example.com"))
+                .step(LogStep::waiting("Tunnel to db.example.com:5432"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (line, label) = (window.find("log-not-tried").bounds(), window.find("log-not-tried-label").bounds());
+            assert!(label.size.height > window.find("log-0").bounds().size.height, "more than one line: {label:?}");
+            assert!(label.right() <= px(255.5) && label.bottom() <= line.bottom() + px(0.5), "{label:?} in {line:?}");
+        });
     }
 
     #[gpui_kit::test]

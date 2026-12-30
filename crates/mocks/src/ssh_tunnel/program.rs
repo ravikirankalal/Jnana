@@ -138,7 +138,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .child(line(vec![part("sp-h-running", "While it runs", running(cx)), part("sp-h-failed", "It failed", failed(cx))]))
         .child(line(vec![
             part("sp-h-missing", "It isn’t installed", missing(cx)),
-            part("sp-h-waits", "Nobody pressed Connect: it waits", waiting_header("sp-header", "a program needs your OK", "Look at it…", cx)),
+            part("sp-h-waits", "Nobody pressed Connect: it waits", waiting_header("sp-header", "cloudflared needs your OK", "Look at it…", cx)),
         ]))
         .test_support()
         .into_any_element()

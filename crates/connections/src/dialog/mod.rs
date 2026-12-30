@@ -302,7 +302,7 @@ pub(crate) enum Focus {
     Cancel,
     /// The scan's list: its first button.
     Find,
-    /// The footer's "Find on this computer…".
+    /// The footer's "Look for databases…".
     FindButton,
 }
 
@@ -379,7 +379,7 @@ pub struct ConnectionDialog {
     host_typed: bool,
     /// What the footer says after Stop: the step the connect was at.
     pub(crate) stopped: Option<String>,
-    /// The footer's "Find on this computer…", where Esc from the scan's list
+    /// The footer's "Look for databases…", where Esc from the scan's list
     /// returns.
     pub(crate) find_focus: FocusHandle,
     pub(crate) inputs: Inputs,
@@ -812,7 +812,7 @@ impl ConnectionDialog {
         }
     }
 
-    /// "Find on this computer…": the scan in the form's place.
+    /// "Look for databases…": the scan in the form's place.
     pub(crate) fn open_find(&mut self, cx: &mut Context<Self>) {
         self.cancel_connect(cx);
         self.finding = true;

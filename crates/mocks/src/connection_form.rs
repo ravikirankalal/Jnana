@@ -98,7 +98,7 @@ pub const CONNECTION_FORM: Board = Board {
         EntryPoint { place: "macOS menu File, \"New Connection…\"; the switcher's \"New connection…\"; ⌘K; a tab's \"New connection\"", opens: "the same, by way of the palette", new: false },
         EntryPoint { place: "start view: New connection, an engine tile, a pasted string", opens: "this page, the engine chosen or the string read", new: false },
         EntryPoint { place: "Connections panel +, a group's \"New connection in …\"", opens: "this page, Group filled for a group", new: false },
-        EntryPoint { place: "footer of New: \"Find on this computer…\"", opens: "the local scan, whose pick fills this page", new: true },
+        EntryPoint { place: "footer of New: \"Look for databases…\"", opens: "the local scan, whose pick fills this page", new: true },
         EntryPoint { place: "New's More menu, \"Import from DBeaver…\"", opens: "the import dialog, in place of this one", new: true },
         EntryPoint { place: "Edit connection… (panel row menu, start view's Edit…, palette ⌘↵, switcher's \"Edit {name}…\", found connections)", opens: "Edit connection, on this page", new: false },
         EntryPoint { place: "Connections panel's failure card, \"Edit connection…\" after a refused password", opens: "this page, the password focused", new: false },
@@ -603,7 +603,7 @@ pub(crate) fn footer(p: &str, foot: &Foot, cx: &App) -> AnyElement {
     let band = Band::footer(key(p, "footer"));
     match foot {
         Foot::New(_) | Foot::Testing => {
-            let mut band = band.child(Button::new(key(p, "find")).ghost().label("Find on this computer…"));
+            let mut band = band.child(Button::new(key(p, "find")).ghost().label("Look for databases…"));
             if matches!(foot, Foot::New(true)) {
                 band = band.child(Button::new(key(p, "save-anyway")).ghost().label("Save without connecting"));
             }

@@ -82,6 +82,37 @@ fn move_cursor_to(tab: &Entity<QueryTab>, offset: usize, cx: &mut VisualTestCont
     cx.run_until_parked();
 }
 
+/// In a narrow editor the naming note wraps; its mark never stands alone.
+#[gpui_kit::test]
+fn a_narrow_naming_note_keeps_its_mark_beside_its_words(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    setup(cx);
+    let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    const UNNAMED: &str = "SELECT * FROM orders WHERE status = 'paid';\n\nSELECT * FROM customers;\n";
+    let (handle, tab) = cx
+        .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, UNNAMED.into(), false, window, cx))))
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    vcx.simulate_resize(gpui_kit::size(gpui_kit::px(150.), gpui_kit::px(700.)));
+    tab.update_in(&mut vcx, |t, window, cx| {
+        t.set_connection(Some(id), cx);
+        t.name_queries_in_file(window, cx);
+    });
+    // The first frame measures the editor, the next draws the narrow note.
+    for _ in 0..2 {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+    vcx.update(|window, _| {
+        let (note, star, headline) = (window.find("query-name-note").bounds(), window.find("name-note-star").bounds(), window.find("name-note-headline").bounds());
+        assert_eq!(star.top(), headline.top(), "on one line: {star:?} {headline:?}");
+        assert!(star.right() <= headline.left() && headline.right() <= note.right(), "{star:?} {headline:?} in {note:?}");
+    });
+}
+
 #[gpui_kit::test]
 fn statements_are_numbered_and_the_cursor_statement_shows_run(cx: &mut TestAppContext) {
     let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));

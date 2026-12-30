@@ -30,7 +30,7 @@ impl Render for Blank {
 type Answers = Rc<RefCell<Vec<(u64, SshAnswer)>>>;
 
 fn server(host: &str) -> SshServer {
-    SshServer { host: host.into(), port: 22, reached: "directly, as the first SSH host".into(), hop: 0 }
+    SshServer { host: host.into(), port: 22, reached: "directly".into(), hop: 0 }
 }
 
 fn waiting(id: u64, question: SshQuestion, live: bool) -> SshWaiting {
