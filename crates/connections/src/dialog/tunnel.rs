@@ -95,7 +95,7 @@ impl TunnelTest {
 }
 
 /// Takes the secrets of `profile` out of what a step says.
-fn scrub(state: &mut SshStepState, profile: &ConnectionProfile) {
+pub(crate) fn scrub(state: &mut SshStepState, profile: &ConnectionProfile) {
     let clean = |words: &mut String| *words = jnana_db::without_secrets(words, profile);
     match state {
         SshStepState::Running { said } => said.iter_mut().for_each(clean),
@@ -124,8 +124,8 @@ fn speaker(label: &str) -> String {
 }
 
 /// The steps as text, for Copy details. The layer below says nothing secret.
-fn details(stands: Stands, steps: &[SshStep]) -> String {
-    let mut text = stands.title().to_string();
+pub(crate) fn details(title: &str, steps: &[SshStep]) -> String {
+    let mut text = title.to_string();
     for step in steps {
         let how = match &step.state {
             SshStepState::Waiting => "not tried".to_string(),
@@ -163,6 +163,8 @@ impl ConnectionDialog {
         jnana_db::send_again(&profile);
         crate::ssh_asks::pressed(profile.id, cx);
         self.tunnel.begin(self.preview_profile(cx));
+        // Test tunnel is off while it runs: the keyboard moves to Cancel.
+        self.pending_focus = Some(super::Focus::Cancel);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<SshStep>>();
         let (stop, stopped) = futures::channel::oneshot::channel::<()>();
         self.tunnel.stop = Some(stop);
@@ -253,6 +255,9 @@ impl ConnectionDialog {
     /// Stop and Hide steps: the page without them.
     fn put_test_away(&mut self, cx: &mut Context<Self>) {
         self.tunnel = TunnelTest::default();
+        // What was pressed goes with the box: the keyboard stays in the form,
+        // so that Esc still closes it.
+        self.pending_focus = Some(super::Focus::Cancel);
         cx.notify();
     }
 
@@ -293,15 +298,16 @@ impl ConnectionDialog {
             .into_any_element()
     }
 
-    /// One step as the page shows it; a step that asks offers its question.
-    fn tunnel_step(&self, step: &SshStep, cx: &mut Context<Self>) -> LogStep {
+    /// One step as a tunnel's box shows it, here and on a connection's page
+    /// (`crate::connect_box`); a step that asks offers its question.
+    pub(crate) fn log_step(step: &SshStep, program_secs: u64, profile: uuid::Uuid, cx: &App) -> LogStep {
         let label = step.label.clone();
         let timed = |row: LogStep, ms: u64| if ms > 0 { row.time(Duration::from_millis(ms)) } else { row };
         match &step.state {
             SshStepState::Waiting => LogStep::waiting(label),
             SshStepState::Running { said } => {
                 let row = LogStep::running(label);
-                let secs = self.tunnel.program_secs;
+                let secs = program_secs;
                 let row = if step.label.starts_with("Run ") && secs >= SLOW {
                     row.detail("no way through yet")
                         .time(Duration::from_secs(secs))
@@ -315,7 +321,6 @@ impl ConnectionDialog {
                 }
             }
             SshStepState::Asking => {
-                let profile = self.profile.id;
                 let waiting = SshAsks::try_global(cx).and_then(|asks| asks.read(cx).of_profile(profile).cloned());
                 let row = match waiting.as_ref().map(|w| &w.question) {
                     Some(SshQuestion::NewServer { .. }) => {
@@ -384,9 +389,9 @@ impl ConnectionDialog {
         let stands = self.tunnel.stands(&self.preview_profile(cx))?;
         let mut log = StepLog::chain("route", "Steps of the tunnel");
         for step in &self.tunnel.steps {
-            log = log.step(self.tunnel_step(step, cx));
+            log = log.step(Self::log_step(step, self.tunnel.program_secs, self.profile.id, cx));
         }
-        let text = (stands != Stands::Testing).then(|| details(stands, &self.tunnel.steps));
+        let text = (stands != Stands::Testing).then(|| details(stands.title(), &self.tunnel.steps));
         let refused = (stands == Stands::Broken).then(|| self.changed_key(cx)).flatten();
         let refused = refused.map(|key| crate::ssh_asks::refusal::changed_key_facts(&key));
         let theme = cx.theme();

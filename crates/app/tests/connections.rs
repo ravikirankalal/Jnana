@@ -656,6 +656,26 @@ fn a_narrow_connections_panel_shortens_the_environment_word(cx: &mut TestAppCont
     cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(300.))));
 }
 
+/// With two buttons to offer, line 2's words keep a line of their own, and
+/// both stay inside the header.
+#[gpui_kit::test]
+fn two_buttons_in_the_header_stand_under_its_words(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let refused = "password authentication failed for user \"postgres\"";
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, refused, std::time::SystemTime::now(), cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let header = w.find("connection-header").bounds();
+        let line = w.find("connection-header-state").bounds();
+        let (first, second) = (w.find("connection-header-connect").bounds(), w.find("connection-header-action-1").bounds());
+        assert!(first.right() <= header.right() && second.right() <= header.right(), "inside the header: {first:?} {second:?} in {header:?}");
+        assert!(first.top() > line.top(), "under the words: {first:?} in {line:?}");
+        assert!(line.size.height > first.size.height, "two lines: {line:?}");
+    });
+}
+
 /// Board LN2: your own transaction, nobody waiting: header line 2 shows
 /// the ring and "Transaction open 0:00 · 1 write", no pause mark, no
 /// agent; narrow "Txn open"; a click brings its tab forward (the status
@@ -684,6 +704,10 @@ fn line_2_shows_your_transaction_without_a_pause_mark(cx: &mut TestAppContext) {
     assert!(!waiting, "nobody waits: no pause mark");
     assert!(!agent, "no agent on your transaction");
     ui.look(cx, |w, _| assert!(w.within("connection-header-txn").try_find("state-mark-uncommitted").is_some(), "the ring"));
+    ui.look(cx, |w, _| {
+        let (header, said) = (w.find("connection-header").bounds(), w.find("connection-header-txn-words").bounds());
+        assert!(said.right() <= header.right(), "the time and the writes stay whole: {said:?} in {header:?}");
+    });
     // Another tab in front; the click brings the transaction's tab back.
     ui.press(cx, "secondary-t");
     assert_ne!(ui.front(cx).entity_id(), tab.entity_id());
@@ -732,6 +756,8 @@ fn a_waiting_ssh_question_is_offered_where_the_connection_is(cx: &mut TestAppCon
     ui.press(cx, "secondary-shift-o");
     ui.look(cx, |w, _| {
         assert!(shown(w, gpui_kit::SharedString::from(format!("connections-page-open-{id}-answer"))), "the panel's row");
+        let name = w.find(gpui_kit::SharedString::from(format!("connections-page-open-{id}-line-title"))).bounds();
+        assert!(name.size.width > gpui_kit::px(30.), "a waiting row keeps its name: {name:?}");
     });
     // The palette's row: ↵ answers it, and the card opens then.
     ui.press(cx, "secondary-n");

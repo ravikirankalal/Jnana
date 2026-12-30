@@ -481,6 +481,7 @@ pub struct Workspace {
     start_page: Option<start_page::StartPage>,
     /// Whether it was in sight at the last frame.
     start_view_shown: bool,
+    connect_box: Entity<jnana_connections::ConnectBox>,
     /// The side panel's Connections page (⌘⇧O).
     connections_page: Entity<jnana_explorer::ConnectionsPage>,
     /// The query tab that last started a run on each connection: session
@@ -793,6 +794,8 @@ impl Workspace {
         subscriptions.push(cx.subscribe_in(&start_view, window, |this, _, intent: &Intent, window, cx| {
             this.handle_intent(intent, window, cx)
         }));
+        // An SSH tunnel's connect, told over the tabs in front.
+        let connect_box = cx.new(jnana_connections::ConnectBox::new);
         // The Connections page asks; the shell goes.
         let connections_page = cx.new(|cx| jnana_explorer::ConnectionsPage::new(window, cx));
         subscriptions.push(cx.subscribe_in(&connections_page, window, |this, _, event: &jnana_explorer::ConnectionsPageEvent, window, cx| {
@@ -920,6 +923,7 @@ impl Workspace {
             start_view,
             start_page: None,
             start_view_shown: false,
+            connect_box,
             connections_page,
             last_ran: HashMap::new(),
             pool_popover: None,
@@ -2600,6 +2604,10 @@ impl Render for Workspace {
 
         let title_bar = self.render_title_bar(window, cx);
         let documents = self.render_documents(window, cx);
+        // Over the documents: the front connection's tunnel connect.
+        let front = self.conns.active_id().filter(|_| self.start_page.is_none());
+        self.connect_box.update(cx, |shown, _| shown.set_front(front));
+        let documents = v_flex().size_full().child(self.connect_box.clone()).child(div().flex_1().min_h_0().child(documents));
         let status_bar = self.render_status_bar(window, cx);
         let rail = self.render_rail(cx);
         let header = self.render_connection_header(window, cx);

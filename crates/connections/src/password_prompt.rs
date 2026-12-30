@@ -52,6 +52,18 @@ pub fn enter_password_or(id: Uuid, window: &mut Window, cx: &mut App, closed: im
     ask(id, window, cx, Box::new(move |window, cx| crate::doors::open_connection(id, window, cx)), Some(Box::new(closed)));
 }
 
+/// Whether what refused connection `id` was its SSH tunnel, not the
+/// database: then there is no database password to ask for, and connecting
+/// again asks the tunnel's own question.
+pub fn refused_by_tunnel(id: Uuid, cx: &App) -> bool {
+    if ProfileStore::global(cx).read(cx).profile(id).is_none_or(|p| p.ssh.is_none()) {
+        return false;
+    }
+    let crate::ConnStatus::Failed(error) = ConnectionRegistry::global(cx).read(cx).status(id) else { return false };
+    // The tunnel's titles; no database says these.
+    ["refused the sign-in", "asks for more than Jnana", "passphrase for the key"].iter().any(|words| error.contains(words))
+}
+
 type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 struct PasswordPrompt {
@@ -140,6 +152,13 @@ pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOn
 
 fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<Box<dyn FnOnce(&mut App)>>) {
     let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+    if refused_by_tunnel(id, cx) {
+        // Connecting from here, so that `then` finds it under way and doesn't
+        // come back to ask.
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByPerson, cx));
+        then(window, cx);
+        return;
+    }
     let title: SharedString = format!("Sign in to {}", p.display_name()).into();
     let user = if p.user.is_empty() { p.engine.default_user().to_string() } else { p.user.clone() };
     let subtitle: SharedString = format!("Password for {user} on {}", if p.host.is_empty() { "this computer".into() } else { p.host.clone() }).into();

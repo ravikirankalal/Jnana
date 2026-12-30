@@ -30,7 +30,8 @@ const ASKED_AGAIN: &str = "The server asks the same again: the last answer was p
 
 struct SshCard {
     waiting: SshWaiting,
-    fields: Vec<Entity<InputState>>,
+    /// Each with whether what is typed is hidden.
+    fields: Vec<(Entity<InputState>, bool)>,
     save: bool,
     /// Why what was agreed to couldn't be kept.
     failed: Option<SharedString>,
@@ -66,6 +67,8 @@ pub(super) fn open(id: u64, window: &mut Window, cx: &mut App) {
             .p_0()
             .gap_0()
             .close_button(false)
+            // A click beside it is not an answer: Esc and the buttons are.
+            .overlay_closable(false)
             // The dialog's ↵ sends what was typed and never agrees to
             // anything: the focused button is what answers a key.
             .on_ok(move |_, window, cx| {
@@ -91,10 +94,10 @@ impl SshCard {
             SshQuestion::Passphrase { .. } | SshQuestion::Password { .. } => vec![true],
             SshQuestion::NewServer { .. } | SshQuestion::Program { .. } => Vec::new(),
         };
-        let fields: Vec<Entity<InputState>> = hidden.iter().map(|hidden| cx.new(|cx| InputState::new(window, cx).masked(*hidden))).collect();
+        let fields: Vec<(Entity<InputState>, bool)> = hidden.iter().map(|hidden| (cx.new(|cx| InputState::new(window, cx).masked(*hidden)), *hidden)).collect();
         let mut subscriptions: Vec<Subscription> = fields
             .iter()
-            .map(|field| {
+            .map(|(field, _)| {
                 cx.subscribe_in(field, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.send(window, cx);
@@ -179,7 +182,7 @@ impl SshCard {
         if !self.armed {
             return;
         }
-        let typed: Vec<String> = self.fields.iter().map(|f| f.read(cx).value().to_string()).collect();
+        let typed: Vec<String> = self.fields.iter().map(|(f, _)| f.read(cx).value().to_string()).collect();
         let keep = match &self.waiting.question {
             SshQuestion::Passphrase { save_hop, .. } | SshQuestion::Password { save_hop, .. } => {
                 // Jnana's own question has nothing to send while empty.
@@ -217,7 +220,7 @@ impl SshCard {
             }
             _ = this.update_in(cx, |this, window, cx| {
                 this.armed = true;
-                if let Some(first) = this.fields.first() {
+                if let Some((first, _)) = this.fields.first() {
                     first.read(cx).focus_handle(cx).focus(window, cx);
                 }
                 cx.notify();
@@ -228,7 +231,12 @@ impl SshCard {
 
     fn input(&self, at: usize, named: &str) -> AnyElement {
         match self.fields.get(at) {
-            Some(field) => Input::new(field).id(SharedString::from(format!("ssh-answer-{at}"))).aria_label(named.to_string()).mask_toggle().into_any_element(),
+            Some((field, hidden)) => Input::new(field)
+                .id(SharedString::from(format!("ssh-answer-{at}")))
+                .aria_label(named.to_string())
+                // An eye only where there is something to show.
+                .when(*hidden, |input| input.mask_toggle())
+                .into_any_element(),
             None => v_flex().into_any_element(),
         }
     }

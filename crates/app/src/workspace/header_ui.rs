@@ -671,6 +671,8 @@ impl Workspace {
         let name_el = |name: String| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(name);
         let bot = |id: &'static str, agent: &str| AgentMark::new(id, agent.to_string()).small();
         let mut busy = true;
+        // What leads the line is never cut.
+        let mut whole = false;
         // A named wait or the agent's transaction on the left: the right
         // end says just "1 other" (LN7).
         let named = matches!(lead, Some(Lead::Waits { .. } | Lead::AgentTxn { .. }));
@@ -713,25 +715,16 @@ impl Workspace {
                 let button = Button::new("connection-header-txn")
                     .text()
                     .xsmall()
-                    .min_w_0()
+                    .flex_none()
                     .gap(rems(0.375))
                     .tooltip(SharedString::from(aria.clone()))
                     .accessibility_label(SharedString::from(aria))
                     .child(StateMark::new(MarkKind::Uncommitted).tight())
-                    .child({
-                        // A time never ellipsizes (decision 16); what was
-                        // written is what gives way.
-                        let (kept, rest) = match text.find(" · ") {
-                            Some(at) => (text[..at].to_string(), Some(text[at..].to_string())),
-                            None => (text, None),
-                        };
-                        h_flex()
-                            .min_w_0()
-                            .text_color(theme.warning)
-                            .child(div().id("connection-header-txn-time").test_support().flex_none().whitespace_nowrap().child(kept))
-                            .children(rest.map(|rest| div().id("connection-header-txn-writes").test_support().min_w_0().truncate().child(rest)))
-                    });
-                first = keyboard_button(button, activate).min_w_0().into_any_element();
+                    // The time and what was written stay whole (decision
+                    // 16); other things give way first.
+                    .child(div().id("connection-header-txn-words").test_support().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
+                whole = true;
+                first = keyboard_button(button, activate).flex_none().into_any_element();
             }
             Some(Lead::AgentTxn { tab, agent, open }) => {
                 let (name, text, aria) = agent_txn_words(&agent, open, narrow);
@@ -855,7 +848,21 @@ impl Workspace {
                     _ = ws.update(cx, |ws, cx| ws.cancel_connecting(id, cx));
                 })
             });
-            first = row()
+            // Two buttons beside the words would push them out: they stand
+            // on a line of their own.
+            let stacked = buttons.len() + usize::from(cancel.is_some()) > 1;
+            let content = if stacked {
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(rems(0.25))
+                    .child(row().max_w_full().child(words(text, color)).children(extra))
+                    .child(h_flex().w_full().flex_wrap().gap(rems(0.375)).children(buttons).children(cancel))
+            } else {
+                row().child(words(text, color)).children(extra).children(buttons).children(cancel)
+            };
+            first = content
                 .id("connection-header-state")
                 .test_support()
                 .role(gpui_kit::Role::Label)
@@ -866,10 +873,6 @@ impl Workspace {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
                 })
                 // The state's mark is the dot at the header's right edge.
-                .child(words(text, color))
-                .children(extra)
-                .children(buttons)
-                .children(cancel)
                 .into_any_element();
         }
         // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
@@ -925,7 +928,10 @@ impl Workspace {
             .gap_2()
             .justify_between()
             .text_xs()
-            .child(h_flex().flex_1().min_w_0().items_center().child(div().min_w_0().child(first)).children(agent_part))
+            // Your transaction's words stay whole: what stands after them
+            // goes to the next line.
+            .when(whole, |d| d.flex_wrap())
+            .child(h_flex().flex_1().when(!whole, |d| d.min_w_0()).items_center().child(div().when(!whole, |d| d.min_w_0()).child(first)).children(agent_part))
             .children(release)
             .children(others_button)
             .into_any_element()

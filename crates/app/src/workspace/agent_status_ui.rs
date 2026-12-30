@@ -626,6 +626,7 @@ impl Workspace {
             Some(AgentTone::Active) => Some(StatusDot::new(Tone::Success).into_any_element()),
             Some(AgentTone::Waiting) => Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).tight().into_any_element()),
             Some(AgentTone::Idle | AgentTone::Left) => Some(StatusDot::new(Tone::Muted).ring().into_any_element()),
+            Some(AgentTone::Trouble) => Some(StatusDot::new(Tone::Warning).into_any_element()),
             None => None,
         };
         let word_ink = match st.tone {
@@ -859,6 +860,7 @@ fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
         Some(AgentTone::Active) => (Tone::Success, false),
         Some(AgentTone::Waiting) => (Tone::Warning, false),
         Some(AgentTone::Left) => (Tone::Warning, true),
+        Some(AgentTone::Trouble) => (Tone::Warning, false),
         Some(AgentTone::Idle) | None => (Tone::Muted, true),
     }
 }
@@ -891,6 +893,7 @@ fn status_word(tone: Option<AgentTone>, frees: Option<String>, released: Option<
         Some(AgentTone::Active) => "Active".into(),
         Some(AgentTone::Waiting) => "Waiting for you".into(),
         Some(AgentTone::Idle) => "Idle".into(),
+        Some(AgentTone::Trouble) => "Needs a look".into(),
         Some(AgentTone::Left) => match frees {
             Some(at) => format!("Left · frees at {at}"),
             None => "Left".into(),

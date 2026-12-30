@@ -616,10 +616,16 @@ fn a_tunnel_test_says_how_it_ended_under_the_switch(cx: &mut TestAppContext) {
     });
     assert_eq!(line(cx, window, "tunnel-title").as_deref(), Some("The tunnel doesn’t work"));
     look(cx, window, |window, _| {
+        // Named for a screen reader, not by their placeholders.
+        assert_eq!(window.find("ssh-host").label(), Some("SSH host"));
+        assert_eq!(window.find("ssh-port").label(), Some("SSH port"));
         assert!(window.find("tunnel-answer").bounds().top() >= window.find("test-tunnel").bounds().bottom(), "under the switch and its button");
     });
     act(cx, window, |window, cx| window.click("hide-tunnel", cx));
     look(cx, window, |window, _| assert!(window.try_find("tunnel-answer").is_none()));
+    // What had the focus is gone; Esc still closes the form.
+    act(cx, window, |window, cx| window.press("escape", cx));
+    assert!(!look(cx, window, |window, cx| window.has_active_dialog(cx)), "Esc closes it");
 }
 
 fn copied(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {

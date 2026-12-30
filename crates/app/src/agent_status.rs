@@ -334,6 +334,9 @@ pub struct RunFacts {
     /// It completed with steps that didn't end done: its line is in the
     /// warning tone (Phase 18 QA, bug 5).
     pub ended_warns: bool,
+    /// How the ended run's chip looks when it isn't a success: in trouble,
+    /// or muted when it was stopped.
+    pub ended_chip: Option<AgentTone>,
 }
 
 /// Who ended a run, for its header line.
@@ -453,7 +456,7 @@ pub fn with_code_run(mut st: Status, run: &RunFacts, agent: &str, connection: &s
         st.detail = line.clone();
         // The chip keeps the short form ("You stopped code run c4").
         let short = line.split(" at ").next().unwrap_or(line).to_string();
-        st.chip = chip(AgentTone::Active, short);
+        st.chip = chip(run.ended_chip.unwrap_or(AgentTone::Active), short);
         st.pill = format!("{agent} · active on {connection}");
     }
     st
@@ -505,7 +508,7 @@ mod tests {
         f.left = Some(at(15, 0, 2));
         let s = status(&f, &HoldFacts::default(), "Shop", at(15, 0, 3));
         assert_eq!((s.tone, s.title.as_str()), (Some(AgentTone::Left), "Claude Code left"));
-        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: false, ended: Some((at(15, 0, 1), "Code run c4 completed".into())), ended_warns: false };
+        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: false, ended: Some((at(15, 0, 1), "Code run c4 completed".into())), ended_warns: false, ended_chip: None };
         assert_eq!(with_code_run(s, &run, "Qa30Bot", "Shop", at(15, 0, 3)).tone, Some(AgentTone::Left));
     }
 
@@ -514,7 +517,7 @@ mod tests {
     fn a_held_code_run_step_says_what_it_waits_for() {
         let f = facts(AgentState::Waiting("Waiting for you to close Preferences".into()), &[at(15, 0, 0)]);
         let base = status(&f, &HoldFacts { held: true, left: None }, "Shop", at(15, 0, 5));
-        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: true, ended: None, ended_warns: false };
+        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: true, ended: None, ended_warns: false, ended_chip: None };
         let s = with_code_run(base, &run, "Qa30Bot", "Shop", at(15, 0, 5));
         assert_eq!(s.tone, Some(AgentTone::Waiting));
         assert_eq!(s.chip.unwrap().text.as_ref(), "Waiting for you to close Preferences");
@@ -546,13 +549,19 @@ mod tests {
     #[test]
     fn a_code_run_header_names_the_agent_and_who_ended_it() {
         let base = status(&facts(AgentState::Idle, &[at(15, 0, 0)]), &HoldFacts { held: true, left: None }, "Shop", at(15, 0, 1));
-        let mut run = RunFacts { id: "c4".into(), reason: "Check sizes".into(), steps: 3, waiting: None, live: true, ended: None, ended_warns: false };
+        let mut run = RunFacts { id: "c4".into(), reason: "Check sizes".into(), steps: 3, waiting: None, live: true, ended: None, ended_warns: false, ended_chip: None };
         let s = with_code_run(base.clone(), &run, "RaviBot", "Shop", at(15, 0, 1));
         assert_eq!((s.title.as_str(), s.detail.as_str()), ("RaviBot is running code", "Step 3 · Check sizes"));
         run.live = false;
         run.ended = Some((at(15, 2, 0), run_end_line("c4", &RunEndBy::Completed, at(15, 2, 0), 3)));
         let s = with_code_run(base.clone(), &run, "RaviBot", "Shop", at(15, 2, 10));
         assert_eq!((s.title.as_str(), s.detail.as_str()), ("RaviBot is active", "Code run c4 completed at 15:02 · 3 steps"));
+        assert_eq!(s.chip.map(|c| c.tone), Some(AgentTone::Active));
+        // A run that didn't all succeed is never a success chip.
+        run.ended_chip = Some(AgentTone::Trouble);
+        let s = with_code_run(base.clone(), &run, "RaviBot", "Shop", at(15, 2, 10));
+        assert_eq!(s.chip.map(|c| c.tone), Some(AgentTone::Trouble));
+        run.ended_chip = None;
         assert_eq!(run_end_line("c12", &RunEndBy::You, at(15, 2, 0), 1), "You stopped code run c12 at 15:02 · 1 step ran");
         assert_eq!(run_end_line("c12", &RunEndBy::Agent("QaBot".into()), at(15, 2, 0), 14), "QaBot stopped code run c12 at 15:02 · 14 steps ran");
         // Board AG (AGL9): what failed is the line.
@@ -605,7 +614,7 @@ mod tests {
         assert!(s.chip.is_none() && s.tone.is_none());
         // QA Run 12 (defect 6): a code run that ended a moment ago never
         // makes a released connection's agent "Active" again.
-        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: false, ended: Some((at(15, 20, 50), "Code run c4 completed".into())), ended_warns: false };
+        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: false, ended: Some((at(15, 20, 50), "Code run c4 completed".into())), ended_warns: false, ended_chip: None };
         let s = with_code_run(s, &run, "Claude Code", "Local Postgres", at(15, 21, 0));
         assert!(s.tone.is_none(), "released: no live agent");
     }

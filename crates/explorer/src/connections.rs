@@ -1060,17 +1060,22 @@ impl ConnectionsPage {
         // Open's words, before the edge column; the state mark is the edge's.
         // A narrow panel keeps its room for the name.
         let narrow = self.narrow;
-        let right: Option<AnyElement> = match place {
-            Place::Open { tabs, current } if !narrow => Some(
-                h_flex()
-                    .flex_none()
-                    .gap_2()
-                    .text_xs()
-                    .when(current, |s| s.child(div().text_color(theme.link).child("this tab")))
-                    .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
-                    .into_any_element(),
-            ),
-            _ => None,
+        let right: Vec<AnyElement> = match place {
+            Place::Open { tabs, current } if !narrow => {
+                let word = |part: &str, color: Hsla, text: String| {
+                    div()
+                        .id(ElementId::Name(format!("connections-page-open-{part}-{id}").into()))
+                        .test_support()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(color)
+                        .child(text)
+                        .into_any_element()
+                };
+                let this = current.then(|| word("this", theme.link, "this tab".to_string()));
+                this.into_iter().chain([word("tabs", theme.muted_foreground, tabs_text(tabs))]).collect()
+            }
+            _ => Vec::new(),
         };
         // The right-edge column holds the state: the green dot of a live
         // session, else a warning (a mark, its words in the tooltip: the
@@ -1108,10 +1113,8 @@ impl ConnectionsPage {
             ),
             (None, None) => line,
         };
-        let line = match right {
-            Some(right) => line.trailing(right),
-            None => line,
-        };
+        // They give way to the name.
+        let line = right.into_iter().fold(line, |line, word| line.aside(word));
         // ⧉ at the row's right end when the same database and user is
         // saved twice with different safety (phase 15f, board 2a); its
         // words in the hover, in the accent colour.
@@ -1156,7 +1159,9 @@ impl ConnectionsPage {
         let line = match &waiting {
             Some(waiting) => {
                 let question = waiting.id;
-                line.summary(jnana_ui::system::Tone::Warning, jnana_connections::ssh_row_words(waiting)).trailing(
+                // The button stands on the second line: the name keeps the
+                // first one.
+                line.summary(jnana_ui::system::Tone::Warning, jnana_connections::ssh_row_words(waiting)).summary_action(
                     Button::new(SharedString::from(format!("{element_id}-answer")))
                         .outline()
                         .xsmall()

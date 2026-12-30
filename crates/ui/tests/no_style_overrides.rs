@@ -143,7 +143,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Band::sub_header", &["filled", "tone", "words", "child"]),
     ("Band::footer", &["filled", "tone", "words", "child"]),
     ("Caption::new", &[]),
-    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
+    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading", "aside", "summary_action"]),
     // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.
     ("MarkColumn::new", &[]),
     // Board "panel-marks": a left panel's line marked as its tab is.

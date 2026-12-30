@@ -517,8 +517,8 @@ impl ConnectionDialog {
                             h_flex()
                                 .gap_3()
                                 .items_start()
-                                .child(share(FormField::new("SSH host").child(Input::new(&i.ssh_host).id("ssh-host"))))
-                                .child(div().w(cv(96.)).flex_none().min_w_0().child(FormField::new("Port").child(Input::new(&i.ssh_port).id("ssh-port").font_family(mono.clone())))),
+                                .child(share(FormField::new("SSH host").child(Input::new(&i.ssh_host).id("ssh-host").aria_label("SSH host"))))
+                                .child(div().w(cv(96.)).flex_none().min_w_0().child(FormField::new("Port").child(Input::new(&i.ssh_port).id("ssh-port").aria_label("SSH port").font_family(mono.clone())))),
                         )
                         .child(
                             h_flex()

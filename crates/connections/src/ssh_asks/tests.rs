@@ -152,6 +152,53 @@ fn typing_is_never_taken_as_an_answer(cx: &mut TestAppContext) {
     act(cx, window, |window, cx| assert!(window.has_active_dialog(cx), "its button opens it"));
 }
 
+/// A tunnel's refusal is never answered with the database's password.
+#[gpui_kit::test]
+fn a_refused_tunnel_is_not_the_databases_password(cx: &mut TestAppContext) {
+    let (_, _) = open(cx, Vec::new());
+    let mut tunnelled = ConnectionProfile::new(Engine::Postgres);
+    tunnelled.ssh = Some(SshTunnel::new("bastion.example.com", "app"));
+    let direct = ConnectionProfile::new(Engine::Postgres);
+    let ids = [tunnelled.id, direct.id];
+    cx.update(|cx| {
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            s.insert_for_test(tunnelled, cx);
+            s.insert_for_test(direct, cx);
+        });
+    });
+    cx.run_until_parked();
+    let refused = |cx: &mut TestAppContext, id: Uuid, error: &str| {
+        cx.update(|cx| {
+            crate::ConnectionRegistry::global(cx).update(cx, |c, cx| c.fail_for_test(id, error, std::time::SystemTime::now(), cx));
+            crate::password_prompt::refused_by_tunnel(id, cx)
+        })
+    };
+    assert!(refused(cx, ids[0], "bastion.example.com refused the sign-in. Check the user and the key or password for this host."));
+    assert!(!refused(cx, ids[0], "password authentication failed for user \"app\""), "the database, through the tunnel");
+    assert!(!refused(cx, ids[1], "bastion.example.com refused the sign-in."), "no tunnel");
+}
+
+/// Only Esc and the buttons answer; a click beside the card leaves it. A
+/// field that hides nothing has no eye.
+#[gpui_kit::test]
+fn a_click_beside_the_card_leaves_it_and_only_a_hidden_field_has_an_eye(cx: &mut TestAppContext) {
+    let mut asked = code(7);
+    if let SshQuestion::ServerAsks { prompts, .. } = &mut asked.question {
+        prompts.push(SshPrompt { text: "Account:".into(), echo: true });
+    }
+    let (window, answers) = open(cx, vec![asked]);
+    act(cx, window, attend);
+    ready(cx);
+    act(cx, window, |window, _| {
+        assert!(window.within("ssh-answer-0").try_find("toggle-mask").is_some(), "the code is hidden");
+        assert!(window.within("ssh-answer-1").try_find("toggle-mask").is_none(), "nothing to show");
+    });
+    gpui_kit::VisualTestContext::from_window(window, cx).simulate_click(gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.)), Default::default());
+    cx.run_until_parked();
+    act(cx, window, |window, cx| assert!(window.has_active_dialog(cx)));
+    assert!(answers.borrow().is_empty(), "{:?}", answers.borrow());
+}
+
 /// Nothing typed is saved until a sign-in took it, and only into the saved
 /// hop with that host, port and user.
 #[gpui_kit::test]

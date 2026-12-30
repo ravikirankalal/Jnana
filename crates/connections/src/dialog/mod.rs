@@ -26,7 +26,7 @@ pub(crate) mod pickers;
 mod render;
 mod style;
 pub(crate) mod twin;
-mod tunnel;
+pub(crate) mod tunnel;
 #[cfg(test)]
 mod ui_tests;
 
