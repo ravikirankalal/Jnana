@@ -184,7 +184,7 @@ fn a_secret_is_saved_only_after_it_signed_in_and_only_to_its_own_server(cx: &mut
 }
 
 fn tunnel(host: &str) -> SshTunnel {
-    SshTunnel { host: host.into(), port: 22, port_given: false, user: "dana".into(), auth: SshAuth::Password, secret: String::new(), jumps: Vec::new() }
+    SshTunnel { host: host.into(), port: 22, port_given: Some(false), user: "dana".into(), auth: SshAuth::Password, secret: String::new(), jumps: Vec::new() }
 }
 
 /// A new server: the three answers, and ↵ agrees to nothing.

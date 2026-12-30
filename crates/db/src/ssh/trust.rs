@@ -42,7 +42,7 @@ pub(super) fn kind_words(key: &PublicKey) -> String {
             format!("ECDSA, {bits} bits")
         }
         Algorithm::Rsa { .. } => match key.key_data().rsa() {
-            Some(rsa) => format!("RSA, {} bits", rsa.n.as_positive_bytes().map_or(0, |n| n.len() * 8)),
+            Some(rsa) => format!("RSA, {} bits", rsa.n().as_positive_bytes().map_or(0, |n| n.len() * 8)),
             None => "RSA".into(),
         },
         other => other.to_string(),

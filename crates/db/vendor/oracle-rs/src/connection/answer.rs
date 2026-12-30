@@ -100,7 +100,6 @@ impl ConnectionInner {
                     Err(Error::FlushOutBinds) => {
                         self.send_flush_out_binds().await?;
                         want = payload.len() + 1;
-                        flag = false;
                     }
                     result => return Ok(Read::Answer(result)),
                 }

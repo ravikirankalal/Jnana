@@ -43,7 +43,8 @@ pub async fn test_tunnel_live(profile: &ConnectionProfile, on_change: impl FnMut
     let Some(ssh) = profile.ssh.clone() else { return false };
     let target = (profile.host.clone(), profile.port);
     let id = profile.id;
-    let run = run(&ssh, &Env::of_this_computer(), Some((&target.0, target.1)), id, on_change);
+    let env = Env::of_this_computer();
+    let run = run(&ssh, &env, Some((&target.0, target.1)), id, on_change);
     ask::for_profile(id, profile.display_name(), run).await
 }
 
