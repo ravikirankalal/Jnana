@@ -147,7 +147,18 @@ impl UserSession {
         announce: bool,
     ) -> Result<(), ConnectError> {
         use crate::OwnKind;
-        let _one_at_a_time = self.shared.reconnecting.lock().await;
+        // The one reconnecting may be asking a person, without a limit: a run
+        // is told so, as an open is, and is not sent later.
+        let waiting = crate::ssh::ask::unless_person_asked(self.shared.profile.id, self.shared.reconnecting.lock());
+        let _one_at_a_time = waiting.await.map_err(|words| {
+            ConnectError::new(
+                Stage::SignIn { user: self.profile().user.clone() },
+                crate::connect::ConnectErrorKind::WaitingForUser,
+                words,
+                "It waits for your answer in Jnana. Nothing ran.",
+                "",
+            )
+        })?;
         self.actor.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
         // One end for all of it: the lock above keeps every other session's
@@ -278,6 +289,9 @@ impl UserSession {
                 format!("The connection to {name} was closed. Your last statement did not run; run it again.")
             }
             Ok(()) => format!("Reconnected to {name}. Your last statement did not run; run it again."),
+            Err(e) if e.kind == crate::connect::ConnectErrorKind::WaitingForUser => {
+                format!("{SESSION_LOST}\n{}. {} Run it again once you have answered.", e.title, e.hint)
+            }
             Err(e) => format!("{SESSION_LOST}\nReconnecting failed: {e}"),
         }
     }

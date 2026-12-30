@@ -30,7 +30,7 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
         "Forwarding forbidden" => (format!("{host} doesn’t allow forwarding."), "Its administrator sets what it forwards to (sshd_config)."),
         "Host key not recorded" => (format!("The host key of {host} isn’t recorded."), "Connect once with ssh to record it."),
         "Password expired" => (format!("{host} refused the sign-in."), "The password has expired."),
-        "Password refused" | "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Wrong passphrase" => {
+        "Password refused" | "Password or code refused" | "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Wrong passphrase" => {
             (format!("{host} refused the sign-in."), "Check the user and the key or password for this host.")
         }
         "Waits for you" => (format!("{host} waits for your answer."), "Only you can give it, in Jnana."),
@@ -87,6 +87,8 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "No shared algorithm"
     } else if has("doesn’t take") {
         "Sign-in not offered"
+    } else if has("didn’t accept the password or the code") {
+        "Password or code refused"
     } else if has("refused the password") || has("refused that password") || has("didn’t answer the password") {
         "Password refused"
     } else if has("refused the key") || has("refused every key") {

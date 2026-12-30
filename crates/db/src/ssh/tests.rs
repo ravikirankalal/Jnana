@@ -454,7 +454,7 @@ fn a_new_server_is_asked_about_before_anything_is_sent() {
         assert!(!home.0.join(".ssh/known_hosts").exists());
         let waiting = ssh_waiting().into_iter().find(|w| w.profile == id).expect("it waits");
         assert!(!waiting.live);
-        assert_eq!(waiting.words(), "127.0.0.1 is new");
+        assert_eq!(waiting.words(), format!("127.0.0.1:{port} is new"));
         dismiss_ssh(waiting.id);
 
         // Cancel: nothing sent.
@@ -913,6 +913,146 @@ fn an_answer_after_the_server_hung_up_is_sent_on_a_new_connection() {
         let said = tokio::time::timeout(Duration::from_secs(30), both).await.expect("asked once");
         assert_eq!(said, None);
         assert_eq!(sent.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// A code after the password: a wrong one says nothing of the saved
+/// password, which goes again the next time.
+#[test]
+fn a_wrong_code_does_not_hold_the_saved_password_back() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { then_prompt: true, prompt: Some(("Verification code:", false)), ..TestServer::default() };
+        let sent = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+        for attempt in 1..=2 {
+            let id = Uuid::new_v4();
+            let (said, ()) = tokio::join!(
+                ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+                answering(id, |_| SshAnswer::Texts(vec![SshSecret::new("000000")]))
+            );
+            let said = said.expect("a wrong code");
+            assert!(said.contains("didn’t accept the password or the code"), "{said}");
+            assert_eq!(ssh_reason(&said), "Password or code refused");
+            assert_eq!(sent.load(Ordering::SeqCst), attempt);
+        }
+    });
+}
+
+/// Who nobody pressed for is told what a person is being asked, not kept
+/// waiting; the person's own connect waits its turn.
+#[test]
+fn a_run_behind_a_question_is_told() {
+    run(async {
+        let home = Home::new();
+        let env = asking_env(&home);
+        let ssh = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "pw");
+        let id = Uuid::new_v4();
+        let meanwhile = async {
+            let told = ask::unless_person_asked(id, std::future::pending::<()>()).await;
+            assert!(told.expect_err("asked").ends_with("is new"));
+            let waits = by_person(ask::unless_person_asked(id, std::future::pending::<()>()));
+            assert!(tokio::time::timeout(Duration::from_millis(200), waits).await.is_err());
+            answering(id, |_| SshAnswer::Once).await;
+        };
+        let (said, ()) = tokio::join!(ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))), meanwhile);
+        assert_eq!(said, None);
+    });
+}
+
+/// The library reads nothing while the server's own question waits; the
+/// server giving up is seen all the same.
+#[test]
+fn a_server_that_gives_up_during_its_own_question_is_noticed() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+        config.methods = only(&[MethodKind::KeyboardInteractive]);
+        config.inactivity_timeout = Some(Duration::from_secs(2));
+        let port = serve("127.0.0.1", config, TestServer { prompt: Some(("Verification code:", false)), ..TestServer::default() }).await;
+        let ssh = tunnel(port, SshAuth::Password, "");
+        let id = Uuid::new_v4();
+        let connect = ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
+        let said = tokio::time::timeout(Duration::from_secs(20), connect).await.expect("noticed").expect("gave up");
+        assert!(said.contains("stopped waiting for your answer"), "{said}");
+        let left = ssh_waiting().into_iter().find(|w| w.profile == id).expect("the card says so");
+        assert!(left.stopped && !left.live);
+        dismiss_ssh(left.id);
+    });
+}
+
+/// A key only `~/.ssh/config` names, the agent chosen: its passphrase is
+/// asked for, as ssh asks.
+#[test]
+fn a_locked_key_the_config_names_is_asked_about() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        home.write("locked", KEY_ENCRYPTED);
+        home.write(".ssh/config", "Host 127.0.0.1\n  IdentityAgent none\n  IdentityFile ~/locked\n");
+        let port = ssh_server(taking(public(KEY_ENCRYPTED, Some("hunter42")))).await;
+        let ssh = tunnel(port, SshAuth::Agent, "");
+        let said = refused(&ssh, &env).await.expect("nobody there");
+        assert_eq!(ssh_reason(&said), "Waits for you", "{said}");
+        let id = Uuid::new_v4();
+        let answers = async {
+            for (typed, wrong_before) in [("nope", false), ("hunter42", true)] {
+                answering(id, |question| {
+                    let SshQuestion::Passphrase { again, save_hop: None, .. } = question else { panic!("{question:?}") };
+                    assert_eq!(*again, wrong_before);
+                    SshAnswer::Texts(vec![SshSecret::new(typed)])
+                })
+                .await;
+            }
+        };
+        let (said, ()) = tokio::join!(ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))), answers);
+        assert_eq!(said, None);
+    });
+}
+
+/// A server with prompts only: asked in its own words, with the agent chosen
+/// as with a password that isn't saved.
+#[test]
+fn a_servers_own_prompts_are_shown_whatever_was_chosen() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let mut config = server_config(vec![new_key(Algorithm::Ed25519)]);
+        config.methods = only(&[MethodKind::KeyboardInteractive]);
+        let port = serve("127.0.0.1", config, TestServer { prompt: Some(("Duo passcode:", false)), ..TestServer::default() }).await;
+        for auth in [SshAuth::Agent, SshAuth::Password] {
+            let ssh = tunnel(port, auth, "");
+            let id = Uuid::new_v4();
+            let (said, ()) = tokio::join!(
+                ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+                answering(id, |question| {
+                    assert!(matches!(question, SshQuestion::ServerAsks { .. }), "{question:?}");
+                    SshAnswer::Texts(vec![SshSecret::new("pw")])
+                })
+            );
+            assert_eq!(said, None);
+        }
+    });
+}
+
+/// Asked again with nothing changed: the same question, so that the card a
+/// person has open still answers it.
+#[test]
+fn a_retry_keeps_the_waiting_question() {
+    run(async {
+        let home = Home::new();
+        let env = asking_env(&home);
+        let ssh = tunnel(ssh_server(TestServer::default()).await, SshAuth::Password, "pw");
+        let id = Uuid::new_v4();
+        let waiting = || ssh_waiting().into_iter().filter(|w| w.profile == id).map(|w| w.id).collect::<Vec<_>>();
+        ask::for_profile(id, "Shop".into(), refused(&ssh, &env)).await.expect("waits");
+        let first = waiting();
+        assert_eq!(first.len(), 1);
+        ask::for_profile(id, "Shop".into(), refused(&ssh, &env)).await.expect("waits");
+        assert_eq!(waiting(), first);
+        assert_eq!(answer_ssh(first[0], SshAnswer::Once), Ok(SshAnswered::ConnectAgain));
     });
 }
 

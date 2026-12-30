@@ -730,6 +730,7 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
         }
         ConnectErrorKind::TunnelFailed { .. } if detail == "Key refused" => "Check the user and the key for this host.".to_string(),
         ConnectErrorKind::TunnelFailed { .. } if detail == "Password refused" => "Check the user and the password for this host.".to_string(),
+        ConnectErrorKind::TunnelFailed { .. } if detail == "Password or code refused" => "Check the password, and give a new code.".to_string(),
         // Jnana's own reasons at Reach (a TNS alias): the title holds them.
         ConnectErrorKind::Other if matches!(e.stage, Stage::Reach { .. }) => format!("{title} {}", e.hint),
         _ => e.hint.clone(),

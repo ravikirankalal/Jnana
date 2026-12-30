@@ -332,6 +332,17 @@ pub(super) fn run(command: &str) -> Result<(Through, Heard), String> {
     }
     #[cfg(unix)]
     spawn.process_group(0);
+    // Also gone when Jnana is killed and can't end it (one that reads its
+    // input would notice by itself). The signal follows the spawning thread:
+    // the runtime's, which last as long as Jnana.
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl is async-signal-safe and touches only the child.
+    unsafe {
+        spawn.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+            Ok(())
+        });
+    }
     let program = ask::shown(&name(command), 80);
     let mut child = spawn.spawn().map_err(|e| format!("The program {program} couldn’t be started: {e}"))?;
     let group: Group = Arc::new(Mutex::new(child.id().and_then(|id| i32::try_from(id).ok())));

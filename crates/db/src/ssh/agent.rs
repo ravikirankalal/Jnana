@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 
 use super::auth::Step;
 use super::route::Hop;
-use super::{Client, keys};
+use super::{Client, keys, ssh_reason};
 
 /// The files ssh tries by itself.
 const DEFAULT_KEYS: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
@@ -83,7 +83,26 @@ fn nothing(why: Option<String>, held: bool, notes: &[String]) -> String {
     message
 }
 
-async fn offer_file(handle: &mut Handle<Client>, user: &str, path: &std::path::Path, key: PrivateKey) -> Result<Step, russh::Error> {
+/// The keys the SSH config names that want their passphrase and weren't
+/// offered by an agent: for the person to open, after everything else.
+pub(super) async fn locked(hop: &Hop) -> Vec<std::path::PathBuf> {
+    let held = held(hop).await;
+    let in_agent = |path: &std::path::Path| {
+        public_of(path).is_some_and(|key| held.contains(&key.fingerprint(russh::keys::ssh_key::HashAlg::Sha256).to_string()))
+    };
+    hop.identity_files
+        .iter()
+        .filter(|path| keys::load(path, None).is_err_and(|e| ssh_reason(&e) == "Key needs a passphrase") && !in_agent(path))
+        .cloned()
+        .collect()
+}
+
+pub(super) async fn offer_file(
+    handle: &mut Handle<Client>,
+    user: &str,
+    path: &std::path::Path,
+    key: PrivateKey,
+) -> Result<Step, russh::Error> {
     let key = Arc::new(key);
     if let Some(certificate) = keys::certificate_beside(path) {
         let step = Step::from(handle.authenticate_openssh_cert(user, key.clone(), certificate).await?);

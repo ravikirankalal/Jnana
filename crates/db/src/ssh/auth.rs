@@ -5,18 +5,20 @@
 //! ([`super::keys`]), the host's key ([`super::known_hosts`]), connecting
 //! again after a server stopped waiting ([`super`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::PrivateKeyWithHashAlg;
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
 use russh::{MethodKind, MethodSet};
+use tokio::io::AsyncRead;
 
 use super::route::Hop;
 use super::ask::{self, SshAnswer, SshPrompt, SshQuestion, SshSecret};
+use super::watched::Watch;
 use super::{Client, SshAuth, agent, asked_of, keys, ssh_reason};
 
 /// The most of a server's words shown, and of one prompt.
@@ -79,6 +81,9 @@ pub(super) struct Typed {
     /// The server closed the connection while the person was answering:
     /// nothing was sent on it.
     pub hung_up: bool,
+    /// Passphrases typed for keys the SSH config names, kept for another
+    /// connection of this attempt and never saved.
+    pub unlocked: Vec<(PathBuf, SshSecret)>,
 }
 
 /// Why nothing can be sent when a secret is to be asked for: a passphrase the
@@ -87,7 +92,8 @@ pub(super) fn needs_secret(hop: &Hop) -> bool {
     match &hop.auth {
         SshAuth::Password => hop.secret.is_empty(),
         SshAuth::KeyFile(path) => locked(path, &hop.secret),
-        SshAuth::Agent => false,
+        // One the config names may be asked for.
+        SshAuth::Agent => hop.identity_files.iter().any(|path| hop.unlocked.iter().all(|(p, _)| p != path) && locked(path, "")),
     }
 }
 
@@ -98,10 +104,10 @@ fn locked(path: &Path, secret: &str) -> bool {
     keys::load(path, passphrase).is_err_and(|e| matches!(ssh_reason(&e), "Key needs a passphrase" | "Wrong passphrase"))
 }
 
-/// Asks for one of Jnana's own secrets and takes it into `hop`. The question
-/// stays up though the server stops waiting: what is typed goes to the next
-/// connection ([`Typed::hung_up`]).
-async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Result<(), String> {
+/// Asks for one of Jnana's own secrets; `true` with it: save it once it has
+/// signed in. The question stays up though the server stops waiting: what is
+/// typed goes to the next connection ([`Typed::hung_up`]).
+async fn ask_own(question: SshQuestion) -> Result<(SshSecret, bool), String> {
     let (told, host) = (question.told(), question.server().host.clone());
     let one = |texts: Vec<SshSecret>, keep| texts.into_iter().next().map(|text| (text, keep));
     let answer = match ask::ask(question, None, std::future::pending()).await {
@@ -110,23 +116,81 @@ async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Resu
         ask::Reply::Waits => return Err(told),
         _ => None,
     };
-    let (secret, keep) = answer.ok_or_else(|| format!("Signing in to {host} was cancelled."))?;
+    answer.ok_or_else(|| format!("Signing in to {host} was cancelled."))
+}
+
+/// [`ask_own`] for the hop's own password or passphrase, taken into it.
+async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Result<(), String> {
+    let (secret, keep) = ask_own(question).await?;
     hop.secret = secret.expose().to_string();
-    *typed.lock() = Typed { secret: Some(secret), keep, hung_up: false };
+    let mut typed = typed.lock();
+    (typed.secret, typed.keep) = (Some(secret), keep);
     Ok(())
 }
 
-/// Before what was typed is sent: not on a connection the server has closed,
-/// and not what it has refused already.
-async fn may_send(handle: &Handle<Client>, hop: &Hop, typed: &Mutex<Typed>) -> Result<(), String> {
+/// Nothing is sent on a connection the server has closed.
+fn still_there(handle: &Handle<Client>, hop: &Hop, typed: &Mutex<Typed>) -> Result<(), String> {
     if handle.is_closed() {
         typed.lock().hung_up = true;
         return Err(format!("{} stopped waiting for your answer.", hop.shown));
     }
+    Ok(())
+}
+
+/// Before the hop's typed secret is sent: the server is still there, and
+/// hasn't refused it already.
+async fn may_send(handle: &Handle<Client>, hop: &Hop, typed: &Mutex<Typed>) -> Result<(), String> {
+    still_there(handle, hop, typed)?;
     match super::sent_to(hop).await.refused_before() {
         Some(words) => Err(words),
         None => Ok(()),
     }
+}
+
+/// The key in `path`, which the SSH config names and wants its passphrase,
+/// asked for now that it is about to be offered.
+async fn unlock(handle: &Handle<Client>, hop: &Hop, path: &Path, typed: &Mutex<Typed>) -> Result<PrivateKey, String> {
+    if let Some((_, secret)) = hop.unlocked.iter().find(|(p, _)| p == path) {
+        return keys::load(path, Some(secret.expose()));
+    }
+    let mut again = false;
+    loop {
+        // Nothing to save it in: the form has no field for this key.
+        let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.to_path_buf(), save_hop: None, again };
+        let (secret, _) = ask_own(question).await?;
+        match keys::load(path, Some(secret.expose())) {
+            Ok(key) => {
+                typed.lock().unlocked.push((path.to_path_buf(), secret));
+                still_there(handle, hop, typed)?;
+                return Ok(key);
+            }
+            Err(e) if ssh_reason(&e) == "Wrong passphrase" => again = true,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// What offering keys came to, with what was offered; or why no key could be.
+type Offered = Result<(Step, &'static str), String>;
+
+/// Offers the keys the agent and the files have, then those the SSH config
+/// names that need their passphrase. An error of its own ends the sign-in:
+/// the passphrase was not given.
+async fn keys_offered(handle: &mut Handle<Client>, hop: &Hop, waiting: &AtomicBool, typed: &Mutex<Typed>) -> Result<Offered, String> {
+    let mut offered = agent::offer(handle, hop, waiting).await;
+    if matches!(offered, Ok((Step::Done | Step::Partial(_), _))) || handle.is_closed() {
+        return Ok(offered);
+    }
+    for path in agent::locked(hop).await {
+        let key = unlock(handle, hop, &path, typed).await?;
+        let step = agent::offer_file(handle, &hop.user, &path, key).await.map_err(|e| e.to_string())?;
+        let done = !matches!(step, Step::Refused(_));
+        offered = Ok((step, "every key file"));
+        if done {
+            break;
+        }
+    }
+    Ok(offered)
 }
 
 /// Where the typed secret of a hop goes when it is to be saved.
@@ -150,11 +214,12 @@ pub(super) fn expired(shown: &str) -> String {
 }
 
 /// `waiting` is set while the SSH agent may be asking to use a key.
-pub(super) async fn sign_in(
+pub(super) async fn sign_in<S: AsyncRead + Unpin>(
     handle: &mut Handle<Client>,
     hop: &Hop,
     waiting: &AtomicBool,
     typed_here: &Mutex<Typed>,
+    watch: &Watch<S>,
 ) -> Result<(), String> {
     let mut hop = hop.clone();
     let shown = &hop.shown.clone();
@@ -169,6 +234,12 @@ pub(super) async fn sign_in(
     let by_password = matches!(hop.auth, SshAuth::Password);
     let mut used: Vec<With> = Vec::new();
     let mut accepted: Option<&str> = None;
+    // The person has answered the server's own questions: a refusal from
+    // here on says nothing of the saved secret.
+    let mut answered = false;
+    // Why the keys alone didn't do, while the server's prompts are tried.
+    let mut keys_said: Option<String> = None;
+    let by_agent = matches!(hop.auth, SshAuth::Agent);
     let not_offered = |what: &str, takes: &MethodSet| format!("{shown} doesn’t take {what} for {user}: it accepts {}.", words(takes));
     // No server asks for more steps than these.
     for _ in 0..4 {
@@ -186,6 +257,15 @@ pub(super) async fn sign_in(
                 With::Keys
             }
             (None, SshAuth::Password) => With::Password,
+            // With the agent, as ssh: the server's prompts after the keys,
+            // or in their place.
+            (None, SshAuth::Agent)
+                if offered(MethodKind::KeyboardInteractive)
+                    && !used.contains(&With::Interactive)
+                    && (used.contains(&With::Keys) || !offered(MethodKind::PublicKey)) =>
+            {
+                With::Interactive
+            }
             (None, _) if !offered(MethodKind::PublicKey) => return Err(not_offered("keys", &left)),
             (None, SshAuth::KeyFile(_)) => With::KeyFile,
             (None, SshAuth::Agent) => With::Keys,
@@ -224,15 +304,20 @@ pub(super) async fn sign_in(
                 handle.authenticate_password(user.clone(), answer).await.map_err(|e| e.to_string())?.into()
             }
             // A saved password is sent once: not again as an answer.
-            With::Interactive => interactive(handle, &mut hop, answers_prompt, typed_here).await?,
+            With::Interactive => interactive(handle, &mut hop, answers_prompt, typed_here, watch, &mut answered).await?,
             With::KeyFile => key_file(handle, &mut hop, typed_here).await?,
-            With::Keys => match agent::offer(handle, &hop, waiting).await {
+            With::Keys => match keys_offered(handle, &hop, waiting, typed_here).await? {
                 Ok((step, offered)) => {
                     tried = offered;
                     step
                 }
                 // No key to offer a server that was to take a password.
                 Err(_) if key_first => return Err(not_offered("passwords", &left)),
+                // Nor one that has prompts of its own as well.
+                Err(e) if by_agent && accepted.is_none() && left.contains(&MethodKind::KeyboardInteractive) && !handle.is_closed() => {
+                    keys_said = Some(e);
+                    continue;
+                }
                 Err(e) => return Err(e),
             },
         };
@@ -252,7 +337,20 @@ pub(super) async fn sign_in(
                 left = more;
             }
             Step::Refused(_) if key_first => return Err(not_offered("passwords", &left)),
+            Step::Refused(_) if answered => return Err(format!("{shown} didn’t accept the password or the code for {user}.")),
+            Step::Refused(more)
+                if with == With::Keys && by_agent && accepted.is_none() && more.contains(&MethodKind::KeyboardInteractive) =>
+            {
+                keys_said = Some(format!("{shown} refused {what} for {user}. It accepts: {}.", words(&more)));
+                left = more;
+            }
             Step::Refused(more) => {
+                // Refused without a question: what the keys came to stands.
+                if with == With::Interactive
+                    && let Some(said) = keys_said.take()
+                {
+                    return Err(said);
+                }
                 let first = accepted.map(|a| format!("accepted {a}, then ")).unwrap_or_default();
                 let takes = if matches!(with, With::KeyFile | With::Keys) && !more.is_empty() {
                     format!(" It accepts: {}.", words(&more))
@@ -316,7 +414,14 @@ fn asks_password(prompt: &str) -> bool {
 /// keyboard-interactive: with `by_password`, the password for a single
 /// password prompt (asked for first when it isn't saved); anything else is
 /// asked of the person, in the server's words.
-async fn interactive(handle: &mut Handle<Client>, hop: &mut Hop, by_password: bool, typed_here: &Mutex<Typed>) -> Result<Step, String> {
+async fn interactive<S: AsyncRead + Unpin>(
+    handle: &mut Handle<Client>,
+    hop: &mut Hop,
+    by_password: bool,
+    typed_here: &Mutex<Typed>,
+    watch: &Watch<S>,
+    person_answered: &mut bool,
+) -> Result<Step, String> {
     let shown = &hop.shown.clone();
     let mut reply =
         handle.authenticate_keyboard_interactive_start(hop.user.clone(), None::<String>).await.map_err(|e| e.to_string())?;
@@ -370,8 +475,11 @@ async fn interactive(handle: &mut Handle<Client>, hop: &mut Hop, by_password: bo
                         };
                         last = Some(texts);
                         let told = question.told();
-                        let reply = ask::ask(question, None, hung_up(handle)).await;
-                        self::typed(reply, shown, told)?
+                        // The library doesn't read while this waits.
+                        let reply = ask::ask(question, None, watch.closed()).await;
+                        let texts = self::typed(reply, shown, told)?;
+                        *person_answered = true;
+                        texts
                     }
                 }
             }

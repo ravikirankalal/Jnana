@@ -5,7 +5,7 @@
 //! [`config`] (that file), [`known_hosts`] (host keys), [`auth`] (signing
 //! in), [`agent`] (the agent's keys and ssh's own), [`keys`] (key files),
 //! [`tokens`] (paths as the config writes them), [`reason`] (a failure in a
-//! few words).
+//! few words), [`watched`] (seeing a server close while it isn't read).
 //! Not here: what the dialog shows of any of it (`jnana-connections`).
 
 mod agent;
@@ -14,6 +14,7 @@ mod auth;
 mod program;
 mod steps;
 mod trust;
+mod watched;
 pub(crate) mod config;
 mod keys;
 mod known_hosts;
@@ -465,11 +466,12 @@ where
         refused: refused.clone(),
         unknown: unknown.clone(),
     };
+    let (stream, watch) = watched::watch(stream);
     let mut handle = match client::connect_stream(config(preferred), stream, client).await {
         Ok(h) => h,
         Err(e) => return Err(refused.lock().take().unwrap_or_else(|| handshake_error(&hop.shown, e))),
     };
-    if let Err(e) = auth::sign_in(&mut handle, hop, waiting, typed).await {
+    if let Err(e) = auth::sign_in(&mut handle, hop, waiting, typed, &watch).await {
         // A server that ends the connection says why, just after.
         for _ in 0..20 {
             if parting.lock().is_some() {
@@ -797,6 +799,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
             hop.secret = secret.expose().to_string();
             keep = typed.keep;
         }
+        hop.unlocked.extend(typed.unlocked);
         if typed.hung_up && !again && outcome.is_err() {
             again = true;
             continue;

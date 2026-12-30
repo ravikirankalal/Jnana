@@ -241,7 +241,7 @@ impl SshCard {
                     .fact("Server", format!("{}, port {}", server.host, server.port))
                     .fact("Reached", server.reached.clone())
                     .fact("Key", key_type.clone());
-                dialog(format!("Do you trust {}?", server.host))
+                dialog(format!("Do you trust {}?", server.named()))
                     .line("Jnana connects to this SSH server for the first time.")
                     .line(ID_CARD)
                     .shows(facts)

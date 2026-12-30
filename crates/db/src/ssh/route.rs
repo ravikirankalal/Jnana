@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::config::{HostConfig, SshConfig, expand, parse_jump};
 use super::known_hosts::KnownHosts;
 use super::tokens::{Tokens, expand_path};
-use super::{Env, SshAuth, SshHop, SshTunnel};
+use super::{Env, SshAuth, SshHop, SshSecret, SshTunnel};
 
 /// How many jumps a config may chain before it is taken for a circle.
 const MAX_JUMPS: usize = 8;
@@ -24,6 +24,8 @@ pub(super) struct Hop {
     pub user: String,
     pub auth: SshAuth,
     pub secret: String,
+    /// Passphrases typed for the config's keys while this hop is reached.
+    pub unlocked: Vec<(PathBuf, SshSecret)>,
     pub identity_files: Vec<PathBuf>,
     pub identities_only: bool,
     /// The agents' sockets, the one to try first first.
@@ -309,6 +311,7 @@ fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: 
         user: user.clone(),
         auth,
         secret: hop.secret.clone(),
+        unlocked: Vec::new(),
         declared,
         added,
     };

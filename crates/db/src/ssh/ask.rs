@@ -92,6 +92,14 @@ pub enum SshQuestion {
     },
 }
 
+impl SshServer {
+    /// The host as a sentence names it: with the port when it isn't 22, since
+    /// several servers can be one address.
+    pub fn named(&self) -> String {
+        if self.port == 22 { self.host.clone() } else { crate::connect::host_port(&self.host, self.port) }
+    }
+}
+
 /// A typed secret: never printed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SshSecret(String);
@@ -147,7 +155,7 @@ impl SshWaiting {
     /// The few words of the header, a row and a strip.
     pub fn words(&self) -> String {
         if self.stopped {
-            return format!("{} stopped waiting for your answer", self.question.server().host);
+            return format!("{} stopped waiting for your answer", self.question.server().named());
         }
         self.question.words()
     }
@@ -165,7 +173,7 @@ impl SshQuestion {
     }
 
     pub fn words(&self) -> String {
-        let host = &self.server().host;
+        let host = &self.server().named();
         match self {
             Self::NewServer { .. } => format!("{host} is new"),
             Self::ServerAsks { prompts, .. } if prompts.iter().any(|p| p.text.to_lowercase().contains("code")) => {
@@ -180,7 +188,7 @@ impl SshQuestion {
 
     /// What a connect nobody pressed, an agent's included, is told.
     pub fn told(&self) -> String {
-        let host = &self.server().host;
+        let host = &self.server().named();
         let what = match self {
             Self::NewServer { .. } => {
                 format!("{host} is an SSH server Jnana has not met before. Only the user can say, in Jnana, whether to trust it.")
@@ -399,6 +407,20 @@ pub(crate) async fn waits_for_person(profile: Uuid) -> String {
     }
 }
 
+/// `free`, unless a person is being asked about `profile`: then what is
+/// asked, so that who nobody pressed for is told rather than kept waiting.
+/// What a person pressed for waits.
+pub(crate) async fn unless_person_asked<F: Future>(profile: Uuid, free: F) -> Result<F::Output, String> {
+    if scope().mode == Mode::Person {
+        return Ok(free.await);
+    }
+    tokio::select! {
+        biased;
+        got = free => Ok(got),
+        words = waits_for_person(profile) => Err(words),
+    }
+}
+
 /// Whether a person is being asked something for what runs here.
 pub(crate) fn asking() -> bool {
     SCOPE.try_with(|s| s.asking.load(Ordering::SeqCst) > 0).unwrap_or(false)
@@ -485,9 +507,20 @@ fn add(question: SshQuestion, scope: &Scope, reply: Option<oneshot::Sender<SshAn
     let id = {
         let mut desk = DESK.lock();
         let (profile, connection) = scope.profile.clone();
+        // Asked again with nothing changed and nobody holding a server open:
+        // the same question, so that a card already open stays good.
+        if reply.is_none()
+            && let Some(same) = desk
+                .waiting
+                .iter_mut()
+                .find(|e| e.reply.is_none() && !e.info.stopped && e.info.profile == profile && e.info.question == question)
+        {
+            same.keep = keep;
+            return same.info.id;
+        }
         // One question a connection and server at a time.
         desk.waiting.retain(|e| {
-            e.reply.is_some() || e.info.profile != profile || e.info.question.server().host != question.server().host
+            e.reply.is_some() || e.info.profile != profile || e.info.question.server().named() != question.server().named()
         });
         desk.next += 1;
         let id = desk.next;

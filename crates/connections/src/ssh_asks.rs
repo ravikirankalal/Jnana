@@ -240,7 +240,7 @@ pub fn button_words(waiting: &SshWaiting) -> &'static str {
 /// The line of a row in a list of connections.
 pub fn row_words(waiting: &SshWaiting) -> String {
     match &waiting.question {
-        SshQuestion::NewServer { server, .. } if !waiting.stopped => format!("{} is new: do you trust it?", server.host),
+        SshQuestion::NewServer { server, .. } if !waiting.stopped => format!("{} is new: do you trust it?", server.named()),
         _ => waiting.words(),
     }
 }
