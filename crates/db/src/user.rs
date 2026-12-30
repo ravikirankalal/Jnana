@@ -1405,6 +1405,14 @@ impl UserSession {
         // EXPLAIN ANALYZE of a write ran it: its rows are the plan's lines,
         // not rows changed, and how many changed isn't told.
         let explained = class == StatementClass::Write && matches!(sql::first_keyword(&statement).as_str(), "EXPLAIN" | "ANALYZE");
+        // Whether the person's statement may have left a change behind: a
+        // write, one the server or the program's result says wrote (a
+        // function behind a SELECT), or a CALL or block that failed part-way.
+        // When unsure it is the person's.
+        let may_have_written = (!failed && matches!(class, StatementClass::Write | StatementClass::Ddl))
+            || matches!(server, Some(session::ServerTxn::Open { wrote: true }))
+            || changed == Some(program::Changed::Uncounted)
+            || (failed && safety::runs_a_program(stmt, engine));
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -1426,11 +1434,7 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
-        if !failed
-            && origin == Origin::User
-            && matches!(class, StatementClass::Write | StatementClass::Ddl)
-            && self.history_agent().is_none()
-        {
+        if may_have_written && origin == Origin::User && self.history_agent().is_none() {
             let open = self.snapshot().txn.map(|t| t.id);
             if open.is_some() {
                 *self.persons_txn.lock() = open;

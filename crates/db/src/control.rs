@@ -168,7 +168,7 @@ impl CancelError {
         }
         if let CancelError::TooSoon { key, .. } = self {
             let press = key.unwrap_or(press);
-            return format!("Nothing was closed: that press didn’t count. Press {press} once more, on its own.");
+            return format!("Nothing was closed: that press didn’t count. Wait a moment, then press {press} once more.");
         }
         let (said, costs) = match self {
             CancelError::Refused { why, costs } => (cannot(why), costs),

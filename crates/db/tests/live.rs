@@ -4954,6 +4954,49 @@ fn live_mariadb_compound_statements_and_delimiter() {
     });
 }
 
+/// What the person may have written is theirs to keep, also when no write
+/// was counted: a function behind a SELECT, and a CALL that fails part-way.
+#[test]
+fn live_a_hidden_or_half_done_write_of_the_persons_counts_as_their_change() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Postgres).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_theirs").await;
+        done(&conn, "CREATE TABLE jnana_theirs (id int)").await;
+        done(&conn, "CREATE OR REPLACE FUNCTION jnana_theirs_f() RETURNS int LANGUAGE sql AS 'INSERT INTO jnana_theirs VALUES (1) RETURNING 1'").await;
+        commit_open(&conn).await;
+        script(&conn, "BEGIN", 10).await;
+        assert!(!conn.sessions()[0].persons_change_open(), "nothing written yet");
+        script(&conn, "SELECT jnana_theirs_f()", 10).await;
+        assert!(conn.sessions()[0].persons_change_open(), "the function wrote");
+        let t = conn.snapshot().txn.expect("open").id;
+        step("roll back", conn.rollback(t)).await.expect("rollback");
+        done(&conn, "DROP FUNCTION jnana_theirs_f()").await;
+        done(&conn, "DROP TABLE jnana_theirs").await;
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_theirs_half").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_theirs").await;
+        done(&conn, "CREATE TABLE jnana_theirs (id int)").await;
+        done(&conn, "CREATE PROCEDURE jnana_theirs_half() BEGIN INSERT INTO jnana_theirs VALUES (1); SIGNAL SQLSTATE '45000'; END").await;
+        commit_open(&conn).await;
+        script(&conn, "START TRANSACTION", 10).await;
+        let got = script(&conn, "CALL jnana_theirs_half()", 10).await;
+        assert!(matches!(got[0].outcome, Outcome::Error(_)), "{got:?}");
+        assert!(conn.sessions()[0].persons_change_open(), "its insert is in the transaction");
+        let t = conn.snapshot().txn.expect("open").id;
+        step("roll back", conn.rollback(t)).await.expect("rollback");
+        done(&conn, "DROP PROCEDURE jnana_theirs_half").await;
+        done(&conn, "DROP TABLE jnana_theirs").await;
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+    });
+}
+
 #[test]
 fn live_lock_waits_name_the_blocker() {
     if !enabled() {

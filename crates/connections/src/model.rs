@@ -834,6 +834,12 @@ impl ConnectionRegistry {
         self.projection.connection(id).is_some_and(|c| c.sessions.values().any(|(s, _)| s.as_ref().is_some_and(|s| s.txn.is_some())))
     }
 
+    /// Whether any session of the connection is running a statement, with a
+    /// transaction or without one.
+    pub fn any_running(&self, id: Uuid) -> bool {
+        self.projection.connection(id).is_some_and(|c| c.sessions.values().any(|(s, _)| s.as_ref().is_some_and(|s| s.running.is_some())))
+    }
+
     /// A session's server details (pid / thread / SID,serial), as opened.
     pub fn server_info(&self, key: SessionKey) -> Option<&ServerInfo> {
         self.projection.info(key)

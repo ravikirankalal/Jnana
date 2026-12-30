@@ -615,6 +615,12 @@ impl Workspace {
         let subscriptions = vec![
             // The Agent panel's filter: opened, folded or typed in.
             cx.observe(&agent_filter, |_, _, cx| cx.notify()),
+            // Another window has the keys now: no key-up comes here.
+            cx.observe_window_activation(window, |_, window, _| {
+                if !window.is_window_active() {
+                    jnana_db::stop_keys_released();
+                }
+            }),
             // A key that stops a statement, going down (and repeating): a
             // held one is never a second Stop. Its going up is heard on the
             // root element.

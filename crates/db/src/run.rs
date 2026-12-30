@@ -436,21 +436,21 @@ impl RunShared {
 
     /// Whether this press of the person's may be the one that closes: not
     /// within [`SECOND_AFTER`] of the words, and see [`Self::single_press`].
-    /// A key must have gone up since the words came.
+    /// A key must have gone down that long after them too: one pressed
+    /// sooner, and refused, never counts by being held on.
     async fn second_press(&self, run: RunId, press: Press) -> Result<(), CancelError> {
         let told = self.state.lock().told_at.filter(|(told, _)| *told == run).map(|(_, at)| at);
         match told {
-            Some(told) if press.at.saturating_duration_since(told) >= SECOND_AFTER => self.single_press(run, press, told).await,
+            Some(told) if press.at.saturating_duration_since(told) >= SECOND_AFTER => self.single_press(run, press, told + SECOND_AFTER).await,
             _ => Err(self.refused_press(run, press)),
         }
     }
 
     /// Whether the person's press stands alone: not a key held since before
-    /// `words` were there to read (however slowly it repeats), not one of a
-    /// double click, and nothing follows it at once. A statement over by then
-    /// is left alone.
-    async fn single_press(&self, run: RunId, press: Press, words: std::time::Instant) -> Result<(), CancelError> {
-        let held = press.key.is_some_and(|(_, since)| since < words);
+    /// `from` (however slowly it repeats), not one of a double click, and
+    /// nothing follows it at once. A statement over by then is left alone.
+    async fn single_press(&self, run: RunId, press: Press, from: std::time::Instant) -> Result<(), CancelError> {
+        let held = press.key.is_some_and(|(_, since)| since < from);
         if held || press.previous.is_some_and(|previous| press.at.saturating_duration_since(previous) < REPEATS_WITHIN) {
             return Err(self.refused_press(run, press));
         }

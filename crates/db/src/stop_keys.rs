@@ -40,6 +40,12 @@ pub fn stop_key_up(key: &'static str) {
     }
 }
 
+/// No key-up will be heard from here (the window stopped being the active
+/// one): nothing is taken for held.
+pub fn stop_keys_released() {
+    *HELD.lock() = None;
+}
+
 /// The stop key held now, and since when.
 pub(crate) fn held() -> Option<(&'static str, Instant)> {
     HELD.lock().filter(|h| h.last.elapsed() < FORGOTTEN).map(|h| (h.key, h.since))

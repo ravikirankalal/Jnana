@@ -733,6 +733,31 @@ fn a_held_escape_never_presses_the_second_stop() {
     });
 }
 
+/// Esc pressed just after the words is refused, and holding on to it never
+/// makes it count: its repeats, however slow, are of a key that went down
+/// too soon.
+#[test]
+fn an_escape_pressed_too_soon_and_held_never_counts() {
+    run(async {
+        let (ice, conn, s1, handle, _done) = stuck_with_a_change().await;
+        jnana_db::stop_key_down("Esc");
+        let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        jnana_db::stop_key_up("Esc");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for every in [0, 500, 500, 500, 500, 500] {
+            tokio::time::sleep(Duration::from_millis(every)).await;
+            jnana_db::stop_key_down("Esc");
+            let again = within(10, "a repeat", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            assert!(matches!(&again, Err(jnana_db::CancelError::TooSoon { .. })), "{again:?}");
+            assert!(change_is_open(&s1), "nothing closed");
+        }
+        jnana_db::stop_key_up("Esc");
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
 /// A press too soon after the words does nothing and is told once.
 #[test]
 fn a_refused_press_says_how_to_press() {
@@ -741,7 +766,7 @@ fn a_refused_press_says_how_to_press() {
         let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
         let second = within(10, "at once", handle.cancel_by(jnana_db::CancelledBy::User)).await;
         let Err(e @ jnana_db::CancelError::TooSoon { first: true, .. }) = &second else { panic!("{second:?}") };
-        assert!(e.naming("Stop").ends_with("Press Stop once more, on its own."), "{e}");
+        assert!(e.naming("Stop").ends_with("Wait a moment, then press Stop once more."), "{e}");
         let third = within(10, "again", handle.cancel_by(jnana_db::CancelledBy::User)).await;
         assert!(matches!(&third, Err(jnana_db::CancelError::TooSoon { first: false, .. })), "{third:?}");
         assert!(change_is_open(&s1), "nothing closed");
