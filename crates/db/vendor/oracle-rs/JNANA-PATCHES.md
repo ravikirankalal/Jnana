@@ -329,3 +329,117 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     - A NULL UROWID (length 0) no longer reads a second value.
     - NCLOB data is UTF-16BE whatever the locator's flags say
       (`LobLocator::decode_text`, `_get_encoding`).
+41. **Nanoseconds** (`types/date.rs`, `OracleTimestamp::nanos_past_micro`).
+    A TIMESTAMP(7) to (9) was cut to microseconds on reading, so a key or an
+    export wrote another value. The nanoseconds past the microsecond are now
+    kept, encoded again, and shown by `Value`'s `Display` when not zero.
+42. **A large LOB read in pieces** (`connection.rs`,
+    `Connection::read_lob_pieces`). A response of many packets is parsed again
+    for each one (patch 3), so one read of a LOB of many megabytes did not end.
+    The pieces' bytes are joined and decoded once, so a surrogate pair that two
+    pieces share is whole.
+43. **Bound values over 252 bytes** (`messages/execute.rs`). A String or RAW
+    value over 252 bytes was written as one chunk with no closing chunk of
+    none: an UPDATE was refused (ORA-01461, ORA-01483) and an INSERT waited
+    without an end. It now goes through `write_bytes_with_length`, and a value
+    announced over the server's longest string (4000 bytes, or 32767) is
+    written after the row's other values, as python-oracledb writes LONG
+    binds. Present since the crate was vendored.
+44. **Small NUMBERs** (`types/number.rs`, `encode_oracle_number`). The test
+    for an odd power of ten missed negative ones, so a bound 0.05 was stored
+    as 0.5 (and 0.0001 as 0.001): every value below 0.1 with an odd count of
+    zeros after its point, ten times too large. Present since vendoring.
+45. **A zone by region** (`connection.rs`, `REGION_MARK`). A TIMESTAMP WITH
+    TIME ZONE with a region now carries its id and its moment in UTC, for the
+    caller to name; an undecodable value's words carry Jnana's stand-in mark.
+46. **Out-of-band breaks** (`Config::oob`, `ConnectMessage`,
+    `Connection::connect_with_config`, `BreakHandle`,
+    `ConnectionInner::drop_late_break`), after python-oracledb 26.2.0
+    (`connection.pyx`, `thin/protocol.pyx`). Asked for by the caller and only on
+    plain TCP, CONNECT offers attention; where ACCEPT takes it and asks for the
+    check, one urgent byte and a RESET marker go. Nothing answers the check, so
+    the protocol negotiation after it must come within 5 s: else the
+    connection is made again without. Patch 9's hang was the `!` written as
+    ordinary data; it goes with `MSG_OOB` now. A break is the urgent byte
+    (where taken) and the in-band INTERRUPT marker, so it still arrives where
+    urgent data is dropped on the way. A break the server handles only after
+    the call's answer is read and thrown away before the next request (5 s,
+    or 200 ms when the call already met the server's marker), so the next
+    statement never gets its ORA-01013. A server that sends no error after
+    its reset keeps the connection. A break that landed between two fetches
+    still stops the statement: its next `fetch_more` answers ORA-01013
+    without asking the server. Not verified against a server: Jnana turns it
+    on only with `JNANA_ORACLE_BREAK=1`.
+
+47. **The sign-in's own error** (`connection.rs`, `auth_error`,
+    `auth_rejection`; `messages/auth.rs`). A MARKER in the second logon phase
+    was reported as a wrong password whatever the server's reason: an expired
+    password (28001), a locked account (28000) and a full session limit (2391,
+    18, 20) all read as ORA-01017. As python-oracledb, the driver now does the
+    RESET and reads the error packet; an error message in either phase's
+    answer is read the same way, and a warning before the parameters (28002,
+    28011) is skipped. A server that answers 01017 on purpose still does.
+    Not yet verified against a server.
+
+48. **REDIRECT** (`connection.rs`, `send_connect_packet`,
+    `connect_unbounded`, `redirect_addresses`; `config.rs`,
+    `follow_redirects`). A listener that sends the connection on (every
+    RAC/SCAN address, shared servers, some connection managers) failed with
+    "redirect not implemented". As python-oracledb's `_connect_phase_one`:
+    the address and connect data are read from the packet or the next, the
+    socket is closed, and the new address (each of an ADDRESS_LIST in turn) is
+    connected to with that connect data and the packet's redirect flag, TLS as
+    before; at most four hops, never the same one twice. With
+    `follow_redirects` off the connect fails naming the address.
+49. **A way to what a redirect names** (`config.rs` `Via`, `redirect_via`;
+    `connection.rs` `reach`). Behind an SSH tunnel the addresses a listener
+    names can only be reached by the tunnel's last hop. The caller gives the
+    address to connect to in their place, one for each connection, or says
+    why there is none; TLS and the connect data are unchanged.
+50. **What stands between a response's messages** (`connection.rs`,
+    `read_aside` and every response parser; `messages/auth.rs`; `error.rs`).
+    A shared server puts a server-side piggyback (23) before most answers,
+    errors included: an ordinary ORA-00942 read as "Expected error message
+    type 4, got 23" and the connection was given up. One reader now takes the
+    piggyback, status (9), warning (15), flush-out-binds (19), end of response
+    (29) and token (33) wherever a response is read. Any other type is
+    `Error::UnknownMessage` in every parser (batch, DML, PL/SQL and LOB ones
+    skipped it byte by byte or stopped without a word). Not yet verified
+    against a server.
+51. **A response is read whole, or the connection is cut**
+    (`connection/answer.rs`, every response parser, `buffer/read.rs`). A LOB
+    read whose packet ended inside the closing error message stopped at the
+    first byte 4, swallowed the failed parse and said success; the rest stayed
+    in the stream, and later statements showed other statements' values. Now
+    one reader (`read_answer`) reads until the parser has met what closes the
+    response (the error message 4 or a status; only the error message in a
+    query or fetch), reading on where the data runs short; on a server that
+    flags the end of its responses, to the flag or the message 29. A 29 before
+    anything closed the response is an error. Only rows and the server's own
+    error keep the connection; anything else, an unknown message included,
+    cuts it. Flush-out-binds (19) is answered with a 19; server piggyback
+    opcode 10 (session signature) is read; `skip_ub2`/`ub4`/`ub8` refuse
+    lengths the type doesn't have; array DML row counts are read whenever
+    asked for. `connection/tests/cuts.rs` cuts canned responses at every byte.
+52. **A second TLS handshake where the listener asks** (`connection.rs`,
+    `renegotiate_tls_if_asked`; `transport/tls.rs`, `into_tcp`). Over TCPS
+    the RESEND (or ACCEPT) after the listener hands the connection over has the
+    packet flag 0x08: the server drops the TLS session and waits for a new
+    handshake on the same socket. It was ignored, so no TCPS connect got
+    through ("cannot decrypt peer's message"). As python-oracledb's
+    `renegotiate_tls`: the socket is taken back and a handshake made again with
+    the same configuration and checks, then the connect request is resent.
+53. **Blocks' cursors are closed, and an ORA- answer to a ping is alive**
+    (`connection.rs`, `release_statement_cursor`, `ping`,
+    `session_is_over`). `execute_plsql` and `execute_batch` never closed their
+    cursor, so about 298 DBMS_OUTPUT reads later the session failed with
+    ORA-01000; the ping that follows a failed statement is a query, failed the
+    same way, and the connection was given up with its transaction.
+54. **A fetch not sent after a break is `Error::Stopped`** (`connection.rs`
+    `fetch_more`; `error.rs`). It was a made-up `ORA-01013`, told as the
+    server's answer.
+55. **No ORA code the server didn't send** (`connection.rs` `unbound_check`,
+    `auth_rejection`; `messages/auth.rs`; `error.rs`). A bind with no value
+    is `Error::UnboundBind` (was a made-up `ORA-01008`); a sign-in refused
+    with no error behind it is `Error::SignInRefused` (was an
+    `AuthenticationFailed` that Jnana told as `ORA-01017`).

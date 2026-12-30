@@ -370,13 +370,33 @@ impl Item {
             return None;
         }
         let mut words = query.split_whitespace();
-        let m = self.matches_name(words.next()?)?;
         let beside = |w: &str| {
             matcher::fuzzy(w, &self.detail).is_some()
                 || matcher::fuzzy(w, &self.conn_name).is_some()
                 || self.keywords.split(' ').any(|k| matcher::fuzzy(w, k).is_some())
         };
-        words.all(beside).then_some(m)
+        let first = words.next()?;
+        if let Some(m) = self.matches_name(first) {
+            return words.all(beside).then_some(m);
+        }
+        // A command also answers to what its button says, which may not
+        // start as its own label does ("Show schema" for "Schema of orders"):
+        // each word in its label or among its keywords, one at least in the
+        // label.
+        if self.kind != Kind::Action || !beside(first) {
+            return None;
+        }
+        let mut named = None;
+        for word in words {
+            match self.matches_name(word) {
+                Some(m) => {
+                    named.get_or_insert(m);
+                }
+                None if beside(word) => {}
+                None => return None,
+            }
+        }
+        named.map(|m: Match| Match { score: m.score / 2, hits: m.hits })
     }
 
     /// A query matched by its name (its label), a name it had, or its SQL;
@@ -439,6 +459,9 @@ pub enum Row {
     Folder { path: SharedString, count: usize, folded: bool },
     /// The Connections scope's last row, "+ New connection…" (the action).
     NewConn { item: usize },
+    /// What is typed reads as a database's address: the first row, which
+    /// connects with it. `shown` never holds the password.
+    Address { shown: SharedString },
     /// "Showing 200 of 1,204 — keep typing to narrow".
     More { shown: usize, total: usize },
     /// A source with nothing in it yet: what it will hold, before the
@@ -494,7 +517,7 @@ pub fn asks_for_terminal_settings(query: &str) -> bool {
 
 impl Row {
     pub fn selectable(&self) -> bool {
-        matches!(self, Row::Top { .. } | Row::Item { .. } | Row::Prefix(_) | Row::NewConn { .. } | Row::Folder { .. })
+        matches!(self, Row::Top { .. } | Row::Item { .. } | Row::Prefix(_) | Row::NewConn { .. } | Row::Folder { .. } | Row::Address { .. })
     }
 
     /// The item the row shows, if it shows one.
@@ -1061,6 +1084,9 @@ fn connection_rows(items: &[Item], query: &str, live: &Live) -> Vec<Row> {
 /// The New connection action's key.
 pub const NEW_CONNECTION: &str = "action:new-connection";
 
+/// The first row's words when what is typed reads as an address.
+pub const ADDRESS_ROW: &str = "Connect with this connection string";
+
 /// With something typed, `pick` moved off "New connection…" to the first
 /// connection that matched, the tab you are on included: ↵ on a typed name
 /// connects (the user's rule).
@@ -1205,6 +1231,7 @@ pub(crate) mod tests {
                 Row::More { shown, total } => format!("more {shown}/{total}"),
                 Row::Note { title, .. } => format!("NOTE {title}"),
                 Row::Hint { text, .. } => format!("HINT {text}"),
+                Row::Address { shown } => format!("ADDRESS {shown}"),
             })
             .collect()
     }
@@ -1246,6 +1273,24 @@ pub(crate) mod tests {
         assert!(!plain.iter().any(|l| l.starts_with("HINT")));
         assert!(asks_for_terminal_settings("term sett") && asks_for_terminal_settings("settings Terminal"));
         assert!(!asks_for_terminal_settings("set") && !asks_for_terminal_settings("terminal"));
+    }
+
+    /// Typing what a button says finds its command.
+    #[test]
+    fn a_command_is_found_by_what_its_button_says() {
+        let command = |c: super::super::commands::PaletteCommand| {
+            let mut a = item(Kind::Action, &c.label);
+            a.key = format!("action:{}", c.id);
+            a.keywords = c.keywords.into();
+            a
+        };
+        let items = vec![
+            command(super::super::commands::schema_of_table("orders")),
+            command(super::super::commands::edit_schema_of_table("orders")),
+        ];
+        let found = labels(&items, &rows(&items, Scope::Actions, "show schema", &Memory::default(), 0, None));
+        assert!(found.iter().any(|l| l.ends_with("Schema of orders")), "{found:?}");
+        assert!(!found.iter().any(|l| l.ends_with("Edit schema of orders")), "{found:?}");
     }
 
     #[test]

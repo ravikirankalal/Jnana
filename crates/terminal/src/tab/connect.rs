@@ -136,7 +136,7 @@ impl TerminalTab {
         let Some(conn) = registry.read(cx).connection(self.connection) else {
             if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
                 let id = self.connection;
-                registry.update(cx, |r, cx| r.connect(id, cx));
+                registry.update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByItself, cx));
             }
             self.link = Link::Waiting;
             self.watch_connect(fresh, cx);
@@ -349,7 +349,7 @@ impl TerminalTab {
         if let Link::Failed(m) = &self.link {
             let m = m.clone();
             self.link = Link::Closed;
-            return Attach::Failed(format!("Couldn't open the terminal's connection: {m}"));
+            return Attach::Failed(format!("Couldn’t open the terminal’s connection: {m}"));
         }
         self.ensure_open(cx);
         if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) }

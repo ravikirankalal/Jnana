@@ -318,24 +318,28 @@ pub fn tables_label(sql: &str) -> Option<String> {
 
 /// What the run returned: "24 rows", "812 updated", or the error's first line.
 /// The row's outcome in a few words, to fit its column: "10,000 rows",
-/// "Stopped by you", else the status's first line.
+/// "Cancelled by you", else the status's first line.
 pub fn result_label(e: &ActivityEntry) -> String {
     match &e.status {
         Ok(s) => short_outcome(s),
-        Err(_) if cancelled(e) => stopped_label(e.cancelled_by.as_ref()),
+        Err(_) if cancelled(e) => stopped_label(e),
         Err(err) => err.lines().next().unwrap_or_default().to_string(),
     }
 }
 
 /// A stopped statement names whoever asked for it (phase 23): the user, an
 /// agent by its **registered** name, or Jnana when it stopped a code run by
-/// quitting. Plain "Stopped" when nobody was recorded — a stop with no name
-/// is never credited to the user, who may not have asked for it.
-pub fn stopped_label(by: Option<&CancelledBy>) -> String {
-    match by {
+/// quitting. The user's own statement was "Cancelled"; an agent's, or one an
+/// agent stopped, was "Stopped". No name when nobody was recorded: a stop is
+/// never credited to the user, who may not have asked for it.
+pub fn stopped_label(e: &ActivityEntry) -> String {
+    let own = e.agent.is_none();
+    match e.cancelled_by.as_ref() {
+        Some(CancelledBy::User) if own => "Cancelled by you".into(),
         Some(CancelledBy::User) => "Stopped by you".into(),
         Some(CancelledBy::Agent(name)) => format!("Stopped by {name}"),
         Some(CancelledBy::Jnana) => "Stopped by Jnana".into(),
+        None if own => "Cancelled".into(),
         None => "Stopped".into(),
     }
 }
@@ -345,6 +349,10 @@ pub fn stopped_label(by: Option<&CancelledBy>) -> String {
 /// no red.
 pub fn cancelled(e: &ActivityEntry) -> bool {
     let Err(err) = &e.status else { return false };
+    // Jnana's own cancel is typed: no server's words to read.
+    if e.cancelled_here {
+        return true;
+    }
     let lower = err.to_lowercase();
     ["57014", "canceling statement due to user request", "1317", "query execution was interrupted", "ora-01013", "user requested cancel"]
         .iter()
@@ -541,8 +549,11 @@ mod tests {
             e.status = Err(err.into());
             // Nobody recorded: never credited to the user, who may not have
             // been the one who asked.
-            assert_eq!(result_label(&e), "Stopped", "{err}");
+            assert_eq!(result_label(&e), "Cancelled", "{err}");
             e.cancelled_by = Some(CancelledBy::User);
+            assert_eq!(result_label(&e), "Cancelled by you", "{err}");
+            // An agent's statement was stopped, by whoever.
+            e.agent = Some(jnana_db::AgentNote::default());
             assert_eq!(result_label(&e), "Stopped by you", "{err}");
             e.cancelled_by = Some(CancelledBy::Agent("LedgerBot".into()));
             assert_eq!(result_label(&e), "Stopped by LedgerBot", "{err}");
@@ -553,6 +564,14 @@ mod tests {
         }
         let broken = entry(1, Origin::User, "select o.totl from orders o", 3, false);
         assert!(failed(&broken) && !cancelled(&broken));
+        // Jnana's own cancel is told by its type: its words name no code.
+        let mut own = entry(1, Origin::User, "select * from t", 900, false);
+        own.status = Err("Cancelled after 500 rows. The server had nothing running.".into());
+        assert!(failed(&own) && !cancelled(&own), "the words alone say nothing");
+        own.cancelled_here = true;
+        own.cancelled_by = Some(CancelledBy::User);
+        assert!(cancelled(&own) && !failed(&own));
+        assert_eq!(result_label(&own), "Cancelled by you");
     }
 
     #[test]

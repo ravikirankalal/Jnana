@@ -169,7 +169,7 @@ fn cancelled(id: &'static str) -> AnyElement {
         .finished("18:42:19")
         .took("12.0 s")
         .outcome(MarkKind::NotRun, "Cancelled")
-        .note("Stopped by you")
+        .note("Cancelled by you")
         .error_line("ERROR:  canceling statement due to user request");
     v_flex().w_full().h_full().justify_end().child(read).child(stopped).into_any_element()
 }

@@ -17,6 +17,8 @@ const KEEP_EVERY: Duration = Duration::from_secs(30);
 const SLOW_AFTER: Duration = Duration::from_secs(3);
 /// How often a slow one is asked about again.
 const ASK_EVERY: Duration = Duration::from_secs(5);
+/// How often it is looked at for its time limit having passed.
+const LIMIT_LOOK_EVERY: Duration = Duration::from_millis(500);
 
 impl ResultsControls {
     /// A keystroke in a cell is the user at work: the idle limit starts
@@ -38,6 +40,7 @@ impl ResultsControls {
     /// Watches statement number `step`: still not answered after a while, it
     /// is said, with whether it waits for a lock.
     pub(super) fn watch_step(&mut self, step: u64, cx: &mut Context<Self>) {
+        self.watch_past_limit(step, cx);
         cx.spawn(async move |this, cx| {
             let mut wait = SLOW_AFTER;
             loop {
@@ -64,6 +67,31 @@ impl ResultsControls {
                     break;
                 }
                 wait = ASK_EVERY;
+            }
+        })
+        .detach();
+    }
+
+    /// Says so when the statement's time limit passes and it is left running.
+    fn watch_past_limit(&mut self, step: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIMIT_LOOK_EVERY).await;
+                let going = this.update(cx, |this, cx| {
+                    if !this.edits.busy || this.edits.step != step {
+                        return false;
+                    }
+                    let words = this.edits.db.as_ref().and_then(|db| db.past_limit());
+                    if this.edits.past_limit != words {
+                        this.edits.past_limit = words;
+                        cx.notify();
+                        this.tab_changed(cx);
+                    }
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
             }
         })
         .detach();

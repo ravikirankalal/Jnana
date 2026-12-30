@@ -126,7 +126,7 @@ const SHORT_NOTE: usize = 18;
 /// Whether a reader's note says it failed (the readers word their errors so).
 fn says_unreadable(note: &str) -> bool {
     let note = note.to_lowercase();
-    ["couldn't", "couldn’t", "too large", "isn't valid", "took longer"].iter().any(|sign| note.contains(sign))
+    ["couldn't", "couldn’t", "too large", "isn't valid"].iter().any(|sign| note.contains(sign))
 }
 
 /// What came of `place`; `running`: the scan is still under way.
@@ -139,7 +139,7 @@ pub(crate) fn outcome(place: &PlaceStatus, running: bool) -> Outcome {
         PlaceState::Done => match (place.found, place.note.as_deref()) {
             (0, None) => say(Came::Nothing, "none", None),
             (0, Some("Switched off")) => say(Came::Off, "Switched off", None),
-            (0, Some(note)) if says_unreadable(note) => say(Came::Unread, "Couldn’t be read", Some(note.to_string())),
+            (0, Some(note)) if place.timed_out || says_unreadable(note) => say(Came::Unread, "Couldn’t be read", Some(note.to_string())),
             (0, Some(note)) if note.chars().count() <= SHORT_NOTE => say(Came::Nothing, note, None),
             (0, Some(note)) => say(Came::Nothing, "none", Some(note.to_string())),
             // Ports says how many are open.
@@ -433,13 +433,13 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
                             .flex_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Scans when Jnana starts for the first time and when you choose Scan again."),
+                            .child("Looks when Jnana starts for the first time and when you choose Look again."),
                     )
                     .when(!running, |row| {
                         row.child(
                             Button::new("where-scan-again")
                                 .outline()
-                                .label("Scan again")
+                                .label("Look again")
                                 .disabled(crate::discovery::scanning_off())
                                 .on_click(move |_, _, cx| scan.update(cx, |d, cx| d.scan_again(cx))),
                         )
@@ -512,7 +512,10 @@ mod tests {
 
     #[test]
     fn what_came_of_a_place_in_words() {
-        let place = |state, found, note: Option<&str>| PlaceStatus { id: "x", label: "X", group: PlaceGroup::SqlClients, state, found, note: note.map(str::to_string), paths: Vec::new() };
+        let place = |state, found, note: Option<&str>| PlaceStatus { id: "x", label: "X", group: PlaceGroup::SqlClients, state, found, note: note.map(str::to_string), paths: Vec::new(), timed_out: false };
+        // A place not read to its end, by its state and not by its words.
+        let slow = PlaceStatus { timed_out: true, ..place(PlaceState::Done, 0, Some("stopped after 10 s")) };
+        assert_eq!(outcome(&slow, false).came, Came::Unread);
         let said = |state, found, note, running| {
             let o = outcome(&place(state, found, note), running);
             (o.came, o.words)

@@ -162,7 +162,7 @@ fn the_first_question_shows_an_example_and_a_no_sends_nothing_ever(cx: &mut Test
     assert!(says(&ui, cx, "Off. Report a problem still works.") && says(&ui, cx, "No reports sent"));
     assert!(rig.posts().is_empty());
     press(&ui, cx, "prefs-privacy-switch");
-    assert!(says(&ui, cx, "Crashes and Jnana's own errors."));
+    assert!(says(&ui, cx, "Crashes and Jnana’s own errors."));
 }
 
 #[gpui_kit::test]
@@ -195,7 +195,7 @@ fn a_written_report_keeps_its_words_when_it_fails_and_is_listed_as_sent(cx: &mut
     ui.type_text(cx, "the grid froze");
     rig.fake.offline.store(true, Ordering::SeqCst);
     press(&ui, cx, "report-problem-primary");
-    assert!(says(&ui, cx, "Couldn't send") && says(&ui, cx, "Nothing was sent. Your words are still here."));
+    assert!(says(&ui, cx, "Couldn’t send") && says(&ui, cx, "Nothing was sent. Your words are still here."));
     rig.fake.offline.store(false, Ordering::SeqCst);
     assert!(rig.posts().is_empty(), "not tried again by itself");
     press(&ui, cx, "report-failed-primary");

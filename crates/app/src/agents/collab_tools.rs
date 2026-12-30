@@ -66,7 +66,7 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
     // 14h: check the run steps first and refuse up front, instead of
     // stopping partway.
     if stop_on_error {
-        let refused = super::check_tools::refused_steps(client, &steps, t, cx);
+        let refused = super::check_tools::refused_steps(client, &steps, t, cx).await;
         if !refused.is_empty() {
             return Err(super::check_tools::batch_refusal(&refused));
         }
@@ -959,7 +959,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "history_search",
-            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it (user, agent, assisted, jnana) and the query's name.",
+            "description": "Searches the history you share with the user in a terminal (its history search), newest first, each with who ran it (user, agent, assisted, jnana) and the query's name.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

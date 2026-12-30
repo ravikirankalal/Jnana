@@ -294,6 +294,8 @@ impl QueryTab {
     /// and says they are not all.
     pub(super) fn drop_table_run(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
         let Some(mut run) = self.running.take() else { return };
+        let own = by == CancelledBy::User && self.run_by.is_none();
+        let word = if own { "Cancelled" } else { "Stopped" };
         if let Some(handle) = run.handle.take() {
             // The drop cancels; Activity names who asked.
             handle.closed_by(by);
@@ -305,16 +307,17 @@ impl QueryTab {
                 match &output.body {
                     OutputBody::Rows(table) if table.read(cx).delegate().fetched_rows() > 0 => {
                         table.update(cx, |t, cx| {
-                            t.delegate_mut().set_fetch(Fetch::Stopped);
+                            ResultsGrid::end_fetch(t, Fetch::Stopped, cx);
                             cx.notify();
                         });
                     }
                     _ => output.body = OutputBody::Error,
                 }
-                output.error = Some("Stopped before the end.".into());
+                output.error = Some(format!("{word} before the end."));
             }
-            this.messages.push(Message::new(Tone::Info, "Stopped", None).with_problem(messages::Problem::CancelRequested));
+            this.messages.push(Message::new(Tone::Info, word, None).with_problem(messages::Problem::CancelRequested));
             this.results_ui.update(cx, |c, cx| {
+                c.own_cancel = own;
                 c.table_run_failed(cx);
                 c.read_done(cx);
             });
@@ -392,7 +395,8 @@ impl QueryTab {
     }
 
     fn grid_has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.selected_table().is_some_and(|t| t.read(cx).focus_handle(cx).is_focused(window))
+        // Or is on its way there, the grid not drawn yet.
+        self.selected_table().is_some_and(|t| t.read(cx).focus_handle(cx).is_focused(window) || t.read(cx).delegate().awaits_keys())
     }
 
     /// Another table is on show: the tab's name, the app and the keyboard
@@ -404,9 +408,14 @@ impl QueryTab {
         cx.emit(QueryTabEvent::StopChanged);
         cx.notify();
         if focus {
-            match self.selected_table().filter(|_| in_grid) {
-                Some(table) => table.read(cx).focus_handle(cx).focus(window, cx),
-                None => self.focus_handle.clone().focus(window, cx),
+            // The tab has the keyboard until the grid gone to is drawn.
+            let tab_focus = self.focus_handle.clone();
+            tab_focus.focus(window, cx);
+            if let Some(table) = self.selected_table().filter(|_| in_grid) {
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().take_keys_when_drawn(tab_focus);
+                    cx.notify();
+                });
             }
         }
     }

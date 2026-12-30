@@ -26,8 +26,8 @@ struct Said {
 
 /// What the band says after a stop, and the server's words for its second
 /// line. `refused`: "Row 5003, total". `kept`: the changes kept and not run.
-/// `limit`: the idle limit.
-fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Duration>) -> (String, Option<String>) {
+/// `limit`: the idle limit. `agents`: an agent's Stop ended it.
+fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Duration>, agents: bool) -> (String, Option<String>) {
     let words = stop.words.trim().trim_end_matches('.');
     let server = (!words.is_empty()).then(|| stop.words.trim().to_string());
     let yours = match kept {
@@ -42,15 +42,17 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
             Some(n) if n > 1 => format!("Rolled back after {n} minutes without activity."),
             _ => "Rolled back: left open too long.".to_string(),
         },
-        StopCause::ConnectionLost => "The connection dropped, so the server rolled back.".to_string(),
+        StopCause::ConnectionLost => format!("{}, so the server rolls it back.", jnana_db::commit_cut_by(stop.end.as_ref())),
         StopCause::Deadlock => "The server ended a deadlock by rolling this back.".to_string(),
         StopCause::LockTimeout => "Rolled back: another session held the row for too long.".to_string(),
-        StopCause::Stopped => "Stopped and rolled back.".to_string(),
+        StopCause::Stopped if agents => "Stopped and rolled back.".to_string(),
+        StopCause::Stopped => "Cancelled and rolled back.".to_string(),
         StopCause::Ended => "The transaction these changes ran in has ended, so nothing of it is changed.".to_string(),
         StopCause::NotSent => format!("Not run: {words}."),
         StopCause::CommitRefused => "Commit refused and rolled back.".to_string(),
         StopCause::CommitUnknown => {
-            return ("The connection dropped during COMMIT. It may or may not have committed.".to_string(), Some("Check the data before you run these again.".to_string()));
+            let said = format!("{} during COMMIT. It may or may not have committed.", jnana_db::commit_cut_by(stop.end.as_ref()));
+            return (said, Some("Check the data before you run these again.".to_string()));
         }
     };
     // Only what the server said stands on the second line.
@@ -133,7 +135,7 @@ impl ResultsControls {
             return table.selected_cell().map(|_| ("↵ edit · type to replace · arrows move".to_string(), "↵ edit · arrows".to_string()));
         };
         let null = if cfg!(target_os = "macos") { "⌘⇧N" } else { "Ctrl+Shift+N" };
-        let was: String = cell.was.as_deref().unwrap_or("NULL").chars().take(40).collect();
+        let was: String = cell.was.as_deref().map_or("NULL", jnana_db::stand_in_words).chars().take(40).collect();
         const KEYS: &str = "Tab right · ↵ below · Esc undo";
         const SHORT: &str = "Tab → · ↵ ↓ · Esc";
         // In several lines Enter still moves on; a break is typed with Alt.
@@ -197,6 +199,9 @@ impl ResultsControls {
                 .not_run(self.edits.journal.kept())
                 .on_again(act(|this, window, cx| this.run_edits_again(window, cx)))
                 .on_forget(act(|this, _, cx| this.forget_kept_edits(cx)));
+            if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::CommitUnknown) {
+                strip = strip.may_have_committed();
+            }
             if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::ConnectionLost) {
                 strip = strip.reconnects();
             }
@@ -246,6 +251,10 @@ impl ResultsControls {
                     });
             }
         }
+        // Beside "Committing…": where Esc stands.
+        if let Some(words) = self.edits.esc.words() {
+            strip = strip.note(Tone::Muted, words);
+        }
         // "Table | Diff table" (the strip offers it only with changes open).
         let chosen = me.clone();
         strip = strip.views(usize::from(self.edits.diff), move |view, _, cx| {
@@ -282,6 +291,11 @@ impl ResultsControls {
     /// Who waits, and for how long, while the transaction is open.
     fn render_open_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.edits.txn?;
+        // Its COMMIT or ROLLBACK is on the way: nothing is left to say of
+        // waiting or of undoing.
+        if self.edits.ending.is_some() || self.edits.journal.is_committing() {
+            return None;
+        }
         let transactions = Transactions::try_global(cx);
         let left = open.key.zip(transactions.as_ref()).and_then(|(key, t)| {
             t.read(cx).open(key).filter(|p| p.id() == open.id).and_then(|p| p.remaining(Instant::now()))
@@ -298,16 +312,26 @@ impl ResultsControls {
     /// else why a row was left out.
     fn band_words(&self, cx: &App) -> Option<Said> {
         // Run again is bringing the connection back.
-        let down = self.connection.is_some_and(|id| ConnectionRegistry::global(cx).read(cx).connection(id).is_none());
+        // Only while it is: a cancelled connect leaves the stop's own words.
+        let down = self.connection.is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_connecting(id));
         if self.edits.reconnecting && down && self.edits.journal.stop().is_some() {
             return Some(Said::warning("Reconnecting. Run again once connected.".to_string(), None));
+        }
+        if let Some(why) = &self.edits.stop_failed {
+            let words = "Couldn’t cancel the statement".to_string();
+            // A statement still on its way can be stopped again.
+            let act = self.can_stop_slow().then_some(BandAct::Stop);
+            return Some(Said { words, detail: Some(why.clone()), tone: Tone::Warning, act });
         }
         if let Some(stop) = self.edits.journal.stop() {
             let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);
             let tone = if stop.cause == StopCause::Refused || stop.cause == StopCause::CommitRefused { Tone::Danger } else { Tone::Warning };
             let act = (stop.cause == StopCause::CommitUnknown).then_some(BandAct::Reload);
-            let (words, detail) = stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit);
+            let (words, detail) = stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit, self.edits.stopped_by_agent);
             return Some(Said { words, detail, tone, act });
+        }
+        if let Some(words) = &self.edits.past_limit {
+            return Some(Said::warning(words.to_string(), Some(BandAct::Stop)));
         }
         if let Some(locked) = self.edits.slow {
             let words = if locked { "Waiting for a lock held by another session." } else { "This change is still running on the server." };
@@ -334,7 +358,7 @@ impl ResultsControls {
         let (target, column, value) = self.edits.journal.wrong()?;
         let grid = self.edits.grid.as_ref()?.read(cx).delegate();
         let row = row_of(grid, target)?;
-        let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).unwrap_or_else(|| "NULL".into())).collect();
+        let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).map_or_else(|| "NULL".into(), |v| jnana_db::stand_in_words(&v).to_string())).collect();
         let why = grid.misfit(column, value.as_deref())?;
         Some(format!("Not committed. Row {}: {why}. Change it, or drop it.", key.join(", ")))
     }
@@ -345,7 +369,7 @@ impl ResultsControls {
             let label = match act {
                 BandAct::AddAnyway(_) => "Add it anyway",
                 BandAct::DropWrong => "Drop it",
-                BandAct::Stop => "Stop and roll back",
+                BandAct::Stop => "Cancel and roll back",
                 BandAct::Reload => "Reload",
             };
             Button::new("edit-band-act").outline().xsmall().flex_none().label(label).on_click(cx.listener(move |this, _, window, cx| match act {

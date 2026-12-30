@@ -24,6 +24,37 @@ fn front_terminal(ui: &Ui, cx: &mut TestAppContext) -> Option<Entity<TerminalTab
     ui.workspace.read_with(cx, |ws, _| ws.front_terminal())
 }
 
+/// A connection only the person can open (no database password kept, and its
+/// SSH host refused one): an agent's `open_terminal` sends nothing, asks
+/// nothing and says it waits for them.
+#[gpui_kit::test]
+fn an_agent_never_presses_for_a_refused_tunnel(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    cx.update(|cx| jnana::agents::hold_for_test("QaBot", profile().id, cx));
+    let mut tunnelled = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+    tunnelled.name = "tunnelled".into();
+    tunnelled.password_source = jnana_db::PasswordSource::AskEachTime;
+    tunnelled.ssh = Some(jnana_db::SshTunnel::new("bastion.example.com", "app"));
+    let id = tunnelled.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(tunnelled, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.fail_for_test(id, "bastion.example.com refused the sign-in.", std::time::SystemTime::now(), cx);
+            r.set_failed_by_for_test(id, jnana_db::Speaker::Ssh, cx);
+        })
+    });
+    cx.run_until_parked();
+    let out = tool(&ui, cx, "open_terminal", serde_json::json!({ "connection": "tunnelled", "reason": "Look" }));
+    assert!(out.to_string().contains("waits for the user"), "{out}");
+    let status = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).status(id));
+    assert!(matches!(status, jnana_connections::ConnStatus::Failed(_)), "no connect was started: {status:?}");
+    ui.look(cx, |window, cx| assert!(!window.has_active_dialog(cx), "no card and no prompt"));
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.terminals_of(id).is_empty()));
+}
+
 fn titles(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
     terminals(ui, cx).iter().map(|t| t.read_with(cx, |t, _| t.title().to_string())).collect()
 }

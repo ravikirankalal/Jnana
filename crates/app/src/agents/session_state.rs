@@ -120,6 +120,7 @@ fn connection_word(connection: Uuid, cx: &App) -> (&'static str, Option<String>)
         return ("waiting_for_keychain", None);
     }
     match registry.status(connection) {
+        ConnStatus::Connected if registry.tunnel_silent(connection) => ("not_answering", Some(jnana_db::TUNNEL_SILENT.to_string())),
         ConnStatus::Connected => ("connected", None),
         ConnStatus::Connecting => ("connecting", None),
         ConnStatus::Idle => ("not_connected", None),
@@ -131,6 +132,9 @@ fn connection_word(connection: Uuid, cx: &App) -> (&'static str, Option<String>)
 fn terminal_word(tab: &TerminalTab, cx: &App) -> (&'static str, Option<String>) {
     let keychain = ConnectionRegistry::global(cx).read(cx).waits_for_keychain(tab.connection());
     match tab.link_state() {
+        LinkState::Open if ConnectionRegistry::global(cx).read(cx).tunnel_silent(tab.connection()) => {
+            ("not_answering", Some(jnana_db::TUNNEL_SILENT.to_string()))
+        }
         LinkState::Open => ("connected", None),
         LinkState::Lost => ("lost", None),
         LinkState::Connecting { .. } | LinkState::Closed if keychain => ("waiting_for_keychain", None),
@@ -220,8 +224,10 @@ pub(super) fn closed_terminal_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &
     };
     let (next, needs) = if jnana_connections::password_prompt::needs_password(connection, cx) {
         ("It needs its password, which only the user gives: ask them to click Connect in that terminal, then run again.", Some("password"))
+    } else if t.cancelled_by_user() {
+        ("The user cancelled its connect, so Jnana doesn't restart it: ask them to click Connect, then run again.", Some("user_connect"))
     } else if t.stopped_by_user() {
-        ("The user stopped its connect, so Jnana doesn't restart it: ask them to click Retry, then run again.", Some("user_connect"))
+        ("The user stopped its connect, so Jnana doesn't restart it: ask them to click Try again, then run again.", Some("user_connect"))
     } else {
         ("Call reconnect (or open_terminal), then run again.", None)
     };

@@ -41,6 +41,17 @@ impl List {
         })
     }
 
+    /// Adds `p` at the end, keeping what was worked out: a scan adds
+    /// hundreds, and looks each one up by its target.
+    pub fn push(&mut self, p: ConnectionProfile) {
+        if let Some(t) = self.targets.get_mut() {
+            let key = jnana_db::found::key(&p);
+            t.ids.entry(key.clone()).or_default().push(p.id);
+            t.key_of.insert(p.id, key);
+        }
+        self.items.push(p);
+    }
+
     /// The profiles with the target `key`, in list order.
     pub fn with_target(&self, key: &str) -> &[Uuid] {
         self.targets().ids.get(key).map_or(&[], Vec::as_slice)

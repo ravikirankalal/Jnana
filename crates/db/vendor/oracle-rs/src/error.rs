@@ -39,6 +39,22 @@ pub enum Error {
     #[error("server protocol version {0} not supported (minimum: {1})")]
     ProtocolVersionNotSupported(u16, u16),
 
+    /// jnana patch 50: a response holds a message type this driver doesn't
+    /// know. The statement it answers has no known outcome, and the
+    /// connection is cut (patch 51: where the response ends isn't known).
+    #[error("Oracle's response to this statement holds a message ({0}) this driver can't read: what the statement did isn't known")]
+    UnknownMessage(u8),
+
+    /// jnana patch 51: the server waits for the OUT binds to be flushed;
+    /// answered by the reader and never seen by a caller.
+    #[error("Oracle waits for the OUT binds to be flushed")]
+    FlushOutBinds,
+
+    /// jnana patch 54: the statement was stopped by a break between two of
+    /// its fetches, so the further one isn't sent. The server said nothing.
+    #[error("cancelled between two fetches: nothing was running on the server")]
+    Stopped,
+
     /// General protocol error
     #[error("protocol error: {0}")]
     Protocol(String),
@@ -138,6 +154,16 @@ pub enum Error {
     /// Invalid credentials
     #[error("invalid username or password")]
     InvalidCredentials,
+
+    /// jnana patch 55: the server refused the sign-in and sent no error
+    /// that says why (a MARKER with nothing behind it): no ORA code.
+    #[error("The server refused the sign-in without saying why.")]
+    SignInRefused,
+
+    /// jnana patch 55: a bind with no value, found before the statement is
+    /// sent. The driver's own words: the server never saw it.
+    #[error(":{name} has no value; nothing was sent.")]
+    UnboundBind { name: String },
 
     /// Unsupported verifier type
     #[error("unsupported verifier type: {0:#x}")]

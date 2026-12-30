@@ -264,17 +264,25 @@ impl std::fmt::Display for Value {
             Value::Integer(i) => write!(f, "{}", i),
             Value::Float(fl) => write!(f, "{}", fl),
             Value::Number(n) => write!(f, "{}", n.as_str()),
+            // jnana patch: a year before Christ has its sign and four digits,
+            // as Oracle's SYYYY writes it.
             Value::Date(d) => write!(
                 f,
-                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-                d.year, d.month, d.day, d.hour, d.minute, d.second
+                "{}{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                if d.year < 0 { "-" } else { "" },
+                d.year.unsigned_abs(), d.month, d.day, d.hour, d.minute, d.second
             ),
             Value::Timestamp(ts) => {
                 write!(
                     f,
-                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
-                    ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second, ts.microsecond
+                    "{}{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
+                    if ts.year < 0 { "-" } else { "" },
+                    ts.year.unsigned_abs(), ts.month, ts.day, ts.hour, ts.minute, ts.second, ts.microsecond
                 )?;
+                // jnana patch: never shortened.
+                if ts.nanos_past_micro > 0 {
+                    write!(f, "{:03}", ts.nanos_past_micro)?;
+                }
                 if ts.has_timezone() {
                     write!(f, " {:+03}:{:02}", ts.tz_hour_offset, ts.tz_minute_offset)?;
                 }

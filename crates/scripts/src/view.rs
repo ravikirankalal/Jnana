@@ -230,6 +230,8 @@ pub struct ScriptsView {
     /// The row whose context menu was opened last: no tooltip until the
     /// pointer leaves it.
     context_menu_row: Option<SharedString>,
+    /// Where the selected row is, for ⇧F10.
+    menu_anchor: jnana_ui::ItemAnchor,
     /// Shown matches, for the "No scripts match" message.
     shown: usize,
     /// A refresh is reading folders.
@@ -259,6 +261,10 @@ impl ScriptsView {
                     let query = input.read(cx).value().trim().to_lowercase();
                     if query != this.query {
                         this.query = query;
+                        // Looking for a script is asking to read them.
+                        if !this.query.is_empty() {
+                            this.use_shown_folders(cx);
+                        }
                         this.rebuild(cx);
                     }
                 }
@@ -290,6 +296,7 @@ impl ScriptsView {
             dirty_files: HashSet::new(),
             menu_open: None,
             context_menu_row: None,
+            menu_anchor: Default::default(),
             shown: 0,
             refreshing: false,
             watcher,
@@ -384,6 +391,16 @@ impl ScriptsView {
             }
             cx.notify();
         }
+    }
+
+    /// The person asked for the connection's folders: they may be read.
+    fn use_shown_folders(&mut self, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection else { return };
+        self.scripts.update(cx, |s, cx| {
+            for folder in s.folders(conn) {
+                s.use_folder(folder.path(), cx);
+            }
+        });
     }
 
     /// Reads the connection's folders from disk again (the header's Refresh,
@@ -532,6 +549,59 @@ mod tests {
 
     fn has(view: &Entity<ScriptsView>, cx: &mut TestAppContext, id: SharedString) -> bool {
         view.read_with(cx, |v, _| v.nodes.contains_key(&id))
+    }
+
+    /// A settings folder of its own, holding `files`, as a start finds it.
+    fn settings_with(files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jnana-first-start-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        crate::mark_first_start(&dir);
+        dir
+    }
+
+    // Paths only below: nothing in the person's Documents is touched.
+
+    #[gpui_kit::test]
+    fn a_first_start_leaves_the_default_folder_alone_until_it_is_used(cx: &mut TestAppContext) {
+        boot(cx);
+        let folder = Scripts::default_root().join("shop");
+        let elsewhere = std::env::temp_dir().join("scripts");
+        let dir = settings_with(&[]);
+        // The second start of the same new person: still not used.
+        std::fs::write(dir.join("session.txt"), "").unwrap();
+        crate::mark_first_start(&dir);
+        cx.update(|cx| {
+            let scripts = cx.new(|cx| Scripts::new(Some(dir.clone()), cx));
+            assert!(!scripts.read(cx).may_read(&folder));
+            assert!(scripts.read(cx).may_read(&elsewhere), "a folder the person chose");
+            scripts.update(cx, |s, cx| s.use_folder(&folder.join("Query 1.sql"), cx));
+            assert!(scripts.read(cx).may_read(&folder));
+            let again = cx.new(|cx| Scripts::new(Some(dir.clone()), cx));
+            assert!(again.read(cx).may_read(&folder), "remembered");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn after_an_update_the_default_folder_is_read_as_before(cx: &mut TestAppContext) {
+        boot(cx);
+        let folder = Scripts::default_root().join("shop");
+        for left in [
+            ("session.txt", ""),
+            ("connections.json", "[]"),
+            ("history.db", ""),
+            ("scripts.json", r#"{"save_new":"ask"}"#),
+            // Unreadable: in doubt, read.
+            ("scripts.json", "not json"),
+        ] {
+            let dir = settings_with(&[left]);
+            cx.update(|cx| {
+                let scripts = cx.new(|cx| Scripts::new(Some(dir), cx));
+                assert!(scripts.read(cx).may_read(&folder), "{left:?}");
+            });
+        }
     }
 
     #[gpui_kit::test]

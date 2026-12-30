@@ -579,7 +579,7 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
                 parts.push("Manual reconnect".into());
             }
             if let Some(n) = p.row_limit {
-                parts.push(format!("{} rows", thousands(n)));
+                parts.push(jnana_db::fmt::counted(n as u64, "row"));
             }
             if let Some(t) = p.statement_timeout {
                 parts.push(format!("{} timeout", timeout_label(t)));
@@ -691,15 +691,15 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
     let fix = match e.fix {
         Some(f) => {
             let label = match f {
-                Fix::UsePort(port) => format!("Use port {port} and retry"),
-                Fix::EnableTls => "Turn on TLS and retry".into(),
+                Fix::UsePort(port) => format!("Use port {port} and try again"),
+                Fix::EnableTls => "Turn on TLS and try again".into(),
                 Fix::EditSsh => "Edit SSH…".into(),
             };
             Some((LogFix::Core(f), label))
         }
         None if waited => Some((LogFix::Retry, "Try again".into())),
         None if e.kind == ConnectErrorKind::UnknownDatabase && p.engine != Engine::Oracle && !p.database.is_empty() => {
-            Some((LogFix::NoDatabase, "Leave it empty and retry".into()))
+            Some((LogFix::NoDatabase, "Leave it empty and try again".into()))
         }
         None => None,
     };
@@ -730,6 +730,7 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
         }
         ConnectErrorKind::TunnelFailed { .. } if detail == "Key refused" => "Check the user and the key for this host.".to_string(),
         ConnectErrorKind::TunnelFailed { .. } if detail == "Password refused" => "Check the user and the password for this host.".to_string(),
+        ConnectErrorKind::TunnelFailed { .. } if detail == "Password or code refused" => "Check the password, and give a new code.".to_string(),
         // Jnana's own reasons at Reach (a TNS alias): the title holds them.
         ConnectErrorKind::Other if matches!(e.stage, Stage::Reach { .. }) => format!("{title} {}", e.hint),
         _ => e.hint.clone(),
@@ -739,6 +740,7 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
     let who = match &e.stage {
         Stage::Reach { .. } => "This computer said",
         Stage::Tunnel { .. } => "SSH said",
+        Stage::Program { .. } => "The program said",
         _ => "The server said",
     };
     let said = (!own).then(|| (who, e.message.clone()));
@@ -958,7 +960,7 @@ mod tests {
     }
 
     fn error(stage: Stage, kind: ConnectErrorKind, title: &str, hint: &str, fix: Option<Fix>) -> ConnectError {
-        ConnectError { stage, kind, title: title.into(), hint: hint.into(), message: "verbatim".into(), fix }
+        ConnectError { stage, kind, title: title.into(), hint: hint.into(), message: "verbatim".into(), fix, by: Default::default() }
     }
 
     #[test]
@@ -984,12 +986,12 @@ mod tests {
         );
         let c = error_copy(&e, &p);
         assert_eq!((c.place, c.offer_save), (ErrorPlace::Host, true), "it may just be switched off");
-        assert_eq!(c.fix.map(|f| f.1).as_deref(), Some("Use port 5432 and retry"));
+        assert_eq!(c.fix.map(|f| f.1).as_deref(), Some("Use port 5432 and try again"));
         let e = error(Stage::SignIn { user: "jnana".into() }, ConnectErrorKind::AuthFailed, "Rejected for user jnana.", "Check the password.", None);
         assert_eq!(error_copy(&e, &p).place, ErrorPlace::Password);
         let e = error(Stage::Tls, ConnectErrorKind::TlsRequired, "The server only accepts encrypted connections.", "Turn on TLS.", Some(Fix::EnableTls));
         let c = error_copy(&e, &p);
-        assert_eq!((c.place, c.fix.map(|f| f.1)), (ErrorPlace::Checklist, Some("Turn on TLS and retry".to_string())));
+        assert_eq!((c.place, c.fix.map(|f| f.1)), (ErrorPlace::Checklist, Some("Turn on TLS and try again".to_string())));
     }
 
     #[test]

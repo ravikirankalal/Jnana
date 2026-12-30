@@ -14,7 +14,7 @@ use crate::block::Block;
 use crate::history::Recall;
 
 /// Blocks kept per terminal; older ones are dropped on save.
-const KEEP_BLOCKS: usize = 300;
+pub(crate) const KEEP_BLOCKS: usize = 300;
 const FOLDER: &str = "terminals";
 
 struct TerminalDir(PathBuf);

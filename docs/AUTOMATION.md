@@ -32,7 +32,7 @@ Wherever a `terminal` argument is optional, the front terminal is used.
 |---|---|---|---|
 | `app_state` | — | Reads the window | Connections (id, name, engine, environment, status), the active connection, and each connection's tabs (id, kind, title, front; `kind` is `query`, `terminal`, `schema` or `edit_schema`; a terminal tab also carries the link fields listed below the table; a schema tab its `table`, an Edit schema tab its `table` (none for a table not created yet), `changes` waiting and `applying`). Each open connection has `agent_status` (see the link fields) |
 | `add_connection` | name, engine (`postgres`/`mysql`/`oracle`), host, port, database or service, user, password, environment | Saves a profile as the connection dialog would (password to the keychain) | Its id |
-| `connect` | connection | Makes it active and connects; waits until Connected or Failed (timeout 30 s) | Its status |
+| `connect` | connection, as_person? | Makes it active and connects (one that had failed is tried again); waits until Connected or Failed (timeout 30 s). By default it is not a person's press: a refused secret is not sent again, no SSH question opens, and a connection only the person can open answers `waits_for_user`. `as_person: true` stands for their press. While an SSH card is up, `press`, `click`, `type_text`, `dispatch_action`, `menu_pick`, `palette_pick`, `grid_action`, `terminal_send` and `connect` with `as_person` are refused | Its status |
 | `new_terminal` | connection? | The same as ⌃` on that connection; waits for the session to open | Terminal id, title, prompt, and the link fields below (`connected`, `link_state`, …) |
 | `focus_terminal` | terminal | Brings the tab to the front and focuses its prompt | — |
 | `terminal_type` | text, terminal? | Puts the text in the prompt's input as if typed, without running it | The input now |
@@ -56,6 +56,9 @@ These tools tell a terminal's link as it is, the same way the app does (AGENTS.m
 - `agent`: the agent on the terminal (or null), always by its registered name, the one the status bar and the pill use ("Qa32Bot"), never the MCP client's program name once it has registered (AGENTS.md, "One agent name": it never names another agent). It stays after the agent's session ended, until that session expires. Before the agent registers there is no registered name, and `agent` falls back to the program's name.
 - `agent_program`: the MCP client's program name (for example "Qa32Bot client"), kept only as a secondary field for matching a terminal to its client. Read `agent` for the name.
 - `agent_connected`: whether that agent is connected.
+- `rolled_back` (`terminal_read` and `terminal_send`): the terminal's own line about a transaction that was rolled back under it, such as with a lost session; null when it shows none.
+
+While an SSH question's card is up, `press`, `click`, `type_text`, `dispatch_action` and `menu_pick` are refused: only the person answers it. `jnana-e2e --group ssh` checks this and what is around it against an SSH server of its own.
 
 `agent_status` comes with `terminal_read` and on each connection in `app_state`'s `open[]`. It is the Agent page header as drawn: `title`, `tone` (`working`, `active`, `waiting`, `idle` or `left`; null when none), `ring` and `chip` (the strip's chip text, or null). A lost connection reads tone `idle`, chip "Not connected" and title "{agent} · not connected"; a dropped agent reads tone `left` and chip "Dropped · can resume until …".
 
@@ -71,7 +74,7 @@ Wherever a `query` argument is optional, the query tab in front is used; it take
 | `editor_set` | text, cursor? (`{line, col}` 1-based, or `"end"`), query? | Replaces the editor's text as a paste would (undoable; the tab re-reads its statements and autosaves), places the cursor and brings the tab to the front | Statement count, cursor, the statement at the cursor |
 | `run` | mode (`statement` ⌘↵, `script` ⌘⇧↵, `explain`, `analyze`, `table` ⌘0), statement? (1-based), query?, wait_ms? | Runs as the key does and waits until the tab is idle (a confirmation dialog leaves it waiting: read it with `ui_read`) | `query_read`, plus `timed_out` |
 | `query_read` | query?, rows? (default 50), offset? | Reads the tab | Title, connection, table, sql, cursor, statements, running / waiting_for / explaining, output kind, raw, `outputs` (one receipt per statement: sql, statement, elapsed_ms, body `rows`/`affected`/`error`/`pending`, rows, affected), messages (tone, title, body, sql, note, detail), filters (filters, any, sorts, limit, table_sql), edit (availability, on), and `grid`: columns (name, type, sort, pinned, hidden, shown_at), rows (cells in the server's column order, pending edits, deleted, picked), row_count, fetched_rows, truncated, selected_cell, pending_changes |
-| `grid_action` | action, column? (name or index), … , query? | `sort` (desc true/false/null; absent cycles as a header click), `filter` / `exclude` (value; null is NULL), `hide`, `show_all`, `pin`, `unpin`, `unpin_all`, `copy` (format tsv/csv/json/markdown/sql/text, header; to the clipboard), `export` (format csv/json/sql, path; default a temp file; no save dialog), `raw` (on), and edit mode: `edit_on`, `edit_set` (row, column, value; runs at once, uncommitted), `edit_null`, `edit_commit`, `edit_rollback`, `edit_done` | `query_read` (copy: the text; export: path, rows, bytes) |
+| `grid_action` | action, column? (name or index), … , query? | `sort` (desc true/false/null; absent cycles as a header click), `filter` / `exclude` (value; null is NULL), `hide`, `show_all`, `pin`, `unpin`, `unpin_all`, `copy` (format tsv/csv/json/markdown/sql/text, header; to the clipboard), `export` (format csv/json/sql, path; default a temp file; no save dialog), `raw` (on), and edit mode: `edit_on`, `edit_set` (row, column, value; runs at once, uncommitted), `edit_null`, `edit_commit`, `edit_rollback`, `edit_done`, `add_row` (as "Add row"; edit mode), `load_more` (`all` true for "Load all", which asks what it asks), `find` (`text`, as typed into ⌘F), `clear` (the query bar's "Clear all": filters and sort) | `query_read` (copy: the text; export: path, rows, bytes); `query_read` has `find` (open, query, label, current) and each failed output's `error_at` (line, col within its statement, where the server says) |
 
 ### Explorer and inspector
 
@@ -80,6 +83,7 @@ Wherever a `query` argument is optional, the query tab in front is used; it take
 | `explorer_read` | connection?, schema?, limit? (per schema, default 200) | Reads the catalog and the tree | Catalog state, refreshing, selected and revealed table, each schema with its object count and objects (name, kind, rows, bytes), the tree's drawn rows (label, expanded, selected) and the filter text |
 | `explorer_open` | connection?, table (`schema.name` or a name), schema? | Opens or brings forward the table's tab, as a double click in the tree does | Tab id, title, whether it is new |
 | `inspector_read` | — | Reads the inspector | Visible, object, from_tab, the tab open, why details can't be read, and the details read so far (parts_read, columns, indexes, constraints, ddl, estimates) |
+| `edit_schema` | action, column?, columns?, name?, type?, nullable?, kind?, condition? | Acts on the Edit schema tab in front as its sheets do: `read`, `add_column` (name, type), `change_column` (column; name, type, nullable), `drop_column`, `add_key` (kind primary/unique/index/check), `add_index`, `drop_key` (name), `discard`, `apply` (the ⌘↵ key: the first shows "What runs", the next sends; a question it asks stays for the user) | Title, changes, statements, script, question, blocked, applying, said, reviewed |
 
 ### Palette
 
@@ -112,6 +116,22 @@ The Result history tab and its `history_read` tool are gone (phase 23): Jnana no
 | `screenshot` | path? (.png; default a temp file) | Saves the window at its backing scale (2x on Retina) | Path, scale, logical width and height |
 
 **How the generic tools see the window.** GPUI builds its accessibility tree only while an accessibility client is attached. The first `ui_read`, `click` by element, `menu_*` or `explorer_read` attaches the driver as one: it asks the window's view for its accessibility children through the Objective-C runtime, which is what AccessKit answers by turning GPUI's tree on. From then on every frame builds the tree, and `Window::debug_a11y_tree_json` gives it with each node's element id (debug builds). A press finds the same element through AppKit (by role and label, else its place among its role) and calls `accessibilityPerformPress`. Only elements with an id and a role are in the tree; anything else is clicked by point.
+
+**Reading the tree on Linux.** `ui_read` works once an accessibility client is announced on the session bus. `click` by element still needs macOS; on Linux, click by point.
+
+1. Install `at-spi2-core` and `dbus-x11`.
+2. Start a bus for the session and run everything below, the app included, inside it: `dbus-run-session -- bash`.
+3. Start the accessibility bus: `/usr/libexec/at-spi-bus-launcher --launch-immediately &`.
+4. Turn accessibility on:
+
+   ```sh
+   for p in IsEnabled ScreenReaderEnabled; do
+     gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+       --method org.freedesktop.DBus.Properties.Set org.a11y.Status "$p" '<true>'
+   done
+   ```
+
+5. Start the app in that same shell.
 
 **Screenshots.** GPUI renders a frame to an image only in test builds (`render_to_image` needs `test-support`), so `screenshot` uses macOS `screencapture -l <window number>`, the window as the compositor shows it, at its backing scale. The window number comes from AppKit. It needs Screen Recording permission for the app that started Jnana; without it the picture holds the desktop only.
 

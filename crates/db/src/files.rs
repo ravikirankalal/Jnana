@@ -7,7 +7,7 @@
 //! `connections.json`'s own entries and trouble (`store`), which shares the
 //! copy made here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -111,46 +111,148 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     written
 }
 
-/// Copies the file, byte for byte and mode 0600, to `<name>-unreadable`
-/// beside it, under a number no earlier copy has (an identical earlier copy
-/// serves); the copy's name.
+/// The copies of one damaged file that are kept.
+const COPIES: usize = 10;
+/// The copies of one newer file that are kept.
+const NEWER: usize = 3;
+
+/// The files copied since Jnana started because a save would have dropped
+/// fields of theirs.
+static COPIED_FOR_FIELDS: parking_lot::Mutex<BTreeSet<PathBuf>> = parking_lot::Mutex::new(BTreeSet::new());
+
+/// Whether `path` is still to be copied for fields a save would drop: once
+/// per file per run (a newer Jnana open beside this one writes them again and
+/// again).
+pub(crate) fn field_copy_due(path: &Path) -> bool {
+    !COPIED_FOR_FIELDS.lock().contains(path)
+}
+
+pub(crate) fn field_copy_made(path: &Path) {
+    COPIED_FOR_FIELDS.lock().insert(path.to_path_buf());
+}
+
+/// [`save`] for a JSON file holding a `T`: it is copied first also when it
+/// has fields this Jnana doesn't know, which writing it back would drop.
+/// That copy is no news: the file was read.
+pub fn save_keeping_fields<T: Serialize + DeserializeOwned>(
+    path: &Path,
+    write: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    save(path, |old| serde_json::from_slice::<T>(old).is_ok(), || {
+        if field_copy_due(path)
+            && let Ok(old) = fs::read(path)
+            && serde_json::from_slice::<T>(&old).is_ok()
+            && !keeps_every_field::<T>(&old)
+        {
+            keep_newer(path, &old)?;
+            field_copy_made(path);
+        }
+        write()
+    })
+}
+
+/// Copies the damaged file, byte for byte and mode 0600, to
+/// `<name>-unreadable` beside it (then `-2`, `-3`…); the copy's name. The
+/// first copy and the newest others stay, [`COPIES`] in all.
 pub fn keep_beside(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).with_context(|| cant_keep(path))?;
+    keep(path, "unreadable", &bytes, COPIES, true)
+}
+
+/// Copies what a newer Jnana wrote, as `bytes` (secrets the keychain holds
+/// left blank by the caller), to `<name>-newer`; the newest [`NEWER`] stay.
+pub(crate) fn keep_newer(path: &Path, bytes: &[u8]) -> Result<String> {
+    keep(path, "newer", bytes, NEWER, false)
+}
+
+fn cant_keep(path: &Path) -> String {
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("the old {file} couldn’t be kept, so it was not replaced")
+}
+
+/// A copy of `path` holding `bytes`, numbered after the last one of its
+/// `tag`; an identical newest copy serves. A limit never stops a save.
+fn keep(path: &Path, tag: &str, bytes: &[u8], limit: usize, keep_first: bool) -> Result<String> {
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let kind = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let failed = || format!("the old {file} couldn't be kept, so it was not replaced");
-    let bytes = fs::read(path).with_context(failed)?;
-    for n in 1..=1000 {
-        let name = match n {
-            1 => format!("{stem}-unreadable{kind}"),
-            n => format!("{stem}-unreadable-{n}{kind}"),
-        };
-        let copy = path.with_file_name(&name);
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        match options.open(&copy) {
-            Ok(mut out) => {
-                if let Err(e) = out.write_all(&bytes).and_then(|()| out.sync_all()) {
-                    drop(out);
-                    let _ = fs::remove_file(&copy);
-                    return Err(e).with_context(failed);
-                }
-                return Ok(name);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
-                    return Ok(name);
-                }
-            }
-            Err(e) => return Err(e).with_context(failed),
-        }
+    let failed = || cant_keep(path);
+    let named = |n: u32| match n {
+        1 => format!("{stem}-{tag}{kind}"),
+        n => format!("{stem}-{tag}-{n}{kind}"),
+    };
+    let mut numbers = copy_numbers(path, &format!("{stem}-{tag}"), &kind);
+    numbers.sort_unstable();
+    let newest = numbers.last().copied();
+    if let Some(n) = newest
+        && fs::read(path.with_file_name(named(n))).is_ok_and(|kept| kept == bytes)
+    {
+        return Ok(named(n));
     }
-    Err(anyhow!(failed()))
+    let number = newest.map_or(1, |n| n.saturating_add(1));
+    let name = named(number);
+    let copy = path.with_file_name(&name);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut out = options.open(&copy).with_context(failed)?;
+    if let Err(e) = out.write_all(bytes).and_then(|()| out.sync_all()) {
+        drop(out);
+        let _ = fs::remove_file(&copy);
+        return Err(e).with_context(failed);
+    }
+    // Older copies go, oldest (lowest number) first.
+    let over = (numbers.len() + 1).saturating_sub(limit);
+    for n in numbers.iter().skip(usize::from(keep_first)).take(over) {
+        let _ = fs::remove_file(path.with_file_name(named(*n)));
+    }
+    Ok(name)
+}
+
+/// The numbers of the copies named `first…` beside `path`.
+fn copy_numbers(path: &Path, first: &str, kind: &str) -> Vec<u32> {
+    let Some(dir) = path.parent() else { return Vec::new() };
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let rest = name.strip_prefix(first)?.strip_suffix(kind)?;
+            if rest.is_empty() { Some(1) } else { rest.strip_prefix('-')?.parse().ok() }
+        })
+        .collect()
+}
+
+/// Whether writing back what reads as a `T` from the JSON `bytes` would keep
+/// every field name in them: a file a newer Jnana wrote parses here, and a
+/// save would drop what it added.
+pub fn keeps_every_field<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> bool {
+    let Ok(was) = serde_json::from_slice::<Value>(bytes) else { return false };
+    let Ok(read) = serde_json::from_value::<T>(was.clone()) else { return false };
+    serde_json::to_value(read).is_ok_and(|now| holds_the_names(&now, &was))
+}
+
+/// Whether `now` has each field of `was` that says something (a `null`, a
+/// `false` or an empty one may be left out as the default).
+fn holds_the_names(now: &Value, was: &Value) -> bool {
+    match (now, was) {
+        (Value::Object(now), Value::Object(was)) => was.iter().all(|(name, value)| match now.get(name) {
+            Some(kept) => holds_the_names(kept, value),
+            None => match value {
+                Value::Null | Value::Bool(false) => true,
+                Value::String(s) => s.is_empty(),
+                Value::Array(a) => a.is_empty(),
+                Value::Object(o) => o.is_empty(),
+                _ => false,
+            },
+        }),
+        (Value::Array(now), Value::Array(was)) => now.len() >= was.len() && now.iter().zip(was).all(|(n, w)| holds_the_names(n, w)),
+        _ => true,
+    }
 }
 
 /// What can be read of a JSON file as a `T`, and whether that is all of it;

@@ -141,6 +141,33 @@ pub struct Config {
     /// jnana patch: TCP keep-alive on the socket, probing after this much
     /// idle time (python-oracledb's `expire_time`); `None` leaves it off.
     pub tcp_keepalive: Option<Duration>,
+    /// jnana patch 46: ask for out-of-band attention (TCP urgent data) for
+    /// breaks, on plain TCP. Leave it off where urgent data can't pass (an
+    /// SSH tunnel). A server that doesn't answer the check is connected to
+    /// again without it.
+    pub oob: bool,
+    /// jnana patch 48: go where a listener's REDIRECT sends the connection.
+    /// Leave it off where only the first address can be reached (an SSH
+    /// tunnel): the connect then fails naming the address.
+    pub follow_redirects: bool,
+    /// jnana patch 49: how an address a REDIRECT names is reached, where the
+    /// caller has to do it (an SSH tunnel). `None`: connected to directly.
+    pub redirect_via: Option<Via>,
+}
+
+/// The answer of a [`Via`]: an address to connect to that leads to the one
+/// asked for, or why there is none.
+pub type ViaFuture = std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<std::net::SocketAddr, String>> + Send>>;
+
+/// jnana patch 49: reaches `(host, port)` for the driver. Called for each
+/// connection; the address it gives takes that one connection.
+#[derive(Clone)]
+pub struct Via(pub std::sync::Arc<dyn Fn(String, u16) -> ViaFuture + Send + Sync>);
+
+impl fmt::Debug for Via {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Via")
+    }
 }
 
 impl Config {
@@ -168,6 +195,9 @@ impl Config {
             sysdba: false,
             clobs_as_long: false,
             tcp_keepalive: None,
+            oob: false,
+            follow_redirects: true,
+            redirect_via: None,
         }
     }
 
@@ -195,6 +225,9 @@ impl Config {
             sysdba: false,
             clobs_as_long: false,
             tcp_keepalive: None,
+            oob: false,
+            follow_redirects: true,
+            redirect_via: None,
         }
     }
 
@@ -208,6 +241,24 @@ impl Config {
     pub fn tls_config(mut self, config: TlsConfig) -> Self {
         self.tls_config = Some(config);
         self.tls_mode = TlsMode::Require;
+        self
+    }
+
+    /// jnana patch 49: see [`Config::redirect_via`].
+    pub fn redirect_via(mut self, via: Via) -> Self {
+        self.redirect_via = Some(via);
+        self
+    }
+
+    /// jnana patch 48: see [`Config::follow_redirects`].
+    pub fn follow_redirects(mut self, follow: bool) -> Self {
+        self.follow_redirects = follow;
+        self
+    }
+
+    /// Asks for out-of-band attention ([`Config::oob`], jnana patch 46).
+    pub fn out_of_band(mut self, oob: bool) -> Self {
+        self.oob = oob;
         self
     }
 
@@ -420,6 +471,9 @@ impl Default for Config {
             sysdba: false,
             clobs_as_long: false,
             tcp_keepalive: None,
+            oob: false,
+            follow_redirects: true,
+            redirect_via: None,
         }
     }
 }

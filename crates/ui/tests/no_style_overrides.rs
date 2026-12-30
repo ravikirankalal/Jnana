@@ -129,7 +129,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("LogStep::passed", &["detail", "end", "time"]),
     ("LogStep::nothing", &["detail", "end", "time"]),
     ("LogStep::left_out", &["detail", "end"]),
-    ("LogStep::running", &["detail", "end", "time"]),
+    ("LogStep::running", &["detail", "end", "time", "help", "said"]),
+    ("LogStep::asking", &["detail", "help", "said", "fix"]),
     ("LogStep::waiting", &["detail", "end"]),
     ("LogStep::not_tried", &["detail", "end"]),
     ("LogStep::failed", &["detail", "end", "time", "help", "said", "fix"]),
@@ -142,7 +143,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Band::sub_header", &["filled", "tone", "words", "child"]),
     ("Band::footer", &["filled", "tone", "words", "child"]),
     ("Caption::new", &[]),
-    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
+    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading", "aside", "summary_action"]),
     // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.
     ("MarkColumn::new", &[]),
     // Board "panel-marks": a left panel's line marked as its tab is.
@@ -170,8 +171,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SegmentedChoice::new", &["option", "icon_option", "marked_option", "fill", "in_row"]),
     // Board "app-update": the card that offers an action, and the command to
     // copy.
-    ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
-    ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
+    ("ActionCard::popover", &["app_mark", "hero", "line", "shows", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "other", "on_other", "primary", "on_primary", "ready", "working", "progress"]),
+    ("ActionCard::dialog", &["app_mark", "hero", "line", "shows", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "other", "on_other", "primary", "on_primary", "ready", "working", "progress"]),
     // A dialog's words, for a screen reader.
     ("DialogWords::new", &[]),
     ("Answers::new", &[]),
@@ -179,7 +180,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "crash-reports".
     ("IconTiles::new", &["caption", "tile", "never"]),
     ("ExactText::new", &[]),
-    ("CopyLine::new", &[]),
+    ("CopyLine::new", &["what"]),
+    // Board "ssh-server-asks": a server's questions in its own words.
+    ("ServerAsk::new", &["says", "again", "question", "note"]),
+    // Board "edge-sides".
+    ("SideJumps::new", &["left", "right", "narrow", "on_go"]),
     // Phase 29, board "result-activity": a log block and the output's tabs.
     (
         "LogBlock::new",
@@ -220,11 +225,12 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SavedMark::deleted", &[]),
     // Board "edit-flow".
     ("ChangeCounts::new", &["brief"]),
-    ("EdgeJumps::new", &["above", "below", "left", "right", "track", "track_of", "on_go"]),
+    ("EdgeJumps::new", &["above", "below", "track", "track_of", "on_go"]),
+    ("SideJumps::new", &["left", "right", "narrow", "on_go"]),
     ("EdgeTrack::new", &[]),
     ("WriteCard::new", &["changes", "reason", "blocked", "on_answer"]),
     // PHASE32: the edit strip and the line under it.
-    ("EditStrip::new", &["selected", "changes", "note", "hidden_changes", "not_run", "reconnects", "committing", "narrow", "guard", "views", "on_guard", "on_commit", "on_rollback", "on_done", "on_delete", "on_clear", "on_again", "on_forget", "on_hidden"]),
+    ("EditStrip::new", &["selected", "changes", "note", "hidden_changes", "not_run", "may_have_committed", "reconnects", "committing", "narrow", "guard", "views", "on_guard", "on_commit", "on_rollback", "on_done", "on_delete", "on_clear", "on_again", "on_forget", "on_hidden"]),
     ("OpenLine::new", &["keeps"]),
     ("DiffTable::new", &["row", "on_undo", "on_cell"]),
     ("DiffRow::new", &["by", "also", "failed", "undo_label"]),
@@ -239,7 +245,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MapColumn::new", &["primary", "foreign"]),
     ("MapRelation::new", &["id", "columns", "key"]),
     // Board "edit-schema".
-    ("DraftSheet::new", &["numbered", "roomy", "nothing", "keeps", "selected", "open", "beneath", "add", "menu", "on_cell", "on_undo", "on_drop_line", "on_add", "on_move"]),
+    ("DraftSheet::new", &["numbered", "roomy", "gives_way", "nothing", "keeps", "selected","open", "beneath", "add", "menu", "on_cell", "on_undo", "on_drop_line", "on_add", "on_move"]),
     ("DraftSplit::new", &[]),
     ("SheetTabs::new", &["tab", "add"]),
     ("SheetTab::new", &["hue", "changed", "refused"]),

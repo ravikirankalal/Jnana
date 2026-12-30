@@ -8,7 +8,21 @@
 //! link and reconnect ([`super::link`]), the agent's read-only state
 //! ([`super::gating`]).
 
+use super::outstanding::no_answer;
 use super::*;
+
+/// A schema switch that ended with the server still owing an answer:
+/// [`UserSession::settle_schema`] reads what came of it.
+#[derive(Debug)]
+pub struct SchemaOwed(String);
+
+impl std::fmt::Display for SchemaOwed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SchemaOwed {}
 
 impl UserSession {
     /// MySQL: whether autocommit is off on the session, so the next write
@@ -38,14 +52,14 @@ impl UserSession {
         }
         let sql = if want_off { "SET SESSION autocommit = 0" } else { "SET SESSION autocommit = 1" };
         let started = Instant::now();
-        let mut sink = stream::Sink::collect(1);
-        let status = match self.backend().execute(sql, &[], &mut sink, None).await {
-            Ok(Exec::Affected(_) | Exec::Rows) => {
+        let status = match self.own_exec(sql, 1).await.map(|(done, _)| done) {
+            Some(Ok(Exec::Affected(_) | Exec::Rows)) => {
                 self.confirm_applied.store(want_off, Ordering::Relaxed);
                 Ok("done".to_string())
             }
-            Ok(Exec::Error(e)) => Err(e),
-            Err(e) => Err(format!("{e:#}")),
+            Some(Ok(Exec::Error(e))) => Err(e),
+            Some(Err(e)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
         };
         self.tracer.record(Origin::Internal, sql, started, status);
     }
@@ -135,8 +149,23 @@ impl UserSession {
     /// reads the current schema back. Waits for a running statement first.
     /// The connection then stays pinned to the tab holding it (its schema
     /// is no longer the others').
+    ///
+    /// A switch the server doesn't answer within [`limits::SESSION_STEP`]
+    /// ends with an error and keeps the connection, and its transaction: the
+    /// statement is still at the server ([`super::outstanding`]), nothing
+    /// more is sent until it is answered, and [`UserSession::settle_schema`]
+    /// reads what came of it.
     pub async fn set_current_schema(&self, schema: &str) -> Result<()> {
         self.switch_schema(schema, true).await
+    }
+
+    /// After a switch ended with an error: waits for any answer still
+    /// outstanding, then reads which schema the session really has.
+    pub async fn settle_schema(&self) {
+        // However the wait ends, what follows looks for itself.
+        let _ = self.answered().await;
+        let _lock = self.run_lock.lock().await;
+        let _ = self.refresh_current_schema().await;
     }
 
     /// [`UserSession::set_current_schema`] for the connection's own choice
@@ -147,6 +176,15 @@ impl UserSession {
 
     async fn switch_schema(&self, schema: &str, pin: bool) -> Result<()> {
         let _lock = self.run_lock.lock().await;
+        // A lost session is brought back first, under the reconnect's own
+        // limit: the switch's limit is for the switch.
+        self.notice_cut();
+        if !self.actor.usable() && self.profile().reconnect == ReconnectMode::Automatic {
+            let said = self.recover().await;
+            if !self.actor.usable() {
+                anyhow::bail!(said);
+            }
+        }
         let stmt = self.schema_switch_sql(schema);
         // Built from the user's pick: generated SQL, through the gate (a
         // refusal is the error).
@@ -156,19 +194,47 @@ impl UserSession {
                 GateStop::Confirm(_) => Err(anyhow::anyhow!("Switching the schema needs a confirmation, so it was not run.")),
             };
         }
-        let result = self.run_one(&stmt, 0, Origin::Internal, gate::Source::Generated).await;
-        let _ = self.refresh_current_schema().await;
-        match result.outcome {
-            Outcome::Error(e) | Outcome::Unknown(e) => Err(anyhow::anyhow!(e)),
-            _ => {
-                // The connection now differs from the others in the pool:
-                // it stays with the tab that switched it.
-                if pin && let Some(reason) = safety::session_pin(&stmt) {
-                    self.actor.pin_state(reason);
-                }
-                Ok(())
-            }
+        if self.read_unanswered() {
+            anyhow::bail!("The server hasn’t answered an earlier statement yet, so the schema is not switched.");
         }
+        // The connection then differs from the others in the pool: it stays
+        // with the tab that switched it.
+        let pinned = pin.then(|| safety::session_pin(&stmt)).flatten();
+        let Some(me) = self.shared.session(self.id) else { anyhow::bail!(SESSION_LOST) };
+        // A task of its own, so that a wait given up on leaves the statement
+        // to finish rather than cut off with the connection half read.
+        let (sql, reason) = (stmt.clone(), pinned.clone());
+        let mut run = crate::runtime().spawn(async move {
+            let result = me.run_one(&sql, 0, Origin::Internal, gate::Source::Generated).await;
+            if let Some(reason) = reason
+                && !matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_))
+            {
+                me.actor.pin_state(reason);
+            }
+            result
+        });
+        let Ok(result) = tokio::time::timeout(limits::SESSION_STEP.get(), &mut run).await else {
+            // It may still take effect.
+            if let Some(reason) = pinned {
+                self.actor.pin_state(reason);
+            }
+            self.tracer.record(Origin::Internal, &stmt, Instant::now(), Err(no_answer()));
+            let kept = if self.in_transaction() { "The connection and its open transaction are kept." } else { "The connection is kept." };
+            self.keep_waiting_for(&stmt, run, |_| true);
+            return Err(anyhow::Error::new(SchemaOwed(format!(
+                "The server didn’t answer within {} s, so the schema is not switched yet. It switches if the server still answers. {kept}",
+                limits::SESSION_STEP.get().as_secs()
+            ))));
+        };
+        if let Outcome::Error(e) | Outcome::Unknown(e) = result?.outcome {
+            return Err(anyhow::anyhow!(e));
+        }
+        let _ = self.refresh_current_schema().await;
+        if self.read_unanswered() {
+            let said = "The schema was switched, but the server hasn’t answered when asked which it is now: the one shown may be out of date.";
+            return Err(anyhow::Error::new(SchemaOwed(said.into())));
+        }
+        Ok(())
     }
 
     /// Reads the session's current schema from the server (logged as
@@ -203,20 +269,60 @@ impl UserSession {
             anyhow::bail!(SESSION_LOST);
         }
         let started = Instant::now();
-        let mut sink = stream::Sink::collect(1);
-        let exec = self.backend().execute(sql, &[], &mut sink, None).await;
-        let result = match exec {
-            Ok(Exec::Rows) => {
+        let result = match self.own_exec(sql, 1).await {
+            Some((Ok(Exec::Rows), sink)) => {
                 let rs = sink.into_result_set();
                 Ok((0..rs.columns.len()).map(|i| rs.cell(0, i).map(str::to_string)).collect::<Vec<_>>())
             }
-            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
-            Ok(Exec::Error(e)) => Err(e),
-            Err(e) => Err(format!("{e:#}")),
+            Some((Ok(Exec::Affected(_)), _)) => Err("no rows".to_string()),
+            Some((Ok(Exec::Error(e)), _)) => Err(e),
+            Some((Err(e), _)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
         };
         let status = result.as_ref().map(|_| "1 row".to_string()).map_err(Clone::clone);
         self.tracer.record(Origin::Internal, sql, started, status);
         result.map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// MySQL, MariaDB: whether a transaction is open on this session, by the
+    /// status of the server's last OK or EOF packet. An error packet carries
+    /// none; `after_error`, the flags are those of the ping every failure is
+    /// followed by (a ping leaves the diagnostics the person reads next:
+    /// `SHOW WARNINGS`, `ROW_COUNT()`). A proxy may answer a ping itself, so
+    /// "none open" then, a big claim, is confirmed with a diagnostics
+    /// statement, which leaves them too. `None` when it couldn't be told.
+    pub(super) async fn server_flag(&self, after_error: bool) -> Option<bool> {
+        const CONFIRM: &str = "SHOW COUNT(*) ERRORS";
+        if !self.actor.usable() {
+            return None;
+        }
+        let flag = self.last_flag().await;
+        if !after_error || flag == Some(true) {
+            return flag;
+        }
+        let started = Instant::now();
+        let answer = match self.own_exec(CONFIRM, 1).await {
+            Some((Ok(Exec::Error(e)), _)) => Err(e),
+            Some((Ok(_), _)) => Ok("done".to_string()),
+            Some((Err(e), _)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
+        };
+        let answered = answer.is_ok();
+        self.tracer.record(Origin::Internal, CONFIRM, started, answer);
+        if answered { self.last_flag().await } else { None }
+    }
+
+    /// What the last OK or EOF packet said of a transaction. `None` while a
+    /// ping is unanswered: it holds the driver, and no Stop would end a wait
+    /// for it.
+    async fn last_flag(&self) -> Option<bool> {
+        if self.read_unanswered() {
+            return None;
+        }
+        match &*self.backend() {
+            SessionBackend::MySql(b) => b.in_transaction().await,
+            _ => None,
+        }
     }
 
     /// Asks the server whether a transaction is open on this session, and
@@ -232,8 +338,16 @@ impl UserSession {
         }
         let engine = self.engine();
         let query = session::ServerTxn::query(engine, &self.server_info().version)?;
-        let mut sink = stream::Sink::collect(1);
-        match self.backend().execute(query, &[], &mut sink, None).await {
+        let started = Instant::now();
+        let waiting = self.read_unanswered();
+        let Some((answer, sink)) = self.own_exec(query, 1).await else {
+            // Otherwise unlisted: listed when it went unanswered.
+            if !waiting {
+                self.tracer.record(Origin::Internal, query, started, Err(no_answer()));
+            }
+            return None;
+        };
+        match answer {
             Ok(Exec::Rows) => {
                 let rs = sink.into_result_set();
                 Some(session::ServerTxn::read(engine, rs.cell(0, 0)))
@@ -304,6 +418,7 @@ impl UserSession {
                 if sink.reads_output()
                     && self.output_enabled.load(Ordering::Relaxed)
                     && !reads_no_output(stmt)
+                    && !self.read_unanswered()
                     && self.actor.usable() =>
             {
                 let backend = self.backend();
@@ -329,13 +444,12 @@ impl UserSession {
     /// logging it as Internal activity.
     pub(super) async fn session_rows(&self, sql: &str) -> Result<crate::ResultSet> {
         let started = Instant::now();
-        let mut sink = stream::Sink::collect(usize::MAX);
-        let exec = self.backend().execute(sql, &[], &mut sink, None).await;
-        let result = match exec {
-            Ok(Exec::Rows) => Ok(sink.into_result_set()),
-            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
-            Ok(Exec::Error(e)) => Err(e),
-            Err(e) => Err(format!("{e:#}")),
+        let result = match self.own_exec(sql, usize::MAX).await {
+            Some((Ok(Exec::Rows), sink)) => Ok(sink.into_result_set()),
+            Some((Ok(Exec::Affected(_)), _)) => Err("no rows".to_string()),
+            Some((Ok(Exec::Error(e)), _)) => Err(e),
+            Some((Err(e), _)) => Err(format!("{e:#}")),
+            None => Err(no_answer()),
         };
         let status = result.as_ref().map(|rs| format!("{} rows", rs.row_count())).map_err(Clone::clone);
         self.tracer.record(Origin::Internal, sql, started, status);

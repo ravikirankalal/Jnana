@@ -133,6 +133,23 @@ fn a_stop_after_the_statement_was_sent_says_so(cx: &mut TestAppContext) {
     assert!(!ran["message"].as_str().is_some_and(|m| m.contains("Not sent")), "it was sent: {ran}");
 }
 
+/// A time limit that passes with the statement left running: the agent's
+/// call answers then, with the words the block shows the user.
+#[gpui_kit::test]
+fn the_agent_is_told_when_a_time_limit_leaves_its_statement_running(cx: &mut TestAppContext) {
+    const WORDS: &str = "The time limit of 30 s has passed.";
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let run = card_up(&ui, cx, &tab);
+    allow(&ui, cx, &tab);
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.simulate_past_limit(WORDS, cx)));
+    let ran = answer(&ui, cx, run);
+    assert_eq!((ran["timed_out"].clone(), ran["time_limit_passed"].clone()), (json!(true), json!(WORDS)), "{ran}");
+    assert!(ran["blocks"][0]["output"].as_str().is_some_and(|o| o.contains(WORDS) && o.contains("Press Esc to stop it.")), "{ran}");
+    assert!(tab.read_with(cx, |t, _| t.is_running()), "it runs on");
+}
+
 /// The server answers every statement, and a stop arrives after it ran the
 /// next one, before its answer is taken.
 fn answers_before_the_stop(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, outcome: fn() -> Outcome) {

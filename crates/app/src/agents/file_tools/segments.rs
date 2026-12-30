@@ -153,7 +153,9 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
         if !running && cx.update(|cx| file.read(cx).left().is_some()) {
             break false;
         }
-        if begun.elapsed() > wait {
+        // Or the statement's time limit passed and it was left running: the
+        // agent is told now (the tab's messages say it).
+        if begun.elapsed() > wait || cx.update(|cx| file.read(cx).past_limit().is_some()) {
             break true;
         }
     };
@@ -195,7 +197,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             let g = grid.read(cx).delegate();
             let rows = g.export_rows();
             let n = rows.len().min(RESULT_ROWS);
-            let shown = rows.only(&(0..n).collect::<Vec<_>>());
+            let shown = rows.only(&(0..n).collect::<Vec<_>>()).for_an_agent();
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             let mut out = json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() });
             if out["truncated"] == json!(true) {
@@ -217,6 +219,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
                 rows: r.rows,
                 affected: r.affected,
                 error_text: r.error_text.clone(),
+                cancelled_here: r.cancelled_here,
                 position: r.error.as_ref().and_then(|e| e.position),
                 // Every result set it returned (a CALL), not the first alone.
                 result: r.grid.as_ref().map(|first| {

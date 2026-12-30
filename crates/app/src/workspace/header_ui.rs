@@ -32,7 +32,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, DismissEvent, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, Context, DismissEvent, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
     rems,
 };
@@ -672,6 +672,8 @@ impl Workspace {
         let name_el = |name: String| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(name);
         let bot = |id: &'static str, agent: &str| AgentMark::new(id, agent.to_string()).small();
         let mut busy = true;
+        // What leads the line is never cut.
+        let mut whole = false;
         // A named wait or the agent's transaction on the left: the right
         // end says just "1 other" (LN7).
         let named = matches!(lead, Some(Lead::Waits { .. } | Lead::AgentTxn { .. }));
@@ -711,15 +713,34 @@ impl Workspace {
                         None => ws.focus_front(window, cx),
                     });
                 });
+                // The time and what was written stay whole (decision 16):
+                // where one line can't hold both, what was written goes
+                // under the time. Never under the state's dot.
+                let (kept, rest) = match text.find(" · ") {
+                    Some(at) => (text[..at].to_string(), Some(text[at + 1..].to_string())),
+                    None => (text, None),
+                };
+                let part = |id: &'static str, text: String| div().id(id).test_support().flex_none().whitespace_nowrap().child(text);
                 let button = Button::new("connection-header-txn")
                     .text()
                     .xsmall()
                     .min_w_0()
+                    .max_w_full()
+                    .h_auto()
                     .gap(rems(0.375))
+                    .tooltip(SharedString::from(aria.clone()))
                     .accessibility_label(SharedString::from(aria))
                     .child(StateMark::new(MarkKind::Uncommitted).tight())
-                    // A time never ellipsizes (decision 16).
-                    .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_x_1()
+                            .text_color(theme.warning)
+                            .child(part("connection-header-txn-time", kept))
+                            .children(rest.map(|rest| part("connection-header-txn-writes", rest))),
+                    );
+                whole = true;
                 first = keyboard_button(button, activate).min_w_0().into_any_element();
             }
             Some(Lead::AgentTxn { tab, agent, open }) => {
@@ -734,14 +755,42 @@ impl Workspace {
                     .xsmall()
                     .min_w_0()
                     .gap(rems(0.25))
+                    .tooltip(SharedString::from(aria.clone()))
                     .accessibility_label(SharedString::from(aria))
                     .child(div().pr(rems(0.125)).child(StateMark::new(MarkKind::Uncommitted).tight()))
                     .child(bot("connection-header-txn-mark", &agent))
-                    .when_some(name, |b, name| b.child(name_el(name)).child(div().px(rems(0.125)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                    // The agent's name gives way before the time.
+                    .when_some(name, |b, name| b.child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(name)).child(div().px(rems(0.125)).text_color(theme.muted_foreground).child("\u{00B7}")))
                     .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
                 first = keyboard_button(button, activate).min_w_0().into_any_element();
             }
             None => busy = false,
+        }
+        // A question of its SSH tunnel leads the line, over all else (boards
+        // `ssh-new-server`, `ssh-server-asks`, `ssh-program`).
+        let ssh = jnana_connections::SshAsks::try_global(cx).and_then(|asks| {
+            let asks = asks.read(cx);
+            asks.of_profile(id).map(|w| (w.clone(), asks.held(w.id)))
+        });
+        if let Some((waiting, held)) = ssh {
+            let said = SharedString::from(if held { format!("Not shown while you type: {}", waiting.words()) } else { waiting.words() });
+            let question = waiting.id;
+            busy = true;
+            let asks = row()
+                .w_full()
+                .id("connection-header-ssh")
+                .test_support()
+                .role(gpui_kit::Role::Label)
+                .aria_label(said.clone())
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.warning).child(said.clone()))
+                .child(
+                    Button::new("connection-header-answer")
+                        .outline()
+                        .xsmall()
+                        .label(jnana_connections::ssh_button_words(&waiting))
+                        .on_click(move |_, window, cx| jnana_connections::answer_ssh_wait(question, window, cx)),
+                );
+            first = told_while(&said, said.clone(), asks).w_full().into_any_element();
         }
         if !busy {
             // Board CS: the connection's own state in ConnWord's words,
@@ -787,8 +836,8 @@ impl Workspace {
                     }
                 }
             });
-            let buttons: Vec<AnyElement> = line
-                .actions
+            let buttons: Vec<AnyElement> = self
+                .without_box_retry(id, line.actions.clone(), cx)
                 .iter()
                 .enumerate()
                 .map(|(i, (action, target))| {
@@ -805,21 +854,38 @@ impl Workspace {
                         .into_any_element()
                 })
                 .collect();
-            first = row()
+            // While it connects, the one thing to do is give up: where Try
+            // again stands otherwise, and drawn as it is.
+            let cancel = ConnectionRegistry::global(cx).read(cx).is_connecting(id).then(|| {
+                let ws = ws.clone();
+                Button::new("connection-header-cancel").outline().xsmall().label("Cancel").on_click(move |_, _, cx| {
+                    _ = ws.update(cx, |ws, cx| ws.cancel_connecting(id, cx));
+                })
+            });
+            // Two buttons beside the words would push them out: they stand
+            // on a line of their own.
+            let stacked = buttons.len() + usize::from(cancel.is_some()) > 1;
+            let content = if stacked {
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(rems(0.25))
+                    .child(row().max_w_full().child(words(text, color)).children(extra))
+                    .child(h_flex().w_full().flex_wrap().gap(rems(0.375)).children(buttons).children(cancel))
+            } else {
+                row().child(words(text, color)).children(extra).children(buttons).children(cancel)
+            };
+            let content = content
+                .w_full()
                 .id("connection-header-state")
                 .test_support()
                 .role(gpui_kit::Role::Label)
                 .aria_label(spoken.clone())
-                .aria_value(spoken)
-                .tooltip({
-                    let full = line.full.clone();
-                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-                })
-                // The state's mark is the dot at the header's right edge.
-                .child(words(text, color))
-                .children(extra)
-                .children(buttons)
-                .into_any_element();
+                .aria_value(spoken);
+            // The state's mark is the dot at the header's right edge.
+            let full = SharedString::from(line.full.clone());
+            first = told_while(&full, full.clone(), content).w_full().into_any_element();
         }
         // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
         // name drops when narrow; with others waiting too, narrow, the
@@ -874,11 +940,27 @@ impl Workspace {
             .gap_2()
             .justify_between()
             .text_xs()
-            .child(h_flex().flex_1().min_w_0().items_center().child(div().min_w_0().child(first)).children(agent_part))
+            // Beside your transaction, what stands after it goes to the next
+            // line before its words are broken.
+            .when(whole, |d| d.flex_wrap())
+            .child(h_flex().min_w_0().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().child(first)).children(agent_part))
             .children(release)
             .children(others_button)
             .into_any_element()
     }
+}
+
+/// `child` with the tooltip `tip`, for as long as it is in the state `key`:
+/// the box is named by it, so a change of state takes an open tooltip away
+/// rather than leave the old words over the new ones.
+pub(super) fn told_while<C: IntoElement>(key: &str, tip: SharedString, child: C) -> impl IntoElement + gpui_kit::Styled + use<C> {
+    div()
+        .id(SharedString::from(format!("tip-{key}")))
+        .test_support()
+        .flex()
+        .min_w_0()
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .child(child)
 }
 
 /// The URL line 2 gives while connected: `user@host:port/database`.
@@ -1022,6 +1104,7 @@ fn switcher_menu(
             menu = menu.item(PopupMenuItem::new(name).icon(jnana_ui::engine_mark(mark)).on_click(move |_, window, cx| {
                 _ = ws.update(cx, |ws, cx| {
                     ws.close_switcher(cx);
+                    ws.pressed_to_open(id, cx);
                     ws.open_connection(id, window, cx);
                 });
             }));
@@ -1090,7 +1173,34 @@ impl Workspace {
     /// Run 12e: an open on `id` the user stopped (Esc) stands: an attempt
     /// was made, so its button is Retry, never Connect (board CS).
     pub(super) fn open_stopped(&self, id: Uuid, cx: &App) -> bool {
-        self.terminals_of(id).iter().any(|t| t.read(cx).stopped_by_user())
+        // A Cancel leaves Connect, not Try again.
+        self.terminals_of(id).iter().any(|t| {
+            let t = t.read(cx);
+            t.stopped_by_user() && !t.cancelled_by_user()
+        })
+    }
+
+    /// `actions` without Try again while the box over the tabs offers it for
+    /// `id` (it is not drawn under the first page).
+    pub(super) fn without_box_retry(&self, id: Uuid, mut actions: Vec<(ConnAction, Target)>, cx: &App) -> Vec<(ConnAction, Target)> {
+        if self.start_page.is_none() && jnana_connections::connect_box_up(id, cx) {
+            actions.retain(|(action, _)| *action != ConnAction::Retry);
+        }
+        actions
+    }
+
+    /// The header's Cancel beside "Connecting to …": the connect is dropped,
+    /// the connection is idle, and a terminal waiting for it says so. No
+    /// error anywhere, and nothing connects by itself after it.
+    pub(super) fn cancel_connecting(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let cancelled = ConnectionRegistry::global(cx).update(cx, |r, cx| r.stop_connect(id, cx));
+        if !cancelled {
+            return;
+        }
+        for terminal in self.terminals_of(id) {
+            terminal.update(cx, |t, cx| t.connect_cancelled(cx));
+        }
+        cx.notify();
     }
 
     /// CS15: an action of the switcher or the status bar. On the
@@ -1182,6 +1292,7 @@ fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Wo
     menu.item(PopupMenuItem::new("New terminal here").action(Box::new(jnana_terminal::OpenTerminal)).on_click(move |_, window, cx| {
         _ = terminal.update(cx, |ws, cx| {
             ws.close_switcher(cx);
+            ws.pressed_to_open(id, cx);
             ws.open_terminal(Some(id), window, cx);
         });
     }))

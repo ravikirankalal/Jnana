@@ -130,7 +130,7 @@ fn the_header_names_its_url_and_state_for_assistive_technology(cx: &mut TestAppC
     ui.act(cx, move |_, cx| {
         jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.simulate_session(id, cx);
-            let snap = jnana_db::SessionSnapshot { rev: 0, link: jnana_db::Link::Connected, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] };
+            let snap = jnana_db::SessionSnapshot { rev: 0, link: jnana_db::Link::Connected, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
             c.push_session_events(id, vec![jnana_db::SessionEvent::State(snap)], cx);
         })
     });

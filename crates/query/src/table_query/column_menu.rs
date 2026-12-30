@@ -137,7 +137,7 @@ impl ResultsControls {
             return;
         }
         let Some(table) = self.table.as_ref() else { return };
-        let sql = jnana_db::sql::aggregate_query(table.engine, &table.target, &self.applied, agg, &column);
+        let sql = jnana_db::sql::aggregate_query(table.engine, &table.target, &self.written(&self.applied, cx), agg, &column);
         let Some(Ok(acquire)) = self.acquire(cx) else {
             cx.default_global::<Values>().0.insert(key, Computed::Failed { full: "The connection is closed. Reconnect, then try again.".into() });
             cx.notify();
@@ -160,12 +160,12 @@ impl ResultsControls {
                     drop(lease);
                     match gated {
                         Ok(Gated::Ran(results)) => match results.into_iter().next().map(|r| r.outcome) {
-                            Some(Outcome::Rows(rs)) => Ok(rs.cell(0, 0).map_or_else(|| "NULL".to_string(), str::to_string)),
+                            Some(Outcome::Rows(rs)) => Ok(rs.cell(0, 0).map_or("NULL", jnana_db::stand_in_words).to_string()),
                             Some(Outcome::Error(e) | Outcome::Unknown(e)) => Err(e),
                             _ => Err("The server returned no value.".to_string()),
                         },
                         Ok(Gated::Refused(refusal)) => Err(refusal.message),
-                        Ok(Gated::NeedsConfirmation(_)) => Err("The value needs a confirmation it can't ask for.".to_string()),
+                        Ok(Gated::NeedsConfirmation(_)) => Err("The value needs a confirmation it can’t ask for.".to_string()),
                         Err(e) => Err(e.to_string()),
                     }
                 }

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use jnana_db::Engine;
 use jnana_scripts::{DiskChange, SaveNewMode, SaveState, Scripts};
 use uuid::Uuid;
@@ -80,6 +80,71 @@ fn move_cursor_to(tab: &Entity<QueryTab>, offset: usize, cx: &mut VisualTestCont
     let editor = tab.read_with(cx, |t, _| t.editor().clone());
     editor.update(cx, |editor, cx| editor.set_selected_range(offset..offset, cx));
     cx.run_until_parked();
+}
+
+/// "Reconnecting…" is what is happening, not a record: once the connect ends
+/// it says so, also when no run waits for it any more.
+#[gpui_kit::test]
+fn a_reconnecting_row_turns_into_what_happened(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    setup(cx);
+    let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, "SELECT 1;".into(), false, window, cx))))
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    let registry = |vcx: &mut VisualTestContext| vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx));
+    let connections = registry(&mut vcx);
+    vcx.update(|_, cx| connections.update(cx, |c, cx| c.fail_for_test(id, "Connection refused", std::time::SystemTime::now(), cx)));
+    let rows = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.not_sent_notes().into_iter().map(|n| n.title).collect::<Vec<_>>());
+    // The run asks for the connection again; the connect is dropped before it
+    // can reach anything, and a stand-in session answers instead.
+    tab.update_in(&mut vcx, |t, window, cx| {
+        t.set_connection(Some(id), cx);
+        t.run_statement(window, cx);
+        assert!(t.not_sent_notes().iter().any(|n| n.title == "Reconnecting…"), "while it connects");
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.cancel_connect(id, cx);
+            c.simulate_session(id, cx);
+        });
+    });
+    vcx.run_until_parked();
+    let said = rows(&mut vcx);
+    assert!(said.contains(&"Reconnected".to_string()) && !said.contains(&"Reconnecting…".to_string()), "{said:?}");
+}
+
+/// In a narrow editor the naming note wraps; its mark never stands alone.
+#[gpui_kit::test]
+fn a_narrow_naming_note_keeps_its_mark_beside_its_words(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    setup(cx);
+    let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    const UNNAMED: &str = "SELECT * FROM orders WHERE status = 'paid';\n\nSELECT * FROM customers;\n";
+    let (handle, tab) = cx
+        .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, UNNAMED.into(), false, window, cx))))
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    vcx.simulate_resize(gpui_kit::size(gpui_kit::px(150.), gpui_kit::px(700.)));
+    tab.update_in(&mut vcx, |t, window, cx| {
+        t.set_connection(Some(id), cx);
+        t.name_queries_in_file(window, cx);
+    });
+    // The first frame measures the editor, the next draws the narrow note.
+    for _ in 0..2 {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+    vcx.update(|window, _| {
+        let (note, star, headline) = (window.find("query-name-note").bounds(), window.find("name-note-star").bounds(), window.find("name-note-headline").bounds());
+        assert_eq!(star.top(), headline.top(), "on one line: {star:?} {headline:?}");
+        assert!(star.right() <= headline.left() && headline.right() <= note.right(), "{star:?} {headline:?} in {note:?}");
+    });
 }
 
 #[gpui_kit::test]
@@ -250,7 +315,7 @@ fn the_first_edit_creates_query_n_and_autosave_follows(cx: &mut TestAppContext) 
     let path = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("the first edit made a file");
     let name = path.file_name().unwrap().to_string_lossy().to_string();
     assert!(name.starts_with("Query ") && name.ends_with(".sql"), "{name}");
-    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), name, "the tab is titled with the file name");
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), name.trim_end_matches(".sql"), "Jnana's own name, as before there was a file");
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
@@ -457,6 +522,57 @@ fn a_header_for_a_table_that_is_gone_opens_a_query_tab(cx: &mut TestAppContext) 
         assert!(t.sql(cx).starts_with("-- jnana: table-tab"));
         assert_eq!(t.title().as_ref(), "orders.sql");
     });
+}
+
+#[gpui_kit::test]
+fn a_comment_names_a_tab_whose_file_jnana_named(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- monthly sales");
+    cx.run_until_parked();
+    // A later edit, with the file made and never run.
+    cx.simulate_input("\nSELECT 1;");
+    cx.run_until_parked();
+    tab.read_with(cx, |t, _| {
+        assert!(t.needs_name(), "Jnana chose the file's name");
+        assert_eq!(t.title().as_ref(), "monthly sales");
+    });
+}
+
+/// Writes `text` into a new tab, then opens the file it made again, as a
+/// restart does: the tab's title before and after.
+fn titles_before_and_after_reopening(cx: &mut TestAppContext, text: &str) -> (String, String) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input(text);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let path = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("the first edit made a file");
+    let before = tab.read_with(cx, |t, _| t.title().to_string());
+    let again = cx.update(|window, cx| cx.new(|cx| QueryTab::open_file(path, conn, window, cx)));
+    cx.run_until_parked();
+    (before, again.read_with(cx, |t, _| t.title().to_string()))
+}
+
+#[gpui_kit::test]
+fn a_tab_with_no_name_is_called_the_same_after_reopening(cx: &mut TestAppContext) {
+    let (before, after) = titles_before_and_after_reopening(cx, "SELECT 1;");
+    assert!(before.starts_with("Query ") && !before.ends_with(".sql"), "{before}");
+    assert_eq!(after, before);
+}
+
+#[gpui_kit::test]
+fn a_tab_named_by_its_comment_is_called_the_same_after_reopening(cx: &mut TestAppContext) {
+    let (before, after) = titles_before_and_after_reopening(cx, "-- monthly sales\n\nSELECT 1;");
+    assert_eq!((before.as_str(), after.as_str()), ("monthly sales", "monthly sales"));
+}
+
+#[gpui_kit::test]
+fn a_script_led_by_a_named_query_is_called_by_the_name_alone(cx: &mut TestAppContext) {
+    let (before, after) = titles_before_and_after_reopening(cx, "-- jnana: Customers\nSELECT 1;\nSELECT 2;");
+    assert_eq!((before.as_str(), after.as_str()), ("Customers", "Customers"));
 }
 
 #[gpui_kit::test]
@@ -1143,7 +1259,7 @@ fn connection_with_writes(cx: &mut TestAppContext, writes: jnana_db::Writes, row
         writes,
         rows_changed,
     };
-    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] };
+    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![], ended: None };
     cx.update(|cx| {
         jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.simulate_session(id, cx);
@@ -1167,7 +1283,7 @@ fn commit_bar_shows_with_an_agent_strip(cx: &mut TestAppContext, uncounted: bool
         let strip = window.try_find("commit-strip").expect("the Commit bar shows under the agent's strip");
         let label = strip.label().unwrap_or_default().to_string();
         let expected = if uncounted { "writes not counted" } else { "UPDATE changed 1 row" };
-        assert!(label.starts_with("Not committed yet.") && label.contains(expected), "{label}");
+        assert!(label.starts_with("Not committed yet:") && label.contains(expected), "{label}");
         assert!(window.try_find("commit-strip-commit").is_some() && window.try_find("commit-strip-rollback").is_some());
     });
 }
@@ -1256,13 +1372,13 @@ fn the_commit_bar_names_the_agent_waiting_on_it(cx: &mut TestAppContext) {
         })
     };
     let (label, always) = bar(cx);
-    assert!(label.starts_with("Not committed yet.") && !always, "{label}");
+    assert!(label.starts_with("Not committed yet:") && !always, "{label}");
     tab.update(cx, |t, cx| t.set_commit_waiter(Some("Qa21Bot".into()), Some("Bump row 1".into()), cx));
     assert_eq!(bar(cx), ("Qa21Bot is waiting for your Commit or Roll back · Bump row 1".to_string(), false));
     assert_eq!(tab.read_with(cx, |t, _| t.commit_waiter().map(|(a, s)| (a.to_string(), s.map(|s| s.to_string())))), Some(("Qa21Bot".into(), Some("Bump row 1".into()))));
     tab.update(cx, |t, cx| t.set_commit_waiter(None, None, cx));
     let (label, _) = bar(cx);
-    assert!(label.starts_with("Not committed yet."), "{label}");
+    assert!(label.starts_with("Not committed yet:"), "{label}");
 }
 
 /// P0 (Oracle retest): with Confirm commits off, an open transaction with
@@ -1296,7 +1412,7 @@ fn an_open_transaction_shows_the_commit_bar_without_confirm_commits(cx: &mut Tes
         window.render_frame(cx);
         // The deadline is the real clock's, so not to the second.
         let clock = window.find("commit-strip-clock").label().unwrap_or_default().to_string();
-        assert!(clock.starts_with("Rolls back in ") && clock.ends_with(" if left open"), "{clock}");
+        assert!(clock.starts_with("Undone in ") && clock.ends_with(" unless you commit"), "{clock}");
         assert_eq!(window.find("commit-strip-clock-keep").label(), Some("Keep open 5 min"));
     });
     tab.update(cx, |t, cx| t.set_panel(super::PanelSize::Collapsed, cx));
@@ -2492,14 +2608,100 @@ mod query_results {
     #[gpui_kit::test]
     fn a_copy_of_values_that_could_not_be_shown_says_so(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
-        let events = rows(0, "SELECT doc FROM t;", &[("doc", "CLOB")], &[&[Some("<not shown: CLOB of 9 characters>")], &[Some("a")]], false);
+        let stand_in = jnana_db::not_shown("CLOB of 9 characters");
+        let events = rows(0, "SELECT doc FROM t;", &[("doc", "CLOB")], &[&[Some(stand_in.as_str())], &[Some("a")]], false);
         tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
         vcx.run_until_parked();
         tab.update_in(&mut vcx, |t, window, cx| t.copy_results(Some(crate::TextFormat::SqlInsert), crate::tab::CopyScope::Remembered, window, cx));
         let text = vcx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-        assert!(text.contains("'a'") && !text.contains("<not shown"), "{text}");
+        assert!(text.contains("'a'") && !text.contains("<not shown") && !text.contains(jnana_db::STAND_IN), "{text}");
         let said = tab.read_with(&vcx, |t, _| t.copied.as_ref().map(|c| c.0.to_string()));
         assert_eq!(said.as_deref(), Some("Copied 1 row as SQL INSERT · 1 row left out, 1 value not shown"));
+    }
+
+    /// A large copy is written in the background; whatever was copied
+    /// meanwhile stays, and the tab says the large one stopped.
+    #[gpui_kit::test]
+    fn a_large_copy_never_lands_on_a_later_one(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let row: &[Option<&str>] = &[Some("a")];
+        let many = crate::grid::BACKGROUND_ROWS + 1;
+        let events = rows(0, "SELECT a FROM t;", &[("a", "text")], &vec![row; many], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+        vcx.run_until_parked();
+        let said = |vcx: &VisualTestContext| tab.read_with(vcx, |t, _| t.copied.as_ref().map(|c| c.0.to_string()));
+        let held = |vcx: &mut VisualTestContext| vcx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+
+        tab.update_in(&mut vcx, |t, window, cx| t.copy_results(Some(crate::TextFormat::Tsv), crate::tab::CopyScope::Remembered, window, cx));
+        assert!(said(&vcx).is_some_and(|s| s.starts_with("Copying ")), "{:?}", said(&vcx));
+        // Another application copies.
+        vcx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("theirs".into()));
+        vcx.run_until_parked();
+        assert_eq!(held(&mut vcx), "theirs");
+        assert_eq!(said(&vcx).as_deref(), Some("Copy stopped: something else was copied"));
+
+        // Left alone, it lands.
+        tab.update_in(&mut vcx, |t, window, cx| t.copy_results(None, crate::tab::CopyScope::Remembered, window, cx));
+        vcx.run_until_parked();
+        assert!(held(&mut vcx).starts_with("a\na"));
+        assert!(said(&vcx).is_some_and(|s| s.starts_with("Copied ")), "{:?}", said(&vcx));
+    }
+
+    /// The window's root, holding a tab that can be closed.
+    struct Held(Option<Entity<QueryTab>>);
+
+    impl gpui_kit::Render for Held {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{ParentElement as _, Styled as _};
+            gpui_kit::div().size_full().children(self.0.clone())
+        }
+    }
+
+    /// An export outlives its tab and the window says how it ended; one that
+    /// fails leaves what was there, and no part of a file.
+    #[gpui_kit::test]
+    fn a_closed_tabs_export_still_says_how_it_ended(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        setup(cx);
+        let folder = std::env::temp_dir().join(format!("jnana-export-test-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("taken.csv")).expect("a folder where the file is to go");
+        for (at, name) in ["orders.csv", "taken.csv"].into_iter().enumerate() {
+            let (handle, held) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                        let tab = cx.new(|cx| QueryTab::new(None, FILE.into(), false, window, cx));
+                        cx.new(|_| Held(Some(tab)))
+                    })
+                })
+                .expect("open the test window");
+            let mut vcx = VisualTestContext::from_window(handle, cx);
+            vcx.run_until_parked();
+            let tab = held.read_with(&vcx, |h, _| h.0.clone()).expect("the tab");
+            let events = rows(0, "SELECT a FROM t;", &[("a", "text")], &[&[Some("1")]], false);
+            tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+            vcx.run_until_parked();
+            tab.update_in(&mut vcx, |t, window, cx| t.export(crate::ExportFormat::Csv, window, cx));
+            let path = folder.join(name);
+            let chosen = path.clone();
+            vcx.simulate_new_path_selection(move |_| Some(chosen));
+            held.update(&mut vcx, |h, cx| {
+                h.0 = None;
+                cx.notify();
+            });
+            drop(tab);
+            vcx.run_until_parked();
+            let said = vcx.update(|_, cx| crate::export::said_for_test(cx));
+            let expected = if at == 0 { "Exported 1 row to " } else { "Couldn’t export 1 row to " };
+            assert!(said.last().is_some_and(|s| s.starts_with(expected)), "{said:?}");
+            assert_eq!(vcx.update(|window, cx| window.notifications(cx).len()), 1, "from the window");
+            assert!(vcx.update(|_, cx| crate::running_exports(cx)).is_empty());
+        }
+        assert!(std::fs::read_to_string(folder.join("orders.csv")).is_ok_and(|t| t.starts_with('a')));
+        assert!(folder.join("taken.csv").is_dir(), "what was there stays");
+        let mut left: Vec<_> = std::fs::read_dir(&folder).expect("the folder").flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["orders.csv", "taken.csv"], "no part of a file");
+        std::fs::remove_dir_all(&folder).expect("tidy up");
     }
 
     /// Closing a tab mid-run cancels in the user's name; an agent's run is
@@ -2680,7 +2882,7 @@ mod query_results {
         vcx.run_until_parked();
         assert_eq!(probe.cancels(), 1, "cancelled on the server");
         assert!(!tab.read_with(vcx, |t, cx| t.is_paging(cx)));
-        for words in ["First 1,340 rows", "stopped before the end", "Load 1,000 more"] {
+        for words in ["First 1,340 rows", "cancelled before the end", "Load 1,000 more"] {
             assert!(line_says(vcx, words), "the bottom line says {words:?}");
         }
         let late = arriving(sql, 340).pop().expect("the rows");
@@ -2704,10 +2906,10 @@ mod query_results {
         vcx.run_until_parked();
         assert_eq!(probe.cancels(), 1);
         assert!(!tab.read_with(&vcx, |t, cx| t.is_paging(cx)));
-        assert!(line_says(&mut vcx, "3 rows") && !line_says(&mut vcx, "stopped before the end"));
-        assert!(line_says(&mut vcx, "Load more stopped by you"), "who stopped it, beside the rows loaded");
+        assert!(line_says(&mut vcx, "3 rows") && !line_says(&mut vcx, "before the end"));
+        assert!(line_says(&mut vcx, "Load more cancelled by you"), "who cancelled it, beside the rows loaded");
         tab.read_with(&vcx, |t, _| {
-            assert!(t.messages().iter().any(|m| m.title == "Load more stopped by you: 3 rows are loaded."));
+            assert!(t.messages().iter().any(|m| m.title == "Load more cancelled by you: 3 rows are loaded."));
         });
     }
 
@@ -2729,6 +2931,30 @@ mod query_results {
         tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
         vcx.run_until_parked();
         assert!(line(&mut vcx).is_some_and(|l| l.ends_with(WHY)));
+    }
+
+    /// A time limit that passed with the statement left running: the line
+    /// says so, and Stop beside it cancels as Esc does.
+    #[gpui_kit::test]
+    fn a_statement_left_running_past_its_limit_is_said_with_stop(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(&mut vcx, |t, cx| {
+            t.simulate_running(handle, false, cx);
+            t.simulate_past_limit("The time limit of 30 s has passed.", cx);
+        });
+        vcx.run_until_parked();
+        let line = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("running-line").label().map(|l| l.to_string())
+        });
+        assert_eq!(line.as_deref(), Some("The time limit of 30 s has passed."));
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("past-limit-stop", cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(probe.cancels(), 1);
     }
 
     /// While an agent's run goes on, the same line says whose it is.
@@ -2957,6 +3183,24 @@ mod query_results {
         assert_eq!(run(&mut vcx, RunKind::Script), (true, 2), "the whole file");
         assert_eq!(run(&mut vcx, RunKind::Numbered(1)), (false, 1), "one statement: its rows");
         assert_eq!(run(&mut vcx, RunKind::Range(0, 1)), (true, 2), "a few of them");
+    }
+
+    /// Before any run the panel lists what can be done; in a narrow window
+    /// the list takes the panel's width, nothing past its sides.
+    #[gpui_kit::test]
+    fn the_start_commands_stay_inside_a_narrow_panel(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        for width in [1000., 300.] {
+            vcx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.)));
+            settle(&tab, &mut vcx);
+            vcx.update(|window, _| {
+                let panel = window.find("start-commands").bounds();
+                for id in ["start-table", "start-run", "start-history", "start-palette", "start-explain", "start-connection"] {
+                    let at = window.find(id).bounds();
+                    assert!(at.left() >= panel.left() && at.right() <= panel.right(), "{width}: {id} {at:?} in {panel:?}");
+                }
+            });
+        }
     }
 
     /// Board "table-result-bar", the query tab: the commands stand on the
@@ -4510,7 +4754,7 @@ mod query_results {
 
         let (tab, mut vcx) = file_tab_with(cx, "select 1;\nselect 2;\nselect 3;\n");
         tab.update_in(&mut vcx, |t, _, cx| {
-            let row = from_driver("Couldn’t connect to shop", "connection refused (os error 61)").statement(t.statement_sql(0, cx));
+            let row = from_driver("Couldn’t connect to shop", Default::default(), "connection refused (os error 61)").statement(t.statement_sql(0, cx));
             t.push_not_sent(row, cx);
             // What the connect path must ask for: nothing ran, so the list
             // starts after statement 1 and covers the rest of the file.
@@ -5691,6 +5935,25 @@ mod temporal_widths {
             cx.notify();
         });
         assert_eq!(widths(&table, &mut vcx).1, want);
+    }
+
+    /// A large result is sorted off the window's thread: the rows follow, and
+    /// the chosen row goes with its data.
+    #[gpui_kit::test]
+    fn a_large_result_sorts_in_the_background(cx: &mut TestAppContext) {
+        setup(cx);
+        let last = crate::grid::BACKGROUND_ROWS;
+        let (table, mut vcx) = window(cx, vec![SHORT; last + 1]);
+        table.update(&mut vcx, |t, cx| {
+            t.set_selected_row(0, cx);
+            t.delegate_mut().choose_sort(0, gpui_kit::component::table::ColumnSort::Descending, cx);
+            assert_eq!(t.delegate().value(0, 0), Some("0"), "not on the window's thread");
+        });
+        vcx.run_until_parked();
+        table.read_with(&vcx, |t, _| {
+            assert_eq!(t.delegate().value(0, 0), Some(last.to_string().as_str()));
+            assert_eq!(t.selected_row(), Some(last), "the same row");
+        });
     }
 
     #[gpui_kit::test]

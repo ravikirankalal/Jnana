@@ -177,7 +177,7 @@ impl ProfileStore {
             }
             Err(e) => {
                 self.told.save_failed = Some(FileWhy::of(&e));
-                self.told.connections = Some(format!("Couldn’t save connections: {e:#}").into());
+                self.told.connections = Some(format!("Couldn’t save connections: {}", jnana_ui::error_words(&e)).into());
                 self.forget_secrets.extend(forget);
                 self.secret_clears.extend(cleared);
                 self.tell(cx);
@@ -224,7 +224,7 @@ impl ProfileStore {
             }
             Err(e) => {
                 if self.told.save_failed.is_none() {
-                    self.told.connections = Some(format!("Couldn’t read saved connections: {e:#}").into());
+                    self.told.connections = Some(format!("Couldn’t read saved connections: {}", jnana_ui::error_words(&e)).into());
                 }
             }
         }

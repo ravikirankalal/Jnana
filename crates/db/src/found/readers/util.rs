@@ -4,11 +4,37 @@
 use std::collections::VecDeque;
 use std::io::{Read as _, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::Hit;
 use crate::found::SourceRef;
 use crate::ConnectionProfile;
+
+/// What a place has given so far, for a scan that stops waiting for it.
+pub(crate) type Kept = Arc<parking_lot::Mutex<Vec<Hit>>>;
+
+thread_local! {
+    static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `read` with `into` taking what it hands over ([`keep`]).
+pub(crate) fn keeping_in<T>(into: Kept, read: impl FnOnce() -> T) -> T {
+    KEPT.with(|k| *k.borrow_mut() = Some(into));
+    let out = read();
+    KEPT.with(|k| *k.borrow_mut() = None);
+    out
+}
+
+/// A reader hands over everything it has so far, as it goes through its
+/// files or clients.
+pub(crate) fn keep(hits: &[Hit]) {
+    KEPT.with(|k| {
+        if let Some(kept) = k.borrow().as_ref() {
+            *kept.lock() = hits.to_vec();
+        }
+    });
+}
 
 /// Larger files are not a tool's settings; they are skipped with a note.
 pub(crate) const MAX_FILE: u64 = 4 * 1024 * 1024;
@@ -16,6 +42,12 @@ pub(crate) const MAX_FILE: u64 = 4 * 1024 * 1024;
 /// The file's text: `Ok(None)` when there is none, `Err` when it can't be
 /// read or is too large.
 pub(crate) fn read_text(path: &Path) -> Result<Option<String>, String> {
+    Ok(read_bytes(path)?.map(|b| decode(&b)))
+}
+
+/// [`read_text`]'s bytes: only a file (never a FIFO or a device, which are
+/// not opened), and no larger than [`MAX_FILE`].
+pub(crate) fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) if m.is_file() => m,
         Ok(_) => return Ok(None),
@@ -25,7 +57,82 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, String> {
     if meta.len() > MAX_FILE {
         return Err(format!("{} is too large to read", path.display()));
     }
-    std::fs::read(path).map(|b| Some(decode(&b))).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+    std::fs::read(path).map(Some).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+}
+
+/// The largest SQLite settings file read (pgAdmin's and Beekeeper's hold
+/// histories too).
+const MAX_DATABASE: u64 = 256 * 1024 * 1024;
+
+/// Another program's SQLite file, opened on a private copy: SQLite writes
+/// beside a database even to read one in WAL mode, and Jnana creates and
+/// changes nothing there.
+pub(crate) struct SqliteCopy {
+    pub conn: rusqlite::Connection,
+    /// Whether SQLite finds it whole.
+    pub sound: bool,
+    dir: PathBuf,
+}
+
+impl Drop for SqliteCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Copies `path` and what belongs to it (`-wal`, `-journal`) and opens the
+/// copy; tried twice when the program writes meanwhile. `what` is the file as
+/// an error names it.
+pub(crate) fn sqlite_copy(path: &Path, what: &str) -> Result<SqliteCopy, String> {
+    let dir = std::env::temp_dir().join(format!("jnana-found-{}", uuid::Uuid::new_v4().simple()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).map_err(|e| format!("couldn't read {what} ({e})"))?;
+    let copied = copy_still(path, &dir).or_else(|_| copy_still(path, &dir));
+    let opened = copied.and_then(|copy| rusqlite::Connection::open(copy).map_err(|e| e.to_string()));
+    match opened {
+        Ok(conn) => {
+            let sound = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)).is_ok_and(|r| r == "ok");
+            Ok(SqliteCopy { conn, sound, dir })
+        }
+        Err(why) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(format!("couldn't read {what} ({why})"))
+        }
+    }
+}
+
+/// One copy into `dir`; an error when the files changed while they were read.
+fn copy_still(path: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let beside = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let files = [(path.to_path_buf(), "db"), (beside("-wal"), "db-wal"), (beside("-journal"), "db-journal")];
+    let state = || files.iter().map(|(f, _)| std::fs::metadata(f).ok().map(|m| (m.len(), m.modified().ok()))).collect::<Vec<_>>();
+    let before = state();
+    for (from, name) in &files {
+        let to = dir.join(name);
+        let _ = std::fs::remove_file(&to);
+        match std::fs::metadata(from) {
+            Ok(m) if !m.is_file() => return Err("it is not a file".into()),
+            Ok(m) if m.len() > MAX_DATABASE => return Err("it is too large".into()),
+            Ok(_) => {
+                std::fs::copy(from, &to).map_err(|e| e.to_string())?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && *name != "db" => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if state() != before {
+        return Err("it is in use; scan again".into());
+    }
+    Ok(dir.join("db"))
 }
 
 /// The bytes as text: a byte-order mark says UTF-8 or UTF-16 (Windows
@@ -142,6 +249,10 @@ pub(crate) fn yaml_broken(text: &str) -> bool {
 /// The last `max` bytes of the file (shell histories grow without end; the
 /// recent commands are the ones that matter).
 pub(crate) fn read_tail(path: &Path, max: u64) -> Option<String> {
+    // Before opening: a FIFO would hold the scan until someone wrote to it.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     if len > max {

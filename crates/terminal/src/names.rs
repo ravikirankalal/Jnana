@@ -56,7 +56,13 @@ pub struct Plan {
 /// for a step that isn't SQL). Several statements of the sender's own become
 /// one block each (not for the settings sheet, which the caller leaves out).
 pub fn plan(input: &str, sql: &[Option<&str>], engine: Engine, who: &Who) -> Plan {
-    let ranges = jnana_db::sql::split_with_ranges(input, engine);
+    plan_in(input, sql, engine, None, who)
+}
+
+/// [`plan`] for a session whose `settings` are known: the input is cut as its
+/// server reads it.
+pub fn plan_in(input: &str, sql: &[Option<&str>], engine: Engine, settings: Option<jnana_db::sql::ServerSettings>, who: &Who) -> Plan {
+    let ranges = jnana_db::sql::split_with_ranges_in(input, engine, settings);
     let sql_steps = sql.iter().filter(|s| s.is_some()).count();
     // The statements' places in the input, when the splitter and the
     // console agree on them (they don't for client commands mixed in, or

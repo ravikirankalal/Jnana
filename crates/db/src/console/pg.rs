@@ -97,7 +97,8 @@ pub(crate) fn scan(input: &str, vars: &BTreeMap<String, String>) -> Scan {
                     paren = paren.saturating_sub(1);
                     buf.push(c);
                 }
-                ';' if paren == 0 => {
+                // Not inside a `BEGIN ATOMIC` body, by the query tab's rules.
+                ';' if paren == 0 && !crate::sql::semicolon_inside(&buf, &crate::sql::LexRules::STANDARD) => {
                     let text = buf.trim().to_string();
                     if !text.is_empty() {
                         if std::mem::take(&mut substituted) {
@@ -291,7 +292,13 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
     }
     let rest = s.rest.trim();
     if !rest.is_empty() {
-        steps.push(if script { sql(c, rest.to_string(), false, None) } else { Step::Input(rest.to_string()) });
+        steps.push(if !script {
+            Step::Input(rest.to_string())
+        } else if crate::sql::semicolon_inside(rest, &crate::sql::LexRules::STANDARD) {
+            Step::Error(super::UNCLOSED.into())
+        } else {
+            sql(c, rest.to_string(), false, None)
+        });
     }
     // A statement with `:var`s in it: its result says what ran.
     for st in &steps {

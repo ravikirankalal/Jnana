@@ -8,6 +8,7 @@
 //! ([`super::lease`]).
 
 use super::*;
+use crate::esc_stops::UNANSWERED_BREAK;
 
 impl QueryTab {
     /// Runs the selection when there is one, else the statement at the
@@ -123,10 +124,17 @@ impl QueryTab {
         use jnana_db::gate;
         let registry = ConnectionRegistry::global(cx).read(cx);
         let mode = gate::Mode::of(registry.profile(self.connection(cx)?)?);
-        let state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
-            Some(t) => gate::GateState { epoch: t.epoch, txn: Some(t.id), open: Some((t.writes.len(), t.uncounted())) },
+        let mut state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
+            Some(t) => gate::GateState {
+                epoch: t.epoch,
+                txn: Some(t.id),
+                open: Some((t.writes.len(), t.uncounted())),
+                settings: None,
+            },
             None => gate::GateState::idle(jnana_db::Epoch::FIRST),
         };
+        // Judged as the run will judge it.
+        state.settings = self.server_settings(cx);
         let prefs = gate::prefs();
         (0..statements.len()).find(|&i| matches!(gate::evaluate(mode, engine, prefs, state, gate::Source::Typed, &statements[..=i], ""), gate::Verdict::Confirm(_)))
     }
@@ -148,6 +156,55 @@ impl QueryTab {
         self.cursor_statement.map(|ix| ix + 1)
     }
 
+    /// The session whose Commit or Roll back from the strip is under way.
+    fn ending_session(&self, cx: &App) -> Option<SessionKey> {
+        let key = self.session_key_or_primary(cx)?;
+        let transactions = crate::txn::Transactions::try_global(cx)?;
+        transactions.read(cx).is_busy(key).then_some(key)
+    }
+
+    /// Whether a COMMIT or ROLLBACK of the tab's is at the server.
+    pub(super) fn is_ending(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).is_ending_edits() || self.ending_session(cx).is_some()
+    }
+
+    /// Stops the COMMIT or ROLLBACK under way, the grid's or the strip's.
+    /// Its outcome is told as ever: unknown when no answer came.
+    fn stop_ending(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.results_ui.update(cx, |c, cx| c.stop_edit_end(cx)) {
+            return true;
+        }
+        let Some(key) = self.ending_session(cx) else { return false };
+        let Some(transactions) = crate::txn::Transactions::try_global(cx) else { return false };
+        // Taken either way; `EscStops` says whether it stops anything: a
+        // stray Esc leaves a normal Commit alone.
+        let Some(request) = transactions.update(cx, |t, cx| t.press_esc(key, cx)) else { return true };
+        cx.spawn(async move |this, cx| {
+            if let Some(e) = request.await {
+                _ = this.update(cx, |this, cx| {
+                    // Nothing here has a button: Esc.
+                    this.messages.push(
+                        Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming("Esc")))
+                            .with_problem(messages::Problem::CancelFailed),
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        true
+    }
+
+    /// Stops the grid's edit statement that is slow, as the band's button
+    /// does. False when there is none.
+    fn stop_slow_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.results_ui.read(cx).can_stop_slow() {
+            return false;
+        }
+        self.results_ui.update(cx, |c, cx| c.stop_slow(cx));
+        true
+    }
+
     /// The user asks to stop the running statement: Esc, the stop button,
     /// the gutter's stop. The run ends when the server answers the statement
     /// with its cancellation error.
@@ -156,7 +213,7 @@ impl QueryTab {
     }
 
     /// [`Self::cancel`], saying who asked. Activity then says it on the
-    /// stopped statement's row ("Stopped by you", "Stopped by LedgerBot"),
+    /// stopped statement's row ("Cancelled by you", "Stopped by LedgerBot"),
     /// so a stop is never credited to someone who did not ask for it
     /// (phase 23). The agent's **registered** name, never an MCP client's.
     pub fn cancel_by(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
@@ -176,6 +233,15 @@ impl QueryTab {
             self.end_wait(cx);
             return;
         }
+        // A COMMIT or ROLLBACK under way: the user's Stop ends it as it does
+        // a run. Nobody else's: an agent stops what it started.
+        if by == CancelledBy::User && self.running.is_none() && self.stop_ending(cx) {
+            return;
+        }
+        // Likewise a grid edit that is slow, or waits for a lock.
+        if by == CancelledBy::User && self.running.is_none() && self.stop_slow_edit(cx) {
+            return;
+        }
         // A file run between its statements: nothing is on the server to
         // cancel, but the rest is about to start, and letting it would be a
         // statement running after the run that owns it has ended — an
@@ -193,10 +259,8 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        // Cancel unavailable: the button is off and Esc does nothing.
-        if self.cancel_unavailable(cx).is_some() {
-            return;
-        }
+        // Cancel unavailable (the button is off): Esc still reaches the
+        // database, which says so, and a second one closes the connection.
         let Some(running) = self.running.as_mut() else {
             // No run: what may be going is a page of more rows.
             if let Some(said) = self.results_ui.update(cx, |c, cx| c.stop_page(&by, cx)) {
@@ -204,25 +268,35 @@ impl QueryTab {
             }
             return;
         };
-        if running.cancelling {
+        if running.cancelling && !running.stop_again {
             return;
         }
         let Some(canceller) = running.handle.as_ref().map(RunHandle::canceller) else { return };
+        let again = std::mem::take(&mut running.stop_again);
         running.cancelling = true;
+        running.asked = self.cancel_requests;
+        let asked = running.asked;
+        let own = by == CancelledBy::User && self.run_by.is_none();
+        self.results_ui.update(cx, |c, _| c.own_cancel = own);
         let request = jnana_ui::on_tokio(cx, async move { canceller.cancel_by(by).await });
         cx.spawn(async move |this, cx| {
             let result = request.await;
             _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this
-                        .messages
-                        .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested)),
+                    Ok(()) => {
+                        this.messages
+                            .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested));
+                        // Timed from when the break went.
+                        if !again {
+                            this.offer_to_stop_again(asked, cx);
+                        }
+                    }
                     Err(e) => {
                         if let Some(r) = this.running.as_mut() {
                             r.cancelling = false;
                         }
                         this.messages.push(
-                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}")))
+                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" })))
                                 .with_problem(messages::Problem::CancelFailed),
                         );
                     }
@@ -232,5 +306,33 @@ impl QueryTab {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Oracle's break says nothing of whether it arrived, and nothing is cut
+    /// off by itself (a big rollback takes long): after a while the user is
+    /// told that Stop again stops waiting.
+    /// `asked`: the run whose cancel was asked for then (see `Running::asked`).
+    fn offer_to_stop_again(&mut self, asked: usize, cx: &mut Context<Self>) {
+        let breaks = self
+            .connection(cx)
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).capabilities(id))
+            .is_some_and(|c| c.cancel == CancelPath::Break);
+        if !breaks {
+            return;
+        }
+        let wait = cx.background_executor().timer(jnana_db::limits::BREAK_ANSWER.get());
+        cx.spawn(async move |this, cx| {
+            wait.await;
+            _ = this.update(cx, |this, cx| {
+                // The same run, still unanswered. (A press meanwhile did
+                // nothing, so it changes nothing here.)
+                if let Some(running) = this.running.as_mut().filter(|r| r.cancelling && r.asked == asked) {
+                    running.stop_again = true;
+                    this.messages.push(Message::new(Tone::Info, UNANSWERED_BREAK, None));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

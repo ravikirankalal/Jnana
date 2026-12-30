@@ -85,6 +85,23 @@ fn copy_number(name: &str) -> Option<u32> {
     if rest.is_empty() { Some(1) } else { rest.strip_prefix('-')?.parse().ok() }
 }
 
+/// Empties every password and secret in an entry, wherever it is.
+fn blank_secrets(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                let secret = ["password", "secret"].iter().any(|s| name.to_ascii_lowercase().ends_with(s));
+                match field {
+                    Value::String(text) if secret => text.clear(),
+                    other => blank_secrets(other),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(blank_secrets),
+        _ => {}
+    }
+}
+
 /// One entry of the file: its value, and the profile when it can be read.
 struct Entry {
     value: Value,
@@ -133,17 +150,17 @@ impl Store {
         let state = self.file.lock();
         let mut said = Vec::new();
         match &state.kept {
-            _ if state.broken.is_some() => said.push(format!("{CONNECTIONS_FILE} couldn't be read. It has not been changed.")),
-            Some(copy) => said.push(format!("{CONNECTIONS_FILE} couldn't be read. The old file is kept beside it as {copy}.")),
+            _ if state.broken.is_some() => said.push(format!("{CONNECTIONS_FILE} couldn’t be read. It has not been changed.")),
+            Some(copy) => said.push(format!("{CONNECTIONS_FILE} couldn’t be read. The old file is kept beside it as {copy}.")),
             None => {}
         }
         match state.unread.len() {
             0 => {}
-            1 => said.push(format!("1 saved connection couldn't be read. It is kept in {CONNECTIONS_FILE}.")),
-            n => said.push(format!("{n} saved connections couldn't be read. They are kept in {CONNECTIONS_FILE}.")),
+            1 => said.push(format!("1 saved connection couldn’t be read. It is kept in {CONNECTIONS_FILE}.")),
+            n => said.push(format!("{n} saved connections couldn’t be read. They are kept in {CONNECTIONS_FILE}.")),
         }
         if !state.held_back.is_empty() {
-            said.push(format!("Changes to {} weren't saved.", state.held_back.join(", ")));
+            said.push(format!("Changes to {} weren’t saved.", state.held_back.join(", ")));
         }
         (!said.is_empty()).then(|| said.join(" "))
     }
@@ -156,7 +173,7 @@ impl Store {
         let mut out = Vec::new();
         if !state.held_back.is_empty() {
             out.push(ConnectionsTrouble::NotSaved(FileWhy::Other(format!(
-                "Changes to {} weren't saved: the file's own entry can't be read by this version of Jnana.",
+                "Changes to {} weren’t saved: the file’s own entry can’t be read by this version of Jnana.",
                 state.held_back.join(", ")
             ))));
         }
@@ -292,6 +309,22 @@ impl Store {
                 return Ok(Keeping::default());
             }
         };
+        // Fields a newer Jnana wrote are dropped by writing the profile
+        // back: the file is copied first, with no notice (it was read).
+        let path = self.connections_path();
+        let drops = |e: &Entry| {
+            e.profile.is_some()
+                && serde_json::to_vec(&e.value).is_ok_and(|v| !crate::files::keeps_every_field::<ConnectionProfile>(&v))
+        };
+        if crate::files::field_copy_due(&path) && entries.iter().any(drops) {
+            let mut copy: Vec<Value> = entries.iter().map(|e| e.value.clone()).collect();
+            // Passwords the keychain holds (or would) don't stay in a copy.
+            if self.password_storage() != PasswordStorage::File {
+                copy.iter_mut().for_each(blank_secrets);
+            }
+            crate::files::keep_newer(&path, &serde_json::to_vec_pretty(&copy)?)?;
+            crate::files::field_copy_made(&path);
+        }
         let readable: BTreeSet<Uuid> = entries.iter().filter_map(|e| e.profile.as_ref().map(|p| p.id)).collect();
         let writing: BTreeSet<Uuid> = profiles.iter().map(|p| p.id).collect();
         let held: BTreeSet<Uuid> = entries

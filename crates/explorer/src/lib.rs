@@ -7,7 +7,7 @@
 //! says where to open one.
 //!
 //! Tables and views open in a table tab (double-click, Enter, or the context
-//! menu's Preview rows); the shell keeps one table tab per table and selects
+//! menu's Show rows); the shell keeps one table tab per table and selects
 //! the front table tab's table here ([`Explorer::reveal_table`]). The tree is virtualised by `Tree`; only expanded branches
 //! are materialised, so schemas with thousands of tables stay fast.
 
@@ -36,15 +36,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    EventEmitter, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
 use gpui_kit::base::TestSupportExt as _;
-use jnana_ui::system::{IconButton, ListRow, LoadingRow, MarkColumn, ObjectMark, Tone, busy};
-use jnana_ui::{tab_icon, tab_icon_box, AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
+use jnana_ui::system::{EmptyState, ErrorNote, IconButton, ListRow, LoadingRow, MarkColumn, ObjectMark, Tone, busy};
+use jnana_ui::{tab_icon, tab_icon_box, AppIcon, AppPrefs, ItemAnchor, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenContextMenu, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
 
@@ -159,6 +159,8 @@ pub struct Explorer {
     open_tables: HashSet<String>,
     /// The row whose "⋯" menu is open, so its button stays visible.
     menu_open: Option<SharedString>,
+    /// Where the selected row is, for ⇧F10.
+    menu_anchor: ItemAnchor,
     /// The window has no Table details now: a row's menu greys them.
     details_off: bool,
     /// The table or view last handed to the inspector, so a selection is
@@ -263,6 +265,7 @@ impl Explorer {
             lost: HashSet::new(),
             open_tables: HashSet::new(),
             menu_open: None,
+            menu_anchor: ItemAnchor::default(),
             details_off: false,
             followed: None,
             revealed: None,
@@ -909,23 +912,14 @@ impl Explorer {
     // ---------------------------------------------------------------------
 
     /// No connection tab is open: point at where one opens.
-    fn render_no_connection(&self, cx: &App) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .px_2()
-            .py_2()
+    fn render_no_connection(&self) -> AnyElement {
+        let how = h_flex()
+            .flex_wrap()
+            .justify_center()
             .gap_1()
-            .text_sm()
-            .child("No connection open")
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .text_color(muted)
-                    .child("Use + in the title bar, or")
-                    .child(Shortcut::new(Box::new(OpenPalette), None)),
-            )
-            .into_any_element()
+            .child("Use + in the title bar, or")
+            .child(Shortcut::new(Box::new(OpenPalette), None));
+        EmptyState::new("explorer-no-connection", AppIcon::Connections, "No connection open").rich_description(how).into_any_element()
     }
 
     /// Why the active connection has no tables to show, with the way back
@@ -939,7 +933,12 @@ impl Explorer {
         let trouble = failure::trouble_of(&error);
         let profile = self.connections.read(cx).profile(id).cloned();
         let target = profile.as_ref().and_then(|p| p.reach_target());
+        // The SSH tunnel's failure is its host's: never blamed on the database.
+        let by_ssh = self.connections.read(cx).failed_by(id) == jnana_db::Speaker::Ssh;
         let cause = profile.as_ref().map(|p| {
+            if by_ssh {
+                return failure::first_sentence(&error);
+            }
             failure::cause(trouble, p.engine, target.as_ref().map(|(h, port)| (h.as_str(), *port)), &p.user)
         });
         // What the system said, in plain words: the last check's when it
@@ -959,7 +958,10 @@ impl Explorer {
         let times: Vec<String> = times.into_iter().map(jnana_ui::status::clock).collect();
         let tried = failure::tried_line(&detail, &times);
         let conns = self.connections.clone();
-        let section = (trouble == failure::Trouble::PasswordRefused).then_some(jnana_connections::Section::Password);
+        // Enter password… asks the database's, or, for the tunnel, its own
+        // question (`password_prompt`); Edit opens the page at fault.
+        let section = (trouble == failure::Trouble::PasswordRefused)
+            .then_some(if by_ssh { jnana_connections::Section::Ssh } else { jnana_connections::Section::Password });
         let tip = error.clone();
         v_flex()
             .px_2()
@@ -969,12 +971,23 @@ impl Explorer {
             .child(
                 v_flex()
                     .gap_1()
-                    .children(cause.map(|c| div().text_sm().child(c)))
+                    // As an ErrorNote reads: what, why, then the buttons.
+                    .children(cause.map(|c| {
+                        div()
+                            .id("explorer-connect-cause")
+                            .test_support()
+                            .role(gpui_kit::Role::Label)
+                            .aria_label(SharedString::from(c.clone()))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.danger)
+                            .child(c)
+                    }))
                     .child(
                         div()
                             .id("explorer-connect-error")
                             .text_xs()
-                            .text_color(muted)
+                            .text_color(theme.foreground)
                             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             .child(tried),
                     ),
@@ -985,18 +998,22 @@ impl Explorer {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .child(
-                        Button::new("explorer-retry-connect")
-                            .primary()
-                            .small()
-                            .label("Try again")
-                            .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
-                    )
+                    // It gives way to the box's, over the tabs.
+                    .when(!jnana_connections::connect_box_up(id, cx), |row| {
+                        row.child(
+                            Button::new("explorer-retry-connect")
+                                .outline()
+                                .xsmall()
+                                .label("Try again")
+                                .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByPerson, cx))),
+                        )
+                    })
                     .when(section.is_some(), |row| {
                         row.child(
                             Button::new("explorer-enter-password")
-                                .outline()
-                                .small()
+                                .ghost()
+                                .xsmall()
+                                .text_color(theme.link)
                                 .label("Enter password…")
                                 .on_click(move |_, window, cx| jnana_connections::password_prompt::enter_password(id, window, cx)),
                         )
@@ -1004,7 +1021,8 @@ impl Explorer {
                     .child(
                         Button::new("explorer-edit-connection")
                             .ghost()
-                            .small()
+                            .xsmall()
+                            .text_color(theme.link)
                             .label("Edit connection…")
                             .on_click(move |_, window, cx| {
                                 jnana_connections::open_connection_dialog(jnana_connections::Mode::Edit(id, section), window, cx)
@@ -1033,7 +1051,7 @@ impl Explorer {
                 if reconnecting {
                     busy(button, Some("Reconnect".into()), Size::XSmall, false)
                 } else {
-                    button.label("Reconnect").on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, cx)))
+                    button.label("Reconnect").on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx)))
                 }
             })
             .into_any_element()
@@ -1041,11 +1059,10 @@ impl Explorer {
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let danger = cx.theme().danger;
         let message = |text: SharedString| div().px_2().py_2().text_sm().text_color(muted).child(text);
         let connections = self.connections.read(cx);
         let Some(id) = connections.active() else {
-            return self.render_no_connection(cx);
+            return self.render_no_connection();
         };
         // Not connected, or connecting: the connection header's line 2 says
         // so and has Connect (phase 21b); the panel says what it will show.
@@ -1060,40 +1077,37 @@ impl Explorer {
         }
         let view = self.views.get(&id);
         if let Some(error) = view.and_then(|v| v.error.clone()) {
-            return v_flex()
-                .px_2()
-                .py_2()
-                .gap_2()
-                .items_start()
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_sm()
-                        .child(Icon::new(AppIcon::Error).small().text_color(danger))
-                        .child("Couldn’t load tables"),
-                )
-                .child(div().text_xs().text_color(danger).child(error))
-                .child(
-                    Button::new("explorer-retry-load")
-                        .outline()
-                        .small()
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                )
-                .into_any_element();
+            let note = ErrorNote::new("explorer-load", "Couldn’t load tables").body(error).fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx)));
+            return div().px_2().py_2().child(note).into_any_element();
         }
         if view.is_none_or(|v| v.snapshot.is_none()) {
             return LoadingRow::new("Loading tables…").id("explorer-loading").into_any_element();
         }
         if self.shown_objects == 0 {
-            let text = if self.query.is_empty() {
-                "No tables or views".to_string()
+            return if self.query.is_empty() {
+                EmptyState::new("explorer-empty", AppIcon::Table, "No tables or views")
+                    .inline()
+                    .action("explorer-empty-refresh", "Refresh", cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    .into_any_element()
             } else {
-                format!("No tables match “{}”", self.filter.read(cx).value().trim())
+                let title = format!("No tables match “{}”", self.filter.read(cx).value().trim());
+                EmptyState::new("explorer-no-match", AppIcon::Find, title)
+                    .inline()
+                    .action("explorer-clear-filter", "Clear filter", cx.listener(|this, _, window, cx| this.clear_filter(window, cx)))
+                    .into_any_element()
             };
-            return message(text.into()).into_any_element();
         }
         self.render_tree(cx).into_any_element()
+    }
+
+    /// Empties the filter: every table shows again.
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |input, cx| input.set_value("", window, cx));
+        self.query = Query::new("");
+        if let Some(view) = self.active_view_mut(cx) {
+            view.collapsed_while_filtering.clear();
+        }
+        self.rebuild(cx);
     }
 
     /// Marks the tables that have a query tab open, from the names the tabs'
@@ -1141,8 +1155,18 @@ impl Explorer {
             .on_action(cx.listener(Self::on_copy_qualified))
             .on_action(cx.listener(Self::on_refresh))
             .on_action(cx.listener(Self::on_toggle_favorite))
+            // ⇧F10: the selected row's menu.
+            .on_action({
+                let anchor = self.menu_anchor.clone();
+                move |_: &OpenContextMenu, window, cx| {
+                    anchor.open_menu(window, cx);
+                }
+            })
             .child(
-                Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, &tree, ix, entry, selected, cx))
+                Tree::new(&self.tree, {
+                    let anchor = self.menu_anchor.clone();
+                    move |ix, entry, selected, _, cx| anchor.mark(render_row(&weak, &tree, ix, entry, selected, cx), selected)
+                })
                     .context_menu(move |_, entry, menu, _, cx| tree_menu(&menu_weak, entry, menu, cx))
                     .size_full(),
             )
@@ -1186,6 +1210,8 @@ impl Render for Explorer {
             self.renders += 1;
         }
         let active = self.active(cx);
+        // The selected row records its place again, if it is drawn.
+        self.menu_anchor.clear();
         let body = self.render_body(cx);
         // Lost, or reconnecting after being lost, until the session is back.
         let notice = active.filter(|id| self.lost.contains(id)).map(|id| self.render_lost_notice(id, cx));
@@ -1547,14 +1573,14 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
             _ = this.update(cx, |this, cx| f(this, &node, cx));
         })
     };
-    menu.item(item("Preview rows".into(), |this, node, cx| this.preview(node, cx)).action(Box::new(PreviewRows)).disabled(absent))
+    menu.item(item("Show rows".into(), |this, node, cx| this.preview(node, cx)).action(Box::new(PreviewRows)).disabled(absent))
         .item(
             item("Table details".into(), |this, node, cx| this.show_details(node, cx))
                 .action(Box::new(ToggleDetails))
                 .disabled(absent || explorer.details_off),
         )
         .item(item(format!("New query on {name}").into(), |this, node, cx| this.new_query_on(node, cx)).disabled(absent))
-        .item(item("Open schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))
+        .item(item("Show schema".into(), |this, node, cx| this.open_schema(node, cx)).disabled(absent))
         // Tables only: a view is a query, and a missing one has no table.
         .when(table, |menu| menu.item(item("Edit schema".into(), |this, node, cx| this.edit_schema(node, cx))))
         .separator()

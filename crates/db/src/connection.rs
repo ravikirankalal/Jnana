@@ -8,10 +8,40 @@
 //! one session's state machine (`session.rs`), the pool's rules (`pool.rs`).
 
 use super::*;
+use crate::unproven;
 
 // ---------------------------------------------------------------------------
 // The connection
 // ---------------------------------------------------------------------------
+
+/// The user's code and what each object was seen to do, until a refresh.
+#[derive(Default)]
+pub(crate) struct CodeCache {
+    /// The list of the user's code, and when it was read.
+    catalog: Option<(Instant, Arc<Vec<unproven::UserCode>>)>,
+    /// The list is being read again in the background.
+    reloading: bool,
+    /// Held while the list is read for want of one, so that a statement waits
+    /// for the read under way and doesn't ask a second.
+    loading: Arc<tokio::sync::Mutex<()>>,
+    answers: std::collections::HashMap<(String, String), unproven::Answer>,
+}
+
+/// The error of a connect that a fault of Jnana's own ended.
+pub(crate) fn internal(user: String, said: String) -> ConnectError {
+    ConnectError::new(connect::Stage::SignIn { user }, connect::ConnectErrorKind::Other, said, "Try again.", "")
+        .said_by(connect::Speaker::Jnana)
+}
+
+/// A dictionary row's column, empty when null.
+fn cell(row: &[Option<String>], at: usize) -> String {
+    row.get(at).cloned().flatten().unwrap_or_default()
+}
+
+/// A dictionary row that says when an object changed.
+fn stamp(row: &[Option<String>]) -> unproven::Stamp {
+    unproven::Stamp { owner: cell(row, 0), name: cell(row, 1), kind: cell(row, 2), changed: cell(row, 3) }
+}
 
 /// What every session and lane of a connection shares.
 pub(crate) struct Shared {
@@ -29,12 +59,16 @@ pub(crate) struct Shared {
     pub transport: parking_lot::RwLock<connect::Transport>,
     /// One reconnect (and transport re-establishment) at a time.
     pub reconnecting: tokio::sync::Mutex<()>,
+    /// Why the transport could not be established again, until it is: the
+    /// reason a lane that finds it down passes on (a refused SSH password).
+    pub(crate) transport_failure: Mutex<Option<String>>,
     pub control: control::ControlLane,
     pub(crate) capabilities: parking_lot::RwLock<Capabilities>,
     pub ids: Arc<session::IdSource>,
     pub fanout: Fanout,
     pub clock: Arc<dyn Clock>,
     pub meta: meta::MetaScheduler,
+    pub(crate) code: parking_lot::Mutex<CodeCache>,
     /// The open sessions, for lookups from inside (the connection owns them).
     pub(crate) registry: parking_lot::RwLock<Vec<std::sync::Weak<UserSession>>>,
     /// The query connection pool (see [`pool`]).
@@ -82,9 +116,15 @@ impl Shared {
 
     /// One cancel request for `target` through the control lane; a lane
     /// reopened on the way publishes the new capabilities.
-    pub(crate) async fn cancel_with(&self, target: &control::Target, tracer: &Tracer) -> Result<(), control::CancelError> {
+    /// `still`: see [`control::ControlLane::cancel`].
+    pub(crate) async fn cancel_with(
+        &self,
+        target: &control::Target,
+        tracer: &Tracer,
+        still: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), control::CancelError> {
         let to = self.lane_target();
-        let r = self.control.cancel(target, &to, tracer).await;
+        let r = self.control.cancel(target, &to, tracer, still).await;
         let path = self.control.path();
         let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.pool_limit() };
         self.set_capabilities(caps);
@@ -108,7 +148,8 @@ impl Shared {
 
     /// An early-stopped fetch's cancel (errors are logged by the lane).
     pub(crate) async fn cancel_target(&self, target: &control::Target, tracer: &Tracer) {
-        let _ = self.cancel_with(target, tracer).await;
+        // Awaited inside the fetch it stops: that statement is still the one.
+        let _ = self.cancel_with(target, tracer, &|| true).await;
     }
 
     /// Records a user statement's run in History (queued; written in the
@@ -222,17 +263,262 @@ impl Shared {
     ) -> Result<(), ConnectError> {
         let has_tunnel = self.transport.read().tunnel.is_some();
         if (has_tunnel || reuse_direct) && self.transport_alive() {
-            return Ok(());
+            // Beside a tunnel whose last hop says nothing, a second one is
+            // built for the new session and those after it.
+            let asked = self.transport.read().tunnel.as_ref().map(|t| t.answers());
+            let silent = match asked {
+                Some(answer) => !answer.await,
+                None => false,
+            };
+            if !silent {
+                return Ok(());
+            }
         }
-        let t = connect::establish_transport(&self.profile, progress).await?;
+        // The profile is as it was when the connection opened: a secret kept
+        // since (typed at that sign-in, or a later one) goes into it.
+        let kept = self.transport.read().tunnel.as_ref().map(|t| t.kept.clone()).unwrap_or_default();
+        let mut profile = self.profile.clone();
+        if let Some(ssh) = profile.ssh.as_mut() {
+            kept.iter().for_each(|worked| {
+                crate::ssh::keep_ssh_secret(ssh, worked);
+            });
+        }
+        let mut t = connect::establish_transport(&profile, progress)
+            .await
+            .inspect_err(|e| *self.transport_failure.lock() = Some(e.to_string()))?;
+        *self.transport_failure.lock() = None;
+        if let Some(tunnel) = t.tunnel.as_mut() {
+            for worked in kept {
+                if !tunnel.kept.iter().any(|newer| newer.hop == worked.hop) {
+                    tunnel.kept.push(worked);
+                }
+            }
+        }
         let old = std::mem::replace(&mut *self.transport.write(), t);
-        drop(old);
+        // Nobody else's session is closed for a new one.
+        if let Some(tunnel) = old.tunnel {
+            tunnel.retire();
+        }
         Ok(())
     }
 
     /// Oracle `EXPLAIN PLAN` on the metadata lane (a `Now` job, never shared).
     /// `schema`: the tab session's current schema, so unqualified names
     /// resolve as they would in the tab.
+    /// The statements that read by their words and can't be proven to only
+    /// read where the session may only read ([`crate::unproven`]), each with
+    /// why. `schema`: the session's current one. A lookup that fails proves
+    /// nothing.
+    pub(crate) async fn unproven_reads(&self, statements: &[String], schema: Option<&str>) -> Vec<unproven::HiddenWrite> {
+        let engine = self.profile.engine;
+        let schema = schema.map(str::to_string).unwrap_or_else(|| match engine {
+            Engine::Oracle => self.profile.user.to_uppercase(),
+            _ => String::new(),
+        });
+        let mut out = Vec::new();
+        for statement in statements {
+            if crate::safety::classify(statement, engine) != StatementClass::Read {
+                continue;
+            }
+            let why = match self.why_not_a_read(statement, &schema).await {
+                Ok(why) => why,
+                Err(e) => Some(format!("Jnana couldn’t check what this statement calls ({e}), so it may change data.")),
+            };
+            if let Some(why) = why {
+                out.push(unproven::HiddenWrite { statement: statement.clone(), why });
+            }
+        }
+        out
+    }
+
+    async fn why_not_a_read(&self, statement: &str, schema: &str) -> Result<Option<String>, meta::MetaError> {
+        let engine = self.profile.engine;
+        // What its words alone decide asks nothing. Not a judgement with an
+        // empty list: that called another schema's package a method.
+        if let Some(why) = unproven::by_words_alone(statement, engine) {
+            return Ok(Some(why));
+        }
+        if engine == Engine::MySql {
+            return Ok(None);
+        }
+        let catalog = self.user_catalog().await?;
+        let reached = match unproven::judge(statement, engine, schema, &catalog) {
+            unproven::Judgement::Read => return Ok(None),
+            unproven::Judgement::Write(why) => return Ok(Some(why)),
+            unproven::Judgement::Look(reached) => reached,
+        };
+        self.forget_changed(&reached).await?;
+        for call in reached {
+            let key = (call.object.owner.clone(), call.object.name.clone());
+            let root = call.object.clone();
+            let known = self.code.lock().answers.get(&key).map(|a| a.verdict.clone());
+            let verdict = match known {
+                Some(verdict) => verdict,
+                None => {
+                    let answer = self.follow(call.object, &catalog).await?;
+                    let verdict = answer.verdict.clone();
+                    self.code.lock().answers.insert(key, answer);
+                    verdict
+                }
+            };
+            if let Some(opaque) = verdict {
+                return Ok(Some(unproven::words_of(&call.written, &root, &opaque)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Drops the remembered answers for `reached` that something changed
+    /// under, by one read of when their objects last changed.
+    async fn forget_changed(&self, reached: &[unproven::Reached]) -> Result<(), meta::MetaError> {
+        let remembered: Vec<((String, String), unproven::Answer)> = {
+            let code = self.code.lock();
+            reached
+                .iter()
+                .filter_map(|call| {
+                    let key = (call.object.owner.clone(), call.object.name.clone());
+                    code.answers.get(&key).map(|answer| (key, answer.clone()))
+                })
+                .collect()
+        };
+        let mut objects: Vec<(String, String)> = remembered.iter().flat_map(|(_, a)| a.objects.iter().cloned()).collect();
+        objects.sort();
+        objects.dedup();
+        let mut now = Vec::new();
+        for chunk in objects.chunks(900) {
+            now.extend(self.dictionary(unproven::stamps_sql(chunk)).await?.iter().map(|r| stamp(r)));
+        }
+        let mut code = self.code.lock();
+        for (key, answer) in remembered {
+            if !answer.holds(&now) {
+                code.answers.remove(&key);
+            }
+        }
+        Ok(())
+    }
+
+    /// The user's code. A list older than [`unproven::LIST_AGE`] is used
+    /// while it is read again in the background. A statement waits for the
+    /// read when there is none, or the one held is older than
+    /// [`unproven::LIST_OLD`]; a read that fails, or takes longer than a
+    /// metadata job may, proves nothing.
+    async fn user_catalog(&self) -> Result<Arc<Vec<unproven::UserCode>>, meta::MetaError> {
+        let held = {
+            let mut code = self.code.lock();
+            let held = code.catalog.clone().map(|(read, catalog)| (unproven::list_use(read.elapsed()), catalog));
+            let held = held.filter(|(wanted, _)| *wanted != unproven::ListUse::Wait);
+            let reload = held.as_ref().is_some_and(|(wanted, _)| *wanted == unproven::ListUse::AndReadAgain) && !code.reloading;
+            code.reloading |= reload;
+            held.map(|(_, catalog)| (catalog, reload))
+        };
+        let Some((catalog, reload)) = held else {
+            let loading = self.code.lock().loading.clone();
+            let _one = loading.lock().await;
+            // Read while this one waited.
+            let read = self.code.lock().catalog.clone();
+            return match read {
+                Some((when, catalog)) if unproven::list_use(when.elapsed()) != unproven::ListUse::Wait => Ok(catalog),
+                _ => self.read_catalog().await,
+            };
+        };
+        if reload {
+            match self.owner.get().and_then(std::sync::Weak::upgrade) {
+                Some(connection) => {
+                    crate::spawn(async move {
+                        if let Err(e) = connection.shared.read_catalog().await {
+                            log::warn!("reading the user's code again: {e}");
+                        }
+                        connection.shared.code.lock().reloading = false;
+                    });
+                }
+                None => self.code.lock().reloading = false,
+            }
+        }
+        Ok(catalog)
+    }
+
+    async fn read_catalog(&self) -> Result<Arc<Vec<unproven::UserCode>>, meta::MetaError> {
+        let rows = self.dictionary(unproven::catalog_sql(self.profile.engine)).await?;
+        let mut found: Vec<unproven::UserCode> = rows
+            .iter()
+            .map(|r| unproven::UserCode {
+                owner: cell(r, 0),
+                name: cell(r, 1),
+                kind: cell(r, 2),
+                target: r.get(3).cloned().flatten().zip(r.get(4).cloned().flatten()),
+            })
+            .collect();
+        // A synonym for a view counts where the view calls something.
+        let views: std::collections::HashSet<(String, String)> = found
+            .iter()
+            .filter(|c| c.kind == "VIEW" && c.target.is_none())
+            .map(|c| (c.owner.clone(), c.name.clone()))
+            .collect();
+        found.retain(|c| c.kind != "VIEW" || c.target.as_ref().is_none_or(|t| views.contains(t)));
+        let catalog = Arc::new(found);
+        self.code.lock().catalog = Some((Instant::now(), catalog.clone()));
+        Ok(catalog)
+    }
+
+    /// What `root` reaches, all levels, and whether all of it only reads.
+    async fn follow(&self, root: unproven::Object, catalog: &[unproven::UserCode]) -> Result<unproven::Answer, meta::MetaError> {
+        let mut walk = unproven::Walk::new(root);
+        let (mut read, mut stamps) = (Vec::new(), Vec::new());
+        while let Some(batch) = walk.next_batch() {
+            let references: Vec<unproven::Reference> = self
+                .dictionary(unproven::references_sql(&batch))
+                .await?
+                .iter()
+                .map(|r| unproven::Reference {
+                    from: cell(r, 0),
+                    owner: cell(r, 1),
+                    name: cell(r, 2),
+                    kind: cell(r, 3),
+                    link: !cell(r, 4).is_empty(),
+                    supplied: cell(r, 5) == "Y",
+                })
+                .collect();
+            let objects = walk.expand(batch, &references);
+            let mut units: Vec<unproven::Unit> = Vec::new();
+            read.extend(objects.iter().map(|o| (o.owner.clone(), o.name.clone())));
+            for line in self.dictionary(unproven::source_sql(&objects)).await?.iter() {
+                let (owner, name, kind, text) = (cell(line, 0), cell(line, 1), cell(line, 2), cell(line, 3));
+                if kind.starts_with(unproven::STAMP) {
+                    stamps.push(stamp(line));
+                    continue;
+                }
+                match units.last_mut().filter(|u| u.owner == owner && u.name == name && u.kind == kind) {
+                    Some(unit) => unit.text.push_str(&text),
+                    None => units.push(unproven::Unit { owner, name, kind, text }),
+                }
+            }
+            walk.read(&objects, &units, catalog);
+        }
+        Ok(unproven::Answer::new(walk.verdict(), read, stamps))
+    }
+
+    async fn dictionary(&self, sql: String) -> Result<Arc<Vec<Vec<Option<String>>>>, meta::MetaError> {
+        let tracer = self.tracer.clone();
+        let key = meta::MetaKey::Calls(sql.clone());
+        let work: meta::JobFn = Arc::new(move |b| {
+            let (tracer, sql) = (tracer.clone(), sql.clone());
+            Box::pin(async move {
+                let rows = match &*b {
+                    meta::MetaBackend::Oracle(m) => m.meta_query(&sql, &tracer).await?,
+                    meta::MetaBackend::Postgres(m) => m.meta_query(&sql, &tracer).await?,
+                    _ => Vec::new(),
+                };
+                Ok(meta::MetaOutput::Rows(Arc::new(rows)))
+            })
+        });
+        let map: fn(meta::MetaOutput) -> Option<Arc<Vec<Vec<Option<String>>>>> = |o| match o {
+            meta::MetaOutput::Rows(rows) => Some(rows),
+            _ => None,
+        };
+        // Never an answer from a read that began before this one was asked.
+        self.meta.submit(key, MetaRequest::now(None).fresh(), work, map).await
+    }
+
     pub(crate) async fn oracle_explain(&self, stmt: &str, schema: Option<String>) -> Result<Arc<Plan>, meta::MetaError> {
         let tracer = self.tracer.clone();
         let stmt = stmt.to_string();
@@ -266,9 +552,12 @@ pub struct Connection {
     pub tracer: Tracer,
     pub(crate) shared: Arc<Shared>,
     pub(crate) sessions: parking_lot::RwLock<Vec<Arc<UserSession>>>,
-    /// One `open_session` at a time; `true` once `close` began (it waits
-    /// for an open under way, so that session is closed with the others).
+    /// One `open_session` at a time; `true` once `close` began (an open
+    /// under way then ends, see `close_wanted`).
     pub(crate) opening: tokio::sync::Mutex<bool>,
+    /// `true` once [`Connection::close`] was asked for: an open under way
+    /// gives up.
+    pub(crate) close_wanted: tokio::sync::watch::Sender<bool>,
     /// The lanes' keep-alive.
     pub(crate) upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Closes idle query connections.
@@ -278,6 +567,35 @@ pub struct Connection {
     /// Terminal ids taken by opens under way (not in `terminals` yet), so
     /// two opens at once never pick the same id.
     pub(crate) terminals_opening: parking_lot::Mutex<Vec<SessionId>>,
+}
+
+/// Jnana's first reads on a new session, each with an end. A read that does
+/// not answer leaves the session mid-statement, so the caller drops it; one
+/// the server refuses only leaves the value unknown.
+async fn first_reads(user: &UserSession) -> Result<(), ConnectError> {
+    let limit = limits::SESSION_STEP.get();
+    let profile = &user.shared.profile;
+    let schema = opening(Opening::First, as_own(OwnKind::ServerCheck, user.refresh_current_schema()));
+    // The read has its own end (`own_exec`): no answer is told by the flag.
+    let _ = schema.await;
+    if user.read_unanswered() {
+        return Err(not_answering(profile, "Reading its current schema", limit));
+    }
+    // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
+    let output = opening(Opening::First, as_own(OwnKind::RestoreSettings, user.enable_tab_output()));
+    tokio::time::timeout(limit, output).await.map_err(|_| not_answering(profile, "Turning on DBMS_OUTPUT", limit))
+}
+
+/// The connect error of a new session that did not answer `what`.
+fn not_answering(profile: &ConnectionProfile, what: &str, limit: Duration) -> ConnectError {
+    ConnectError::new(
+        connect::Stage::Open { target: profile.database.clone() },
+        connect::ConnectErrorKind::Timeout,
+        "The new session didn’t answer.",
+        format!("{what} took longer than {} s. Try again.", limit.as_secs()),
+        "",
+    )
+    .said_by(connect::Speaker::Jnana)
 }
 
 /// The session's link, for the status dot.
@@ -305,6 +623,19 @@ impl Connection {
     /// capability, without stages; a lane failure is not fatal. The
     /// metadata session opens at the first metadata read.
     pub async fn connect_staged(
+        profile: ConnectionProfile,
+        log: ActivityLog,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+    ) -> Result<Arc<Self>, ConnectError> {
+        // Also for a caller on a runtime of its own.
+        tls::install_provider();
+        let user = profile.user.clone();
+        crate::contained("connecting", Box::pin(Self::connect_now(profile, log, progress)))
+            .await
+            .unwrap_or_else(|said| Err(internal(user, said)))
+    }
+
+    async fn connect_now(
         profile: ConnectionProfile,
         log: ActivityLog,
         progress: impl Fn(Stage, StageState) + Send + Sync,
@@ -352,6 +683,7 @@ impl Connection {
             confirm_commits: std::sync::atomic::AtomicBool::new(profile.confirm_commits),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
+            transport_failure: Mutex::new(None),
             control: control::ControlLane::new(profile.engine),
             capabilities: parking_lot::RwLock::new(Capabilities {
                 engine: profile.engine.capabilities(),
@@ -362,6 +694,7 @@ impl Connection {
             fanout: Fanout::default(),
             clock: Arc::new(SystemClock),
             meta: meta::MetaScheduler::new(meta_opener(weak.clone()), ui_tracer, ui_label, Some(ui_state(weak.clone()))),
+            code: Default::default(),
             registry: Default::default(),
             pool: Mutex::new(pool::PoolState::new(pool::PoolCore::new(limit))),
             ui: Mutex::new(UiConnection::default()),
@@ -371,15 +704,30 @@ impl Connection {
             profile: profile.clone(),
         });
         let s1 = UserSession::new(SessionId::FIRST, shared.clone(), backend, info.clone(), Some(dial.reach));
+        s1.goes_by(dial.way.clone());
         let _ = owner.set(Arc::downgrade(&shared));
         shared.registry.write().push(Arc::downgrade(&s1));
         shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
-        // Best effort: a server that refuses the read leaves it unknown.
-        let _ = opening(Opening::First, as_own(OwnKind::ServerCheck, s1.refresh_current_schema())).await;
-        // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
-        opening(Opening::First, as_own(OwnKind::RestoreSettings, s1.enable_tab_output())).await;
         // The cancel connection opens here too (its `-- connect` row).
-        let cancel = opening(Opening::First, detect_cancel(&shared, &s1)).await;
+        let ready = async {
+            first_reads(&s1).await?;
+            // Past the lane's own open limit: only Oracle's read on S1 is left.
+            let limit = connect::SIGN_IN_TIMEOUT + limits::SESSION_STEP.get();
+            let silent = || not_answering(&profile, "Checking how to cancel a statement", limit);
+            let cancel = tokio::time::timeout(limit, opening(Opening::First, detect_cancel(&shared, &s1))).await.map_err(|_| silent())?;
+            if s1.read_unanswered() {
+                return Err(silent());
+            }
+            Ok::<_, ConnectError>(cancel)
+        };
+        let cancel = match ready.await {
+            Ok(cancel) => cancel,
+            Err(e) => {
+                s1.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+                failed(&e);
+                return Err(e);
+            }
+        };
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
         let conn = Arc::new(Self {
@@ -389,6 +737,7 @@ impl Connection {
             shared,
             sessions: parking_lot::RwLock::new(vec![s1]),
             opening: tokio::sync::Mutex::new(false),
+            close_wanted: tokio::sync::watch::Sender::new(false),
             upkeep: Mutex::new(None),
             reaper: Mutex::new(None),
             terminals: parking_lot::RwLock::new(Vec::new()),
@@ -399,6 +748,16 @@ impl Connection {
         conn.shared.pool_step(|_| Vec::new());
         conn.start_lane_upkeep();
         conn.start_reaper();
+        // A read-only connection's first read wants the list of the user's
+        // code ([`crate::unproven`]): read ahead, so that it seldom waits.
+        if conn.profile.read_only && conn.profile.engine != Engine::MySql {
+            let connection = conn.clone();
+            crate::spawn(async move {
+                if let Err(e) = connection.shared.user_catalog().await {
+                    log::warn!("reading the user's code ahead: {e}");
+                }
+            });
+        }
         Ok(conn)
     }
 
@@ -560,16 +919,50 @@ impl Connection {
     /// Opens the next query connection (lowest free id): sign in, setup,
     /// checks, upkeep. Logged "-- connect … (query connection 2 of 4)". The
     /// pool decides when (it keeps the limit); called directly, it opens one
-    /// the pool does not hand out.
+    /// the pool does not hand out. [`Connection::close`] ends an open under
+    /// way instead of waiting for it.
     pub async fn open_session(&self) -> Result<Arc<UserSession>, OpenSessionError> {
-        let closing = self.opening.lock().await;
+        let mut close_wanted = self.close_wanted.subscribe();
+        // Another open may be waiting on a person, without a limit: said,
+        // rather than waited behind.
+        let closing = self.unless_asked(self.opening.lock()).await?;
         if *closing {
             return Err(OpenSessionError::Closed);
         }
+        let wanted = async move {
+            let _ = close_wanted.wait_for(|wanted| *wanted).await;
+        };
+        // A half-open session is dropped with the future: its socket closes.
+        tokio::select! {
+            biased;
+            () = wanted => Err(OpenSessionError::Closed),
+            opened = crate::contained("connecting", Box::pin(self.open_session_now())) => opened
+                .unwrap_or_else(|said| Err(OpenSessionError::Connect(internal(self.profile.user.clone(), said)))),
+        }
+    }
+
+    /// `free`, unless what holds it is asking a person about this
+    /// connection's SSH tunnel: then that is the answer.
+    pub(crate) async fn unless_asked<F: std::future::Future>(&self, free: F) -> Result<F::Output, OpenSessionError> {
+        tokio::select! {
+            biased;
+            got = free => Ok(got),
+            words = crate::ssh::ask::waits_for_person(self.profile.id) => Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::SignIn { user: self.profile.user.clone() },
+                connect::ConnectErrorKind::WaitingForUser,
+                words,
+                "It waits for your answer in Jnana. Nothing ran.",
+                "",
+            ))),
+        }
+    }
+
+    /// The open itself; the caller holds the `opening` lock.
+    async fn open_session_now(&self) -> Result<Arc<UserSession>, OpenSessionError> {
         let open: Vec<SessionId> = self.sessions.read().iter().map(|s| s.id).collect();
         let id = next_session_id(&open, *MAX_SESSIONS_RANGE.end())?;
         let dial = {
-            let _r = self.shared.reconnecting.lock().await;
+            let _r = self.unless_asked(self.shared.reconnecting.lock()).await?;
             self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
             self.shared.transport.read().dial()
         };
@@ -581,34 +974,23 @@ impl Connection {
             self.session_limit()
         );
         let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
-        let (backend, info) =
-            opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {})).await.map_err(OpenSessionError::Connect)?;
+        // A further session refused for want of room: the open ones go on.
+        let others = !open.is_empty();
+        let (backend, info) = opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {}))
+            .await
+            .map_err(|mut e| {
+                if others && e.title.starts_with(connect::NO_FREE_CONNECTION) {
+                    e.hint = format!("The connection already open keeps working. {}", e.hint);
+                }
+                OpenSessionError::Connect(e)
+            })?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
-        // Bounded: this open holds the open lock, which terminals wait on.
-        let schema_read = opening(Opening::First, as_own(OwnKind::ServerCheck, user.refresh_current_schema()));
-        if tokio::time::timeout(Duration::from_secs(20), schema_read).await.is_err() {
-            log::warn!("open session {id}: the current schema read took longer than 20 s");
+        user.goes_by(dial.way.clone());
+        // Bounded: this open holds the open lock.
+        if let Err(e) = first_reads(&user).await {
+            log::warn!("open session {id}: {}", e.hint);
             user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
-            return Err(OpenSessionError::Connect(ConnectError::new(
-                connect::Stage::Open { target: String::new() },
-                connect::ConnectErrorKind::Timeout,
-                "The new session didn’t answer.",
-                "Reading its current schema took longer than 20 s. Try again.",
-                "",
-            )));
-        }
-        // Oracle: DBMS_OUTPUT on (bounded like the schema read).
-        let output_on = opening(Opening::First, as_own(OwnKind::RestoreSettings, user.enable_tab_output()));
-        if tokio::time::timeout(Duration::from_secs(20), output_on).await.is_err() {
-            log::warn!("open session {id}: turning on DBMS_OUTPUT took longer than 20 s");
-            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
-            return Err(OpenSessionError::Connect(ConnectError::new(
-                connect::Stage::Open { target: String::new() },
-                connect::ConnectErrorKind::Timeout,
-                "The new session didn’t answer.",
-                "Turning on DBMS_OUTPUT took longer than 20 s. Try again.",
-                "",
-            )));
+            return Err(OpenSessionError::Connect(e));
         }
         {
             // Opened, then its first State, ahead of any of its events.
@@ -649,16 +1031,102 @@ impl Connection {
         self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
     }
 
+    /// Every session, the pool's and the terminals'.
+    fn everyone(&self) -> Vec<Arc<UserSession>> {
+        self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect()
+    }
+
+    /// The tunnels the connection goes by now: the newest, and any older one
+    /// that still carries a session.
+    fn ways(&self) -> Vec<crate::ssh::TunnelWay> {
+        let newest = self.shared.transport.read().tunnel.as_ref().map(|t| t.way());
+        newest.into_iter().chain(self.everyone().iter().filter_map(|s| s.way())).collect()
+    }
+
+    /// Whether an SSH tunnel of the connection says nothing just now. Nothing
+    /// is closed for it ([`Self::close_silent_tunnel`] is the person's).
+    pub fn tunnel_silent(&self) -> bool {
+        self.ways().iter().any(|w| w.is_silent())
+    }
+
+    /// The person's Reconnect of a silent tunnel: it is closed, with what
+    /// went through it; [`Self::reconnect_lost`] then opens another. Only
+    /// when every session through it with a change open is in `seen`, asked
+    /// about; else nothing is closed, and those sessions are returned.
+    pub fn close_silent_tunnel(&self, seen: &[SilentSession]) -> Result<(), Vec<SilentSession>> {
+        // Called from the window's thread too.
+        let _runtime = crate::runtime().enter();
+        let through: Vec<Arc<UserSession>> = self.everyone().into_iter().filter(|s| s.through_silent_tunnel()).collect();
+        // Every one is decided, and held from starting anything, before the
+        // tunnel is touched.
+        let (mut held, mut kept) = (Vec::new(), Vec::new());
+        for s in &through {
+            let asked = seen.iter().find(|a| a.session == s.id && a.open).map(|a| (a.epoch, a.txn));
+            if s.actor.apply(crate::session::Input::Replace { asked, only_lost: false }).kept {
+                kept.push(s.as_seen());
+            } else {
+                held.push(s.clone());
+            }
+        }
+        if kept.is_empty() {
+            for way in self.ways() {
+                if way.is_silent() {
+                    way.close();
+                }
+            }
+            through.iter().for_each(|s| s.lost_with_tunnel());
+        }
+        for s in held {
+            s.actor.apply(crate::session::Input::Unseal);
+        }
+        if kept.is_empty() { Ok(()) } else { Err(kept) }
+    }
+
+    /// Whether the connection goes by an SSH tunnel that has closed.
+    pub fn tunnel_closed(&self) -> bool {
+        self.shared.transport.read().tunnel.as_ref().is_some_and(|t| !t.is_alive())
+    }
+
+    /// Every idle session on a tunnel that has closed is lost: said at once,
+    /// not when one is next used. Those on another tunnel are left alone.
+    pub fn lose_with_tunnel(&self) {
+        // Called from the window's thread.
+        let _runtime = crate::runtime().enter();
+        self.everyone().iter().for_each(|s| s.lost_with_tunnel());
+    }
+
     /// Reconnects every lost session, terminals' included (the status bar's
     /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
+        self.reconnect_giving_up(&[]).await
+    }
+
+    /// The sessions the server has stopped answering, as they are now.
+    pub fn silent_sessions(&self) -> Vec<SilentSession> {
+        self.everyone().iter().filter_map(|s| s.silent()).collect()
+    }
+
+    /// [`Connection::reconnect_lost`], and also the silent sessions of `seen`,
+    /// giving up what is open on them: the person's Reconnect alone, after
+    /// they were asked about each one in `seen` with a change open. A session
+    /// that isn't in `seen`, or has a change they weren't asked about, is
+    /// left alone.
+    pub async fn reconnect_giving_up(&self, seen: &[SilentSession]) -> Result<(), ConnectError> {
         let mut first_err = None;
-        let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
+        let all = self.everyone();
+        // A tunnel that is gone and that a session on it hasn't noticed yet:
+        // it is lost, so that Reconnect has what to do.
+        all.iter().for_each(|s| s.lost_with_tunnel());
         for s in all {
-            if matches!(s.snapshot().link, Link::Lost) {
-                if let Err(e) = s.reconnect_staged(|_, _| {}).await {
-                    first_err.get_or_insert(e);
-                }
+            let done = if matches!(s.snapshot().link, Link::Lost) {
+                s.reconnect_staged(|_, _| {}).await
+            } else if let Some(seen) = seen.iter().find(|seen| seen.session == s.id) {
+                s.give_up_silent(*seen).await
+            } else {
+                continue;
+            };
+            if let Err(e) = done {
+                first_err.get_or_insert(e);
             }
         }
         first_err.map_or(Ok(()), Err)
@@ -728,7 +1196,8 @@ impl Connection {
     /// the lanes. Past the drain, the sockets are closed.
     pub async fn close(&self) {
         let started = Instant::now();
-        // After an open under way; none starts later.
+        // An open under way ends now; none starts later.
+        self.close_wanted.send_replace(true);
         let mut closing = self.opening.lock().await;
         *closing = true;
         self.shared.pool_close();
@@ -779,8 +1248,51 @@ impl Connection {
         self.shared.meta.submit(key, r, work, map)
     }
 
+    /// The statements that read by their words and may still change something
+    /// ([`crate::unproven`]): what an agent asks its write card for.
+    pub async fn unproven_writes(&self, statements: &[String], schema: Option<&str>) -> Vec<unproven::HiddenWrite> {
+        self.shared.unproven_reads(statements, schema).await
+    }
+
+    /// Whether a list of objects is worth reading in two steps: MariaDB
+    /// opens every table to say its rows and size, so its names come first
+    /// ([`Connection::list_object_names`]).
+    pub fn object_names_first(&self) -> bool {
+        self.profile.engine == Engine::MySql && self.info.version.contains("MariaDB")
+    }
+
+    /// [`Connection::list_objects`] without row estimates and sizes, from
+    /// what opens no table. Only where [`Connection::object_names_first`]
+    /// says so; elsewhere it is the whole list.
+    pub fn list_object_names(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
+        if !self.object_names_first() {
+            return self.list_objects(r);
+        }
+        self.submit(
+            meta::MetaKey::ObjectNames,
+            r,
+            |b, t| {
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::MySql(m) => m.list_object_names(&t).await?,
+                        _ => Vec::new(),
+                    };
+                    Ok(meta::MetaOutput::Objects(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::Objects(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
     /// Tables, views and materialized views outside system schemas.
     pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
+        // A Refresh (and the reload after DDL) forgets what code was seen to do.
+        if r.fresh {
+            *self.shared.code.lock() = Default::default();
+        }
         self.submit(
             meta::MetaKey::Objects,
             r,

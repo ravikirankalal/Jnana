@@ -46,12 +46,23 @@ pub(super) async fn run_queue(
                 let line = if confirming && count > 0 {
                     Some(not_run_line(count))
                 } else if !confirming && left > 0 {
-                    Some(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")))
+                    let word = this.read_with(cx, |t, _| t.cut_word()).unwrap_or("Stopped");
+                    Some(format!("{word}; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")))
                 } else {
                     None
                 };
                 if let Some(line) = line {
                     _ = this.update(cx, |t, cx| t.push_lines(id, vec![Line::muted(line)], Mark::Ok, cx));
+                }
+                break;
+            }
+            Some(Flow::NotSent) => {
+                let mut unsent: Vec<String> = queue.iter().filter_map(|q| if let Step::Sql { text, .. } | Step::Watch { text, .. } = &q.step { Some(text.clone()) } else { None }).collect();
+                unsent.extend(this.update(cx, |t, _| t.drop_rest()).unwrap_or_default());
+                if !unsent.is_empty() {
+                    let mut lines = vec![Line::muted("Not sent, as the CREATE above failed:")];
+                    lines.extend(unsent.iter().map(|sql| Line::muted(format!("  {}", sql.lines().next().unwrap_or_default()))));
+                    _ = this.update(cx, |t, cx| t.push_lines(id, lines, Mark::Ok, cx));
                 }
                 break;
             }
@@ -240,18 +251,30 @@ async fn run_sql(
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
                     r.sent.get_or_insert(sent);
+                    r.past_limit = None;
                     cx.notify();
                 }
             })
             .ok()?;
+            let _past_limit = this.update(cx, |t, cx| t.watch_past_limit(id, session.clone(), cx)).ok()?;
             let clock = done.clock();
             let answer = done.await;
             let resumed = Instant::now();
             this.update(cx, |t, _| t.add_answered(id, sent.elapsed(), answer.as_ref().ok(), clock.marks(), resumed)).ok()?;
             match answer {
                 Ok(g) => g,
-                // The run was dropped before it finished (the tab closed).
-                Err(_) => return Some(Flow::Stop),
+                // Dropped before it finished: the tab closed, Stop, or its
+                // connection closed under it (a reconnect), which is said.
+                Err(_) => {
+                    this.update(cx, |t, cx| {
+                        if t.running.as_ref().is_some_and(|r| r.block == id && !r.cancelling) {
+                            let line = Line::new(LineKind::Refused, "Not run: the connection was closed before the statement was sent.");
+                            t.push_lines(id, vec![line], Mark::Refused, cx);
+                        }
+                    })
+                    .ok()?;
+                    return Some(Flow::Stop);
+                }
             }
         }
         None => {
@@ -350,7 +373,10 @@ async fn run_sql(
                 };
             }
             push(this, id, lines, mark, cx)?;
+            // A program that wasn't created: nothing pasted with it is sent.
+            let no_program = matches!(r.outcome, jnana_db::Outcome::Error(_) | jnana_db::Outcome::Unknown(_)) && console::creates_program(&r.sql);
             match on_error {
+                OnError::Continue if no_program => Some(Flow::NotSent),
                 OnError::Continue => Some(Flow::Next(Vec::new())),
                 OnError::Stop { then } => {
                     if let (Some(end), Some(session)) = (then, &session) {
@@ -363,7 +389,9 @@ async fn run_sql(
                         drop(handle);
                         if let Ok(Gated::Ran(r)) = ended {
                             this.update(cx, |t, _| t.add_server_time(id, r.elapsed)).ok()?;
-                            let (lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
+                            let (mut lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
+                            // Nobody typed it: said whose it is.
+                            lines.insert(0, Line::muted(format!("{sql} sent by Jnana (WHENEVER SQLERROR EXIT)")));
                             push(this, id, lines, mark, cx)?;
                         }
                     }
@@ -413,6 +441,12 @@ async fn run_watch(
             return Some(Flow::Stop);
         }
         push(this, id, vec![Line::out("")], Mark::Ok, cx)?;
+        this.update(cx, |t, _| {
+            if let Some(b) = t.block_mut(id) {
+                b.keep_last_lines(crate::block::WATCH_LINES);
+            }
+        })
+        .ok()?;
         cx.background_executor().timer(every).await;
         if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling || r.block != id)).unwrap_or(true) {
             return Some(Flow::Stop);
@@ -566,28 +600,54 @@ async fn run_file(
             };
             let title = this.read_with(cx, |t, _| t.title()).ok()?;
             let req = record::request(&title, token, q.file.clone());
-            let copied = on_db(this, cx, async move { console::copy_out(&session, &query, &format, req).await }).await?;
+            let path = path.map(|p| resolve(&p));
+            let part = path.as_deref().map(files::PartFile::new);
+            // The rows go to the file as they come, so none is left out for
+            // being one of many.
+            let (copied, part) = on_db(this, cx, async move {
+                let copied = console::copy_out(&session, &query, &format, req, || match &part {
+                    Some(part) => part.open().map(files::CopyTo::File),
+                    None => Ok(files::CopyTo::Block(Vec::new())),
+                })
+                .await;
+                (copied, part)
+            })
+            .await?;
             match copied {
-                Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
-                Ok(Gated::Ran(c)) => {
+                Err(e) => match (e.downcast::<std::io::Error>(), &path) {
+                    // The file couldn't be written.
+                    (Ok(e), Some(path)) => {
+                        push(this, id, failed(path, e), Mark::Error, cx)?;
+                        return Some(Flow::Stop);
+                    }
+                    (Ok(e), None) => push(this, id, vec![Line::new(LineKind::Error, e.to_string())], Mark::Error, cx)?,
+                    (Err(e), _) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+                },
+                Ok(Gated::Ran((c, out))) => {
                     let summary = this.read_with(cx, |t, _| t.console.copied(c.rows, c.elapsed)).ok()?;
                     let mut lines: Vec<Line> = Vec::new();
-                    match path.map(|p| resolve(&p)) {
+                    match out {
                         // `to stdout`: the data in the block.
-                        None => lines.extend(c.text.lines().map(Line::out)),
-                        Some(path) => match files::write_text(&path, &c.text) {
-                            Err(e) => {
+                        files::CopyTo::Block(text) => lines.extend(String::from_utf8_lossy(&text).lines().map(Line::out)),
+                        files::CopyTo::File(file) => {
+                            drop(file);
+                            let (Some(path), Some(part)) = (path, part) else { return Some(Flow::Stop) };
+                            if let Err(e) = part.keep() {
                                 push(this, id, failed(&path, e), Mark::Error, cx)?;
                                 return Some(Flow::Stop);
                             }
-                            Ok(()) => lines.push(Line::linked(
+                            lines.push(Line::linked(
                                 LineKind::Muted,
                                 format!("Wrote {} {} to {}", c.rows, plural(c.rows as usize, "row", "rows"), path.display()),
                                 path,
-                            )),
-                        },
+                            ));
+                        }
                     }
                     lines.extend(summary.lines().map(Line::out));
+                    // Said under the count, to the person and to an agent alike.
+                    if !c.rounded.is_empty() {
+                        lines.push(Line::new(LineKind::Note, format!("{}: {}", jnana_db::FLOAT_ROUNDED, c.rounded.join(", "))));
+                    }
                     push(this, id, lines, Mark::Ok, cx)?;
                 }
                 Ok(Gated::NeedsConfirmation(c)) => {

@@ -183,6 +183,23 @@ impl ResultsGrid {
         }
     }
 
+    /// [`Self::drop_new_rows`] in a grid on screen: a selection left past the
+    /// last row goes to the last one.
+    pub(crate) fn drop_new_shown(table: &mut TableState<Self>, keep: impl Fn(usize) -> bool, cx: &mut Context<TableState<Self>>) {
+        table.delegate_mut().drop_new_rows(keep);
+        let rows = table.delegate().table_rows();
+        let past = |row: usize| row >= rows;
+        let cell = table.selected_cell();
+        if cell.is_some_and(|(r, _)| past(r)) || table.selected_row().is_some_and(past) {
+            match (rows.checked_sub(1), cell) {
+                (Some(last), Some((_, col))) => table.set_selected_cell(last, col, cx),
+                (Some(last), None) => table.set_selected_row(last, cx),
+                (None, _) => table.clear_selection(cx),
+            }
+        }
+        cx.notify();
+    }
+
     /// The rows added by `ids` are committed.
     pub(super) fn commit_new_rows(&mut self, ids: &[usize]) {
         for row in self.added.rows.values_mut() {

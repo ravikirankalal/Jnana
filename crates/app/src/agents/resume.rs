@@ -133,7 +133,7 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
         connections.dedup();
         for connection in connections {
             let ws = ws.clone();
-            _ = t.window.update(cx, |_, window, cx| ws.update(cx, |w, cx| w.open_connection(connection, window, cx)));
+            _ = t.window.update(cx, |_, window, cx| ws.update(cx, |w, cx| w.open_connection_unasked(connection, window, cx)));
         }
     }
     let mut notes = Vec::new();

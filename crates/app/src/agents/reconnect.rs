@@ -158,6 +158,9 @@ pub enum Outcome {
     PasswordRefused { refused_at: SystemTime },
     /// Not run: the connection needs its password, which the user gives.
     NeedsPassword,
+    /// Not run: the SSH tunnel needs something only the user can answer;
+    /// `message` says what, and nothing was tried twice.
+    WaitingForUser { message: String },
 }
 
 /// "16:44:51".
@@ -218,6 +221,7 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
                 "note": note,
             })))
         }
+        Outcome::WaitingForUser { message } => Ok(json!({ "status": "waiting_for_user", "connected": false, "message": message })),
         Outcome::NeedsPassword => {
             let note = format!("Not run: {name} needs its password, which the user gives (Connect, then Enter password). Nothing ran.");
             Err(err(Code::NeedsUser, note.clone()).with(json!({ "status": "not_run", "reason": "needs_password", "needs": "password", "note": note })))
@@ -231,10 +235,24 @@ pub fn may_retry_refused(refused_at: SystemTime, changed_at: Option<SystemTime>)
     changed_at.is_some_and(|c| c > refused_at)
 }
 
+/// How what an SSH tunnel tells a connect nobody pressed ends
+/// (`jnana_db::SshQuestion::told`).
+const WAITS: &str = "Connect again once they have answered.";
+
+/// The outcome of a connect of `connection` that waits for the user: what
+/// the question tells whoever isn't them, else what `error` said.
+fn waits(connection: Uuid, error: &str) -> Outcome {
+    let question = jnana_db::ssh_waiting().into_iter().find(|w| w.profile == connection);
+    Outcome::WaitingForUser { message: question.map_or_else(|| error.to_string(), |w| w.question.told()) }
+}
+
 /// What a failed attempt means: refused (never retried), not answering
 /// (retried), or another failure (not retried).
 fn kind_of(error: &str) -> &'static str {
-    if jnana_ui::status::is_refused_sign_in(error) {
+    // The tunnel asks the user: its words end so.
+    if error.contains(WAITS) {
+        "waiting_for_user"
+    } else if jnana_ui::status::is_refused_sign_in(error) {
         "password_refused"
     } else if jnana_ui::status::is_not_answering(error) {
         "not_answering"
@@ -557,6 +575,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
                 });
                 match kind_of(&e) {
                     "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
+                    "waiting_for_user" => break waits(connection, &e),
                     "failed" => break Outcome::NotConnected { reason: "failed", detail, attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
                     _ => last_error = e,
                 }
@@ -669,6 +688,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
             Some(Ok(pid)) => break Outcome::Connected { pid, attempts: n },
             Some(Err(e)) => match kind_of(&e) {
                 "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
+                "waiting_for_user" => break waits(id, &e),
                 "failed" => break Outcome::NotConnected { reason: "failed", detail: detail_of(&e), attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
                 _ => last_error = e,
             },
@@ -713,7 +733,7 @@ pub(super) async fn reconnect_connection_now(agent: &str, id: Uuid, why: &str, c
 /// Connects `id` once and waits for how it ends: its pid, or the error.
 async fn connection_attempt(id: Uuid, cx: &mut AsyncApp) -> Result<String, String> {
     let before = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).failed_at(id));
-    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByItself, cx)));
     let begun = std::time::Instant::now();
     while begun.elapsed() < ATTEMPT_TIMEOUT {
         let state = cx.update(|cx| {
@@ -791,7 +811,9 @@ async fn probe(conn: Arc<jnana_db::Connection>, cx: &AsyncApp) -> Result<String,
 /// the error.
 async fn session_attempt(session: Arc<UserSession>, cx: &AsyncApp) -> Result<String, String> {
     jnana_ui::on_tokio(cx, async move {
-        session.reconnect_staged(|_, _| {}).await.map_err(|e| format!("{e:#}"))?;
+        // Looked at again under the session's own lock: one that answers by
+        // now, with whatever is open on it, is left as it is.
+        session.reconnect_if_lost().await.map_err(|e| format!("{e:#}"))?;
         Ok(session.server_info().session_id)
     })
     .await
@@ -885,6 +907,7 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
         }
         Outcome::Stopped { attempts, button } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · nothing ran. {button} is yours.")),
         Outcome::PasswordRefused { .. } => Some(format!("{agent}’s reconnect: the password was refused · nothing ran. Enter password… is yours.")),
+        Outcome::WaitingForUser { .. } => Some(format!("{agent}’s reconnect: the SSH tunnel waits for your answer · nothing ran. Answer… is yours.")),
         _ => None,
     }
 }
@@ -955,6 +978,7 @@ pub fn activity_words(agent: &str, what: &str, outcome: &Outcome) -> (String, St
             format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
         ),
         Outcome::NeedsPassword => (format!("{agent}’s reconnect: not run"), format!("{what} needs its password, which only you give")),
+        Outcome::WaitingForUser { .. } => (format!("{agent}’s reconnect: waits for you"), format!("{what}’s SSH tunnel needs your answer · nothing ran")),
     }
 }
 
@@ -1037,7 +1061,7 @@ mod tests {
 
     #[test]
     fn stopped_and_refused_answer_as_board_f4() {
-        let v = answer(&Outcome::Stopped { attempts: 1, button: "Retry" }, "Shop Bad").unwrap_err().to_json();
+        let v = answer(&Outcome::Stopped { attempts: 1, button: "Try again" }, "Shop Bad").unwrap_err().to_json();
         assert_eq!((v["status"].as_str(), v["by"].as_str(), v["attempts"].as_u64()), (Some("stopped"), Some("user"), Some(1)));
         assert_eq!(v["note"], "The user stopped your reconnect. Nothing ran.");
         let v = answer(&Outcome::PasswordRefused { refused_at: at(16, 42, 7) }, "Shop Bad").unwrap_err().to_json();
@@ -1070,7 +1094,7 @@ mod tests {
         assert_eq!(head, "Claude Code reconnected Shop Bad’s terminal");
         assert_eq!(sub, "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822");
         let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", &Outcome::Stopped { attempts: 1, button: stopped_button(false) });
-        assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Retry stayed yours"));
+        assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Try again stayed yours"));
         let later = SystemTime::now() + RETRY_AFTER;
         let (head, sub) = activity_words("Claude Code", "x", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
         assert_eq!(head, "Claude Code’s reconnect: still not answering");
@@ -1102,9 +1126,9 @@ mod tests {
             "Attempt 1 of 3 · database \"nope\" does not exist · nothing ran"
         );
         // Board CS: the user's own button by its name: Reconnect for a
-        // lost session, Retry for a failed or closed open.
+        // lost session, Try again for a failed or closed open.
         assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(true) }), "After attempt 2 · Reconnect stayed yours");
-        assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(false) }), "After attempt 2 · Retry stayed yours");
+        assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(false) }), "After attempt 2 · Try again stayed yours");
         assert_eq!(
             end_line("Claude Code", &Outcome::Stopped { attempts: 1, button: stopped_button(true) }).as_deref(),
             Some("You stopped Claude Code’s reconnect after attempt 1 · nothing ran. Reconnect is yours.")

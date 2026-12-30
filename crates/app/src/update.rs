@@ -280,7 +280,7 @@ impl Updater {
             "found": self.found.as_ref().map(Version::to_string),
         });
         let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, saved.to_string()));
-        self.save_error = written.err().map(|e| format!("Couldn't save this: {e}"));
+        self.save_error = written.err().map(|e| format!("Couldn’t save this: {e}"));
         if let Some(why) = &self.save_error {
             log::warn!("update: {why}");
         }

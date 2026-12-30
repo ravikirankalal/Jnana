@@ -3,6 +3,8 @@
 //! [`ConnectError`] with plain-language copy and a suggested fix.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
@@ -14,7 +16,7 @@ pub const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Limit for signing in and opening the database.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Limit for the TLS step.
-const TLS_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const TLS_TIMEOUT: Duration = Duration::from_secs(15);
 /// A name lookup that took this long is said beside the Reach step.
 const SLOW_LOOKUP: Duration = Duration::from_secs(1);
 
@@ -25,11 +27,14 @@ pub(crate) struct Endpoint {
     pub host: String,
     pub port: u16,
     pub dial: Option<SocketAddr>,
+    /// With a tunnel: its way to the other addresses an Oracle listener may
+    /// send a connection on to.
+    pub onward: Option<crate::ssh::Onward>,
 }
 
 impl Endpoint {
     pub(crate) fn direct(p: &ConnectionProfile) -> Self {
-        Self { host: p.host.clone(), port: p.port, dial: None }
+        Self { host: p.host.clone(), port: p.port, dial: None, onward: None }
     }
 
     fn dial_addr(&self) -> String {
@@ -38,6 +43,18 @@ impl Endpoint {
             None => host_port(&self.host, self.port),
         }
     }
+}
+
+const SOCKET_TITLE: &str = "Jnana can’t use a socket yet.";
+
+/// Whether the host field holds a Unix socket's path (`/var/run/postgresql`).
+pub(crate) fn is_socket_path(host: &str) -> bool {
+    host.trim_start().starts_with('/')
+}
+
+/// What a connection with a socket for its host is told.
+pub(crate) fn socket_words(port: u16) -> String {
+    format!("{SOCKET_TITLE} Try localhost:{port}.")
 }
 
 pub(crate) fn host_port(host: &str, port: u16) -> String {
@@ -72,6 +89,9 @@ pub enum Stage {
     /// SSH hop `hop` (0-based; jumps first, then the tunnel host), and last
     /// (`forward`) the forward from the tunnel host to the database.
     Tunnel { hop: usize, label: String, forward: bool },
+    /// The `ProxyCommand` that opens the way to the first SSH hop, named
+    /// ("cloudflared"): a step of its own before it.
+    Program { name: String },
     Tls,
     SignIn { user: String },
     /// Select the database (or service). `target` is empty for "no database".
@@ -86,6 +106,7 @@ impl Stage {
             Stage::Reach { host, port } => format!("Reach {}", host_port(host, *port)),
             Stage::Tunnel { label, forward: true, .. } => format!("Tunnel to {label}"),
             Stage::Tunnel { label, .. } => format!("SSH {label}"),
+            Stage::Program { name } => format!("Run {name}"),
             Stage::Tls => "TLS".into(),
             Stage::SignIn { user } => format!("Sign in as {user}"),
             Stage::Open { target } if target.is_empty() => "Open the server".into(),
@@ -96,9 +117,15 @@ impl Stage {
 
     /// The tunnel's steps to `host:port`: every SSH host, then the forward.
     pub fn tunnel_steps(ssh: &SshTunnel, host: &str, port: u16) -> Vec<Stage> {
-        let mut steps: Vec<Stage> =
-            ssh.hops().iter().enumerate().map(|(hop, h)| Stage::Tunnel { hop, label: h.label(), forward: false }).collect();
+        let mut steps: Vec<Stage> = super::ssh::step_labels(ssh)
+            .into_iter()
+            .enumerate()
+            .map(|(hop, label)| Stage::Tunnel { hop, label, forward: false })
+            .collect();
         steps.push(Stage::Tunnel { hop: steps.len(), label: host_port(host, port), forward: true });
+        if let Some(name) = super::ssh::program_step(ssh) {
+            steps.insert(0, Stage::Program { name });
+        }
         steps
     }
 
@@ -108,6 +135,8 @@ impl Stage {
         match self {
             Stage::Reach { .. } => Some(REACH_TIMEOUT),
             Stage::Tunnel { .. } => Some(super::ssh::HOP_TIMEOUT),
+            // A program may have the person sign in on a page first.
+            Stage::Program { .. } => Some(super::ssh::PERSON_TIMEOUT),
             Stage::Tls => Some(TLS_TIMEOUT),
             Stage::SignIn { .. } => Some(SIGN_IN_TIMEOUT),
             Stage::Open { .. } => None,
@@ -126,6 +155,9 @@ pub enum StageState {
     /// `detail` is short ("No answer", "Password refused"); the
     /// [`ConnectError`] has the rest.
     Failed { elapsed: Duration, detail: String },
+    /// Under way, but waiting its turn behind other sign-ins; `said` says
+    /// for what. [`StageState::Running`] again once it goes on.
+    Queued { said: String },
     /// Not part of this connection: TLS is off.
     Off,
     /// Not reached after a failure.
@@ -153,6 +185,12 @@ pub enum ConnectErrorKind {
     TunnelFailed { hop: usize },
     /// A stage took too long.
     Timeout,
+    /// The SSH tunnel needs a person ([`crate::ssh_waiting`]) and none was
+    /// asked: nothing ran.
+    WaitingForUser,
+    /// A reconnect refused: a change is open on the session, and nobody said
+    /// to give it up.
+    ChangeOpen,
     Other,
 }
 
@@ -174,12 +212,45 @@ pub struct ConnectError {
     pub hint: String,
     pub message: String,
     pub fix: Option<Fix>,
+    /// Whose words `message` (and a quoting row) carries, said where the
+    /// error is made.
+    pub by: Speaker,
+}
+
+/// Who speaks in an error's words. A row that quotes it names them by this,
+/// never by what the words hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Speaker {
+    /// Jnana's own sentence.
+    Jnana,
+    /// The SSH tunnel: its own words for what an SSH host did.
+    Ssh,
+    /// The database driver, the network or the operating system, where
+    /// which of them can't be told.
+    #[default]
+    Driver,
+    /// The database server answered and said no.
+    Server,
+}
+
+impl Speaker {
+    /// Who speaks in `e`: a connect's error says; anything else is the
+    /// driver's.
+    pub fn of(e: &anyhow::Error) -> Speaker {
+        ConnectError::from_anyhow(e).map_or(Speaker::Driver, |c| c.by)
+    }
 }
 
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Words that already begin with the title say it once.
+        let said = self.title.trim_end_matches('.');
+        if !said.is_empty() && self.message.starts_with(said) {
+            return write!(f, "{}\n{}", self.message, self.hint);
+        }
         write!(f, "{} {}", self.title, self.hint)?;
-        if !self.message.is_empty() && !self.title.contains(&self.message) {
+        // A closed connection's driver words are details, not news.
+        if !self.message.is_empty() && !self.title.contains(&self.message) && self.title != crate::error::SERVER_CLOSED {
             write!(f, "\n{}", self.message)?;
         }
         Ok(())
@@ -196,7 +267,22 @@ impl ConnectError {
             ConnectErrorKind::TunnelFailed { .. } => Some(Fix::EditSsh),
             _ => None,
         };
-        Self { stage, kind, title: title.into(), hint: hint.into(), message: plain_os_error(&message.into()), fix }
+        // A sign-in the server refused is its own words; a tunnel's are the
+        // SSH layer's; what only Jnana can find out is Jnana's.
+        let by = match &kind {
+            ConnectErrorKind::AuthFailed => Speaker::Server,
+            ConnectErrorKind::TunnelFailed { .. } => Speaker::Ssh,
+            ConnectErrorKind::WaitingForUser | ConnectErrorKind::ChangeOpen => Speaker::Jnana,
+            _ if matches!(stage, Stage::Tunnel { .. } | Stage::Program { .. }) => Speaker::Ssh,
+            _ => Speaker::Driver,
+        };
+        Self { stage, kind, title: title.into(), hint: hint.into(), message: plain_os_error(&message.into()), fix, by }
+    }
+
+    /// The same error in `by`'s words, where its kind doesn't say.
+    pub(crate) fn said_by(mut self, by: Speaker) -> Self {
+        self.by = by;
+        self
     }
 
     /// Whether the SSH tunnel failed (offer "Edit SSH…").
@@ -219,10 +305,14 @@ impl ConnectError {
             ConnectErrorKind::TlsRequired => "Encryption required",
             ConnectErrorKind::TlsUnavailable => "Not offered",
             ConnectErrorKind::TlsVerify => "Certificate not trusted",
+            ConnectErrorKind::AuthFailed if self.title.starts_with("The account ") => "Account locked",
+            ConnectErrorKind::AuthFailed if self.title.starts_with("The password of ") => "Password expired",
             ConnectErrorKind::AuthFailed => "Password refused",
             ConnectErrorKind::UnknownDatabase => "Not found",
             ConnectErrorKind::TunnelFailed { .. } => super::ssh::ssh_reason(&self.message),
             ConnectErrorKind::Timeout => "Timed out",
+            ConnectErrorKind::WaitingForUser => "Waits for you",
+            ConnectErrorKind::ChangeOpen => "Change open",
             ConnectErrorKind::Other => "Failed",
         }
     }
@@ -340,11 +430,14 @@ pub(crate) struct Dial {
     pub resolved: ConnectionProfile,
     pub endpoint: Endpoint,
     pub reach: Duration,
+    /// The tunnel what is opened here goes by.
+    pub way: Option<super::ssh::TunnelWay>,
 }
 
 impl Transport {
     pub(crate) fn dial(&self) -> Dial {
-        Dial { resolved: self.resolved.clone(), endpoint: self.endpoint.clone(), reach: self.reach }
+        let way = self.tunnel.as_ref().map(|t| t.way());
+        Dial { resolved: self.resolved.clone(), endpoint: self.endpoint.clone(), reach: self.reach, way }
     }
 
     /// Whether the transport still carries sessions (a direct connection
@@ -372,6 +465,7 @@ pub(crate) fn resolve(p: &ConnectionProfile) -> Result<ConnectionProfile, Connec
                 },
                 String::new(),
             )
+            .said_by(Speaker::Jnana)
         })?;
         r.host = found.host;
         r.port = found.port;
@@ -496,6 +590,9 @@ impl<'a> Classify<'a> {
 
 }
 
+/// What the title of a refusal for want of a free connection starts with.
+pub(crate) const NO_FREE_CONNECTION: &str = "The server has no free connection for";
+
 /// Classifies a driver error from signing in and opening the database.
 pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
     let lower = msg.to_ascii_lowercase();
@@ -528,8 +625,40 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
             msg,
         );
     }
+    // An Oracle listener that sent the connection on: the words name where.
+    if msg.starts_with("The listener ") {
+        let title = msg.split(". ").next().unwrap_or(msg).trim_end_matches('.');
+        let hint = msg.split_once(". ").map_or("", |(_, rest)| rest);
+        return ConnectError::new(Stage::Reach { host: p.host.clone(), port: p.port }, ConnectErrorKind::Unreachable, format!("{title}."), hint, msg);
+    }
+    let user = &p.user;
+    let account =|title: String, hint: &str| ConnectError::new(sign_in.clone(), ConnectErrorKind::AuthFailed, title, hint, msg);
+    if has("ora-28000") || has("error 3118") || has("account is locked") {
+        return account(format!("The account {user} is locked."), "Ask the administrator to unlock it.");
+    }
+    if has("ora-28001") || has("error 1862") || has("error 1820") || has("password has expired") {
+        return account(format!("The password of {user} has expired."), "Change it, then connect again.");
+    }
+    if [
+        "53300", "too many clients", "too many connections", "remaining connection slots", "error 1040", "error 1203",
+        "max_user_connections", "ora-00018", "ora-00020", "ora-02391", "ora-12516", "ora-12519", "ora-12520",
+    ]
+    .iter()
+    .any(|sign| has(sign))
+    {
+        return ConnectError::new(
+            sign_in,
+            ConnectErrorKind::Other,
+            format!("{NO_FREE_CONNECTION} {user}."),
+            "Close other programs’ connections, or raise its limit; then Try again.",
+            msg,
+        );
+    }
     if let Some(e) = crate::engine::classify_connect_error(p, msg) {
         return e;
+    }
+    if crate::error::is_closed_connection(msg) {
+        return ConnectError::new(sign_in, ConnectErrorKind::Other, crate::error::SERVER_CLOSED, "Try again.", msg);
     }
     if has("timed out") || has("timeout") {
         return ConnectError::new(
@@ -541,6 +670,17 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
         );
     }
     ConnectError::new(sign_in, ConnectErrorKind::Other, "Couldn’t connect.", "The server’s message is below.", msg)
+}
+
+/// Whether a tunnel's failure says its first host was never reached.
+fn never_reached(why: &str) -> bool {
+    matches!(super::ssh::ssh_reason(why), "No answer" | "Nothing listening" | "No such host" | "Not reachable")
+}
+
+/// Whether a tunnel's failure is its program's own: it didn't open the way,
+/// or it waits to be allowed.
+fn of_program(why: &str) -> bool {
+    why.contains("The program ") || why.contains("which only the user can allow")
 }
 
 /// Runs the Reach, Tunnel and TLS stages. A failure reports the later
@@ -581,6 +721,14 @@ async fn transport(
             let stage = Stage::Reach { host: p.host.clone(), port: p.port };
             progress(stage.clone(), StageState::Running);
             let t = Instant::now();
+            // A socket's path is not a host name: never dialled.
+            if is_socket_path(&p.host) {
+                let words = socket_words(p.port);
+                let e = ConnectError::new(stage.clone(), ConnectErrorKind::Other, SOCKET_TITLE, format!("Try localhost:{}.", p.port), words).said_by(Speaker::Jnana);
+                fail(stage, t, &e);
+                skip_rest(true);
+                return Err(e);
+            }
             match reach(&p.host, p.port, Some(p.engine)).await {
                 Ok((s, looked)) => {
                     reach_elapsed = t.elapsed();
@@ -599,72 +747,145 @@ async fn transport(
         Some(ssh) => {
             let hops = ssh.hops();
             let first = &hops[0];
+            // The step is named as the profile says it; what is dialled is
+            // where the SSH config leads.
             let stage = Stage::Reach { host: first.host.clone(), port: first.port };
             progress(stage.clone(), StageState::Running);
             let t = Instant::now();
             let steps = Stage::tunnel_steps(ssh, &p.host, p.port);
-            match reach(&first.host, first.port, None).await {
-                Ok((s, looked)) => {
-                    reach_elapsed = t.elapsed();
-                    drop(s);
-                    progress(stage, StageState::Done { elapsed: reach_elapsed, detail: looked_up(looked) });
-                }
-                Err((kind, title, _, msg)) => {
-                    let kind = match kind {
-                        ConnectErrorKind::PortClosed { .. } | ConnectErrorKind::Unreachable => ConnectErrorKind::TunnelFailed { hop: 0 },
-                        k => k,
-                    };
-                    let e = ConnectError::new(stage.clone(), kind, title, "Check the SSH host and port, and whether you’re on the VPN.", msg);
-                    fail(stage, t, &e);
-                    for step in steps {
-                        progress(step, StageState::Skipped);
+            let way = super::ssh::way_in(ssh);
+            // The Reach step ends once, when the first host has taken the
+            // tunnel's own connection: nothing is opened beside it just to
+            // look, since a server counts every connection that hasn't signed
+            // in (sshd's MaxStartups).
+            let reached: Arc<super::ssh::Reached> = Arc::default();
+            let shown = AtomicBool::new(false);
+            let took = std::sync::Mutex::new(Duration::ZERO);
+            // The step under way.
+            let at = AtomicUsize::new(0);
+            let arrive = |state: StageState| {
+                if !shown.swap(true, Ordering::SeqCst) {
+                    *took.lock().unwrap() = t.elapsed();
+                    progress(stage.clone(), state);
+                    if let Some(first) = steps.first() {
+                        progress(first.clone(), StageState::Running);
                     }
-                    skip_rest(true);
-                    return Err(e);
                 }
-            }
-            if let Some(first) = steps.first() {
-                progress(first.clone(), StageState::Running);
+            };
+            let done = || arrive(StageState::Done { elapsed: t.elapsed(), detail: String::new() });
+            // A ProxyCommand opens the way: its own step says what happens.
+            if way.is_some_and(|w| w.proxied) {
+                arrive(StageState::Skipped);
             }
             let last_ok = std::sync::Mutex::new(Instant::now());
-            let opened = super::ssh::open(ssh, (&p.host, p.port), |i, _, r| {
+            // A program that opens the way is a step before the hop it leads to.
+            let extra = usize::from(matches!(steps.first(), Some(Stage::Program { .. })));
+            let at_step = |hop: usize, why: &str| if extra == 1 && hop == 0 && of_program(why) { 0 } else { hop + extra };
+            let tunnelled = super::ssh::open(ssh, (&p.host, p.port), reached.clone(), |i, _, r| {
+                if reached.yet() {
+                    done();
+                }
+                match &r {
+                    Ok(_) => done(),
+                    // Not reached: the Reach step's failure, told below.
+                    Err(why) if !shown.load(Ordering::SeqCst) && i == 0 && never_reached(why) => return,
+                    Err(_) => arrive(StageState::Skipped),
+                }
                 let mut since = last_ok.lock().unwrap();
-                let Some(stage) = steps.get(i).cloned() else { return };
                 match r {
-                    Ok(d) => {
-                        progress(stage, StageState::Done { elapsed: d, detail: String::new() });
-                        if let Some(next) = steps.get(i + 1) {
+                    Ok((d, detail)) => {
+                        if extra == 1 && i == 0 {
+                            progress(steps[0].clone(), StageState::Done { elapsed: d, detail: String::new() });
+                        }
+                        if let Some(stage) = steps.get(i + extra) {
+                            progress(stage.clone(), StageState::Done { elapsed: d, detail });
+                        }
+                        at.store(i + extra + 1, Ordering::SeqCst);
+                        if let Some(next) = steps.get(i + extra + 1) {
                             progress(next.clone(), StageState::Running);
                         }
                     }
-                    Err(why) => progress(stage, StageState::Failed { elapsed: since.elapsed(), detail: super::ssh::ssh_reason(why).into() }),
+                    Err(why) => {
+                        if let Some(stage) = steps.get(at_step(i, why)) {
+                            let failed = StageState::Failed { elapsed: since.elapsed(), detail: super::ssh::ssh_reason(why).into() };
+                            progress(stage.clone(), failed);
+                        }
+                    }
                 }
                 *since = Instant::now();
-            })
-            .await;
+            });
+            // What the tunnel asks is asked of this connection.
+            let opening = super::ssh::ask::for_profile(p.id, p.display_name().to_string(), tunnelled);
+            tokio::pin!(opening);
+            let mut queued = reached.queued.subscribe();
+            let mut awaiting_reach = true;
+            let opened = loop {
+                tokio::select! {
+                    biased;
+                    opened = &mut opening => break opened,
+                    () = reached.wait(), if awaiting_reach => {
+                        awaiting_reach = false;
+                        done();
+                    }
+                    // The step under way says that it queues for its turn.
+                    _ = queued.changed() => {
+                        let said = queued.borrow_and_update().clone();
+                        let under_way = if shown.load(Ordering::SeqCst) { steps.get(at.load(Ordering::SeqCst)) } else { Some(&stage) };
+                        if let Some(step) = under_way {
+                            progress(step.clone(), said.map_or(StageState::Running, |said| StageState::Queued { said }));
+                        }
+                    }
+                }
+            };
+            reach_elapsed = *took.lock().unwrap();
+            if let Err((hop, msg)) = &opened
+                && !shown.load(Ordering::SeqCst)
+            {
+                let host = hops.get(*hop).map_or_else(|| ssh.host.clone(), |h| h.host.clone());
+                let (title, hint) = super::ssh::tunnel_trouble(msg, &host, None);
+                let e = ConnectError::new(stage.clone(), ConnectErrorKind::TunnelFailed { hop: 0 }, title, hint, msg.clone());
+                fail(stage.clone(), t, &e);
+                for step in &steps {
+                    progress(step.clone(), StageState::Skipped);
+                }
+                skip_rest(true);
+                return Err(e);
+            }
             match opened {
                 Ok(t) => {
-                    endpoint = Endpoint { host: p.host.clone(), port: p.port, dial: Some(t.local) };
+                    endpoint = Endpoint { host: p.host.clone(), port: p.port, dial: Some(t.local), onward: t.onward() };
                     tunnel = Some(t);
                 }
                 Err((hop, msg)) => {
-                    let host = hops.get(hop).map(|h| h.host.clone()).unwrap_or_default();
-                    let is_forward = hop == hops.len();
-                    let title = if is_forward {
-                        format!("The tunnel can’t reach {}.", host_port(&p.host, p.port))
-                    } else {
-                        format!("The tunnel couldn’t reach {host}.")
-                    };
-                    let hint = if is_forward {
-                        "The SSH host is fine; check the database host and port as the SSH host sees them."
-                    } else {
-                        "Check the SSH host and your key."
-                    };
-                    for step in steps.iter().skip(hop + 1) {
+                    let host = hops.get(hop).map_or_else(|| ssh.host.clone(), |h| h.host.clone());
+                    let database = (hop == hops.len()).then(|| host_port(&p.host, p.port));
+                    let at = at_step(hop, &msg);
+                    for step in steps.iter().skip(at + 1) {
                         progress(step.clone(), StageState::Skipped);
                     }
                     skip_rest(true);
-                    let failed = steps.get(hop).cloned().unwrap_or(Stage::Tls);
+                    let failed = steps.get(at).cloned().unwrap_or(Stage::Tls);
+                    // Not a failure of the tunnel: it waits for a person.
+                    if super::ssh::ssh_reason(&msg) == "Waits for you" {
+                        let waits = super::ssh::ssh_waiting().into_iter().find(|w| w.profile == p.id);
+                        // With no question on the desk, the tunnel's own words,
+                        // less what the hint says of them.
+                        let own = || msg.trim_end_matches(" Nothing ran. Connect again once they have answered.").to_string();
+                        let what = waits.map_or_else(own, |w| format!("{}.", w.words()));
+                        // Words that say where the answer is given aren't
+                        // followed by the same again.
+                        let hint = if what.contains("in Jnana") { "Nothing ran." } else { "It waits for an answer in Jnana. Nothing ran." };
+                        // One sentence, true for whoever reads it: the person
+                        // in the window, or an agent told why it didn't open.
+                        return Err(ConnectError::new(
+                            failed,
+                            ConnectErrorKind::WaitingForUser,
+                            what,
+                            hint,
+                            "",
+                        ));
+                    }
+                    let (title, hint) = super::ssh::tunnel_trouble(&msg, &host, database.as_deref());
                     return Err(ConnectError::new(
                         failed,
                         ConnectErrorKind::TunnelFailed { hop },
@@ -768,7 +989,7 @@ async fn session(
     // Sign in and open.
     progress(sign_in_stage.clone(), StageState::Running);
     let t = Instant::now();
-    let opened = tokio::time::timeout(SIGN_IN_TIMEOUT, super::open_backend_at(p, endpoint, tracer, label)).await;
+    let opened = super::ssh::ask::within(SIGN_IN_TIMEOUT, super::open_backend_at(p, endpoint, tracer, label)).await;
     let (backend, info) = match opened {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
@@ -798,7 +1019,8 @@ async fn session(
                 "The server didn’t finish signing in.",
                 format!("Nothing came back within {} s. It may be overloaded.", SIGN_IN_TIMEOUT.as_secs()),
                 "",
-            );
+            )
+            .said_by(Speaker::Jnana);
             fail(sign_in_stage.clone(), t, &e);
             progress(open_stage.clone(), StageState::Skipped);
             return Err(e);
@@ -809,15 +1031,14 @@ async fn session(
     progress(open_stage.clone(), StageState::Running);
     let t = Instant::now();
     if let Err(setup) = super::as_own(super::OwnKind::RestoreSettings, super::run_setup(&backend, p, &info, tracer)).await {
-        let e = ConnectError::new(
-            open_stage.clone(),
-            ConnectErrorKind::Other,
-            "The session setup failed.",
-            setup.hint,
-            setup.message,
-        );
+        let (kind, title) = if setup.timed_out {
+            (ConnectErrorKind::Timeout, "The session setup didn’t finish.")
+        } else {
+            (ConnectErrorKind::Other, "The session setup failed.")
+        };
+        let e = ConnectError::new(open_stage.clone(), kind, title, setup.hint, setup.message);
         fail(open_stage, t, &e);
-        backend.close().await;
+        let _ = tokio::time::timeout(super::limits::CLOSE_ROLLBACK.get(), backend.close()).await;
         return Err(e);
     }
     progress(open_stage, StageState::Done { elapsed: t.elapsed(), detail: info.version.clone() });
@@ -980,6 +1201,22 @@ mod tests {
         for step in steps.iter().chain([&Stage::Tls]) {
             assert!(seen.iter().any(|(s, st)| s == step && *st == StageState::Skipped), "{step:?}: {seen:?}");
         }
+    }
+
+    #[test]
+    fn a_connect_error_says_its_sentence_once() {
+        let title = "The host key of bastion changed.";
+        let message = "The host key of bastion changed: it shows SHA256:a.";
+        let e = ConnectError::new(Stage::Tls, ConnectErrorKind::Other, title, "Make sure.", message);
+        assert_eq!(e.to_string(), format!("{message}\nMake sure."));
+        let waits = ConnectError::new(
+            Stage::Tls,
+            ConnectErrorKind::WaitingForUser,
+            "bastion asks for a password.",
+            "It waits for an answer in Jnana. Nothing ran.",
+            "",
+        );
+        assert_eq!(waits.to_string(), "bastion asks for a password. It waits for an answer in Jnana. Nothing ran.");
     }
 
     #[test]

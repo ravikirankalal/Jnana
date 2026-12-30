@@ -130,9 +130,23 @@ impl SessionBackend {
         self.driver().is_cut()
     }
 
+    /// See [`engine::SessionDriver::cut_why`].
+    pub(crate) fn cut_why(&self) -> Option<String> {
+        self.driver().cut_why()
+    }
+
     /// What the control lane cancels for this session.
     pub(crate) fn target(&self) -> control::Target {
         self.driver().target()
+    }
+
+    /// How the server reads this session's text, when it has said.
+    pub(crate) fn server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        match self {
+            SessionBackend::Postgres(b) => b.server_settings(),
+            SessionBackend::MySql(b) => b.server_settings(),
+            SessionBackend::Oracle(_) => None,
+        }
     }
 
     /// How literals are written for this session (MySQL: its SQL mode).

@@ -1,5 +1,6 @@
 //! Headless tests of finding the changes of a scrolled grid (docs/PHASE32.md,
-//! board `edit-edges`), through the screen: the buttons at the grid's edges,
+//! boards `edit-edges` and `edge-sides`), through the screen: the buttons at
+//! the grid's edges and on the line under the rows,
 //! the ticks, the keys to the next and previous change, and the strip's hidden
 //! columns.
 //!
@@ -121,7 +122,7 @@ fn no_change_no_button_and_a_change_in_view_has_none(cx: &mut TestAppContext) {
     assert_eq!(named(&mut vcx, "edit-edges-track"), None);
     set(&controls, &mut vcx, 1, 1, "B");
     assert_eq!(named(&mut vcx, "edit-edges-track").as_deref(), Some("1 changed row marked along 200"));
-    for edge in ["edit-edges-above", "edit-edges-below", "edit-edges-left", "edit-edges-right"] {
+    for edge in ["edit-edges-above", "edit-edges-below", "edit-sides-left", "edit-sides-right"] {
         assert_eq!(named(&mut vcx, edge), None, "{edge}");
     }
     // Committed: nothing left to find.
@@ -153,15 +154,29 @@ fn changes_below_and_above_are_counted_by_kind_and_gone_to_one_by_one(cx: &mut T
 fn changed_columns_out_of_view_are_counted_and_gone_to(cx: &mut TestAppContext) {
     let (_tab, controls, _db, grid, mut vcx) = editing(cx);
     set(&controls, &mut vcx, 2, LAST, "far");
-    assert_eq!(named(&mut vcx, "edit-edges-right").as_deref(), Some("Go to the next change to the right: 1 changed column"));
-    assert_eq!(named(&mut vcx, "edit-edges-left"), None);
-    click(&mut vcx, "edit-edges-right");
+    assert_eq!(named(&mut vcx, "edit-sides-right").as_deref(), Some("Go to the next change to the right: 1 changed column"));
+    assert_eq!(named(&mut vcx, "edit-sides-left"), None);
+    // On the line under the rows, beside "Add row": over no cell.
+    vcx.update(|window, _| {
+        let (side, add) = (window.find("edit-sides-right").bounds(), window.find("edit-add-row").bounds());
+        assert!(side.center().y > add.top() && side.center().y < add.bottom(), "{side:?} beside {add:?}");
+        assert!(side.left() > add.right(), "{side:?} after {add:?}");
+    });
+    click(&mut vcx, "edit-sides-right");
     assert_eq!(at(&grid, &mut vcx), (2, LAST));
-    assert_eq!(named(&mut vcx, "edit-edges-right"), None, "in view now");
+    assert_eq!(named(&mut vcx, "edit-sides-right"), None, "in view now");
+    // Scrolled there, a change left behind is said on the other side.
+    set(&controls, &mut vcx, 3, 1, "near");
+    assert_eq!(named(&mut vcx, "edit-sides-left").as_deref(), Some("Go to the next change to the left: 1 changed column"));
+    click(&mut vcx, "edit-sides-left");
+    assert_eq!(at(&grid, &mut vcx), (3, 1));
     // Pinned, it is in view wherever the others are.
-    grid.update(&mut vcx, |t, cx| ResultsGrid::relayout(t, cx, |g| g.toggle_pin(LAST)));
+    grid.update(&mut vcx, |t, cx| ResultsGrid::relayout(t, cx, |g| {
+        g.toggle_pin(1);
+        g.toggle_pin(LAST);
+    }));
     select(&grid, &mut vcx, 0, 0);
-    for edge in ["edit-edges-left", "edit-edges-right"] {
+    for edge in ["edit-sides-left", "edit-sides-right"] {
         assert_eq!(named(&mut vcx, edge), None, "{edge}");
     }
 }

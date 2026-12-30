@@ -21,7 +21,7 @@
 //! sends a statement on its own and never retries anything.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,9 @@ use gpui_kit::{
 };
 use jnana_ui::system::{DialogWords, Question as _};
 use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
-use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
+use jnana_db::{CancelError, ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
+
+use crate::esc_stops::EscStops;
 
 /// What a transaction's writes are called when the server holds some the
 /// parser couldn't count (14n); the terminal's `prompt::NOT_COUNTED`.
@@ -288,16 +290,6 @@ impl RunWrites {
     }
 }
 
-/// "4:32".
-/// The strip's place name: "nfs-prod (Production) on pid 25412" (Oracle
-/// "SID 123,4567"), else the connection's label while the pid is unknown.
-pub fn session_label(label: &str, pid: Option<&str>) -> String {
-    match pid {
-        Some(pid) => format!("{label} on {pid}"),
-        None => label.to_string(),
-    }
-}
-
 /// The query connection `key` by its server session: "pid 25412", Oracle
 /// "SID 123,4567", MySQL "thread 88"; `None` until it is known.
 pub fn session_pid(key: SessionKey, cx: &App) -> Option<String> {
@@ -307,6 +299,7 @@ pub fn session_pid(key: SessionKey, cx: &App) -> Option<String> {
     Some(jnana_connections::session_id_label(engine, &id).to_string())
 }
 
+/// "4:32".
 pub fn countdown(d: Duration) -> String {
     let secs = d.as_secs();
     format!("{}:{:02}", secs / 60, secs % 60)
@@ -518,6 +511,8 @@ pub enum TxEvent {
     Gone(SessionKey),
     /// Commit or rollback failed: the server's message.
     Failed { connection: SessionKey, message: String },
+    /// A Commit went through and the server left something to say of it.
+    CommitNote { connection: SessionKey, note: String },
     /// Commit (`commit`) or Roll back named a transaction its session lost:
     /// the server rolled it back; nothing was sent (decision D11).
     /// `writes`: its statements and rows, as the strip last showed them.
@@ -531,6 +526,7 @@ impl TxEvent {
             TxEvent::Committed { connection, .. }
             | TxEvent::RolledBack { connection, .. }
             | TxEvent::Failed { connection, .. }
+            | TxEvent::CommitNote { connection, .. }
             | TxEvent::OutcomeUnknown { connection, .. }
             | TxEvent::Lost { connection, .. } => *connection,
         }
@@ -545,9 +541,23 @@ pub struct Transactions {
     /// Repaints the countdown once a second while one shows.
     ticker: Option<Task<()>>,
     /// Commits and rollbacks in flight.
-    busy: HashMap<SessionKey, Task<()>>,
+    busy: HashMap<SessionKey, Ending>,
+    /// Sessions the user closed over a COMMIT or ROLLBACK under way: not
+    /// asked about again.
+    let_go: HashSet<SessionKey>,
     _connections: Subscription,
     _profiles: Subscription,
+}
+
+/// One Commit or Roll back in flight.
+struct Ending {
+    _work: Task<()>,
+    /// Moves `esc` on; dropped with it, so it never moves a later one.
+    _clock: Task<()>,
+    /// Where it stands for Esc.
+    esc: EscStops,
+    /// A COMMIT, not a ROLLBACK.
+    commit: bool,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -564,6 +574,7 @@ pub fn init(cx: &mut App) {
         book: Book::default(),
         ticker: None,
         busy: HashMap::new(),
+        let_go: HashSet::new(),
         _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &RegistryEvent, cx| {
             this.on_connections_event(&connections, event, cx)
         }),
@@ -616,6 +627,58 @@ impl Transactions {
     /// Whether a commit or rollback of `connection` is in flight.
     pub fn is_busy(&self, connection: SessionKey) -> bool {
         self.busy.contains_key(&connection)
+    }
+
+    /// Where `connection`'s Commit or Roll back stands for Esc.
+    pub(crate) fn esc_stops(&self, connection: SessionKey) -> EscStops {
+        self.busy.get(&connection).map(|e| e.esc).unwrap_or_default()
+    }
+
+    /// Esc on `connection`'s Commit or Roll back: sends the stop when
+    /// [`EscStops`] says so. The task brings why it couldn't be sent.
+    pub(crate) fn press_esc(&mut self, connection: SessionKey, cx: &mut Context<Self>) -> Option<Task<Option<CancelError>>> {
+        let ending = self.busy.get_mut(&connection)?;
+        let breaking = ending.esc == EscStops::Break;
+        if !ending.esc.press() {
+            return None;
+        }
+        let session = ConnectionRegistry::global(cx).read(cx).user_session(connection)?;
+        cx.emit(TxEvent::Changed(connection));
+        cx.notify();
+        let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
+        Some(cx.spawn(async move |this, cx| match request.await {
+            // Already answered: its own line says how it ended.
+            Err(CancelError::NotRunning) => None,
+            Err(e) => Some(e),
+            Ok(()) => {
+                if breaking {
+                    // Timed from when the break went.
+                    _ = this.update(cx, |this, cx| {
+                        let wait = jnana_db::limits::BREAK_ANSWER.get();
+                        let clock = Self::esc_after(connection, wait, EscStops::break_unanswered, cx);
+                        if let Some(ending) = this.busy.get_mut(&connection) {
+                            ending._clock = clock;
+                        }
+                    });
+                }
+                None
+            }
+        }))
+    }
+
+    /// Moves `connection`'s end on, `wait` from now.
+    fn esc_after(connection: SessionKey, wait: Duration, on: impl FnOnce(&mut EscStops) + 'static, cx: &mut Context<Self>) -> Task<()> {
+        let wait = cx.background_executor().timer(wait);
+        cx.spawn(async move |this, cx| {
+            wait.await;
+            _ = this.update(cx, |this, cx| {
+                if let Some(ending) = this.busy.get_mut(&connection) {
+                    on(&mut ending.esc);
+                    cx.emit(TxEvent::Changed(connection));
+                    cx.notify();
+                }
+            });
+        })
     }
 
     /// Whether any connection's commit or rollback is in flight.
@@ -687,6 +750,7 @@ impl Transactions {
     /// session that held it is gone (closed or replaced).
     pub fn forget(&mut self, connection: SessionKey, cx: &mut Context<Self>) {
         self.busy.remove(&connection);
+        self.let_go.remove(&connection);
         if self.book.forget(connection) {
             self.publish(connection, vec![Note::Changed], cx);
         }
@@ -773,13 +837,19 @@ impl Transactions {
             return;
         };
         self.book.begin_end(connection, txn);
+        let breaks = conn.cancels_by_break();
+        let informs = conn.stop_only_informs();
+        let session = conn.clone();
         let work = jnana_ui::on_tokio(cx, async move {
             if commit { conn.commit(txn).await } else { conn.rollback(txn).await }
         });
         let task = cx.spawn(async move |this, cx| {
             let result = work.await;
+            // Only a Commit has one; taking it clears it.
+            let note = commit.then(|| session.take_commit_note()).flatten();
             _ = this.update(cx, |this, cx| {
                 this.busy.remove(&connection);
+                this.let_go.remove(&connection);
                 match result {
                     Ok(()) => cx.emit(if commit {
                         TxEvent::Committed { connection, txn, tab }
@@ -801,11 +871,15 @@ impl Transactions {
                         this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
                     }
                 }
+                if let Some(note) = note {
+                    cx.emit(TxEvent::CommitNote { connection, note });
+                }
                 cx.emit(TxEvent::Changed(connection));
                 cx.notify();
             });
         });
-        self.busy.insert(connection, task);
+        let clock = Self::esc_after(connection, jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks, informs), cx);
+        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default(), commit });
         cx.notify();
     }
 
@@ -845,6 +919,9 @@ impl Transactions {
 /// The pre-run question's title: "ALTER TABLE commits immediately on Oracle
 /// and can’t be rolled back."
 pub fn implicit_commit_title(verb: &str, engine: Engine) -> String {
+    if jnana_db::gate::leaves_transaction_open(verb) {
+        return format!("{verb} takes effect at once on {} and can’t be rolled back.", engine.label());
+    }
     format!("{verb} commits immediately on {} and can’t be rolled back.", engine.label())
 }
 
@@ -853,35 +930,39 @@ pub fn implicit_commit_title(verb: &str, engine: Engine) -> String {
 pub enum GuardReason {
     CloseTab,
     CloseConnection,
+    /// Jnana is quitting (or restarting into an update). Asked in the words
+    /// of closing a connection; a server that doesn't answer is not waited
+    /// for: Roll back goes on after [`jnana_db::limits::QUIT_ROLLBACK`], and
+    /// a Commit whose outcome is unknown takes the quit back.
+    Leave,
     Reconnect,
     /// The tab moves to another connection, leaving the query connection
-    /// its transaction pins (named by pid in the copy).
+    /// its transaction pins.
     LeaveSession { session: u8 },
 }
 
-/// The guard's title: "Transaction open on pid 25412 of nfs-prod", or
-/// "Transaction open on nfs-prod" while the pid is unknown.
-pub fn guard_title(name: &str, pid: Option<&str>) -> String {
-    match pid {
-        Some(pid) => format!("Transaction open on {pid} of {name}"),
-        None => format!("Transaction open on {name}"),
-    }
+/// The guard's title: "Transaction open on nfs-prod".
+pub fn guard_title(name: &str) -> String {
+    format!("Transaction open on {name}")
 }
 
 /// The guard's body: "Commit or roll back before closing this tab. Cancel
-/// keeps it open. Otherwise it rolls back by itself in 4:32."
-pub fn guard_body(reason: GuardReason, pid: Option<&str>, remaining: Option<Duration>) -> String {
+/// keeps it open. Otherwise it is undone in 4:32 unless you commit." Where
+/// the transaction failed and can't be committed: "… undone in 4:32."
+pub fn guard_body(reason: GuardReason, remaining: Option<Duration>, failed: bool) -> String {
     let mut body = match reason {
         GuardReason::CloseTab => "Commit or roll back before closing this tab. Cancel keeps it open.".to_string(),
-        GuardReason::CloseConnection => "Commit or roll back before closing this connection. Cancel keeps it open.".to_string(),
+        GuardReason::CloseConnection | GuardReason::Leave => {
+            "Commit or roll back before closing this connection. Cancel keeps it open.".to_string()
+        }
         GuardReason::Reconnect => "Commit or roll back before reconnecting. Cancel keeps this session.".to_string(),
-        GuardReason::LeaveSession { .. } => match pid {
-            Some(pid) => format!("Commit or roll back before this tab leaves {pid}. Cancel keeps it there."),
-            None => "Commit or roll back before this tab leaves its connection. Cancel keeps it there.".to_string(),
-        },
+        GuardReason::LeaveSession { .. } => {
+            "Commit or roll back before this tab leaves its connection. Cancel keeps it there.".to_string()
+        }
     };
     if let Some(left) = remaining {
-        body.push_str(&format!(" Otherwise it rolls back by itself in {}.", countdown(left)));
+        let unless = if failed { "" } else { " unless you commit" };
+        body.push_str(&format!(" Otherwise it is undone in {}{unless}.", countdown(left)));
     }
     body
 }
@@ -898,9 +979,28 @@ pub fn guard(
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     let name = ConnectionRegistry::global(cx).read(cx).profile(connection.connection).map(|p| p.display_name()).unwrap_or_default();
-    let pid = session_pid(connection, cx);
-    let title: SharedString = guard_title(&name, pid.as_deref()).into();
     let transactions = Transactions::ensure(cx);
+    // A server that isn't answering can't commit or roll back: Reconnect
+    // only gives the transaction up, and says so. (Nothing of a Commit
+    // waiting for it has been sent.)
+    let silent = ConnectionRegistry::global(cx).read(cx).silent_sessions(connection.connection).iter().any(|s| s.session == connection.session);
+    if reason == GuardReason::Reconnect && silent {
+        ask_to_go_on(connection, reason, guard_title(&name), SILENT_RECONNECT, window, cx, then);
+        return;
+    }
+    // A COMMIT under way can't be taken back, so no Roll back is offered.
+    if commit_under_way(connection, cx) {
+        ask_to_go_on(connection, reason, format!("A commit is still under way, in {name}"), COMMIT_UNDER_WAY, window, cx, then);
+        return;
+    }
+    // Rolling back already: nothing to ask. It goes on when the server
+    // answers, or after a while: closing the socket rolls back as well.
+    if transactions.read(cx).is_busy(connection) {
+        let txn = transactions.read(cx).open(connection).map(|p| p.id());
+        finish_then(&transactions, connection, txn, false, true, Some(Box::new(then)), window, cx);
+        return;
+    }
+    let title: SharedString = guard_title(&name).into();
     // The transaction on screen: the answer ends this one, never a later one.
     let txn = transactions.read(cx).open(connection).map(|p| p.id());
     let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Window, &mut App)>>>> = Rc::new(RefCell::new(Some(Box::new(then))));
@@ -915,18 +1015,16 @@ pub fn guard(
         if first.replace(false) {
             cancel_focus.focus(window, cx);
         }
-        let remaining = transactions
-            .read(cx)
-            .open(connection)
-            .filter(|p| Some(p.id()) == txn)
-            .and_then(|p| p.remaining(Instant::now()));
+        let open = transactions.read(cx).open(connection).filter(|p| Some(p.id()) == txn);
+        let remaining = open.and_then(|p| p.remaining(Instant::now()));
+        let failed = open.is_some_and(|p| p.aborted());
         let answer = |commit: bool| {
             let then = then.clone();
             let transactions = transactions.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
                 let then = then.borrow_mut().take();
-                finish_then(&transactions, connection, txn, commit, then, window, cx);
+                finish_then(&transactions, connection, txn, commit, reason == GuardReason::Leave, then, window, cx);
             }
         };
         dialog
@@ -936,7 +1034,7 @@ pub fn guard(
             .title(DialogWords::new("tx-guard-title", title.clone()))
             .child(
                 v_flex().child({
-                    let body: SharedString = guard_body(reason, pid.as_deref(), remaining).into();
+                    let body: SharedString = guard_body(reason, remaining, failed).into();
                     div()
                         .id("tx-guard-body")
                         .test_support()
@@ -964,6 +1062,98 @@ pub fn guard(
     });
 }
 
+/// What can only be gone on over, not committed or rolled back (a COMMIT
+/// under way, a server that isn't answering): `title` and `body` say which;
+/// Cancel, or go on. `then` runs after going on, and the session is not asked
+/// about again.
+fn ask_to_go_on(
+    connection: SessionKey,
+    reason: GuardReason,
+    title: String,
+    body: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let title: SharedString = title.into();
+    let body: SharedString = body.into();
+    let go = match reason {
+        GuardReason::CloseTab => "Close",
+        GuardReason::CloseConnection => "Close connection",
+        GuardReason::Leave => "Quit",
+        GuardReason::Reconnect => "Reconnect",
+        GuardReason::LeaveSession { .. } => "Move",
+    };
+    let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Window, &mut App)>>>> = Rc::new(RefCell::new(Some(Box::new(then))));
+    let width = rems(29.3333).to_pixels(window.rem_size());
+    let asked = jnana_ui::ask_question(title.clone(), cx);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let _asked = asked.clone();
+        let then = then.clone();
+        dialog
+            .w(width)
+            .centered()
+            .close_button(false)
+            .title(DialogWords::new("tx-guard-title", title.clone()))
+            .child(
+                v_flex().child(
+                    div()
+                        .id("tx-guard-body")
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(SharedString::from(format!("{title}. {body}")))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(body.clone()),
+                ),
+            )
+            .question(
+                DialogFooter::new()
+                    .w_full()
+                    .child(Button::new("tx-guard-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(div().flex_1())
+                    .child(Button::new("tx-guard-go").warning().label(go).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let_go(connection, cx);
+                        let next = then.borrow_mut().take();
+                        if let Some(next) = next {
+                            next(window, cx);
+                        }
+                    })),
+            )
+    });
+}
+
+/// What Reconnect asks over a transaction on a server that isn't answering.
+pub const SILENT_RECONNECT: &str = "The server isn’t answering, so this can’t be committed or rolled back now. \
+     Reconnect gives it up: what isn’t committed is lost. Cancel keeps this session, and it goes on waiting.";
+
+/// What is said of going on over a COMMIT under way.
+pub const COMMIT_UNDER_WAY: &str = "Whether it goes through will be unknown.";
+
+/// Whether a COMMIT of `key`'s is under way, from the bar, the grid, the
+/// editor or the terminal: it can't be taken back. The bar's counts from the
+/// press, also while it waits for a statement before it.
+pub fn commit_under_way(key: SessionKey, cx: &App) -> bool {
+    Transactions::try_global(cx).is_some_and(|t| t.read(cx).busy.get(&key).is_some_and(|e| e.commit))
+        || ConnectionRegistry::global(cx).read(cx).user_session(key).is_some_and(|s| s.is_committing())
+}
+
+/// The user goes on over `key`'s COMMIT or ROLLBACK under way.
+pub fn let_go(key: SessionKey, cx: &mut App) {
+    Transactions::ensure(cx).update(cx, |t, _| _ = t.let_go.insert(key));
+}
+
+/// Whether the user went on over `key`'s end: no close asks about it again,
+/// for as long as it is under way. One that came back with the transaction
+/// still open is asked about as ever.
+pub fn is_let_go(key: SessionKey, cx: &App) -> bool {
+    Transactions::try_global(cx).is_some_and(|t| {
+        let t = t.read(cx);
+        t.let_go.contains(&key) && (t.is_busy(key) || commit_under_way(key, cx))
+    })
+}
+
 /// Asks [`guard`] for each of `keys` in turn (closing a connection asks once
 /// per session with an open transaction, in id order); `then` runs after
 /// the last answer. Cancel at any step stops there.
@@ -982,6 +1172,23 @@ pub fn guard_each(
     guard(first, reason, window, cx, move |window, cx| guard_each(keys, reason, window, cx, then));
 }
 
+/// The question before the person's Reconnect gives up `keys`, the sessions
+/// with a change open that the server or their tunnel has stopped answering
+/// for: one question, saying how many when more than one. `then` runs on
+/// Reconnect, never after Cancel.
+pub fn guard_silent(keys: Vec<SessionKey>, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    let Some(first) = keys.first().copied() else {
+        then(window, cx);
+        return;
+    };
+    let name = ConnectionRegistry::global(cx).read(cx).profile(first.connection).map(|p| p.display_name()).unwrap_or_default();
+    let title = if keys.len() > 1 { format!("{} tabs have open changes on {name}", keys.len()) } else { guard_title(&name) };
+    ask_to_go_on(first, GuardReason::Reconnect, title, SILENT_RECONNECT, window, cx, move |window, cx| {
+        keys.iter().skip(1).for_each(|key| let_go(*key, cx));
+        then(window, cx);
+    });
+}
+
 /// Rolls back the open transaction of each of `keys` in turn, without
 /// asking (phase 21: the Disconnect dialog already said "it rolls back"),
 /// then runs `then`. A rollback that fails stops there: `then` does not run,
@@ -995,19 +1202,27 @@ pub fn roll_back_each(mut keys: Vec<SessionKey>, window: &mut Window, cx: &mut A
     let transactions = Transactions::ensure(cx);
     let txn = transactions.read(cx).open(first).map(|p| p.id());
     let next: Box<dyn FnOnce(&mut Window, &mut App)> = Box::new(move |window, cx| roll_back_each(keys, window, cx, then));
-    finish_then(&transactions, first, txn, false, Some(next), window, cx);
+    // A COMMIT sent meanwhile can't be rolled back: that is asked.
+    if commit_under_way(first, cx) {
+        guard(first, GuardReason::CloseConnection, window, cx, next);
+        return;
+    }
+    finish_then(&transactions, first, txn, false, false, Some(next), window, cx);
 }
 
 /// Commits or rolls back `txn` on `connection`, then runs `then` once the
 /// session answered without error. A transaction that already ended, with
 /// none open since, needs no answer: `then` runs at once. If another one
 /// opened meanwhile, the answer was not about it: `then` does not run (the
-/// next close or reconnect asks about that one).
+/// next close or reconnect asks about that one). `leaving`: see
+/// [`GuardReason::Leave`].
+#[allow(clippy::too_many_arguments)]
 fn finish_then(
     transactions: &Entity<Transactions>,
     connection: SessionKey,
     txn: Option<TxnId>,
     commit: bool,
+    leaving: bool,
     then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
     window: &mut Window,
     cx: &mut App,
@@ -1022,13 +1237,37 @@ fn finish_then(
         return;
     };
     let handle = window.window_handle();
-    let then = RefCell::new(then);
+    let then = Rc::new(RefCell::new(then));
+    // Quitting: the server rolls back when the socket closes, so a ROLLBACK
+    // is given only so long.
+    if leaving && !commit {
+        let then = then.clone();
+        let wait = cx.background_executor().timer(jnana_db::limits::QUIT_ROLLBACK.get());
+        window
+            .spawn(cx, async move |cx| {
+                wait.await;
+                let next = then.borrow_mut().take();
+                if let Some(next) = next {
+                    _ = cx.update(|window, cx| {
+                        let_go(connection, cx);
+                        next(window, cx);
+                    });
+                }
+            })
+            .detach();
+    }
     // Waits for this connection's answer once; later events find `then` taken.
     cx.subscribe(transactions, move |_, event: &TxEvent, cx| {
         if event.key() != connection {
             return;
         }
         let done = match event {
+            // Quitting over a COMMIT nobody can vouch for would hide it:
+            // stay, where the tab says so.
+            TxEvent::OutcomeUnknown { .. } if leaving && commit => {
+                then.borrow_mut().take();
+                false
+            }
             // An unknown outcome also ends the wait: the answer is that
             // there is no answer, and waiting longer will not produce one.
             TxEvent::Committed { .. } | TxEvent::RolledBack { .. } | TxEvent::Gone(_) | TxEvent::OutcomeUnknown { .. } => true,
@@ -1039,7 +1278,7 @@ fn finish_then(
                 then.borrow_mut().take();
                 false
             }
-            TxEvent::Changed(_) => false,
+            TxEvent::Changed(_) | TxEvent::CommitNote { .. } => false,
         };
         if done && let Some(then) = then.borrow_mut().take() {
             _ = handle.update(cx, |_, window, cx| then(window, cx));
@@ -1270,25 +1509,20 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_names_the_connection_by_pid() {
-        assert_eq!(session_label("nfs-prod (Production)", Some("pid 25412")), "nfs-prod (Production) on pid 25412");
-        assert_eq!(session_label("nfs-prod (Production)", None), "nfs-prod (Production)");
+    fn several_writes_keep_their_facts() {
         let p = open(&[("UPDATE a SET x = 1", 40), ("UPDATE b SET y = 2", 17)]);
-        assert_eq!(
-            p.summary(&session_label("nfs-prod (Production)", Some("pid 25412"))),
-            "2 statements changed 57 rows in nfs-prod (Production) on pid 25412."
-        );
-        assert_eq!(session_label("orafree", Some("SID 123,4567")), "orafree on SID 123,4567");
+        assert_eq!(p.summary("nfs-prod (Production)"), "2 statements changed 57 rows in nfs-prod (Production).");
     }
 
     #[test]
-    fn guard_copy_names_the_connection_by_pid() {
-        assert_eq!(guard_title("nfs-prod", Some("pid 25412")), "Transaction open on pid 25412 of nfs-prod");
-        assert_eq!(guard_title("nfs-prod", None), "Transaction open on nfs-prod");
+    fn guard_copy_names_the_connection_and_no_pid() {
+        assert_eq!(guard_title("nfs-prod"), "Transaction open on nfs-prod");
         assert_eq!(
-            guard_body(GuardReason::LeaveSession { session: 2 }, Some("pid 25412"), None),
-            "Commit or roll back before this tab leaves pid 25412. Cancel keeps it there."
+            guard_body(GuardReason::LeaveSession { session: 2 }, None, false),
+            "Commit or roll back before this tab leaves its connection. Cancel keeps it there."
         );
+        let failed = guard_body(GuardReason::CloseTab, Some(Duration::from_secs(272)), true);
+        assert!(failed.ends_with("Otherwise it is undone in 4:32."), "{failed}");
     }
 
     fn tab(n: u64) -> EntityId {
@@ -1497,11 +1731,11 @@ mod tests {
     #[test]
     fn the_guard_says_what_cancel_keeps() {
         assert_eq!(
-            guard_body(GuardReason::CloseTab, None, Some(Duration::from_secs(272))),
-            "Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:32."
+            guard_body(GuardReason::CloseTab, Some(Duration::from_secs(272)), false),
+            "Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it is undone in 4:32 unless you commit."
         );
         assert_eq!(
-            guard_body(GuardReason::Reconnect, None, None),
+            guard_body(GuardReason::Reconnect, None, false),
             "Commit or roll back before reconnecting. Cancel keeps this session."
         );
     }

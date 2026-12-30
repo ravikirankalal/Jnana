@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity};
 use jnana_connections::{ConnStatus, ConnectionRegistry, StatementLog};
 use super::access::{AgentAccess, access_of};
-use jnana_db::{ConnectionProfile, Engine};
+use jnana_db::{ConnectionProfile, Engine, SessionEnd};
 use jnana_terminal::{Block, TerminalTab};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -481,6 +481,7 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                 out["stopped"] = json!(true);
                 out["message"] = json!("Your statement had not been sent yet: it was kept back and won't be sent.");
             }
+            cx.update(|cx| say_past_limit(&mut out, tab.read(cx).past_limit()));
             if asked {
                 out["stopped"] = json!(true);
                 out["withdrawn_from_prompt"] = json!(true);
@@ -801,7 +802,7 @@ pub(super) fn not_connected_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &Ap
             "status": "not_connected",
             "connection": name,
             "terminal": t.title().to_string(),
-            "message": format!("{name}: this terminal's session was lost (the server ended it or the network dropped). Nothing was sent. Calling open_terminal or run again opens a new session; an open transaction there was lost with it."),
+            "message": format!("{name}: this terminal's session was lost ({}). Nothing was sent. Calling open_terminal or run again opens a new session; an open transaction there was lost with it.", t.session_end().unwrap_or(SessionEnd::Unknown).why()),
             "retry_after_ms": 1000,
             "not_run": not_run,
         })),
@@ -853,7 +854,7 @@ pub(super) fn connection_not_connected(connection: Uuid, not_run: Value, cx: &Ap
         return Some(json!({
             "status": "not_connected",
             "connection": name,
-            "message": format!("{name}: the connection's session was lost (the server ended it or the network dropped). Nothing was sent. Jnana reconnects it when the user or a call opens it again."),
+            "message": format!("{name}: the connection's session was lost ({}). Nothing was sent. Jnana reconnects it when the user or a call opens it again.", registry.lost_end(connection).unwrap_or(SessionEnd::Unknown).why()),
             "retry_after_ms": 1000,
             "not_run": not_run,
         }));
@@ -948,10 +949,10 @@ pub(super) fn not_open_yet(open_error: Option<&str>) -> AgentError {
 }
 
 /// A block stopped before its statement was sent: cancelled, with the
-/// terminal's "Not run: the terminal's connection …" line.
+/// terminal's "Not run: the terminal’s connection …" line.
 fn cancelled_unsent(b: &Block) -> bool {
     b.mark == jnana_terminal::Mark::Cancelled
-        && b.lines.iter().any(|l| matches!(l.kind, jnana_terminal::LineKind::Refused) && l.text.starts_with("Not run: the terminal's connection"))
+        && b.lines.iter().any(|l| matches!(l.kind, jnana_terminal::LineKind::Refused) && l.text.starts_with(jnana_terminal::NOT_CONNECTED_STARTS))
 }
 
 /// `answer` (it says `connected: false`) with `waiting_for: "keychain"`,
@@ -1203,7 +1204,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         if !cx.update(|cx| tab.read(cx).is_running()) {
             break false;
         }
-        if begun.elapsed() > wait {
+        // Or the statement's time limit passed and it was left running: the
+        // agent is told now, as the user is.
+        if begun.elapsed() > wait || cx.update(|cx| tab.read(cx).past_limit().is_some()) {
             break true;
         }
         sleep(cx, POLL).await;
@@ -1253,6 +1256,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if timed_out {
         out["next"] = json!(STILL_RUNNING_NEXT);
     }
+    cx.update(|cx| say_past_limit(&mut out, tab.read(cx).past_limit()));
     // A row lock of the user's open transaction it waits or waited on
     // (LN4): said truthfully, never as done.
     super::lock_wait::say_waited(&mut out, &tab, block_id, timed_out, cx);
@@ -1644,6 +1648,16 @@ fn with_cancelled(mut out: Value, cancelled: Option<Vec<String>>) -> Value {
         out["message"] = json!("The write waiting for the user's Run it was cancelled; it won't run.");
     }
     out
+}
+
+/// Adds what the user is told when a statement's time limit passed and it
+/// still runs (`words`, see `jnana_db`, which also says whether only the
+/// user may stop it).
+fn say_past_limit(out: &mut Value, words: Option<std::sync::Arc<str>>) {
+    let Some(words) = words else { return };
+    let key = if words.starts_with("The time limit") { "time_limit_passed" } else { "server_silent" };
+    out[key] = json!(&*words);
+    out["next"] = json!(format!("read_terminal (or wait) to see it finish; {key} says why it hasn't"));
 }
 
 /// What a run that is still running says to do next.
@@ -2436,7 +2450,7 @@ mod tests {
         let mut b = Block::new(1, "shop=>".into(), "select 1".into());
         b.mark = jnana_terminal::Mark::Cancelled;
         assert!(!cancelled_unsent(&b), "a plain cancel was sent");
-        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Refused, "Not run: the terminal's connection to Local Oracle hadn't opened yet."));
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Refused, "Not run: the terminal’s connection to Local Oracle hadn’t opened yet."));
         assert!(cancelled_unsent(&b));
         b.mark = jnana_terminal::Mark::Error;
         assert!(!cancelled_unsent(&b));
@@ -2522,8 +2536,8 @@ mod tests {
     /// a code run, never a failure.
     #[test]
     fn a_users_esc_on_an_open_is_stopped_not_failed() {
-        let mut answer = json!({ "connected": false, "error": "Stopped: you pressed Esc before Shop connected. Nothing was sent; Retry opens it again." });
-        stopped_by_user_answer(&mut answer, Some("Stopped: you pressed Esc before Shop connected. Nothing was sent; Retry opens it again."));
+        let mut answer = json!({ "connected": false, "error": "Stopped: you pressed Esc before Shop connected. Nothing was sent; Try again opens it." });
+        stopped_by_user_answer(&mut answer, Some("Stopped: you pressed Esc before Shop connected. Nothing was sent; Try again opens it."));
         let answer = with_open_wait(answer);
         assert_eq!((answer["status"].as_str(), answer["by"].as_str()), (Some("stopped"), Some("user")));
         assert!(answer["error"].is_null() && answer.get("waiting_for").is_none());

@@ -236,6 +236,14 @@ fn profile(engine: Engine) -> ConnectionProfile {
         Engine::Oracle => {
             p.user = "jnana".into();
             p.database = "FREEPDB1".into();
+            // `host:port` to reach it another way than the local forward
+            // (the server itself, a tunnel's end), for the break's tests.
+            if let Ok(addr) = std::env::var("JNANA_ORACLE_ADDR")
+                && let Some((host, port)) = addr.rsplit_once(':')
+                && let Ok(port) = port.parse()
+            {
+                (p.host, p.port) = (host.into(), port);
+            }
         }
     }
     p.password = "jnana".into();
@@ -599,8 +607,12 @@ async fn exercise(case: Case) -> Arc<Connection> {
     }
     if case.engine != Engine::Oracle {
         // Measuring a DML runs it: in Jnana's transaction, which waits.
-        let plan = explain(&conn, "DELETE FROM customers WHERE 1 = 0", true).await.expect("analyze DML");
-        assert!(plan.analyzed);
+        match explain(&conn, "DELETE FROM customers WHERE 1 = 0", true).await {
+            Ok(plan) => assert!(plan.analyzed),
+            // MySQL 8 analyzes only what its iterator runs: not a write.
+            // MariaDB (the same engine here) measures it.
+            Err(e) => assert!(case.engine == Engine::MySql && e.to_string().contains("can’t Explain Analyze"), "analyze DML: {e}"),
+        }
         if let Some(t) = conn.snapshot().txn {
             step("rollback", conn.rollback(t.id)).await.expect("rollback");
         }
@@ -767,11 +779,87 @@ fn live_mysql() {
     });
 }
 
+/// Confirm commits (autocommit off): what the server said of a failed read
+/// can still be read, or is told where Jnana's ROLLBACK emptied it, and no
+/// transaction stays open.
+#[test]
+fn live_mysql_diagnostics_after_a_failed_read() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        // A statement the server couldn't parse opened nothing: no ROLLBACK,
+        // so its list is the server's own.
+        let r = one(&conn, "SELECT 1 +", 10).await;
+        assert!(matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+        let r = one(&conn, "SHOW WARNINGS", 10).await;
+        assert_eq!(rows(&r).cell(0, 1), Some("1064"), "{r:?}");
+        assert_eq!(rows(&one(&conn, "SHOW ERRORS", 10).await).cell(0, 1), Some("1064"), "asking empties nothing");
+        // A read that may have locked a table is rolled back, and what the
+        // server had listed is told.
+        let r = one(&conn, "SELECT * FROM no_such_table", 10).await;
+        assert!(matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+        let r = one(&conn, "SHOW WARNINGS", 10).await;
+        let told = r.note.as_deref().unwrap_or_default();
+        assert!(rows(&r).row_count() > 0 || told.contains("Error 1146"), "{r:?}");
+        let r = one(&conn, "SELECT 1", 10).await;
+        assert!(r.note.is_none(), "{r:?}");
+        assert!(!conn.in_transaction());
+        step("close", conn.close()).await;
+    });
+}
+
+/// An ALTER TABLE commits what was open before it begins: stopped, it is
+/// never told as rolled back.
+#[test]
+fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        let other = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_alter_a, jnana_alter_b").await;
+        apply(&conn, "CREATE TABLE jnana_alter_a (a int)").await;
+        apply(&conn, "CREATE TABLE jnana_alter_b (a int)").await;
+        // Holds the metadata lock the ALTER waits for.
+        one(&other, "START TRANSACTION", 10).await;
+        one(&other, "SELECT * FROM jnana_alter_b", 10).await;
+        one(&conn, "START TRANSACTION", 10).await;
+        one(&conn, "INSERT INTO jnana_alter_a VALUES (1)", 10).await;
+        // It commits the open transaction by itself, so it asks first.
+        let alter = "ALTER TABLE jnana_alter_b ADD c int";
+        let Gated::NeedsConfirmation(asked) = gated(&conn, alter).await else { panic!("the ALTER asks first") };
+        let (handle, done) = conn.s1().start_script(alter, 10, RunRequest::with_token(Some(asked.token)));
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        step("cancel", handle.cancel()).await.expect("cancel");
+        let r = step("stopped", done).await.expect("ran").ran().expect("ran");
+        let said = error(&r[0]);
+        assert!(said.contains("The earlier changes were committed"), "{said}");
+        assert!(!said.contains("rolled"), "{said}");
+        assert!(!conn.in_transaction());
+        commit_open(&other).await;
+        let r = one(&other, "SELECT count(*) FROM jnana_alter_a", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), Some("1"));
+        commit_open(&other).await;
+        apply(&conn, "DROP TABLE jnana_alter_a, jnana_alter_b").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
 /// Whether the Oracle container answers; its tests are skipped otherwise.
 fn oracle_up() -> bool {
-    let up = std::net::TcpStream::connect_timeout(&"127.0.0.1:1521".parse().unwrap(), Duration::from_secs(1)).is_ok();
+    let p = profile(Engine::Oracle);
+    let up = std::net::ToSocketAddrs::to_socket_addrs(&(p.host.as_str(), p.port))
+        .ok()
+        .and_then(|mut a| a.next())
+        .is_some_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(1)).is_ok());
     if !up {
-        eprintln!("skipped: Oracle is not running on localhost:1521 (docker start oracle)");
+        eprintln!("skipped: Oracle is not running on {}:{} (docker start oracle)", p.host, p.port);
     }
     up
 }
@@ -1098,7 +1186,7 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
 
     // A stop rolls back; a transaction that isn't an edit's is refused.
     let txn = step("begin", user.begin_edits(None)).await.expect("begin");
-    step("stop", user.stop_edits(txn)).await;
+    step("stop", user.stop_edits(txn)).await.expect("nothing to cancel");
     let stopped = step("stopped", user.run_edits(txn, &plan(update("1", "no")).await, None, None)).await.expect_err("stopped");
     assert_eq!(stopped.kind, EditFailureKind::Stopped);
     assert!(!conn.in_transaction());
@@ -1215,7 +1303,7 @@ async fn edit_transaction_hard_cases(s: Scratch) {
     let blocked = plan(vec![set("3", 1, "waits")]).await;
     let (stopped, ()) = tokio::join!(step("blocked", user.run_edits(txn, &blocked, None, None)), async {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        user.stop_edits(txn).await;
+        user.stop_edits(txn).await.expect("cancelled");
     });
     assert_eq!(stopped.expect_err("stopped").kind, EditFailureKind::Stopped);
     assert!(!conn.in_transaction());
@@ -2146,7 +2234,15 @@ fn live_mysql_read_only_and_confirm_commits() {
         let admin = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
         scratch(&admin, Engine::MySql, "jnana_my").await;
         let _ = step("drop f", admin.run_script("DROP FUNCTION IF EXISTS jnana_my_f", 0, RunRequest::default())).await;
-        apply(&admin, "CREATE FUNCTION jnana_my_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_my VALUES (9, 9); RETURN 1; END").await;
+        let made = apply(&admin, "CREATE FUNCTION jnana_my_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_my VALUES (9, 9); RETURN 1; END").await;
+        // With binary logging on (MySQL's default), a function that writes
+        // may only be created by SUPER or where the server trusts creators.
+        let function = !matches!(&made.outcome, Outcome::Error(e) if e.contains("1419"));
+        if function {
+            assert!(!matches!(made.outcome, Outcome::Error(_)), "{made:?}");
+        } else {
+            eprintln!("skipped the writing function: this server needs log_bin_trust_function_creators = 1 (or SUPER) to create one.");
+        }
 
         // Read-only.
         let mut p = profile(Engine::MySql);
@@ -2154,8 +2250,10 @@ fn live_mysql_read_only_and_confirm_commits() {
         let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
         let var = mysql_read_only_var(&conn);
         assert_eq!(count(&conn, var).await, "1");
-        let r = one(&conn, "SELECT jnana_my_f()", 10).await;
-        assert!(error(&r).contains("1792"), "{r:?}");
+        if function {
+            let r = one(&conn, "SELECT jnana_my_f()", 10).await;
+            assert!(error(&r).contains("1792"), "{r:?}");
+        }
         assert_eq!(refusal(gated(&conn, "/*!50000 DELETE FROM jnana_my */").await), RefuseReason::ReadOnly);
         step("reconnect", conn.reconnect()).await.expect("reconnect");
         assert_eq!(count(&conn, var).await, "1");
@@ -2177,16 +2275,92 @@ fn live_mysql_read_only_and_confirm_commits() {
             other => panic!("{other:?}"),
         }
         step("close", conn.close()).await;
-        apply(&admin, "DROP FUNCTION jnana_my_f").await;
+        if function {
+            apply(&admin, "DROP FUNCTION jnana_my_f").await;
+        }
         apply(&admin, "DROP TABLE jnana_my").await;
         step("close", admin.close()).await;
+    });
+}
+
+/// Statements that commit by themselves and then fail, each after an UPDATE
+/// in an open transaction: what Jnana shows of the transaction is what the
+/// server holds. A syntax error commits nothing.
+#[test]
+fn live_mysql_a_failed_statement_that_commits_is_told() {
+    if !enabled() {
+        return;
+    }
+    const FAILING: &[&str] = &[
+        "ALTER TABLE jnana_fc ADD v int",
+        "ALTER TABLE jnana_fc_none ADD w int",
+        "ALTER TABLE jnana_fc DROP COLUMN none",
+        "ALTER TABLE jnana_fc ADD UNIQUE KEY (same)",
+        "CREATE TABLE jnana_fc (id int)",
+        "CREATE TABLE jnana_fc_x (id int, id int)",
+        "CREATE INDEX i ON jnana_fc (none)",
+        "CREATE VIEW jnana_fc AS SELECT 1",
+        "DROP TABLE jnana_fc_none",
+        "DROP INDEX none ON jnana_fc",
+        "DROP VIEW jnana_fc_none",
+        "DROP PROCEDURE jnana_fc_none",
+        "DROP TRIGGER jnana_fc_none",
+        "TRUNCATE TABLE jnana_fc_none",
+        "RENAME TABLE jnana_fc_none TO jnana_fc_other",
+        "GRANT SELECT ON jnana_fc_none TO CURRENT_USER",
+        "LOCK TABLES jnana_fc_none READ",
+        "CREATE TRIGGER jnana_fc_t BEFORE INSERT ON jnana_fc_none FOR EACH ROW SET @a = 1",
+        "ANALYZE TABLE jnana_fc_none, jnana_fc_none",
+        "ALTER VIEW jnana_fc_none AS SELECT 1",
+        "ALTER TABLE jnana_fc ENGINE = none_such",
+    ];
+    block_on(async {
+        let admin = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        let mut wrong = Vec::new();
+        for statement in FAILING.iter().copied().chain(["ALTER TABLE jnana_fc ADD ,,,"]) {
+            apply(&admin, "DROP TABLE IF EXISTS jnana_fc").await;
+            apply(&admin, "CREATE TABLE jnana_fc (id int PRIMARY KEY, v int, same int)").await;
+            apply(&admin, "INSERT INTO jnana_fc VALUES (1, 1, 7), (2, 2, 7)").await;
+            one(&conn, "UPDATE jnana_fc SET v = 100 WHERE id = 1", 10).await;
+            assert!(conn.snapshot().txn.is_some(), "{statement}");
+            let gated = step(statement, conn.run_script(statement, 10, RunRequest::default())).await;
+            let results = match gated {
+                Gated::Ran(results) => results,
+                Gated::NeedsConfirmation(c) => step(statement, conn.run_script(statement, 10, RunRequest::with_token(Some(c.token)))).await.ran().expect("ran"),
+                Gated::Refused(r) => panic!("{statement}: {r}"),
+            };
+            let saved = count(&admin, "SELECT v FROM jnana_fc WHERE id = 1").await == "100";
+            let open = conn.snapshot().txn.map(|t| t.id);
+            // The server ignores a statement that only warns.
+            let failed = matches!(results[0].outcome, Outcome::Error(_));
+            if saved && open.is_some() {
+                wrong.push(format!("{statement}: committed, still shown open ({:?})", results[0].outcome));
+            }
+            if !saved && open.is_none() {
+                wrong.push(format!("{statement}: not saved, shown ended ({:?})", results[0].outcome));
+            }
+            if failed && saved && !error(&results[0]).contains("The earlier changes were committed when this statement began") {
+                wrong.push(format!("{statement}: {}", error(&results[0])));
+            }
+            if let Some(t) = open {
+                step("rollback", conn.rollback(t)).await.expect("rollback");
+            }
+        }
+        step("close", conn.close()).await;
+        apply(&admin, "DROP TABLE IF EXISTS jnana_fc").await;
+        step("close", admin.close()).await;
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     });
 }
 
 /// Live 9 Dec: `SELECT note::varchar2(10) FROM …` on Oracle ran for 120 s
 /// until stopped: `:varchar2` was taken for a bind with no value, and the
 /// server waited for it. Neither a `::` cast nor a typed `:name` with no
-/// value may wait: Oracle's own error, or ORA-01008 naming the bind, at once.
+/// value may wait: Oracle's own error, or Jnana's refusal naming the bind,
+/// at once.
 #[test]
 fn live_oracle_unbound_binds_fail_fast() {
     if !enabled() || !oracle_up() {
@@ -2207,7 +2381,7 @@ fn live_oracle_unbound_binds_fail_fast() {
         let started = std::time::Instant::now();
         let r = one(&conn, "SELECT :name FROM dual", 10).await;
         fast(started, "an unbound :name");
-        assert!(error(&r).contains("ORA-01008") && error(&r).contains(":NAME has no value"), "{r:?}");
+        assert_eq!(error(&r), ":NAME has no value; nothing was sent.", "{r:?}");
         let r = one(&conn, "UPDATE jnana_nothing SET a = :a WHERE 1 = 0", 10).await;
         assert!(error(&r).contains(":A has no value"), "{r:?}");
         // The session is fine afterwards; sent as typed: no `sent`.
@@ -2607,7 +2781,7 @@ fn live_oracle_cancel_capability() {
     }
     block_on(async {
         let log = ActivityLog::default();
-        if jnana_db::control::ORACLE_BREAK_VERIFIED {
+        if jnana_db::control::oracle_break_trusted() {
             eprintln!("skipped: with the break verified, the break test covers this server");
             return;
         }
@@ -2669,33 +2843,193 @@ fn live_oracle_cancel_capability() {
         let _ = step("drained", done).await;
         let r = one(&conn, "SELECT 1 FROM DUAL", 10).await;
         assert_eq!(rows(&r).row_count(), 1, "usable after the drain");
+        // While rows are being fetched the loop stops itself, privilege or
+        // not: the cancel says so and isn't refused.
+        let sql = "SELECT level, RPAD('x', 200, 'x') FROM dual CONNECT BY level <= 20000000";
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let (handle, done) = conn.s1().start_streaming(sql, 20_000_000, RunRequest::default(), tx);
+        while let Some(ev) = step("first rows", rx.recv()).await {
+            if matches!(ev, StreamEvent::Rows { .. }) {
+                break;
+            }
+        }
+        step("cancel", handle.cancel()).await.unwrap_or_else(|e| panic!("cancel: {e:#}"));
+        let mut ended = None;
+        while let Some(ev) = step("the stream ends", rx.recv()).await {
+            if let StreamEvent::Done { summary, .. } = ev {
+                ended = Some(summary);
+            }
+        }
+        let _ = step("run done", done).await;
+        drop(handle);
+        let ended = ended.expect("a Done");
+        assert_eq!(ended.error_kind, Some(jnana_db::ErrorKind::Cancelled), "{:?}", ended.outcome);
         conn.close().await;
     });
 }
 
-/// Sets `ORACLE_BREAK_VERIFIED` in QA: a break interrupts a sleep and the
-/// session stays usable. Needs a build with the const set to true.
+/// The statement time limit of a user without ALTER SYSTEM
+/// (JNANA_ORACLE_NOPRIV="user/password", with CREATE TABLE): with a change
+/// open the connection is not closed, the limit is said, and an agent may
+/// not stop it; with none it closes, as it always did.
 #[test]
-fn oracle_break_interrupts_sleep_and_session_stays_usable() {
+fn live_oracle_time_limit_keeps_an_open_change() {
     if !enabled() || !oracle_up() {
         return;
     }
-    if !jnana_db::control::ORACLE_BREAK_VERIFIED {
-        eprintln!("skipped: set control::ORACLE_BREAK_VERIFIED = true to try the break path");
+    let Ok(nopriv) = std::env::var("JNANA_ORACLE_NOPRIV") else {
+        eprintln!("skipped: set JNANA_ORACLE_NOPRIV=user/password");
+        return;
+    };
+    block_on(async {
+        let (user, password) = nopriv.split_once('/').expect("user/password");
+        let mut p = profile(Engine::Oracle);
+        (p.user, p.password) = (user.into(), password.into());
+        p.statement_timeout = Some(Duration::from_secs(2));
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        scratch(&conn, Engine::Oracle, "jnana_tt_limit").await;
+        one(&conn, "INSERT INTO jnana_tt_limit (id, v) VALUES (3, 3)", 0).await;
+        let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 6), 10, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let words = conn.s1().past_limit().expect("said at the limit");
+        assert!(words.starts_with("The time limit of 2 s has passed.") && words.ends_with("undo your open change."), "{words}");
+        let agent = step("agent's stop", handle.cancel_by(jnana_db::CancelledBy::Agent("RaviBot".into()))).await;
+        assert_eq!(agent, Err(jnana_db::CancelError::PersonOnly(words.to_string())));
+        let r = step("it finishes", done).await.expect("ran").ran().expect("ran");
+        drop(handle);
+        assert!(!matches!(r[0].outcome, Outcome::Error(_)), "{r:?}");
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM jnana_tt_limit").await, "3", "the open change stays");
+        let t = conn.snapshot().txn.expect("the transaction stays");
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+        // Nothing open before it: the limit ends the wait and closes, also
+        // for a block, whose own work goes with it.
+        let started = Instant::now();
+        let r = one(&conn, &sleep_sql(Engine::Oracle, 6), 10).await;
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let said = format!("{:?}", r.outcome);
+        assert!(said.contains("The connection was closed. What this statement changed and had not committed is undone."), "{said}");
+        assert!(said.contains("The statement timeout of 2 s ran out."), "{said}");
+        conn.close().await;
+        let mut p = profile(Engine::Oracle);
+        (p.user, p.password) = (user.into(), password.into());
+        let conn = step("connect again", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE jnana_tt_limit").await;
+        conn.close().await;
+    });
+}
+
+/// The break's evidence: `JNANA_ORACLE_BREAK=1` turns it on for this run.
+/// Every one of the `oracle_break_*` tests must pass on every Oracle version
+/// and setup before `control::ORACLE_BREAK_VERIFIED` is set.
+fn break_on() -> bool {
+    if !enabled() || !oracle_up() {
+        return false;
+    }
+    if !jnana_db::control::oracle_break_trusted() {
+        eprintln!("skipped: set JNANA_ORACLE_BREAK=1 to try the break path");
+        return false;
+    }
+    true
+}
+
+/// Starts `sql`, breaks it after a second, and expects ORA-01013 within
+/// three seconds.
+async fn break_one(conn: &Connection, what: &str, sql: &str) {
+    let (handle, done) = conn.s1().start_script(sql, 1_000_000, RunRequest::default());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let started = Instant::now();
+    step("break", handle.cancel()).await.expect("break");
+    let r = step(what, done).await.expect("ran").ran().expect("ran");
+    assert!(started.elapsed() < Duration::from_secs(3), "{what}: {:?}", started.elapsed());
+    assert!(r.iter().any(|r| matches!(&r.outcome, Outcome::Error(e) if e.contains("ORA-01013"))), "{what}: {r:?}");
+}
+
+async fn still_usable(conn: &Connection, what: &str) {
+    for _ in 0..2 {
+        let r = one(conn, "SELECT 1 FROM DUAL", 10).await;
+        assert_eq!(rows(&r).row_count(), 1, "usable after {what}");
+    }
+}
+
+async fn break_connection() -> Arc<Connection> {
+    let conn = connected(Engine::Oracle).await;
+    assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::Break);
+    conn
+}
+
+#[test]
+fn oracle_break_interrupts_sleep_and_session_stays_usable() {
+    if !break_on() {
         return;
     }
     block_on(async {
-        let conn = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
-        assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::Break);
-        let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 30), 10, RunRequest::default());
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        let started = Instant::now();
-        step("break", handle.cancel()).await.expect("break");
-        let r = step("interrupted", done).await.expect("ran").ran().expect("ran");
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(error(&r[0]).contains("ORA-01013"), "{r:?}");
-        let r = one(&conn, "SELECT 1 FROM DUAL", 10).await;
-        assert_eq!(rows(&r).row_count(), 1, "usable after the break");
+        let conn = break_connection().await;
+        break_one(&conn, "a sleep", &sleep_sql(Engine::Oracle, 30)).await;
+        still_usable(&conn, "a sleep").await;
+        break_one(&conn, "a second sleep", &sleep_sql(Engine::Oracle, 30)).await;
+        still_usable(&conn, "two breaks in a row").await;
+        conn.close().await;
+    });
+}
+
+#[test]
+fn oracle_break_interrupts_a_lock_wait() {
+    if !break_on() {
+        return;
+    }
+    block_on(async {
+        let holder = connected(Engine::Oracle).await;
+        scratch(&holder, Engine::Oracle, "jnana_break_lock").await;
+        // Left uncommitted on purpose: the row stays locked.
+        let held = one(&holder, "UPDATE jnana_break_lock SET v = 10 WHERE id = 1", 0).await;
+        assert!(!matches!(held.outcome, Outcome::Error(_)), "{held:?}");
+        let conn = break_connection().await;
+        break_one(&conn, "a lock wait", "UPDATE jnana_break_lock SET v = 20 WHERE id = 1").await;
+        still_usable(&conn, "a lock wait").await;
+        conn.close().await;
+        holder.close().await;
+    });
+}
+
+#[test]
+fn oracle_break_interrupts_a_long_select_and_a_fetch() {
+    if !break_on() {
+        return;
+    }
+    block_on(async {
+        let conn = break_connection().await;
+        // Nothing comes back for minutes: broken before the first row.
+        break_one(
+            &conn,
+            "a long select",
+            "SELECT COUNT(*) FROM all_objects a, all_objects b, all_objects c",
+        )
+        .await;
+        still_usable(&conn, "a long select").await;
+        // Rows stream for long: broken between and during fetches.
+        break_one(&conn, "a fetch", "SELECT LEVEL, RPAD('x', 4000, 'x') FROM dual CONNECT BY LEVEL <= 1000000").await;
+        still_usable(&conn, "a fetch").await;
+        conn.close().await;
+    });
+}
+
+/// A break that reaches the server after the statement's answer must not
+/// fail the next statement. The delays straddle the answer of a one second
+/// sleep.
+#[test]
+fn oracle_break_after_the_answer_leaves_the_next_statement_alone() {
+    if !break_on() {
+        return;
+    }
+    block_on(async {
+        let conn = break_connection().await;
+        for delay in [900, 990, 1000, 1005, 1010, 1020, 1050] {
+            let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 1), 10, RunRequest::default());
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let _ = step("late break", handle.cancel()).await;
+            let _ = step("answered", done).await;
+            still_usable(&conn, &format!("a break after {delay} ms")).await;
+        }
         conn.close().await;
     });
 }
@@ -3135,7 +3469,7 @@ async fn type_decoding(engine: Engine, bad: &mut Vec<String>) {
                 "SELECT NULL AS n, CAST('12345678901234567890.123456789' AS DECIMAL(38,9)) AS big, -0.5 AS neg, \
                  CAST('2026-12-04 18:31:49.407978' AS DATETIME(6)) AS dt, DATE '1000-01-01' AS d, '{UNICODE}' AS u, \
                  X'DEADBEEF' AS b, TRUE AS t, JSON_ARRAY(1, 2) AS j, CAST(18446744073709551615 AS UNSIGNED) AS bigu, \
-                 TIME '-838:59:59' AS tm, '' AS empty, CAST(-128 AS SIGNED) AS neg_int, X'41' AS b_text"
+                 TIME '-838:59:59' AS tm, '' AS blank, CAST(-128 AS SIGNED) AS neg_int, X'41' AS b_text"
             );
             cells_are(&conn, what, &sql, &[
                 ("n", None),
@@ -3149,7 +3483,7 @@ async fn type_decoding(engine: Engine, bad: &mut Vec<String>) {
                 ("j", Some("[1, 2]")),
                 ("bigu", Some("18446744073709551615")),
                 ("tm", Some("-838:59:59")),
-                ("empty", Some("")),
+                ("blank", Some("")),
                 ("neg_int", Some("-128")),
                 // Binary whose bytes happen to be text is still binary.
                 ("b_text", Some("0x41")),
@@ -3175,9 +3509,10 @@ async fn type_decoding(engine: Engine, bad: &mut Vec<String>) {
                 // `-.5` / `1.0E+25`).
                 ("neg", Some("-0.5")),
                 ("huge", Some("10000000000000000000000000")),
-                ("ts", Some("2026-12-04 18:31:49.407978")),
-                ("tz", Some("2026-12-04 18:31:49.407978 +05:30")),
-                ("tz_west", Some("2026-12-31 23:30:00.000000 -03:00")),
+                // A literal is TIMESTAMP(9): all nine digits, as SQL*Plus.
+                ("ts", Some("2026-12-04 18:31:49.407978000")),
+                ("tz", Some("2026-12-04 18:31:49.407978000 +05:30")),
+                ("tz_west", Some("2026-12-31 23:30:00.000000000 -03:00")),
                 ("d", Some("2026-12-04 00:00:00")),
                 ("u", Some(UNICODE)),
                 ("b", Some("DEADBEEF")),
@@ -3332,6 +3667,55 @@ fn live_cancel_mid_stream() {
         if oracle_up() {
             cancel_mid_stream(Engine::Oracle).await;
         }
+    });
+}
+
+/// A Cancel while the rows' reader holds back, so that no fetch is on the
+/// server (where behind a dispatcher nothing can cancel either): the fetch
+/// loop stops itself. The run ends cancelled with the rows that came, and the
+/// session and its open change stay.
+#[test]
+fn live_oracle_cancel_while_the_reader_holds_back() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
+        scratch(&conn, Engine::Oracle, "jnana_tt_held").await;
+        let insert = "INSERT INTO jnana_tt_held (id, v) VALUES (3, 3)";
+        step(insert, conn.run_script(insert, 0, RunRequest::default())).await.ran().expect("ran");
+        let sql = "SELECT level, RPAD('x', 200, 'x') FROM dual CONNECT BY level <= 20000000";
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (handle, done) = conn.s1().start_streaming(sql, 20_000_000, RunRequest::default(), tx);
+        while let Some(ev) = step("first rows", rx.recv()).await {
+            if matches!(ev, StreamEvent::Rows { .. }) {
+                break;
+            }
+        }
+        // Nothing is read: the loop waits to hand its rows on.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        step("cancel", handle.cancel()).await.unwrap_or_else(|e| panic!("cancel failed: {e:#}"));
+        let mut ended = None;
+        while let Some(ev) = step("the stream ends", rx.recv()).await {
+            if let StreamEvent::Done { summary, .. } = ev {
+                ended = Some(summary);
+            }
+        }
+        let _ = step("run done", done).await;
+        drop(handle);
+        let ended = ended.expect("a Done");
+        // Jnana's own cancel, typed and in its own words: no server's error.
+        assert_eq!(ended.error_kind, Some(jnana_db::ErrorKind::Cancelled), "{:?}", ended.outcome);
+        assert!(
+            matches!(&ended.outcome, StreamOutcome::Error(e) if e.starts_with("Cancelled after ") && e.ends_with("The server had nothing running.") && !e.contains("ORA-")),
+            "{:?}",
+            ended.outcome
+        );
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM jnana_tt_held").await, "3", "the open change stays");
+        let t = conn.snapshot().txn.expect("the transaction stays");
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+        apply(&conn, "DROP TABLE jnana_tt_held").await;
+        conn.close().await;
     });
 }
 
@@ -4342,9 +4726,9 @@ fn live_oracle_values_not_decoded_say_so() {
             text_rows(rows(&r)),
             [
                 vec![
-                    Some("<undecodable JNANA_PT>"),
-                    Some("<undecodable JNANA_NUMS>"),
-                    Some("<undecodable XMLTYPE>"),
+                    Some(jnana_db::undecodable("JNANA_PT").as_str()),
+                    Some(jnana_db::undecodable("JNANA_NUMS").as_str()),
+                    Some(jnana_db::undecodable("XMLTYPE").as_str()),
                     Some("BFILENAME('DATA_PUMP_DIR', 'a.txt')"),
                     Some("[1.5,-2,0]"),
                 ],

@@ -221,9 +221,37 @@ pub(crate) fn text_rule(rule: &str) -> Option<String> {
 /// `has_identity`: 12c's `IDENTITY_COLUMN`.
 ///
 /// Columns: owner, table, then those of `OraMeta::read_columns`.
-pub(crate) fn ora_all_columns_sql(schema: Option<&str>, has_default_vc: bool, has_identity: bool) -> (String, Vec<String>) {
+pub(crate) fn ora_all_columns_sql(
+    schema: Option<&str>,
+    has_default_vc: bool,
+    has_identity: bool,
+    own: bool,
+) -> (String, Vec<String>) {
     let default_column = if has_default_vc { "c.data_default_vc" } else { "NULL" };
     let identity_column = if has_identity { "c.identity_column" } else { "NULL" };
+    // The signed-in user's own schema, from the `USER_` views: no privilege
+    // check per object, and no join to `ALL_USERS`.
+    if let Some(owner) = schema.filter(|_| own) {
+        let sql = format!(
+            "WITH keys AS (SELECT /*+ MATERIALIZE */ kc.table_name, kc.column_name,
+         MAX(CASE WHEN k.constraint_type = 'P' THEN 'Y' END) pk,
+         MAX(CASE WHEN k.constraint_type = 'R' THEN 'Y' END) fk
+  FROM user_constraints k
+  JOIN user_cons_columns kc
+    ON kc.constraint_name = k.constraint_name AND kc.table_name = k.table_name
+  WHERE k.constraint_type IN ('P', 'R')
+  GROUP BY kc.table_name, kc.column_name)
+SELECT :1, c.table_name, c.column_name,
+       c.data_type, c.char_length, c.char_used, c.data_length, c.data_precision, c.data_scale,
+       c.nullable, keys.pk, {default_column}, c.default_length, keys.fk, {identity_column},
+       c.virtual_column
+FROM user_tab_cols c
+LEFT JOIN keys ON keys.table_name = c.table_name AND keys.column_name = c.column_name
+WHERE c.user_generated = 'YES' AND c.table_name NOT LIKE 'BIN$%'
+ORDER BY c.table_name, c.column_id"
+        );
+        return (sql, vec![owner.to_string()]);
+    }
     let (key_owner, col_owner, binds) = match schema {
         Some(s) => ("\n    AND k.owner = :1", "\n  AND c.owner = :2", vec![s.to_string(), s.to_string()]),
         None => ("", "", Vec::new()),
@@ -354,11 +382,14 @@ mod tests {
         assert!(my_foreign_keys_sql(Some("shop")).contains("AND k.TABLE_SCHEMA = 'shop'"));
         assert!(my_foreign_keys_sql(None).trim_end().ends_with("k.ORDINAL_POSITION"));
 
-        let (sql, binds) = ora_all_columns_sql(Some("JNANA"), true, true);
+        let (sql, binds) = ora_all_columns_sql(Some("JNANA"), true, true, true);
+        assert_eq!(binds, ["JNANA"]);
+        assert!(sql.contains("FROM user_tab_cols c") && !sql.contains("all_"), "{sql}");
+        let (sql, binds) = ora_all_columns_sql(Some("JNANA"), true, true, false);
         assert_eq!(binds, ["JNANA", "JNANA"]);
         assert!(sql.contains("k.owner = :1") && sql.contains("c.owner = :2") && sql.contains("c.data_default_vc"), "{sql}");
         assert!(sql.contains("c.virtual_column") && sql.contains("c.user_generated = 'YES'"), "{sql}");
-        let (sql, binds) = ora_all_columns_sql(None, false, false);
+        let (sql, binds) = ora_all_columns_sql(None, false, false, false);
         assert!(binds.is_empty() && !sql.contains(":1") && !sql.contains("data_default_vc") && !sql.contains("identity_column"));
         assert!(sql.contains("oracle_maintained = 'N'"));
         let (sql, binds) = ora_foreign_keys_sql(Some("JNANA"));

@@ -14,8 +14,9 @@
 //! | Left but holding | ring | warning |
 
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{ActiveTheme as _, h_flex};
-use gpui_kit::{AnyElement, App, ClickEvent, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, rems};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::{AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, rems};
 
 /// Release's one icon, everywhere it appears (hold line, confirmation, ⋯
 /// menu): Unplug, the opposite of the rail's Plug (Connections). Through
@@ -39,6 +40,8 @@ pub enum AgentTone {
     Idle,
     /// Its client left; it still holds the connection until its grace ends.
     Left,
+    /// What it just did didn't all succeed: never drawn as a success.
+    Trouble,
 }
 
 impl AgentTone {
@@ -51,6 +54,7 @@ impl AgentTone {
             AgentTone::Waiting => (theme.warning, false),
             AgentTone::Idle => (theme.muted_foreground, true),
             AgentTone::Left => (theme.warning, true),
+            AgentTone::Trouble => (theme.warning, false),
         }
     }
 }
@@ -69,6 +73,15 @@ pub fn agent_dot(tone: AgentTone, size: f32, cx: &App) -> AnyElement {
     match tone {
         AgentTone::Working => return crate::StateMark::new(crate::MarkKind::Running).tight().into_any_element(),
         AgentTone::Waiting => return crate::StateMark::new(crate::MarkKind::Waiting).tight().into_any_element(),
+        // Its own icon, so it never reads as the success dot.
+        AgentTone::Trouble => {
+            return div()
+                .id("agent-trouble")
+                .test_support()
+                .flex_none()
+                .child(Icon::new(crate::AppIcon::Warning).xsmall().text_color(cx.theme().warning))
+                .into_any_element();
+        }
         _ => {}
     }
     let (color, ring) = tone.dot(cx);
@@ -86,7 +99,7 @@ pub fn agent_chip(chip: &AgentChip, cx: &App) -> AnyElement {
         .px_2()
         .gap(rems(0.375))
         .rounded(theme.radius)
-        .bg(theme.primary.opacity(0.12))
+        .bg(if chip.tone == AgentTone::Trouble { theme.warning.opacity(0.14) } else { theme.primary.opacity(0.12) })
         .text_xs()
         .text_color(theme.foreground)
         .whitespace_nowrap()
@@ -111,6 +124,17 @@ pub fn release_tooltip(connection: &str, agent: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+
+    #[gpui_kit::test]
+    fn a_troubled_chip_carries_the_warning_and_no_success_dot(cx: &mut TestAppContext) {
+        let window = crate::system::harness::mount(cx, |_, cx| {
+            super::agent_chip(&super::AgentChip { tone: super::AgentTone::Trouble, text: "Code run c1 completed with errors".into() }, cx)
+        });
+        crate::system::harness::look(cx, window, |window, _| assert!(window.try_find("agent-trouble").is_some()));
+    }
+
     #[test]
     fn the_tooltip_names_the_connection_and_agent() {
         assert_eq!(super::release_tooltip("Local Postgres", "Claude Code"), "Release Local Postgres from Claude Code");

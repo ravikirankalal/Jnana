@@ -740,6 +740,13 @@ async fn new_not_null(engine: Engine) {
     d.set_column_name(added, &n(engine, "note"));
     d.set_column_type(added, if engine == Engine::Oracle { "VARCHAR2(10)" } else { "varchar(10)" });
     d.set_nullable(added, false);
+    // MySQL under NO_ZERO_DATE (8's default) refuses a date it would have to
+    // make up; MariaDB, and MySQL without that mode, fill a zero date in.
+    let zero_date_refused = engine == Engine::MySql && {
+        let version = value(&session, "SELECT VERSION()").await.to_ascii_lowercase();
+        let mode = value(&session, "SELECT @@sql_mode").await;
+        !version.contains("mariadb") && mode.split(',').any(|m| m == "NO_ZERO_DATE" || m == "TRADITIONAL")
+    };
     if engine == Engine::MySql {
         // A date has no value of its own: does strict mode refuse it?
         let day = d.add_column();
@@ -750,8 +757,13 @@ async fn new_not_null(engine: Engine) {
     let check = d.checks().into_iter().find(|c| matches!(c.what, jnana_db::CheckWhat::NewNotNull { .. })).expect("a check");
     let answer = step("the check", conn.draft_check(&check, MetaRequest::now(None))).await.expect("an answer");
     assert_eq!(*answer, jnana_db::CheckAnswer::Count(1), "{engine:?}");
+    if zero_date_refused {
+        // Said before it is sent.
+        let day = jnana_db::CheckWhat::NewNotNull { column: "day".into(), refused: true };
+        assert!(d.checks().iter().any(|c| c.what == day), "{:?}", d.checks());
+    }
     let report = apply(&conn, &session, &d).await;
-    if engine == Engine::MySql {
+    if engine == Engine::MySql && !zero_date_refused {
         assert_eq!(report.outcome, ApplyOutcome::Applied, "{report:?}");
         assert_eq!(value(&session, "SELECT note FROM jnana_alter_q").await, "");
         assert_eq!(value(&session, "SELECT CAST(day AS CHAR) FROM jnana_alter_q").await, "0000-00-00");
@@ -767,6 +779,12 @@ fn live_mariadb_says_an_index_on_a_prefix() {
 
 async fn prefix_index(engine: Engine) {
     let (conn, session) = open(engine).await;
+    // MariaDB alone shortens an index to a prefix; MySQL refuses it.
+    let version = value(&session, "SELECT VERSION()").await;
+    if !version.to_ascii_lowercase().contains("mariadb") {
+        eprintln!("skipped: only MariaDB shortens an index to a prefix, and this server is MySQL {version}.");
+        return;
+    }
     made(
         &session,
         "DROP TABLE IF EXISTS jnana_alter_p",

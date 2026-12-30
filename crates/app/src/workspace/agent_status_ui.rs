@@ -193,7 +193,10 @@ impl Workspace {
         // An agent terminal there with a live session of its own is
         // connected, whatever the shared connection says.
         let terminal_live = self.terminals_of(connection).iter().any(|t| t.read(cx).agent().is_some() && t.read(cx).session().is_some() && !t.read(cx).session_lost());
-        let st = if terminal_live { st } else { not_connected_status(st, &facts.agent, &name, &self.connection_state(connection, cx)) };
+        // A silent tunnel is said over that too: its terminals go through it.
+        let state = self.connection_state(connection, cx);
+        let silent = state == jnana_ui::status::ConnState::NotAnswering;
+        let st = if terminal_live && !silent { st } else { not_connected_status(st, &facts.agent, &name, &state) };
         let hold_view = hold.map(|h| {
             // "Terminal 2", not "Claude Code · Terminal 2" (QA D4).
             let terminals: Vec<String> = h.terminals.iter().map(|t| crate::agent_log::tab_label(t.read(cx).title().as_ref(), &h.agent)).collect();
@@ -223,7 +226,7 @@ impl Workspace {
                 confirm.push((format!("The open transaction stays open, now yours: Commit or Roll back it in {at}."), true));
             }
             for what in &asks {
-                confirm.push((format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent), true));
+                confirm.push((format!("{} is cancelled; {} is told it didn’t run.", capital(what), h.agent), true));
             }
             for running in running_things(&h, cx) {
                 confirm.push((running, true));
@@ -608,8 +611,11 @@ impl Workspace {
         } else {
             None
         };
+        // In trouble the title is the whole sentence, in the warning tone.
+        let trouble = quiet.is_none() && st.tone == Some(AgentTone::Trouble);
         let (title_text, word) = match &quiet {
             Some((title, _)) => (title.clone(), String::new()),
+            None if trouble => (st.title.clone(), String::new()),
             None => (agent.to_string(), word),
         };
         let st = if quiet.is_some() { Status { tone: None, ..st } } else { st };
@@ -626,6 +632,7 @@ impl Workspace {
             Some(AgentTone::Active) => Some(StatusDot::new(Tone::Success).into_any_element()),
             Some(AgentTone::Waiting) => Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).tight().into_any_element()),
             Some(AgentTone::Idle | AgentTone::Left) => Some(StatusDot::new(Tone::Muted).ring().into_any_element()),
+            Some(AgentTone::Trouble) => Some(StatusDot::new(Tone::Warning).into_any_element()),
             None => None,
         };
         let word_ink = match st.tone {
@@ -659,19 +666,27 @@ impl Workspace {
             .test_support()
             .aria_label(if word.is_empty() { title_text.clone() } else { format!("{title_text}, {word}") })
             .w_full()
-            .h_8()
+            .min_h_8()
             .pl_3()
             .pr(rems(0.375))
             .gap_2()
             .items_center()
             .child(div().flex_none().child(mark))
-            .child(div().flex_none().text_size(rems(14. / 15.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme.foreground).child(title_text.clone()))
+            .child(
+                div()
+                    // The sentence wraps in a narrow panel; a name never does.
+                    .map(|d| if trouble { d.flex_1().min_w_0() } else { d.flex_none() })
+                    .text_size(rems(14. / 15.))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(if trouble { theme.warning } else { theme.foreground })
+                    .child(title_text.clone()),
+            )
             .child(
                 h_flex()
                     .id("agent-status-word")
                     .test_support()
                     .aria_label(word.clone())
-                    .flex_1()
+                    .map(|d| if trouble { d.flex_none() } else { d.flex_1() })
                     .min_w_0()
                     .gap_1()
                     .items_center()
@@ -859,6 +874,7 @@ fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
         Some(AgentTone::Active) => (Tone::Success, false),
         Some(AgentTone::Waiting) => (Tone::Warning, false),
         Some(AgentTone::Left) => (Tone::Warning, true),
+        Some(AgentTone::Trouble) => (Tone::Warning, false),
         Some(AgentTone::Idle) | None => (Tone::Muted, true),
     }
 }
@@ -874,6 +890,15 @@ fn not_connected_status(mut st: Status, agent: &str, connection: &str, state: &j
         return st;
     }
     let word = state.word().label().to_string();
+    // A silent tunnel: the agent is connected, and the server isn't answering.
+    if *state == ConnState::NotAnswering {
+        st.tone = Some(AgentTone::Trouble);
+        st.title = format!("{agent}: {connection} isn’t answering");
+        st.detail = format!("{connection}: {word}");
+        st.chip = Some(jnana_ui::AgentChip { tone: AgentTone::Trouble, text: "Not answering".into() });
+        st.pill = st.title.clone();
+        return st;
+    }
     st.tone = Some(AgentTone::Idle);
     st.title = format!("{agent} · not connected");
     st.detail = format!("{connection}: {word}");
@@ -891,6 +916,7 @@ fn status_word(tone: Option<AgentTone>, frees: Option<String>, released: Option<
         Some(AgentTone::Active) => "Active".into(),
         Some(AgentTone::Waiting) => "Waiting for you".into(),
         Some(AgentTone::Idle) => "Idle".into(),
+        Some(AgentTone::Trouble) => "Needs a look".into(),
         Some(AgentTone::Left) => match frees {
             Some(at) => format!("Left · frees at {at}"),
             None => "Left".into(),

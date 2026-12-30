@@ -22,7 +22,7 @@ fn run(ui: &Ui, cx: &mut TestAppContext, command: ShellCommand) {
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(command, window, cx)));
 }
 
-/// What "Open schema" in the Database panel and the palette's table row send.
+/// What "Show schema" in the Database panel and the palette's table row send.
 fn open_schema(ui: &Ui, cx: &mut TestAppContext, name: &str) {
     let intent = Intent::OpenSchema { connection: profile().id, schema: "public".into(), name: name.to_string().into() };
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx)));
@@ -266,7 +266,7 @@ fn a_tables_row_in_the_palette_opens_its_schema(cx: &mut TestAppContext) {
     ui.type_text(cx, "#orders");
     ui.press(cx, "secondary-k");
     assert!(ui.look(cx, |w, _| has_visible_label(w, "Actions for orders")), "the table's row, with its actions");
-    ui.click_label(cx, "Open schema");
+    ui.click_label(cx, "Show schema");
     assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"));
 }
 
@@ -447,7 +447,7 @@ fn filter_the_panel(ui: &Ui, cx: &mut TestAppContext) {
 fn opened_from_the_panels_menu_the_map_has_the_keyboard(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let fake = shop(&ui, cx);
-    from_the_panel(&ui, cx, "Open schema");
+    from_the_panel(&ui, cx, "Show schema");
     the_keys_reach_the_map(&ui, cx, &fake);
 }
 
@@ -456,7 +456,7 @@ fn opened_from_the_panels_menu_after_its_filter_the_map_has_the_keyboard(cx: &mu
     let ui = boot(cx);
     let fake = shop(&ui, cx);
     filter_the_panel(&ui, cx);
-    from_the_panel(&ui, cx, "Open schema");
+    from_the_panel(&ui, cx, "Show schema");
     the_keys_reach_the_map(&ui, cx, &fake);
 }
 
@@ -510,7 +510,7 @@ fn opened_from_a_tables_row_in_the_palette_the_map_has_the_keyboard(cx: &mut Tes
     ui.press(cx, "secondary-k");
     ui.type_text(cx, "#orders");
     ui.press(cx, "secondary-k");
-    ui.click_label(cx, "Open schema");
+    ui.click_label(cx, "Show schema");
     the_keys_reach_the_map(&ui, cx, &fake);
 }
 
@@ -547,7 +547,7 @@ fn a_table_or_a_query_opened_from_the_panel_has_the_keyboard(cx: &mut TestAppCon
     let ui = boot(cx);
     let _fake = shop(&ui, cx);
     filter_the_panel(&ui, cx);
-    from_the_panel(&ui, cx, "Preview rows");
+    from_the_panel(&ui, cx, "Show rows");
     let rows = ui.front(cx);
     assert!(ui.look(cx, |window, cx| rows.focus_handle(cx).contains_focused(window, cx)), "the table tab");
 

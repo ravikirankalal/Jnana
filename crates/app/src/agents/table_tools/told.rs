@@ -30,7 +30,7 @@ pub(super) fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize,
                 let rows: Vec<Vec<Option<String>>> = r.rows.into_iter().skip(offset).collect();
                 let pending_rows: Vec<bool> = r.pending.into_iter().skip(offset).collect();
                 let mut out = json!({
-                    "sql": c.table_sql(),
+                    "sql": c.table_sql(cx),
                     "columns": r.columns,
                     "types": r.types,
                     "keys": r.keys,
@@ -107,6 +107,7 @@ pub(super) fn pending_json(changes: &[PendingChange], me: &str) -> Value {
                     PendingState::Ran => "ran",
                     PendingState::Running => "running",
                     PendingState::NotRun => "not_run",
+                    PendingState::Unknown => "unknown",
                 },
             });
             if let Some(id) = p.new_row {

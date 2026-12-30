@@ -5,6 +5,7 @@
 //!
 //! Single responsibility: the block as data (its lines, marks, agent facts,
 //! copy formats, paging, run timing). Children own one concept each:
+//! - `shared`: a block's lines and rows, shared by its copies (`Shared`);
 //! - `table`: a result as text cells and its copy formats (`Table`,
 //!   `CopyFormat`, `CopyPart`);
 //! - `transaction`: a transaction as its blocks show it (span, rails, margin
@@ -158,6 +159,8 @@ pub enum SpanKind {
     Other,
 }
 
+mod shared;
+pub use shared::Shared;
 mod table;
 pub use table::{CopyFormat, CopyPart, Table};
 
@@ -173,7 +176,7 @@ pub struct Block {
     /// What was typed.
     pub input: String,
     pub mark: Mark,
-    pub lines: Vec<Line>,
+    pub lines: Shared<Vec<Line>>,
     /// The last result, for its grid and Copy result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<Table>,
@@ -723,9 +726,12 @@ impl Block {
         self.txn_end.as_ref().map(TxnEnd::line)
     }
 
-    /// Whether one of the block's statements writes (`engine`'s rules).
+    /// Whether one of the block's statements writes (`engine`'s rules). A
+    /// misspelled verb (`SELEC`) is no write: no server runs it, and Jnana
+    /// sends it guarded as a read ([`jnana_db::gate::guard_class`]).
     pub fn writes(&self, engine: jnana_db::Engine) -> bool {
-        self.statements.iter().any(|s| jnana_db::safety::is_write(s, engine))
+        use jnana_db::StatementClass as Class;
+        self.statements.iter().any(|s| jnana_db::safety::is_write(s, engine) && jnana_db::gate::guard_class(s, Class::Write) != Class::Read)
     }
 }
 
@@ -805,14 +811,50 @@ fn is_footer(text: &str) -> bool {
     (t.starts_with('(') && t.ends_with(')') && t.contains("row")) || t.contains(" in set") || t.ends_with("selected.")
 }
 
+const ROWS_GONE: &str = "The rows of older results are gone to save memory. Run it again to see them.";
+
+/// The lines a `\watch` keeps: its latest rounds.
+pub(crate) const WATCH_LINES: usize = 4_000;
+const WATCH_CUT: &str = "Earlier rounds of this \\watch are not kept: only the latest lines are shown.";
+
 impl Block {
+    /// Lets the result's rows go (the grid's and the printed ones) and says
+    /// so: the messages and what the server answered stay. Copy then gives
+    /// what is left, that line with it.
+    pub(crate) fn drop_rows(&mut self) {
+        if self.table.as_ref().is_none_or(|t| t.rows.is_empty()) {
+            return;
+        }
+        self.table = None;
+        self.show_as = ShowAs::Table;
+        self.lines.retain(|l| {
+            let text = l.text.trim();
+            l.kind != LineKind::Out || l.look == Look::ServerOutput || is_footer(text) || ["INSERT ", "UPDATE ", "DELETE "].iter().any(|tag| text.starts_with(tag))
+        });
+        self.lines.insert(0, Line::muted(ROWS_GONE));
+    }
+
+    /// Keeps the last `keep` lines, and says so when any went; the sent
+    /// statements are cut the same way.
+    pub(crate) fn keep_last_lines(&mut self, keep: usize) {
+        let extra = self.statements.len().saturating_sub(keep);
+        self.statements.drain(..extra);
+        if self.lines.len() <= keep {
+            return;
+        }
+        let cut = self.lines.len() - keep;
+        let lines: &mut Vec<Line> = &mut self.lines;
+        lines.drain(..cut);
+        lines.insert(0, Line::muted(WATCH_CUT));
+    }
+
     pub fn new(id: u64, prompt: String, input: String) -> Self {
         Self {
             id,
             prompt,
             input,
             mark: Mark::Running,
-            lines: Vec::new(),
+            lines: Default::default(),
             table: None,
             statements: Vec::new(),
             elapsed: Duration::ZERO,

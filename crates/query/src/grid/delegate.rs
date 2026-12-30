@@ -133,11 +133,9 @@ impl TableDelegate for ResultsGrid {
         self.refresh_find();
     }
 
-    fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
+    fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
         let Some(c) = self.data_col(col_ix) else { return };
-        self.sort = (sort != ColumnSort::Default).then_some((c, sort));
-        self.apply_sort(c, sort);
-        self.refresh_find();
+        self.choose_sort(c, sort, cx);
     }
 
     fn fit_column(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<Pixels> {
@@ -258,6 +256,10 @@ impl TableDelegate for ResultsGrid {
                 )
         });
         let held = self.menu_focus.clone();
+        // ⇧F10 on the header (a mark of it focused) opens its menu; the
+        // selected cell's column records its place for the cell's.
+        let at = jnana_ui::ItemAnchor::default();
+        let column = (self.key_col.clone(), self.key_cell.and_then(|(_, col)| self.data_col(col)) == Some(c));
         let words = div()
             .id(("column-name", c))
             .test_support()
@@ -273,7 +275,7 @@ impl TableDelegate for ResultsGrid {
             true => this.justify_end().children(sort_icon).children(pin_button).child(words),
             false => this.child(words).children(sort_icon).children(pin_button),
         });
-        v_flex()
+        let title = v_flex()
             .id(("sort-header", c))
             .test_support()
             .group(group)
@@ -282,14 +284,22 @@ impl TableDelegate for ResultsGrid {
             .w_full()
             .min_w_0()
             .when(col.kind.right_aligned(), |this| this.items_end())
+            .on_action({
+                let at = at.clone();
+                move |_: &jnana_ui::actions::OpenContextMenu, window, cx| {
+                    at.open_menu(window, cx);
+                }
+            })
             .on_click(cx.listener(move |table, _, window, cx| {
                 let handled = table.delegate().request(GridRequest::CycleSort(c), window, cx);
                 if !handled {
-                    table.delegate_mut().cycle_sort(c);
+                    table.delegate_mut().cycle_sort_in(c, cx);
                 }
                 cx.notify();
             }))
             .when(live && !show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
+            ;
+        column.0.mark(at.mark(title, true), column.1)
             // Kept while plain too: a right-click must open it the first time.
             .context_menu(move |menu, _, cx| {
                 *held.borrow_mut() = Some(menu.focus_handle(cx));
@@ -430,12 +440,12 @@ impl TableDelegate for ResultsGrid {
         let new_look = row_mark.and_then(|m| m.insert).filter(|_| self.is_given(r, c)).and_then(|state| match state {
             RowState::Ran => None,
             RowState::OnItsWay => Some(EditLook::OnItsWay),
-            RowState::NotRun => Some(EditLook::NotRun),
+            RowState::NotRun | RowState::Unknown => Some(EditLook::NotRun),
             RowState::Refused => Some(EditLook::Refused),
         });
         // A new row's value its column can't take, before anything is sent.
         let unfit = self.is_new(r)
-            && row_mark.is_none_or(|m| matches!(m.insert, None | Some(RowState::NotRun)))
+            && row_mark.is_none_or(|m| matches!(m.insert, None | Some(RowState::NotRun | RowState::Unknown)))
             && self.is_given(r, c)
             && self.misfit(c, self.cell(r, c)).is_some();
         // A deleted row's values are struck, whatever was open over them.
@@ -537,7 +547,9 @@ impl TableDelegate for ResultsGrid {
         // A grouped view: double-clicking a group shows its rows (Q22-4).
         let group = self.marks.as_ref().and_then(|m| m.group).zip(data_row);
         let compact = self.row_size() == COMPACT_ROW;
-        div()
+        // The selected cell's row records its place, for its menu.
+        let (anchor, current) = (self.key_row.clone(), self.key_cell.is_some_and(|(row, _)| row == row_ix));
+        let line = div()
             .id(("row", row_ix))
             // The kit's custom size sets no text size of its own.
             .when(compact, |this| this.text_xs())
@@ -566,7 +578,8 @@ impl TableDelegate for ResultsGrid {
                 let toggle = e.modifiers.secondary(cx);
                 table.delegate_mut().click_row(row_ix, e.modifiers.shift, toggle);
                 cx.notify();
-            }))
+            }));
+        anchor.mark(line, current)
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
@@ -577,6 +590,8 @@ impl TableDelegate for ResultsGrid {
                 RowMark { delete: Some(RowState::Ran), .. } => Some("deleted, not committed"),
                 RowMark { delete: Some(RowState::OnItsWay), .. } => Some("delete on its way"),
                 RowMark { delete: Some(RowState::NotRun | RowState::Refused), .. } => Some("delete not run"),
+                RowMark { delete: Some(RowState::Unknown), .. } => Some("delete may or may not have committed"),
+                RowMark { insert: Some(RowState::Unknown), .. } => Some("new, may or may not have committed"),
                 RowMark { insert: Some(RowState::Ran), .. } => Some("new, not committed"),
                 _ if self.is_new(r) => Some("new, not run"),
                 _ => None,
@@ -606,6 +621,7 @@ impl TableDelegate for ResultsGrid {
                 let state = self.data_row(row_ix).and_then(|r| match self.mark(r, c) {
                     Some(mark) => Some(match mark.look {
                         EditLook::OnItsWay => "on its way",
+                        EditLook::NotRun if mark.unknown => "may or may not have committed",
                         EditLook::NotRun => "not run",
                         // A value the column can't take was never sent.
                         EditLook::Refused if mark.typed.as_ref().is_some_and(|v| self.misfit(c, v.as_deref()).is_some()) => "can’t be sent",
@@ -623,8 +639,19 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
-        self.data_col(col_ix).and_then(|c| self.shown_value(row_ix, c)).unwrap_or_default()
+        self.data_col(col_ix).and_then(|c| self.shown_value(row_ix, c)).map(|v| jnana_db::stand_in_words(&v).to_string()).unwrap_or_default()
     }
 
-    fn visible_rows_changed(&mut self, _: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {}
+    fn visible_rows_changed(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        // A row scrolled out of sight has no place to open a menu at.
+        if self.key_cell.is_some_and(|(row, _)| !range.contains(&row)) {
+            self.key_row.clear();
+        }
+    }
+
+    fn visible_columns_changed(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        if self.key_cell.is_some_and(|(_, col)| !range.contains(&col)) {
+            self.key_col.clear();
+        }
+    }
 }

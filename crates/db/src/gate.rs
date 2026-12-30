@@ -93,12 +93,14 @@ pub struct GateState {
     /// statement that commits by itself asks first while one is open, as
     /// it would commit them ([`implicit_commit_question`]).
     pub open: Option<(usize, bool)>,
+    /// How the server reads the session's text, when it has said.
+    pub settings: Option<crate::sql::ServerSettings>,
 }
 
 impl GateState {
     /// No transaction open.
     pub fn idle(epoch: Epoch) -> Self {
-        GateState { epoch, txn: None, open: None }
+        GateState { epoch, txn: None, open: None, settings: None }
     }
 }
 
@@ -109,6 +111,9 @@ impl GateState {
 /// open (the client's own copy then: "commits at once on X").
 pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Option<String> {
     let (writes, uncounted) = open?;
+    if leaves_transaction_open(verb) {
+        return Some(format!("{verb} takes effect at once and can’t be rolled back; the open transaction stays open."));
+    }
     let what = if uncounted {
         "writes not counted".to_string()
     } else {
@@ -465,7 +470,7 @@ pub fn evaluate(
     for stmt in statements {
         if source == Source::Typed
             && prefs.confirm_unbounded_writes
-            && let Some((verb, table)) = unbounded_write_on(stmt, engine)
+            && let Some((verb, table)) = unbounded_write_in(stmt, engine, state.settings)
         {
             add(Reason::UnboundedWrite { verb, table });
         }
@@ -544,10 +549,21 @@ pub fn refusal_for(
 /// `CREATE INDEX CONCURRENTLY`, `CREATE DATABASE`…).
 pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
     if safety::implicit_commit(stmt, engine) {
-        Some(implicit_commit_verb(stmt))
+        let run = match engine {
+            Engine::MySql => crate::engine::mysql::dialect::run_by(stmt).unwrap_or(stmt),
+            _ => stmt,
+        };
+        Some(implicit_commit_verb(run))
     } else {
-        safety::outside_transaction_verb(stmt, engine)
+        safety::outside_transaction_verb(stmt, engine).or_else(|| engine.dialect().at_once_verb(stmt))
     }
+}
+
+/// Whether `verb` (of [`takes_effect_at_once`]) takes effect with no
+/// transaction of its own and commits none: the words say "takes effect at
+/// once", not that it commits.
+pub fn leaves_transaction_open(verb: &str) -> bool {
+    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART")
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
@@ -588,6 +604,11 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
     if safety::outside_transaction_verb(stmt, engine).is_some() {
         return Guard::None;
     }
+    // Neither a BEGIN before it nor a ROLLBACK after it: both empty what it
+    // asks for, and it touches no table, so nothing is held by it.
+    if reads_diagnostics(stmt, engine) {
+        return Guard::None;
+    }
     match class {
         StatementClass::Read if crate::bare_read::calls_nothing_that_writes(stmt, engine) => match engine {
             Engine::MySql => Guard::EndRead,
@@ -599,6 +620,25 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
         // commit an empty transaction.
         StatementClass::Ddl if caps.transactional_ddl => Guard::Begin,
         StatementClass::Ddl | StatementClass::Transaction | StatementClass::Session => Guard::None,
+    }
+}
+
+/// Whether `stmt` only reads the server's diagnostics (MySQL, MariaDB): the
+/// list and counts of what the statement before it said.
+pub(crate) fn reads_diagnostics(stmt: &str, engine: Engine) -> bool {
+    if engine != Engine::MySql {
+        return false;
+    }
+    let text = stmt.trim().trim_end_matches(';').to_ascii_uppercase();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let squashed = words.concat();
+    match words.as_slice() {
+        ["SHOW", "WARNINGS" | "ERRORS", ..] | ["GET", "DIAGNOSTICS", ..] | ["GET", "CURRENT" | "STACKED", "DIAGNOSTICS", ..] => true,
+        ["SHOW", ..] => squashed.starts_with("SHOWCOUNT(*)WARNINGS") || squashed.starts_with("SHOWCOUNT(*)ERRORS"),
+        ["SELECT", ..] => squashed.strip_prefix("SELECT").is_some_and(|list| {
+            list.split(',').all(|item| matches!(item.replace("@@SESSION.", "@@").as_str(), "@@ERROR_COUNT" | "@@WARNING_COUNT"))
+        }),
+        _ => false,
     }
 }
 
@@ -743,7 +783,28 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
 /// [`unbounded_write`] as `engine`'s server may read `stmt`: asked when any
 /// of its readings ([`sql::readings`]) finds no WHERE.
 pub fn unbounded_write_on(stmt: &str, engine: Engine) -> Option<(String, Option<String>)> {
-    sql::readings(stmt, engine.dialect().lex_rules()).iter().find_map(|rules| unbounded_by(stmt, rules))
+    unbounded_write_in(stmt, engine, None)
+}
+
+/// [`unbounded_write_on`] in a session whose `settings` are known.
+pub fn unbounded_write_in(stmt: &str, engine: Engine, settings: Option<sql::ServerSettings>) -> Option<(String, Option<String>)> {
+    let all = sql::readings(stmt, engine.dialect().lex_rules(), settings);
+    // A reading under which a string never ends is a syntax error there: it
+    // is not what the server runs (`'it\'s'` read without escapes).
+    let finished: Vec<sql::LexRules> = all.iter().filter(|rules| sql::finished(stmt, rules)).copied().collect();
+    let asked = if finished.is_empty() { &all } else { &finished };
+    asked.iter().find_map(|rules| {
+        // Every statement the server would read in the text, not the first
+        // alone.
+        sql::split_ranges(stmt, rules).into_iter().find_map(|at| {
+            let piece = &stmt[at];
+            let run = match engine {
+                Engine::MySql => crate::engine::mysql::dialect::run_by(piece).unwrap_or(piece),
+                _ => piece,
+            };
+            unbounded_by(run, rules)
+        })
+    })
 }
 
 fn unbounded_by(stmt: &str, rules: &sql::LexRules) -> Option<(String, Option<String>)> {
@@ -1025,7 +1086,7 @@ mod tests {
     }
 
     fn in_txn() -> GateState {
-        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)) }
+        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)), settings: None }
     }
 
     fn eval(mode: Mode, engine: Engine, source: Source, script: &str) -> Verdict {
@@ -1089,6 +1150,12 @@ mod tests {
         assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
         assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
         assert_eq!(guard_of(CC, Postgres, "VACUUM t"), Guard::None, "can't run in a transaction");
+        // What reads the server's diagnostics gets no BEGIN and no ROLLBACK,
+        // which would empty them.
+        for sql in ["SHOW WARNINGS", "show errors limit 3;", "SHOW COUNT(*) ERRORS", "SELECT @@error_count, @@session.warning_count", "GET DIAGNOSTICS @n = NUMBER"] {
+            assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}");
+        }
+        assert_eq!(guard_of(CC, MySql, "SELECT @@error_count, a FROM t"), Guard::EndRead);
         assert_eq!(guard_of(CC, Postgres, "CREATE INDEX CONCURRENTLY i ON t (a)"), Guard::None);
         assert_eq!(guard(CC, Postgres, "UPDATE t SET a = 1", StatementClass::Write, true), Guard::None, "inside a transaction");
         assert_eq!(guard_statements(Guard::ReadTxn, Postgres), (Some("BEGIN READ ONLY"), Some("ROLLBACK")));

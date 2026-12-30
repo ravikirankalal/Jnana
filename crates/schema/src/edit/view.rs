@@ -162,7 +162,7 @@ impl EditSchemaTab {
         if let Some(why) = &self.reading.error {
             let title = format!("Couldn’t read {} again: shown as last read", self.title());
             let note = ErrorNote::new("edit-schema-stale", title).body(why.clone());
-            notes.push(note.fix("Retry", cx.listener(|this, _, _, cx| this.refresh(cx))).into_any_element());
+            notes.push(note.fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx))).into_any_element());
         }
         for (n, words) in self.reading.notes.iter().enumerate() {
             notes.push(Caption::new(SharedString::from(format!("edit-schema-note-{n}")), words.clone()).into_any_element());
@@ -204,7 +204,7 @@ impl EditSchemaTab {
                 .child(
                     ErrorNote::new("edit-schema-failed", format!("Couldn’t read {name}"))
                         .body(format!("{why}{kept_words}"))
-                        .fix("Retry", cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        .fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
                 .into_any_element()
         } else if ConnectionRegistry::global(cx).read(cx).is_lost(self.connection) {
@@ -224,7 +224,9 @@ impl EditSchemaTab {
 
     fn connect(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection;
-        ConnectionRegistry::global(cx).update(cx, |registry, cx| registry.connect(connection, cx));
+        ConnectionRegistry::global(cx).update(cx, |registry, cx| {
+            registry.connect(connection, jnana_connections::Asked::ByPerson, cx)
+        });
     }
 
     /// The lines of a statement the server refused.

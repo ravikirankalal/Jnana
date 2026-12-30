@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use super::{Column, ResultSet};
+use super::{Column, ResultBudget, ResultSet};
 
 /// Rows in the first chunk: enough to fill a screen, sent as soon as they arrive.
 pub const FIRST_CHUNK_ROWS: usize = 100;
@@ -13,6 +13,9 @@ pub const FIRST_CHUNK_ROWS: usize = 100;
 pub const CHUNK_ROWS: usize = 2_000;
 /// A partial chunk is flushed once it is this old, so slow fetches still paint.
 const FLUSH_AFTER: Duration = Duration::from_millis(100);
+/// A partial chunk is flushed once its cells' text is this long, so rows of
+/// long values don't pile up before they are sent.
+const CHUNK_TEXT: usize = 8 << 20;
 
 /// One event of [`crate::Connection::run_streaming`]. `stmt` is the index of the
 /// statement in the script.
@@ -81,6 +84,10 @@ pub(crate) struct Sink<'a> {
     last_flush: Instant,
     first_rows_after: Option<Duration>,
     receiver_gone: bool,
+    /// See [`Sink::set_cancelled`].
+    cancelled: bool,
+    /// See [`Sink::set_not_sent`].
+    not_sent: bool,
     /// MySQL: the warnings the statement raised (its OK/EOF packets' count).
     warnings: u32,
     /// What the driver has to say about a statement that ran (Oracle: a
@@ -98,6 +105,11 @@ pub(crate) struct Sink<'a> {
     reads_output: bool,
     /// MySQL: the AUTO_INCREMENT value an INSERT's reply carries (0: none).
     insert_id: u64,
+    /// The room left for long values, and the column the next cell is of.
+    budget: ResultBudget,
+    at: usize,
+    /// Stream mode: the text of the cells not yet sent.
+    pending: usize,
 }
 
 /// Something the server said about a statement: a PostgreSQL notice
@@ -123,6 +135,8 @@ pub enum MoreResult {
     Affected(u64),
     /// The statement failed here: the results before it did arrive.
     Error(String),
+    /// Jnana stopped it here, between two calls, in its own words.
+    Cancelled(String),
 }
 
 impl<'a> Sink<'a> {
@@ -147,13 +161,30 @@ impl<'a> Sink<'a> {
             last_flush: now,
             first_rows_after: None,
             receiver_gone: false,
+            cancelled: false,
+            not_sent: false,
             warnings: 0,
             note: None,
             more: Vec::new(),
             notices: Vec::new(),
             reads_output: false,
             insert_id: 0,
+            budget: ResultBudget::default(),
+            at: 0,
+            pending: 0,
         }
+    }
+
+    /// The same sink with `budget` as its room for long values.
+    pub fn holding(mut self, budget: ResultBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// The statement's room for long values, for a driver that gathers a
+    /// later result set's cells itself.
+    pub fn budget(&mut self) -> &mut ResultBudget {
+        &mut self.budget
     }
 
     pub fn set_insert_id(&mut self, id: u64) {
@@ -197,9 +228,30 @@ impl<'a> Sink<'a> {
     /// The error a statement ended with after its first result, if it did.
     pub fn more_error(&self) -> Option<&str> {
         self.more.iter().find_map(|m| match m {
-            MoreResult::Error(e) => Some(e.as_str()),
+            MoreResult::Error(e) | MoreResult::Cancelled(e) => Some(e.as_str()),
             _ => None,
         })
+    }
+
+    /// Jnana stopped the statement itself and worded the error: it is told as
+    /// a cancel ([`crate::ErrorKind::Cancelled`]), not as the server's.
+    pub fn set_cancelled(&mut self) {
+        self.cancelled = true;
+    }
+
+    /// Whether Jnana stopped it, in its first result or a later one.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled || self.more.iter().any(|m| matches!(m, MoreResult::Cancelled(_)))
+    }
+
+    /// The driver refused the statement before sending it: it is told as
+    /// not sent ([`crate::ErrorKind::Refused`]).
+    pub fn set_not_sent(&mut self) {
+        self.not_sent = true;
+    }
+
+    pub fn not_sent(&self) -> bool {
+        self.not_sent
     }
 
     /// The result sets after the first one.
@@ -294,11 +346,18 @@ impl<'a> Sink<'a> {
     }
 
     pub fn push(&mut self, cell: Option<Box<str>>) {
+        let cell = match self.columns.as_deref().and_then(|c| c.get(self.at)) {
+            Some(column) => self.budget.hold(column, cell),
+            None => cell,
+        };
+        self.at += 1;
+        self.pending = self.pending.saturating_add(cell.as_ref().map_or(0, |c| c.len()));
         self.cells.push(cell);
     }
 
     pub async fn end_row(&mut self) {
         self.rows += 1;
+        self.at = 0;
         // A collected row with no columns is kept as one empty cell (see
         // [`ResultSet`]); a stream says its count when it is done.
         if self.stream.is_none() && self.columns().is_empty() {
@@ -307,7 +366,7 @@ impl<'a> Sink<'a> {
         if self.stream.is_some() {
             let due = if self.first_rows_after.is_none() { FIRST_CHUNK_ROWS } else { CHUNK_ROWS };
             let ncols = self.columns().len().max(1);
-            if self.cells.len() / ncols >= due || self.last_flush.elapsed() >= FLUSH_AFTER {
+            if self.cells.len() / ncols >= due || self.pending >= CHUNK_TEXT || self.last_flush.elapsed() >= FLUSH_AFTER {
                 self.flush().await;
             }
         }
@@ -320,9 +379,15 @@ impl<'a> Sink<'a> {
             return;
         }
         let cells = std::mem::take(&mut self.cells);
+        let large = self.pending >= CHUNK_TEXT;
+        self.pending = 0;
         self.first_rows_after.get_or_insert_with(|| self.started.elapsed());
         self.last_flush = Instant::now();
         if tx.send(StreamEvent::Rows { stmt, cells }).await.is_err() {
+            self.receiver_gone = true;
+        } else if large && tx.reserve().await.is_err() {
+            // A large chunk: the next one is gathered only once this one has
+            // left the channel (the permit is given straight back).
             self.receiver_gone = true;
         }
     }
@@ -370,6 +435,42 @@ mod tests {
             let rs = sink.into_result_set();
             assert_eq!(rs.row_count(), 10);
             assert_eq!(rs.cell(9, 0), Some("9"));
+        });
+    }
+
+    /// Rows written out as they come: no total for long values, and a chunk
+    /// goes once its text is long, however few its rows.
+    #[test]
+    fn long_values_streamed_without_a_total_are_whole_and_sent_in_small_chunks() {
+        crate::runtime().block_on(async {
+            const VALUE: usize = 1 << 20;
+            const ROWS: usize = 80;
+            let (tx, mut rx) = mpsc::channel(2);
+            let producer = async {
+                let mut sink = Sink::stream(usize::MAX, &tx, 0).holding(ResultBudget::per_value());
+                sink.set_columns(vec![Column::new("t", "TEXT")]).await;
+                for _ in 0..ROWS {
+                    sink.push(Some("x".repeat(VALUE).into()));
+                    sink.end_row().await;
+                }
+                sink.flush().await;
+                drop(sink);
+                drop(tx);
+            };
+            let consumer = async {
+                let (mut rows, mut largest) = (0, 0);
+                while let Some(ev) = rx.recv().await {
+                    if let StreamEvent::Rows { cells, .. } = ev {
+                        assert!(cells.iter().all(|c| c.as_deref().is_some_and(|c| c.len() == VALUE)));
+                        rows += cells.len();
+                        largest = largest.max(cells.len() * VALUE);
+                    }
+                }
+                (rows, largest)
+            };
+            let ((), (rows, largest)) = tokio::join!(producer, consumer);
+            assert_eq!(rows, ROWS);
+            assert!(largest <= CHUNK_TEXT, "{largest}");
         });
     }
 

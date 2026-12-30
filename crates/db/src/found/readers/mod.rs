@@ -125,28 +125,52 @@ fn vscode_paths(o: &ScanOptions) -> Vec<PathBuf> {
     gui::vscode_files(&o.home).into_iter().map(|(p, _)| p).collect()
 }
 fn native_clients_exist(o: &ScanOptions) -> bool {
-    !cfg!(target_os = "linux") && native_clients_paths(o).iter().any(|p| p.exists())
+    !installed_clients(o).is_empty()
 }
 /// TablePlus, Navicat, HeidiSQL, Postico and Sequel Ace keep their
 /// connections in formats Jnana does not read yet (plists, the registry,
 /// encrypted stores); they are listed where installed so the user knows.
-fn native_clients_paths(o: &ScanOptions) -> Vec<PathBuf> {
+/// The installed app (on macOS in either Applications folder), not its data:
+/// a look inside another app's container would have macOS ask.
+fn installed_clients(o: &ScanOptions) -> Vec<(&'static str, PathBuf)> {
     let h = &o.home;
-    if cfg!(target_os = "macos") {
-        vec![
-            h.join("Library/Application Support/com.tinyapp.TablePlus"),
-            h.join("Library/Application Support/PremiumSoft CyberTech"),
-            h.join("Library/Containers/at.eggerapps.Postico"),
-            h.join("Library/Containers/com.sequel-ace.sequel-ace"),
-        ]
+    let apps: Vec<(&'static str, PathBuf)> = if cfg!(target_os = "macos") {
+        let names = [
+            ("TablePlus", "TablePlus.app"),
+            ("Navicat", "Navicat Premium.app"),
+            ("Postico", "Postico.app"),
+            ("Postico", "Postico 2.app"),
+            ("Sequel Ace", "Sequel Ace.app"),
+        ];
+        let folders = [PathBuf::from("/Applications"), h.join("Applications")];
+        names.iter().flat_map(|(name, app)| folders.iter().map(move |f| (*name, f.join(app)))).collect()
     } else if cfg!(windows) {
-        vec![h.join("AppData/Roaming/com.tinyapp.TablePlus"), h.join("AppData/Roaming/HeidiSQL"), h.join("Documents/Navicat")]
+        vec![
+            ("TablePlus", h.join("AppData/Roaming/com.tinyapp.TablePlus")),
+            ("HeidiSQL", h.join("AppData/Roaming/HeidiSQL")),
+            ("Navicat", h.join("Documents/Navicat")),
+        ]
     } else {
         Vec::new()
-    }
+    };
+    apps.into_iter().filter(|(_, path)| path.exists()).collect()
 }
-fn native_clients(_: &ScanOptions) -> Read {
-    Read::note("Not read yet")
+fn native_clients_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    installed_clients(o).into_iter().map(|(_, path)| path).collect()
+}
+fn native_clients(o: &ScanOptions) -> Read {
+    let mut names: Vec<&str> = installed_clients(o).into_iter().map(|(name, _)| name).collect();
+    names.dedup();
+    let first = names.first().copied().unwrap_or("these");
+    Read::note(format!("Jnana can’t read {} yet. Copy a connection there as a URL and paste it here.", names_list(&names, first)))
+}
+/// "TablePlus", "TablePlus and Postico", "TablePlus, Navicat and Postico".
+fn names_list(names: &[&str], otherwise: &str) -> String {
+    match names {
+        [] => otherwise.to_string(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 fn pg(o: &ScanOptions) -> Read {
     cli::pg(&o.home, &vars(o))

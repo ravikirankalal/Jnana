@@ -1,6 +1,6 @@
 //! The `jnana-db` phase 3 APIs the dialog uses, in one place: parsing,
 //! discovery, `tnsnames.ora`, the staged connect, the database and schema
-//! lists and the tunnel test. Mostly re-exports, plus the few conversions the
+//! lists. Mostly re-exports, plus the few conversions the
 //! dialog wants (sentences for errors, short meta for list rows).
 
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use jnana_db::{ConnectionProfile, Engine, OracleConnectBy};
 pub use jnana_db::discover::Found;
 pub use jnana_db::parse::ParsedConnection;
 pub use jnana_db::tns::TnsAlias;
-pub use jnana_db::{ConnectError, ConnectErrorKind, Fix, HopResult, Stage, StageState};
+pub use jnana_db::{ConnectError, ConnectErrorKind, Fix, Stage, StageState};
 
 /// Reads a pasted connection string; the error is a sentence for the user.
 pub fn connection_string(text: &str) -> Result<ParsedConnection, String> {
@@ -20,6 +20,15 @@ pub fn connection_string(text: &str) -> Result<ParsedConnection, String> {
 /// The aliases of the `tnsnames.ora` Jnana reads (none when there is none).
 pub fn aliases() -> Vec<TnsAlias> {
     jnana_db::tns::aliases(None)
+}
+
+/// The folder a `tnsnames.ora` is read from first: `$TNS_ADMIN` when set
+/// (see [`jnana_db::tns::default_path`]).
+pub fn tnsnames_folder() -> String {
+    match std::env::var_os("TNS_ADMIN").filter(|v| !v.is_empty()) {
+        Some(dir) => tilde(Path::new(&dir)),
+        None => "~/oracle/network/admin".into(),
+    }
 }
 
 /// Where `tnsnames.ora` is read from, for the hints (`~/…`).

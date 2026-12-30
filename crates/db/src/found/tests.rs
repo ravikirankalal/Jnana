@@ -299,7 +299,7 @@ fn pg_hit(place: &'static str, password: &str) -> Hit {
 
 #[test]
 fn merging_by_key_keeps_every_source_and_the_first_password() {
-    let mut m = Merge::new(Default::default());
+    let mut m = Merge::new(Default::default(), None);
     let a = m.add(pg_hit("projects", ""), false).unwrap();
     assert_eq!((a.sources.len(), a.profile.password.as_str()), (1, ""));
     assert_eq!(a.profile.password_source, crate::PasswordSource::AskEachTime, "no password yet: asks");
@@ -320,7 +320,7 @@ fn merging_by_key_keeps_every_source_and_the_first_password() {
     let joined = m.add(util::hit("ports", "Port 5432", None, port), true).unwrap();
     assert_eq!(joined.key, c.key);
     // Forgotten keys never come back.
-    let mut m = Merge::new([c.key.clone()].into_iter().collect());
+    let mut m = Merge::new([c.key.clone()].into_iter().collect(), None);
     assert!(m.add(pg_hit("pg", "x"), false).is_none());
 }
 
@@ -436,7 +436,7 @@ fn reads_pgadmin_servers() {
     let p = &read.hits[0].profile;
     assert_eq!((p.host.as_str(), p.port, p.database.as_str(), p.user.as_str(), p.tls_mode), ("db.internal", 5433, "reports", "rep", TlsMode::Require));
     assert_eq!(p.ssh.as_ref().unwrap().auth, SshAuth::KeyFile("/k".into()));
-    assert_eq!(read.note.as_deref(), Some("passwords locked by pgAdmin"));
+    assert_eq!(read.note.as_deref(), Some("passwords stay in pgAdmin; type them once"));
 }
 
 #[test]
@@ -760,13 +760,20 @@ fn reads_ssh_forwards() {
     let pg = &read.hits[0].profile;
     assert_eq!((pg.engine, pg.host.as_str(), pg.port), (Engine::Postgres, "db.internal", 5432));
     let t = pg.ssh.as_ref().unwrap();
-    assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("bastion.example.net", 2222, "me"));
-    assert_eq!(t.auth, SshAuth::KeyFile(home.0.join(".ssh/id_ed25519")));
-    assert_eq!(t.jumps.len(), 1);
-    assert_eq!((t.jumps[0].host.as_str(), t.jumps[0].user.as_str()), ("jump.example.net", "ops"));
+    // The alias itself: its host, port, user, key and jump are read from the
+    // config at each connect.
+    assert_eq!((t.host.as_str(), t.port, t.port_given, t.user.as_str()), ("bastion", 22, Some(false), ""));
+    assert!(t.jumps.is_empty());
     assert_eq!(read.hits[0].source.detail.as_deref(), Some("SSH through bastion"));
-    // A forward to the bastion's own MySQL is not this computer's.
-    assert!(key(&read.hits[1].profile).contains("bastion.example.net~ssh"));
+    // A forward to the bastion's own MySQL is not this computer's, and the
+    // alias is one with the host and port it stands for.
+    let mine = &read.hits[1].profile;
+    let mut full = mine.clone();
+    let t = full.ssh.as_mut().unwrap();
+    (t.host, t.port, t.port_given) = ("bastion.example.net".into(), 2222, Some(true));
+    for p in [mine, &full] {
+        assert!(super::key_in(p, Some(&home.0)).contains("@bastion.example.net:2222~ssh:3306/"), "{p:?}");
+    }
 }
 
 #[test]

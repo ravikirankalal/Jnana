@@ -150,7 +150,7 @@ fn fail(cx: &mut TestAppContext, window: AnyWindowHandle, view: &Entity<Connecti
         view.update(cx, |d, cx| {
             let rows = crate::core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
             d.attempt = Attempt::Running { rows, test_only: false, started: Instant::now() };
-            let error = ConnectError { stage, kind, title: title.into(), hint: "What to do.".into(), message: "verbatim".into(), fix: None };
+            let error = ConnectError { stage, kind, title: title.into(), hint: "What to do.".into(), message: "verbatim".into(), fix: None, by: Default::default() };
             d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(5), cx);
         })
     });
@@ -431,6 +431,7 @@ fn a_fixs_retry_of_a_test_stays_a_test(cx: &mut TestAppContext) {
                 hint: "Another port answers.".into(),
                 message: "refused".into(),
                 fix: Some(Fix::UsePort(1)),
+                by: Default::default(),
             };
             d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(1), cx);
             d.apply_fix(LogFix::Core(Fix::UsePort(1)), window, cx);
@@ -529,7 +530,7 @@ fn failed_at(
     };
     let profile = under_way(cx, window, view, before);
     let stage = crate::core_api::stages(&profile)[at].clone();
-    let error = ConnectError { stage, kind, title: "It failed.".into(), hint: "What to do.".into(), message: message.into(), fix };
+    let error = ConnectError { stage, kind, title: "It failed.".into(), hint: "What to do.".into(), message: message.into(), fix, by: Default::default() };
     act(cx, window, |_, cx| view.update(cx, |d, cx| d.finish_connect(profile.clone(), Err(error), Duration::from_millis(52), cx)));
 }
 
@@ -539,6 +540,96 @@ fn done(ms: u64, detail: &str) -> StageState {
 
 fn line(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Option<String> {
     look(cx, window, |window, _| window.try_find(id).and_then(|e| e.label().map(str::to_string)))
+}
+
+/// A program that runs on without a way through says what it may want, with
+/// its own words; a changed key shows both fingerprints and offers nothing.
+#[gpui_kit::test]
+fn a_slow_program_and_a_changed_key_say_what_they_are(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            d.ssh_on = true;
+            d.show_page(super::logic::Page::Ssh, cx);
+            let profile = d.preview_profile(cx);
+            d.tunnel.begin(profile);
+            let state = jnana_db::SshStepState::Running { said: Some("A browser window should have opened".into()) };
+            d.tunnel_progressed(vec![jnana_db::SshStep { label: "Run cloudflared".into(), state }], cx);
+        })
+    });
+    let help = |cx: &mut TestAppContext| look(cx, window, |window, _| window.try_find("route-0-help").is_some());
+    assert!(!help(cx), "not at once");
+    for _ in 0..6 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    assert!(help(cx));
+
+    act(cx, window, |_, cx| {
+        jnana_db_changed(cx);
+        view.update(cx, |d, cx| {
+            d.tunnel.ended(false);
+            cx.notify();
+        })
+    });
+    // The list has no element of its own: its words do.
+    look(cx, window, |window, _| {
+        assert_eq!(window.find("ssh-changed-keys-value-0").value(), Some("SHA256:old"));
+        assert_eq!(window.find("ssh-changed-keys-value-1").value(), Some("SHA256:new"));
+    });
+}
+
+fn jnana_db_changed(cx: &mut gpui_kit::App) {
+    let changed = std::rc::Rc::new(|_| {
+        Some(jnana_db::SshChangedKey {
+            host: "bastion.example.com".into(),
+            file: "/home/dana/.ssh/known_hosts".into(),
+            line: 12,
+            recorded: "SHA256:old".into(),
+            shown: "SHA256:new".into(),
+        })
+    });
+    crate::ssh_asks::SshAsks::global(cx).update(cx, |asks, cx| asks.stand_in_changed(changed, cx));
+}
+
+/// The SSH page's test, its results said by hand: the head, the steps under
+/// the switch, and Hide steps.
+#[gpui_kit::test]
+fn a_tunnel_test_says_how_it_ended_under_the_switch(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    let step = |label: &str, state| jnana_db::SshStep { label: label.into(), state };
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            d.ssh_on = true;
+            d.show_page(super::logic::Page::Ssh, cx);
+            let profile = d.preview_profile(cx);
+            d.tunnel.begin(profile);
+            d.tunnel_progressed(
+                vec![
+                    step("SSH dana@bastion.example.com:22", jnana_db::SshStepState::Passed { detail: String::new(), ms: 240 }),
+                    step(
+                        "Tunnel to db.example.com:5432",
+                        jnana_db::SshStepState::Failed { detail: "Nothing listening".into(), help: String::new(), said: None, ms: 18 },
+                    ),
+                ],
+                cx,
+            );
+            d.tunnel.ended(false);
+            cx.notify();
+        })
+    });
+    assert_eq!(line(cx, window, "tunnel-title").as_deref(), Some("The tunnel doesn’t work"));
+    look(cx, window, |window, _| {
+        // Named for a screen reader, not by their placeholders.
+        assert_eq!(window.find("ssh-host").label(), Some("SSH host"));
+        assert_eq!(window.find("ssh-port").label(), Some("SSH port"));
+        assert!(window.find("tunnel-answer").bounds().top() >= window.find("test-tunnel").bounds().bottom(), "under the switch and its button");
+    });
+    act(cx, window, |window, cx| window.click("hide-tunnel", cx));
+    look(cx, window, |window, _| assert!(window.try_find("tunnel-answer").is_none()));
+    // What had the focus is gone; Esc still closes the form.
+    act(cx, window, |window, cx| window.press("escape", cx));
+    assert!(!look(cx, window, |window, cx| window.has_active_dialog(cx)), "Esc closes it");
 }
 
 fn copied(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
@@ -577,7 +668,7 @@ fn a_test_under_way_shows_its_steps_where_name_and_group_stand(cx: &mut TestAppC
     act(cx, window, |_, cx| {
         view.update(cx, |d, cx| {
             let Attempt::Running { rows, .. } = &mut d.attempt else { panic!("under way") };
-            rows[2].state = Some(RowState::Running(Instant::now() - Duration::from_secs(6)));
+            rows[2].state = Some(RowState::Running(Instant::now() - Duration::from_secs(6), None));
             cx.notify();
         })
     });
@@ -603,6 +694,7 @@ fn a_connected_test_keeps_its_steps_until_hidden_or_edited(cx: &mut TestAppConte
         })
     });
     assert_eq!(line(cx, window, "connection-log").as_deref(), Some("Connected to PostgreSQL 17.2 in 42.0 ms"));
+    look(cx, window, |window, _| assert!(window.try_find("log-unsaved").is_some(), "a good test saves nothing, and says so"));
     assert_eq!(line(cx, window, "steps-1").as_deref(), Some("TLS, left out, Off, so not encrypted"));
     let text = copied(cx, window);
     for said in ["Connected: PostgreSQL 17.2, 42.0 ms in all", "TLS: off, so not encrypted", "Sign in as app: done, 14.0 ms", "Open shop: done, 7.00 ms, PostgreSQL 17.2"] {
@@ -693,7 +785,7 @@ fn the_ssh_steps_are_listed_from_the_start_and_fit_the_smallest_window(cx: &mut 
     p.user = "app".into();
     p.database = "shop".into();
     let mut ssh = SshTunnel::new("bastion.example.com", "app");
-    ssh.jumps.push(jnana_db::SshHop { host: "jump.example.com".into(), port: 22, user: "app".into(), auth: jnana_db::SshAuth::Agent, secret: String::new() });
+    ssh.jumps.push(jnana_db::SshHop { host: "jump.example.com".into(), port: 22, port_given: None, user: "app".into(), auth: jnana_db::SshAuth::Agent, secret: String::new() });
     p.ssh = Some(ssh);
     store(cx, &p);
     let view = open_in(cx, window, Mode::Edit(p.id, None));
@@ -869,6 +961,31 @@ fn mysql_has_an_optional_database_and_no_oracle_choices(cx: &mut TestAppContext)
     assert_eq!((p.port, p.database.as_str()), (3306, "crm"), "the default port");
 }
 
+#[gpui_kit::test]
+fn a_new_oracle_connection_starts_on_tns_alias_when_there_are_aliases(cx: &mut TestAppContext) {
+    use jnana_db::OracleConnectBy;
+    let (window, view) = open(cx, Mode::New);
+    let alias = crate::core_api::TnsAlias {
+        name: "SHOP_PROD".into(),
+        host: "ora.prod.internal".into(),
+        port: 1522,
+        service: Some("SHOPPDB".into()),
+        sid: None,
+        tls: false,
+        descriptor: "(DESCRIPTION=…)".into(),
+        file: PathBuf::from("tnsnames.ora"),
+    };
+    act(cx, window, |window, cx| {
+        view.update(cx, |d, cx| {
+            d.tns_aliases = vec![alias.clone()];
+            d.set_engine(Engine::Oracle, window, cx)
+        })
+    });
+    let p = collected(cx, &view);
+    assert_eq!(p.engine_settings.oracle.connect_by, OracleConnectBy::Tns("SHOP_PROD".into()));
+    look(cx, window, |window, _| assert!(window.try_find("tns-alias").is_some()));
+}
+
 /// Module sweep: Oracle connects by service name, SID or a TNS alias; each
 /// gives its own connect string, and an alias replaces host and service.
 #[gpui_kit::test]
@@ -943,6 +1060,17 @@ fn edit_never_puts_the_saved_password_in_its_field(cx: &mut TestAppContext) {
     typed(cx, window, &view, |d| &d.inputs.password, "another");
     look(cx, window, |window, _| assert!(window.try_find("toggle-mask").is_some(), "one typed now can be shown"));
     assert_eq!(collected(cx, &view).password, "another");
+}
+
+#[gpui_kit::test]
+fn an_open_connection_whose_tunnel_is_silent_is_not_called_open(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let profile = saved(cx, "nfs-prod");
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(profile.id, cx)));
+    open_in(cx, window, Mode::Edit(profile.id, None));
+    assert_eq!(line(cx, window, "open-chip").as_deref(), Some("Open"));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_tunnel_silent_for_test(profile.id, true, cx)));
+    assert_eq!(line(cx, window, "open-chip").as_deref(), Some("Not answering"));
 }
 
 #[gpui_kit::test]

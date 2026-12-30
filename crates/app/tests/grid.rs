@@ -219,6 +219,26 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
     });
 }
 
+/// ⇧F10 opens the selected cell's menu; Esc closes it and gives the grid its
+/// keys again.
+#[gpui_kit::test]
+fn shift_f10_opens_the_selected_cells_menu(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.front(cx);
+    ui.replay_customers(cx, &tab);
+    ui.act(cx, |w, cx| w.within("results-grid").click(ElementId::Name("table-cell-1:2".into()), cx));
+    let items = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| w.find_all_by_role(gpui_kit::Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect::<Vec<_>>())
+    };
+    assert!(!items(&ui, cx).iter().any(|i| i == "Copy value"));
+    ui.press(cx, "shift-f10");
+    assert!(items(&ui, cx).iter().any(|i| i == "Copy value"), "{:?}", items(&ui, cx));
+    ui.press(cx, "escape");
+    assert!(!items(&ui, cx).iter().any(|i| i == "Copy value"));
+    ui.press(cx, "shift-f10");
+    assert!(items(&ui, cx).iter().any(|i| i == "Copy value"), "the grid has the keyboard again");
+}
+
 #[gpui_kit::test]
 fn running_the_table_query_in_edit_mode_keeps_the_changes(cx: &mut TestAppContext) {
     // Phase 22: a table tab has no statement of your own (⌘↵ runs its table
@@ -256,6 +276,169 @@ fn running_the_table_query_in_edit_mode_keeps_the_changes(cx: &mut TestAppContex
     assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "the table query runs");
     ui.look(cx, |w, _| assert!(!shown(w, "leave-keep"), "nothing is asked"));
     assert!(pending(cx), "the changes are kept");
+}
+
+/// Esc stops a Commit the server has not answered only once it has waited,
+/// and says so when the cancel can't be sent.
+#[gpui_kit::test]
+fn stop_reaches_a_commit_under_way(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    let stops = |db: &jnana_query::StandInEdits| db.calls().iter().filter(|c| *c == "stop end").count();
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    assert_eq!(stops(&db), 0);
+
+    db.hold();
+    let commit = controls.clone();
+    ui.act(cx, move |_, cx| commit.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    assert_eq!(stops(&db), 0, "a stray Esc leaves a quick Commit alone");
+    ui.look(cx, |w, _| assert!(!shown(w, "edit-note")));
+
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-note").label(), Some("Esc stops waiting")));
+    db.fail_next("stop end", jnana_db::EditFailureKind::NotRun, "no way to reach the server");
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    assert_eq!(stops(&db), 1, "{:?}", db.calls());
+    ui.look(cx, |w, _| assert!(shown(w, "edit-band"), "the failed cancel is said"));
+}
+
+/// A grid edit waiting for a lock is stopped by Esc as by the band's button.
+#[gpui_kit::test]
+fn esc_stops_a_slow_grid_edit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    db.hold();
+    db.lock_rows();
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(1, 0, "98", cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "edit-band-act"), "the button is offered"));
+    ui.press(cx, "escape");
+    cx.run_until_parked();
+    assert!(db.calls().iter().any(|c| c == "stop"), "{:?}", db.calls());
+}
+
+/// For a user who may not cancel, the first Esc only says so, and the words
+/// before it say that, not that it stops the wait.
+#[gpui_kit::test]
+fn where_a_user_may_not_cancel_the_first_esc_is_said_to_inform(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    db.may_not_cancel();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    db.hold();
+    let commit = controls.clone();
+    ui.act(cx, move |_, cx| commit.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-note").label(), Some("Esc says why this can’t be cancelled")));
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-note").label(), Some("Esc stops waiting")));
+}
+
+/// Oracle cancels by a break, which ends no wait by itself: nothing says Esc
+/// stops waiting until the break has gone unanswered, and then it does.
+#[gpui_kit::test]
+fn on_oracle_stop_is_offered_only_once_the_break_went_unanswered(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let db = jnana_query::StandInEdits::default();
+    db.cancel_by_break();
+    cx.update(|cx| controls.update(cx, |c, _| c.set_edit_stand_in_for_test(&db)));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let change = controls.clone();
+    ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
+    cx.run_until_parked();
+    db.hold();
+    let commit = controls.clone();
+    ui.act(cx, move |_, cx| commit.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    let stops = |db: &jnana_query::StandInEdits| db.calls().iter().filter(|c| *c == "stop end").count();
+    let wait = |cx: &mut TestAppContext, secs| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(secs));
+        cx.run_until_parked();
+    };
+    let esc = |cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+        cx.run_until_parked();
+    };
+    let said = |cx: &mut TestAppContext| ui.look(cx, |w, _| shown(w, "edit-note").then(|| w.find("edit-note").label().map(str::to_string)).flatten());
+
+    ui.look(cx, |w, _| assert!(!shown(w, "edit-open"), "nothing of undoing while it commits"));
+    wait(cx, 3);
+    assert_eq!(said(cx), None, "Esc would end nothing yet");
+    esc(cx);
+    assert_eq!(stops(&db), 1, "the break goes");
+    esc(cx);
+    assert_eq!((stops(&db), said(cx).as_deref()), (1, Some("Cancel sent; waiting for the server.")), "and is given its time");
+    wait(cx, 30);
+    assert_eq!(
+        said(cx).as_deref(),
+        Some("The server hasn’t answered the cancel; it may still be rolling back. Esc again stops waiting.")
+    );
+    esc(cx);
+    assert_eq!(stops(&db), 2, "{:?}", db.calls());
+}
+
+/// A table query whose connection closed before it was sent (a reconnect)
+/// is said, with Try again: never an empty tab that checks for ever.
+#[gpui_kit::test]
+fn a_table_whose_query_was_never_sent_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.simulate_never_sent(cx)));
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "table-load-problem") && shown(w, "table-retry"));
+    });
+    let problem = tab.read_with(cx, |t, _| t.load_problem()).expect("said");
+    assert_eq!(problem.error.as_deref(), Some("The connection was closed before the query was sent"));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let availability = controls.read_with(cx, |c, cx| c.edit_availability(cx));
+    assert!(matches!(&availability, jnana_query::EditAvailability::Disabled(why) if why.contains("couldn’t be loaded")), "{availability:?}");
 }
 
 /// Nothing runs behind an open question: with the question over a table tab,

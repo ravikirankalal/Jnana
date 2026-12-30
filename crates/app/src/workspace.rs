@@ -481,6 +481,7 @@ pub struct Workspace {
     start_page: Option<start_page::StartPage>,
     /// Whether it was in sight at the last frame.
     start_view_shown: bool,
+    connect_box: Entity<jnana_connections::ConnectBox>,
     /// The side panel's Connections page (⌘⇧O).
     connections_page: Entity<jnana_explorer::ConnectionsPage>,
     /// The query tab that last started a run on each connection: session
@@ -547,7 +548,10 @@ impl Workspace {
                     self.open_script_at(connection, path, *line, window, cx);
                 }
             }
-            Intent::OpenConnection(id) => self.open_connection(*id, window, cx),
+            Intent::OpenConnection(id) => {
+                self.pressed_to_open(*id, cx);
+                self.open_connection(*id, window, cx);
+            }
             // Nothing is kept for the next tab either.
             Intent::ShowDetails { .. } if self.details_unavailable() => {}
             Intent::ShowDetails { connection, schema, name } => {
@@ -617,6 +621,7 @@ impl Workspace {
             // quit rolled back (14j), then write nothing more.
             cx.on_app_quit(|this, cx| {
                 this.save_for_leaving(cx);
+                jnana_query::abandon_exports(cx);
                 this.leaving = true;
                 // A statement still at its server is in History as sent, its
                 // end unknown. Only the local file is waited for.
@@ -657,6 +662,13 @@ impl Workspace {
                     this.sync_scripts(cx);
                 }
             }),
+            // An SSH tunnel asks or stops asking: the card of what a person
+            // just pressed for opens (never one nobody pressed for), and the
+            // places that wait are drawn again.
+            cx.observe_in(&jnana_connections::SshAsks::global(cx), window, |_, _, window, cx| {
+                window.defer(cx, jnana_connections::attend_ssh);
+                cx.notify();
+            }),
             // Navigation from the features: one handler.
             cx.subscribe_in(&scripts_view, window, |this, _, intent: &Intent, window, cx| this.handle_intent(intent, window, cx)),
             cx.subscribe_in(&explorer, window, |this, _, intent: &Intent, window, cx| this.handle_intent(intent, window, cx)),
@@ -677,6 +689,7 @@ impl Workspace {
                         this.check_applied(cx);
                     }
                     RegistryEvent::SessionNotice(key, notice) => this.route_session_notice(*key, notice, cx),
+                    RegistryEvent::ReconnectNeedsAsking(id) => this.request_reconnect(*id, window, cx),
                     // A terminal's transaction opened, grew or ended: the next
                     // launch must know what a quit (or a crash) rolls back.
                     RegistryEvent::TxnChanged(key) | RegistryEvent::TxnEnded(key, _) => {
@@ -769,7 +782,10 @@ impl Workspace {
         jnana_connections::doors::set_open_connection(
             |id, window, cx| {
                 if let Some(workspace) = crate::import_dbeaver::workspace_of(window, cx).and_then(|w| w.upgrade()) {
-                    workspace.update(cx, |this, cx| this.open_connection(id, window, cx));
+                    workspace.update(cx, |this, cx| {
+                        this.pressed_to_open(id, cx);
+                        this.open_connection(id, window, cx);
+                    });
                 }
             },
             cx,
@@ -779,17 +795,23 @@ impl Workspace {
         subscriptions.push(cx.subscribe_in(&start_view, window, |this, _, intent: &Intent, window, cx| {
             this.handle_intent(intent, window, cx)
         }));
+        // An SSH tunnel's connect, told over the tabs in front.
+        let connect_box = cx.new(jnana_connections::ConnectBox::new);
         // The Connections page asks; the shell goes.
         let connections_page = cx.new(|cx| jnana_explorer::ConnectionsPage::new(window, cx));
         subscriptions.push(cx.subscribe_in(&connections_page, window, |this, _, event: &jnana_explorer::ConnectionsPageEvent, window, cx| {
             use jnana_explorer::ConnectionsPageEvent as E;
             match event {
                 E::Open(id) => {
+                    this.pressed_to_open(*id, cx);
                     this.open_connection(*id, window, cx);
                     this.leave_connections_panel(*id, cx);
                 }
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
-                E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
+                E::NewTerminal(id) => {
+                    this.pressed_to_open(*id, cx);
+                    this.open_terminal(Some(*id), window, cx);
+                }
                 E::EndSession(id) => this.request_disconnect(*id, window, cx),
                 E::Close(id) => this.request_close_connection(*id, window, cx),
                 // Phase 15: Merge with {other}… and Undo merge on the row menu.
@@ -902,6 +924,7 @@ impl Workspace {
             start_view,
             start_page: None,
             start_view_shown: false,
+            connect_box,
             connections_page,
             last_ran: HashMap::new(),
             pool_popover: None,
@@ -1084,8 +1107,21 @@ impl Workspace {
 
     /// Brings the connection's tab forward, opening it (on its scratch tab)
     /// and connecting when it is not open yet.
+    ///
+    /// The person's way in: it may ask for a password, and that press may
+    /// send a refused SSH one again. An agent's is
+    /// [`Self::open_connection_unasked`].
     pub fn open_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.arriving(window, cx, |this, window, cx| this.open_connection_now(id, window, cx));
+    }
+
+    /// [`Self::open_connection`] for an agent (and the debug automation): one
+    /// that waits for the user is left alone, so nothing is asked, pressed or
+    /// sent in their name.
+    pub(crate) fn open_connection_unasked(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !jnana_connections::password_prompt::waits_for_the_user(id, cx) {
+            self.open_connection(id, window, cx);
+        }
     }
 
     fn open_connection_now(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -1105,9 +1141,9 @@ impl Workspace {
         // Opened by the user: saved connections list last used first (not
         // the registry's own first connect at launch, which is dropped).
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
-        if self.open_conn_tab(id, window, cx) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
-            // No scratch file could be made: an empty query tab instead.
-            self.add_query_tab(id, String::new(), false, window, cx);
+        if self.open_conn_tab(id, window, cx) {
+            // Without a scratch file it opens an unsaved tab and says why.
+            self.ensure_scratch_tab(id, false, window, cx);
         }
         // Brought forward by the user: it connects, restored tabs included
         // (a waiting Production connection still waits for its click).
@@ -1121,6 +1157,7 @@ impl Workspace {
         self.arriving(window, cx, |this, window, cx| {
             if this.conns.activate(id) {
                 this.leave_start_page(cx);
+                this.pressed_to_open(id, cx);
                 this.bring_forward(id, cx);
                 this.sync_open_tables(cx);
                 this.focus_front(window, cx);
@@ -1179,6 +1216,7 @@ impl Workspace {
     pub fn reopen_closed_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.closed_note else { return };
         self.reopening = true;
+        self.pressed_to_open(id, cx);
         self.open_connection(id, window, cx);
     }
 
@@ -1513,6 +1551,8 @@ impl Workspace {
             }
             if matches!(event, QueryTabEvent::FileChanged | QueryTabEvent::SaveStateChanged) {
                 this.sync_scripts(cx);
+                // The status bar says what can't be saved.
+                cx.notify();
             }
             // A first save, Save as or a rename: the next launch reopens the
             // file under its new name, even after a crash.
@@ -1787,7 +1827,12 @@ impl Workspace {
                 let open = self.palette_tabs();
                 crate::palette::open_palette_for_terminal(cx.entity().downgrade(), open, window, cx);
             }
-            ShellCommand::NewTerminal => self.open_terminal(None, window, cx),
+            ShellCommand::NewTerminal => {
+                if let Some(id) = self.conns.active_id() {
+                    self.pressed_to_open(id, cx);
+                }
+                self.open_terminal(None, window, cx);
+            }
             // Phase 21: the palette's Tables scope; a pick opens its table tab.
             ShellCommand::NewTableTab => {
                 // The "+ ▾" opens a tab on the connection in front: list
@@ -2278,7 +2323,22 @@ impl Workspace {
 
     fn close_other_tabs_now(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         // Each other tab with unsaved text asks first (Save, Don't save,
-        // Cancel), as closing it alone does.
+        // Cancel), as closing it alone does; before them, each whose save
+        // fails, one at a time.
+        let mut others = self.conns.locate(tab).and_then(|(connection, _)| self.conns.get(connection)).map(|c| c.strip()).unwrap_or_default();
+        others.retain(|q| q != tab && !self.is_scratch_tab(q));
+        for other in others {
+            let Some(reason) = other.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
+            self.conns.show_query(&other);
+            self.focus_front(window, cx);
+            cx.notify();
+            let (kept, close) = (tab.clone(), other.clone());
+            self.ask_over_failed_save(&other, &reason, window, cx, move |this, window, cx| {
+                this.close_query_tab(&close, window, cx);
+                this.close_other_tabs_now(&kept, window, cx);
+            });
+            return;
+        }
         let unsaved: Vec<Entity<QueryTab>> = self
             .conns
             .locate(tab)
@@ -2558,6 +2618,10 @@ impl Render for Workspace {
 
         let title_bar = self.render_title_bar(window, cx);
         let documents = self.render_documents(window, cx);
+        // Over the documents: the front connection's tunnel connect.
+        let front = self.conns.active_id().filter(|_| self.start_page.is_none());
+        self.connect_box.update(cx, |shown, _| shown.set_front(front));
+        let documents = v_flex().size_full().child(self.connect_box.clone()).child(div().flex_1().min_h_0().child(documents));
         let status_bar = self.render_status_bar(window, cx);
         let rail = self.render_rail(cx);
         let header = self.render_connection_header(window, cx);

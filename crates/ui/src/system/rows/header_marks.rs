@@ -231,7 +231,8 @@ fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mu
         .track_focus(&focus)
         .tab_stop(true)
         .aria_label(SharedString::from(name))
-        .when(!shown, |d| d.invisible())
+        // Clear, never `invisible()`, which takes no press.
+        .when(!shown, |d| d.opacity(0.))
         .text_color(rest)
         .cursor_pointer()
         .hover(move |s| s.text_color(hover))

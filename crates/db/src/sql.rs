@@ -13,10 +13,11 @@ mod table_query;
 use compound::{AtomicBody, Compound};
 pub use edits::{EditColumn, EditPlan, EditStep, RowChange, edit_order, edit_plan};
 pub use table_query::{
-    Aggregate, DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, aggregate_query,
-    check_value, condition, is_number, literal, table_count_query, table_query, table_query_page, where_clause,
+    Aggregate, DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, aggregate_query, can_search,
+    check_value, condition, insert_list, insert_literal, insert_statement, is_negative_zero, is_number, literal, literal_in,
+    no_literal, table_count_query, table_query, table_query_page, where_clause,
 };
-pub(crate) use table_query::{is_binary_float_value, is_hex, oracle_temporal, parse_bool};
+pub(crate) use table_query::{is_binary_float_value, is_hex, is_iso_datetime_prefix, oracle_temporal, parse_bool};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -103,8 +104,23 @@ fn is_ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
 }
 
-fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$' || c == '#'
+/// What an unquoted name goes on with. `#` is part of one only on Oracle
+/// (the rules with `/` blocks): on MySQL it starts a comment, on PostgreSQL
+/// it is an operator.
+fn is_ident_char(c: char, rules: &LexRules) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$' || c == '#' && rules.slash_blocks
+}
+
+/// What of a session's settings changes how its text is read, as the server
+/// last said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerSettings {
+    /// A backslash escapes in an ordinary string (MySQL without
+    /// `NO_BACKSLASH_ESCAPES`; PostgreSQL with `standard_conforming_strings`
+    /// off).
+    pub backslash_escapes: bool,
+    /// MySQL's `ANSI_QUOTES`.
+    pub ansi_quotes: bool,
 }
 
 /// The lexical rules of a dialect (see [`crate::engine::Dialect::lex_rules`]).
@@ -149,13 +165,22 @@ pub struct LexRules {
     pub executable_inline: bool,
 }
 
-/// Every way the server may read text written for `rules`: theirs, and those
-/// of the settings Jnana can't be sure of (MySQL's `NO_BACKSLASH_ESCAPES` and
+/// Every way the server may read text written for `rules`: theirs, by the
+/// session's `known` settings where Jnana has them and otherwise by each of
+/// those it can't be sure of (MySQL's `NO_BACKSLASH_ESCAPES` and
 /// `ANSI_QUOTES`, PostgreSQL's `standard_conforming_strings` off), and with
 /// MySQL's executable comments run as they stand. Where one of them finds a
 /// write, the statement is judged by it.
-pub(crate) fn readings(text: &str, rules: &LexRules) -> Vec<LexRules> {
-    let mut out = vec![*rules];
+pub(crate) fn readings(text: &str, rules: &LexRules, known: Option<ServerSettings>) -> Vec<LexRules> {
+    let mysql = rules.executable_comments;
+    let mut rules = *rules;
+    if let Some(k) = known
+        && (mysql || rules.e_strings)
+    {
+        rules.backslash_escapes = k.backslash_escapes;
+        rules.ansi_quotes = mysql && k.ansi_quotes;
+    }
+    let mut out = vec![rules];
     let mut vary = |applies: bool, change: fn(&mut LexRules)| {
         if !applies {
             return;
@@ -167,11 +192,17 @@ pub(crate) fn readings(text: &str, rules: &LexRules) -> Vec<LexRules> {
             }
         }
     };
-    let mysql = rules.executable_comments;
-    vary((mysql || rules.e_strings) && text.contains('\\'), |r| r.backslash_escapes = !r.backslash_escapes);
-    vary(mysql && text.contains('"'), |r| r.ansi_quotes = true);
+    let unsure = known.is_none();
+    vary(unsure && (mysql || rules.e_strings) && text.contains('\\'), |r| r.backslash_escapes = !r.backslash_escapes);
+    vary(unsure && mysql && text.contains('"'), |r| r.ansi_quotes = true);
     vary(mysql && (text.contains("/*!") || text.contains("/*M!")), |r| r.executable_inline = true);
     out
+}
+
+/// Whether every string, name and comment of `text` ends, read by `rules`:
+/// otherwise the server refuses it as a syntax error and runs none of it.
+pub(crate) fn finished(text: &str, rules: &LexRules) -> bool {
+    !lex_checked(text, rules).1
 }
 
 /// Whether the `--` at `at` starts a comment by `rules`.
@@ -232,11 +263,11 @@ fn q_quote(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The end of the block comment opening at `start` (past its `*/`; the
-/// input's end when unterminated). `nested`: each `/*` inside needs its own
-/// `*/` (PostgreSQL).
-fn block_comment_end(src: &str, start: usize, nested: bool) -> usize {
+/// input's end when unterminated), and whether it ends. `nested`: each `/*`
+/// inside needs its own `*/` (PostgreSQL).
+fn block_comment_end(src: &str, start: usize, nested: bool) -> (usize, bool) {
     if !nested {
-        return src[start + 2..].find("*/").map_or(src.len(), |p| start + 2 + p + 2);
+        return src[start + 2..].find("*/").map_or((src.len(), false), |p| (start + 2 + p + 2, true));
     }
     let bytes = src.as_bytes();
     let (mut depth, mut i) = (1usize, start + 2);
@@ -250,17 +281,24 @@ fn block_comment_end(src: &str, start: usize, nested: bool) -> usize {
                 depth -= 1;
                 i += 2;
                 if depth == 0 {
-                    return i;
+                    return (i, true);
                 }
             }
             _ => i += 1,
         }
     }
-    src.len()
+    (src.len(), false)
 }
 
 /// Tokenizes `src` by `rules`.
 pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
+    lex_checked(src, rules).0
+}
+
+/// [`lex`], and whether a string, a name or a comment runs to the end of the
+/// input without being closed.
+fn lex_checked(src: &str, rules: &LexRules) -> (Vec<Token>, bool) {
+    let mut unfinished = false;
     let bytes = src.as_bytes();
     let mut tokens = Vec::with_capacity(src.len() / 3);
     let mut i = 0;
@@ -269,6 +307,8 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
         let start = i;
         let c = src[i..].chars().next().unwrap();
         let next = bytes.get(i + 1).copied().unwrap_or(0);
+        // The character after `c`, whole (`next` is its first byte).
+        let after = src[i + c.len_utf8()..].chars().next().unwrap_or('\0');
         let kind;
         if c.is_whitespace() {
             while i < src.len() {
@@ -297,7 +337,9 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             i += 2;
             kind = TokenKind::Whitespace;
         } else if c == '/' && next == b'*' {
-            i = block_comment_end(src, i, rules.nested_comments);
+            let (end, closed) = block_comment_end(src, i, rules.nested_comments);
+            unfinished |= !closed;
+            i = end;
             kind = TokenKind::Comment;
         } else if c == '/' && rules.slash_blocks && line_start && {
             let rest = &src[i + 1..];
@@ -313,7 +355,9 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             let close = match open { '[' => ']', '{' => '}', '(' => ')', '<' => '>', o => o };
             let body = quote + 1 + open.len_utf8();
             let pat = format!("{close}'");
-            i = src[body..].find(&pat).map_or(src.len(), |p| body + p + pat.len());
+            let found = src[body..].find(&pat);
+            unfinished |= found.is_none();
+            i = found.map_or(src.len(), |p| body + p + pat.len());
             kind = TokenKind::String;
         } else if c == '\'' || (c == 'E' || c == 'e' || c == 'N' || c == 'n') && next == b'\'' {
             if c != '\'' {
@@ -321,6 +365,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             }
             i += 1;
             let backslash_escapes = rules.backslash_escapes || rules.e_strings && (c == 'E' || c == 'e');
+            let mut closed = false;
             while i < src.len() {
                 let b = bytes[i];
                 if backslash_escapes && b == b'\\' {
@@ -330,12 +375,14 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
                         i += 2;
                     } else {
                         i += 1;
+                        closed = true;
                         break;
                     }
                 } else {
                     i += 1;
                 }
             }
+            unfinished |= !closed;
             i = i.min(src.len());
             kind = TokenKind::String;
         } else if c == '"' || c == '`' && rules.backticks {
@@ -343,6 +390,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             // MySQL's "…" is a string, escapes and all, unless ANSI_QUOTES.
             let escapes = q == b'"' && rules.backticks && rules.backslash_escapes && !rules.ansi_quotes;
             i += 1;
+            let mut closed = false;
             while i < src.len() {
                 if escapes && bytes[i] == b'\\' {
                     i += 2;
@@ -354,37 +402,47 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
                         continue;
                     }
                     i += 1;
+                    closed = true;
                     break;
                 }
                 i += 1;
             }
+            unfinished |= !closed;
             kind = if rules.backticks && c == '"' { TokenKind::String } else { TokenKind::QuotedIdent };
-        } else if c == '$' && rules.dollar_quotes && (next == b'$' || (next as char).is_alphabetic() || next == b'_') {
+        } else if c == '$' && rules.dollar_quotes && (after == '$' || is_ident_start(after)) {
             // Dollar quote $tag$ ... $tag$, or a positional parameter like $1.
             let tag_end = src[i + 1..].find('$').map(|p| i + 1 + p);
-            let tag_ok = tag_end.is_some_and(|e| src[i + 1..e].chars().all(is_ident_char));
+            let tag_ok = tag_end.is_some_and(|e| src[i + 1..e].chars().all(|t| t.is_alphanumeric() || t == '_'));
             if let (Some(e), true) = (tag_end, tag_ok) {
                 let tag = &src[i..=e];
                 let body = e + 1;
-                i = src[body..].find(tag).map_or(src.len(), |p| body + p + tag.len());
+                let found = src[body..].find(tag);
+                unfinished |= found.is_none();
+                i = found.map_or(src.len(), |p| body + p + tag.len());
                 kind = TokenKind::String;
             } else {
                 i += 1;
                 kind = TokenKind::Punct;
             }
         } else if c == '$' && rules.dollar_quotes && next.is_ascii_digit()
-            || (c == ':' && (is_ident_start(next as char) || next.is_ascii_digit()) && rules.colon_params)
+            || (c == ':' && (is_ident_start(after) || next.is_ascii_digit()) && rules.colon_params)
             || c == '?'
         {
             i += 1;
-            while i < src.len() && is_ident_char(bytes[i] as char) {
-                i += 1;
+            while let Some(ch) = src[i..].chars().next().filter(|ch| is_ident_char(*ch, rules)) {
+                i += ch.len_utf8();
             }
             kind = TokenKind::Param;
         } else if c.is_ascii_digit() || c == '.' && next.is_ascii_digit() {
+            // `0x1E`, `0b1`, `0o7` have no exponent: a `-` after them is one.
+            let based = c == '0' && matches!(next, b'x' | b'X' | b'b' | b'B' | b'o' | b'O');
             while i < src.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
                 // allow exponent sign: 1e-5
-                if (bytes[i] == b'e' || bytes[i] == b'E') && matches!(bytes.get(i + 1), Some(b'+' | b'-')) {
+                if !based
+                    && matches!(bytes[i], b'e' | b'E')
+                    && matches!(bytes.get(i + 1), Some(b'+' | b'-'))
+                    && bytes.get(i + 2).is_some_and(u8::is_ascii_digit)
+                {
                     i += 1;
                 }
                 i += 1;
@@ -393,7 +451,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
         } else if is_ident_start(c) {
             while i < src.len() {
                 let ch = src[i..].chars().next().unwrap();
-                if !is_ident_char(ch) {
+                if !is_ident_char(ch, rules) {
                     break;
                 }
                 i += ch.len_utf8();
@@ -431,7 +489,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
         line_start = false;
         tokens.push(Token { kind, start, end: i.min(src.len()) });
     }
-    tokens
+    (tokens, unfinished)
 }
 
 /// Upper-cased first keyword of a statement, skipping comments and parens.
@@ -548,10 +606,42 @@ fn is_plsql_block(words: &[String]) -> bool {
         ["BEGIN", ..] | ["DECLARE", ..] => true,
         ["CREATE", rest @ ..] => {
             let rest: Vec<&str> = rest.iter().copied().filter(|x| !matches!(*x, "OR" | "REPLACE" | "EDITIONABLE" | "NONEDITIONABLE")).collect();
-            matches!(rest.first(), Some(&("PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" | "TYPE")))
+            matches!(rest.first(), Some(&("PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" | "TYPE" | "LIBRARY" | "JAVA")))
         }
         _ => false,
     }
+}
+
+/// Whether the words `before`, `last` and `word` begin Oracle's PL/SQL
+/// declarations of a query (`WITH FUNCTION`, `WITH PROCEDURE`), which only
+/// `/` or the end of the text closes. Not `START WITH function`, a column.
+fn declares_in_with(before: &str, last: &str, word: &str) -> bool {
+    last == "WITH" && before != "START" && matches!(word, "FUNCTION" | "PROCEDURE")
+}
+
+/// Whether `statement` (Oracle) is a query with PL/SQL declarations.
+pub(crate) fn is_with_function(statement: &str) -> bool {
+    let (mut before, mut last) = (String::new(), String::new());
+    for t in lex(statement, &crate::engine::oracle::dialect::LEX) {
+        if matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment) {
+            continue;
+        }
+        let word = statement[t.start..t.end].to_ascii_uppercase();
+        if declares_in_with(&before, &last, &word) {
+            return true;
+        }
+        before = std::mem::replace(&mut last, word);
+    }
+    false
+}
+
+/// Whether a `;` after `statement` belongs to it: inside a body
+/// (`BEGIN ATOMIC`, a compound statement), a parenthesis or a PL/SQL block.
+/// The terminal's readers ask this, so they cut where the query tab does.
+pub(crate) fn semicolon_inside(statement: &str, rules: &LexRules) -> bool {
+    // On its own line: a trailing comment must not take it.
+    let text = format!("{statement}\n;");
+    split_plain(&text, rules).last().is_some_and(|r| r.end == text.len())
 }
 
 /// Splits a script into executable statements, dropping empty ones, comments
@@ -588,6 +678,38 @@ pub fn delimiter_at(src: &str, offset: usize, engine: Engine) -> Option<String> 
     Some(delimiter::split(before, rules).1).filter(|d| d != ";")
 }
 
+/// `engine`'s rules as a session with `settings` reads its text; the server's
+/// defaults where nothing is known.
+fn session_rules(engine: Engine, settings: Option<ServerSettings>) -> LexRules {
+    let mut rules = *engine.dialect().lex_rules();
+    if let Some(known) = settings
+        && (rules.executable_comments || rules.e_strings)
+    {
+        rules.backslash_escapes = known.backslash_escapes;
+        rules.ansi_quotes = rules.executable_comments && known.ansi_quotes;
+    }
+    rules
+}
+
+/// [`split_with_ranges`] as a session with `settings` reads `src`: what is
+/// sent there is cut where its server ends a statement.
+pub fn split_with_ranges_in(src: &str, engine: Engine, settings: Option<ServerSettings>) -> Vec<std::ops::Range<usize>> {
+    match settings {
+        None => split_with_ranges(src, engine),
+        Some(_) => split_ranges(src, &session_rules(engine, settings)),
+    }
+}
+
+/// [`split_statements`] as a session with `settings` reads `src`.
+pub fn split_statements_in(src: &str, engine: Engine, settings: Option<ServerSettings>) -> Vec<String> {
+    split_with_ranges_in(src, engine, settings).into_iter().map(|r| src[r].trim().to_string()).collect()
+}
+
+/// [`statement_at`] as a session with `settings` reads `src`.
+pub fn statement_at_in(src: &str, cursor: usize, engine: Engine, settings: Option<ServerSettings>) -> Option<std::ops::Range<usize>> {
+    statement_in(split_with_ranges_in(src, engine, settings), cursor)
+}
+
 /// Splits at `;` (and at a line's `/` where the dialect has it).
 fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
     let tokens = lex(src, rules);
@@ -599,6 +721,13 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
     // A MySQL compound statement: which of its constructs are still open.
     let mut compound = Compound::default();
     let mut atomic = AtomicBody::default();
+    // PostgreSQL: psql keeps a `;` inside parentheses (`CREATE RULE … DO (…;…)`).
+    let mut parens = 0u32;
+    // The two words before, for `WITH FUNCTION`; and where the statement
+    // ends without a `;` that closes such a query.
+    let (mut before, mut last) = (String::new(), String::new());
+    let mut with_function = false;
+    let mut tail_semicolon: Option<usize> = None;
     let flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<std::ops::Range<usize>>| {
         if let Some(s) = start.take() {
             out.push(s..end);
@@ -609,7 +738,7 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
             compound.before_semicolon();
         }
         match t.kind {
-            TokenKind::Semicolon if compound.inside() || atomic.inside() => {}
+            TokenKind::Semicolon if compound.inside() || atomic.inside() || parens > 0 => {}
             // MySQL runs an executable comment (`/*! … */`, `/*M!… */`):
             // it is statement text, not a comment to drop.
             TokenKind::Comment if rules.executable_comments && is_executable_comment(&src[t.start..t.end]) => {}
@@ -621,14 +750,21 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
                 lead_words.clear();
                 compound = Compound::default();
                 atomic = AtomicBody::default();
+                before.clear();
+                last.clear();
                 last_end = t.end;
                 continue;
             }
             TokenKind::SlashLine => {
-                // In PL/SQL the block keeps its final `END;`.
-                flush(&mut start, last_end, &mut out);
+                // In PL/SQL the block keeps its final `END;`; a query with
+                // declarations loses its own `;`.
+                let end = tail_semicolon.filter(|_| with_function).unwrap_or(last_end);
+                flush(&mut start, end, &mut out);
                 lead_words.clear();
                 plsql = false;
+                with_function = false;
+                before.clear();
+                last.clear();
                 last_end = t.end;
                 continue;
             }
@@ -636,12 +772,30 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
         }
         if start.is_none() {
             start = Some(t.start);
+            // `<<label>>` opens a block.
+            plsql |= rules.slash_blocks && src[t.start..].starts_with("<<");
         }
+        tail_semicolon = (t.kind == TokenKind::Semicolon).then_some(last_end);
         let word = matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function);
-        if lead_words.len() < 4 && word {
+        if lead_words.len() < 6 && word {
             lead_words.push(src[t.start..t.end].to_ascii_uppercase());
             if rules.slash_blocks && is_plsql_block(&lead_words) {
                 plsql = true;
+            }
+        }
+        if rules.slash_blocks {
+            let this = if word { src[t.start..t.end].to_ascii_uppercase() } else { String::new() };
+            if declares_in_with(&before, &last, &this) {
+                plsql = true;
+                with_function = true;
+            }
+            before = std::mem::replace(&mut last, this);
+        }
+        if rules.atomic_bodies {
+            match &src[t.start..t.end] {
+                "(" => parens += 1,
+                ")" => parens = parens.saturating_sub(1),
+                _ => {}
             }
         }
         if rules.compound_blocks {
@@ -652,7 +806,8 @@ fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
         }
         last_end = t.end;
     }
-    flush(&mut start, last_end, &mut out);
+    let end = tail_semicolon.filter(|_| with_function).unwrap_or(last_end);
+    flush(&mut start, end, &mut out);
     out.retain(|r| !src[r.clone()].trim().is_empty());
     out
 }
@@ -701,9 +856,15 @@ pub fn quote_literal_standard(s: &str) -> String {
     crate::engine::single_quoted(s, false)
 }
 
-/// SQL string literal (MySQL also doubles backslashes, by today's rules).
+/// SQL string literal with no session at hand (MySQL: the server's default,
+/// backslashes doubled).
 pub fn quote_literal(s: &str, engine: Engine) -> String {
-    engine.dialect().quote_literal(s, crate::engine::LiteralStyle::default())
+    quote_literal_in(s, engine, crate::engine::LiteralStyle::default())
+}
+
+/// [`quote_literal`] as the session of `style` reads it.
+pub fn quote_literal_in(s: &str, engine: Engine, style: crate::engine::LiteralStyle) -> String {
+    engine.dialect().quote_literal(s, style)
 }
 
 // ---------------------------------------------------------------------------
@@ -972,6 +1133,8 @@ mod tests {
         assert!(failed_commit_rolled_back(Engine::Oracle, "ORA-02091: transaction rolled back\nORA-02291: integrity constraint"));
         assert!(!failed_commit_rolled_back(Engine::Oracle, "ORA-01031: insufficient privileges"));
         assert!(!failed_commit_rolled_back(Engine::MySql, "ERROR 1180 (HY000): Got error 1 during COMMIT"));
+        // Stopped midway (KILL QUERY), MySQL and MariaDB roll it back.
+        assert!(failed_commit_rolled_back(Engine::MySql, "ERROR 1317 (70100): Query execution was interrupted"));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! CopyLine: a command to run elsewhere, written in full in mono, with a
 //! button that puts exactly those words on the clipboard (board
 //! "app-update", phase 26: the install command when Jnana can't update
-//! itself). After a copy the button says so.
+//! itself). After a copy the button says so. Another text to hand on exactly
+//! (a key's fingerprint, board "ssh-new-server") says what it is (`what`).
 //!
 //! Not here: why the command is needed (the row or note that holds it), or
 //! SQL (the editor and the grid have their own copy).
@@ -19,12 +20,20 @@ use crate::system::{IconButton, words};
 pub struct CopyLine {
     id: SharedString,
     text: SharedString,
+    what: SharedString,
 }
 
 impl CopyLine {
     /// `text` is shown and copied whole.
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into() }
+        Self { id: id.into(), text: text.into(), what: "command".into() }
+    }
+
+    /// What the text is, for the button's name: "fingerprint". A command
+    /// when nothing is said.
+    pub fn what(mut self, what: impl Into<SharedString>) -> Self {
+        self.what = what.into();
+        self
     }
 }
 
@@ -38,7 +47,7 @@ impl RenderOnce for CopyLine {
         let button = IconButton::new(
             SharedString::from(format!("{id}-copy")),
             if done { AppIcon::Copied } else { AppIcon::Copy },
-            if done { "Copied" } else { "Copy command" },
+            if done { "Copied".to_string() } else { format!("Copy {}", self.what) },
         )
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
@@ -88,5 +97,11 @@ mod tests {
         harness::act(cx, window, |window, cx| window.click("cmd-copy", cx));
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("curl -fsSL https://example.test/install.sh | bash"));
         harness::look(cx, window, |window, _| assert_eq!(window.find("cmd-copy").label(), Some("Copied")));
+    }
+
+    #[gpui_kit::test]
+    fn its_button_names_what_it_copies(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| CopyLine::new("key", "SHA256:abc").what("fingerprint").into_any_element());
+        harness::look(cx, window, |window, _| assert_eq!(window.find("key-copy").label(), Some("Copy fingerprint")));
     }
 }

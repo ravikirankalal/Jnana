@@ -90,6 +90,8 @@ pub(crate) struct Action {
     pub by: Option<Author>,
     /// It ran, an earlier change was undone, and it runs again.
     pub replay: bool,
+    /// It was in a COMMIT whose answer never came: it may be written.
+    pub unknown: bool,
 }
 
 impl Action {
@@ -143,6 +145,8 @@ pub(crate) struct Stop {
     pub cause: StopCause,
     /// The server's words; empty when it said nothing.
     pub words: String,
+    /// Why the session ended, when that is what stopped it.
+    pub end: Option<jnana_db::SessionEnd>,
 }
 
 /// The one thing to send now.
@@ -222,7 +226,7 @@ impl Journal {
         let id = (!accepted.is_empty()).then(|| {
             self.last_id += 1;
             let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
-            self.actions.push(Action { id: self.last_id, changes: accepted, state, by, replay: false });
+            self.actions.push(Action { id: self.last_id, changes: accepted, state, by, replay: false, unknown: false });
             self.last_id
         });
         self.recount();
@@ -288,7 +292,7 @@ impl Journal {
         self.settle_stop();
         self.last_id += 1;
         let changes = vec![Change::Cell { row, column, value, was }];
-        self.actions.push(Action { id: self.last_id, changes, state: ActionState::Wrong, by: None, replay: false });
+        self.actions.push(Action { id: self.last_id, changes, state: ActionState::Wrong, by: None, replay: false, unknown: false });
         self.recount();
     }
 
@@ -314,7 +318,7 @@ impl Journal {
             return false;
         }
         self.last_id += 1;
-        self.actions.push(Action { id: self.last_id, changes: vec![Change::Insert { new_id }], state: ActionState::Open, by: None, replay: false });
+        self.actions.push(Action { id: self.last_id, changes: vec![Change::Insert { new_id }], state: ActionState::Open, by: None, replay: false, unknown: false });
         self.recount();
         true
     }
@@ -818,6 +822,7 @@ impl Journal {
         // A row still being typed, or a value never to be sent, was in no
         // transaction: it stays as it is.
         for action in self.actions.iter_mut().filter(|a| !matches!(a.state, ActionState::Open | ActionState::Wrong)) {
+            action.unknown |= stop.cause == StopCause::CommitUnknown && action.state == ActionState::Ran;
             action.state = if Some(action.id) == refused && stop.cause == StopCause::Refused { ActionState::Failed } else { ActionState::NotRun };
         }
         self.commit_upto = None;
@@ -859,6 +864,7 @@ impl Journal {
         self.stop = None;
         for action in self.actions.iter_mut().filter(|a| a.state.unsent() && !matches!(a.state, ActionState::Open | ActionState::Wrong)) {
             action.state = ActionState::Waiting;
+            action.unknown = false;
         }
         self.recount();
         true
@@ -1018,7 +1024,7 @@ mod tests {
             let id = j.push_by(cell(1, "agent's"), true, Some(Author { note, session: "s1".into() })).expect("an action");
             assert!(matches!(j.take_step(), Some(Step::Run { .. })));
             j.push(cell(2, "mine"), true);
-            let stop = Stop { cause: if sent { StopCause::Refused } else { StopCause::NotSent }, words: "no".into() };
+            let stop = Stop { cause: if sent { StopCause::Refused } else { StopCause::NotSent }, words: "no".into(), end: None };
             if sent { j.failed(stop) } else { j.not_sent(stop) }
             assert_eq!(j.dropped(id).map(|s| s.words.as_str()), Some("no"));
             assert!(j.stop().is_none(), "nothing of the user's is stopped");
@@ -1032,7 +1038,7 @@ mod tests {
     }
 
     fn stop(cause: StopCause) -> Stop {
-        Stop { cause, words: "ERROR: no".into() }
+        Stop { cause, words: "ERROR: no".into(), end: None }
     }
 
     fn run(journal: &mut Journal) -> ActionId {

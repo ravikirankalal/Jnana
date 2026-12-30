@@ -237,7 +237,7 @@ fn a_dropped_connection_through_a_dead_proxy_is_not_called_connected(cx: &mut Te
         p.password = "jnana".into();
         p.environment = None;
     });
-    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, jnana_connections::Asked::ByItself, cx)));
     let connected = pump_until(cx, 30, |cx| cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)) == ConnStatus::Connected);
     assert!(connected, "connects through the proxy: {:?}", cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)));
 
@@ -266,7 +266,7 @@ fn a_connection_whose_session_dropped_is_reconnected_not_called_connected(cx: &m
     cx.update(|cx| {
         ConnectionRegistry::global(cx).update(cx, |r, cx| {
             r.simulate_session(id, cx);
-            let lost = SessionSnapshot { rev: 1, link: Link::Lost, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] };
+            let lost = SessionSnapshot { rev: 1, link: Link::Lost, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
             r.push_session_events(id, vec![SessionEvent::State(lost)], cx);
         })
     });

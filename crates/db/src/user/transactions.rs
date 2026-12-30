@@ -28,6 +28,8 @@ pub(super) struct StepFailure {
     pub(super) error: String,
     /// The link went while it ran: whether it ran is not known.
     pub(super) lost: bool,
+    /// Jnana stopped it itself ([`ErrorKind::Cancelled`]).
+    pub(super) cancelled: bool,
 }
 
 impl UserSession {
@@ -102,18 +104,29 @@ impl UserSession {
     /// Commits transaction `txn` of this session (`COMMIT`, logged as a
     /// user statement). [`TxnError::Gone`], with nothing sent, when `txn` is
     /// not this session's open transaction (it ended, is ending, or belongs
-    /// to another session). Waits for a run of the session to finish.
+    /// to another session). Waits for a run of the session to finish. It has
+    /// no time limit: [`UserSession::stop`] ends the wait.
     pub async fn commit(&self, txn: TxnId) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
         // The strip's button, not a statement typed: Activity, not History.
-        UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Commit, Origin::User)).await
+        self.ending_safely("committing", self.stoppable(UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Commit, Origin::User)))).await
+    }
+
+    /// `work`, a COMMIT or ROLLBACK; a fault of Jnana's own in it sets the
+    /// connection aside and comes back as a failure.
+    async fn ending_safely(&self, doing: &str, work: impl Future<Output = Result<(), TxnError>>) -> Result<(), TxnError> {
+        crate::contained(doing, Box::pin(work)).await.unwrap_or_else(|said| {
+            let end = session::SessionEnd::SetAside(Some(said.clone()));
+            Err(TxnError::Failed(self.set_aside(said, end)))
+        })
     }
 
     /// Rolls back transaction `txn` of this session (`ROLLBACK`).
     pub async fn rollback(&self, txn: TxnId) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
         // The strip's button, not a statement typed: Activity, not History.
-        UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::User), Origin::User)).await
+        let end = session::TxnEnd::Rollback(RollbackCause::User);
+        self.ending_safely("rolling back", self.stoppable(UNRECORDED.scope((), self.end_txn(txn, end, Origin::User)))).await
     }
 
     /// Starts `txn`'s automatic-rollback countdown again; nothing is sent to
@@ -127,6 +140,16 @@ impl UserSession {
     /// Asks the session to end `txn`, then sends the statement. The caller
     /// holds the run lock.
     pub(super) async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
+        // Waited for before the session is told it is ending.
+        let waited = self.answered().await;
+        if waited == Waited::Stopped {
+            return Err(TxnError::Failed("No longer waiting: nothing was sent, and the transaction is still open.".into()));
+        }
+        // Its connection is being closed or was replaced: nothing is sent,
+        // also by one that only got its turn now.
+        if waited == Waited::Gone || self.closing.load(Ordering::SeqCst) {
+            return Err(TxnError::Failed(outstanding::gone_unsent(&self.profile().display_name())));
+        }
         self.ask_to_end(txn, end)?;
         self.send_end(txn, end, origin).await
     }
@@ -154,7 +177,10 @@ impl UserSession {
     pub(crate) async fn send_end(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
         let r = self.exec_end(txn, end, origin).await;
         match r.outcome {
-            StreamOutcome::Unknown(_) if matches!(end, session::TxnEnd::Commit) => Err(TxnError::Failed(COMMIT_UNKNOWN.into())),
+            StreamOutcome::Unknown(e) if matches!(end, session::TxnEnd::Commit) => {
+                let unsure = e.starts_with(crate::results::COMMIT_UNSURE);
+                Err(TxnError::Failed(if unsure { e } else { crate::results::unknown_commit_words(self.snapshot().ended.as_ref()) }))
+            }
             StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(TxnError::Failed(e)),
             _ if r.end_gone => Err(TxnError::Gone),
             _ => Ok(()),
@@ -169,6 +195,12 @@ impl UserSession {
         };
         let mut sink = stream::Sink::collect(0);
         self.exec(Stmt::from(stmt), &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await
+    }
+
+    /// How the server reads this session's text, when it has said: for a
+    /// check made outside a run, which must judge as the run will.
+    pub fn server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        self.backend().server_settings()
     }
 
     /// The literal style of this session, for previews (MySQL: from
@@ -232,7 +264,7 @@ impl UserSession {
     /// Runs one generated statement with its bound values (grid edits only),
     /// keeping at most `rows` of its result; also the AUTO_INCREMENT value
     /// its reply carried (0: none).
-    async fn run_bound(&self, stmt: &BoundStatement, rows: usize) -> (StatementResult, u64) {
+    pub(super) async fn run_bound(&self, stmt: &BoundStatement, rows: usize) -> (StatementResult, u64) {
         let mut sink = stream::Sink::collect(rows);
         let r = self.exec(Stmt::from(stmt), &mut sink, Origin::User, gate::Source::Generated, session::Purpose::Statement).await;
         let warnings = sink.warnings();
@@ -251,9 +283,14 @@ impl UserSession {
     /// DELETE: its rows). `auto`: MySQL's AUTO_INCREMENT column.
     pub(super) async fn run_edit_step(&self, plan: &sql::EditPlan, step: &sql::EditStep, auto: Option<&str>) -> Result<StepDone, StepFailure> {
         let caps = plan.engine.capabilities();
+        match self.names_two_moments(plan, step).await {
+            Ok(None) => {}
+            Ok(Some(error)) | Err(error) => return Err(StepFailure { error, lost: false, cancelled: false }),
+        }
         // A RETURNING insert answers with its one row.
         let (result, insert_id) = self.run_bound(&step.statement, 1).await;
         let lost = matches!(result.outcome, Outcome::Unknown(_)) || matches!(result.error_kind, Some(ErrorKind::SessionLost | ErrorKind::OutcomeUnknown));
+        let cancelled = result.error_kind == Some(ErrorKind::Cancelled);
         let mut row_key = step.row_key.clone();
         let unchanged = step.verb == "UPDATE" && caps.counts_changed_rows && matches!(result.outcome, Outcome::Affected(0));
         let problem = match result.outcome {
@@ -276,7 +313,7 @@ impl UserSession {
             }
         };
         if let Some(error) = problem {
-            return Err(StepFailure { error, lost });
+            return Err(StepFailure { error, lost, cancelled });
         }
         if insert_id > 0 {
             for (key, column) in row_key.iter_mut().zip(&plan.key_columns) {

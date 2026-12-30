@@ -101,8 +101,9 @@ pub const DELETE_BATCH: usize = 1000;
 
 /// The plan for `changes`: updates, then deletes, then inserts; an update
 /// that sets nothing is skipped. Two or more deletes go by key in statements
-/// of up to [`DELETE_BATCH`] rows. A value the engine can't bind is an error
-/// before anything is sent.
+/// of up to [`DELETE_BATCH`] rows, except where a key is matched by its shown
+/// text ([`by_shown_text`]). A value the engine can't bind is an error before
+/// anything is sent.
 pub fn edit_plan(
     engine: Engine,
     target: &TableRef,
@@ -113,7 +114,11 @@ pub fn edit_plan(
     let mut steps = Vec::with_capacity(changes.len());
     let order = edit_order(changes);
     let deletes: Vec<usize> = order.iter().copied().filter(|&i| matches!(changes[i], RowChange::Delete { .. })).collect();
-    let batched = deletes.len() > 1;
+    // A key matched by its shown text can fit two rows, so a total over
+    // several could be right with an unpicked row among them: one statement a
+    // row then, each checked for exactly one.
+    let by_text = key_columns.iter().any(|&k| columns.get(k).is_some_and(|c| by_shown_text(engine, &c.type_name)));
+    let batched = deletes.len() > 1 && !by_text;
     for i in order {
         if batched && matches!(changes[i], RowChange::Delete { .. }) {
             // All of them, where the first one falls.
@@ -182,13 +187,31 @@ fn placeholder(engine: Engine, columns: &[EditColumn], i: usize, v: Option<&str>
     Ok(p)
 }
 
-/// Whether a bind holds the grid's stand-in for a value instead of the value:
-/// a marker ([`crate::is_unshown`]), or bytes cut short (`0x4142…`). A plain
-/// character column may hold such words itself.
+/// Whether a bind holds the grid's stand-in for a value instead of the value
+/// ([`crate::is_stand_in`]), or bytes cut short as an agent is told them
+/// (`0x4142…`).
 fn stands_in(b: &Bind) -> bool {
     let Some(v) = b.value.as_deref() else { return false };
-    let characters = b.kind == ValueKind::Text && !b.type_name.to_ascii_uppercase().contains("CLOB");
-    (!characters && crate::is_unshown(v)) || (b.kind == ValueKind::Binary && v.ends_with('…'))
+    crate::is_stand_in(v) || (b.kind == ValueKind::Binary && v.ends_with('…'))
+}
+
+/// Whether a key of this type is matched by the text the server shows it as,
+/// which two rows may share: a MySQL `FLOAT`.
+fn by_shown_text(engine: Engine, type_name: &str) -> bool {
+    engine == Engine::MySql && type_name.eq_ignore_ascii_case("FLOAT")
+}
+
+/// The condition for a MySQL `FLOAT` key. The server shows one rounded to six
+/// digits, so `k = 0.1` finds nothing: it is matched by the text the server
+/// shows (`rhs` stands for `shown`), within a range the key's index can walk.
+/// Two rows shown alike both match, and the statement's row count refuses that.
+fn float_match(engine: Engine, type_name: &str, col: &str, shown: &str, rhs: &str) -> Option<String> {
+    if !by_shown_text(engine, type_name) {
+        return None;
+    }
+    let v: f64 = shown.trim().parse().ok()?;
+    let by = v.abs() * 1e-5;
+    Some(format!("{col} BETWEEN {:e} AND {:e} AND CAST({col} AS CHAR) = {rhs}", v - by, v + by))
 }
 
 /// One DELETE of the rows with `keys`: `IN (…)` on a single key column,
@@ -245,7 +268,11 @@ fn edit_step(
         let mut parts = Vec::with_capacity(key.len());
         for (&i, v) in key_columns.iter().zip(key) {
             parts.push(match v {
-                Some(v) => format!("{} = {}", name(i), ph(i, Some(v), binds)?),
+                Some(v) => {
+                    let p = ph(i, Some(v), binds)?;
+                    let type_name = columns.get(i).map(|c| c.type_name.as_str()).unwrap_or_default();
+                    float_match(engine, type_name, &name(i), v, &p).unwrap_or_else(|| format!("{} = {p}", name(i)))
+                }
                 // A NULL key is matched with IS NULL, with no bind.
                 None => format!("{} IS NULL", name(i)),
             });
@@ -318,9 +345,21 @@ impl EditPlan {
         let d = self.engine.dialect();
         let parts: Vec<String> = key
             .iter()
-            .map(|b| match b.value {
-                Some(_) => format!("{} = {}", d.quote_ident(&b.column), d.literal(&b.type_name, b.value.as_deref(), style)),
-                None => format!("{} IS NULL", d.quote_ident(&b.column)),
+            .map(|b| {
+                let col = d.quote_ident(&b.column);
+                match b.value.as_deref() {
+                    Some(v) => float_match(self.engine, &b.type_name, &col, v, &d.quote_literal(v, style)).unwrap_or_else(|| {
+                        // PostgreSQL: cast as the statement's own bind is. A
+                        // bare literal is not of the column's type: `0.1`
+                        // never equals a `real`, an unknown string is read
+                        // as an oid for a `reg*` and refused for a composite.
+                        match b.bind_type.as_deref().filter(|t| self.engine == Engine::Postgres && !t.is_empty()) {
+                            Some(t) => format!("{col} = CAST({} AS {t})", d.quote_literal(v, style)),
+                            None => format!("{col} = {}", d.literal(&b.type_name, Some(v), style)),
+                        }
+                    }),
+                    None => format!("{col} IS NULL"),
+                }
             })
             .collect();
         parts.join(" AND ")
@@ -425,6 +464,18 @@ mod tests {
         assert!(p.read_back(&[(0, odd)], LiteralStyle::default()).ends_with("`code` = 'a'' OR ''1''=''1'"));
     }
 
+    /// A PostgreSQL key is read back as the statement finds it: cast to the
+    /// column's type.
+    #[test]
+    fn a_postgresql_key_is_read_back_cast_to_its_type() {
+        let columns = vec![EditColumn::new("k", "FLOAT4", Some("real".into())), EditColumn::new("v", "TEXT", Some("text".into()))];
+        let changes = vec![RowChange::Update { key: vec![Some("0.1".into())], values: vec![(1, Some("x".into()))] }];
+        let p = plan(Engine::Postgres, &TableRef::new("s", "t"), &columns, &[0], &changes);
+        let key = p.steps[0].row_key[0].clone().expect("a key");
+        let sql = p.read_back(&[(0, vec![key])], LiteralStyle::default());
+        assert!(sql.ends_with("WHERE k = CAST('0.1' AS real)"), "{sql}");
+    }
+
     #[test]
     fn nulls_composite_keys_and_dialects() {
         let cols = columns();
@@ -492,12 +543,34 @@ mod tests {
             let change = RowChange::Update { key: vec![Some(key.into())], values: vec![(1, Some(value.into()))] };
             matches!(edit_plan(engine, &t, &cols(ty), &[0], &[change]), Err(BindError::NotShown { .. }))
         };
-        assert!(refused(Engine::Oracle, "OBJECT", "1", "<undecodable POINT_T>"));
-        assert!(refused(Engine::Oracle, "CLOB", "1", "<not shown: CLOB of 9 characters>"));
-        assert!(refused(Engine::Oracle, "VARCHAR2", "<undecodable JSON>", "x"), "as a key");
+        assert!(refused(Engine::Oracle, "OBJECT", "1", &crate::undecodable("POINT_T")));
+        assert!(refused(Engine::Oracle, "CLOB", "1", &crate::not_shown("CLOB of 9 characters")));
+        assert!(refused(Engine::Oracle, "VARCHAR2", &crate::undecodable("JSON"), "x"), "as a key");
         assert!(refused(Engine::MySql, "BLOB", "1", "0x4142…"));
-        assert!(!refused(Engine::Oracle, "VARCHAR2", "1", "<undecodable JSON>"), "text may say anything");
+        assert!(!refused(Engine::Oracle, "VARCHAR2", "1", "<undecodable JSON>"), "text may say anything: it has no mark");
         assert!(!refused(Engine::MySql, "BLOB", "1", "0x4142"));
+    }
+
+    #[test]
+    fn a_mysql_float_key_is_matched_by_the_text_shown() {
+        let columns = vec![EditColumn::new("r", "FLOAT", None), EditColumn::new("n", "INT", None)];
+        let change = RowChange::Update { key: vec![Some("0.5".into())], values: vec![(1, Some("2".into()))] };
+        let step = one(Engine::MySql, &TableRef::new("shop", "t"), &columns, &[0], change).expect("a statement");
+        assert!(step.sql.contains("WHERE `r` BETWEEN 4.9999") && step.sql.ends_with("AND CAST(`r` AS CHAR) = ?"), "{}", step.sql);
+        assert_eq!(step.binds.len(), 2);
+    }
+
+    /// Two rows may show the same FLOAT, so a total over several deletes could
+    /// be right with an unpicked row in it: each goes alone.
+    #[test]
+    fn deletes_by_a_mysql_float_key_go_one_row_each() {
+        let columns = vec![EditColumn::new("r", "FLOAT", None)];
+        let changes = [RowChange::Delete { key: vec![Some("0.1".into())] }, RowChange::Delete { key: vec![Some("0.2".into())] }];
+        let t = TableRef::new("shop", "t");
+        let p = plan(Engine::MySql, &t, &columns, &[0], &changes);
+        assert_eq!(p.steps.iter().map(|s| s.rows).collect::<Vec<_>>(), [1, 1]);
+        let ints = vec![EditColumn::new("r", "INT", None)];
+        assert_eq!(plan(Engine::MySql, &t, &ints, &[0], &changes).steps.iter().map(|s| s.rows).collect::<Vec<_>>(), [2]);
     }
 
     /// Types that only look numeric by their names, and MariaDB's bits and

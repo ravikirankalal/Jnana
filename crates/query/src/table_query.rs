@@ -65,7 +65,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::sql::{DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
-use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
+use jnana_db::{Column, Engine, Gated, LiteralStyle, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::QUERY_CONTEXT;
 use jnana_ui::system::{BottomLine, Chip, Paging, Tone};
@@ -217,6 +217,8 @@ pub struct ResultsControls {
     last_counted: TableQuery,
 /// `applied` was sent and nothing has refused, cancelled or failed it.
     ran: bool,
+    /// The last table query sent was refused, cancelled or failed.
+    load_failed: bool,
     /// A table tab's query line shows all of its lines.
     query_open: bool,
     /// The table query's SQL, kept until the query changes (the block is
@@ -228,6 +230,8 @@ pub struct ResultsControls {
     shown: Option<Shown>,
     /// Edit mode is on (it stays on across a re-run of the table query).
     editing: bool,
+    /// Where the keyboard was when the user turned edit mode on.
+    came_from: Option<gpui_kit::FocusHandle>,
     find: Entity<FindBar>,
     filters: Entity<FilterPanel>,
     filters_open: bool,
@@ -237,11 +241,16 @@ pub struct ResultsControls {
     paging_all: bool,
     /// What the bottom line says of a page the user (or an agent) stopped.
     pub(crate) page_stopped: Option<String>,
+    /// The fetch that ended early was the user's own cancel: the bottom line
+    /// says "cancelled" for it, "stopped" for anything else.
+    pub(crate) own_cancel: bool,
     /// Why the last changed rows weren't read back.
     unread: Option<SharedString>,
     /// The last edit check was replaced in the metadata queue by another
     /// table tab's (it runs again when this tab is in front).
     meta_superseded: bool,
+    /// The edit check failed once and is being asked again.
+    meta_asked_again: bool,
     /// An agent's note under the grid (phase 9c): its name and the note.
     agent_note: Option<(String, String)>,
     /// The table query as an agent last set it (17l): while the bar still
@@ -270,6 +279,8 @@ pub struct ResultsControls {
     /// A landing's rows aren't in yet: its key cell is selected then, and
     /// the keyboard goes into the grid if the tab itself has it.
     arriving: bool,
+    /// A follow (in a new tab: `true`) pressed before it could be done.
+    follow_asked: Option<bool>,
     /// Followed to from another table of the trail.
     behind: bool,
     /// The table tab's own focus, to tell that the keyboard is there.
@@ -294,7 +305,7 @@ impl ResultsControls {
                     this.query_changed(window, cx);
                 }
             }),
-            cx.observe(&jnana_connections::ForeignKeys::global(cx), |this, _, cx| this.keys_arrived(cx)),
+            cx.observe_in(&jnana_connections::ForeignKeys::global(cx), window, |this, _, window, cx| this.keys_arrived(window, cx)),
         ];
         Self {
             tab,
@@ -304,20 +315,24 @@ impl ResultsControls {
             applied: TableQuery::default(),
             last_counted: TableQuery::default(),
             ran: false,
+            load_failed: false,
             query_open: false,
             sql_shown: None,
             edits: Default::default(),
             meta: TableMeta::Unknown,
             shown: None,
             editing: false,
+            came_from: None,
             find,
             filters,
             filters_open: false,
             paging: None,
             paging_all: false,
             page_stopped: None,
+            own_cancel: false,
             unread: None,
             meta_superseded: false,
+            meta_asked_again: false,
             agent_note: None,
             agent_set: None,
             stale: None,
@@ -331,6 +346,7 @@ impl ResultsControls {
             landing: None,
             landed: None,
             arriving: false,
+            follow_asked: None,
             behind: false,
             tab_focus: None,
             follow_menu: None,
@@ -372,8 +388,15 @@ impl ResultsControls {
     pub(crate) fn table_run_sent(&mut self, cx: &mut Context<Self>) {
         // Until it ends, no edit is sent ([`Self::read_done`]).
         self.edits.reading = true;
+        // An edit check that failed (a server that didn't answer) is asked
+        // again with the rows.
+        if matches!(self.meta, TableMeta::Failed(_)) {
+            self.meta = TableMeta::Unknown;
+            self.meta_asked_again = false;
+        }
         self.applied = self.query.clone();
         self.ran = true;
+        self.load_failed = false;
         cx.notify();
     }
 
@@ -381,6 +404,9 @@ impl ResultsControls {
     /// keeps its "not yet run" dot.
     pub(crate) fn table_run_failed(&mut self, cx: &mut Context<Self>) {
         self.ran = false;
+        self.load_failed = true;
+        // The tab says what the load ran into; there is nothing to follow.
+        self.follow_asked = None;
         cx.notify();
     }
 
@@ -407,6 +433,7 @@ impl ResultsControls {
         self.applied = TableQuery::default();
         self.seen_query();
         self.ran = false;
+        self.load_failed = false;
         self.sql_shown = None;
         self.meta = TableMeta::Unknown;
         self.hear_follows(cx);
@@ -414,24 +441,44 @@ impl ResultsControls {
     }
 
     /// [`Self::table_sql`], written again only when the query has changed.
-    fn shown_sql(&mut self) -> Option<SharedString> {
+    fn shown_sql(&mut self, cx: &App) -> Option<SharedString> {
+        let query = self.written(&self.query, cx);
         let table = self.table.as_ref()?;
-        if let Some((query, sql)) = &self.sql_shown
-            && *query == self.query
+        if let Some((shown, sql)) = &self.sql_shown
+            && *shown == query
         {
             return Some(sql.clone());
         }
-        let sql = SharedString::from(jnana_db::sql::table_query(table.engine, &table.target, &self.query));
-        self.sql_shown = Some((self.query.clone(), sql.clone()));
+        let sql = SharedString::from(jnana_db::sql::table_query(table.engine, &table.target, &query));
+        self.sql_shown = Some((query, sql.clone()));
         Some(sql)
+    }
+
+    /// How the session this tab's SQL goes to writes literals. (Read from
+    /// the registry alone: the tab may be in the middle of an update.)
+    fn literal_style(&self, cx: &App) -> LiteralStyle {
+        let Some(connection) = self.connection else { return LiteralStyle::default() };
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        registry
+            .session_of(self.tab.entity_id())
+            .filter(|k| k.connection == connection)
+            .or_else(|| registry.primary(connection))
+            .and_then(|k| registry.user_session(k))
+            .map(|s| s.literal_style())
+            .unwrap_or_default()
+    }
+
+    /// `query` with its literals to be written as that session reads them.
+    fn written(&self, query: &TableQuery, cx: &App) -> TableQuery {
+        TableQuery { style: self.literal_style(cx), ..query.clone() }
     }
 
 
 
     /// The table query's SQL; `None` in a regular tab.
-    pub fn table_sql(&self) -> Option<String> {
+    pub fn table_sql(&self, cx: &App) -> Option<String> {
         let t = self.table.as_ref()?;
-        Some(jnana_db::sql::table_query(t.engine, &t.target, &self.query))
+        Some(jnana_db::sql::table_query(t.engine, &t.target, &self.written(&self.query, cx)))
     }
 
     pub fn find_bar(&self) -> &Entity<FindBar> {
@@ -459,7 +506,7 @@ impl ResultsControls {
         self.seen_query();
         self.filters_open = false;
         cx.notify();
-        self.table_sql()
+        self.table_sql(cx)
     }
 
     /// Another table of the trail takes the tab: what floats over this one
@@ -469,6 +516,8 @@ impl ResultsControls {
         self.views_open = false;
         self.views_menu = None;
         self.column_menu = None;
+        // Leaving takes back a follow still waiting here.
+        self.follow_asked = None;
         // Its counts stop with it.
         self.follow_menu = None;
         self.stop_page(&jnana_db::CancelledBy::User, cx)
@@ -550,9 +599,9 @@ impl ResultsControls {
                 grid.set_header_marks(Some(marks_for(&applied, grid)));
             }
             if local.is_some() {
-                grid.set_local_query(local);
+                grid.query_locally(local, cx);
             }
-            grid.set_find(find.as_deref());
+            grid.search(find.as_deref(), cx);
             cx.notify();
         });
         let limit = if from_table && self.table.is_some() { self.applied.limit } else { self.query.limit };
@@ -580,7 +629,11 @@ impl ResultsControls {
         // or of your own result in a regular tab.
         if from_table || self.table.is_none() {
             let columns = table.read(cx).delegate().columns().to_vec();
-            self.filters.update(cx, |f, _| f.columns = columns);
+            let engine = self.table.as_ref().map(|t| t.engine);
+            self.filters.update(cx, |f, _| {
+                f.columns = columns;
+                f.engine = engine;
+            });
         }
         self.shown = Some(Shown {
             table: table.downgrade(),

@@ -51,6 +51,19 @@ pub(in crate::agents) async fn commit_now(tab: &Entity<TerminalTab>, commit: &st
         sleep(cx, POLL).await;
     }
     let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+    // None open is not by itself a commit: the server may have rolled it
+    // back, or not have said (the block shows its error).
+    let errored = cx.update(|cx| tab.read(cx).blocks().last().is_some_and(|b| b.mark == jnana_terminal::Mark::Error));
+    if txn.is_none() && errored {
+        return json!({
+            "commit": {
+                "status": "failed",
+                "by": "always_allow",
+                "message": format!("Your {commit} failed and the transaction is over: its block has what the server said, and whether anything was saved. Don't assume it was."),
+            },
+            "transaction": { "open": false },
+        });
+    }
     let committed = txn.is_none();
     let (status, ended_by, said) = if asked {
         ("committed", "agent", format!("Your {commit} ran without asking: the user chose Always allow {agent}'s writes on this connection ({}), which carries their commit. The terminal says \"Committed · Always allow for {agent}\".", since_word(since)))
@@ -257,11 +270,22 @@ pub(in crate::agents) fn terminal_question(tab: &Entity<TerminalTab>, sql: &str,
     let engine = t.engine();
     let registry = ConnectionRegistry::global(cx).read(cx);
     let mode = jnana_db::gate::Mode::of(registry.profile(t.connection())?);
-    let state = match t.session_key().and_then(|k| registry.txn(k)) {
-        Some(x) => jnana_db::gate::GateState { epoch: x.epoch, txn: Some(x.id), open: Some((x.writes.len(), x.uncounted())) },
+    let mut state = match t.session_key().and_then(|k| registry.txn(k)) {
+        Some(x) => jnana_db::gate::GateState {
+            epoch: x.epoch,
+            txn: Some(x.id),
+            open: Some((x.writes.len(), x.uncounted())),
+            settings: None,
+        },
         None => jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST),
     };
-    let statements = jnana_db::sql::split_statements(sql, engine);
+    // Judged as the run will judge it.
+    state.settings = t
+        .session_key()
+        .or_else(|| registry.primary(t.connection()))
+        .and_then(|k| registry.user_session(k))
+        .and_then(|s| s.server_settings());
+    let statements = jnana_db::sql::split_statements_in(sql, engine, state.settings);
     crate::agents::file_tools::first_confirm(&statements, engine, mode, jnana_db::gate::prefs(), state).map(|(_, r)| r)
 }
 

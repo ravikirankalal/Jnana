@@ -286,9 +286,143 @@ fn a_file_whose_edits_cannot_be_saved_is_named(cx: &mut TestAppContext) {
     assert!(tab.read_with(cx, |t, cx| t.edits_unsavable(cx)), "the save failed");
     ask(&ui, cx, id);
     let line = ui.look(cx, |w, _| w.find("close-line-0").value().map(str::to_string)).unwrap_or_default();
-    assert!(line.starts_with("Your edits to daily") && line.ends_with("are lost"), "{line}");
+    assert!(line.starts_with("daily") && line.contains("couldn’t be saved: "), "{line}");
+    assert!(line.contains("Its latest edits are lost"), "{line}");
     ui.click(cx, "close-cancel");
     assert!(is_open(&ui, cx, id));
+}
+
+#[gpui_kit::test]
+fn a_tab_named_after_its_query_keeps_that_name_when_it_comes_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.insert_at_cursor("-- jnana: Row ids and names\nSELECT 1;", window, cx)));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(ui.title(cx, &tab), "Row ids and names");
+
+    ui.press(cx, "secondary-w");
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(ui.title(cx, &back), "Row ids and names", "reopened");
+
+    ask(&ui, cx, id);
+    ui.confirm_close(cx);
+    open(&ui, cx, id);
+    let titles: Vec<String> = ui.tabs(cx).iter().map(|t| ui.title(cx, t)).collect();
+    assert!(titles.iter().any(|t| t == "Row ids and names"), "after the connection was closed: {titles:?}");
+}
+
+/// A tab nothing names (an Oracle block gets no name, and this one was never
+/// typed into, so it has no file) keeps its number.
+#[gpui_kit::test]
+fn a_tab_with_no_name_and_no_file_keeps_its_number_when_it_comes_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let text = "BEGIN DBMS_SESSION.SLEEP(30); END;";
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, text.to_string(), window, cx)));
+    cx.run_until_parked();
+    let title = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.tabs(cx).iter().find(|t| t.read_with(cx, |q, cx| q.sql(cx)) == text).map(|t| ui.title(cx, t)).expect("the tab")
+    };
+    let before = title(&ui, cx);
+    assert!(before.starts_with("Query "), "{before}");
+
+    ask(&ui, cx, id);
+    ui.confirm_close(cx);
+    open(&ui, cx, id);
+    assert_eq!(title(&ui, cx), before);
+}
+
+#[gpui_kit::test]
+fn a_closed_tab_with_no_name_is_reopened_under_its_number_or_the_next_free_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let open_block = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, "BEGIN NULL; END;".to_string(), window, cx)));
+        cx.run_until_parked();
+        ui.front(cx)
+    };
+    let tab = open_block(&ui, cx);
+    let before = ui.title(cx, &tab);
+    ui.press(cx, "secondary-w");
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(ui.title(cx, &back), before);
+
+    // Another tab has taken the number meanwhile.
+    ui.press(cx, "secondary-w");
+    let other = open_block(&ui, cx);
+    let number: usize = before.strip_prefix("Query ").and_then(|n| n.parse().ok()).expect("a numbered tab");
+    ui.act(cx, |_, cx| other.update(cx, |t, cx| t.restore_number(number, cx)));
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    let after = ui.title(cx, &back);
+    assert_ne!(after, before, "two tabs are never called the same");
+    assert!(after.starts_with("Query "), "{after}");
+}
+
+#[gpui_kit::test]
+fn a_name_given_to_a_tab_with_no_file_comes_back_with_it(cx: &mut TestAppContext) {
+    use jnana::scripts::{SaveNewMode, set_save_new_mode};
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| set_save_new_mode(SaveNewMode::Ask, cx));
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.insert_at_cursor("SELECT 1;", window, cx)));
+    ui.press(cx, "f2");
+    ui.type_text(cx, "My report");
+    ui.click(cx, "rename-ok");
+    assert_eq!(ui.title(cx, &tab), "My report");
+
+    ui.press(cx, "secondary-w");
+    ui.click(cx, "unsaved-dont-save");
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(ui.title(cx, &back), "My report", "reopened");
+
+    ask(&ui, cx, id);
+    ui.confirm_close(cx);
+    open(&ui, cx, id);
+    let titles: Vec<String> = ui.tabs(cx).iter().map(|t| ui.title(cx, t)).collect();
+    assert!(titles.iter().any(|t| t == "My report"), "from its draft: {titles:?}");
+    ui.act(cx, |_, cx| set_save_new_mode(SaveNewMode::JnanaFolder, cx));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn closing_a_tab_whose_save_fails_asks_and_loses_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let dir = config_dir().join(format!("unsavable-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("daily.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    // A folder where the file was: every save fails.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    ui.type_text(cx, " -- more");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+
+    ui.press(cx, "secondary-w");
+    assert!(ui.look(cx, |w, _| shown(w, "close-unsaved")), "it asks");
+    ui.click(cx, "close-unsaved-quiet");
+    assert_eq!(ui.front(cx), tab, "Cancel keeps the tab");
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), text, "and its text");
+
+    ui.press(cx, "secondary-w");
+    ui.click(cx, "close-unsaved-primary");
+    assert!(!ui.tabs(cx).contains(&tab), "closed");
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(back.read_with(cx, |t, cx| t.sql(cx)), text, "reopened with what was typed");
 }
 
 /// An agent's run that is going on when the user closes the connection ends

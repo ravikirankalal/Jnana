@@ -393,6 +393,9 @@ impl RenderOnce for ResultStrip {
             .role(Role::Label)
             .aria_label(said)
             .w_full()
+            // Short of room the commands take a second line: the tabs keep a
+            // tab's width, and nothing is cut.
+            .flex_wrap()
             .gap_2()
             .px_2()
             .py_1()
@@ -401,10 +404,13 @@ impl RenderOnce for ResultStrip {
             .border_color(theme.border)
             .child(div().flex_none().child(activity))
             .children((before > 0).then(|| chip("before", StripSide::Left, before)))
-            .when(count > 0, |row| row.child(div().flex_initial().min_w_0().overflow_hidden().child(results)))
+            .when(count > 0, |row| {
+                // It takes what the others leave and counts 7 rem toward the
+                // line; the tabs inside are only as wide as they are.
+                row.child(h_flex().id(part("tabs")).test_support().flex_1().min_w(rems(7.)).overflow_hidden().child(div().min_w_0().overflow_hidden().child(results)))
+            })
             .children((after > 0).then(|| chip("after", StripSide::Right, after)))
-            .child(div().flex_1())
-            .children(self.trailing.map(|trailing| div().flex_none().child(trailing)))
+            .children(self.trailing.map(|trailing| div().flex_none().ml_auto().child(trailing)))
     }
 }
 
@@ -426,6 +432,24 @@ mod tests {
             .item(ResultItem::new(3, "Statement 3").rows(1).edits().as_of("18:42"))
             .hidden(0, 6)
             .into_any_element()
+    }
+
+    /// Where the row can't hold the tabs and the commands, the commands go to
+    /// a second line: the tabs keep a tab's width and nothing is cut.
+    #[gpui_kit::test]
+    fn a_narrow_row_keeps_a_tabs_width_and_every_command(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 320., 100., |_, _| {
+            ResultStrip::named("out", 1, |_, _, _| {})
+                .item(ResultItem::new(1, "Refunds by region and month").rows(500))
+                .trailing(div().id("commands").test_support().w(gpui_kit::px(200.)).h(gpui_kit::px(20.)))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (tabs, commands) = (window.find("out-tabs").bounds(), window.find("commands").bounds());
+            assert!(tabs.size.width >= gpui_kit::px(110.), "not a sliver: {tabs:?}");
+            assert!(commands.right() <= gpui_kit::px(320.), "inside the row: {commands:?}");
+            assert!(commands.top() >= tabs.bottom() || commands.left() >= tabs.right(), "neither over the other: {tabs:?} {commands:?}");
+        });
     }
 
     #[test]

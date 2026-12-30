@@ -8,7 +8,7 @@
 //! clicked (the parent, `paging`).
 
 use super::*;
-use jnana_ui::system::QueryBar;
+use jnana_ui::system::{Edge, QueryBar, SideJumps};
 
 impl ResultsControls {
     /// The Edit toggle among the result's commands; `None` outside table
@@ -24,7 +24,7 @@ impl ResultsControls {
             .expanded(self.editing)
             .tooltip(if self.editing { "Leave edit mode" } else { "Edit rows" })
             .shortcut(Box::new(jnana_ui::actions::ToggleEditMode), Some(QUERY_CONTEXT))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_edit(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.user_toggle_edit(window, cx)));
         let button = match self.edit_blocked(cx) {
             Some(why) => button.disabled_because(why),
             None => button,
@@ -60,7 +60,7 @@ impl ResultsControls {
     /// dot); `last_run`: how the last run ended, when it did not come back
     /// whole, which the dot then says for the query it ran.
     pub fn render_query_block(&mut self, load_failed: bool, last_run: Option<&'static str>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sql = self.shown_sql()?;
+        let sql = self.shown_sql(cx)?;
         let pending = load_failed || self.is_query_pending();
         let current = self.query.limit;
         let me = cx.entity().downgrade();
@@ -314,10 +314,13 @@ impl ResultsControls {
                 }
             });
             let hint = match (grouped, &self.stale) {
-                _ if fetch == Fetch::Stopped => Some(match &self.page_stopped {
-                    Some(who) => SharedString::from(format!("stopped before the end · {who}")),
-                    None => SharedString::from("stopped before the end"),
-                }),
+                _ if fetch == Fetch::Stopped => {
+                    let ended = if self.own_cancel { "cancelled before the end" } else { "stopped before the end" };
+                    Some(match &self.page_stopped {
+                        Some(who) => SharedString::from(format!("{ended} · {who}")),
+                        None => SharedString::from(ended),
+                    })
+                }
                 // A statement's page: its rows are whole, only no more came.
                 _ if self.page_stopped.is_some() => self.page_stopped.clone().map(SharedString::from),
                 (true, _) => Some(SharedString::from("double-click one to see its rows")),
@@ -359,12 +362,32 @@ impl ResultsControls {
             BottomLine::new().count(count).hint(hint).short_hint(short_hint).paging(paging).end(end)
         });
         let note = self.render_note(cx);
-        // Edit mode's "Add row", under the rows.
-        let add = (self.editing && has_grid && !self.shows_diff()).then(|| {
-            h_flex().w_full().px_1().py_0p5().child(
-                jnana_ui::IconButton::labelled("edit-add-row", AppIcon::Add, "Add row")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_row_and_type(window, cx))),
-            )
+        // Edit mode's line under the rows: "Add row", and at its end the
+        // changed columns out of view to the sides.
+        let add = self.grid().filter(|_| self.editing && !self.shows_diff()).map(|grid| {
+            let sides = grid.read(cx).delegate().sides();
+            let jumps = SideJumps::new("edit-sides").left(sides.left).right(sides.right).narrow(sides.narrow).on_go(move |edge, window, cx| {
+                grid.update(cx, |t, cx| {
+                    // Where the grid's last frame put them.
+                    let sides = t.delegate().sides();
+                    let target = if edge == Edge::Left { sides.to_left } else { sides.to_right };
+                    if let Some((row, col)) = target {
+                        ResultsGrid::jump_to(t, row, col, window, cx);
+                    }
+                });
+            });
+            h_flex()
+                .w_full()
+                .px_1()
+                .py_0p5()
+                .gap_2()
+                .items_center()
+                .child(
+                    jnana_ui::IconButton::labelled("edit-add-row", AppIcon::Add, "Add row")
+                        .on_click(cx.listener(|this, _, window, cx| this.add_row_and_type(window, cx))),
+                )
+                .child(div().flex_1())
+                .child(jumps)
         });
         v_flex().flex_none().w_full().children(add).children(note).children(paging).into_any_element()
     }

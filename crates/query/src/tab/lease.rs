@@ -26,6 +26,22 @@ impl QueryTab {
         ConnectionRegistry::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
     }
 
+    /// How the session whose state the tab shows writes literals (MySQL: its
+    /// SQL mode); the server's default with no session.
+    pub fn literal_style(&self, cx: &App) -> jnana_db::LiteralStyle {
+        self.session_key_or_primary(cx)
+            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
+            .map(|s| s.literal_style())
+            .unwrap_or_default()
+    }
+
+    /// How the server reads this tab's text, where a session says.
+    pub fn server_settings(&self, cx: &App) -> Option<jnana_db::sql::ServerSettings> {
+        self.session_key_or_primary(cx)
+            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
+            .and_then(|s| s.server_settings())
+    }
+
     /// The query connection whose state the tab shows: the one it holds,
     /// else the one its last run went to (while open), else its
     /// connection's first open one.
@@ -118,7 +134,7 @@ impl QueryTab {
 
     fn acquire_failed(&mut self, e: AcquireError, cx: &mut Context<Self>) {
         match e {
-            AcquireError::Open(e) => self.show_driver_problem("Couldn’t open a connection", e, None, cx),
+            AcquireError::Open(e, by) => self.show_driver_problem("Couldn’t open a connection", by, e, None, cx),
             AcquireError::Closed => self.show_problem("Not connected", Some("Connect, then run again.".into()), cx),
         }
     }
@@ -231,7 +247,7 @@ impl QueryTab {
         let connection: Arc<UserSession> = (*lease).clone();
         self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
-        let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
+        let total = jnana_db::sql::split_statements_in(&script, connection.engine(), connection.server_settings()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }
@@ -280,8 +296,12 @@ impl QueryTab {
             return;
         }
         let Some(id) = self.connection(cx) else { return };
-        self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
-        ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+        // Where the window asks first, nothing is under way to wait for (and
+        // nothing is run again by itself after the answer).
+        if !ConnectionRegistry::global(cx).read(cx).reconnect_asks_first(id) {
+            self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
+        }
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx));
         cx.notify();
     }
 }

@@ -10,6 +10,7 @@
 //! feature modules listed in the `mod` block):
 //! - `results`: the result and schema model (`ResultSet`, `Column`, `Outcome`,
 //!   `DbObject`, `SchemaSnapshot`, `ServerInfo`, error kinds).
+//! - `budget`: how much of long binary and LOB values a result holds.
 //! - `activity`: the activity log and everything that tags a row (`ActivityLog`,
 //!   `Tracer`, `AgentTag`, origins, notes) and the task-locals naming who runs.
 //! - `sessions`: session ids, backends and the connection event stream.
@@ -25,6 +26,7 @@ pub mod agents;
 pub mod alter;
 mod bare_read;
 pub mod bind;
+mod budget;
 pub mod catalog;
 pub mod commits;
 pub mod connect;
@@ -41,6 +43,7 @@ pub mod files;
 pub mod history;
 pub mod import;
 pub mod inspect;
+pub mod limits;
 pub mod parse;
 pub mod meta;
 pub mod names;
@@ -50,6 +53,7 @@ mod activity;
 mod connection;
 mod link_probe;
 mod profile;
+mod refused;
 mod reserved;
 mod results;
 mod run;
@@ -62,12 +66,14 @@ pub mod suggest;
 pub mod stream;
 pub mod tns;
 pub mod tls;
+pub mod unproven;
 pub mod safety;
 pub mod session;
 pub mod ssh;
 mod url;
 
 pub use activity::*;
+pub use budget::*;
 pub use connection::*;
 pub use results::*;
 pub use sessions::*;
@@ -102,20 +108,31 @@ pub use store::{
     SuggestPrefs,
     SidebarPrefs, SidebarSort, Store, ThemeMode, EDITOR_FONT_SIZE, ConnectionsTrouble, FileWhy,
 };
-pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState, connection_report, without_secrets};
+pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Speaker, Stage, StageState, connection_report, without_secrets};
 pub use safety::{CheckKind, StatementClass, check_kind};
 pub use commits::commits_implicitly;
 pub use session::{
-    Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEvent, SessionEvents, SessionSnapshot,
+    Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes,
 };
 pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 #[cfg(any(test, feature = "test-support"))]
 pub use session::ManualClock;
+pub use refused::send_again;
 pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
+pub use ssh::{
+    AllowedProgram, SshAnswer, SshAnswerError, SshAnswered, SshChangedKey, SshPrompt, SshQuestion, SshSecret, SshServer, SshStep,
+    SshStepState, SshWaiting, allowed_programs, answer_ssh, by_person, dismiss_ssh, forget_program, ssh_changed_key, ssh_waiting,
+    ssh_waiting_changes, test_tunnel_live,
+};
+pub use ssh::{SshWorked, end_ssh_programs, keep_ssh_secret, ssh_program_said, ssh_tunnel_changes, take_ssh_worked, within_limit};
+
+/// What is said of a connection whose SSH tunnel says nothing, to the person
+/// and to agents alike.
+pub const TUNNEL_SILENT: &str = "The SSH tunnel isn’t answering. Nothing was closed or sent again: it goes on by itself if the far end answers, and the user’s Reconnect closes it.";
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
-pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities};
+pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::{FAKE_LOST, FakeMeta};
@@ -123,7 +140,7 @@ pub use run::{RunCancel, RunClock, RunDone, RunDropped, RunHandle, RunMarks};
 pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
-pub use user::{EditBy, EditFailure, EditFailureKind, UserSession};
+pub use user::{EditBy, EditFailure, EditFailureKind, SchemaOwed, SilentSession, UserSession};
 pub use bind::{Bind, BindError, BoundStatement};
 pub use engine::{
     BindStyle, Catalog, CatalogShape, ContainerLevel, DdlSource, Dialect, EngineCapabilities, LiteralStyle, ObjectChildren,
@@ -146,6 +163,7 @@ use serde::{Deserialize, Serialize};
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
+        tls::install_provider();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("jnana-db")
@@ -156,6 +174,20 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
             .enable_all()
             .build()
             .expect("starting the database runtime")
+    })
+}
+
+/// Runs `work`; a panic in it comes back as the words of an ordinary error,
+/// so a fault of Jnana's own never leaves a wait without an end. The panic
+/// hook records it as any other.
+pub async fn contained<T>(doing: &str, work: impl std::future::Future<Output = T>) -> Result<T, String> {
+    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(work)).await.map_err(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".into());
+        format!("Jnana hit an internal error while {doing}: {what}")
     })
 }
 
@@ -342,6 +374,7 @@ mod tests {
             own: None,
             note: None,
             cancelled_by: None,
+            cancelled_here: false,
             txn: None,
             error_position: None,
         }

@@ -351,7 +351,8 @@ impl TerminalTab {
     /// Whether a statement of `sql` commits by itself on this engine (DDL
     /// on MySQL and Oracle), so it can't wait for COMMIT.
     fn commits_by_itself(&self, sql: &str) -> bool {
-        jnana_db::sql::split_statements(sql, self.engine).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
+        let settings = self.session().and_then(|s| s.server_settings());
+        jnana_db::sql::split_statements_in(sql, self.engine, settings).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
     }
 
     /// The answers the prompt waiting here offers, in its buttons' words.
@@ -706,7 +707,7 @@ impl TerminalTab {
             display,
             autocommit: None,
         });
-        self.blocks.push(b);
+        self.push_block(b);
         self.save(cx);
     }
 

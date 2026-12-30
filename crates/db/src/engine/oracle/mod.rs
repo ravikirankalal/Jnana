@@ -1,11 +1,18 @@
 //! Oracle: dialect, catalog, session driver and capabilities; `zone` shows
-//! local timestamps in the session's time zone.
+//! local timestamps in the session's time zone, `regions` names the zones of
+//! zoned ones.
 
 pub(crate) mod alter;
+mod cancel;
+pub(crate) use cancel::{
+    CANCEL_AGAIN_AFTER, CANCEL_AGAIN_FOR, SessionNow, cancel_refused, cancel_refused_for_now, cancel_statement, session_lookups,
+    session_now,
+};
 pub(crate) mod catalog;
 pub(crate) mod dialect;
 pub(crate) mod driver;
 pub(crate) mod plan;
+mod regions;
 pub(crate) mod table;
 mod zone;
 
@@ -63,8 +70,8 @@ pub(crate) fn cancel_precheck(
     break_usable: bool,
     user: &str,
 ) -> Option<crate::control::CancelPath> {
-    use crate::control::{CancelPath, CancelUnavailable, ORACLE_BREAK_VERIFIED};
-    if break_usable && ORACLE_BREAK_VERIFIED {
+    use crate::control::{CancelPath, CancelUnavailable, oracle_break_trusted};
+    if break_usable && oracle_break_trusted() {
         return Some(CancelPath::Break);
     }
     if has_alter_system == Some(false) {
@@ -90,16 +97,19 @@ pub(crate) fn classify_connect_error(p: &crate::ConnectionProfile, msg: &str) ->
     let c = Classify::new(p, msg);
     let has = |s: &str| c.has(s);
     let auth = |extra: &str| c.auth(extra);
-    let user = &p.user;
     let open = Stage::Open { target: p.database.clone() };
         if has("ora-01017") || has("ora-01005") || has("ora-01004") {
             return Some(auth(""));
         }
-        if has("ora-28000") {
-            return Some(auth(&format!("The account {user} is locked. Ask the administrator to unlock it.")));
-        }
-        if has("ora-28001") {
-            return Some(auth(&format!("The password of {user} has expired. Change it, then connect again.")));
+        // Refused with no error: not told as a wrong password.
+        if has("refused the sign-in without saying why") {
+            return Some(ConnectError::new(
+                Stage::SignIn { user: p.user.clone() },
+                ConnectErrorKind::Other,
+                "The server refused the sign-in without saying why.",
+                "Check the user and the password; the database’s own log may say why.",
+                msg,
+            ));
         }
         if has("ora-12514") || has("ora-12505") {
             let what = if p.engine_settings.oracle.connect_by == OracleConnectBy::Sid { "SID" } else { "service" };

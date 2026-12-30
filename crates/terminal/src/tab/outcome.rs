@@ -21,7 +21,41 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// Looks now and then whether the running statement's time limit passed
+    /// with the statement left running (`jnana_db` decides that), and says so
+    /// in its block. The watch ends with the returned task.
+    pub(super) fn watch_past_limit(&self, id: u64, session: Arc<UserSession>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let words = session.waiting_words();
+                if this.update(cx, |t, cx| t.say_past_limit(id, words, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// `words`: what the session says of the run waiting or running on, or
+    /// nothing any more. New words get a line in the block.
+    pub(super) fn say_past_limit(&mut self, id: u64, words: Option<Arc<str>>, cx: &mut Context<Self>) {
+        let Some(running) = self.running.as_mut().filter(|r| r.block == id && r.past_limit != words) else { return };
+        running.past_limit = words.clone();
+        let Some(words) = words else { return };
+        // A block has no button: Esc leads to the warning, as ever.
+        self.push_lines(id, vec![Line::new(LineKind::Note, format!("{words} Press Esc to stop it."))], Mark::Ok, cx);
+    }
+
+    /// What the run going is said to have been: "Cancelled" when the user
+    /// cancelled their own statement, "Stopped" for everything else (an agent
+    /// stopped, or its statement was).
+    pub(super) fn cut_word(&self) -> &'static str {
+        let own = self.running.as_ref().is_some_and(|r| r.by_user && self.blocks.iter().any(|b| b.id == r.block && b.run_by != block::RunBy::Agent));
+        if own { "Cancelled" } else { "Stopped" }
+    }
+
     pub(super) fn finish(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let word = self.cut_word();
         let Some(running) = self.running.take_if(|r| r.block == id) else { return };
         let stopped = running.cancelling;
         // A stop that came too late: what was sent answered, so the block
@@ -41,7 +75,7 @@ impl TerminalTab {
         if stopped {
             let left = running.left.len();
             if left > 0 && mark != Mark::Cancelled {
-                let line = format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps"));
+                let line = format!("{word}; the rest of the input was not run ({left} {}).", plural(left, "step", "steps"));
                 self.push_lines(id, vec![Line::muted(line)], Mark::Ok, cx);
             }
             self.collab.stopped_left = Some((id, running.left.clone()));
@@ -221,9 +255,11 @@ impl TerminalTab {
         let spool = self.spool.clone();
         let echoes = self.console.spool_echoes();
         let by_code_run = self.collab.code_run_stopped.take_if(|b| *b == id).is_some();
+        let worded = self.collab.worded_cancel.take_if(|b| *b == id).is_some();
         let Some(b) = self.block_mut(id) else { return };
         b.mark = mark;
-        if mark == Mark::Cancelled {
+        // Where the statement's own lines said it, only a code run adds.
+        if mark == Mark::Cancelled && (by_code_run || !worded) {
             b.lines.push(Line::muted(if by_code_run { code_run::STOPPED_LINE } else { "Cancelled." }));
         }
         let now = chrono::Local::now();
@@ -238,7 +274,7 @@ impl TerminalTab {
         if let Some(path) = spool.filter(|_| writes_spool)
             && let Err(e) = files::append_output(&path, &text)
         {
-            self.push_lines(id, vec![Line::new(LineKind::Error, format!("Could not write to {}: {e}", path.display()))], Mark::Ok, cx);
+            self.push_lines(id, vec![Line::new(LineKind::Error, format!("Couldn’t write to {}: {}", path.display(), jnana_ui::io_words(&e)))], Mark::Ok, cx);
         }
         self.last_run = Some((mark, elapsed, now));
         // Once, at the end: its end state and its time (ER5).
@@ -348,6 +384,9 @@ impl TerminalTab {
         if let Some(run) = self.running.as_mut().filter(|run| run.block == id) {
             run.unknown |= matches!(r.outcome, Outcome::Unknown(_));
         }
+        if r.error_kind == Some(jnana_db::ErrorKind::Cancelled) {
+            self.collab.worded_cancel = Some(id);
+        }
         let on_error = self.console.observe(r, in_txn);
         let formatted = self.console.format_lines(r, expanded);
         // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it
@@ -389,7 +428,7 @@ impl TerminalTab {
                 b.record_error(r, engine);
             }
             if let Outcome::Rows(rows) = &r.outcome {
-                b.table = Some(Table::from_result(rows));
+                b.table = Some(Table { engine: Some(engine), ..Table::from_result(rows) });
             }
             if let Some(n) = crate::block::rows_changed_by(&r.outcome, &r.sql, engine) {
                 b.affected.push(crate::block::Affected { statement: r.sql.clone(), rows: n });

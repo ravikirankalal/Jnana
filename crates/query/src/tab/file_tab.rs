@@ -59,7 +59,15 @@ impl QueryTab {
             }
             Opened::Query { text, missing } => {
                 let mut this = Self::new(Some(connection), text, false, window, cx);
+                let jnana_named = auto_query_number(&path).is_some()
+                    && Scripts::try_global(cx).is_some_and(|s| path.parent() == Some(s.read(cx).jnana_folder(connection, cx).as_path()));
                 this.attach_file(path, None, cx);
+                // Still the name Jnana gave it (`Query 6.sql`), so the tab
+                // is as it was: named after its query, and ⌘S asks.
+                if jnana_named && let Some(file) = this.file.as_mut() {
+                    file.auto_named = true;
+                    this.update_title(cx);
+                }
                 if let Some(table) = missing {
                     let note = not_found_note(&table);
                     cx.defer_in(window, move |_, window, cx| window.push_notification(Notification::info(note), cx));
@@ -131,6 +139,7 @@ impl QueryTab {
             file.note_saved();
         }
         self.file_detached = false;
+        self.no_file = None;
         // Saved where asked: from now on a file like any other.
         self.agent_untitled = false;
         // A script is named after its file, as the Scripts tree shows it; a
@@ -266,6 +275,8 @@ impl QueryTab {
             // Nothing is on disk until its first write lands.
             file.on_disk = None;
         }
+        // The title was made before it was known whose name the file has.
+        self.update_title(cx);
     }
 
     /// After an edit: the file saves once typing pauses; the first edit
@@ -294,6 +305,65 @@ impl QueryTab {
             file.note_sent(&text);
             file.saver.update(cx, |saver, cx| saver.save_now(text, cx));
         }
+    }
+
+    /// The tab stands in for a file that couldn't be made: said for as long
+    /// as it has none ([`Self::not_saved`]).
+    pub fn set_no_file(&mut self, why: &std::io::Error, cx: &mut Context<Self>) {
+        self.no_file = Some(describe_io_error(why));
+        cx.emit(QueryTabEvent::SaveStateChanged);
+        cx.notify();
+    }
+
+    /// Whether the tab stands in for a file that couldn't be made.
+    pub fn stands_in(&self) -> bool {
+        self.no_file.is_some()
+    }
+
+    /// While the tab's text can't be kept in its file: the few words the
+    /// status bar shows, and the whole sentence.
+    pub fn not_saved(&self, cx: &gpui_kit::App) -> Option<(SharedString, SharedString)> {
+        let (reason, whole) = match (self.save_state(cx), &self.no_file) {
+            (Some(SaveState::Failed(reason)), _) => {
+                let whole = format!("Couldn’t save {}: {reason}.", self.file_display_name());
+                (reason, whole)
+            }
+            (None, Some(reason)) => {
+                let whole = format!("The scratch file couldn’t be made: {reason}. This tab isn’t saved to a file.");
+                (reason.clone(), whole)
+            }
+            _ => return None,
+        };
+        Some((format!("Not saved: {reason}").into(), whole.into()))
+    }
+
+    /// Before the tab closes: writes what its file doesn't hold yet. `Some`
+    /// with why it couldn't, so closing would lose it. Not for a file changed
+    /// on disk, which is never written over unasked.
+    pub fn save_for_close(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let file = self.file.as_ref()?;
+        if file.disk_change.is_some() || file.checking || !self.is_unsaved(cx) {
+            return None;
+        }
+        match self.save_now(cx) {
+            SaveOutcome::Failed(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// The text of a tab whose file doesn't hold it, for reopening it.
+    pub fn unwritten_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        let file = self.file.as_ref()?;
+        (file.disk_change.is_none() && !file.checking && self.is_unsaved(cx)).then(|| self.sql(cx))
+    }
+
+    /// A reopened file tab takes back the text its file never got, and tries
+    /// to save it again.
+    pub fn restore_unwritten(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.schedule_save(window, cx);
+        self.update_title(cx);
+        cx.notify();
     }
 
     /// The file the tab shows, if it has one.
@@ -628,13 +698,14 @@ impl QueryTab {
                             .gap_2()
                             .min_w_0()
                             .child(Icon::new(IconName::CircleAlert).small().text_color(theme.danger))
-                            .child(div().truncate().child(message)),
+                            // Title as an ErrorNote's is.
+                            .child(div().truncate().text_xs().font_weight(gpui_kit::FontWeight::MEDIUM).text_color(theme.danger).child(message)),
                     )
                     .child(
                         Button::new("save-retry")
                             .outline()
-                            .small()
-                            .label("Retry")
+                            .xsmall()
+                            .label("Try again")
                             .on_click(cx.listener(|this, _, _, cx| this.retry_save(cx))),
                     )
                     .into_any_element(),

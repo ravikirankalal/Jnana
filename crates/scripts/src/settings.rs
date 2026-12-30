@@ -32,6 +32,10 @@ pub(crate) struct Settings {
     pub root: Option<PathBuf>,
     /// The folders the user added, per connection, in the order added.
     pub folders: BTreeMap<Uuid, Vec<PathBuf>>,
+    /// `Some(false)` from a first start until Jnana writes in
+    /// [`paths::default_root`] or the person opens it: only then is that
+    /// folder not read unasked. `None`: an earlier version's user.
+    pub default_root_used: Option<bool>,
 }
 
 impl Settings {
@@ -55,8 +59,7 @@ impl Settings {
         let mut json = serde_json::to_vec_pretty(self)?;
         json.push(b'\n');
         let path = dir.join(SETTINGS_FILE);
-        let reads_whole = |old: &[u8]| serde_json::from_slice::<Self>(old).is_ok();
-        jnana_db::files::save(&path, reads_whole, || crate::fsio::write_atomic(&path, &json))
+        jnana_db::files::save_keeping_fields::<Self>(&path, || Ok(crate::fsio::write_atomic(&path, &json)?))
             .with_context(|| format!("writing {}", path.display()))
     }
 

@@ -48,6 +48,38 @@ pub fn init(cx: &mut App) {
     view::bind_keys(cx);
 }
 
+/// What a version of Jnana leaves in its settings folder once it has run.
+const EARLIER_USE: [&str; 12] = [
+    settings::SETTINGS_FILE,
+    "connections.json",
+    "session.txt",
+    "history.db",
+    "history.jsonl",
+    "preferences.json",
+    "recent-hosts.json",
+    "favorites.json",
+    "column-pins.json",
+    "hint-uses.json",
+    "connection-links.json",
+    "scratch",
+];
+
+/// Call before anything of this run is written in the settings folder `dir`.
+/// A first start (nothing of Jnana's there) is remembered in `scripts.json`,
+/// so the default Jnana folder, in the person's Documents, is left alone
+/// until it is used. Anyone who used Jnana before, and any doubt, reads it as
+/// ever.
+pub fn mark_first_start(dir: &Path) {
+    if EARLIER_USE.iter().any(|sign| !matches!(dir.join(sign).try_exists(), Ok(false))) {
+        return;
+    }
+    let first = settings::Settings { default_root_used: Some(false), ..Default::default() };
+    if let Err(e) = std::fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|()| first.save(dir)) {
+        // Unmarked: read as ever.
+        log::warn!("scripts: couldn’t mark the first start: {e:#}");
+    }
+}
+
 /// What changed in [`Scripts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptsEvent {
@@ -152,6 +184,24 @@ impl Scripts {
     // Folders
     // ---------------------------------------------------------------------
 
+    /// Whether `folder` may be read unasked. The default Jnana folder is in
+    /// the person's Documents, which macOS asks about: it is left alone
+    /// until Jnana has written there or the person opened it.
+    pub fn may_read(&self, folder: &Path) -> bool {
+        self.settings.default_root_used != Some(false) || !paths::is_inside(folder, &paths::default_root())
+    }
+
+    /// `path` was written or opened: when it is in the default Jnana folder,
+    /// that folder is in use from now on.
+    pub fn use_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.may_read(path) {
+            self.settings.default_root_used = Some(true);
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(None));
+            cx.notify();
+        }
+    }
+
     /// The connection's folders: its Jnana folder first, then the folders the
     /// user added, in the order added.
     pub fn folders(&self, conn: Uuid) -> Vec<ScriptFolder> {
@@ -164,6 +214,8 @@ impl Scripts {
     /// the Jnana folder, does nothing.
     pub fn add_folder(&mut self, conn: Uuid, path: PathBuf, cx: &mut Context<Self>) {
         let jnana = self.jnana_folder_of(conn);
+        // The person picked it.
+        self.use_folder(&path, cx);
         if self.settings.add_folder(conn, path, &jnana) {
             self.save();
             cx.emit(ScriptsEvent::FoldersChanged(Some(conn)));
@@ -193,7 +245,7 @@ impl Scripts {
         let mut from_folders = Vec::new();
         if let Some(name) = self.names.get(&from) {
             let own = paths::jnana_folder_in(&self.settings.root(), name);
-            if own.is_dir() {
+            if self.may_read(&own) && own.is_dir() {
                 from_folders.push(own);
             }
         }
@@ -302,7 +354,10 @@ impl Scripts {
 pub fn note_written(path: &Path, cx: &mut App) {
     if let Some(scripts) = Scripts::try_global(cx) {
         let path = path.to_path_buf();
-        scripts.update(cx, |_, cx| cx.emit(ScriptsEvent::FileWritten(path)));
+        scripts.update(cx, |s, cx| {
+            s.use_folder(&path, cx);
+            cx.emit(ScriptsEvent::FileWritten(path));
+        });
     }
 }
 
@@ -337,7 +392,7 @@ pub(crate) fn rename_entry(from: &Path, name: &str) -> Result<PathBuf, String> {
     if to.exists() && !case_only {
         return Err(format!("“{name}” already exists in this folder."));
     }
-    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t rename: {e}"))?;
+    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t rename: {}", jnana_ui::io_words(&e)))?;
     // What Jnana knew of the file is now true of its new path.
     move_contents(from, &to);
     Ok(to)
@@ -349,19 +404,19 @@ pub(crate) fn rename_entry(from: &Path, name: &str) -> Result<PathBuf, String> {
 /// or the agent reads: the folder it is already in, a name already taken
 /// there, a folder that isn't one, or the file system's refusal.
 pub fn move_script(from: &Path, to_dir: &Path) -> Result<PathBuf, String> {
-    let name = from.file_name().ok_or_else(|| "That isn't a file.".to_string())?;
+    let name = from.file_name().ok_or_else(|| "That isn’t a file.".to_string())?;
     let shown = name.to_string_lossy().into_owned();
     if from.parent().is_some_and(|p| paths::same_path(p, to_dir)) {
         return Err(format!("“{shown}” is already in that folder."));
     }
     if !to_dir.is_dir() {
-        return Err(format!("{} isn't a folder.", paths::display_path(to_dir)));
+        return Err(format!("{} isn’t a folder.", paths::display_path(to_dir)));
     }
     let to = to_dir.join(name);
     if to.exists() {
         return Err(format!("“{shown}” already exists in that folder."));
     }
-    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t move it: {e}"))?;
+    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t move it: {}", jnana_ui::io_words(&e)))?;
     // What Jnana knew of the file is now true of its new path.
     move_contents(from, &to);
     Ok(to)

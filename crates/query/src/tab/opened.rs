@@ -45,7 +45,7 @@ pub(super) struct Opened {
     from: SharedString,
     pub(super) grid: Entity<TableState<ResultsGrid>>,
     find: Entity<FindBar>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl QueryTab {
@@ -211,6 +211,14 @@ impl QueryTab {
         });
         let watch = cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
             TableEvent::RightClickedCell(_, _) => this.open_cell_menu(table.clone(), window, cx),
+            TableEvent::SelectCell(..) => {
+                table.update(cx, |t, cx| {
+                    let cell = t.selected_cell();
+                    t.delegate_mut().keyboard_on(cell);
+                    cx.notify();
+                });
+                cx.notify();
+            }
             TableEvent::ClearSelection => {
                 table.update(cx, |t, cx| {
                     t.delegate_mut().clear_picked();
@@ -226,7 +234,7 @@ impl QueryTab {
             match event {
                 FindEvent::Changed(query) => {
                     let at = searched.update(cx, |t, cx| {
-                        t.delegate_mut().set_find(Some(query));
+                        t.delegate_mut().search(Some(query), cx);
                         cx.notify();
                         t.delegate().find_current()
                     });
@@ -252,7 +260,15 @@ impl QueryTab {
             find.update(cx, |f, cx| f.set_label(label, cx));
             cx.notify();
         });
-        Opened { seq, rows, from: from.into(), grid: table, find, _subscriptions: [watch, finding] }
+        // A large result's matches are counted in the background.
+        let counted = cx.observe(&table, {
+            let find = find.clone();
+            move |_, table, cx| {
+                let label = table.read(cx).delegate().find_matches().and_then(|m| m.label());
+                find.update(cx, |f, cx| f.set_label(label, cx));
+            }
+        });
+        Opened { seq, rows, from: from.into(), grid: table, find, _subscriptions: [watch, finding, counted] }
     }
 
     /// ⌘F over an opened tab: its own find field.
@@ -338,6 +354,7 @@ impl QueryTab {
                     .test_support()
                     .key_context(RESULTS_CONTEXT)
                     .on_action(cx.listener(Self::copy_cell))
+                    .on_action(cx.listener(Self::cell_menu_key))
                     .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_cell(&CopyCell, window, cx)))
                     .on_action(cx.listener(Self::copy_row))
                     .on_action(cx.listener(Self::toggle_pin_column))

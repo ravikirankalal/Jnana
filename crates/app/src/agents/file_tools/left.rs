@@ -74,9 +74,13 @@ pub(super) fn say_left(out: &mut Value, left: Left, all: &FileRun, had_txn: bool
             let number = ran.statement.map_or(1, |ix| ix + 1);
             let error = ran.error_text.as_deref().unwrap_or_default();
             match ran.body {
-                "error" if cancelled(error) => {
+                "error" if ran.cancelled_here || cancelled(error) => {
                     s["status"] = json!("cancelled");
-                    s["message"] = json!("Cancelled on the server: the user closed its tab.");
+                    s["message"] = match ran.cancelled_here {
+                        // Jnana's own words: the server was told nothing.
+                        true => json!(format!("{error} The user closed its tab.")),
+                        false => json!("Cancelled on the server: the user closed its tab."),
+                    };
                     stopped.push(number);
                 }
                 "error" if !lost => failed += 1,

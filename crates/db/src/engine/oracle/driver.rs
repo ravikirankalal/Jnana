@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 use oracle_rs::types::{OracleVector, VectorData};
-use oracle_rs::{ColumnInfo, Config, Connection, ImplicitResult, LobValue, OracleType, Row, Value};
+use oracle_rs::{ColumnInfo, Config, Connection, ImplicitResult, LobData, LobValue, OracleType, Row, Value};
 
 use super::zone::LocalTimes;
 use crate::bind::Bind;
@@ -34,8 +34,25 @@ pub struct OraSession {
     /// `sid,serial` for the control lane (see `control`); empty when the serial
     /// could not be read (DBMS_DEBUG_JDWP not available).
     sid_serial: String,
+    /// The session's auditing id (`V$SESSION.AUDSID`), by which the control
+    /// lane finds it again before a cancel; `None` where there is none.
+    audsid: Option<u64>,
+    /// The instance the session is on, which a cancel names (RAC: its sid
+    /// and serial are another session's on another instance).
+    instance: Option<u32>,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
+    /// The call in flight is a fetch of rows: a stop asked now takes effect
+    /// when it returns.
+    fetching: AtomicBool,
+    /// A Cancel was asked for while the statement runs: no further call is
+    /// made for it. Between calls nothing runs on the server, where nothing
+    /// can cancel it either.
+    stop_asked: AtomicBool,
+    /// How to open another connection, for the time zone regions' names, and
+    /// those names once asked.
+    again: (ConnectionProfile, Endpoint),
+    regions: tokio::sync::OnceCell<std::collections::HashMap<u16, String>>,
 }
 
 /// Clears `running` when a call ends, however it ends.
@@ -56,6 +73,8 @@ pub(crate) const FETCH_BATCH: u32 = 500;
 /// A result's batches start this small, so rows show on a slow link, and
 /// double up to [`FETCH_BATCH`] while each comes within [`QUICK_FETCH`].
 const FIRST_FETCH_BATCH: u32 = 100;
+/// A LOB is read through its locator this many units at a time.
+const LOB_PIECE: u64 = 128 << 10;
 const QUICK_FETCH: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
@@ -65,7 +84,8 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
         OracleType::Number => "NUMBER".into(),
         OracleType::BinaryInteger => "BINARY_INTEGER".into(),
         OracleType::Long => "LONG".into(),
-        OracleType::Rowid | OracleType::Urowid => "ROWID".into(),
+        OracleType::Rowid => "ROWID".into(),
+        OracleType::Urowid => "UROWID".into(),
         OracleType::Date => "DATE".into(),
         OracleType::Raw => "RAW".into(),
         OracleType::LongRaw => "LONG RAW".into(),
@@ -91,7 +111,10 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
 
 /// A result column as the grid shows it.
 fn column(c: &ColumnInfo) -> Column {
-    Column::new(c.name.clone(), type_name(c.oracle_type, c.precision, c.scale))
+    let name = type_name(c.oracle_type, c.precision, c.scale);
+    // The national character set's types (charset form 2) have their own names.
+    let national = c.csfrm == 2 && matches!(c.oracle_type, OracleType::Char | OracleType::Varchar | OracleType::Clob);
+    Column::new(c.name.clone(), if national { format!("N{name}") } else { name })
 }
 
 /// What a column's values are read by.
@@ -125,15 +148,20 @@ fn vector_text(vector: &OracleVector) -> Option<String> {
 
 /// A TIMESTAMP value as `YYYY-MM-DD HH24:MI:SS[.F…][ ±TZH:TZM]`, with as
 /// many fractional digits as the column's precision (`scale`), as SQL*Plus
-/// shows them with `FF`, up to 6: the driver reads microseconds, and zeros
-/// past them would claim nanoseconds it never read (a TIMESTAMP(9) or a
-/// literal shows 6). Out of range: 6.
+/// shows them with `FF`. Out of range: 6, or 9 when there are nanoseconds.
+/// Never shortened: it is what keys, filters and exports write back.
 pub(crate) fn timestamp_text(ts: &oracle_rs::types::OracleTimestamp, scale: i16) -> String {
-    let digits = if (0..=9).contains(&scale) { (scale as usize).min(6) } else { 6 };
-    let mut s = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second);
+    let fraction = format!("{:06}{:03}", ts.microsecond, ts.nanos_past_micro);
+    let declared = if (0..=9).contains(&scale) { scale as usize } else { 6 };
+    // Digits the value has are written, whatever the column was said to hold.
+    let digits = declared.max(fraction.trim_end_matches('0').len());
+    // A year before Christ has its sign and four digits (SYYYY).
+    let sign = if ts.year < 0 { "-" } else { "" };
+    let year = ts.year.unsigned_abs();
+    let mut s = format!("{sign}{year:04}-{:02}-{:02} {:02}:{:02}:{:02}", ts.month, ts.day, ts.hour, ts.minute, ts.second);
     if digits > 0 {
         s.push('.');
-        s.push_str(&format!("{:06}000", ts.microsecond)[..digits]);
+        s.push_str(&fraction[..digits]);
     }
     if ts.has_timezone() {
         let total = i32::from(ts.tz_hour_offset) * 60 + i32::from(ts.tz_minute_offset);
@@ -159,16 +187,14 @@ pub(crate) fn describe_error(e: &oracle_rs::Error) -> String {
         oracle_rs::Error::InvalidSid { sid, .. } => {
             format!("ORA-12505: the listener does not know the SID \"{}\".", sid.as_deref().unwrap_or_default())
         }
+        // Where a REDIRECT led, in the driver's words.
+        oracle_rs::Error::ConnectionRedirected { address } => address.clone(),
         oracle_rs::Error::ConnectionRefused { error_code: Some(code), .. } => {
             format!("ORA-{code:05}: the listener refused the connection.")
         }
-        // A wrong password: with a large SDU the server answers the second
-        // logon phase with a MARKER, which the driver reports without the
-        // code. Say it as Oracle would, so the connect dialog offers the fix.
-        oracle_rs::Error::InvalidCredentials => "ORA-01017: invalid username/password; logon denied".to_string(),
-        oracle_rs::Error::AuthenticationFailed(detail) => {
-            format!("ORA-01017: invalid username/password; logon denied ({detail})")
-        }
+        // The sign-in failed in the driver, with no error of the server's:
+        // no ORA code is put to it.
+        oracle_rs::Error::AuthenticationFailed(detail) => format!("The sign-in didn't complete: {detail}."),
         oracle_rs::Error::ConnectionTimeout(limit) => format!(
             "Connecting timed out after {} s: the server did not complete the connection in time. It may be unreachable or overloaded.",
             limit.as_secs()
@@ -206,7 +232,7 @@ pub(crate) fn column_type(
             format!("{data_type}({}{})", char_length.unwrap_or_default(), if char_semantics { " CHAR" } else { "" })
         }
         ("NVARCHAR2" | "NCHAR", ..) if char_length.is_some() => format!("{data_type}({})", char_length.unwrap_or_default()),
-        ("RAW", ..) if data_length.is_some() => format!("RAW({})", data_length.unwrap_or_default()),
+        ("RAW" | "UROWID", ..) if data_length.is_some() => format!("{data_type}({})", data_length.unwrap_or_default()),
         ("NUMBER", Some(p), Some(s)) => format!("NUMBER({p},{s})"),
         ("NUMBER", Some(p), None) => format!("NUMBER({p})"),
         ("NUMBER", None, Some(s)) => format!("NUMBER(*,{s})"),
@@ -238,17 +264,6 @@ fn plsql_call(stmt: &str) -> bool {
         || crate::sql::first_keyword(stmt).eq_ignore_ascii_case("CALL")
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len().min(512) * 2 + 3);
-    for b in bytes.iter().take(512) {
-        s.push_str(&format!("{b:02X}"));
-    }
-    if bytes.len() > 512 {
-        s.push('…');
-    }
-    s
-}
-
 impl OraSession {
     /// `p` has its TNS alias resolved (see `connect::resolve`): `database` is
     /// the service name or SID that `connect_by` says.
@@ -275,7 +290,20 @@ impl OraSession {
             .clobs_as_long(true)
             // TCP keep-alive on both sessions: idle ones (the metadata side
             // above all) were dropped by a firewall after ~10 minutes.
-            .tcp_keepalive(Some(TCP_KEEPALIVE));
+            .tcp_keepalive(Some(TCP_KEEPALIVE))
+            // Breaks by urgent data, while they are being tried: never through
+            // an SSH tunnel, whose channel carries none (TLS rules it out in
+            // the driver). The driver falls back by itself where the check
+            // of it gets nowhere.
+            .out_of_band(crate::control::oracle_break_trusted() && ep.dial.is_none())
+            // A tunnel forwards to the one address it was opened for; its
+            // last hop reaches whatever else a listener names.
+            .follow_redirects(ep.dial.is_none() || ep.onward.is_some());
+        if let Some(onward) = ep.onward.clone() {
+            cfg = cfg.redirect_via(oracle_rs::Via(std::sync::Arc::new(move |host: String, port: u16| -> oracle_rs::ViaFuture {
+                Box::pin(onward.clone().forward(host, port))
+            })));
+        }
         if p.tls_mode.requires_tls() || o.wallet.is_some() {
             let mut tls = oracle_rs::TlsConfig::new().with_server_name(ep.host.trim_matches(|c| c == '[' || c == ']'));
             if let Some(ca) = &p.ca_cert {
@@ -303,27 +331,31 @@ impl OraSession {
         // cannot read: that cost every connect a logged ORA-00942. The fallback
         // is for databases that revoked the package from PUBLIC.
         let sql = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'),
-       DBMS_DEBUG_JDWP.CURRENT_SESSION_SERIAL
+       DBMS_DEBUG_JDWP.CURRENT_SESSION_SERIAL, SYS_CONTEXT('USERENV', 'SESSIONID'), SYS_CONTEXT('USERENV', 'INSTANCE')
 FROM dual";
         let started = Instant::now();
-        let (db, user, sid, serial) = match session.query(sql, &[]).await {
+        let (db, user, sid, serial, audsid, instance) = match session.query(sql, &[]).await {
             Ok(r) => {
                 tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
                 let row = r.rows.first();
                 let g = |i| row.and_then(|r| r.get(i)).filter(|v| !v.is_null()).map(|v| v.to_string()).unwrap_or_default();
-                (g(0), g(1), g(2), g(3))
+                (g(0), g(1), g(2), g(3), g(4), g(5))
             }
             Err(e) => {
                 tracer.record(Origin::Internal, sql, started, Err(describe_error(&e)));
-                let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID') FROM dual";
+                let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'), SYS_CONTEXT('USERENV', 'SESSIONID'), SYS_CONTEXT('USERENV', 'INSTANCE') FROM dual";
                 let started = Instant::now();
                 let r = session.query(fallback, &[]).await.map_err(|e| anyhow!(describe_error(&e)))?;
                 tracer.record(Origin::Internal, fallback, started, Ok("1 row".into()));
                 let row = r.rows.first();
                 let g = |i| row.and_then(|r| r.get(i)).map(|v| v.to_string()).unwrap_or_default();
-                (g(0), g(1), g(2), String::new())
+                (g(0), g(1), g(2), String::new(), g(3), g(4))
             }
         };
+        // 0 is every internal session's and 4294967295 SYS's: neither finds
+        // this one.
+        let audsid = audsid.parse::<u64>().ok().filter(|n| *n != 0 && *n != u64::from(u32::MAX));
+        let instance = instance.parse::<u32>().ok();
         let server = session.server_info().await;
         // The driver leaves its version empty: read it from the server
         // (PRODUCT_COMPONENT_VERSION is PUBLIC), so the major version that
@@ -355,8 +387,34 @@ FROM dual";
             current_user: user.clone(),
             session_id: if sid_serial.is_empty() { sid } else { sid_serial.clone() },
         };
-        let backend = Self { session, sid_serial, running: AtomicBool::new(false) };
+        let backend = Self {
+            session,
+            sid_serial,
+            audsid,
+            instance,
+            running: AtomicBool::new(false),
+            fetching: AtomicBool::new(false),
+            stop_asked: AtomicBool::new(false),
+            again: (p.clone(), ep.clone()),
+            regions: tokio::sync::OnceCell::new(),
+        };
         Ok((backend, info))
+    }
+
+    /// The time zone regions' names, asked once, on a connection of its own.
+    async fn region_names(&self) -> &std::collections::HashMap<u16, String> {
+        self.regions
+            .get_or_init(|| async {
+                let ask = async {
+                    let (p, ep) = &self.again;
+                    let other = Self::open(p, ep).await.ok()?;
+                    let names = super::regions::read(&other).await;
+                    let _ = other.close().await;
+                    Some(names)
+                };
+                tokio::time::timeout(CONNECT_TIMEOUT, ask).await.ok().flatten().unwrap_or_default()
+            })
+            .await
     }
 
     /// Learns how to show the local timestamps of `rows`.
@@ -373,7 +431,7 @@ FROM dual";
 
     /// A row's cells as text, by each column's type; `zones` has read its
     /// local timestamps.
-    async fn cells(&self, row: &Row, types: &[CellType], zones: &LocalTimes) -> Vec<Option<Box<str>>> {
+    async fn cells(&self, row: &Row, types: &[CellType], zones: &LocalTimes, max: crate::ValueMax) -> Vec<Option<Box<str>>> {
         let mut cells = Vec::with_capacity(types.len());
         for (i, t) in types.iter().enumerate() {
             cells.push(match row.get(i) {
@@ -382,8 +440,13 @@ FROM dual";
                     Some((local, Some(offset))) => format!("{} {offset}", timestamp_text(&local, t.scale)).into(),
                     None => crate::undecodable("TIMESTAMP WITH LOCAL TIME ZONE: the session's zone couldn't be read").into(),
                 }),
+                // A zoned value at +00:00 says so: written back without it,
+                // the session's zone would be taken.
+                Some(Value::Timestamp(ts)) if t.oracle_type == OracleType::TimestampTz && !ts.has_timezone() => {
+                    Some(format!("{} +00:00", timestamp_text(ts, t.scale)).into())
+                }
                 Some(Value::Timestamp(ts)) => Some(timestamp_text(ts, t.scale).into()),
-                Some(v) => self.render(v, t).await,
+                Some(v) => self.render(v, t, max).await,
                 None => None,
             });
         }
@@ -392,11 +455,15 @@ FROM dual";
 
     /// One value as text. A value this can't show is said to be so in angle
     /// brackets, never given as something it isn't.
-    async fn render(&self, v: &Value, column: &CellType) -> Option<Box<str>> {
+    async fn render(&self, v: &Value, column: &CellType, max: crate::ValueMax) -> Option<Box<str>> {
+        let hex = |bytes: &[u8]| crate::bytes_text("", bytes, max);
         let t = column.oracle_type;
         Some(match v {
             Value::Null | Value::Lob(LobValue::Null) => return None,
-            Value::String(s) => s.as_str().into(),
+            Value::String(s) => match s.strip_prefix(oracle_rs::REGION_MARK) {
+                Some(value) => super::regions::shown(value, self.region_names().await).into(),
+                None => s.as_str().into(),
+            },
             Value::Bytes(_) | Value::Collection(_) if t == OracleType::Object => {
                 crate::undecodable(column.object.as_deref().unwrap_or("OBJECT")).into()
             }
@@ -418,23 +485,23 @@ FROM dual";
             Value::Lob(LobValue::Inline(b)) => {
                 if t == OracleType::Blob { hex(b).into() } else { String::from_utf8_lossy(b).into() }
             }
-            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob && loc.size() <= 256 * 1024 => {
-                match self.session.read_clob(loc).await {
-                    Ok(s) => s.into(),
-                    Err(_) => crate::not_shown(&format!("CLOB of {} characters", loc.size())).into(),
+            // A cell reads a small one; an export, one up to its own limit.
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob && loc.size() <= max.clob as u64 => {
+                match self.session.read_lob_pieces(loc, LOB_PIECE).await {
+                    Ok(LobData::String(s)) => s.into(),
+                    _ => crate::not_shown(&format!("CLOB of {} characters", loc.size())).into(),
                 }
             }
-            // A BLOB up to 128 KiB reads in as hex (256 KiB of text, as a CLOB).
-            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Blob && loc.size() <= 128 * 1024 => {
-                match self.session.read_blob(loc).await {
-                    Ok(b) => hex(&b).into(),
-                    Err(_) => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Blob && loc.size() <= max.blob as u64 => {
+                match self.session.read_lob_pieces(loc, LOB_PIECE).await {
+                    Ok(LobData::Bytes(b)) => hex(&b).into(),
+                    _ => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
                 }
             }
             Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob => {
-                crate::not_shown(&format!("CLOB of {} characters", loc.size())).into()
+                crate::not_shown(&format!("CLOB of {} characters, {}", loc.size(), max.over)).into()
             }
-            Value::Lob(LobValue::Locator(loc)) => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
+            Value::Lob(LobValue::Locator(loc)) => crate::not_shown(&format!("BLOB of {} bytes, {}", loc.size(), max.over)).into(),
             other => other.to_string().into(),
         })
     }
@@ -442,7 +509,7 @@ FROM dual";
     /// The rows of a set returned with `DBMS_SQL.RETURN_RESULT`, up to
     /// `limit`; `None` when it isn't fetched: a LOB, JSON or VECTOR column
     /// needs a define this cursor never had.
-    async fn implicit_set(&self, set: ImplicitResult, limit: usize) -> Option<MoreResult> {
+    async fn implicit_set(&self, set: ImplicitResult, limit: usize, budget: &mut crate::ResultBudget) -> Option<MoreResult> {
         let id = set.cursor_id;
         if set.columns.iter().any(|c| c.is_lob()) {
             self.session.release_cursor(id).await;
@@ -451,7 +518,7 @@ FROM dual";
         let _running = Running::start(&self.running);
         let cols = set.columns;
         let types: Vec<CellType> = cols.iter().map(CellType::of).collect();
-        let columns = cols.iter().map(column).collect();
+        let columns: Vec<Column> = cols.iter().map(column).collect();
         let cursor = oracle_rs::types::RefCursor::new(id, cols);
         let mut result = match self.session.fetch_cursor_with_size(&cursor, FIRST_FETCH_BATCH).await {
             Ok(r) => r,
@@ -467,14 +534,23 @@ FROM dual";
             truncated = truncated || take < result.rows.len();
             self.localize(&result.rows[..take], &types, &mut zones).await;
             for row in &result.rows[..take] {
-                cells.extend(self.cells(row, &types, &zones).await);
+                let row = self.cells(row, &types, &zones, budget.max()).await;
+                cells.extend(columns.iter().zip(row).map(|(column, cell)| budget.hold(column, cell)));
                 rows += 1;
             }
             if truncated || !result.has_more_rows {
                 break;
             }
             // A returned cursor's further batches are asked for as its first.
-            result = match self.session.fetch_cursor_with_size(&cursor, FETCH_BATCH).await {
+            if self.stop_asked() {
+                self.session.release_cursor(id).await;
+                return Some(MoreResult::Cancelled(crate::results::cancelled_between_calls(rows)));
+            }
+            let next = {
+                let _fetching = Running::start(&self.fetching);
+                self.session.fetch_cursor_with_size(&cursor, FETCH_BATCH).await
+            };
+            result = match next {
                 Ok(next) => next,
                 Err(e) => return Some(MoreResult::Error(format!("{} (after {rows} rows)", describe_error(&e)))),
             };
@@ -492,12 +568,26 @@ FROM dual";
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>) -> Result<Exec> {
         let values: Vec<Value> = binds.iter().map(bind_value).collect();
         self.session.take_compile_warning();
-        self.session.take_implicit_results();
+        // Sets a failed statement returned before its error were never
+        // taken: their cursors are given up, not forgotten.
+        for unread in self.session.take_implicit_results() {
+            self.session.release_cursor(unread.cursor_id).await;
+        }
         let mut result = {
             let _running = Running::start(&self.running);
+            // Cancelled before anything went: nothing is sent.
+            if self.stop_asked() {
+                sink.set_cancelled();
+                return Ok(Exec::Error("Cancelled before it was sent: nothing ran.".to_string()));
+            }
             match self.session.execute(stmt, &values).await {
                 Ok(r) => r,
-                Err(e) => return Ok(Exec::Error(describe_error(&e))),
+                Err(e) => {
+                    if matches!(e, oracle_rs::Error::UnboundBind { .. }) {
+                        sink.set_not_sent();
+                    }
+                    return Ok(Exec::Error(describe_error(&e)));
+                }
             }
         };
         if result.columns.is_empty() {
@@ -512,7 +602,8 @@ FROM dual";
             // result, in the order returned.
             let mut unshown = 0;
             for set in self.session.take_implicit_results() {
-                match self.implicit_set(set, sink.limit()).await {
+                let limit = sink.limit();
+                match self.implicit_set(set, limit, sink.budget()).await {
                     Some(result) => sink.push_more(result),
                     None => unshown += 1,
                 }
@@ -538,6 +629,7 @@ FROM dual";
         sink.set_columns(columns).await;
         let mut batch = FIRST_FETCH_BATCH;
         let mut zones = LocalTimes::default();
+        let mut stopped = false;
         'fetch: loop {
             {
                 let _running = Running::start(&self.running);
@@ -547,7 +639,8 @@ FROM dual";
                 if !sink.accept() {
                     break 'fetch;
                 }
-                for cell in self.cells(row, &types, &zones).await {
+                let max = sink.budget().max();
+                for cell in self.cells(row, &types, &zones, max).await {
                     sink.push(cell);
                 }
                 sink.end_row().await;
@@ -560,7 +653,15 @@ FROM dual";
             sink.flush().await;
             let asked = Instant::now();
             let next = {
+                // `fetching` first: a stop that sees the call sees what it is.
+                let _fetching = Running::start(&self.fetching);
                 let _running = Running::start(&self.running);
+                // Cancelled while the rows before were on their way to their
+                // reader: the next batch isn't asked for.
+                if self.stop_asked() {
+                    stopped = true;
+                    break 'fetch;
+                }
                 self.session.fetch_more(cursor_id, &cols, batch).await
             };
             if asked.elapsed() < QUICK_FETCH {
@@ -570,6 +671,12 @@ FROM dual";
                 Ok(mut next) => {
                     next.columns = cols;
                     result = next;
+                }
+                // The driver's own stop, after a break that fell between
+                // two fetches: not a word of the server's.
+                Err(oracle_rs::Error::Stopped) => {
+                    stopped = true;
+                    break;
                 }
                 Err(e) => {
                     return Ok(Exec::Error(format!("{} (after {} rows)", describe_error(&e), sink.row_count())));
@@ -590,6 +697,11 @@ FROM dual";
                 "The connection closed while a LOB value was read: some values are missing ({} rows).",
                 sink.row_count()
             )));
+        }
+        // Jnana's own stop, in its own words: the server said nothing.
+        if stopped {
+            sink.set_cancelled();
+            return Ok(Exec::Error(crate::results::cancelled_between_calls(sink.row_count())));
         }
         Ok(Exec::Rows)
     }
@@ -650,10 +762,39 @@ FROM dual";
         self.running.load(Ordering::SeqCst)
     }
 
+    /// Whether the call in flight is a fetch.
+    pub(crate) fn is_fetching(&self) -> bool {
+        self.fetching.load(Ordering::SeqCst)
+    }
+
+    /// Has the running statement's fetches stop. `true`: no call is under
+    /// way, so there is nothing to tell the server. Set before `running` is
+    /// read, and the fetch loop reads it after setting `running`, so one of
+    /// the two sees the other.
+    pub(crate) fn stop_fetching(&self) -> bool {
+        self.stop_asked.store(true, Ordering::SeqCst);
+        !self.is_running()
+    }
+
+    /// Forgets a stop asked for a statement that has ended.
+    pub(crate) fn clear_stop(&self) {
+        self.stop_asked.store(false, Ordering::SeqCst);
+    }
+
+    fn stop_asked(&self) -> bool {
+        self.stop_asked.load(Ordering::SeqCst)
+    }
+
     /// Whether the driver can interrupt this session with a TNS break
     /// (plain TCP only).
     pub fn break_usable(&self) -> bool {
         self.session.break_handle().is_some()
+    }
+
+    /// Why Jnana's driver gave the connection up, to complete "Jnana closed
+    /// it: …"; `None` when it didn't, or nothing is known of why.
+    pub fn cut_why(&self) -> Option<String> {
+        self.session.unreadable_answer().then(|| "it could not read the server’s answer".to_string())
     }
 
     /// The driver's break handle for this session's socket (plain TCP only).
@@ -690,6 +831,12 @@ fn bind_value(b: &Bind) -> Value {
     match b.value.as_deref() {
         None => Value::Null,
         Some(v) if b.kind == crate::ValueKind::Number => Value::Number(oracle_rs::types::OracleNumber::new(v.trim())),
+        // A BLOB's hex as its bytes (the placeholder has no HEXTORAW).
+        Some(v) if b.type_name.eq_ignore_ascii_case("BLOB") && !v.trim().is_empty() && crate::sql::is_hex(v) => {
+            let digits = v.trim().as_bytes();
+            let nibble = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            Value::Bytes(digits.chunks_exact(2).map(|p| nibble(p[0]) << 4 | nibble(p[1])).collect())
+        }
         Some(v) => Value::String(crate::engine::oracle::dialect::bound_text(b, v)),
     }
 }
@@ -717,11 +864,20 @@ impl crate::engine::SessionDriver for OraSession {
     }
 
     fn target(&self) -> crate::control::Target {
-        crate::control::Target::OracleSidSerial(self.sid_serial().to_string())
+        // `sid,serial,@instance`, as ALTER SYSTEM CANCEL SQL takes it.
+        let named = match self.instance {
+            Some(instance) if !self.sid_serial.is_empty() => format!("{},@{instance}", self.sid_serial),
+            _ => self.sid_serial.clone(),
+        };
+        crate::control::Target::OracleSidSerial(named, self.audsid)
     }
 
     fn is_cut(&self) -> bool {
         self.session.is_closed()
+    }
+
+    fn cut_why(&self) -> Option<String> {
+        OraSession::cut_why(self)
     }
 
     fn peer_closed(&self) -> Option<bool> {
@@ -756,9 +912,12 @@ mod tests {
         use oracle_rs::types::OracleTimestamp;
         let ts = OracleTimestamp::new(2026, 12, 9, 5, 57, 0, 502_318);
         assert_eq!(timestamp_text(&ts, 6), "2026-12-09 05:57:00.502318");
-        assert_eq!(timestamp_text(&ts, 3), "2026-12-09 05:57:00.502");
-        assert_eq!(timestamp_text(&ts, 0), "2026-12-09 05:57:00");
-        assert_eq!(timestamp_text(&ts, 9), "2026-12-09 05:57:00.502318", "no nanoseconds were read");
+        assert_eq!(timestamp_text(&OracleTimestamp::new(2026, 12, 9, 5, 57, 0, 502_000), 3), "2026-12-09 05:57:00.502");
+        assert_eq!(timestamp_text(&OracleTimestamp::new(2026, 12, 9, 5, 57, 0, 0), 0), "2026-12-09 05:57:00");
+        assert_eq!(timestamp_text(&ts, 9), "2026-12-09 05:57:00.502318000");
+        let fine = OracleTimestamp { nanos_past_micro: 789, ..ts };
+        assert_eq!(timestamp_text(&fine, 9), "2026-12-09 05:57:00.502318789");
+        assert_eq!(timestamp_text(&fine, -1), "2026-12-09 05:57:00.502318789", "unknown: nothing is cut");
         assert_eq!(timestamp_text(&ts, -1), "2026-12-09 05:57:00.502318", "unknown: 6");
         let tz = OracleTimestamp::with_timezone(2026, 12, 9, 5, 57, 0, 502_318, 5, 30);
         assert_eq!(timestamp_text(&tz, 6), "2026-12-09 05:57:00.502318 +05:30");
@@ -910,15 +1069,22 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_logon_reads_as_ora_01017() {
+    fn a_refusal_with_no_reason_is_given_no_ora_code() {
         let p = ConnectionProfile::new(crate::Engine::Oracle);
-        for e in [
-            oracle_rs::Error::InvalidCredentials,
-            oracle_rs::Error::AuthenticationFailed("Server sent MARKER - authentication rejected".into()),
-        ] {
-            let msg = describe_error(&e);
-            assert!(msg.starts_with("ORA-01017"), "{msg}");
-            assert_eq!(crate::connect::classify(&p, &msg).kind, crate::ConnectErrorKind::AuthFailed);
-        }
+        let msg = describe_error(&oracle_rs::Error::SignInRefused);
+        assert_eq!(msg, "The server refused the sign-in without saying why.");
+        let told = crate::connect::classify(&p, &msg);
+        assert_eq!(told.kind, crate::ConnectErrorKind::Other);
+        assert_eq!(told.title, msg);
+        // The server's own refusal keeps its code and words.
+        let said = describe_error(&oracle_rs::Error::oracle(1017, "invalid credential or not authorized; logon denied"));
+        assert!(said.starts_with("ORA-01017"), "{said}");
+        assert_eq!(crate::connect::classify(&p, &said).kind, crate::ConnectErrorKind::AuthFailed);
+    }
+
+    #[test]
+    fn an_unfilled_bind_is_told_in_jnanas_words() {
+        let msg = describe_error(&oracle_rs::Error::UnboundBind { name: "NAME".into() });
+        assert_eq!(msg, ":NAME has no value; nothing was sent.");
     }
 }

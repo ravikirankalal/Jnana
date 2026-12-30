@@ -201,7 +201,12 @@ pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, 
         if !brought.files.is_empty() {
             _ = cx.update(|cx| {
                 if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
-                    scripts.update(cx, |s, cx| s.refresh(conn, cx));
+                    scripts.update(cx, |s, cx| {
+                        for file in &brought.files {
+                            s.use_folder(file, cx);
+                        }
+                        s.refresh(conn, cx);
+                    });
                 }
             });
         }
@@ -253,6 +258,8 @@ struct ScannedWorkspace {
     found: Option<Arc<Found>>,
     reading: bool,
     pending: Vec<(Uuid, String, Engine)>,
+    /// Where each connection of `found` is, by its target.
+    by_key: std::collections::HashMap<String, usize>,
 }
 
 impl Global for ScannedWorkspace {}
@@ -315,9 +322,16 @@ fn auto_bring(id: Uuid, cx: &mut App) {
 }
 
 fn bring_pending(found: &Found, cx: &mut App) {
-    let pending = std::mem::take(&mut cx.default_global::<ScannedWorkspace>().pending);
+    let state = cx.default_global::<ScannedWorkspace>();
+    let pending = std::mem::take(&mut state.pending);
+    // Worked out once: a scan asks for hundreds, one at a time.
+    if state.by_key.is_empty() {
+        for (at, c) in found.connections.iter().enumerate() {
+            state.by_key.entry(jnana_db::found::key(&c.profile)).or_insert(at);
+        }
+    }
     for (id, key, engine) in pending {
-        if let Some(c) = found.connections.iter().find(|c| jnana_db::found::key(&c.profile) == key) {
+        if let Some(c) = cx.default_global::<ScannedWorkspace>().by_key.get(&key).and_then(|at| found.connections.get(*at)) {
             let scripts = scripts_of(found, &c.dbeaver_id);
             if !scripts.is_empty() {
                 bring(id, engine, scripts, cx).detach();

@@ -67,12 +67,12 @@ use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, ProgressBar, Shortcut}
 use jnana_ui::system::{EmptyState, LoadingRow};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
-    NewConnection, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
+    NewConnection, NewTableTab, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
     ShowHistory, ShowSuggestions, TogglePinColumn, ToggleOutput, ToggleRawResults,
 };
 use uuid::Uuid;
 
-use crate::grid::{Fetch, ResultsGrid};
+use crate::grid::{BACKGROUND_ROWS, Fetch, ResultsGrid};
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
@@ -346,6 +346,9 @@ pub struct OutputReceipt {
     pub error: Option<jnana_db::error::DbError>,
     /// The same error as text to show (without PostgreSQL's "POSITION: n" line).
     pub error_text: Option<String>,
+    /// The error is Jnana's own cancel ([`jnana_db::ErrorKind::Cancelled`]),
+    /// not the server's words.
+    pub cancelled_here: bool,
     /// The result grid, for a result with rows.
     pub grid: Option<Entity<TableState<ResultsGrid>>>,
     /// The result sets after `grid`'s (MariaDB's CALL), in order.
@@ -411,6 +414,8 @@ struct StatementOutput {
     /// The error is the answer to a cancel someone asked for (the user, an
     /// agent, Jnana), not a failure: a server's own timeout is not one.
     stopped: bool,
+    /// The error is Jnana's own cancel: typed, as no server worded it.
+    cancelled_here: bool,
     /// What the server said while it ran: notices, warnings, DBMS_OUTPUT.
     notices: Vec<jnana_db::Notice>,
     /// The agent that ran it (`None`: the user), as its result tab marks it.
@@ -460,9 +465,12 @@ struct Running {
     /// The table tab's stop it was started on: its events go there
     /// (0 in a query tab).
     stop: u64,
-    /// The connection can't cancel: Cancel is off, Esc does nothing.
-    cancel_off: bool,
     cancelling: bool,
+    /// Oracle's break went unanswered long enough that another Stop ends the
+    /// wait.
+    stop_again: bool,
+    /// Tells the run whose cancel was asked for from a later one.
+    asked: usize,
     /// The query connection the tab holds for the run: until it ends, and
     /// through a confirmation it comes back with (the run is sent again on
     /// the same connection, whose transaction must stay the tab's).
@@ -559,6 +567,9 @@ pub struct QueryTab {
     /// The tab's file went to the Trash: the text is unsaved work that only
     /// ⌘S (or Save all) writes again; autosave never recreates the file.
     file_detached: bool,
+    /// Why the file this tab stands in for couldn't be made (the scratch
+    /// file), until the tab gets a file of its own.
+    no_file: Option<String>,
     /// The tab is its connection's scratch tab (the workspace says so when it
     /// makes one): History records its runs as scratch runs.
     scratch: bool,
@@ -723,6 +734,10 @@ pub struct QueryTab {
     raw_key: Option<RawKey>,
     /// Bytes of the text the Raw view shows.
     raw_bytes: usize,
+    /// A large Raw text or copy being written off the window's thread; a
+    /// newer one replaces it.
+    raw_work: Option<gpui_kit::Task<()>>,
+    copy_work: Option<gpui_kit::Task<()>>,
     /// The format Copy and ⇧⌘C use: the last one chosen.
     copy_format: TextFormat,
     /// Copy takes the selected rows when there are any ("Selected rows"),
@@ -749,11 +764,18 @@ pub struct QueryTab {
     /// lock; asked while it runs by `lock_watch`.
     lock_wait: bool,
     lock_watch: Option<Task<()>>,
+    /// The running statement's time limit passed and it was left running:
+    /// the words for that; looked for by `limit_watch`.
+    past_limit: Option<Arc<str>>,
+    limit_watch: Option<Task<()>>,
     /// Run was pressed while a statement ran: the running line says why
     /// nothing started.
     run_ignored: bool,
     /// The note under the editor after a run that named its query (phase 12).
     name_note: Option<names_ui::NameNote>,
+    /// The editor is too narrow for the note to float over it
+    /// ([`names_ui::FLOATS_FROM`]), as last drawn.
+    editor_narrow: bool,
     /// The reason an agent gave for the next run (MCP run_file), kept with
     /// its names in History; cleared by that run.
     next_run_reason: Option<String>,
@@ -791,6 +813,11 @@ pub struct QueryTab {
     lost_temp: Vec<String>,
     /// Statements of the current (or last) run that reached the server.
     run_sent: usize,
+    /// The run's table query was never sent: the session was found lost.
+    table_unread: bool,
+    /// The table query on its way is the one sent again after that, so it is
+    /// not sent a third time.
+    table_reread: bool,
     /// Restored at launch: runs wait for the window to connect.
     held: bool,
     /// A restored table tab: its table query runs when the tab is first
@@ -934,6 +961,7 @@ impl QueryTab {
             preconfirmed: None,
             file: None,
             file_detached: false,
+            no_file: None,
             scratch: false,
             next_run_source: None,
             window_handle: window.window_handle(),
@@ -1004,6 +1032,8 @@ impl QueryTab {
             raw_editor: None,
             raw_key: None,
             raw_bytes: 0,
+            raw_work: None,
+            copy_work: None,
             copy_format: TextFormat::Tsv,
             copy_selected: true,
             copy_header: true,
@@ -1017,8 +1047,11 @@ impl QueryTab {
             lost_strip: None,
             lock_wait: false,
             lock_watch: None,
+            past_limit: None,
+            limit_watch: None,
             run_ignored: false,
             name_note: None,
+            editor_narrow: false,
             next_run_reason: None,
             not_restored: None,
             agent_strip: None,
@@ -1034,6 +1067,8 @@ impl QueryTab {
             lost_writes: None,
             lost_temp: Vec::new(),
             run_sent: 0,
+            table_unread: false,
+            table_reread: false,
             held: false,
             run_when_shown: false,
             table_run_queued: false,

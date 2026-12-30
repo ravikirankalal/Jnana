@@ -136,6 +136,8 @@ pub(super) struct Ran {
     /// Its own error (each failed statement's, not only the first), as
     /// text without POSITION, and the position (0-based) in its SQL.
     pub(super) error_text: Option<String>,
+    /// The error is Jnana's own cancel: typed, as no server worded it.
+    pub(super) cancelled_here: bool,
     pub(super) position: Option<usize>,
     /// Its own result grid, cut as in run.
     pub(super) result: Option<Value>,

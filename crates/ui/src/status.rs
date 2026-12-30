@@ -35,6 +35,9 @@ pub enum ConnState {
     Connecting,
     /// A live session.
     Connected,
+    /// A live session whose SSH tunnel says nothing just now: nothing is
+    /// closed, and it is Connected again when the far end answers.
+    NotAnswering,
     /// Replacing a session that was lost (or applying changed settings).
     Reconnecting,
     /// The server or the network dropped the session; nothing retries it in
@@ -54,6 +57,7 @@ impl ConnState {
         match self {
             ConnState::Connecting => "Connecting…",
             ConnState::Connected => "Connected",
+            ConnState::NotAnswering => "Not answering",
             ConnState::Reconnecting => "Reconnecting…",
             ConnState::Lost => "Session lost",
             ConnState::Idle => "Not connected",
@@ -68,6 +72,7 @@ impl ConnState {
     pub fn is_not_answering(&self) -> bool {
         match self {
             ConnState::Failed(e) => is_not_answering(e),
+            ConnState::NotAnswering => true,
             _ => false,
         }
     }
@@ -87,6 +92,7 @@ impl ConnState {
             },
             ConnState::Connecting => "Connecting…".into(),
             ConnState::Reconnecting => "Reconnecting…".into(),
+            ConnState::NotAnswering => "Not answering: the SSH tunnel says nothing. Click to reconnect".into(),
             ConnState::Lost => "Session lost. Click to reconnect".into(),
             ConnState::Idle => "Not connected. Connects on first use".into(),
             ConnState::Failed(error) if is_not_answering(error) => format!("Not answering: {}. Click to try again", first_line(error)),
@@ -143,6 +149,7 @@ impl ConnState {
             ConnState::Connecting => ConnWord::Connecting,
             ConnState::Connected => ConnWord::Connected,
             ConnState::Reconnecting => ConnWord::Reconnecting,
+            ConnState::NotAnswering => ConnWord::NotAnswering { tried: None },
             ConnState::Lost => ConnWord::SessionLost { ago: None },
             ConnState::Idle => ConnWord::NotConnected { idle: None },
             ConnState::Failed(e) => ConnWord::failed(e),
@@ -173,7 +180,7 @@ impl ConnAction {
         match self {
             ConnAction::Connect => "Connect",
             ConnAction::Reconnect => "Reconnect",
-            ConnAction::Retry => "Retry",
+            ConnAction::Retry => "Try again",
             ConnAction::EnterPassword => "Enter password…",
         }
     }
@@ -298,9 +305,30 @@ pub fn is_not_answering(error: &str) -> bool {
 /// password, or the user), not that it never answered.
 pub fn is_refused_sign_in(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
-    ["password authentication failed", "access denied for user", "ora-01017", "authentication failed", "invalid username/password", "password refused"]
-        .iter()
-        .any(|w| e.contains(w))
+    [
+        "password authentication failed",
+        "access denied for user",
+        "ora-01017",
+        "authentication failed",
+        "invalid username/password",
+        "password refused",
+        // An SSH host's refusals: the password, a key, or a question only a
+        // person can answer. Tried again by itself, it would send the same.
+        "refused the sign-in",
+        "asks for more than jnana",
+        "refused the password",
+        "refused the key",
+        "refused every key",
+        "refused the answers",
+        "which jnana can’t answer",
+        "password has expired",
+        "passphrase for the key",
+        "doesn’t take passwords",
+        "doesn’t take keys",
+        "maxauthtries",
+    ]
+    .iter()
+    .any(|w| e.contains(w))
 }
 
 /// "10:08", local time.
@@ -382,6 +410,20 @@ mod tests {
             ConnState::Failed("password authentication failed\nDETAIL".into()).tooltip(None),
             "Couldn’t connect: password authentication failed. Click to try again"
         );
+    }
+
+    #[test]
+    fn an_ssh_hosts_refusal_is_a_refused_sign_in() {
+        for said in [
+            "bastion refused the key for ops.",
+            "bastion accepted a key, then refused every key file for ops.",
+            "bastion asks for “Verification code:”, which Jnana can’t answer yet.",
+            "bastion says the password has expired.",
+            "bastion refused the sign-in.",
+        ] {
+            assert!(is_refused_sign_in(said), "{said}");
+        }
+        assert!(!is_refused_sign_in("The tunnel couldn’t reach bastion."));
     }
 
     #[test]

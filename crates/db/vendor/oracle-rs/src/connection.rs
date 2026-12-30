@@ -37,7 +37,7 @@ use crate::batch::{BatchBinds, BatchResult};
 use crate::buffer::{ReadBuffer, WriteBuffer};
 use crate::transport::{TlsConfig, TlsOracleStream, connect_tls};
 use crate::capabilities::Capabilities;
-use crate::config::{Config, ServiceMethod};
+use crate::config::{Config, ServiceMethod, Via};
 use crate::constants::{BindDirection, FetchOrientation, FunctionCode, MessageType, OracleType, PacketType, PACKET_HEADER_SIZE};
 use crate::cursor::{ScrollableCursor, ScrollResult};
 use crate::error::{Error, Result};
@@ -49,10 +49,15 @@ use crate::statement::{BindParam, ColumnInfo, Statement, StatementType};
 use crate::types::{LobData, LobLocator, LobValue};
 use crate::statement_cache::StatementCache;
 
+/// jnana patch 51: one response read whole.
+mod answer;
+
 /// jnana patch: what a row shows for a value this driver cannot decode, in
-/// place of its bytes.
+/// place of its bytes. U+FDD0, a noncharacter no server's text holds, leads
+/// it: Jnana's mark of a stand-in, which is never a key, a copy or an export
+/// of the value.
 fn undecodable(what: &str) -> Value {
-    Value::String(format!("<undecodable {what}>"))
+    Value::String(format!("\u{FDD0}<undecodable {what}>"))
 }
 
 /// jnana patch: a ROWID as rows carry it (python-oracledb's `read_rowid`): a
@@ -104,10 +109,7 @@ fn logical_rowid(data: &[u8]) -> String {
 /// the call would never end (a typed `:name` in SQL that binds nothing).
 fn unbound_check(statement: &Statement, params: &[Value]) -> Result<()> {
     match statement.first_unbound(params.len()) {
-        Some(name) => Err(Error::OracleError {
-            code: 1008,
-            message: format!("ORA-01008: not all variables bound: :{name} has no value"),
-        }),
+        Some(name) => Err(Error::UnboundBind { name: name.to_string() }),
         None => Ok(()),
     }
 }
@@ -354,6 +356,19 @@ struct ConnectionInner {
     /// A request went out and its answer is not read to its end (jnana
     /// patch 30, see [`Call`]).
     unanswered: bool,
+    /// jnana patch 48: the connect data a REDIRECT gave, sent in place of the
+    /// configuration's, with the packet's redirect flag.
+    redirect_data: Option<String>,
+    /// The server takes urgent data for breaks, and wants the check of it
+    /// at connect (jnana patch 46).
+    oob: bool,
+    oob_check: bool,
+    /// The server's BREAK marker was met and reset since the last call began
+    /// (jnana patch 46).
+    break_seen: bool,
+    /// On TLS: what the handshake was made with and the host it named, for
+    /// the second one a server may ask (jnana patch 52).
+    tls: Option<(TlsConfig, String)>,
 }
 
 /// One call's hold on the connection, from its request to the end of its
@@ -365,6 +380,7 @@ struct ConnectionInner {
 struct Call<'a> {
     inner: tokio::sync::MutexGuard<'a, ConnectionInner>,
     closed: &'a AtomicBool,
+    unreadable: &'a AtomicBool,
 }
 
 impl std::ops::Deref for Call<'_> {
@@ -385,8 +401,11 @@ impl Call<'_> {
     /// Passes `result` on. Rows, or the server's own error, mean the whole
     /// answer was read; anything else leaves the exchange open.
     fn answered<T>(&mut self, result: Result<T>) -> Result<T> {
-        if matches!(result, Ok(_) | Err(Error::OracleError { .. })) {
-            self.inner.unanswered = false;
+        match &result {
+            Ok(_) | Err(Error::OracleError { .. }) => self.inner.unanswered = false,
+            // The socket's own failures say nothing of the answer.
+            Err(e) if e.is_connection_error() => {}
+            Err(_) => self.unreadable.store(true, Ordering::Relaxed),
         }
         result
     }
@@ -496,7 +515,72 @@ impl ConnectionInner {
             cursors_to_close: Vec::new(),
             last_rows: std::collections::HashMap::new(),
             unanswered: false,
+            oob: false,
+            oob_check: false,
+            redirect_data: None,
+            break_seen: false,
+            tls: None,
         }
+    }
+
+    /// jnana patch 52: a packet with the TLS renegotiation flag (0x08, a
+    /// listener that has handed the connection to a server process) asks for
+    /// a new handshake over the same socket, with the same configuration and
+    /// checks, before anything else is sent (python-oracledb's
+    /// `renegotiate_tls`). Nothing to do without TLS.
+    async fn renegotiate_tls_if_asked(&mut self, packet_flags: u8) -> Result<()> {
+        let asked = packet_flags & crate::constants::packet_flags::TLS_RENEG != 0;
+        let Some((config, host)) = self.tls.clone().filter(|_| asked) else { return Ok(()) };
+        match self.stream.take() {
+            Some(OracleStream::Tls(old)) => {
+                self.stream = Some(OracleStream::Tls(connect_tls(old.into_tcp(), &host, &config).await?));
+            }
+            other => self.stream = other,
+        }
+        Ok(())
+    }
+
+    /// jnana patch 46: a break was sent and the call it was meant for has
+    /// ended. What the server still says of it (a BREAK marker, the reset,
+    /// ORA-01013) is read and thrown away, so that the next statement never
+    /// gets it. Nothing left over is waited for briefly when the call itself
+    /// already met the marker. `Some`: the first packet of the error the
+    /// server still had to send, for the caller to read whole (jnana patch
+    /// 51). `Err`: the exchange was left part-read.
+    async fn drop_late_break(&mut self) -> Result<Option<Bytes>> {
+        let Some(OracleStream::Plain(tcp)) = &self.stream else { return Ok(None) };
+        let wait = if self.break_seen { LEFTOVER_AFTER_RESET } else { LEFTOVER_WAIT };
+        // Peeked, so that giving up takes no byte from the stream.
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(wait, tcp.peek(&mut byte)).await {
+            Err(_) => return Ok(None),
+            Ok(Ok(n)) if n > 0 => {}
+            Ok(_) => return Err(Error::ConnectionClosed),
+        }
+        let answered = tokio::time::timeout(LEFTOVER_WAIT, async {
+            let packet = self.receive().await?;
+            if packet.len() <= 4 || packet[4] != PacketType::Marker as u8 {
+                return Err(Error::Protocol("unexpected data after a break".to_string()));
+            }
+            self.exchange_reset(&packet).await
+        })
+        .await
+        .map_err(|_| Error::ConnectionClosed)??;
+        if answered.is_some() {
+            return Ok(answered);
+        }
+        // A server may send no error after the reset: then there is nothing
+        // to throw away, and the connection is in step.
+        let Some(OracleStream::Plain(tcp)) = &self.stream else { return Ok(None) };
+        match tokio::time::timeout(LEFTOVER_AFTER_RESET, tcp.peek(&mut byte)).await {
+            Err(_) => return Ok(None),
+            Ok(Ok(n)) if n > 0 => {}
+            Ok(_) => return Err(Error::ConnectionClosed),
+        }
+        tokio::time::timeout(LEFTOVER_WAIT, self.read_break_error())
+            .await
+            .map_err(|_| Error::ConnectionClosed)?
+            .map(Some)
     }
 
     /// Ends the connection for good, without a logoff (jnana patch 30). A
@@ -646,211 +730,6 @@ impl ConnectionInner {
         }
     }
 
-    /// Appends the payload of the next DATA packet to `response` (a packet as
-    /// returned by `receive`), for responses that span several packets
-    /// (jnana patch).
-    async fn append_next_packet(&mut self, response: &mut Vec<u8>) -> Result<()> {
-        let packet = self.receive().await?;
-        if packet.len() < PACKET_HEADER_SIZE + 2 || packet[4] != PacketType::Data as u8 {
-            return Err(Error::Protocol("unexpected packet inside a multi-packet response".to_string()));
-        }
-        // Continuation packets repeat the 2-byte data flags.
-        response.extend_from_slice(&packet[PACKET_HEADER_SIZE + 2..]);
-        Ok(())
-    }
-
-    /// [`Self::append_next_packet`] that hands back a MARKER packet (a
-    /// cancel or an error cutting a multi-packet response short) instead of
-    /// failing, for the caller's reset handshake (jnana patch 29).
-    async fn append_next_packet_or_marker(&mut self, response: &mut Vec<u8>) -> Result<Option<bytes::Bytes>> {
-        let packet = self.receive().await?;
-        if packet.len() > 4 && packet[4] == PacketType::Marker as u8 {
-            return Ok(Some(packet));
-        }
-        if packet.len() < PACKET_HEADER_SIZE + 2 || packet[4] != PacketType::Data as u8 {
-            return Err(Error::Protocol("unexpected packet inside a multi-packet response".to_string()));
-        }
-        response.extend_from_slice(&packet[PACKET_HEADER_SIZE + 2..]);
-        Ok(None)
-    }
-
-    /// Receive a complete response that may span multiple packets
-    ///
-    /// This method accumulates packets until the END_OF_RESPONSE flag is detected
-    /// in the data flags. It's used for operations like LOB reads that may return
-    /// data spanning multiple TNS packets.
-    ///
-    /// Returns the combined payload of all packets (excluding headers).
-    async fn receive_response(&mut self) -> Result<bytes::Bytes> {
-        use crate::constants::{data_flags, MessageType};
-
-        let mut accumulated_payload = Vec::new();
-        let mut is_first_packet = true;
-
-        loop {
-            let packet = self.receive().await?;
-
-            if packet.len() < PACKET_HEADER_SIZE {
-                return Err(Error::Protocol("Packet too small".to_string()));
-            }
-
-            // Check packet type - only DATA packets can be accumulated
-            let packet_type = packet[4];
-            if packet_type != PacketType::Data as u8 {
-                // Non-DATA packet (e.g., MARKER) - return as-is for special handling
-                return Ok(packet);
-            }
-
-            // Get payload (everything after the 8-byte header)
-            let payload = &packet[PACKET_HEADER_SIZE..];
-
-            if payload.len() < 2 {
-                return Err(Error::Protocol("DATA packet payload too small".to_string()));
-            }
-
-            // Read data flags (first 2 bytes of payload)
-            let data_flags_value = u16::from_be_bytes([payload[0], payload[1]]);
-
-            // Check for end of response - Python checks both flags and message type
-            let has_end_flag = (data_flags_value & data_flags::END_OF_RESPONSE) != 0;
-            let has_eof_flag = (data_flags_value & data_flags::EOF) != 0;
-
-            // Also check for EndOfResponse message type (header + 3 bytes with msg type 29)
-            let has_end_message = payload.len() == 3
-                && payload[2] == MessageType::EndOfResponse as u8;
-
-            // Accumulate payload first
-            if is_first_packet {
-                // First packet: include data flags in accumulated payload
-                accumulated_payload.extend_from_slice(payload);
-                is_first_packet = false;
-            } else {
-                // Subsequent packets: skip the data flags, append only the message data
-                accumulated_payload.extend_from_slice(&payload[2..]);
-            }
-
-            // Check for end of response using data flags from this packet
-            let is_end_of_response = has_end_flag || has_eof_flag || has_end_message;
-
-            // If data flags don't indicate end, scan the ACCUMULATED message data
-            // for terminal messages. We scan accumulated data (not just current packet)
-            // because messages can span packet boundaries.
-            let has_terminal_message = if !is_end_of_response && accumulated_payload.len() > 2 {
-                self.scan_for_terminal_message(&accumulated_payload[2..])
-            } else {
-                false
-            };
-
-            // Check if this is the last packet
-            if is_end_of_response || has_terminal_message {
-                break;
-            }
-        }
-
-        // Build a synthetic packet with combined payload
-        let total_len = PACKET_HEADER_SIZE + accumulated_payload.len();
-        let mut result = Vec::with_capacity(total_len);
-
-        // Build header
-        if self.large_sdu {
-            result.extend_from_slice(&(total_len as u32).to_be_bytes());
-        } else {
-            result.extend_from_slice(&(total_len as u16).to_be_bytes());
-            result.extend_from_slice(&[0, 0]); // Checksum
-        }
-        result.push(PacketType::Data as u8);
-        result.push(0); // Flags
-        result.extend_from_slice(&[0, 0]); // Header checksum
-
-        // Add combined payload
-        result.extend_from_slice(&accumulated_payload);
-
-        Ok(bytes::Bytes::from(result))
-    }
-
-    /// Scan message data for terminal message types (ERROR or END_OF_RESPONSE)
-    /// that indicate the response is complete.
-    ///
-    /// This is needed because Oracle doesn't always set the END_OF_RESPONSE flag
-    /// in the data flags for LOB operations. Instead, we must detect the terminal
-    /// message by parsing the message stream.
-    ///
-    /// NOTE: This is conservative - it only returns true if we can definitively
-    /// identify a terminal message. We avoid false positives by not scanning
-    /// raw byte values (which could match message type values by coincidence).
-    fn scan_for_terminal_message(&self, data: &[u8]) -> bool {
-        use crate::buffer::ReadBuffer;
-        use crate::constants::MessageType;
-
-        if data.is_empty() {
-            return false;
-        }
-
-        // Try to parse the message stream and look for ERROR or END_OF_RESPONSE
-        let mut buf = ReadBuffer::from_slice(data);
-
-        while buf.remaining() > 0 {
-            let msg_type = match buf.read_u8() {
-                Ok(t) => t,
-                Err(_) => return false, // Can't read, assume incomplete
-            };
-
-            // END_OF_RESPONSE is a standalone message with no additional data
-            if msg_type == MessageType::EndOfResponse as u8 {
-                return true;
-            }
-
-            // ERROR message indicates end of response for older Oracle
-            if msg_type == MessageType::Error as u8 {
-                // Error message found - this indicates end of response
-                return true;
-            }
-
-            // STATUS message also indicates end of response
-            if msg_type == MessageType::Status as u8 {
-                return true;
-            }
-
-            // LOB_DATA message - skip the data
-            if msg_type == MessageType::LobData as u8 {
-                // Read length-prefixed data and skip it
-                match buf.read_raw_bytes_chunked() {
-                    Ok(_) => continue,
-                    Err(_) => return false, // Incomplete LOB data, need more packets
-                }
-            }
-
-            // PARAMETER message (8) - this contains the updated locator and amount.
-            // For LOB write responses, PARAMETER is the first message and the response
-            // is relatively small (locator + error info). We can safely scan for
-            // ERROR/END_OF_RESPONSE bytes because the locator doesn't contain arbitrary
-            // binary data that would false-positive.
-            //
-            // For LOB read responses, LobData comes first and contains the actual data,
-            // which might contain bytes that match ERROR (4) or END_OF_RESPONSE (29).
-            // But since we skip LobData content, by the time we reach PARAMETER,
-            // the remaining data is just locator + error info.
-            if msg_type == MessageType::Parameter as u8 {
-                let remaining = buf.remaining_bytes();
-                // Check if ERROR (4) or END_OF_RESPONSE (29) appears in remaining bytes
-                // This is safe because PARAMETER data (locator + amount) doesn't contain
-                // arbitrary binary data that would false-positive.
-                if remaining.contains(&(MessageType::Error as u8))
-                    || remaining.contains(&(MessageType::EndOfResponse as u8))
-                {
-                    return true;
-                }
-                // If no terminal marker found, response might be incomplete
-                return false;
-            }
-
-            // For other unknown message types, we can't determine the end
-            return false;
-        }
-
-        false
-    }
-
     /// Send a marker packet with the specified marker type
     async fn send_marker(&mut self, marker_type: u8) -> Result<()> {
         let mut buf = WriteBuffer::with_capacity(16);
@@ -890,7 +769,17 @@ impl ConnectionInner {
     /// that is itself a RESET marker counts as the server's reset (waiting
     /// for another one hangs: the server sends no more).
     async fn handle_marker_reset(&mut self, trigger: &[u8]) -> Result<bytes::Bytes> {
+        if let Some(packet) = self.exchange_reset(trigger).await? {
+            return Ok(packet);
+        }
+        self.read_break_error().await
+    }
+
+    /// The RESET both ways. `Some`: a data packet came in its place.
+    async fn exchange_reset(&mut self, trigger: &[u8]) -> Result<Option<bytes::Bytes>> {
         const MARKER_TYPE_RESET: u8 = 2;
+
+        self.break_seen = true;
 
         // Send reset marker
         self.send_marker(MARKER_TYPE_RESET).await?;
@@ -915,10 +804,14 @@ impl ConnectionInner {
                 }
             } else {
                 // Non-marker packet received unexpectedly during reset wait
-                return Ok(packet);
+                return Ok(Some(packet));
             }
         }
+        Ok(None)
+    }
 
+    /// The server's error after the RESET.
+    async fn read_break_error(&mut self) -> Result<bytes::Bytes> {
         // Try to read the error packet (may need to skip additional marker packets first)
         // Note: Some Oracle versions (like Oracle Free) may close the connection after reset
         // instead of sending an error packet
@@ -1000,6 +893,11 @@ pub struct Connection {
     /// Second handle on the socket for interrupting a running call without the
     /// connection lock (jnana patch). Only for plain TCP connections.
     break_handle: std::sync::OnceLock<BreakHandle>,
+    /// A break went out since the last call began (jnana patch 46).
+    break_sent: Arc<AtomicBool>,
+    /// A break went out since the last statement began, so that its further
+    /// fetches don't run on (jnana patch 46).
+    stopped: Arc<AtomicBool>,
     /// TTC field version agreed with the server, copied from the capabilities
     /// after protocol negotiation so the synchronous response parsers can
     /// read it without the connection lock (jnana patch).
@@ -1015,21 +913,36 @@ pub struct Connection {
     /// The result sets the last execute returned with
     /// DBMS_SQL.RETURN_RESULT (jnana patch 34).
     implicit_results: std::sync::Mutex<Vec<ImplicitResult>>,
+    /// An answer couldn't be read, which cut the connection (jnana patch 51).
+    unreadable: AtomicBool,
 }
 
-/// Sends an in-band INTERRUPT marker on a connection's socket, like
-/// python-oracledb's `_break_external` when out-of-band breaks are not
-/// supported (jnana patch).
+/// How long the server has to answer a break that reached it after the
+/// call's answer, and how long when that call already met its marker.
+const LEFTOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const LEFTOVER_AFTER_RESET: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// How long the first exchange after the urgent-data check may take before
+/// the connection is made again without out-of-band breaks.
+const OOB_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The connect error that says the check of urgent data got nowhere.
+const OOB_CHECK_UNANSWERED: &str = "the server didn't answer after the out-of-band check";
+
+/// Interrupts the call running on a connection's socket, as python-oracledb's
+/// `_break_external`: an urgent (out-of-band) byte where the server took the
+/// check of it, and the in-band INTERRUPT marker (jnana patches 6 and 44).
+/// The marker alone still goes where urgent data is lost on the way.
 ///
-/// EXPERIMENTAL, behind Jnana's `control::ORACLE_BREAK_VERIFIED` (false).
+/// EXPERIMENTAL, behind Jnana's `control::oracle_break_trusted`.
 ///
 /// - Verified: nothing yet against a live server. Earlier, against Oracle
-///   Free 23ai, the server ignored the marker during DBMS_SESSION.SLEEP, and
-///   with an added urgent (OOB) byte the session hung on its next call.
+///   Free 23ai without OOB offered, the server ignored the marker during
+///   DBMS_SESSION.SLEEP, and with an urgent byte sent unasked the session
+///   hung on its next call.
 /// - The reset handshake is on the reading side: a call that receives the
 ///   server's BREAK marker sends RESET, reads until the server's RESET, then
 ///   returns the ORA-01013 data packet as the call's error, so the session
-///   stays usable (`handle_marker_protocol`, as python-oracledb does).
+///   stays usable (`read_answer`, as python-oracledb does).
 /// - Not verified: that the server answers an in-band INTERRUPT with that
 ///   BREAK on every version. Jnana's live test
 ///   `oracle_break_interrupts_sleep_and_session_stays_usable` is evidence for
@@ -1039,6 +952,9 @@ pub struct Connection {
 pub struct BreakHandle {
     socket: socket2::Socket,
     large_sdu: bool,
+    oob: bool,
+    sent: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl BreakHandle {
@@ -1064,6 +980,12 @@ impl BreakHandle {
             packet.extend_from_slice(&[0, 0]);
         }
         packet.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, MARKER_TYPE_INTERRUPT]);
+        // Before anything goes: the next call looks for what is left of it.
+        self.sent.store(true, Ordering::SeqCst);
+        self.stopped.store(true, Ordering::SeqCst);
+        if self.oob {
+            send_urgent(&self.socket)?;
+        }
         // The socket is in non-blocking mode (shared with tokio); the packet is
         // tiny, so retry briefly on WouldBlock.
         let mut written = 0;
@@ -1086,6 +1008,22 @@ impl BreakHandle {
     /// and the call then fails.
     pub fn shutdown(&self) -> std::io::Result<()> {
         self.socket.shutdown(std::net::Shutdown::Both)
+    }
+}
+
+/// Sends the one urgent byte of an out-of-band break (python-oracledb's
+/// `send_oob_break`).
+fn send_urgent(socket: &socket2::Socket) -> std::io::Result<()> {
+    let mut spins = 0;
+    loop {
+        match socket.send_out_of_band(b"!") {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && spins < 100 => {
+                spins += 1;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -1138,21 +1076,107 @@ impl Connection {
         // socket and then went quiet made this wait forever. A zero duration
         // disables the limit. On expiry the half-open connection is dropped.
         let limit = config.connect_timeout;
-        if limit.is_zero() {
-            return Self::connect_unbounded(config).await;
-        }
-        match tokio::time::timeout(limit, Self::connect_unbounded(config)).await {
-            Ok(result) => result,
-            Err(_) => Err(Error::ConnectionTimeout(limit)),
+        let again = config.oob.then(|| config.clone().out_of_band(false));
+        let attempt = |config: Config| async move {
+            if limit.is_zero() {
+                return Self::connect_unbounded(config).await;
+            }
+            match tokio::time::timeout(limit, Self::connect_unbounded(config)).await {
+                Ok(result) => result,
+                Err(_) => Err(Error::ConnectionTimeout(limit)),
+            }
+        };
+        // jnana patch 46: urgent data that doesn't pass (a port forward that
+        // drops it or puts it in the stream) leaves the server unable to read
+        // what follows the check: connect again without it. Nothing has been
+        // signed in yet, so no failed login is counted.
+        match (attempt(config).await, again) {
+            (Err(Error::Protocol(m)), Some(plain)) if m == OOB_CHECK_UNANSWERED => attempt(plain).await,
+            (result, _) => result,
         }
     }
 
+    /// jnana patch 48: connects, going where a REDIRECT sends it (a few
+    /// hops, never the same one twice).
     async fn connect_unbounded(config: Config) -> Result<Self> {
-        let id = CONNECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+        const MAX_REDIRECTS: usize = 4;
+        let mut addresses = vec![(config.host.clone(), config.port)];
+        let mut redirect: Option<String> = None;
+        let mut seen: Vec<(Vec<(String, u16)>, String)> = Vec::new();
+        loop {
+            // jnana patch 49: what a redirect names, the caller's way there.
+            let via = if seen.is_empty() { None } else { config.redirect_via.as_ref() };
+            let (tcp_stream, host) = Self::reach(&addresses, !seen.is_empty(), via).await?;
+            match Self::connect_over(config.clone(), tcp_stream, &host, redirect.clone()).await {
+                Err(Error::ConnectionRedirect(data)) => {
+                    let (address, connect_data) = data.split_once('\0').unwrap_or((data.as_str(), ""));
+                    let next = redirect_addresses(address);
+                    let Some((to_host, to_port)) = next.first().cloned() else {
+                        return Err(Error::ConnectionRedirected {
+                            address: format!("The listener redirected the connection to an address that can’t be read: {address}"),
+                        });
+                    };
+                    if !config.follow_redirects {
+                        return Err(Error::ConnectionRedirected {
+                            address: format!(
+                                "The listener sends the connection on to {to_host}:{to_port}, which the tunnel doesn’t forward"
+                            ),
+                        });
+                    }
+                    let connect_data = connect_data.trim_end_matches('\0').to_string();
+                    let step = (next.clone(), connect_data.clone());
+                    if seen.len() >= MAX_REDIRECTS || seen.contains(&step) {
+                        return Err(Error::ConnectionRedirected {
+                            address: format!("The listener keeps sending the connection on (last to {to_host}:{to_port}), so Jnana stopped."),
+                        });
+                    }
+                    seen.push(step);
+                    addresses = next;
+                    redirect = Some(connect_data).filter(|d| !d.is_empty()).or(redirect);
+                }
+                other => return other,
+            }
+        }
+    }
 
-        // Create TCP connection
-        let addr = config.socket_addr();
-        let tcp_stream = TcpStream::connect(&addr).await?;
+    /// The first of `addresses` that answers, and its host. `redirected`: a
+    /// failure says where the listener sent the connection.
+    async fn reach(addresses: &[(String, u16)], redirected: bool, via: Option<&Via>) -> Result<(TcpStream, String)> {
+        let mut failed = None;
+        let mut refused = None;
+        for (host, port) in addresses {
+            let connected = match via {
+                Some(via) => match (via.0)(host.clone(), *port).await {
+                    Ok(there) => TcpStream::connect(there).await,
+                    Err(why) => {
+                        refused = Some(format!("The listener sends the connection on to {host}:{port}. {why}"));
+                        continue;
+                    }
+                },
+                None => TcpStream::connect((host.as_str(), *port)).await,
+            };
+            match connected {
+                Ok(stream) => return Ok((stream, host.clone())),
+                Err(e) => failed = Some((host, *port, e)),
+            }
+        }
+        match refused {
+            Some(address) if failed.is_none() => return Err(Error::ConnectionRedirected { address }),
+            _ => {}
+        }
+        match failed {
+            Some((host, port, e)) if redirected => Err(Error::ConnectionRedirected {
+                address: format!(
+                    "The listener sends the connection on to {host}:{port}, which can’t be reached ({e}). Node and VIP names of a cluster often resolve only on the database’s network."
+                ),
+            }),
+            Some((_, _, e)) => Err(e.into()),
+            None => Err(Error::ConnectionClosed),
+        }
+    }
+
+    async fn connect_over(config: Config, tcp_stream: TcpStream, host: &str, redirect: Option<String>) -> Result<Self> {
+        let id = CONNECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
 
         // Set TCP options
         tcp_stream.set_nodelay(true)?;
@@ -1178,18 +1202,24 @@ impl Connection {
         }
 
         // Wrap with TLS if configured
+        let mut tls = None;
         let stream = if config.is_tls_enabled() {
             let tls_config = config.tls_config.as_ref()
                 .cloned()
                 .unwrap_or_else(TlsConfig::new);
 
-            let tls_stream = connect_tls(tcp_stream, &config.host, &tls_config).await?;
+            // The name checked is the profile's where it gives one, else the
+            // host this socket went to.
+            let tls_stream = connect_tls(tcp_stream, host, &tls_config).await?;
+            tls = Some((tls_config, host.to_string()));
             OracleStream::Tls(tls_stream)
         } else {
             OracleStream::Plain(tcp_stream)
         };
 
         let mut inner = ConnectionInner::new_with_cache(config.stmtcachesize);
+        inner.redirect_data = redirect;
+        inner.tls = tls;
         inner.stream = Some(stream);
         inner.state = ConnectionState::Connected;
 
@@ -1199,10 +1229,13 @@ impl Connection {
             closed: AtomicBool::new(false),
             id,
             break_handle: std::sync::OnceLock::new(),
+            break_sent: Default::default(),
+            stopped: Default::default(),
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
             implicit_results: Default::default(),
+            unreadable: AtomicBool::new(false),
         };
 
         // Perform connection handshake
@@ -1213,7 +1246,9 @@ impl Connection {
             let inner = conn.inner.lock().await;
             if let Some(OracleStream::Plain(tcp)) = &inner.stream {
                 if let Ok(socket) = socket2::SockRef::from(tcp).try_clone() {
-                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu });
+                    let sent = conn.break_sent.clone();
+                    let stopped = conn.stopped.clone();
+                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent, stopped });
                 }
             }
         }
@@ -1253,6 +1288,12 @@ impl Connection {
         self.closed.load(Ordering::Relaxed)
     }
 
+    /// Whether the driver cut the connection because it couldn't read an
+    /// answer (jnana patch 51), rather than the other end closing it.
+    pub fn unreadable_answer(&self) -> bool {
+        self.unreadable.load(Ordering::Relaxed)
+    }
+
     /// Mark the connection as closed
     ///
     /// This should be called when the underlying connection is detected as broken.
@@ -1264,9 +1305,30 @@ impl Connection {
     /// Takes the connection for one exchange with the server (jnana patch
     /// 30): every call that sends a request holds it this way.
     async fn call(&self) -> Call<'_> {
-        let mut inner = self.inner.lock().await;
-        inner.unanswered = false;
-        Call { inner, closed: &self.closed }
+        let inner = self.inner.lock().await;
+        let mut call = Call { inner, closed: &self.closed, unreadable: &self.unreadable };
+        call.unanswered = false;
+        // jnana patch 46: what is left of a break for the call before.
+        if self.break_sent.swap(false, Ordering::SeqCst) {
+            // Let go part-way, the connection is cut as any call's is.
+            call.unanswered = true;
+            let in_step = match call.drop_late_break().await {
+                Ok(None) => true,
+                Ok(Some(packet)) => {
+                    let read = tokio::time::timeout(LEFTOVER_WAIT, self.read_error(&mut call, packet)).await;
+                    matches!(read, Ok(Error::OracleError { .. }))
+                }
+                Err(_) => false,
+            };
+            if in_step {
+                call.unanswered = false;
+            } else {
+                call.cut();
+                self.closed.store(true, Ordering::Relaxed);
+            }
+        }
+        call.break_seen = false;
+        call
     }
 
     /// Helper to mark connection as closed if the result is a connection error
@@ -1315,22 +1377,26 @@ impl Connection {
         // Step 1: Send CONNECT packet and parse ACCEPT response
         self.send_connect_packet().await?;
 
-        // Step 2: OOB check (required for protocol version >= 318 AND server supports OOB)
-        // Both conditions must be met - server must have indicated OOB support in ACCEPT
-        // jnana patch: and only when the client advertised OOB in CONNECT, which
-        // it no longer does (see ConnectMessage::from_config).
-        let needs_oob_check = {
+        // Step 2: OOB check, when both sides take urgent data and the server
+        // asks for it (jnana patch 46). The server answers nothing to it: the
+        // next exchange answering is what says it passed.
+        let check = {
             let inner = self.inner.lock().await;
-            inner.server_info.protocol_version >= crate::constants::version::MIN_OOB_CHECK
-                && inner.server_info.supports_oob
-                && ConnectMessage::from_config(&self.config).supports_oob
+            inner.oob && inner.oob_check
         };
-        if needs_oob_check {
+        if check {
             self.send_oob_check().await?;
         }
 
         // Step 3: Protocol negotiation
-        self.negotiate_protocol().await?;
+        if check {
+            match tokio::time::timeout(OOB_CHECK_WAIT, self.negotiate_protocol()).await {
+                Ok(Ok(())) => {}
+                _ => return Err(Error::Protocol(OOB_CHECK_UNANSWERED.to_string())),
+            }
+        } else {
+            self.negotiate_protocol().await?;
+        }
 
         // Step 4: Data types negotiation
         self.negotiate_data_types().await?;
@@ -1341,44 +1407,13 @@ impl Connection {
         Ok(())
     }
 
-    /// Send OOB (Out of Band) check
-    /// Required for protocol version >= 318
+    /// The check of urgent data, as python-oracledb's `_connect_phase_two`:
+    /// one urgent byte, then a RESET marker. No answer comes for it.
     async fn send_oob_check(&self) -> Result<()> {
         let mut inner = self.inner.lock().await;
-        let large_sdu = inner.large_sdu;
-
-        // Step 1: Send raw byte "!" (0x21) for OOB check
-        inner.send(&[0x21]).await?;
-
-        // Step 2: Send MARKER packet with Reset
-        let marker_payload = [1u8, 0u8, crate::constants::MarkerType::Reset as u8];
-        let mut packet_buf = WriteBuffer::new();
-
-        if large_sdu {
-            packet_buf.write_u32_be((PACKET_HEADER_SIZE + marker_payload.len()) as u32)?;
-        } else {
-            packet_buf.write_u16_be((PACKET_HEADER_SIZE + marker_payload.len()) as u16)?;
-            packet_buf.write_u16_be(0)?; // Checksum
-        }
-        packet_buf.write_u8(PacketType::Marker as u8)?;
-        packet_buf.write_u8(0)?; // Flags
-        packet_buf.write_u16_be(0)?; // Header checksum
-        packet_buf.write_bytes(&marker_payload)?;
-
-        inner.send(&packet_buf.freeze()).await?;
-
-        // Step 3: Wait for OOB reset response
-        // The server sends back a MARKER packet or reset acknowledgment
-        let response = inner.receive().await?;
-
-        // Validate response - should be a MARKER packet type (12)
-        if response.len() > 4 && response[4] == PacketType::Marker as u8 {
-            Ok(())
-        } else {
-            // Server might just acknowledge without a specific packet
-            // This is acceptable in some Oracle versions
-            Ok(())
-        }
+        let Some(OracleStream::Plain(tcp)) = &inner.stream else { return Ok(()) };
+        send_urgent(&socket2::SockRef::from(tcp))?;
+        inner.send_marker(crate::constants::MarkerType::Reset as u8).await
     }
 
     /// Send the initial CONNECT packet
@@ -1386,8 +1421,19 @@ impl Connection {
         let mut inner = self.inner.lock().await;
 
         // Build connect packet using ConnectMessage for proper packet format
-        let connect_msg = ConnectMessage::from_config(&self.config);
-        let (connect_packet, continuation) = connect_msg.build_with_continuation()?;
+        let mut connect_msg = ConnectMessage::from_config(&self.config);
+        // jnana patch 48: after a REDIRECT, its connect data.
+        let redirected = inner.redirect_data.clone();
+        if let Some(data) = &redirected {
+            connect_msg.connect_data = data.clone();
+        }
+        let (mut connect_packet, continuation) = connect_msg.build_with_continuation()?;
+        if redirected.is_some() {
+            // TNS_PACKET_FLAG_REDIRECT, in the header's flags byte.
+            let mut flagged = connect_packet.to_vec();
+            flagged[5] |= 0x04;
+            connect_packet = flagged.into();
+        }
 
         // Send the CONNECT packet
         inner.send(&connect_packet).await?;
@@ -1412,7 +1458,7 @@ impl Connection {
                 });
             }
 
-            let packet_type = response[4];
+            let (packet_type, packet_flags) = (response[4], response[5]);
 
             match packet_type {
                 2 => {
@@ -1426,7 +1472,12 @@ impl Connection {
                     // Update server info
                     inner.server_info.protocol_version = accept.protocol_version;
                     inner.server_info.supports_oob = accept.supports_oob;
+                    inner.oob = connect_msg.supports_oob && accept.supports_oob;
+                    inner.oob_check = accept.supports_oob_check;
                     inner.sdu_size = accept.sdu.min(65535) as u16;
+
+                    // jnana patch 52.
+                    inner.renegotiate_tls_if_asked(packet_flags).await?;
 
                     inner.state = ConnectionState::Connected;
                     return Ok(());
@@ -1444,10 +1495,28 @@ impl Connection {
                     return Err(refuse.into_error(Some(target)));
                 }
                 5 => {
-                    // REDIRECT
-                    return Err(Error::ConnectionRedirect(
-                        "redirect not implemented".to_string(),
-                    ));
+                    // jnana patch 48: REDIRECT, as python-oracledb's
+                    // `_connect_phase_one`: two bytes of length, then the
+                    // address and the connect data, NUL between them, in
+                    // this packet or the next.
+                    let mut data = response[PACKET_HEADER_SIZE..].to_vec();
+                    if data.len() < 2 {
+                        return Err(Error::ProtocolError("a REDIRECT without its length".to_string()));
+                    }
+                    let length = u16::from_be_bytes([data[0], data[1]]) as usize;
+                    data.drain(..2);
+                    while data.len() < length {
+                        let next = inner.receive().await?;
+                        // A DATA packet's two flag bytes aren't the redirect's.
+                        let skip = if next.get(4) == Some(&(PacketType::Data as u8)) { 2 } else { 0 };
+                        let body = next.get(PACKET_HEADER_SIZE + skip..).unwrap_or_default();
+                        if body.is_empty() {
+                            return Err(Error::ProtocolError("a REDIRECT cut short".to_string()));
+                        }
+                        data.extend_from_slice(body);
+                    }
+                    data.truncate(length);
+                    return Err(Error::ConnectionRedirect(String::from_utf8_lossy(&data).into_owned()));
                 }
                 11 => {
                     // RESEND - server requests retransmission of the connect packet
@@ -1457,6 +1526,8 @@ impl Connection {
                             "Server requested too many resends during connect".to_string(),
                         ));
                     }
+                    // jnana patch 52: first, where it asks for it.
+                    inner.renegotiate_tls_if_asked(packet_flags).await?;
                     inner.send(&connect_packet).await?;
                     if let Some(ref data_packet) = continuation {
                         inner.send(data_packet).await?;
@@ -1535,6 +1606,32 @@ impl Connection {
         }
     }
 
+    /// jnana patch 47: the server's error that a sign-in answer's payload
+    /// (data flags, then messages) carries; a warning before it (the
+    /// password expires soon) is none.
+    fn auth_error(&self, payload: &[u8]) -> Option<Error> {
+        let mut buf = ReadBuffer::from_slice(payload);
+        buf.skip(2).ok()?;
+        let mut kind = buf.read_u8().ok()?;
+        while kind != MessageType::Error as u8 {
+            read_aside(kind, &mut buf).ok()?;
+            kind = buf.read_u8().ok()?;
+        }
+        let (code, message, _) = self.parse_error_info(&mut buf).ok()?;
+        (code != 0).then(|| Error::oracle(code, message.unwrap_or_default()))
+    }
+
+    /// jnana patch 47: the error behind a MARKER during sign-in, as
+    /// python-oracledb reads it: RESET both ways, then the error packet.
+    async fn auth_rejection(&self, inner: &mut ConnectionInner, marker: &[u8]) -> Error {
+        match inner.handle_marker_reset(marker).await {
+            Ok(packet) if packet.len() > PACKET_HEADER_SIZE => {
+                self.auth_error(&packet[PACKET_HEADER_SIZE..]).unwrap_or(Error::SignInRefused)
+            }
+            _ => Error::SignInRefused,
+        }
+    }
+
     /// Perform authentication
     async fn authenticate(&self) -> Result<()> {
 
@@ -1565,14 +1662,13 @@ impl Connection {
                 return Err(Error::Protocol("Empty auth response".to_string()));
             }
 
-            // Check for error message type
-            if response.len() > PACKET_HEADER_SIZE + 2 {
-                let msg_type = response[PACKET_HEADER_SIZE + 2];
-                if msg_type == MessageType::Error as u8 {
-                    return Err(Error::AuthenticationFailed(
-                        "Server rejected authentication phase one".to_string(),
-                    ));
-                }
+            // jnana patch 47: a refusal (a locked account, no free session)
+            // may come already here, as an error or behind a MARKER.
+            if response[4] == PacketType::Marker as u8 {
+                return Err(self.auth_rejection(&mut inner, &response).await);
+            }
+            if let Some(refused) = self.auth_error(&response[PACKET_HEADER_SIZE..]) {
+                return Err(refused);
             }
 
             auth.parse_response(&response[PACKET_HEADER_SIZE..])?;
@@ -1591,17 +1687,13 @@ impl Connection {
             }
 
             // Check for error message type or marker
-            let packet_type = response[4];
-            if packet_type == 12 {
-                // Marker - authentication failed
-                return Err(Error::AuthenticationFailed("Server sent MARKER - authentication rejected".to_string()));
+            // jnana patch 47: the MARKER says only that there is an error;
+            // which one (28000, 28001, 2391, 01017…) follows the RESET.
+            if response[4] == PacketType::Marker as u8 {
+                return Err(self.auth_rejection(&mut inner, &response).await);
             }
-
-            if response.len() > PACKET_HEADER_SIZE + 2 {
-                let msg_type = response[PACKET_HEADER_SIZE + 2];
-                if msg_type == MessageType::Error as u8 {
-                    return Err(Error::InvalidCredentials);
-                }
+            if let Some(refused) = self.auth_error(&response[PACKET_HEADER_SIZE..]) {
+                return Err(refused);
             }
 
             auth.parse_response(&response[PACKET_HEADER_SIZE..])?;
@@ -1670,6 +1762,7 @@ impl Connection {
         };
 
         self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
         let result = match statement.statement_type() {
             StatementType::Query => self.execute_query_with_params(&statement, params).await,
             _ => self.execute_dml_with_params(&statement, params).await,
@@ -1755,6 +1848,7 @@ impl Connection {
         };
 
         self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
         let mut result = self.execute_query_with_params(&statement, params).await;
         self.release_finished_cursor(&result, true).await;
 
@@ -1907,6 +2001,7 @@ impl Connection {
     /// ```
     pub async fn execute_plsql(&self, sql: &str, params: &[BindParam]) -> Result<PlsqlResult> {
         self.ensure_ready().await?;
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
 
         let statement = Statement::new(sql);
 
@@ -1965,6 +2060,7 @@ impl Connection {
         execute_msg.set_bind_metadata(bind_metadata);
 
         let mut inner = self.call().await;
+        self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -1973,43 +2069,21 @@ impl Connection {
 
         // Receive response
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty PL/SQL response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error - requires reset protocol)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            // Parse error response to extract the actual Oracle error
-            let parsed = self.parse_error_response(payload);
-            let _: QueryResult = inner.answered(parsed)?;
-            return Err(Error::Protocol("PL/SQL execution failed".to_string()));
-        }
-
-        // Parse the PL/SQL response. jnana patch: a response larger than one
-        // packet (OUT values of more than ~8 kB at the default SDU) used to
-        // fail with "buffer underflow"; the next packets are now read (their
-        // data flags dropped) until the response parses.
-        // Only after a full packet: a short one ends the response, so an
-        // underflow then is a parse error, not a reason to wait for more.
         let caps = inner.capabilities.clone();
-        let mut payload = response[PACKET_HEADER_SIZE..].to_vec();
-        let mut last_len = response.len();
-        loop {
-            match self.parse_plsql_response(&payload, &caps, params) {
-                Err(Error::BufferUnderflow { .. }) if last_len + 64 >= inner.sdu_size as usize => {
-                    let more = inner.receive().await?;
-                    last_len = more.len();
-                    if more.len() < PACKET_HEADER_SIZE + 2 || more[4] != PacketType::Data as u8 {
-                        return Err(Error::Protocol("the PL/SQL response broke off".to_string()));
-                    }
-                    payload.extend_from_slice(&more[PACKET_HEADER_SIZE + 2..]);
-                }
-                r => return inner.answered(r),
-            }
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_plsql_response(p, &caps, params)).await;
+        let result = inner.answered(parsed);
+        self.release_statement_cursor(&mut inner, &result);
+        result
+    }
+
+    /// jnana patch 53: queues the cursor of a block or an array DML that was
+    /// answered, the server's error included, for closing. It is the one the
+    /// call's error message named. Left open, `open_cursors` blocks later
+    /// (300 by default: the session's DBMS_OUTPUT reads) the session failed
+    /// with ORA-01000.
+    fn release_statement_cursor<T>(&self, inner: &mut ConnectionInner, result: &Result<T>) {
+        if matches!(result, Ok(_) | Err(Error::OracleError { .. })) {
+            inner.queue_cursor_close(self.last_cursor_id.swap(0, Ordering::Relaxed));
         }
     }
 
@@ -2038,6 +2112,7 @@ impl Connection {
     /// ```
     pub async fn execute_batch(&self, batch: &BatchBinds) -> Result<BatchResult> {
         self.ensure_ready().await?;
+        self.stopped.store(false, Ordering::SeqCst); // jnana patch 46
 
         // Validate the batch
         batch.validate()?;
@@ -2057,6 +2132,7 @@ impl Connection {
         execute_msg.set_batch_bind_values(batch.rows.clone());
 
         let mut inner = self.call().await;
+        self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -2064,96 +2140,12 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive response
-        let mut response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty batch response".to_string()));
-        }
-
-        // Check packet type - handle MARKER packets
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            // Handle BREAK/RESET protocol same as regular DML
-            response = self.handle_marker_protocol(&mut inner, response).await?;
-        }
-
-        // Parse the batch response
-        let payload = &response[PACKET_HEADER_SIZE..];
-        let parsed = self.parse_batch_response(payload, batch.rows.len(), batch.options.array_dml_row_counts);
-        inner.answered(parsed)
-    }
-
-    /// Handle MARKER packet protocol (BREAK/RESET)
-    async fn handle_marker_protocol(
-        &self,
-        inner: &mut ConnectionInner,
-        initial_response: Bytes,
-    ) -> Result<Bytes> {
-        // Extract marker type from packet
-        let marker_type = if initial_response.len() >= PACKET_HEADER_SIZE + 3 {
-            initial_response[PACKET_HEADER_SIZE + 2]
-        } else {
-            1 // Assume BREAK
-        };
-
-        if marker_type == 1 {
-            // BREAK marker - send RESET and wait for response
-            self.send_marker(inner, 2).await?;
-
-            // Wait for RESET marker back
-            loop {
-                match inner.receive().await {
-                    Ok(pkt) => {
-                        if pkt.len() < PACKET_HEADER_SIZE + 1 {
-                            break;
-                        }
-                        let pkt_type = pkt[4];
-                        if pkt_type == PacketType::Marker as u8 {
-                            if pkt.len() >= PACKET_HEADER_SIZE + 3 {
-                                let mk_type = pkt[PACKET_HEADER_SIZE + 2];
-                                if mk_type == 2 {
-                                    // Got RESET marker, break out
-                                    break;
-                                }
-                            }
-                        } else if pkt_type == PacketType::Data as u8 {
-                            // Got DATA packet - return it as the response
-                            return Ok(pkt);
-                        } else {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        inner.state = ConnectionState::Closed;
-                        return Err(e);
-                    }
-                }
-            }
-
-            // After RESET, continue receiving until we get DATA packet
-            loop {
-                match inner.receive().await {
-                    Ok(pkt) => {
-                        let pkt_type = pkt[4];
-                        if pkt_type == PacketType::Marker as u8 {
-                            continue;
-                        } else if pkt_type == PacketType::Data as u8 {
-                            return Ok(pkt);
-                        } else {
-                            return Err(Error::Protocol(format!(
-                                "Unexpected packet type {} after reset",
-                                pkt_type
-                            )));
-                        }
-                    }
-                    Err(e) => {
-                        inner.state = ConnectionState::Closed;
-                        return Err(e);
-                    }
-                }
-            }
-        }
-
-        Ok(initial_response)
+        let response = inner.receive().await?;
+        let (rows, counts) = (batch.rows.len(), batch.options.array_dml_row_counts);
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_batch_response(p, rows, counts)).await;
+        let result = inner.answered(parsed);
+        self.release_statement_cursor(&mut inner, &result);
+        result
     }
 
     /// Parse batch execution response
@@ -2163,10 +2155,6 @@ impl Connection {
         batch_size: usize,
         want_row_counts: bool,
     ) -> Result<BatchResult> {
-        if payload.len() < 3 {
-            return Err(Error::Protocol("Batch response too short".to_string()));
-        }
-
         let mut buf = ReadBuffer::from_slice(payload);
 
         // Skip data flags
@@ -2174,16 +2162,17 @@ impl Connection {
 
         let mut rows_affected: u64 = 0;
         let mut row_counts: Option<Vec<u64>> = None;
-        let mut end_of_response = false;
+        let mut end = End::default();
 
         // Process messages until end_of_response or out of data
-        while !end_of_response && buf.remaining() > 0 {
+        while !end.of_response && buf.remaining() > 0 {
             let msg_type = buf.read_u8()?;
 
             match msg_type {
                 // Error (4) - may contain error or success info
                 x if x == MessageType::Error as u8 => {
                     let (error_code, error_msg, _cid, row_count) = self.parse_error_info_with_rowcount(&mut buf)?;
+                    end.closed = true;
                     rows_affected = row_count;
                     if error_code != 0 && error_code != 1403 {
                         return Err(Error::OracleError {
@@ -2200,12 +2189,6 @@ impl Connection {
                     }
                 }
 
-                // Status (9) - call status
-                x if x == MessageType::Status as u8 => {
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                }
-
                 // BitVector (21)
                 21 => {
                     let _num_columns_sent = buf.read_ub2()?;
@@ -2214,22 +2197,10 @@ impl Connection {
                     }
                 }
 
-                // End of Response (29) - explicit end marker
-                29 => {
-                    end_of_response = true;
-                }
-
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
-                _ => {
-                    // Unknown message type - continue processing
-                }
+                other => end.take(other, &mut buf)?,
             }
         }
+        end.check()?;
 
         let mut result = BatchResult::new();
         result.total_rows_affected = rows_affected;
@@ -2273,6 +2244,12 @@ impl Connection {
         let fetch_msg = FetchMessage::new(cursor_id, fetch_size);
 
         let mut inner = self.call().await;
+        // jnana patch 46: a break that landed between two batches was thrown
+        // away with what it left; the statement is still stopped.
+        if self.stopped.load(Ordering::SeqCst) {
+            inner.queue_cursor_close(cursor_id);
+            return Err(Error::Stopped); // jnana patch 54
+        }
         let seq_num = inner.next_sequence_number();
         let large_sdu = inner.large_sdu;
         let request = fetch_msg.build_request_with(&inner.capabilities, seq_num, large_sdu)?; // jnana patch
@@ -2280,37 +2257,11 @@ impl Connection {
 
         // Receive and parse response
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty fetch response".to_string()));
-        }
-
-        // jnana patch: a fetch of many rows spans several packets and the server
-        // does not flag the last one, so read more until the response parses.
-        // jnana patch 29: a cancel (or a server error) between or during
-        // fetches answers with a MARKER; run the reset handshake and read the
-        // error, or the session is left out of step and the next call hangs.
-        if response[4] == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            inner.queue_cursor_close(cursor_id);
-            let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
-            return inner.answered(parsed);
-        }
         let caps = inner.capabilities.clone();
-        let mut response = response.to_vec();
         let previous_row = inner.last_rows.get(&cursor_id).cloned();
-        let outcome = loop {
-            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], columns, &caps, previous_row.clone()) {
-                Err(Error::BufferUnderflow { .. }) => {
-                    if let Some(marker) = inner.append_next_packet_or_marker(&mut response).await? {
-                        let error_response = inner.handle_marker_reset(&marker).await?;
-                        inner.queue_cursor_close(cursor_id);
-                        let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
-                        return inner.answered(parsed);
-                    }
-                }
-                other => break other,
-            }
-        };
+        let outcome = self
+            .read_answer(&mut inner, response, |p| self.parse_fetch_response(p, columns, &caps, previous_row.clone()))
+            .await;
         // jnana patch: the cursor is finished with once it is exhausted or a
         // fetch failed on the server; close it with the next request.
         match &outcome {
@@ -2417,39 +2368,15 @@ impl Connection {
 
         // Receive and parse response
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty cursor response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            inner.queue_cursor_close(cursor.cursor_id());
-            let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
-            return inner.answered(parsed);
-        }
-
         // Parse query response - use cursor's columns since they're already defined
         let caps = inner.capabilities.clone();
-        // jnana patch: a batch can span several packets, and its last row
-        // seeds the duplicate columns of the next fetch (patch 16). This is
-        // called again for each further batch of a returned cursor (patch 40).
-        let mut response = response.to_vec();
+        // jnana patch: the batch's last row seeds the duplicate columns of the
+        // next fetch (patch 16). This is called again for each further batch of
+        // a returned cursor (patch 40).
         let previous_row = inner.last_rows.get(&cursor.cursor_id()).cloned();
-        let parsed = loop {
-            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], cursor.columns(), &caps, previous_row.clone()) {
-                Err(Error::BufferUnderflow { .. }) => {
-                    if let Some(marker) = inner.append_next_packet_or_marker(&mut response).await? {
-                        let error_response = inner.handle_marker_reset(&marker).await?;
-                        inner.queue_cursor_close(cursor.cursor_id());
-                        let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
-                        return inner.answered(parsed);
-                    }
-                }
-                other => break other,
-            }
-        };
+        let parsed = self
+            .read_answer(&mut inner, response, |p| self.parse_fetch_response(p, cursor.columns(), &caps, previous_row.clone()))
+            .await;
         // jnana patch 40: as after `fetch_more`, a finished or failed cursor
         // is closed with the next request.
         match &parsed {
@@ -2522,13 +2449,10 @@ impl Connection {
         caps: &Capabilities,
         previous_row: Option<Vec<Value>>,
     ) -> Result<QueryResult> {
-        if payload.len() < 3 {
-            return Err(Error::Protocol("Fetch response too short".to_string()));
-        }
-
         let mut buf = ReadBuffer::from_slice(payload);
         let mut rows = Vec::new();
         let mut has_more_rows = false;
+        // jnana patch 51: only the error message (4) closes a fetch.
         let mut complete = false;
 
         // Bit vector for duplicate column optimization
@@ -2602,25 +2526,6 @@ impl Connection {
                     complete = true;
                     break; // Error message marks end of response
                 }
-                x if x == MessageType::Status as u8 => {
-                    // Status message - usually marks end
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    if buf.remaining() == 0 {
-                        complete = true;
-                        break;
-                    }
-                }
-                x if x == MessageType::EndOfResponse as u8 => {
-                    complete = true;
-                    break;
-                }
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
                 // jnana patch 40: a fetch sent as an execute (a returned
                 // cursor's) answers with return parameters before the status.
                 // Stopping there read as "no more rows".
@@ -2631,17 +2536,18 @@ impl Connection {
                     buf.skip_raw_bytes_chunked()?;
                     self.parse_describe_info(&mut buf, caps.ttc_field_version)?;
                 }
-                x if x == MessageType::Warning as u8 => skip_warning(&mut buf)?,
-                x if x == MessageType::Token as u8 => {
-                    buf.read_ub8()?;
-                }
-
-                other => return Err(unknown_message(other)),
+                // A status, or the end of the response, with no error message
+                // before it was read as "no more rows" (jnana patch 51).
+                other => match read_aside(other, &mut buf)? {
+                    Aside::CallStatus if buf.remaining() == 0 => return Err(unclosed()),
+                    Aside::End => return Err(unclosed()),
+                    _ => {}
+                },
             }
         }
         if !complete {
             // Ran out of data at a message boundary: more packets follow (jnana patch).
-            return Err(Error::BufferUnderflow { needed: 1, available: 0 });
+            return Err(run_short());
         }
 
         Ok(QueryResult {
@@ -2759,27 +2665,9 @@ impl Connection {
 
         // Receive and parse response
         let response = inner.receive().await?;
-
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty scrollable cursor response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error - requires reset protocol)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            // Parse error response to extract the actual Oracle error
-            let parsed = self.parse_error_response(payload);
-            let _: QueryResult = inner.answered(parsed)?;
-            // If we get here without error, something unexpected happened
-            return Err(Error::Protocol("Unexpected successful response after MARKER".to_string()));
-        }
-
         // Parse describe info to get columns
-        let payload = &response[PACKET_HEADER_SIZE..];
-        let parsed = self.parse_query_response(payload, &inner.capabilities);
+        let caps = inner.capabilities.clone();
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_query_response(p, &caps)).await;
         let result = inner.answered(parsed)?;
 
         Ok(ScrollableCursor::new(result.cursor_id, result.columns))
@@ -2854,23 +2742,11 @@ impl Connection {
 
         // Receive and parse response
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty scroll response".to_string()));
-        }
-
-        // Check for MARKER packet
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let parsed = self.parse_error_response(payload);
-            let _: QueryResult = inner.answered(parsed)?;
-            return Err(Error::Protocol("Scroll operation failed".to_string()));
-        }
-
-        let payload = &response[PACKET_HEADER_SIZE..];
         // Use cursor's columns since Oracle doesn't re-send column metadata for scroll operations
-        let parsed = self.parse_query_response_with_columns(payload, &inner.capabilities, &cursor.columns);
+        let caps = inner.capabilities.clone();
+        let parsed = self
+            .read_answer(&mut inner, response, |p| self.parse_query_response_with_columns(p, &caps, &cursor.columns))
+            .await;
         let query_result = inner.answered(parsed)?;
 
         // Use position from Oracle's response (rows_affected contains the row position)
@@ -3028,30 +2904,10 @@ impl Connection {
         let request = execute_msg.build_request_with_sdu(&inner.capabilities, large_sdu)?;
         inner.send(&request).await?;
 
-        // Receive and parse response
+        // Receive and parse response: columns and rows.
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty query response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error - requires reset protocol)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
-            return inner.answered(parsed);
-        }
-
-        // Parse the response to extract columns and rows. jnana patch: the
-        // prefetch can span several packets; read more until it parses.
-        let mut response = response.to_vec();
-        let parsed = loop {
-            match self.parse_query_response(&response[PACKET_HEADER_SIZE..], &inner.capabilities) {
-                Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
-                other => break other,
-            }
-        };
+        let caps = inner.capabilities.clone();
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_query_response(p, &caps)).await;
         let mut result = inner.answered(parsed)?;
 
         // Check if any columns are LOB types that require defines
@@ -3090,32 +2946,11 @@ impl Connection {
 
             // Receive the re-execute response
             let define_response = inner.receive().await?;
-            if define_response.len() <= PACKET_HEADER_SIZE {
-                return Err(Error::Protocol("Empty define response".to_string()));
-            }
-
-            // Check for MARKER packet
-            let packet_type = define_response[4];
-            if packet_type == PacketType::Marker as u8 {
-                let error_response = inner.handle_marker_reset(&define_response).await?;
-                let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
-                return inner.answered(parsed);
-            }
-
             // Parse the response with LOB data, using the columns we already know
-            // jnana patch: read more packets until the response parses.
-            let mut define_response = define_response.to_vec();
             let define_columns = stmt_with_define.columns().to_vec();
-            let parsed = loop {
-                match self.parse_query_response_with_columns(
-                    &define_response[PACKET_HEADER_SIZE..],
-                    &inner.capabilities,
-                    &define_columns,
-                ) {
-                    Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut define_response).await?,
-                    other => break other,
-                }
-            };
+            let parsed = self
+                .read_answer(&mut inner, define_response, |p| self.parse_query_response_with_columns(p, &caps, &define_columns))
+                .await;
             result = inner.answered(parsed)?;
         }
 
@@ -3214,7 +3049,8 @@ impl Connection {
                                 }
                             } else if pkt_type == PacketType::Data as u8 {
                                 // Got DATA packet - use this as the response (may contain error)
-                                let parsed = self.parse_dml_response(&pkt[PACKET_HEADER_SIZE..], &inner.capabilities);
+                                let caps = inner.capabilities.clone();
+                                let parsed = self.read_answer(&mut inner, pkt, |p| self.parse_dml_response(p, &caps)).await;
                                 return inner.answered(parsed);
                             } else {
                                 break;
@@ -3286,8 +3122,8 @@ impl Connection {
         }
 
         // Parse the response to extract rows affected (or error)
-        let payload = &response[PACKET_HEADER_SIZE..];
-        let parsed = self.parse_dml_response(payload, &inner.capabilities);
+        let caps = inner.capabilities.clone();
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_dml_response(p, &caps)).await;
         inner.answered(parsed)
     }
 
@@ -3309,10 +3145,6 @@ impl Connection {
         caps: &Capabilities,
         known_columns: &[ColumnInfo],
     ) -> Result<QueryResult> {
-        if payload.len() < 3 {
-            return Err(Error::Protocol("Query response too short".to_string()));
-        }
-
         let mut buf = ReadBuffer::from_slice(payload);
 
         // Skip data flags
@@ -3395,15 +3227,6 @@ impl Connection {
                     self.parse_return_parameters(&mut buf)?;
                 }
 
-                // Status (9) - call status
-                x if x == MessageType::Status as u8 => {
-                    // Read call status and end-to-end seq number
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    // Note: end_of_response only if supports_end_of_response is false
-                    // For now, we assume it's not the end
-                }
-
                 // BitVector (21) - column presence bitmap for sparse results
                 // Bit=1 means actual data is sent, bit=0 means duplicate from previous row
                 21 => {
@@ -3417,26 +3240,20 @@ impl Connection {
                     }
                 }
 
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
+                // jnana patch 40: rows after an unknown message would be
+                // lost without a word, so it is an error. Patch 51: so is
+                // the end of the response before the call's error message,
+                // left over from an answer not read to its end.
+                other => {
+                    if read_aside(other, &mut buf)? == Aside::End {
+                        return Err(unclosed());
+                    }
                 }
-
-                x if x == MessageType::Warning as u8 => skip_warning(&mut buf)?,
-                x if x == MessageType::Token as u8 => {
-                    buf.read_ub8()?;
-                }
-                x if x == MessageType::EndOfResponse as u8 => end_of_response = true,
-
-                // jnana patch 40: rows after this would be lost without a
-                // word, so it is an error.
-                other => return Err(unknown_message(other)),
             }
         }
         if !end_of_response {
             // Ran out of data at a message boundary: more packets follow (jnana patch).
-            return Err(Error::BufferUnderflow { needed: 1, available: 0 });
+            return Err(run_short());
         }
 
         Ok(QueryResult {
@@ -3461,10 +3278,6 @@ impl Connection {
         caps: &Capabilities,
         params: &[BindParam],
     ) -> Result<PlsqlResult> {
-        if payload.len() < 3 {
-            return Err(Error::Protocol("PL/SQL response too short".to_string()));
-        }
-
         let mut buf = ReadBuffer::from_slice(payload);
 
         // Skip data flags
@@ -3474,18 +3287,15 @@ impl Connection {
         let mut _out_indices: Vec<usize> = Vec::new();
         let mut row_count: u64 = 0;
         let mut cursor_id: Option<u16> = None;
-        let mut end_of_response = false;
-        // jnana patch: a Status message or a message type this parser does
-        // not know (e.g. End of response) also ends the response; without
-        // any of them the response continues in the next packet.
-        let mut call_status = false;
-        let mut stopped = false;
+        // jnana patch: a Status message or the call's error message closes
+        // the response; without either it continues in the next packet.
+        let mut end = End::default();
         let mut implicit_results = ImplicitResults::new();
 
         // Create column infos for OUT params based on their oracle types
         let mut out_columns: Vec<ColumnInfo> = Vec::new();
 
-        while !end_of_response && buf.remaining() > 0 {
+        while !end.of_response && buf.remaining() > 0 {
             let msg_type = buf.read_u8()?;
 
             match msg_type {
@@ -3522,9 +3332,8 @@ impl Connection {
                             }
                         }
                     } else {
-                        // Skip the row data if we don't have column info
                         // This shouldn't normally happen
-                        break;
+                        return Err(Error::Protocol("OUT values came with nothing to say what they are".to_string()));
                     }
                 }
 
@@ -3534,12 +3343,6 @@ impl Connection {
                     let cursor_columns = self.parse_describe_info(&mut buf, caps.ttc_field_version)?;
                     // Store cursor columns if needed
                     let _ = cursor_columns; // For now, just skip
-                }
-
-                // FlushOutBinds (19) - signals end of OUT bind data
-                x if x == MessageType::FlushOutBinds as u8 => {
-                    // This indicates that OUT bind data is done
-                    // Just continue to get the error/completion status
                 }
 
                 // Error (4) - completion or error
@@ -3552,20 +3355,13 @@ impl Connection {
                             message: error_msg.unwrap_or_default(),
                         });
                     }
-                    end_of_response = true;
+                    end.closed = true;
+                    end.of_response = true;
                 }
 
                 // Parameter (8) - return parameters
                 x if x == MessageType::Parameter as u8 => {
                     self.parse_return_parameters(&mut buf)?;
-                }
-
-                // Status (9): the call's status (jnana patch: noted, so the
-                // response counts as complete when the data ends here)
-                x if x == MessageType::Status as u8 => {
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    call_status = true;
                 }
 
                 // ImplicitResultset (27) - result sets from DBMS_SQL.RETURN_RESULT
@@ -3574,24 +3370,10 @@ impl Connection {
                     implicit_results = parsed_results;
                 }
 
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
-                _ => {
-                    // Unknown message type - break to avoid parsing errors
-                    stopped = true;
-                    break;
-                }
+                other => end.take(other, &mut buf)?,
             }
         }
-        if !end_of_response && !call_status && !stopped {
-            // The data ended before the call's status: more packets follow
-            // (execute_plsql reads the next one and parses again).
-            return Err(Error::BufferUnderflow { needed: 1, available: 0 });
-        }
+        end.check()?;
 
         // If no IoVector was received, all params might be IN-only
         // In that case, out_values should be empty
@@ -3777,10 +3559,12 @@ impl Connection {
             buf.skip(num_bytes as usize)?;
         }
 
-        // If arraydmlrowcounts was requested, parse the row counts
-        if want_row_counts && buf.remaining() >= 4 {
+        // If arraydmlrowcounts was requested, parse the row counts (jnana
+        // patch 51: always then, not only where four bytes were left, which
+        // read a response cut here as one without them)
+        if want_row_counts {
             let num_rows = buf.read_ub4()? as usize;
-            let mut row_counts = Vec::with_capacity(num_rows);
+            let mut row_counts = Vec::with_capacity(num_rows.min(1024));
             for _ in 0..num_rows {
                 let count = buf.read_ub8()?;
                 row_counts.push(count);
@@ -4004,7 +3788,12 @@ impl Connection {
                     // jnana patch: a region's name (Europe/Paris) is not
                     // known here; decoding it failed the whole call.
                     OracleType::TimestampTz if bytes.len() >= 13 && bytes[11] & 0x80 != 0 => {
-                        Ok(undecodable("TIMESTAMP WITH TIME ZONE region"))
+                        // The bytes before the zone are the moment in UTC, the
+                        // two after them the region's id: its name is the
+                        // caller's to find.
+                        let utc = Value::Timestamp(crate::types::decode_oracle_timestamp(&bytes[..11])?);
+                        let region = (u16::from(bytes[11] & 0x7f) << 6) | u16::from(bytes[12] >> 2);
+                        Ok(Value::String(format!("{}{region} {utc}", crate::REGION_MARK)))
                     }
                     OracleType::TimestampTz => {
                         // Oracle TIMESTAMP WITH TIME ZONE - 13 bytes
@@ -4354,20 +4143,24 @@ impl Connection {
 
     /// Parse error response packet (received after marker reset)
     fn parse_error_response(&self, payload: &[u8]) -> Result<QueryResult> {
-        if payload.len() < 3 {
-            return Err(Error::Protocol("Error response too short".to_string()));
-        }
-
         let mut buf = ReadBuffer::from_slice(payload);
 
         // Skip data flags
         buf.skip(2)?;
 
-        // Read message type
-        let msg_type = buf.read_u8()?;
+        // The error (4), and what may stand before it (jnana patch 50): a
+        // shared server puts a piggyback there.
+        let mut msg_type = buf.read_u8()?;
+        while msg_type != MessageType::Error as u8 {
+            if msg_type == MessageType::Parameter as u8 {
+                self.parse_return_parameters(&mut buf)?;
+            } else if read_aside(msg_type, &mut buf)? == Aside::End {
+                return Err(Error::Protocol("Oracle's error response ended without the error".to_string()));
+            }
+            msg_type = buf.read_u8()?;
+        }
 
-        // Check for error message type (4)
-        if msg_type == MessageType::Error as u8 {
+        {
             // Parse error info per Python's _process_error_info
             let _call_status = buf.read_ub4()?;  // end of call status
             buf.skip_ub2()?;  // end to end seq#
@@ -4454,20 +4247,10 @@ impl Connection {
                 message: error_msg.unwrap_or_else(|| format!("ORA-{:05}", error_num)),
             });
         }
-
-        // If not an error message type, return generic error
-        Err(Error::Protocol(format!(
-            "Expected error message type 4, got {}",
-            msg_type
-        )))
     }
 
     /// Parse DML response to extract rows affected
     fn parse_dml_response(&self, payload: &[u8], caps: &Capabilities) -> Result<QueryResult> {
-        if payload.len() < 3 {
-            return Err(Error::Protocol("DML response too short".to_string()));
-        }
-
         let mut buf = ReadBuffer::from_slice(payload);
 
         // Skip data flags
@@ -4475,21 +4258,21 @@ impl Connection {
 
         let mut rows_affected: u64 = 0;
         let mut cursor_id: u16 = 0;
-        let mut end_of_response = false;
         // jnana patch: every call ends with the Error (4) message, its
-        // end-of-call status; a response without one is not a success.
-        let mut call_status = false;
+        // end-of-call status, or a status; a response without one is not a
+        // success.
+        let mut end = End::default();
 
         // Process messages until end_of_response or out of data
         // Note: If supports_end_of_response is true, we must continue until msg type 29
-        while !end_of_response && buf.remaining() > 0 {
+        while !end.of_response && buf.remaining() > 0 {
             let msg_type = buf.read_u8()?;
 
             match msg_type {
                 // Error (4) - may contain error or success info
                 x if x == MessageType::Error as u8 => {
                     let (error_code, error_msg, cid, row_count) = self.parse_error_info_with_rowcount(&mut buf)?;
-                    call_status = true;
+                    end.closed = true;
                     cursor_id = cid;
                     rows_affected = row_count;
                     if error_code != 0 && error_code != 1403 {
@@ -4505,13 +4288,6 @@ impl Connection {
                 // Parameter (8) - return parameters
                 x if x == MessageType::Parameter as u8 => {
                     self.parse_return_parameters(&mut buf)?;
-                }
-
-                // Status (9) - call status
-                x if x == MessageType::Status as u8 => {
-                    let _call_status = buf.read_ub4()?;
-                    let _end_to_end_seq = buf.read_ub2()?;
-                    call_status = true;
                 }
 
                 // BitVector (21)
@@ -4533,28 +4309,10 @@ impl Connection {
                     }
                 }
 
-                // End of Response (29) - explicit end marker
-                29 => {
-                    end_of_response = true;
-                }
-
-                // Server-side piggyback (23): session state the server
-                // pushes, e.g. after ALTER SESSION (jnana patch).
-                x if x == MessageType::ServerSidePiggyback as u8 => {
-                    skip_server_side_piggyback(&mut buf)?;
-                }
-
-                _ => {
-                    // Unknown message type - continue processing
-                }
+                other => end.take(other, &mut buf)?,
             }
         }
-
-        if !call_status {
-            return Err(Error::Protocol(
-                "Oracle's response ended without the call's status (it was cancelled or failed)".to_string(),
-            ));
-        }
+        end.check()?;
 
         Ok(QueryResult {
             columns: Vec::new(),
@@ -4941,8 +4699,14 @@ impl Connection {
         self.ensure_ready().await?;
         // Use SELECT FROM DUAL instead of simple function
         // The simple function protocol triggers BREAK marker + connection close on Oracle Free 23ai
-        self.query("SELECT 1 FROM DUAL", &[]).await?;
-        Ok(())
+        match self.query("SELECT 1 FROM DUAL", &[]).await {
+            // jnana patch 53: the server's own error is an answer, so the
+            // connection is alive (ORA-01000, no cursor left to ask with, read
+            // as a lost connection and the open transaction went with it),
+            // unless the error says the session is over.
+            Err(Error::OracleError { code, .. }) if !session_is_over(code) => Ok(()),
+            answer => answer.map(|_| ()),
+        }
     }
 
     /// Clear the statement cache
@@ -5108,26 +4872,9 @@ impl Connection {
 
         // Receive and parse response
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty LOB chunk size response".to_string()));
-        }
-
-        // Check for MARKER packet
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        // Parse the amount response (chunk size is returned as amount)
-        let parsed = self
-            .parse_lob_amount_response(&response[PACKET_HEADER_SIZE..], locator)
-            .map(|v| v as u32);
-        inner.answered(parsed)
+        // The chunk size is returned as an amount.
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_amount_response(p, locator)).await;
+        inner.answered(parsed.map(|v| v as u32))
     }
 
     /// Internal LOB read implementation
@@ -5137,6 +4884,12 @@ impl Connection {
         offset: u64,
         amount: u64,
     ) -> Result<LobData> {
+        let data = self.read_lob_raw(locator, offset, amount).await?;
+        Ok(Self::lob_data(locator, data))
+    }
+
+    /// One read of a LOB, as the bytes the server sent.
+    async fn read_lob_raw(&self, locator: &LobLocator, offset: u64, amount: u64) -> Result<Vec<u8>> {
         let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
@@ -5150,31 +4903,13 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response (may span multiple packets for large LOBs)
-        let response = inner.receive_response().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty LOB read response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            // Skip data flags
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        // Parse LOB data response
-        let payload = &response[PACKET_HEADER_SIZE..];
-        let parsed = self.parse_lob_read_response(payload, locator);
+        let response = inner.receive().await?;
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_read_response(p, locator)).await;
         inner.answered(parsed)
     }
 
     /// Parse LOB read response
-    fn parse_lob_read_response(&self, payload: &[u8], locator: &LobLocator) -> Result<LobData> {
+    fn parse_lob_read_response(&self, payload: &[u8], locator: &LobLocator) -> Result<Vec<u8>> {
         use crate::buffer::ReadBuffer;
 
         let mut buf = ReadBuffer::from_slice(payload);
@@ -5183,9 +4918,10 @@ impl Connection {
         buf.skip(2)?;
 
         let mut lob_data: Option<Vec<u8>> = None;
+        let mut end = End::default();
 
         // Process messages until end of response
-        while buf.remaining() > 0 {
+        while !end.of_response && buf.remaining() > 0 {
             let msg_type = buf.read_u8()?;
 
             match msg_type {
@@ -5207,49 +4943,52 @@ impl Connection {
                 }
 
                 // Error/Status message (4) - code 0 means success
-                x if x == MessageType::Error as u8 => {
-                    // Parse error info - code 0 means success
-                    if let Ok((code, msg, _)) = self.parse_error_info(&mut buf) {
-                        if code != 0 {
-                            let message = msg.unwrap_or_else(|| "LOB error".to_string());
-                            return Err(Error::OracleError { code, message });
-                        }
-                        // code 0 = success, continue processing
-                    }
-                }
+                x if x == MessageType::Error as u8 => self.lob_status(&mut buf, &mut end)?,
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
-                }
-
-                // Skip other message types
-                _ => {
-                    // Try to skip unknown messages
-                    continue;
-                }
+                other => end.take(other, &mut buf)?,
             }
         }
+        end.check()?;
 
-        // Convert to appropriate type based on LOB type
-        match lob_data {
-            Some(data) => {
-                if locator.is_blob() || locator.is_bfile() {
-                    Ok(LobData::Bytes(bytes::Bytes::from(data)))
-                } else {
-                    // CLOB / NCLOB (jnana patch 40: NCLOB is UTF-16)
-                    Ok(LobData::String(locator.decode_text(&data)))
-                }
-            }
-            None => {
-                // Empty LOB
-                if locator.is_blob() || locator.is_bfile() {
-                    Ok(LobData::Bytes(bytes::Bytes::new()))
-                } else {
-                    Ok(LobData::String(String::new()))
-                }
-            }
+        // An empty LOB sends no data.
+        Ok(lob_data.unwrap_or_default())
+    }
+
+    /// The LOB's bytes as text or bytes, by its type.
+    fn lob_data(locator: &LobLocator, data: Vec<u8>) -> LobData {
+        if locator.is_blob() || locator.is_bfile() {
+            LobData::Bytes(bytes::Bytes::from(data))
+        } else {
+            // CLOB / NCLOB (jnana patch 40: NCLOB is UTF-16)
+            LobData::String(locator.decode_text(&data))
         }
+    }
+
+    /// jnana patch 42: the whole LOB, read `piece` units (bytes of a BLOB,
+    /// characters of a CLOB) at a time and decoded once, so that a character
+    /// two pieces share is whole. One response holding a large LOB is parsed
+    /// again for every packet of it, which grows with the square of its size.
+    pub async fn read_lob_pieces(&self, locator: &LobLocator, piece: u64) -> Result<LobData> {
+        self.ensure_ready().await?;
+        let size = locator.size();
+        let binary = locator.is_blob() || locator.is_bfile();
+        let width = if !binary && locator.uses_utf16() { 2 } else { 1 };
+        let mut data = Vec::with_capacity(usize::try_from(size.saturating_mul(width)).unwrap_or(0));
+        let mut read = 0u64;
+        while read < size {
+            let got = self.read_lob_raw(locator, read + 1, piece.clamp(1, size - read)).await?;
+            let units = if binary || width == 2 {
+                got.len() as u64 / width
+            } else {
+                String::from_utf8_lossy(&got).chars().count() as u64
+            };
+            if units == 0 {
+                return Err(Error::Protocol(format!("LOB read came back short: {read} of {size}")));
+            }
+            read += units;
+            data.extend_from_slice(&got);
+        }
+        Ok(Self::lob_data(locator, data))
     }
 
     /// Write data to a LOB
@@ -5302,28 +5041,9 @@ impl Connection {
             inner.send(&request).await?;
         }
 
-        // Receive and parse response
-        // Use receive_response() to accumulate all packets until END_OF_RESPONSE.
-        // This is necessary because Oracle may send multiple packets for the response,
-        // and if we only read one packet, leftover data causes close() to hang.
-        let response = inner.receive_response().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty LOB write response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        // Parse response to check for errors
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        // Receive and parse response, however many packets it takes.
+        let response = inner.receive().await?;
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_simple_response(p, locator, false)).await;
         inner.answered(parsed)
     }
 
@@ -5366,25 +5086,9 @@ impl Connection {
         let request = lob_msg.build_request(&inner.capabilities, large_sdu)?;
         inner.send(&request).await?;
 
-        // Receive and parse response
+        // Receive and parse response: the length.
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty LOB get_length response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        // Parse response to get the length
-        let parsed = self.parse_lob_amount_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_amount_response(p, locator)).await;
         inner.answered(parsed)
     }
 
@@ -5410,23 +5114,7 @@ impl Connection {
 
         // Receive and parse response
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty LOB trim response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        // Parse response to check for errors
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_simple_response(p, locator, true)).await;
         inner.answered(parsed)
     }
 
@@ -5450,8 +5138,6 @@ impl Connection {
     /// // Now bind the locator to insert into a CLOB column
     /// ```
     pub async fn create_temp_lob(&self, oracle_type: OracleType) -> Result<LobLocator> {
-        use crate::buffer::ReadBuffer;
-
         // Validate oracle_type is a LOB type
         match oracle_type {
             OracleType::Clob | OracleType::Blob => {}
@@ -5477,67 +5163,10 @@ impl Connection {
         let request = lob_msg.build_request(&inner.capabilities, large_sdu)?;
         inner.send(&request).await?;
 
-        // Receive and parse response
+        // Receive and parse response: the new locator.
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty CREATE_TEMP LOB response".to_string()));
-        }
-
-        // Check for MARKER packet (indicates error)
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        // Parse response to extract the locator
-        let payload = &response[PACKET_HEADER_SIZE..];
-        let mut buf = ReadBuffer::from_slice(payload);
-        buf.skip(2)?; // Skip data flags
-
-        let mut locator_bytes: Option<Vec<u8>> = None;
-
-        while buf.remaining() > 0 {
-            let msg_type = buf.read_u8()?;
-
-            match msg_type {
-                // Parameter return (8) - contains the populated locator
-                x if x == MessageType::Parameter as u8 => {
-                    // Read the 40-byte locator (matches the 40 bytes sent in request)
-                    let loc_data = buf.read_bytes_vec(40)?;
-                    locator_bytes = Some(loc_data);
-                    // Skip charset (variable-length ub2) and trailing flags (raw u8)
-                    buf.skip_ub2()?;
-                    buf.skip(1)?;
-                }
-
-                // Error/Status message (4) - code 0 means success
-                x if x == MessageType::Error as u8 => {
-                    if let Ok((code, msg, _)) = self.parse_error_info(&mut buf) {
-                        if code != 0 {
-                            let message = msg.unwrap_or_else(|| "CREATE_TEMP LOB error".to_string());
-                            return inner.answered(Err(Error::OracleError { code, message }));
-                        }
-                    }
-                }
-
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
-                }
-
-                _ => continue,
-            }
-        }
-
-        // Create the LobLocator from the returned bytes
-        let loc_bytes = locator_bytes.ok_or_else(|| {
-            Error::Protocol("CREATE_TEMP LOB response did not contain locator".to_string())
-        })?;
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_create_temp_response(p)).await;
+        let loc_bytes = inner.answered(parsed)?;
 
         // Create LobLocator with size 0, chunk_size 0 (will be fetched if needed)
         let locator = LobLocator::new(
@@ -5548,7 +5177,40 @@ impl Connection {
             1,      // csfrm - 1 for CLOB, 0 for BLOB (but we store it on the locator type)
         );
 
-        inner.answered(Ok(locator))
+        Ok(locator)
+    }
+
+    /// The answer to creating a temporary LOB: its locator.
+    fn parse_create_temp_response(&self, payload: &[u8]) -> Result<Vec<u8>> {
+        let mut buf = ReadBuffer::from_slice(payload);
+        buf.skip(2)?; // Skip data flags
+
+        let mut locator_bytes: Option<Vec<u8>> = None;
+        let mut end = End::default();
+
+        while !end.of_response && buf.remaining() > 0 {
+            let msg_type = buf.read_u8()?;
+
+            match msg_type {
+                // Parameter return (8) - contains the populated locator
+                x if x == MessageType::Parameter as u8 => {
+                    // Read the 40-byte locator (matches the 40 bytes sent in request)
+                    let loc_data = buf.read_bytes_vec(40)?;
+                    locator_bytes = Some(loc_data);
+                    buf.skip_ub2()?; // character set
+                    buf.skip(1)?; // flags
+                    buf.read_ub8()?; // the amount sent (the duration)
+                }
+
+                // Error/Status message (4) - code 0 means success
+                x if x == MessageType::Error as u8 => self.lob_status(&mut buf, &mut end)?,
+
+                other => end.take(other, &mut buf)?,
+            }
+        }
+        end.check()?;
+
+        locator_bytes.ok_or_else(|| Error::Protocol("CREATE_TEMP LOB response did not contain locator".to_string()))
     }
 
     // ==================== BFILE Operations ====================
@@ -5574,21 +5236,7 @@ impl Connection {
         inner.send(&request).await?;
 
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty BFILE exists response".to_string()));
-        }
-
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        let parsed = self.parse_lob_bool_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_bool_response(p, locator)).await;
         inner.answered(parsed)
     }
 
@@ -5613,21 +5261,7 @@ impl Connection {
         inner.send(&request).await?;
 
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty BFILE open response".to_string()));
-        }
-
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_simple_response(p, locator, true)).await;
         inner.answered(parsed)
     }
 
@@ -5650,21 +5284,7 @@ impl Connection {
         inner.send(&request).await?;
 
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty BFILE close response".to_string()));
-        }
-
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_simple_response(p, locator, false)).await;
         inner.answered(parsed)
     }
 
@@ -5687,21 +5307,7 @@ impl Connection {
         inner.send(&request).await?;
 
         let response = inner.receive().await?;
-        if response.len() <= PACKET_HEADER_SIZE {
-            return Err(Error::Protocol("Empty BFILE is_open response".to_string()));
-        }
-
-        let packet_type = response[4];
-        if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
-            buf.skip(2)?;
-            let parsed = self.parse_lob_error(&mut buf);
-            return inner.answered(parsed);
-        }
-
-        let parsed = self.parse_lob_bool_response(&response[PACKET_HEADER_SIZE..], locator);
+        let parsed = self.read_answer(&mut inner, response, |p| self.parse_lob_bool_response(p, locator)).await;
         inner.answered(parsed)
     }
 
@@ -5741,8 +5347,9 @@ impl Connection {
         buf.skip(2)?; // Skip data flags
 
         let mut bool_result: bool = false;
+        let mut end = End::default();
 
-        while buf.remaining() > 0 {
+        while !end.of_response && buf.remaining() > 0 {
             let msg_type = buf.read_u8()?;
 
             match msg_type {
@@ -5756,35 +5363,28 @@ impl Connection {
                 }
 
                 // Error/Status message (4) - code 0 means success
-                x if x == MessageType::Error as u8 => {
-                    if let Ok((code, msg, _)) = self.parse_error_info(&mut buf) {
-                        if code != 0 {
-                            let message = msg.unwrap_or_else(|| "LOB error".to_string());
-                            return Err(Error::OracleError { code, message });
-                        }
-                    }
-                }
+                x if x == MessageType::Error as u8 => self.lob_status(&mut buf, &mut end)?,
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
-                }
-
-                _ => continue,
+                other => end.take(other, &mut buf)?,
             }
         }
+        end.check()?;
 
         Ok(bool_result)
     }
 
-    /// Parse a simple LOB operation response (write, trim)
-    fn parse_lob_simple_response(&self, payload: &[u8], locator: &LobLocator) -> Result<()> {
+    /// Parse a simple LOB operation response (write, trim, a BFILE's open
+    /// and close). `amount_follows`: the request sent an amount, so the
+    /// answer's locator is followed by one.
+    fn parse_lob_simple_response(&self, payload: &[u8], locator: &LobLocator, amount_follows: bool) -> Result<()> {
         use crate::buffer::ReadBuffer;
 
         let mut buf = ReadBuffer::from_slice(payload);
         buf.skip(2)?; // Skip data flags
 
-        while buf.remaining() > 0 {
+        let mut end = End::default();
+
+        while !end.of_response && buf.remaining() > 0 {
             let msg_type = buf.read_u8()?;
 
             match msg_type {
@@ -5792,30 +5392,19 @@ impl Connection {
                 x if x == MessageType::Parameter as u8 => {
                     let locator_len = locator.locator_bytes().len();
                     buf.skip(locator_len)?;
-                    // After locator, there may be amount (ub8) if send_amount was true
-                    // We just skip any remaining bytes until we hit Error or EndOfResponse
-                }
-
-                // Error/Status message (4) - code 0 means success
-                x if x == MessageType::Error as u8 => {
-                    if let Ok((code, msg, _)) = self.parse_error_info(&mut buf) {
-                        if code != 0 {
-                            let message = msg.unwrap_or_else(|| "LOB error".to_string());
-                            return Err(Error::OracleError { code, message });
-                        }
+                    if amount_follows {
+                        buf.read_ub8()?;
                     }
                 }
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
-                }
+                // Error/Status message (4) - code 0 means success
+                x if x == MessageType::Error as u8 => self.lob_status(&mut buf, &mut end)?,
 
-                _ => continue,
+                other => end.take(other, &mut buf)?,
             }
         }
 
-        Ok(())
+        end.check()
     }
 
     /// Parse a LOB operation response that returns an amount (get_length, get_chunk_size)
@@ -5826,8 +5415,9 @@ impl Connection {
         buf.skip(2)?; // Skip data flags
 
         let mut returned_amount: u64 = 0;
+        let mut end = End::default();
 
-        while buf.remaining() > 0 {
+        while !end.of_response && buf.remaining() > 0 {
             let msg_type = buf.read_u8()?;
 
             match msg_type {
@@ -5839,36 +5429,27 @@ impl Connection {
                 }
 
                 // Error/Status message (4) - code 0 means success
-                x if x == MessageType::Error as u8 => {
-                    if let Ok((code, msg, _)) = self.parse_error_info(&mut buf) {
-                        if code != 0 {
-                            let message = msg.unwrap_or_else(|| "LOB error".to_string());
-                            return Err(Error::OracleError { code, message });
-                        }
-                    }
-                }
+                x if x == MessageType::Error as u8 => self.lob_status(&mut buf, &mut end)?,
 
-                // End of response (29)
-                x if x == MessageType::EndOfResponse as u8 => {
-                    break;
-                }
-
-                _ => continue,
+                other => end.take(other, &mut buf)?,
             }
         }
+        end.check()?;
 
         Ok(returned_amount)
     }
 
-    /// Parse LOB error response
-    fn parse_lob_error<T>(&self, buf: &mut crate::buffer::ReadBuffer) -> Result<T> {
-        // Try to extract error info
-        if let Ok((code, msg, _)) = self.parse_error_info(buf) {
-            let message = msg.unwrap_or_else(|| "Unknown LOB error".to_string());
-            Err(Error::OracleError { code, message })
-        } else {
-            Err(Error::Protocol("LOB operation failed".to_string()))
+    /// A LOB answer's error message (4): the server's error, or the word
+    /// that closes the answer. jnana patch 51: one that can't be read is no
+    /// success (it was passed over).
+    fn lob_status(&self, buf: &mut ReadBuffer, end: &mut End) -> Result<()> {
+        let (code, message, _) = self.parse_error_info(buf)?;
+        if code != 0 {
+            let message = message.unwrap_or_else(|| "LOB error".to_string());
+            return Err(Error::OracleError { code, message });
         }
+        end.closed = true;
+        Ok(())
     }
 
     /// Close the connection.
@@ -6167,6 +5748,28 @@ impl Connection {
     }
 }
 
+/// jnana patch 48: the (host, port) pairs of a redirect's address, in order:
+/// `(ADDRESS=(PROTOCOL=TCP)(HOST=node1-vip)(PORT=1521))`, or several in an
+/// ADDRESS_LIST.
+fn redirect_addresses(address: &str) -> Vec<(String, u16)> {
+    // ASCII upper-casing keeps the byte positions.
+    let upper = address.to_ascii_uppercase();
+    let value = |from: usize, to: usize, key: &str| -> Option<String> {
+        let at = from + upper[from..to].find(key)? + key.len();
+        let end = at + address[at..to].find(')')?;
+        Some(address[at..end].trim().to_string())
+    };
+    let starts: Vec<usize> = upper.match_indices("(ADDRESS=").map(|(i, _)| i).collect();
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(n, &from)| {
+            let to = starts.get(n + 1).copied().unwrap_or(upper.len());
+            Some((value(from, to, "(HOST=")?, value(from, to, "(PORT=")?.parse().ok()?))
+        })
+        .collect()
+}
+
 impl Drop for Connection {
     fn drop(&mut self) {
         // Note: Can't do async cleanup in Drop
@@ -6218,9 +5821,101 @@ fn skip_warning(buf: &mut ReadBuffer) -> Result<()> {
     Ok(())
 }
 
-/// jnana patch 40: a message the row parsers don't know.
-fn unknown_message(message: u8) -> Error {
-    Error::Protocol(format!("Oracle's response holds a message ({message}) this driver can't read"))
+/// jnana patch 53: the server's errors after which the session takes nothing
+/// more: killed, logged off, idle or connect time exceeded, shut down or
+/// shutting down, the channel to it gone.
+fn session_is_over(code: u32) -> bool {
+    matches!(code, 28 | 1012 | 1033 | 1034 | 1089 | 1092 | 2396 | 2399 | 3113 | 3114 | 3135 | 25408)
+}
+
+/// jnana patch 51: the data ran out before the response did.
+fn run_short() -> Error {
+    Error::BufferUnderflow { needed: 1, available: 0 }
+}
+
+/// jnana patch 51: a response that ends without what closes it.
+fn unclosed() -> Error {
+    Error::Protocol("Oracle's response ended without the call's status or error".to_string())
+}
+
+/// jnana patch 51: what closes a response (its error message, or a status),
+/// as a parser has met it.
+#[derive(Default)]
+struct End {
+    closed: bool,
+    /// The end of the response (29) came after that.
+    of_response: bool,
+    /// The data so far ends asking for the OUT binds to be flushed.
+    flush: bool,
+    /// A flush was asked in this response: the 29 after it ends nothing.
+    flushed: bool,
+}
+
+impl End {
+    /// A message the parser doesn't read itself.
+    fn take(&mut self, message: u8, buf: &mut ReadBuffer) -> Result<()> {
+        match read_aside(message, buf)? {
+            Aside::CallStatus => self.closed = true,
+            Aside::Flush => {
+                self.flushed = true;
+                self.flush = matches!(buf.remaining_slice(), [] | [29]);
+            }
+            Aside::End if self.flushed => self.flushed = false,
+            Aside::End if self.closed => self.of_response = true,
+            // The end of a response that said nothing: left over from one
+            // not read to its end, or cut short.
+            Aside::End => return Err(unclosed()),
+            Aside::Read => {}
+        }
+        Ok(())
+    }
+
+    /// Once the data or the response ran out.
+    fn check(&self) -> Result<()> {
+        match () {
+            () if self.closed => Ok(()),
+            () if self.flush => Err(Error::FlushOutBinds),
+            () => Err(run_short()),
+        }
+    }
+}
+
+/// What [`read_aside`] read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Aside {
+    /// Nothing the caller has to act on.
+    Read,
+    /// Flush-out-binds (19).
+    Flush,
+    /// The call's status (9).
+    CallStatus,
+    /// The end of the response (29).
+    End,
+}
+
+/// jnana patch 50: the one reader of the messages that may stand before or
+/// between a response's own, after their type byte: a server-side piggyback
+/// (23; a shared server sends one with most answers), a status (9), a
+/// warning (15), flush-out-binds (19), the end of the response (29) and a
+/// token (33). Every response parser gives it what it doesn't read itself;
+/// any other type is [`Error::UnknownMessage`].
+pub(crate) fn read_aside(message: u8, buf: &mut ReadBuffer) -> Result<Aside> {
+    match message {
+        x if x == MessageType::ServerSidePiggyback as u8 => skip_server_side_piggyback(buf)?,
+        x if x == MessageType::Status as u8 => {
+            buf.read_ub4()?; // call status
+            buf.read_ub2()?; // end-to-end sequence number
+            return Ok(Aside::CallStatus);
+        }
+        x if x == MessageType::Warning as u8 => skip_warning(buf)?,
+        x if x == MessageType::FlushOutBinds as u8 => return Ok(Aside::Flush),
+        x if x == MessageType::Token as u8 => {
+            buf.read_ub8()?;
+        }
+        x if x == MessageType::EndOfResponse as u8 => return Ok(Aside::End),
+        other => return Err(Error::UnknownMessage(other)),
+    }
+    Ok(Aside::Read)
 }
 
 /// Skips a server-side piggyback message (type 23) after its type byte
@@ -6238,6 +5933,7 @@ fn skip_server_side_piggyback(buf: &mut ReadBuffer) -> Result<()> {
     const LTXID: u8 = 7;
     const AC_REPLAY_CONTEXT: u8 = 8;
     const EXT_SYNC: u8 = 9;
+    const SESS_SIGNATURE: u8 = 10;
 
     fn skip_key_values(buf: &mut ReadBuffer, count: u16) -> Result<()> {
         for _ in 0..count {
@@ -6277,6 +5973,14 @@ fn skip_server_side_piggyback(buf: &mut ReadBuffer) -> Result<()> {
         EXT_SYNC => {
             buf.skip_ub2()?;
             buf.skip_ub1()?;
+        }
+        // jnana patch 51, as python-oracledb reads it.
+        SESS_SIGNATURE => {
+            buf.skip_ub2()?; // number of DTYs
+            buf.skip_ub1()?; // length of DTYs
+            buf.skip_ub8()?; // signature flags
+            buf.skip_ub8()?; // client signature
+            buf.skip_ub8()?; // server signature
         }
         AC_REPLAY_CONTEXT => {
             buf.skip_ub2()?;
@@ -6358,6 +6062,9 @@ fn oracle_type_from_name(type_name: &str) -> crate::constants::OracleType {
 mod tests {
     use super::*;
     use crate::row::Value;
+
+    /// Responses cut into packets at every byte.
+    mod cuts;
 
     /// A single large-SDU DATA packet holding a function message with the
     /// given function code and sequence number, plus some body bytes.
@@ -6498,10 +6205,13 @@ mod tests {
             closed: AtomicBool::new(false),
             id: 0,
             break_handle: std::sync::OnceLock::new(),
+            break_sent: Default::default(),
+            stopped: Default::default(),
             ttc_field_version: AtomicU8::new(12),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
             implicit_results: Default::default(),
+            unreadable: AtomicBool::new(false),
         };
         (conn, server)
     }
@@ -6572,12 +6282,201 @@ mod tests {
         let (conn, mut server) = stand_in().await;
         let served = tokio::spawn(async move {
             read_request(&mut server).await;
-            server.write_all(&answer(&[99])).await.unwrap();
+            server.write_all(&answer(&[MessageType::EndOfResponse as u8])).await.unwrap();
             server
         });
         assert!(conn.execute("UPDATE t SET a = 1", &[]).await.is_err());
         assert!(conn.is_closed());
         served.await.unwrap();
+    }
+
+    /// A server-side piggyback (23) with nothing to it: TRACE_EVENT.
+    const PIGGYBACK: [u8; 2] = [MessageType::ServerSidePiggyback as u8, 3];
+
+    /// An error message (4) saying ORA-00942, as a server before 20c sends it.
+    fn missing_table() -> Vec<u8> {
+        // Call status, sequence, row, error number, two array errors,
+        // cursor, position; six single bytes; the rowid's five; OS error,
+        // statement, call, padding, iterations; no oerrdd, no batch errors.
+        let mut m = vec![MessageType::Error as u8];
+        m.extend([0; 8 + 6 + 5 + 5 + 4]);
+        m.extend([2, 0x03, 0xAE, 0]); // the error number, the row count
+        let text = b"ORA-00942: table or view does not exist";
+        m.push(text.len() as u8);
+        m.extend_from_slice(text);
+        m
+    }
+
+    /// An error message naming `cursor`, `code` 0 being success.
+    fn closing(code: u16, cursor: u8) -> Vec<u8> {
+        let mut m = vec![MessageType::Error as u8];
+        // Call status, sequence, row, error number, two array errors.
+        m.extend([0; 6]);
+        m.extend([1, cursor]);
+        m.extend([0; 1 + 6 + 5 + 5 + 4]);
+        match code {
+            0 => m.push(0),
+            _ => {
+                m.push(2);
+                m.extend(code.to_be_bytes());
+            }
+        }
+        m.push(0); // row count
+        if code != 0 {
+            m.extend([3, b'O', b'R', b'A']);
+        }
+        m
+    }
+
+    // jnana patch 53.
+    #[tokio::test]
+    async fn test_a_blocks_cursor_is_closed_with_the_next_request() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(0, 5))).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(942, 6))).await.unwrap();
+            server
+        });
+        conn.execute_plsql("BEGIN NULL; END;", &[]).await.unwrap();
+        assert_eq!(conn.inner.lock().await.cursors_to_close, [5]);
+        // Sent with this request; then the failed block's own waits.
+        assert!(conn.execute_plsql("BEGIN x; END;", &[]).await.is_err());
+        assert_eq!(conn.inner.lock().await.cursors_to_close, [6]);
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_ping_the_server_answers_with_its_error_is_alive() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(1000, 0))).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(28, 0))).await.unwrap();
+            server
+        });
+        conn.ping().await.unwrap();
+        assert!(!conn.is_closed());
+        assert!(matches!(conn.ping().await, Err(Error::OracleError { code: 28, .. })));
+        served.await.unwrap();
+    }
+
+    // jnana patch 50: what a shared server sends.
+    #[tokio::test]
+    async fn test_a_piggyback_before_the_status_or_the_error_is_read_past() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&[&PIGGYBACK[..], &DONE[..]].concat())).await.unwrap();
+            // An error behind a MARKER: BREAK, the client's RESET, RESET,
+            // then the piggyback and the error.
+            read_request(&mut server).await;
+            server.write_all(&marker(1)).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&marker(2)).await.unwrap();
+            server.write_all(&answer(&[&PIGGYBACK[..], &missing_table()[..]].concat())).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&DONE)).await.unwrap();
+            server
+        });
+        conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
+        let error = conn.query("SELECT * FROM nothing", &[]).await.unwrap_err();
+        assert!(matches!(error, Error::OracleError { code: 942, .. }), "{error}");
+        assert!(!conn.is_closed());
+        conn.execute("UPDATE t SET a = 2", &[]).await.unwrap();
+        served.await.unwrap();
+    }
+
+    // jnana patch 51: where it ends isn't known, short packet or not.
+    #[tokio::test]
+    async fn test_an_unknown_message_fails_the_statement_and_cuts_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&[99])).await.unwrap();
+            server
+        });
+        let error = conn.execute("UPDATE t SET a = 1", &[]).await.unwrap_err();
+        assert!(matches!(error, Error::UnknownMessage(99)), "{error}");
+        assert!(conn.is_closed());
+        served.await.unwrap();
+    }
+
+    #[test]
+    fn test_the_messages_that_may_stand_between() {
+        for (message, body, read) in [
+            (9u8, &[0u8, 0][..], Aside::CallStatus),
+            (15, &[0, 0, 0][..], Aside::Read),
+            (19, &[][..], Aside::Flush),
+            (23, &[3][..], Aside::Read),
+            (29, &[][..], Aside::End),
+            (33, &[0][..], Aside::Read),
+        ] {
+            let data = [body, &[77]].concat();
+            let mut buf = ReadBuffer::from_slice(&data);
+            assert_eq!(read_aside(message, &mut buf).unwrap(), read, "message {message}");
+            assert_eq!(buf.remaining_slice(), &[77], "message {message}");
+        }
+        let unknown = read_aside(99, &mut ReadBuffer::from_slice(&[]));
+        assert!(matches!(unknown, Err(Error::UnknownMessage(99))));
+    }
+
+    /// A MARKER packet of `kind` (1 BREAK, 2 RESET).
+    fn marker(kind: u8) -> Vec<u8> {
+        let mut p = (PACKET_HEADER_SIZE as u32 + 3).to_be_bytes().to_vec();
+        p.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, kind]);
+        p
+    }
+
+    // jnana patch 46: a break the server handled after the answer.
+    #[tokio::test]
+    async fn test_what_is_left_of_a_break_never_reaches_the_next_call() {
+        let (conn, mut server) = stand_in().await;
+        conn.break_sent.store(true, Ordering::SeqCst);
+        let served = tokio::spawn(async move {
+            server.write_all(&marker(1)).await.unwrap();
+            // The client's RESET.
+            read_request(&mut server).await;
+            server.write_all(&marker(2)).await.unwrap();
+            // The cancelled call's error (jnana patch 51: read whole).
+            server.write_all(&answer(&missing_table())).await.unwrap();
+            // Then the next statement, answered as its own.
+            read_request(&mut server).await;
+            server.write_all(&answer(&DONE)).await.unwrap();
+            server
+        });
+        conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
+        assert!(!conn.is_closed());
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_reset_with_no_error_after_it_keeps_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        conn.break_sent.store(true, Ordering::SeqCst);
+        let served = tokio::spawn(async move {
+            server.write_all(&marker(1)).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&marker(2)).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&DONE)).await.unwrap();
+            server
+        });
+        conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
+        assert!(!conn.is_closed());
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_break_between_two_fetches_stops_the_statement() {
+        let (conn, _server) = stand_in().await;
+        conn.stopped.store(true, Ordering::SeqCst);
+        let columns = [ColumnInfo::new("ID", crate::constants::OracleType::Number)];
+        let error = conn.fetch_more(1, &columns, 100).await.unwrap_err();
+        assert!(matches!(error, Error::Stopped), "{error}");
+        assert!(!conn.is_closed());
     }
 
     #[test]

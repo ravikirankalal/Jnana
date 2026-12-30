@@ -35,7 +35,7 @@ use uuid::Uuid;
 use super::{QueryTab, QueryTabEvent, TableTarget};
 
 /// The strip's words while an agent works in a tab it opened.
-pub(crate) const FILE_STRIP: &str = "is working in this tab with you. Its edits are undone with ⌘Z.";
+pub(crate) const FILE_STRIP: &str = jnana_ui::system_keys("is working in this tab with you. Its edits are undone with ⌘Z.", "is working in this tab with you. Its edits are undone with Ctrl+Z.");
 pub(crate) const TABLE_STRIP: &str = "is working in this table. You can filter, sort and edit too.";
 
 /// How recent the user's last change must be, with the editor focused, to

@@ -61,6 +61,8 @@ pub struct ListRow {
     editing: Option<AnyElement>,
     tooltip: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App) -> AnyView>>,
     trailing: Vec<AnyElement>,
+    aside: Vec<AnyElement>,
+    summary_action: Option<AnyElement>,
     depth: u8,
     tone: Tone,
     mono: bool,
@@ -100,6 +102,8 @@ impl ListRow {
             editing: None,
             tooltip: None,
             trailing: Vec::new(),
+            aside: Vec::new(),
+            summary_action: None,
             depth: 0,
             tone: Tone::Normal,
             mono: false,
@@ -190,6 +194,21 @@ impl ListRow {
         self
     }
 
+    /// Quiet words at the end, before the trailing content, that give way to
+    /// the title: each is shown whole or not at all, and the title is never
+    /// squeezed out for them. Several stand left to right.
+    pub fn aside(mut self, content: impl IntoElement) -> Self {
+        self.aside.push(content.into_any_element());
+        self
+    }
+
+    /// A button at the end of the summary's line, so that it takes no room
+    /// from the title. Drawn only with a summary.
+    pub fn summary_action(mut self, content: impl IntoElement) -> Self {
+        self.summary_action = Some(content.into_any_element());
+        self
+    }
+
     /// How many levels the row is inside (a tree).
     pub fn depth(mut self, depth: u8) -> Self {
         self.depth = depth;
@@ -214,6 +233,7 @@ impl RenderOnce for ListRow {
             _ => None,
         };
         let has_trailing = !self.trailing.is_empty();
+        let has_aside = !self.aside.is_empty();
         let two_lines = self.summary.is_some();
         let summary = self.summary.map(|(tone, text)| {
             words(text).id(SharedString::from(format!("{}-summary", self.id))).min_w_0().truncate().text_xs().text_color(tone.fg(cx))
@@ -265,14 +285,39 @@ impl RenderOnce for ListRow {
                 match summary {
                     Some(summary) => {
                         let first = h_flex().w_full().min_w_0().gap_1p5().items_center().child(title).children(self.after_title);
-                        d.child(v_flex().flex_1().min_w_0().child(first).child(summary))
+                        let second = match self.summary_action {
+                            Some(action) => h_flex().w_full().min_w_0().gap_1p5().items_center().child(summary.flex_1()).child(div().flex_none().child(action)).into_any_element(),
+                            None => summary.into_any_element(),
+                        };
+                        d.child(v_flex().flex_1().min_w_0().child(first).child(second))
                     }
                     None => d.child(title).children(self.after_title),
                 }
             })
             .when(!two_lines, |d| d.child(meta))
+            // The aside takes only what the title leaves (its own width
+            // counts for nothing): what doesn't fit wraps to a line that is
+            // not shown, the first word too, after the empty one ahead of it.
+            .when(has_aside && !two_lines, |d| {
+                d.child(
+                    h_flex()
+                        .id(SharedString::from(format!("{}-aside", self.id)))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .h(rems(1.2))
+                        .flex_wrap()
+                        .content_start()
+                        .justify_end()
+                        .items_center()
+                        .gap_x_2()
+                        .overflow_hidden()
+                        .child(div().w_0().h(rems(1.2)))
+                        .children(self.aside),
+                )
+            })
             // Two lines already take all the room up to the trailing content.
-            .when(has_trailing && !two_lines, |d| d.child(div().flex_1()))
+            .when(has_trailing && !has_aside && !two_lines, |d| d.child(div().flex_1()))
             .when(has_trailing, |d| d.child(h_flex().flex_none().gap_1().items_center().children(self.trailing)))
     }
 }
@@ -371,6 +416,49 @@ mod tests {
             assert!(tag.left() >= title.right() && tag.left() - title.right() <= px(8.), "the tag is against the title: {title:?} {tag:?}");
             assert!(tag.bottom() <= summary.top() + px(0.5), "the tag is on the title's line: {tag:?} {summary:?}");
             assert!(summary.right() <= end.left() && end.left() - summary.right() <= px(8.), "the second line reaches the trailing content: {summary:?} {end:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_aside_gives_way_and_the_title_stays(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            div()
+                .w(px(220.))
+                .child(
+                    ListRow::new("tight", "shop-production")
+                        .after_title(words("Production").id("tight-env"))
+                        .aside(words("this tab").id("tight-this").flex_none())
+                        .aside(words("2 tabs").id("tight-tabs").flex_none())
+                        .trailing(words("×").id("tight-end")),
+                )
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let row = window.find("tight").bounds();
+            let (title, env, end) = (window.find("tight-title").bounds(), window.find("tight-env").bounds(), window.find("tight-end").bounds());
+            assert!(title.size.width >= px(60.), "the name is there: {title:?}");
+            assert!(env.left() >= title.right() && end.right() <= row.right() + px(0.5), "{env:?} {end:?} in {row:?}");
+            let (tabs, aside) = (window.find("tight-tabs").bounds(), window.find("tight-aside").bounds());
+            let hidden = tabs.top() >= aside.bottom() - px(0.5);
+            assert!(hidden || (tabs.left() >= aside.left() - px(0.5) && tabs.right() <= aside.right() + px(0.5)), "whole or not shown: {tabs:?} in {aside:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_summarys_button_takes_no_room_from_the_title(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            let asks = "bastion.example.com is new: do you trust it?";
+            gpui_kit::component::v_flex()
+                .w(px(220.))
+                .child(ListRow::new("ask", "shop-production").summary(Tone::Warning, asks).summary_action(words("Answer…").id("ask-answer")))
+                .child(ListRow::new("plain", "shop-production").summary(Tone::Warning, asks))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (title, summary, answer) = (window.find("ask-title").bounds(), window.find("ask-summary").bounds(), window.find("ask-answer").bounds());
+            assert!(answer.top() >= title.bottom() - px(0.5), "on the second line: {answer:?} {title:?}");
+            assert!(summary.right() <= answer.left(), "{summary:?} {answer:?}");
+            assert_eq!(title.size.width, window.find("plain-title").bounds().size.width, "the button took nothing from the title");
         });
     }
 

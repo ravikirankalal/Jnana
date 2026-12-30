@@ -41,7 +41,7 @@ fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     cx.update(|cx| note_agent_opened(file.entity_id(), cx));
     cx.update(|cx| crate::agents::claim_file(client, &file, cx))?;
     let title = cx.update(|cx| file.read(cx).title().to_string());
-    let (step, ix) = begin_step(client, &file, &format!("Opened {title}"), &reason, "is working in this tab with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;
+    let (step, ix) = begin_step(client, &file, &format!("Opened {title}"), &reason, super::IN_TAB, AgentState::Idle, cx)?;
     finish(&file, ix, None, cx);
     let mut out = cx.update(|cx| file_json(client, &file, cx));
     out["step"] = json!(step);
@@ -290,9 +290,9 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     cx.update(|cx| crate::agents::claim_file(client, &file, cx))?;
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (title, strip) = if created {
-        (format!("Created {file_name}"), "created this file. You can type in it too; its edits are undone with ⌘Z.")
+        (format!("Created {file_name}"), jnana_ui::system_keys("created this file. You can type in it too; its edits are undone with ⌘Z.", "created this file. You can type in it too; its edits are undone with Ctrl+Z."))
     } else {
-        (format!("Opened {file_name}"), "is working in this file with you. Its edits are undone with ⌘Z.")
+        (format!("Opened {file_name}"), super::IN_FILE)
     };
     let (step, ix) = begin_step(client, &file, &title, &reason, strip, AgentState::Idle, cx)?;
     finish(&file, ix, None, cx);
@@ -354,7 +354,7 @@ fn adopt_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> 
     cx.update(|cx| crate::agents::claim_file(client, &file, cx))?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let name = cx.update(|cx| name_of(&file, cx));
-    let (step, ix) = begin_step(client, &file, &format!("Opened {name}"), &reason, "is working in this tab with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;
+    let (step, ix) = begin_step(client, &file, &format!("Opened {name}"), &reason, super::IN_TAB, AgentState::Idle, cx)?;
     finish(&file, ix, None, cx);
     let mut out = cx.update(|cx| file_json(client, &file, cx));
     out["step"] = json!(step);

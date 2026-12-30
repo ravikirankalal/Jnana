@@ -20,7 +20,7 @@ use jnana_query::{GutterBadge, QueryTab};
 use uuid::Uuid;
 
 fn snap(rev: u64, link: Link) -> SessionSnapshot {
-    SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] }
+    SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![], ended: None }
 }
 
 /// The test connection, simulated, with `limit` sessions (confirm commits
@@ -133,7 +133,7 @@ fn run_and_run_file_are_icons_and_cancel_takes_the_place_of_run(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
+fn cancel_unavailable_is_said_and_stop_still_reaches_the_database(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 1);
     let caps = Capabilities {
@@ -149,19 +149,18 @@ fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
     let (handle, probe) = RunHandle::for_test(SessionId::FIRST);
     tab.update(cx, |t, cx| t.simulate_running(handle, true, cx));
     ui.look(cx, |window, _| {
-        let off = window.find("cancel-statement-off");
-        let label = off.label().unwrap_or_default().to_string();
+        let stop = window.find("cancel-statement");
+        let label = stop.label().unwrap_or_default().to_string();
         assert!(label.contains("Cancel isn’t available on"), "{label}");
         assert!(label.contains("needs the ALTER SYSTEM privilege, and nfs_ops doesn’t have it."), "{label}");
-        assert!(label.contains("Closing the tab doesn’t stop it either."), "{label}");
+        assert!(label.contains("Press Cancel twice to close the connection instead"), "{label}");
         assert!(label.contains("Ask your DBA for the privilege."), "{label}");
         assert!(window.try_find("status-cancel-unavailable").is_some());
     });
-    assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[0]), GutterBadge::Busy);
-    ui.press(cx, "escape");
-    assert_eq!(probe.cancels(), 0, "Esc does nothing");
-    tab.update(cx, |t, cx| t.cancel(cx));
-    assert_eq!(probe.cancels(), 0, "Cancel does nothing");
+    assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[0]), GutterBadge::Cancel);
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    assert_eq!(probe.cancels(), 1, "the database says it can’t be told; the next one closes");
 }
 
 #[gpui_kit::test]
@@ -229,7 +228,7 @@ fn a_notice_of_s2_goes_to_the_tab_holding_it(cx: &mut TestAppContext) {
     let keys = pool(&ui, cx, id, 4, vec![(None, None), (Some(&b), Some(Pin::Transaction))], vec![]);
     let key2 = keys[1];
     front(&ui, cx, &a);
-    let lost = SessionEvent::SessionLost { epoch: Epoch::FIRST, txn: None, in_flight: None, settings: vec![], temp_objects: vec![] };
+    let lost = SessionEvent::SessionLost { epoch: Epoch::FIRST, txn: None, in_flight: None, settings: vec![], temp_objects: vec![], end: jnana_db::SessionEnd::Unknown };
     ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_events_of(key2, vec![lost], cx)));
     assert!(b.read_with(cx, |t, _| t.lost_strip().is_some()), "S2's tab got the notice");
     assert!(a.read_with(cx, |t, _| t.lost_strip().is_none()), "not the front tab");
@@ -358,7 +357,7 @@ fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
     front(&ui, cx, &b);
     ui.look(cx, |window, _| {
         let strip = window.find("commit-strip").label().unwrap_or_default().to_string();
-        assert!(strip.ends_with("in shop (test) on pid 25402."), "{strip}");
+        assert!(strip.ends_with("in shop (test)."), "{strip}");
     });
     ui.click(cx, "commit-strip-commit");
     assert!(!pending(cx, k2), "S2's commit is answered");
@@ -380,7 +379,7 @@ fn closing_a_tab_holding_a_transaction_asks_and_one_holding_nothing_does_not(cx:
     assert_eq!(ui.tabs(cx).len(), before, "it waits for the answer");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.starts_with("Transaction open on pid 25403 of shop (test)."), "{body}");
+        assert!(body.starts_with("Transaction open on shop (test)."), "{body}");
         assert!(body.contains("before closing this tab"), "{body}");
     });
     // b holds nothing: it closes at once.
@@ -406,6 +405,6 @@ fn moving_a_tab_holding_a_transaction_asks_first(cx: &mut TestAppContext) {
     assert_eq!(b.read_with(cx, |t, cx| t.connection(cx)), Some(id), "Cancel keeps it there until answered");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.contains("Commit or roll back before this tab leaves pid 25402. Cancel keeps it there."), "{body}");
+        assert!(body.contains("Commit or roll back before this tab leaves its connection. Cancel keeps it there."), "{body}");
     });
 }

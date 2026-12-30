@@ -5,8 +5,9 @@ use std::time::Duration;
 use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, SharedString, Task};
 use jnana_db::{
     Acquire, AcquireError, Borrower, Capabilities, Connection, ConnectionEvent, ConnectionProfile, Lease, Link, PoolSnapshot,
-    PooledConn, ServerInfo, SessionSnapshot, Store, TxnInfo, UiConnection, UserSession,
+    PooledConn, ServerInfo, SessionSnapshot, SilentSession, SshStep, SshStepState, Store, TxnInfo, UiConnection, UserSession,
 };
+use futures::StreamExt as _;
 use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
 
@@ -31,6 +32,39 @@ pub const KEYCHAIN_WAIT: &str = "Waiting for the system keyring (answer its prom
 
 /// How often a connect checks whether the saved passwords have loaded.
 const PASSWORDS_POLL: Duration = Duration::from_millis(50);
+
+/// Who asks for a connect. A secret a server refused is sent again only for
+/// the person ([`jnana_db::send_again`]), so every caller says which it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `ByPerson` lifts the guard on a refused secret and lets an SSH tunnel ask,
+/// so only the person's own click or key may reach it. A type no other caller
+/// could make is not what holds this; these call sites are. Add yours here:
+///
+/// | Passes `ByPerson` | Reached from |
+/// | --- | --- |
+/// | `password_prompt::ask` (tunnel refused) | Enter password… buttons and menu items (header, status bar, panels, start page, palette, form, terminal); `Workspace::open_connection`, the person's way in |
+/// | `ssh_asks::again` | a card's answer, its Answer… / Try again button, the palette's row |
+/// | `connect_box` Try again | the box's button |
+/// | `connect_pressed` | `Workspace::pressed_to_open`: start page, panel, switcher, tab, New terminal, Reopen |
+/// | `Workspace::reconnect_now` | Retry, Reconnect, Connect buttons; the Restore card's buttons |
+/// | `QueryTab::reconnect` (`lease.rs`) | Reconnect buttons of the strip and Activity, a table's Try again |
+/// | `run.rs` | the person's own run (`run_by` none, not a table read) |
+/// | schema tabs' `connect` | their Connect button |
+/// | explorer | its Try again and Reconnect buttons |
+/// | dialog | Save and connect |
+/// | `Discovery::try_again` (lifts the guard) | a found row's Try again |
+/// | debug automation `connect` | only with `as_person: true` |
+///
+/// Agents' paths (`open_terminal`, resume, their runs, their reconnect) pass
+/// `ByItself`, and open through `Workspace::open_connection_unasked`, which
+/// never asks (`password_prompt::waits_for_the_user`).
+pub enum Asked {
+    /// The person's own Connect, Try again or Reconnect.
+    ByPerson,
+    /// A run, an agent's call, a restore: anything Jnana does by itself.
+    ByItself,
+}
 
 /// Where a profile's session stands, as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +130,9 @@ pub enum RegistryEvent {
     /// Jnana's own recovery after a loss: for the tab of that session that
     /// last ran, or its front tab.
     SessionNotice(SessionKey, SessionNotice),
+    /// The person asked to reconnect, and doing it would give up a change
+    /// they haven't been asked about: the window asks.
+    ReconnectNeedsAsking(Uuid),
 }
 
 /// Where a reader's metadata comes from: the connection's metadata lane, or
@@ -113,6 +150,23 @@ impl MetaSource {
             MetaSource::Live(c) => c.list_objects(r),
             #[cfg(any(test, feature = "test-support"))]
             MetaSource::Fake(f) => f.list_objects(r),
+        }
+    }
+
+    /// Whether names are read before row estimates and sizes (MariaDB).
+    pub fn object_names_first(&self) -> bool {
+        match self {
+            MetaSource::Live(c) => c.object_names_first(),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.object_names_first(),
+        }
+    }
+
+    pub fn list_object_names(&self, r: jnana_db::MetaRequest) -> jnana_db::MetaTicket<Arc<Vec<jnana_db::DbObject>>> {
+        match self {
+            MetaSource::Live(c) => c.list_object_names(r),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.list_object_names(r),
         }
     }
 
@@ -193,6 +247,9 @@ pub struct ConnectionRegistry {
     /// Each session's current schema as last announced, so a change found
     /// after a statement is announced once (`SessionSchemaChanged`).
     session_schemas: HashMap<SessionKey, Option<String>>,
+    /// What to say where a session's schema was picked, when the switch
+    /// failed or the server hasn't answered it.
+    schema_notes: HashMap<SessionKey, SharedString>,
     /// Each tab's title when it last borrowed a connection, for the
     /// waiting panel and "Last used by".
     tab_titles: HashMap<EntityId, SharedString>,
@@ -211,6 +268,19 @@ pub struct ConnectionRegistry {
     /// When each connection last failed to connect (an agent's reconnect
     /// reads it as `refused_at` for a refused password).
     failed_at: HashMap<Uuid, std::time::SystemTime>,
+    /// Why the last Reconnect of an open connection didn't bring its lost
+    /// sessions back; gone with the next one.
+    reconnect_errors: HashMap<Uuid, (String, jnana_db::Speaker)>,
+    /// Whose words each failed connect's status carries.
+    failed_by: HashMap<Uuid, jnana_db::Speaker>,
+    /// The SSH tunnel's steps of each connect ([`Self::connect_steps`]).
+    connect_steps: HashMap<Uuid, Vec<SshStep>>,
+    #[cfg(any(test, feature = "test-support"))]
+    silent_for_test: std::collections::HashSet<Uuid>,
+    #[cfg(any(test, feature = "test-support"))]
+    silent_sessions_for_test: HashMap<Uuid, Vec<SilentSession>>,
+    #[cfg(any(test, feature = "test-support"))]
+    closed_for_test: std::collections::HashSet<Uuid>,
     /// Each connect's failure from before it, so a cancelled connect puts
     /// it back ([`Self::cancel_connect`]).
     before_connect: HashMap<Uuid, String>,
@@ -231,7 +301,9 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
     let profiles = crate::profiles::install(cx, store);
     crate::log::install(cx, history);
     crate::discovery::install(cx, dir);
+    let asks = crate::ssh_asks::install(cx);
     let entity = cx.new(|cx: &mut Context<ConnectionRegistry>| {
+        cx.observe(&asks, |this: &mut ConnectionRegistry, asks, cx| this.follow_asks(asks, cx)).detach();
         let mirrored = profiles.read(cx).profiles().to_vec();
         ConnectionRegistry {
             active: mirrored.first().map(|p| p.id),
@@ -243,11 +315,21 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             schema_check: None,
             tasks: HashMap::new(),
             session_schemas: HashMap::new(),
+            schema_notes: HashMap::new(),
             tab_titles: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             fake_meta: HashMap::new(),
             hold: Default::default(),
             keychain_waits: Default::default(),
+            reconnect_errors: HashMap::new(),
+            failed_by: HashMap::new(),
+            connect_steps: HashMap::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            silent_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            silent_sessions_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            closed_for_test: Default::default(),
             pending_schema: HashMap::new(),
             failed_at: HashMap::new(),
             before_connect: HashMap::new(),
@@ -257,10 +339,25 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
     cx.set_global(GlobalRegistry(entity.clone()));
     crate::catalog::install(cx, &entity);
     crate::keys::install(cx, &entity);
+    // A headless test says which tunnel is silent by hand: the watch is one
+    // for the whole process.
+    if !cx.is_test() {
+        entity.update(cx, |_, cx| {
+            let mut changes = jnana_db::ssh_tunnel_changes();
+            cx.spawn(async move |this, cx| {
+                while changes.changed().await.is_ok() {
+                    if this.update(cx, |this, cx| this.tunnels_changed(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        });
+    }
     // Pick up where the user left off: open the first saved connection.
     entity.update(cx, |this, cx| {
         if let Some(id) = this.active.filter(|_| restore) {
-            this.connect(id, cx);
+            this.connect(id, Asked::ByItself, cx);
         }
     });
     entity
@@ -284,7 +381,7 @@ pub fn init(cx: &mut App) {
         ProfileStore::global(cx).update(cx, |s, cx| s.insert_unsaved(profile, cx));
         entity.update(cx, |this, cx| {
             this.active = Some(id);
-            this.connect(id, cx);
+            this.connect(id, Asked::ByItself, cx);
         });
     }
 }
@@ -309,6 +406,15 @@ impl ConnectionRegistry {
     /// mirror; changes go through the store).
     pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile> {
         self.profiles.iter().find(|p| p.id == id)
+    }
+
+    /// The person asked for `id` themselves (Try again, Reconnect): what a
+    /// server refused of its secrets may be sent once more. Never for a run or
+    /// an agent's call ([`jnana_db::send_again`]).
+    pub fn send_again(&self, id: Uuid) {
+        if let Some(profile) = self.profile(id) {
+            jnana_db::send_again(profile);
+        }
     }
 
     /// The saved profiles, as last announced (the registry's mirror).
@@ -415,6 +521,7 @@ impl ConnectionRegistry {
         }
         self.tasks.remove(&id);
         self.keychain_waits.remove(&id);
+        self.connect_steps.remove(&id);
         match self.before_connect.remove(&id) {
             Some(e) => {
                 self.sessions.insert(id, Session::Failed(e));
@@ -426,6 +533,21 @@ impl ConnectionRegistry {
         cx.emit(RegistryEvent::StatusChanged(id));
         cx.notify();
         true
+    }
+
+    /// Whether a connect of `id` is in flight: what Cancel can drop.
+    pub fn is_connecting(&self, id: Uuid) -> bool {
+        matches!(self.sessions.get(&id), Some(Session::Connecting))
+    }
+
+    /// The user's Cancel on a connect: as [`Self::cancel_connect`], but the
+    /// connection is idle afterwards, an earlier failure or not.
+    pub fn stop_connect(&mut self, id: Uuid, cx: &mut Context<Self>) -> bool {
+        if !self.is_connecting(id) {
+            return false;
+        }
+        self.before_connect.remove(&id);
+        self.cancel_connect(id, cx)
     }
 
     /// For headless tests: `id` is connecting (a connect in flight that
@@ -441,6 +563,164 @@ impl ConnectionRegistry {
         cx.notify();
     }
 
+    /// The SSH tunnel's steps of `id`'s connect, as `test_tunnel_live` tells
+    /// a test's: live while it connects, kept while it has failed, gone once
+    /// it is open. `None` without a tunnel. A running step says nothing of
+    /// its program's words; a failed one has them.
+    pub fn connect_steps(&self, id: Uuid) -> Option<&[SshStep]> {
+        self.connect_steps.get(&id).map(Vec::as_slice)
+    }
+
+    /// For headless tests: `id`'s connect has these steps.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_connect_steps_for_test(&mut self, id: Uuid, steps: Vec<SshStep>, cx: &mut Context<Self>) {
+        self.connect_steps.insert(id, steps);
+        cx.notify();
+    }
+
+    /// A stage of `id`'s connect changed: its step, when it is the tunnel's.
+    fn note_step(&mut self, id: Uuid, engine: jnana_db::Engine, stage: jnana_db::Stage, state: jnana_db::StageState, cx: &mut Context<Self>) {
+        use jnana_db::{Stage, StageState};
+        if !matches!(stage, Stage::Tunnel { .. } | Stage::Program { .. }) {
+            return;
+        }
+        let Some(steps) = self.connect_steps.get_mut(&id) else { return };
+        let ms = |d: Duration| d.as_millis() as u64;
+        let state = match state {
+            StageState::Running => SshStepState::Running { said: None },
+            StageState::Queued { said } => SshStepState::Queued { said },
+            StageState::Done { elapsed, detail } => SshStepState::Passed { detail, ms: ms(elapsed) },
+            StageState::Failed { elapsed, detail } => {
+                SshStepState::Failed { detail, help: String::new(), said: None, ms: ms(elapsed) }
+            }
+            StageState::Off | StageState::Skipped => SshStepState::Waiting,
+        };
+        let label = stage.label(engine);
+        match steps.iter_mut().find(|step| step.label == label) {
+            Some(step) => step.state = state,
+            None => {
+                let at = if matches!(stage, Stage::Program { .. }) { 0 } else { steps.len() };
+                steps.insert(at, SshStep { label, state });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The connect failed with `error`: its failed step says why in full.
+    fn failed_steps(&mut self, id: Uuid, error: &str) {
+        for step in self.connect_steps.get_mut(&id).into_iter().flatten() {
+            if let SshStepState::Failed { help, said, .. } = &mut step.state {
+                *help = error.to_string();
+                *said = jnana_db::ssh_program_said(id);
+            }
+        }
+    }
+
+    /// A step is "asking" while a connect holds a server open for the person.
+    fn follow_asks(&mut self, asks: Entity<crate::SshAsks>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (id, steps) in &mut self.connect_steps {
+            let asking = asks.read(cx).of_profile(*id).is_some_and(|w| w.live);
+            for step in steps {
+                let now = match step.state {
+                    SshStepState::Running { .. } if asking => SshStepState::Asking,
+                    SshStepState::Asking if !asking => SshStepState::Running { said: None },
+                    _ => continue,
+                };
+                step.state = now;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Whether the open connection `id`'s SSH tunnel says nothing just now.
+    pub fn tunnel_silent(&self, id: Uuid) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.silent_for_test.contains(&id) {
+            return true;
+        }
+        self.connection(id).is_some_and(|c| c.tunnel_silent())
+    }
+
+    /// For headless tests: `id`'s tunnel says nothing, or answers again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_tunnel_silent_for_test(&mut self, id: Uuid, silent: bool, cx: &mut Context<Self>) {
+        if silent {
+            self.silent_for_test.insert(id);
+        } else {
+            self.silent_for_test.remove(&id);
+        }
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+    }
+
+    /// A tunnel stopped answering, answers again or closed: said of every
+    /// open connection.
+    fn tunnels_changed(&mut self, cx: &mut Context<Self>) {
+        let open: Vec<Uuid> = self.sessions.iter().filter(|(_, s)| matches!(s, Session::Connected(_))).map(|(id, _)| *id).collect();
+        for id in open {
+            if let Some(conn) = self.connection(id) {
+                conn.lose_with_tunnel();
+            }
+            cx.emit(RegistryEvent::StatusChanged(id));
+            self.drop_dead_tunnel(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn tunnel_closed(&self, id: Uuid) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.closed_for_test.contains(&id) {
+            return true;
+        }
+        self.connection(id).is_some_and(|c| c.tunnel_closed())
+    }
+
+    /// For headless tests: `id`'s tunnel has closed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn close_tunnel_for_test(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.closed_for_test.insert(id);
+        cx.emit(RegistryEvent::StatusChanged(id));
+        self.drop_dead_tunnel(id, cx);
+        cx.notify();
+    }
+
+    /// A connection whose tunnel has closed and that has no session left to
+    /// show as lost is not connected: it says why, and the next connect (the
+    /// person's Reconnect or Answer…) opens a tunnel afresh, asking what it
+    /// has to.
+    fn drop_dead_tunnel(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if !self.has_live_session(id) || !self.tunnel_closed(id) || !self.sessions(id).is_empty() {
+            return;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.closed_for_test.remove(&id);
+        let with_txn = self.projection.remove(id);
+        self.failed_at.insert(id, std::time::SystemTime::now());
+        self.failed_by.insert(id, jnana_db::Speaker::Jnana);
+        if let Some(Session::Connected(conn)) = self.sessions.insert(id, Session::Failed("The SSH tunnel closed.".into())) {
+            cx.spawn(async move |_, cx| on_tokio(cx, async move { conn.close().await }).await).detach();
+        }
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.emit(RegistryEvent::SessionsChanged(id));
+        for session in with_txn {
+            cx.emit(RegistryEvent::TxnChanged(SessionKey::new(id, session)));
+        }
+    }
+
+    /// Why the Reconnect of `id` that just ended didn't succeed.
+    pub fn reconnect_error(&self, id: Uuid) -> Option<(&str, jnana_db::Speaker)> {
+        self.reconnect_errors.get(&id).map(|(e, by)| (e.as_str(), *by))
+    }
+
+    /// Whose words the failed connect of `id` ([`ConnStatus::Failed`]) carries.
+    pub fn failed_by(&self, id: Uuid) -> jnana_db::Speaker {
+        self.failed_by.get(&id).copied().unwrap_or_default()
+    }
+
     /// When `id` last failed to connect.
     pub fn failed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
         self.failed_at.get(&id).copied()
@@ -452,6 +732,14 @@ impl ConnectionRegistry {
         self.tasks.remove(&id);
         self.failed_at.insert(id, at);
         self.sessions.insert(id, Session::Failed(error.to_string()));
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+    }
+
+    /// For headless tests: whose words the failed connect of `id` carries.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_failed_by_for_test(&mut self, id: Uuid, by: jnana_db::Speaker, cx: &mut Context<Self>) {
+        self.failed_by.insert(id, by);
         cx.emit(RegistryEvent::StatusChanged(id));
         cx.notify();
     }
@@ -597,19 +885,55 @@ impl ConnectionRegistry {
     /// `SessionSchemaChanged` when done.
     pub fn set_current_schema(&mut self, key: SessionKey, schema: SharedString, cx: &mut Context<Self>) {
         let Some(user) = self.user_session(key) else { return };
+        self.schema_notes.remove(&key);
+        let want = schema.clone();
         // The connection's own choice: no tab holds it, so nothing pins.
         let fut = on_tokio(cx, async move { user.set_default_schema(&schema).await });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| this.schema_switched(key, want, result, cx));
+        })
+        .detach();
+    }
+
+    /// What to say where `key`'s schema was picked: why the last switch
+    /// didn't happen, or that the server hasn't answered it.
+    pub fn schema_note(&self, key: SessionKey) -> Option<SharedString> {
+        self.schema_notes.get(&key).cloned()
+    }
+
+    /// A switch of `key`'s schema to `want` ended with `result`. Announced
+    /// even when the server kept the old schema, so the menu shows what
+    /// really happened. One the server still owes an answer is waited for.
+    fn schema_switched(&mut self, key: SessionKey, want: SharedString, result: anyhow::Result<()>, cx: &mut Context<Self>) {
+        let user = self.user_session(key);
+        if let Err(e) = &result {
+            self.schema_notes.insert(key, format!("{e:#}").into());
+        }
+        self.announce_schema(key, cx);
+        let (Some(user), true) = (user, result.is_err_and(|e| e.is::<jnana_db::SchemaOwed>())) else { return };
+        let settled = on_tokio(cx, async move { user.settle_schema().await });
+        cx.spawn(async move |this, cx| {
+            settled.await;
             _ = this.update(cx, |this, cx| {
-                // Announced even when the server kept the old schema, so the
-                // menu shows what really happened.
-                let current = this.user_session(key).and_then(|u| u.current_schema());
-                this.session_schemas.insert(key, current);
-                cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
+                // Gone with its connection: nothing left to say.
+                let Some(user) = this.user_session(key) else { return };
+                if user.current_schema().as_deref() == Some(want.as_ref()) {
+                    this.schema_notes.remove(&key);
+                } else {
+                    this.schema_notes.insert(key, "The server has answered: the schema is not switched.".into());
+                }
+                this.announce_schema(key, cx);
             });
         })
         .detach();
+    }
+
+    fn announce_schema(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        let current = self.user_session(key).and_then(|u| u.current_schema());
+        self.session_schemas.insert(key, current);
+        cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
+        cx.notify();
     }
 
     /// Announces sessions whose current schema changed since last announced.
@@ -629,6 +953,7 @@ impl ConnectionRegistry {
         let mut announced: Vec<Uuid> = Vec::new();
         for (key, current) in changed {
             self.session_schemas.insert(key, current);
+            self.schema_notes.remove(&key);
             if !announced.contains(&key.connection) {
                 announced.push(key.connection);
                 cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
@@ -656,6 +981,17 @@ impl ConnectionRegistry {
         self.active.and_then(|id| self.connection(id))
     }
 
+    /// The person pressed to open `id` (palette, start page, a tab, Save and
+    /// connect): an idle one connects as theirs, so that what its SSH tunnel
+    /// asks is asked at once. One already open, opening, failed, or saved
+    /// without connecting is left to [`Self::set_active`].
+    pub fn connect_pressed(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.sync_profiles(cx);
+        if self.profile(id).is_some() && !self.hold.contains(&id) && !self.sessions.contains_key(&id) {
+            self.connect(id, Asked::ByPerson, cx);
+        }
+    }
+
     /// Makes `id` the active connection, connecting it when it has no session.
     pub fn set_active(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.sync_profiles(cx);
@@ -663,7 +999,7 @@ impl ConnectionRegistry {
             return;
         }
         if !self.hold.remove(&id) && !matches!(self.sessions.get(&id), Some(Session::Connected(_) | Session::Connecting)) {
-            self.connect(id, cx);
+            self.connect(id, Asked::ByItself, cx);
         }
         if self.active != Some(id) {
             self.active = Some(id);
@@ -736,7 +1072,7 @@ impl ConnectionRegistry {
         self.keychain_waits.contains(&id) && matches!(self.sessions.get(&id), Some(Session::Connecting))
     }
 
-    pub fn connect(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    pub fn connect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
         self.sync_profiles(cx);
         let Some(profile) = self.profile(id).cloned() else { return };
         if matches!(self.sessions.get(&id), Some(Session::Connecting)) {
@@ -758,6 +1094,18 @@ impl ConnectionRegistry {
             }
         }
         self.sessions.insert(id, Session::Connecting);
+        if asked == Asked::ByPerson {
+            crate::ssh_asks::pressed(id, cx);
+        }
+        // The tunnel's steps, listed from the start.
+        self.connect_steps.remove(&id);
+        if let Some(ssh) = &profile.ssh {
+            let steps = jnana_db::Stage::tunnel_steps(ssh, &profile.host, profile.port)
+                .into_iter()
+                .map(|stage| SshStep { label: stage.label(profile.engine), state: SshStepState::Waiting })
+                .collect();
+            self.connect_steps.insert(id, steps);
+        }
         let (log, history) = {
             let l = StatementLog::global(cx).read(cx);
             (l.activity().clone(), l.history())
@@ -785,16 +1133,43 @@ impl ConnectionRegistry {
             // The keychain couldn't be read (denied, or the list failed to
             // load) and this connection's password lives there: fail with
             // why instead of signing in without it.
-            let opened = match cx.update(|cx| ProfileStore::global(cx).read(cx).password_unavailable(&profile)) {
+            let unavailable = cx.update(|cx| ProfileStore::global(cx).read(cx).password_unavailable(&profile));
+            // Jnana's own words, where it never reached for the server.
+            let ours = unavailable.is_some();
+            let opened = match unavailable {
                 Some(why) => Err(anyhow::anyhow!(why)),
                 None => {
-                    on_tokio(cx, async move {
-                        let conn = Connection::open(profile, log).await?;
+                    // Here, where the password is the loaded one.
+                    if asked == Asked::ByPerson {
+                        jnana_db::send_again(&profile);
+                    }
+                    let engine = profile.engine;
+                    let (tell, mut told) = futures::channel::mpsc::unbounded();
+                    let open = async move {
+                        let progress = move |stage, state| {
+                            let _ = tell.unbounded_send((stage, state));
+                        };
+                        let conn = Connection::connect_staged(profile, log, progress).await?;
                         // Every statement the user runs on this session is recorded.
                         conn.set_history(history);
                         anyhow::Ok(conn)
-                    })
-                    .await
+                    };
+                    // Pressed by a person: an SSH tunnel may ask them.
+                    // Otherwise its question waits and the connect fails.
+                    // Cancel drops this task: the connect ends with it, and
+                    // so does a program its tunnel runs.
+                    let opening = if asked == Asked::ByPerson {
+                        futures::future::Either::Left(jnana_ui::on_tokio_stoppable(cx, jnana_db::by_person(open)))
+                    } else {
+                        futures::future::Either::Right(jnana_ui::on_tokio_stoppable(cx, open))
+                    };
+                    // Its stages end with it: the channel closes then.
+                    let steps = async {
+                        while let Some((stage, state)) = told.next().await {
+                            let _ = this.update(cx, |this, cx| this.note_step(id, engine, stage, state, cx));
+                        }
+                    };
+                    futures::join!(opening, steps).0
                 }
             };
             _ = this.update(cx, |this, cx| {
@@ -818,9 +1193,19 @@ impl ConnectionRegistry {
                         Session::Connected(conn)
                     }
                     // The driver's "POSITION: n" line is not for reading.
-                    Err(e) => Session::Failed(jnana_db::error::without_position(&format!("{e:#}")).into_owned()),
+                    Err(e) => {
+                        let by = if ours { jnana_db::Speaker::Jnana } else { jnana_db::Speaker::of(&e) };
+                        this.failed_by.insert(id, by);
+                        Session::Failed(jnana_db::error::without_position(&format!("{e:#}")).into_owned())
+                    }
                 };
                 let connected = matches!(status, Session::Connected(_));
+                match &status {
+                    Session::Failed(e) => this.failed_steps(id, e),
+                    _ => {
+                        this.connect_steps.remove(&id);
+                    }
+                }
                 // What the connect found out about the server (phase 11f).
                 let reach = match &status {
                     Session::Connected(_) => Some(crate::discovery::Reach::Answering),
@@ -859,7 +1244,10 @@ impl ConnectionRegistry {
     pub fn disconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.tasks.remove(&id);
         self.keychain_waits.remove(&id);
+        self.connect_steps.remove(&id);
+        self.reconnect_errors.remove(&id);
         self.session_schemas.retain(|k, _| k.connection != id);
+        self.schema_notes.retain(|k, _| k.connection != id);
         let had_session = self.sessions.contains_key(&id);
         let with_txn = self.projection.remove(id);
         let had_tabs = self.projection.connection(id).and_then(|c| c.pool.as_ref()).is_some_and(|p| p.busy() > 0 || !p.waiting.is_empty());
@@ -954,6 +1342,8 @@ impl ConnectionRegistry {
             // A statement may have changed a session's current schema.
             self.queue_schema_check(cx);
         }
+        // The last one lost to a closed tunnel may just have gone.
+        self.drop_dead_tunnel(id, cx);
         cx.notify();
     }
 
@@ -983,6 +1373,11 @@ impl ConnectionRegistry {
 
     /// Whether the session was found lost ("Session lost"), as last
     /// published. Its status stays `Connected` until a reconnect replaces it.
+    /// Why the connection's lost session ended, as its session knows.
+    pub fn lost_end(&self, id: Uuid) -> Option<jnana_db::SessionEnd> {
+        self.projection.lost_end(id)
+    }
+
     pub fn is_lost(&self, id: Uuid) -> bool {
         self.has_live_session(id) && self.link(id) == Some(Link::Lost)
     }
@@ -990,18 +1385,82 @@ impl ConnectionRegistry {
     /// Reconnects every lost session of the connection (the status bar's
     /// Reconnect), keeping the same connection object so open tabs keep
     /// working; connects one that has no connection.
-    pub fn reconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    pub fn reconnect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
+        self.reconnect_with(id, asked, Vec::new(), cx);
+    }
+
+    /// The person's Reconnect when the server has stopped answering some of
+    /// `id`'s sessions: the sessions of `seen` are replaced too, and what is
+    /// open on them is given up, after they were asked about each one with a
+    /// change open ([`jnana_db::Connection::reconnect_giving_up`]).
+    pub fn reconnect_giving_up_silent(&mut self, id: Uuid, seen: Vec<SilentSession>, cx: &mut Context<Self>) {
+        self.reconnect_with(id, Asked::ByPerson, seen, cx);
+    }
+
+    /// The sessions of `id` the server has stopped answering, as they are now.
+    pub fn silent_sessions(&self, id: Uuid) -> Vec<SilentSession> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(silent) = self.silent_sessions_for_test.get(&id) {
+            return silent.clone();
+        }
+        self.connection(id).map(|c| c.silent_sessions()).unwrap_or_default()
+    }
+
+    /// For headless tests: the server has stopped answering these of `id`'s
+    /// sessions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_silent_sessions_for_test(&mut self, id: Uuid, silent: Vec<SilentSession>, cx: &mut Context<Self>) {
+        self.silent_sessions_for_test.insert(id, silent);
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+    }
+
+    /// Whether the person's Reconnect of `id` would close a silent tunnel
+    /// with a change open on it, so it is asked about first.
+    pub fn reconnect_asks_first(&self, id: Uuid) -> bool {
+        self.tunnel_silent(id) && self.silent_sessions(id).iter().any(|s| s.open)
+    }
+
+    fn reconnect_with(&mut self, id: Uuid, asked: Asked, seen: Vec<SilentSession>, cx: &mut Context<Self>) {
+        // A Reconnect that asked nothing (a tab's own, the start view's)
+        // goes to the window's question first; nothing is done before it.
+        if asked == Asked::ByPerson && seen.is_empty() && self.reconnect_asks_first(id) {
+            cx.emit(RegistryEvent::ReconnectNeedsAsking(id));
+            return;
+        }
+        // A closed tunnel with nothing on it: there is no session to
+        // reconnect, so this is a connect.
+        self.drop_dead_tunnel(id, cx);
         let Some(Session::Connected(conn)) = self.sessions.get(&id) else {
-            self.connect(id, cx);
+            self.connect(id, asked, cx);
             return;
         };
+        if asked == Asked::ByPerson {
+            self.send_again(id);
+            crate::ssh_asks::pressed(id, cx);
+        }
         // Already reconnecting: the session says so as soon as it starts.
         if self.link(id) == Some(Link::Reconnecting) {
             return;
         }
+        self.reconnect_errors.remove(&id);
         let conn = conn.clone();
         let started_on = conn.clone();
-        let fut = on_tokio(cx, async move { conn.reconnect_lost().await.map_err(|e| format!("{e:#}")) });
+        let by_person = asked == Asked::ByPerson;
+        // A change opened on a silent tunnel while the person was asked: it
+        // stays up, and they are asked again.
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = refused.clone();
+        let again = async move {
+            // A silent tunnel is closed for the person's Reconnect alone.
+            if by_person && conn.close_silent_tunnel(&seen).is_err() {
+                told.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Ok(());
+            }
+            let done = conn.reconnect_giving_up(&seen).await;
+            done.map_err(|e| (format!("{e:#}"), e.by))
+        };
+        let fut = if asked == Asked::ByPerson { futures::future::Either::Left(on_tokio(cx, jnana_db::by_person(again))) } else { futures::future::Either::Right(on_tokio(cx, again)) };
         cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
@@ -1012,12 +1471,28 @@ impl ConnectionRegistry {
                 // A session that could not come back stays lost (Reconnect
                 // again); the connection fails only when none is left alive.
                 let any_alive = this.sessions(id).iter().any(|v| v.state.as_ref().is_some_and(|s| s.link == jnana_db::Link::Connected));
+                if let Err(e) = &result
+                    && current
+                {
+                    this.reconnect_errors.insert(id, e.clone());
+                }
+                let by = result.as_ref().err().map(|(_, by)| *by);
+                let result = result.map_err(|(e, _)| e);
+                // Whoever waits for this Reconnect hears that it ended, also
+                // where nothing changed.
+                if current {
+                    cx.emit(RegistryEvent::StatusChanged(id));
+                }
+                if current && refused.load(std::sync::atomic::Ordering::SeqCst) {
+                    cx.emit(RegistryEvent::ReconnectNeedsAsking(id));
+                }
                 if let Err(e) = result
                     && current
                     && !any_alive
                 {
                     let with_txn = this.projection.remove(id);
                     this.failed_at.insert(id, std::time::SystemTime::now());
+                    this.failed_by.insert(id, by.unwrap_or_default());
                     this.sessions.insert(id, Session::Failed(e));
                     cx.emit(RegistryEvent::StatusChanged(id));
                     cx.emit(RegistryEvent::SessionsChanged(id));
@@ -1113,18 +1588,16 @@ impl ConnectionRegistry {
     /// `SessionSchemaChanged` when done.
     pub fn set_schema_on(&mut self, lease: Lease, connection: Uuid, schema: SharedString, cx: &mut Context<Self>) {
         let key = SessionKey::new(connection, lease.id);
+        self.schema_notes.remove(&key);
+        let want = schema.clone();
         let fut = on_tokio(cx, async move {
             let r = lease.set_current_schema(&schema).await;
             drop(lease);
             r
         });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
-            _ = this.update(cx, |this, cx| {
-                let current = this.user_session(key).and_then(|u| u.current_schema());
-                this.session_schemas.insert(key, current);
-                cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
-            });
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| this.schema_switched(key, want, result, cx));
         })
         .detach();
     }
@@ -1159,7 +1632,7 @@ mod tests {
     use super::*;
 
     fn snap(rev: u64, link: Link) -> SessionSnapshot {
-        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
+        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None }
     }
 
     /// A simulated session's events, the announcements they make and the
@@ -1294,7 +1767,7 @@ mod tests {
         let p = ConnectionProfile::new(jnana_db::Engine::Postgres);
         let id = p.id;
         cx.update(|cx| profiles.update(cx, |s, cx| s.save(p, cx)));
-        cx.update(|cx| registry.update(cx, |r, cx| r.connect(id, cx)));
+        cx.update(|cx| registry.update(cx, |r, cx| r.connect(id, Asked::ByItself, cx)));
         cx.update(|cx| assert_eq!(registry.read(cx).status(id), ConnStatus::Connecting));
         cx.run_until_parked();
         cx.update(|cx| {
@@ -1302,5 +1775,71 @@ mod tests {
             assert!(matches!(r.status(id), ConnStatus::Failed(ref e) if e.contains("Couldn’t read saved connections")), "{:?}", r.status(id));
             assert!(!r.waits_for_keychain(id), "the wait ended");
         });
+    }
+
+    /// A silent tunnel changes what is said, not the connection's status.
+    #[gpui_kit::test]
+    fn a_silent_tunnel_is_said_and_closes_nothing(cx: &mut TestAppContext) {
+        let registry = cx.update(|cx| install(cx, None, false));
+        let id = Uuid::new_v4();
+        cx.update(|cx| registry.update(cx, |r, cx| {
+            let before = r.status(id);
+            r.set_tunnel_silent_for_test(id, true, cx);
+            assert!(r.tunnel_silent(id));
+            assert_eq!(r.status(id), before);
+            r.set_tunnel_silent_for_test(id, false, cx);
+            assert!(!r.tunnel_silent(id));
+        }));
+    }
+
+    /// A closed tunnel: never "Connected" once nothing is on it, and the
+    /// person's Reconnect (or Answer…) connects afresh.
+    #[gpui_kit::test]
+    fn a_closed_tunnel_with_no_session_left_is_not_connected(cx: &mut TestAppContext) {
+        let registry = cx.update(|cx| install(cx, None, false));
+        let profiles = cx.update(|cx| ProfileStore::global(cx));
+        let mut p = ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.ssh = Some(jnana_db::SshTunnel::new("bastion.example.invalid", "dana"));
+        let id = p.id;
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(p, cx)));
+        cx.update(|cx| registry.update(cx, |r, cx| {
+            r.simulate_session(id, cx);
+            // A session is still there, to be shown as lost.
+            r.close_tunnel_for_test(id, cx);
+            assert_eq!(r.status(id), ConnStatus::Connected);
+            // The pool closes it.
+            r.push_connection_events(id, vec![ConnectionEvent::SessionClosed { session: jnana_db::SessionId::FIRST }], cx);
+            assert_eq!(r.status(id), ConnStatus::Failed("The SSH tunnel closed.".into()));
+            r.reconnect(id, Asked::ByPerson, cx);
+            assert_eq!(r.status(id), ConnStatus::Connecting);
+            assert!(r.cancel_connect(id, cx));
+        }));
+    }
+
+    /// The person's press connects an idle connection with its tunnel's
+    /// steps listed; one saved without connecting stays as it is.
+    #[gpui_kit::test]
+    fn a_press_connects_what_is_idle(cx: &mut TestAppContext) {
+        let registry = cx.update(|cx| install(cx, None, false));
+        let profiles = cx.update(|cx| ProfileStore::global(cx));
+        let mut p = ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.ssh = Some(jnana_db::SshTunnel::new("bastion.example.invalid", "dana"));
+        let held = ConnectionProfile::new(jnana_db::Engine::Postgres);
+        let (id, other) = (p.id, held.id);
+        cx.update(|cx| profiles.update(cx, |s, cx| {
+            s.save(p, cx);
+            s.save(held, cx);
+        }));
+        cx.update(|cx| registry.update(cx, |r, cx| {
+            r.activate_idle(other, cx);
+            r.connect_pressed(other, cx);
+            assert_eq!(r.status(other), ConnStatus::Idle);
+            assert_eq!(r.connect_steps(other), None);
+            r.connect_pressed(id, cx);
+            assert_eq!(r.status(id), ConnStatus::Connecting);
+            assert!(r.connect_steps(id).is_some_and(|steps| steps.len() == 2), "{:?}", r.connect_steps(id));
+            assert!(r.cancel_connect(id, cx));
+            assert_eq!(r.connect_steps(id), None);
+        }));
     }
 }

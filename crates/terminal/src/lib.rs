@@ -49,7 +49,7 @@ pub use tab::AgentIdentity;
 /// Phase 20: a block as the Agent panel reads it.
 pub use tab::{BlockFacts, MarginStatus};
 pub use block::{TxnEnd, TxnState};
-pub use tab::{no_terminator_text, ConfirmAnswer, ConfirmBy, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, TerminalEvent, TerminalTab, TxnSummary};
+pub use tab::{NOT_CONNECTED_STARTS, no_terminator_text, ConfirmAnswer, ConfirmBy, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,
@@ -110,6 +110,8 @@ pub(crate) const PROMPT_CONTEXT: &str = "TerminalPrompt";
 /// descendant, so `Terminal > Input` would also take Tab, ↑↓ and ↵ from
 /// every other field inside the tab.
 const PROMPT: &str = "TerminalPrompt > Input";
+/// [`PROMPT`] for Preferences' shortcut list.
+pub const PROMPT_KEYS: &str = PROMPT;
 
 pub fn init(cx: &mut App) {
     // The first result a terminal draws no longer pays for loading the

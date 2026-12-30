@@ -180,6 +180,9 @@ pub struct ActivityEntry {
     /// without a name (a closed tab, [`RunCancel::cancel`]): then Activity
     /// can say only "Stopped".
     pub cancelled_by: Option<CancelledBy>,
+    /// A cancel Jnana worded itself ([`crate::ErrorKind::Cancelled`]): the
+    /// server said nothing to be read as one.
+    pub cancelled_here: bool,
     /// The transaction the statement ran in, when it ran in one: the one
     /// open when it was sent, or the one it opened (a first write with
     /// autocommit off, BEGIN). The statement ending a transaction (COMMIT,
@@ -254,10 +257,15 @@ impl NoteTone {
 pub(crate) struct Said {
     pub note: Option<(NoteTone, String)>,
     pub cancelled_by: Option<CancelledBy>,
+    /// See [`ActivityEntry::cancelled_here`], which this becomes.
+    pub cancelled_here: bool,
     pub txn: Option<TxnId>,
     /// The server's position in the statement as sent (untrimmed), when
     /// it failed with one; [`Tracer::push`] moves it into the trimmed SQL.
     pub error_position: Option<usize>,
+    /// It runs inside Jnana's own read-only guard (`BEGIN READ ONLY` …
+    /// `ROLLBACK`), whose transaction is not the session's.
+    pub in_read_guard: bool,
 }
 
 /// The transaction a statement ran in ([`ActivityEntry::txn`]), from the
@@ -346,6 +354,7 @@ impl Default for ActivityEntry {
             own: None,
             note: None,
             cancelled_by: None,
+            cancelled_here: false,
             txn: None,
             error_position: None,
         }
@@ -920,6 +929,7 @@ impl Tracer {
             own: if origin == Origin::Internal { OWN_KIND.try_with(|k| *k).ok() } else { None },
             note: said.note,
             cancelled_by: said.cancelled_by,
+            cancelled_here: said.cancelled_here,
             txn: said.txn,
             error_position: said.error_position,
         });

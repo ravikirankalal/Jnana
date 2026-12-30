@@ -8,6 +8,7 @@
 //! Not here: writing the files, drafts and session (`files.rs`,
 //! `restore_ui.rs`), the update's restart card (`update_ui.rs`).
 
+use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 use gpui_kit::component::WindowExt as _;
@@ -15,9 +16,11 @@ use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, Global, ParentElement as _, Styled as _, WeakEntity, Window, rems,
     transparent_black,
 };
+use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_query::QueryTab;
 use jnana_ui::actions::{CloseWindow, Quit};
 use jnana_ui::system::ActionCard;
+use uuid::Uuid;
 
 use super::Workspace;
 
@@ -53,6 +56,12 @@ pub(crate) fn quit_requested(cx: &App) -> bool {
 pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| quit(cx));
     cx.on_action(|_: &CloseWindow, cx| quit(cx));
+    // No program that opened an SSH server's way outlives Jnana.
+    cx.on_app_quit(|_| {
+        jnana_db::end_ssh_programs();
+        async {}
+    })
+    .detach();
 }
 
 /// Quits through the main window's checks; before it exists, at once.
@@ -110,7 +119,9 @@ impl Workspace {
         let mut lost = self.applying_ends(cx);
         lost.extend(self.save_for_leaving(cx));
         lost.extend(self.running_now(cx));
+        lost.extend(Self::exporting_now(cx));
         lost.extend(self.unapplied_edits(cx));
+        lost.extend(self.commits_under_way(None, cx).into_iter().map(|(_, what)| (what, jnana_query::txn::COMMIT_UNDER_WAY)));
         if lost.is_empty() {
             self.leave(asking, window, cx);
             return;
@@ -130,6 +141,8 @@ impl Workspace {
                     window.close_dialog(cx);
                     let asking = asking.clone();
                     _ = me.update(cx, |this, cx| {
+                        // Said here: not asked about again, and no Roll back.
+                        this.let_go_of_commits(None, cx);
                         // Stopped first, so the draft kept is what is left.
                         let applying = this.applying_edits(None, cx);
                         this.stop_applying_then(applying, window, cx, move |this, window, cx| this.leave(asking, window, cx));
@@ -142,26 +155,62 @@ impl Workspace {
 
     /// The last step: each grid's uncommitted edits roll back (said by the
     /// question before), any other transaction with writes is asked about,
-    /// then quit. `asking` lasts as long as those questions do.
+    /// then quit. `asking` lasts as long as those questions do. A server that
+    /// doesn't answer the ROLLBACK is not waited for past
+    /// [`jnana_db::limits::QUIT_ROLLBACK`]: it rolls back when the socket
+    /// closes.
     fn leave(&mut self, asking: Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
-        let edited = self.every_query_tab().into_iter().find(|t| t.read(cx).has_unapplied_edits(cx));
-        if let Some(tab) = edited {
-            let me = cx.entity().downgrade();
-            tab.update(cx, |tab, cx| {
-                tab.roll_back_edits_then(
-                    move |window, cx| _ = me.update(cx, |this, cx| this.leave(asking, window, cx)),
-                    window,
-                    cx,
-                )
-            });
-            return;
+        // Whoever takes it goes on to the end: the last ROLLBACK's answer, or
+        // the clock.
+        let turn = Rc::new(Cell::new(Some(asking)));
+        if self.every_query_tab().iter().any(|t| Self::rolls_back_on_quit(t, cx)) {
+            // One clock for every grid together.
+            let wait = cx.background_executor().timer(jnana_db::limits::QUIT_ROLLBACK.get());
+            let clock = turn.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                wait.await;
+                if let Some(asking) = clock.take() {
+                    _ = this.update_in(cx, |this, window, cx| this.finish_leaving(asking, window, cx));
+                }
+            })
+            .detach();
         }
+        self.roll_back_grids(turn, window, cx);
+    }
+
+    /// Rolls back one grid after another, then finishes, unless the clock has.
+    fn roll_back_grids(&mut self, turn: Rc<Cell<Option<Rc<()>>>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asking) = turn.take() else { return };
+        let edited = self.every_query_tab().into_iter().find(|t| Self::rolls_back_on_quit(t, cx));
+        let Some(tab) = edited else {
+            self.finish_leaving(asking, window, cx);
+            return;
+        };
+        turn.set(Some(asking));
+        let me = cx.entity().downgrade();
+        tab.update(cx, |tab, cx| {
+            tab.roll_back_edits_then(move |window, cx| _ = me.update(cx, |this, cx| this.roll_back_grids(turn, window, cx)), window, cx)
+        });
+    }
+
+    /// Whether quitting rolls `tab`'s grid changes back. Not one whose COMMIT
+    /// is under way: the question said its outcome will be unknown.
+    fn rolls_back_on_quit(tab: &Entity<QueryTab>, cx: &App) -> bool {
+        let t = tab.read(cx);
+        t.has_unapplied_edits(cx) && !t.is_committing_edits(cx)
+    }
+
+    fn finish_leaving(&mut self, asking: Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
+        let given_up: Vec<_> =
+            self.every_query_tab().into_iter().filter(|t| t.read(cx).has_unapplied_edits(cx)).map(|t| t.entity_id()).collect();
         self.flush_before_leaving(
+            &given_up,
             window,
             cx,
             Box::new(move |_, go_on, _, cx| {
                 let _asking = asking;
                 if go_on {
+                    jnana_query::abandon_exports(cx);
                     cx.set_global(Quitting);
                     cx.quit();
                 }
@@ -173,11 +222,15 @@ impl Workspace {
     /// terminals) and says what couldn't be written.
     pub(super) fn save_for_leaving(&mut self, cx: &mut Context<Self>) -> Vec<Ends> {
         let mut failed: Vec<Ends> = Vec::new();
-        let drafts = self.keep_drafts_for_leaving(cx);
+        let mut drafts = self.keep_drafts_for_leaving(cx);
+        // A draft comes back only if the session file names it.
+        if !self.persist_session(cx) {
+            let untitled = |t: &&Entity<QueryTab>| self.leave_drafts.contains_key(&t.entity_id()) && t.read(cx).file_path().is_none();
+            drafts += self.every_query_tab().iter().filter(untitled).count();
+        }
         if drafts > 0 {
             failed.push((format!("The text of {drafts} untitled tab(s) couldn\u{2019}t be saved"), "It is lost."));
         }
-        self.persist_session(cx);
         for tab in self.every_query_tab() {
             if let Err(e) = crate::scripts::save_now(&tab, cx) {
                 log::warn!("couldn\u{2019}t save before leaving: {e:#}");
@@ -225,6 +278,48 @@ impl Workspace {
         ends
     }
 
+    /// Results being written to files, their tabs closed or not.
+    pub(super) fn exporting_now(cx: &App) -> Vec<Ends> {
+        jnana_query::running_exports(cx).into_iter().map(|what| (what, "It stops: the file is not written.")).collect()
+    }
+
+    /// The sessions whose COMMIT is under way, of `only` or of every open
+    /// connection.
+    fn sessions_committing(&self, only: Option<Uuid>, cx: &App) -> Vec<SessionKey> {
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        let ids = self.conns.tabs().iter().map(|c| c.id).filter(|id| only.is_none_or(|only| only == *id));
+        let keys = ids.flat_map(|id| connections.sessions(id)).map(|view| view.key);
+        keys.filter(|key| jnana_query::txn::commit_under_way(*key, cx)).collect()
+    }
+
+    /// Where each of them is, for the question; not those a grid sends
+    /// ([`Self::unapplied_edits`] says them) when `only` is none.
+    pub(super) fn commits_under_way(&self, only: Option<Uuid>, cx: &App) -> Vec<(SessionKey, String)> {
+        let tabs = self.every_query_tab();
+        let mut found = Vec::new();
+        for key in self.sessions_committing(only, cx) {
+            let tab = tabs.iter().find(|t| t.read(cx).session_key(cx) == Some(key));
+            if only.is_none() && tab.is_some_and(|t| t.read(cx).is_committing_edits(cx)) {
+                continue;
+            }
+            let terminal = self.terminals.iter().map(|(_, t)| t).find(|t| t.read(cx).session_key() == Some(key));
+            let place = match (tab, terminal) {
+                (Some(tab), _) => tab.read(cx).title().to_string(),
+                (None, Some(terminal)) => self.bar_title_of(terminal, cx).to_string(),
+                (None, None) => ConnectionRegistry::global(cx).read(cx).profile(key.connection).map(|p| p.display_name()).unwrap_or_default(),
+            };
+            found.push((key, format!("A commit is still under way, in {place}")));
+        }
+        found
+    }
+
+    /// The user goes on over the COMMITs under way.
+    pub(super) fn let_go_of_commits(&self, only: Option<Uuid>, cx: &mut App) {
+        for key in self.sessions_committing(only, cx) {
+            jnana_query::txn::let_go(key, cx);
+        }
+    }
+
     /// Grid edits not committed: those that ran roll back, those kept after a
     /// rollback aren't written to disk.
     pub(super) fn unapplied_edits(&self, cx: &App) -> Vec<Ends> {
@@ -235,12 +330,17 @@ impl Workspace {
             if !t.has_unapplied_edits(cx) {
                 continue;
             }
+            // Its COMMIT can't be taken back: nothing is said to roll back.
+            if t.is_committing_edits(cx) {
+                ends.push((format!("A commit is still under way, in {}", t.title()), jnana_query::txn::COMMIT_UNDER_WAY));
+                continue;
+            }
             let (ran, kept) = t.uncommitted_changes(cx);
             if kept > 0 {
                 ends.push((format!("{} not run, in {}", changes(kept), t.title()), if kept == 1 { "It is discarded." } else { "They are discarded." }));
             }
             if ran > 0 || kept == 0 {
-                let what = if ran > 0 { format!("{} ran but not committed, in {}", changes(ran), t.title()) } else { format!("Changes not committed, in {}", t.title()) };
+                let what = if ran > 0 { format!("{} ran but {} committed, in {}", changes(ran), if ran == 1 { "isn’t" } else { "aren’t" }, t.title()) } else { format!("Changes not committed, in {}", t.title()) };
                 ends.push((what, if ran == 1 { "It rolls back." } else { "They roll back." }));
             }
         }

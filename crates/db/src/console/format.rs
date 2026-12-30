@@ -184,7 +184,8 @@ impl<'a> Table<'a> {
     pub fn of(rs: &'a ResultSet) -> Self {
         Self {
             headers: rs.columns.iter().map(|c| c.name.clone()).collect(),
-            rows: (0..rs.row_count()).map(|r| rs.row(r).iter().map(|c| c.as_deref()).collect()).collect(),
+            // What is printed: a stand-in in its words.
+            rows: (0..rs.row_count()).map(|r| rs.row(r).iter().map(|c| c.as_deref().map(crate::stand_in_words)).collect()).collect(),
             right: rs.columns.iter().map(|c| c.kind.right_aligned()).collect(),
             kinds: rs.columns.iter().map(|c| c.kind).collect(),
         }
@@ -1177,6 +1178,18 @@ pub(crate) mod tests {
 
     fn fmt(engine: Engine) -> Formatter {
         Formatter { engine, mariadb: true, settings: Settings::new(engine) }
+    }
+
+    /// The terminal prints a stand-in's words, never its mark, as every client.
+    #[test]
+    fn a_stand_in_is_printed_without_its_mark() {
+        let stand_in = crate::not_shown("9000 characters of text");
+        for engine in Engine::ALL {
+            let f = fmt(engine);
+            let r = rs(&[("doc", "text")], &[&[Some(stand_in.as_str())]]);
+            let out = f.format(&result("SELECT …", Outcome::Rows(r), 1), false);
+            assert!(out.contains("<not shown") && !out.contains(crate::STAND_IN), "{engine:?}: {out}");
+        }
     }
 
     #[test]

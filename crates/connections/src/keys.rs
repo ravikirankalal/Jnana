@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(shop.out(cx), Known::NotAsked, "after DDL");
         shop.read_it(cx);
 
-        let snap = |rev, link| SessionEvent::State(SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] });
+        let snap = |rev, link| SessionEvent::State(SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![], ended: None });
         for (rev, link) in [(1, Link::Lost), (2, Link::Connected)] {
             cx.update(|cx| shop.registry.update(cx, |r, cx| r.push_session_events(shop.id, vec![snap(rev, link)], cx)));
             cx.run_until_parked();

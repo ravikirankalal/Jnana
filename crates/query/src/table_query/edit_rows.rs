@@ -258,10 +258,8 @@ impl ResultsControls {
         self.edits.told = (unkeyed > 0).then_some(Told::Unkeyed(unkeyed));
         self.edits.journal.push(changes, keyed);
         grid.update(cx, |t, cx| {
-            let delegate = t.delegate_mut();
-            delegate.clear_picked();
-            delegate.drop_new_rows(|id| !drafts.contains(&id));
-            cx.notify();
+            t.delegate_mut().clear_picked();
+            ResultsGrid::drop_new_shown(t, |id| !drafts.contains(&id), cx);
         });
         self.drive(cx);
         self.settled(cx);
@@ -294,9 +292,6 @@ impl ResultsControls {
     pub(super) fn drop_unjournaled_rows(&mut self, cx: &mut Context<Self>) {
         let Some(grid) = self.edits.grid.clone().or_else(|| self.grid()) else { return };
         let journal = &self.edits.journal;
-        grid.update(cx, |t, cx| {
-            t.delegate_mut().drop_new_rows(|id| journal.has_insert(id));
-            cx.notify();
-        });
+        grid.update(cx, |t, cx| ResultsGrid::drop_new_shown(t, |id| journal.has_insert(id), cx));
     }
 }

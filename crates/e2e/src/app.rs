@@ -4,6 +4,7 @@
 //! Not here: what is asked and why (`ctx.rs`, `scenarios.rs`).
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -35,7 +36,19 @@ impl std::fmt::Display for CallError {
     }
 }
 
+/// A start as a new user's: discovery on, nothing of this process's
+/// environment but the display, and only the made-up HOME to read.
+#[derive(Clone)]
+pub struct FirstUse {
+    /// The app's whole PATH.
+    pub path: String,
+    /// Points `docker` at another computer, so this one's containers are
+    /// never listed (PATH alone doesn't keep the system's client out).
+    pub docker_elsewhere: bool,
+}
+
 pub struct App {
+    first_use: Option<FirstUse>,
     child: Child,
     reader: BufReader<UnixStream>,
     writer: UnixStream,
@@ -48,22 +61,58 @@ pub struct App {
 }
 
 impl App {
-    /// Starts `bin` with everything it keeps under `dir`.
+    /// Starts `bin` with everything it keeps under `dir`; it never looks for
+    /// databases.
     pub fn start(bin: &Path, dir: &Path) -> anyhow::Result<Self> {
-        let (config, home) = (dir.join("c"), dir.join("h"));
+        Self::start_as(bin, dir, None)
+    }
+
+    /// Starts `bin` as a new user would, looking for databases in the HOME
+    /// made under `dir` (`dir`/h) and nowhere of this user's.
+    pub fn start_first_use(bin: &Path, dir: &Path, first_use: FirstUse) -> anyhow::Result<Self> {
+        Self::start_as(bin, dir, Some(first_use))
+    }
+
+    fn start_as(bin: &Path, dir: &Path, first_use: Option<FirstUse>) -> anyhow::Result<Self> {
+        let (config, home, runtime) = (dir.join("c"), dir.join("h"), dir.join("r"));
         std::fs::create_dir_all(&config)?;
         std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&runtime)?;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700))?;
         let log = dir.join("app.log");
         let out = std::fs::File::create(&log)?;
         let mut command = Command::new(bin);
+        match &first_use {
+            Some(first) => {
+                made_up_home(&home)?;
+                command.env_clear();
+                for (name, value) in std::env::vars_os() {
+                    if name.to_str().is_some_and(needed_to_draw) {
+                        command.env(name, value);
+                    }
+                }
+                command.env("PATH", &first.path).env("CONTAINER_HOST", "tcp://192.0.2.1:1");
+                if first.docker_elsewhere {
+                    command.env("DOCKER_HOST", "tcp://192.0.2.1:2375");
+                }
+            }
+            None => {
+                command.env("JNANA_NO_DISCOVERY", "1");
+            }
+        }
+        // A Wayland display is named within the real runtime folder.
+        if let (Some(display), Some(real)) = (std::env::var_os("WAYLAND_DISPLAY"), std::env::var_os("XDG_RUNTIME_DIR")) {
+            command.env("WAYLAND_DISPLAY", Path::new(&real).join(display));
+        }
         command
             .env("JNANA_CONFIG_DIR", &config)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_STATE_HOME", home.join(".local/state"))
+            .env("XDG_RUNTIME_DIR", &runtime)
             .env("JNANA_NO_KEYCHAIN", "1")
-            .env("JNANA_NO_DISCOVERY", "1")
             .env("JNANA_AUTOMATION", "1")
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
@@ -85,7 +134,7 @@ impl App {
             std::thread::sleep(POLL);
         };
         let writer = stream.try_clone()?;
-        let mut app = Self { child, reader: BufReader::new(stream), writer, next: 0, log, bin: bin.to_path_buf(), dir: dir.to_path_buf(), broken: false };
+        let mut app = Self { first_use, child, reader: BufReader::new(stream), writer, next: 0, log, bin: bin.to_path_buf(), dir: dir.to_path_buf(), broken: false };
         // The window is up once it answers.
         loop {
             match app.call("app_state", json!({}), Duration::from_secs(10)) {
@@ -163,7 +212,7 @@ impl App {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        *self = Self::start(&self.bin.clone(), &self.dir.clone())?;
+        *self = Self::start_as(&self.bin.clone(), &self.dir.clone(), self.first_use.clone())?;
         Ok(ended)
     }
 
@@ -186,6 +235,24 @@ impl Drop for App {
             let _ = self.child.wait();
         }
     }
+}
+
+/// The variables a first use keeps from this process: what the window needs
+/// to draw, and the language. Nothing that names a file or folder of the
+/// user's databases.
+fn needed_to_draw(name: &str) -> bool {
+    const NAMES: [&str; 8] = ["DISPLAY", "XAUTHORITY", "TMPDIR", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "RUST_BACKTRACE", "RUST_LOG"];
+    NAMES.contains(&name) || ["VK_", "WGPU_", "LIBGL_", "MESA_", "GALLIUM_"].iter().any(|p| name.starts_with(p))
+}
+
+/// Refuses a HOME that isn't one made for the run: a first-use start reads
+/// everything under it.
+fn made_up_home(home: &Path) -> anyhow::Result<()> {
+    let made = home.canonicalize()?;
+    let temp = std::env::temp_dir().canonicalize()?;
+    let real = std::env::var_os("HOME").and_then(|h| Path::new(&h).canonicalize().ok());
+    anyhow::ensure!(made.starts_with(&temp) && real.is_none_or(|r| r != made), "{} is not a made-up home: not started", made.display());
+    Ok(())
 }
 
 fn tail(path: &Path, lines: usize) -> String {

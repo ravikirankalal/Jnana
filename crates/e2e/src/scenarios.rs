@@ -46,8 +46,23 @@ pub fn open_table(ctx: &mut Ctx, table: &str, rows: usize) -> Step<Value> {
     let opened = ctx.call("explorer_open", json!({ "connection": id, "schema": schema, "table": table }))?;
     let query = opened["query"].clone();
     expect(!query.is_null(), "a table tab", &opened)?;
+    // A tab still open, or kept over a restart, comes with the filter and sort
+    // left on it, by design: taken off as its "Clear all" does.
+    ctx.wait("the table loaded", "query_read", json!({ "query": query, "rows": 1 }), |v| v["running"] == false && !v["grid"].is_null())?;
+    ctx.call("grid_action", json!({ "query": query, "action": "clear", "rows": 1 }))?;
     ctx.wait("its rows", "query_read", json!({ "query": query, "rows": 1000 }), |v| v["running"] == false && v["grid"]["row_count"] == rows)?;
     Ok(query)
+}
+
+/// Waits, as a person would, until the table's rows can be edited: Edit is off
+/// while that is being checked.
+pub fn editable(ctx: &mut Ctx, query: &Value) -> Step {
+    let started = Instant::now();
+    ctx.wait("Edit to be available", "query_read", json!({ "query": query, "rows": 1 }), |v| v["edit"]["availability"] == "enabled" || v["edit"]["on"] == true)?;
+    if started.elapsed() > Duration::from_secs(2) {
+        ctx.note(format!("Edit was available only after {:.1} s", started.elapsed().as_secs_f64()));
+    }
+    Ok(())
 }
 
 /// Closes the connection as ⌘K's "Close connection" does, answering its
@@ -169,7 +184,11 @@ fn types(ctx: &mut Ctx) -> Step {
     let copied = ctx.call("grid_action", json!({ "action": "copy", "format": "tsv" }))?;
     let text = copied["text"].as_str().unwrap_or_default();
     let missing: Vec<&str> = cases.iter().filter(|c| c.shows.is_some_and(|words| !text.contains(words) && !text.contains(&words.replace('"', "\"\"")))).map(|c| c.column).collect();
-    expect(missing.is_empty() && copied["values_not_shown"].is_null(), "each value in the copied text", format!("missing {missing:?}; {}", copied["values_not_shown"]))
+    // MySQL and MariaDB round FLOAT columns as they print them, and the copy
+    // says so; any other note is a value left out.
+    let note = copied["values_not_shown"].as_str().unwrap_or_default();
+    let rounded = ctx.dialect.engine == jnana_db::Engine::MySql && note == jnana_db::FLOAT_ROUNDED;
+    expect(missing.is_empty() && (note.is_empty() || rounded), "each value in the copied text", format!("missing {missing:?}; {note}"))
 }
 
 fn values(ctx: &mut Ctx) -> Step {
@@ -202,7 +221,12 @@ fn error(ctx: &mut Ctx) -> Step {
     let failed_output = read["outputs"].as_array().is_some_and(|o| o.iter().any(|r| r["body"] == "error"));
     expect(failed_output && messages.contains("jnana_no_such_column"), "an error naming the column", &read["messages"])?;
     ctx.picture("error");
-    ctx.gap("error position: query_read gives no position or marked range, so where the editor points can't be checked");
+    // MySQL's protocol gives no position, and Oracle's driver drops it.
+    if ctx.dialect.engine == jnana_db::Engine::Postgres {
+        ctx.step("the error says where it is")?;
+        let at = read["outputs"].as_array().into_iter().flatten().find(|r| r["body"] == "error").map_or(Value::Null, |r| r["error_at"].clone());
+        expect(at["line"] == 2 && at["col"] == 3, "line 2, column 3", &at)?;
+    }
     Ok(())
 }
 
@@ -255,12 +279,24 @@ fn table(ctx: &mut Ctx) -> Step {
     ctx.step("sort by id, descending")?;
     ctx.call("grid_action", json!({ "query": query, "action": "sort", "column": 0, "desc": true }))?;
     ctx.wait("250 first", "query_read", read.clone(), |v| v["running"] == false && v["grid"]["rows"][0]["cells"][0] == "250")?;
+    ctx.step("find in results")?;
+    // "row 24" and "row 240" to "row 249".
+    let found = ctx.call("grid_action", json!({ "query": query, "action": "find", "text": "row 24" }))?;
+    let label = found["find"]["label"].as_str().unwrap_or_default();
+    expect(label.ends_with("11"), "11 matches", &found["find"])?;
+    ctx.call("press", json!({ "keys": "escape" }))?;
     ctx.step("filter by name")?;
     ctx.call("grid_action", json!({ "query": query, "action": "filter", "column": 1, "value": "row 7" }))?;
     let filtered = ctx.wait("one row", "query_read", read, |v| v["running"] == false && v["grid"]["row_count"] == 1)?;
     expect(cell(&filtered, 0, 0) == "7", "row 7", &filtered["grid"]["rows"])?;
     ctx.picture("table-filtered");
-    ctx.gap("find in results: ⌘F can be pressed, but query_read gives no matches or position");
-    ctx.gap("load more: no grid_action loads the next rows, and a click needs the accessibility tree");
+    ctx.step("load more of a long result")?;
+    let long = run_in_tab(ctx, &format!("SELECT a.id AS one, b.id AS two FROM {table} a, {table} b"), "statement")?;
+    ran_clean(&long)?;
+    expect(long["grid"]["truncated"] == true, "a result cut at the row limit", &long["grid"]["row_count"])?;
+    let before = long["grid"]["fetched_rows"].as_u64().unwrap_or(0);
+    let more = ctx.call("grid_action", json!({ "query": long["query"], "action": "load_more", "rows": 1 }))?;
+    let after = more["grid"]["fetched_rows"].as_u64().unwrap_or(0);
+    expect(after > before, &format!("more than {before} rows"), after)?;
     Ok(())
 }

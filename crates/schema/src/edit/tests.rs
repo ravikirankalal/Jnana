@@ -497,7 +497,7 @@ fn a_type_postgres_wont_convert_is_said_beforehand(cx: &mut TestAppContext) {
         .map(|n| format!("edit-schema-plan-warns-0-{n}"))
         .filter_map(|id| p.there(&id).then(|| p.said(&id)))
         .collect();
-    let words = "PostgreSQL can't turn text into integer by itself; it needs a USING, which can be run in a terminal.";
+    let words = "PostgreSQL can’t turn text into integer by itself; it needs a USING, which can be run in a terminal.";
     assert!(warnings.iter().any(|said| said == words), "the statement warns {warnings:?}");
 }
 
@@ -613,7 +613,7 @@ fn types_are_grouped_by_fit_for_a_column_with_values_only(cx: &mut TestAppContex
     p.double_click(&cell(1, 2));
     let groups = p.headings();
     assert_eq!(groups.first().map(String::as_str), Some("Every value fits"), "{groups:?}");
-    assert!(groups.iter().any(|group| group == "Can't be converted as it is"), "{groups:?}");
+    assert!(groups.iter().any(|group| group == "Can’t be converted as it is"), "{groups:?}");
     p.press("escape");
     p.press("escape");
     p.double_click(&cell(2, 1));

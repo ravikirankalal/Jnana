@@ -46,15 +46,13 @@ async fn rights(m: &OraMeta, user: &str, schema: &str, table: Option<&str>, trac
     if schema == user || holds(m, "ALTER ANY TABLE", tracer).await? {
         return Ok(Rights::Allowed);
     }
-    let (s, t) = (q(schema), q(table));
     let granted = m
-        .meta_query(
-            &format!(
-                "SELECT 1 FROM all_tab_privs WHERE table_schema = {s} AND table_name = {t} AND privilege = 'ALTER'
+        .meta_query_with(
+            "SELECT 1 FROM all_tab_privs WHERE table_schema = :1 AND table_name = :2 AND privilege = 'ALTER'
 AND (grantee IN (USER, 'PUBLIC') OR grantee IN (SELECT role FROM session_roles))
-UNION ALL SELECT 1 FROM role_tab_privs WHERE owner = {s} AND table_name = {t} AND privilege = 'ALTER'
-AND role IN (SELECT role FROM session_roles)"
-            ),
+UNION ALL SELECT 1 FROM role_tab_privs WHERE owner = :3 AND table_name = :4 AND privilege = 'ALTER'
+AND role IN (SELECT role FROM session_roles)",
+            &[schema, table, schema, table],
             tracer,
         )
         .await?;
@@ -68,14 +66,13 @@ async fn limits(m: &OraMeta, user: &str, schema: &str, tracer: &Tracer) -> Resul
     // A foreign key needs REFERENCES granted to the table's owner himself
     // (never through a role); only one's own grants can be read for sure.
     if schema == user {
+        // Set differences: each side is read once, not once for every table.
         limits.no_references = m
             .meta_query(
                 "SELECT t.owner, t.table_name FROM all_tables t JOIN all_users u ON u.username = t.owner
 WHERE u.oracle_maintained = 'N' AND t.owner <> USER
-  AND NOT EXISTS (SELECT 1 FROM all_tab_privs p WHERE p.table_schema = t.owner AND p.table_name = t.table_name
-                  AND p.privilege = 'REFERENCES' AND p.grantee IN (USER, 'PUBLIC'))
-  AND NOT EXISTS (SELECT 1 FROM all_col_privs c WHERE c.table_schema = t.owner AND c.table_name = t.table_name
-                  AND c.privilege = 'REFERENCES' AND c.grantee IN (USER, 'PUBLIC'))",
+MINUS SELECT table_schema, table_name FROM all_tab_privs WHERE privilege = 'REFERENCES' AND grantee IN (USER, 'PUBLIC')
+MINUS SELECT table_schema, table_name FROM all_col_privs WHERE privilege = 'REFERENCES' AND grantee IN (USER, 'PUBLIC')",
                 tracer,
             )
             .await?
@@ -121,17 +118,19 @@ pub(crate) async fn read(
     };
     let Some(name) = name else { return Ok(table) };
     table.name = name.to_string();
-    let (s, t) = (q(schema), q(name));
+    // Bound, never quoted in: one parsed cursor serves every table (a hard
+    // parse of a dictionary query costs far more than running it).
+    let of = [schema, name];
     let major = oracle_major(version);
     let rel = m
-        .meta_query(&format!("SELECT num_rows, read_only FROM all_tables WHERE owner = {s} AND table_name = {t}"), tracer)
+        .meta_query_with("SELECT num_rows, read_only FROM all_tables WHERE owner = :1 AND table_name = :2", &of, tracer)
         .await?;
     let Some(rel) = rel.into_iter().next() else { anyhow::bail!("{schema}.{name} no longer exists") };
     table.row_estimate = number(&rel, 0);
     table.limits.read_only_table = cell(&rel, 1) == "YES";
     if schema == user {
         let size = m
-            .meta_query(&format!("SELECT SUM(bytes) FROM user_segments WHERE segment_name = {t} AND segment_type LIKE 'TABLE%'"), tracer)
+            .meta_query_with("SELECT SUM(bytes) FROM user_segments WHERE segment_name = :1 AND segment_type LIKE 'TABLE%'", &[name], tracer)
             .await
             .unwrap_or_default();
         table.size_bytes = size.first().and_then(|r| number(r, 0));
@@ -142,26 +141,36 @@ pub(crate) async fn read(
     let on_null = if major >= 12 { "c.default_on_null" } else { "NULL" };
     let default = if major >= 23 { "c.data_default_vc" } else { "NULL" };
     let columns = m
-        .meta_query(
+        .meta_query_with(
             &format!(
                 "SELECT c.column_name, c.data_type, c.char_length, c.char_used, c.data_length, c.data_precision, c.data_scale,
-       c.nullable, {default}, c.default_length, {identity}, c.virtual_column, c.hidden_column, {on_null}, m.comments, c.data_type_owner
+       c.nullable, {default}, c.default_length, {identity}, c.virtual_column, c.hidden_column, {on_null}, c.data_type_owner
 FROM all_tab_cols c
-LEFT JOIN all_col_comments m ON m.owner = c.owner AND m.table_name = c.table_name AND m.column_name = c.column_name
-WHERE c.owner = {s} AND c.table_name = {t} AND c.user_generated = 'YES'
+WHERE c.owner = :1 AND c.table_name = :2 AND c.user_generated = 'YES'
 ORDER BY c.column_id, c.internal_column_id"
             ),
+            &of,
             tracer,
         )
         .await?;
+    // Apart from the columns: joined, the two views are read far more slowly.
+    let comments: HashMap<String, String> = m
+        .meta_query_with(
+            "SELECT column_name, comments FROM all_col_comments WHERE owner = :1 AND table_name = :2 AND comments IS NOT NULL",
+            &of,
+            tracer,
+        )
+        .await?
+        .iter()
+        .map(|r| (cell(r, 0), cell(r, 1)))
+        .collect();
     // Before 23ai a default is only in the LONG column.
     let mut defaults: HashMap<String, String> = HashMap::new();
     if major < 23 && columns.iter().any(|r| number(r, 9).is_some_and(|n| n > 0)) {
         for r in m
-            .meta_query(
-                &format!(
-                    "SELECT column_name, data_default FROM all_tab_columns WHERE owner = {s} AND table_name = {t} AND default_length > 0"
-                ),
+            .meta_query_with(
+                "SELECT column_name, data_default FROM all_tab_columns WHERE owner = :1 AND table_name = :2 AND default_length > 0",
+                &of,
                 tracer,
             )
             .await?
@@ -170,8 +179,9 @@ ORDER BY c.column_id, c.internal_column_id"
         }
     }
     let generations: HashMap<String, String> = if major >= 12 {
-        m.meta_query(
-            &format!("SELECT column_name, generation_type FROM all_tab_identity_cols WHERE owner = {s} AND table_name = {t}"),
+        m.meta_query_with(
+            "SELECT column_name, generation_type FROM all_tab_identity_cols WHERE owner = :1 AND table_name = :2",
+            &of,
             tracer,
         )
         .await?
@@ -204,13 +214,13 @@ ORDER BY c.column_id, c.internal_column_id"
             let mut type_sql =
                 column_type(&cell(r, 1), number(r, 2), cell(r, 3) == "C", number(r, 4), number(r, 5), number(r, 6));
             // An object type of another schema is named with it.
-            if let Some(owner) = opt(r, 15).filter(|o| o != schema && o != "SYS" && o != "PUBLIC") {
+            if let Some(owner) = opt(r, 14).filter(|o| o != schema && o != "SYS" && o != "PUBLIC") {
                 type_sql = format!("{owner}.{type_sql}");
             }
             SchemaColumn {
                 default: if identity.is_some() || generated { None } else { default },
                 nullable: cell(r, 7) == "Y",
-                comment: opt(r, 14),
+                comment: comments.get(&column).cloned(),
                 name: column,
                 type_sql,
                 identity,
@@ -224,19 +234,37 @@ ORDER BY c.column_id, c.internal_column_id"
     // SEARCH_CONDITION_VC is 12.2+.
     let constraints_sql = |condition: &str| {
         format!(
-            "SELECT c.constraint_name, c.constraint_type, cc.column_name, c.delete_rule, rc.owner, rc.table_name, rc.column_name,
-       {condition}, c.status, c.validated, c.deferrable, c.generated
+            "SELECT c.constraint_name, c.constraint_type, cc.column_name, c.delete_rule, c.r_owner, c.r_constraint_name,
+       c.index_name, {condition}, c.status, c.validated, c.deferrable
 FROM all_constraints c
 LEFT JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name
-LEFT JOIN all_cons_columns rc ON rc.owner = c.r_owner AND rc.constraint_name = c.r_constraint_name AND rc.position = cc.position
-WHERE c.owner = {s} AND c.table_name = {t} AND c.constraint_type IN ('P', 'U', 'R', 'C')
+WHERE c.owner = :1 AND c.table_name = :2 AND c.constraint_type IN ('P', 'U', 'R', 'C')
 ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name, cc.position"
         )
     };
-    let constraints = match m.meta_query(&constraints_sql("c.search_condition_vc"), tracer).await {
+    let constraints = match m.meta_query_with(&constraints_sql("c.search_condition_vc"), &of, tracer).await {
         Ok(rows) => rows,
-        Err(_) => m.meta_query(&constraints_sql("NULL"), tracer).await?,
+        Err(_) => m.meta_query_with(&constraints_sql("NULL"), &of, tracer).await?,
     };
+    // What foreign keys reference, read only when there is one: (owner,
+    // constraint) -> (table, columns).
+    let mut referenced: HashMap<(String, String), (String, Vec<String>)> = HashMap::new();
+    if constraints.iter().any(|r| cell(r, 1) == "R") {
+        for r in m
+            .meta_query_with(
+                "SELECT rc.owner, rc.constraint_name, rc.table_name, rc.column_name FROM all_cons_columns rc
+WHERE (rc.owner, rc.constraint_name) IN (SELECT c.r_owner, c.r_constraint_name FROM all_constraints c
+  WHERE c.owner = :1 AND c.table_name = :2 AND c.constraint_type = 'R')
+ORDER BY rc.owner, rc.constraint_name, rc.position",
+                &of,
+                tracer,
+            )
+            .await?
+        {
+            let entry = referenced.entry((cell(&r, 0), cell(&r, 1))).or_insert_with(|| (cell(&r, 2), Vec::new()));
+            entry.1.push(cell(&r, 3));
+        }
+    }
     let mut keys: Vec<SchemaKey> = Vec::new();
     for r in &constraints {
         let (constraint, kind_text, condition) = (cell(r, 0), cell(r, 1), cell(r, 7));
@@ -248,17 +276,20 @@ ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name
             let kind = match kind_text.as_str() {
                 "P" => KeyKind::Primary,
                 "U" => KeyKind::Unique,
-                "R" => KeyKind::Foreign(ForeignRef {
-                    schema: cell(r, 4),
-                    table: cell(r, 5),
-                    columns: Vec::new(),
-                    on_delete: match cell(r, 3).as_str() {
-                        "CASCADE" => OnDelete::Cascade,
-                        "SET NULL" => OnDelete::SetNull,
-                        _ => OnDelete::NoAction,
-                    },
-                    on_update: OnDelete::NoAction,
-                }),
+                "R" => {
+                    let (of_table, columns) = referenced.get(&(cell(r, 4), cell(r, 5))).cloned().unwrap_or_default();
+                    KeyKind::Foreign(ForeignRef {
+                        schema: cell(r, 4),
+                        table: of_table,
+                        columns,
+                        on_delete: match cell(r, 3).as_str() {
+                            "CASCADE" => OnDelete::Cascade,
+                            "SET NULL" => OnDelete::SetNull,
+                            _ => OnDelete::NoAction,
+                        },
+                        on_update: OnDelete::NoAction,
+                    })
+                }
                 _ => KeyKind::Check(condition.trim().to_string()),
             };
             let odd = cell(r, 8) != "ENABLED" || cell(r, 9) != "VALIDATED" || cell(r, 10) == "DEFERRABLE";
@@ -269,35 +300,32 @@ ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name
         if let Some(column) = opt(r, 2) {
             key.columns.push(KeyColumn { name: column, descending: false });
         }
-        if let (KeyKind::Foreign(f), Some(column)) = (&mut key.kind, opt(r, 6)) {
-            f.columns.push(column);
-        }
     }
 
-    // Indexes that back no constraint.
-    let indexes = m
-        .meta_query(
-            &format!(
-                "SELECT i.index_name, i.uniqueness, i.index_type, ic.column_name, ic.descend, ic.column_position, i.owner
+    // Indexes that back no constraint: those that do are named by the
+    // constraints just read.
+    let backing: std::collections::HashSet<String> =
+        constraints.iter().filter(|r| matches!(cell(r, 1).as_str(), "P" | "U")).filter_map(|r| opt(r, 6)).collect();
+    let mut indexes = m
+        .meta_query_with(
+            "SELECT i.index_name, i.uniqueness, i.index_type, ic.column_name, ic.descend, ic.column_position, i.owner
 FROM all_indexes i
 JOIN all_ind_columns ic ON ic.index_owner = i.owner AND ic.index_name = i.index_name AND ic.table_name = i.table_name
-WHERE i.table_owner = {s} AND i.table_name = {t} AND i.index_type <> 'LOB'
-  AND NOT EXISTS (SELECT 1 FROM all_constraints c WHERE c.owner = i.table_owner AND c.table_name = i.table_name
-                  AND c.index_name = i.index_name AND c.constraint_type IN ('P', 'U'))
-ORDER BY i.index_name, ic.column_position"
-            ),
+WHERE i.table_owner = :1 AND i.table_name = :2 AND i.index_type <> 'LOB'
+ORDER BY i.index_name, ic.column_position",
+            &of,
             tracer,
         )
         .await?;
+    indexes.retain(|r| !backing.contains(&cell(r, 0)));
     // A DESC column is stored as the expression `"COL"` of a function-based index.
     let mut expressions: HashMap<(String, String), String> = HashMap::new();
     if indexes.iter().any(|r| cell(r, 2).starts_with("FUNCTION-BASED")) {
         for r in m
-            .meta_query(
-                &format!(
-                    "SELECT index_name, column_position, column_expression FROM all_ind_expressions
-WHERE table_owner = {s} AND table_name = {t}"
-                ),
+            .meta_query_with(
+                "SELECT index_name, column_position, column_expression FROM all_ind_expressions
+WHERE table_owner = :1 AND table_name = :2",
+                &of,
                 tracer,
             )
             .await?

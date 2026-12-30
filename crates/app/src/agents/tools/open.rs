@@ -42,6 +42,14 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // 14i: one agent per connection.
     cx.update(|cx| crate::agents::check_hold(client, profile.id, cx))?;
+    // Its password, or a secret its SSH host refused, is the person's to
+    // give: nothing is opened, sent or asked for an agent.
+    if cx.update(|cx| jnana_connections::password_prompt::waits_for_the_user(profile.id, cx)) {
+        return Err(crate::agents::asks::needs_error(
+            "password",
+            format!("{} waits for the user: they connect it in Jnana. Nothing was sent.", profile.name),
+        ));
+    }
     // How long to wait for the connection to open.
     let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
     // The terminal's session opens with the agent's access as it is now.
@@ -335,6 +343,15 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
     } else if !linked(t)
         && !waiting
         && let Some(e) = t.open_error()
+        && e.contains("Connect again once they have answered.")
+    {
+        // The SSH tunnel asks the user: nothing an agent can answer.
+        answer["status"] = json!("waiting_for_user");
+        let question = jnana_db::ssh_waiting().into_iter().find(|w| w.profile == t.connection());
+        answer["message"] = json!(question.map_or_else(|| e.to_string(), |w| w.question.told()));
+    } else if !linked(t)
+        && !waiting
+        && let Some(e) = t.open_error()
     {
         // QA run 24: a connect that failed read as an ordinary answer
         // (connected false), while its step and the code run counted it
@@ -357,5 +374,6 @@ pub(super) fn stopped_by_user_answer(answer: &mut Value, line: Option<&str>) {
     answer["cancelled_by"] = json!("user");
     answer["error"] = Value::Null;
     answer["message"] = json!(line.unwrap_or("The user pressed Esc before the terminal connected. Nothing was sent."));
-    answer["next"] = json!("The user stopped this open. Don't open it again on your own; ask the user, or wait for them to press Retry.");
+    let button = if line.is_some_and(|l| l.starts_with("Stopped: you cancelled")) { "Connect" } else { "Try again" };
+    answer["next"] = json!(format!("The user stopped this open. Don't open it again on your own; ask the user, or wait for them to press {button}."));
 }

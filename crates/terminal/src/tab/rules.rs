@@ -212,14 +212,17 @@ pub fn no_terminator_text(engine: Engine) -> String {
         Engine::Oracle => "add ; at the end, or a line holding only / after a PL/SQL block",
         Engine::Postgres | Engine::MySql => "add ; at the end",
     };
-    format!("No terminator: the last statement didn't run and nothing was kept; {end}.")
+    format!("No terminator: the last statement didn’t run and nothing was kept; {end}.")
 }
 
 /// The gate's line for a statement that commits by itself: db's question
 /// while a transaction is open (it would commit those writes first), else
 /// that it can't be rolled back.
 pub(super) fn implicit_commit_text(verb: &str, name: &str, open: Option<(usize, bool)>) -> String {
-    jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| format!("{verb} commits at once on {name}; it can't be rolled back."))
+    jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| {
+        let takes = if jnana_db::gate::leaves_transaction_open(verb) { "takes effect" } else { "commits" };
+        format!("{verb} {takes} at once on {name}; it can’t be rolled back.")
+    })
 }
 
 pub(super) fn is_truncate(verb: &str) -> bool {
@@ -233,7 +236,7 @@ pub(super) fn unbounded_text(verb: &str, table: Option<&str>, engine: Engine) ->
     if is_truncate(verb) {
         let undo = match engine {
             Engine::Postgres => "It can be undone until COMMIT.",
-            Engine::MySql | Engine::Oracle => "It can't be rolled back.",
+            Engine::MySql | Engine::Oracle => "It can’t be rolled back.",
         };
         format!("TRUNCATE empties {table}: every row goes. {undo}")
     } else {
@@ -247,17 +250,21 @@ pub(super) fn unbounded_text(verb: &str, table: Option<&str>, engine: Engine) ->
 pub(super) fn connect_timeout_text(name: &str, waiting: bool, after: Duration) -> String {
     let s = after.as_secs();
     if waiting {
-        format!("{name} didn't connect within {s} s. Focus the prompt or run again to retry.")
+        format!("{name} didn’t connect within {s} s. To try again, focus the prompt or run it again.")
     } else {
-        format!("the terminal's own connection to {name} didn't open within {s} s (no answer from the server). Focus the prompt or run again to retry.")
+        format!("the terminal’s own connection to {name} didn’t open within {s} s (no answer from the server). To try again, focus the prompt or run it again.")
     }
 }
+
+/// How [`not_connected_text`] starts: what tells a block stopped before its
+/// statement was sent from one that ran.
+pub const NOT_CONNECTED_STARTS: &str = "Not run: the terminal’s connection";
 
 /// A run stopped while the terminal's connection hadn't opened: what it
 /// says above "Cancelled." (`failed`: why the connect failed, if it did).
 pub(super) fn not_connected_text(name: &str, failed: Option<&str>) -> String {
     match failed {
-        Some(why) => format!("Not run: the terminal's connection to {name} didn't open: {why}"),
-        None => format!("Not run: the terminal's connection to {name} hadn't opened yet."),
+        Some(why) => format!("{NOT_CONNECTED_STARTS} to {name} didn’t open: {why}"),
+        None => format!("{NOT_CONNECTED_STARTS} to {name} hadn’t opened yet."),
     }
 }

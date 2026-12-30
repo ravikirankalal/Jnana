@@ -18,7 +18,7 @@ pub(super) fn before_running(engine: Engine, version: &str, all_or_nothing: bool
     if all_or_nothing {
         return Some(ALL_OR_NOTHING.into());
     }
-    (statements > 1).then(|| format!("{} can't undo a statement that has run. If one fails, those before it stay.", server_name(engine, version)))
+    (statements > 1).then(|| format!("{} can’t undo a statement that has run. If one fails, those before it stay.", server_name(engine, version)))
 }
 
 pub(super) fn server_name(engine: Engine, version: &str) -> &'static str {
@@ -90,6 +90,8 @@ fn zero_of(type_sql: &str) -> &'static str {
         "0000-00-00"
     } else if is(&["char", "varchar", "text", "tinytext", "mediumtext", "longtext"]) {
         "''"
+    } else if is(&["enum"]) {
+        "its first value"
     } else {
         "0, '' or a zero date"
     }
@@ -192,7 +194,7 @@ pub(super) fn effect(effect: &Effect, plan: &AlterPlan) -> (Tone, String) {
         Effect::DeletesValues { rows, .. } => {
             let rows = rows.map(|rows| format!(" in about {} rows", number(rows))).unwrap_or_default();
             let after = if all_or_nothing { "After COMMIT they" } else { "They" };
-            (Tone::Danger, format!("Deletes its values{rows}. {after} can't be brought back."))
+            (Tone::Danger, format!("Deletes its values{rows}. {after} can’t be brought back."))
         }
         Effect::RewritesTable { size_bytes } => {
             let size = size_bytes.map(|bytes| format!(" ({})", size(bytes))).unwrap_or_default();
@@ -206,13 +208,13 @@ pub(super) fn effect(effect: &Effect, plan: &AlterPlan) -> (Tone, String) {
         Effect::ReadsTable { .. } => (Tone::Warning, "Reads the whole table; writes wait meanwhile".into()),
         Effect::WillBeRefused { kind, name, .. } => (Tone::Danger, format!("Will be refused: the {} {name} uses it.", dependent(*kind))),
         Effect::WontConvert { from, to, .. } => {
-            (Tone::Danger, format!("PostgreSQL can't turn {from} into {to} by itself; it needs a USING, which can be run in a terminal."))
+            (Tone::Danger, format!("PostgreSQL can’t turn {from} into {to} by itself; it needs a USING, which can be run in a terminal."))
         }
         Effect::BlocksWrites => (Tone::Warning, "Writes to the table wait until it is built".into()),
     }
 }
 
-pub(super) const PRIMARY_GOES: &str = "The primary key goes with it. Without one, rows of this table can't be edited in Jnana.";
+pub(super) const PRIMARY_GOES: &str = "The primary key goes with it. Without one, rows of this table can’t be edited in Jnana.";
 
 pub(super) fn refused_drop(tables: &[String]) -> String {
     let points = if tables.len() == 1 { "points" } else { "point" };
@@ -229,7 +231,7 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
         (CheckAnswer::Count(0), _) => None,
         (CheckAnswer::Names(names), _) if names.is_empty() => None,
         (CheckAnswer::TooSlow, what) => Some(format!("Not checked: {}. The table is large.", unchecked(what))),
-        (CheckAnswer::Failed(why), _) => Some(format!("Couldn't check: {why}")),
+        (CheckAnswer::Failed(why), _) => Some(format!("Couldn’t check: {why}")),
         (CheckAnswer::Count(n), what) => {
             let rows = |one: &str, many: &str| {
                 if *n == 1 { format!("1 row {one}") } else { format!("{} rows {many}", number(*n as i64)) }
@@ -249,13 +251,30 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                     "{} a value in {column}. Oracle changes {from} to {to} only while the column is empty.",
                     rows("has", "have")
                 ),
+                CheckWhat::NewNotNull { column, refused: true } if engine == Engine::MySql => {
+                    let (table, server) = (&draft.base().name, server_name(engine, &draft.base().version));
+                    let kind = draft.columns().iter().find(|c| c.value.name == *column).map(|c| c.value.type_sql.to_ascii_lowercase());
+                    if kind.is_some_and(|k| k.starts_with("date") || k.starts_with("timestamp")) {
+                        format!(
+                            "{table} has rows, and {server} takes no zero date (NO_ZERO_DATE): give {column} a default, or allow it to be empty first, or this will be refused."
+                        )
+                    } else {
+                        format!(
+                            "{table} has rows, and {server} makes up no geometry: allow {column} to be empty first and fill it, or this will be refused."
+                        )
+                    }
+                }
                 CheckWhat::NewNotNull { column, refused: true } => {
                     format!("{} has rows: give {column} a default, or this will be refused.", draft.base().name)
                 }
                 CheckWhat::NewNotNull { column, refused: false } => {
                     let kind = draft.columns().iter().find(|c| c.value.name == *column).map(|c| c.value.type_sql.as_str());
                     let (table, server) = (&draft.base().name, server_name(engine, &draft.base().version));
-                    let value = kind.map_or("0, '' or a zero date", zero_of);
+                    // MySQL's json is its own type; MariaDB's is text.
+                    let value = match kind {
+                        Some(k) if k.eq_ignore_ascii_case("json") && !server.starts_with("MariaDB") => "JSON null",
+                        kind => kind.map_or("0, '' or a zero date", zero_of),
+                    };
                     format!("{table} has rows: {server} gives them {value} in {column}. Give it a default to choose the value.")
                 }
                 CheckWhat::NewRepeats { columns } => format!("Every row gets the same {}{refused}", columns.join(", ")),
@@ -266,12 +285,12 @@ pub(super) fn check(draft: &Draft, check: &DraftCheck, answer: &CheckAnswer, dro
                 }
                 CheckWhat::Failing { condition } => {
                     let meet = format!("meet {condition}");
-                    format!("{}{refused}", rows(&format!("doesn't {meet}"), &format!("don't {meet}")))
+                    format!("{}{refused}", rows(&format!("doesn’t {meet}"), &format!("don’t {meet}")))
                 }
                 CheckWhat::Orphans { columns, table } => {
                     let (name, columns) = (&draft.base().name, columns.join(", "));
                     let rows = if *n == 1 { format!("1 row of {name} has") } else { format!("{} rows of {name} have", number(*n as i64)) };
-                    format!("{rows} a {columns} that {table} doesn't have.")
+                    format!("{rows} a {columns} that {table} doesn’t have.")
                 }
                 CheckWhat::ViewsUsing { .. } => return None,
             })
@@ -310,8 +329,8 @@ pub(super) fn problem(draft: &Draft, problem: &Problem) -> String {
         ProblemWhat::ColumnCount => "It needs as many columns as it points to.".into(),
         ProblemWhat::NoColumnsInTable => "A table needs at least one column.".into(),
         ProblemWhat::Conflict => self::conflict(conflict).into(),
-        ProblemWhat::IdentityNotAdded => "Oracle can't make an existing column an identity column.".into(),
-        ProblemWhat::TableReadOnly => "The table is read-only: its columns can't be dropped or renamed, nor the table renamed.".into(),
+        ProblemWhat::IdentityNotAdded => "Oracle can’t make an existing column an identity column.".into(),
+        ProblemWhat::TableReadOnly => "The table is read-only: its columns can’t be dropped or renamed, nor the table renamed.".into(),
     }
 }
 

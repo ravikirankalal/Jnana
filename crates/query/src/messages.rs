@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use jnana_db::{InFlight, MoreResult, Refusal, RefuseReason, StreamOutcome, StreamSummary, TxnId, fmt, sql};
+use jnana_db::{ErrorKind, InFlight, MoreResult, Refusal, RefuseReason, StreamOutcome, StreamSummary, TxnId, fmt, sql};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -134,9 +134,10 @@ pub fn for_refusal(r: &Refusal) -> Message {
 }
 
 /// The Messages entry of a statement that was running when the connection
-/// dropped. `in_flight`, once the session said what it was: undone with its
-/// transaction, or unknown. `reconnected`: Jnana opened a fresh session.
-pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option<(usize, u64)>, reconnected: bool) -> Message {
+/// closed. `cut`: what closed it ([`jnana_db::commit_cut_by`]). `in_flight`,
+/// once the session said what it was: undone with its transaction, or
+/// unknown. `reconnected`: Jnana opened a fresh session.
+pub fn for_unknown(stmt: &str, cut: &str, in_flight: Option<&InFlight>, lost_writes: Option<(usize, u64)>, reconnected: bool) -> Message {
     let verb = verb(stmt);
     let since = if reconnected { " Jnana reconnected; nothing has run since." } else { "" };
     let mut m = match in_flight {
@@ -149,15 +150,15 @@ pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option
             };
             let mut m = Message::new(Tone::Muted, format!("Rolled back with transaction {txn}"), None);
             m.detail = Some(Detail {
-                title: "The connection dropped while this statement ran.".into(),
-                body: format!("It ran inside transaction {txn}, which the server rolled back, so it has no effect.{tail}"),
+                title: format!("{cut} while this statement ran."),
+                body: format!("It ran inside transaction {txn}, which the server rolls back, so it has no effect.{tail}"),
             });
             m
         }
         _ if verb == "COMMIT" => {
             let mut m = Message::new(Tone::Unknown, "Outcome unknown", None);
             m.detail = Some(Detail {
-                title: "The connection dropped while COMMIT ran.".into(),
+                title: format!("{cut} while COMMIT ran."),
                 body: "The transaction may or may not be committed. Check the data before you redo any of it.".into(),
             });
             m
@@ -165,7 +166,7 @@ pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option
         _ => {
             let mut m = Message::new(Tone::Unknown, "Outcome unknown", None);
             m.detail = Some(Detail {
-                title: "The connection dropped while this statement ran.".into(),
+                title: format!("{cut} while this statement ran."),
                 body: format!("It may or may not have changed data. Check before you run it again.{since}"),
             });
             m
@@ -187,11 +188,11 @@ pub fn for_lost_commit(txn: TxnId, name: &str, commit: bool, writes: Option<(usi
     };
     let body = match writes {
         Some((n, rows)) if n > 0 => format!(
-            "The server rolled back its {} ({}) when the session was lost. Run them again on the new session if you still need them.",
+            "The session was lost, so the server rolls back its {} ({}). Run them again on the new session if you still need them.",
             plural(n as u64, "write"),
             plural(rows, "row")
         ),
-        _ => "The server rolled it back when the session was lost. Run its statements again on the new session if you still need them.".into(),
+        _ => "The session was lost, so the server rolls it back. Run its statements again on the new session if you still need them.".into(),
     };
     Message::new(Tone::Error, title, Some(body))
 }
@@ -270,6 +271,19 @@ fn rows(n: u64) -> String {
 pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
     let verb = verb(&r.sql);
     let took = fmt::duration(r.elapsed);
+    // Jnana stopped it between two calls: a cancel in its own words, no
+    // failure of the server's.
+    let cancelled = r.more.iter().find_map(|m| match m {
+        MoreResult::Cancelled(e) => Some(e),
+        _ => None,
+    });
+    let cancelled = cancelled.or(match &r.outcome {
+        StreamOutcome::Error(e) if r.error_kind == Some(ErrorKind::Cancelled) => Some(e),
+        _ => None,
+    });
+    if let Some(e) = cancelled {
+        return Message::new(Tone::Info, format!("{verb} cancelled after {took}"), Some(e.clone()));
+    }
     // It failed after its first result.
     let failed_later = r.more.iter().find_map(|m| match m {
         MoreResult::Error(e) => Some(e),
@@ -292,7 +306,7 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
             match m {
                 MoreResult::Rows(rs) => sets.push((rs.row_count(), rs.truncated)),
                 MoreResult::Affected(n) => affected += n,
-                MoreResult::Error(_) => {}
+                MoreResult::Error(_) | MoreResult::Cancelled(_) => {}
             }
         }
         let mut body = Vec::new();
@@ -318,7 +332,8 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
         StreamOutcome::Error(e) => {
             Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())).with_problem(Problem::Failed)
         }
-        StreamOutcome::Unknown(_) => for_unknown(&r.sql, None, None, false),
+        // Without its session nothing says why: the tab's own path does.
+        StreamOutcome::Unknown(_) => for_unknown(&r.sql, jnana_db::commit_cut_by(None), None, None, false),
     }
 }
 
@@ -405,6 +420,19 @@ mod tests {
     }
 
     #[test]
+    fn jnanas_own_cancel_is_told_as_a_cancel_by_its_type() {
+        let said = "Cancelled after 500 rows. The server had nothing running.";
+        let mut r = result("select * from t", StreamOutcome::Error(said.into()));
+        r.error_kind = Some(ErrorKind::Cancelled);
+        let m = for_summary(&r, 1000);
+        assert_eq!((m.tone, m.title.as_str(), m.body.as_deref()), (Tone::Info, "SELECT cancelled after 12.4 ms", Some(said)));
+        // A later result set it stopped at.
+        let mut r = result("begin p; end;", StreamOutcome::Affected(1));
+        r.more = vec![MoreResult::Cancelled(said.into())];
+        assert_eq!(for_summary(&r, 1000).tone, Tone::Info);
+    }
+
+    #[test]
     fn a_statement_with_several_results_says_how_many() {
         let set = |n: usize| MoreResult::Rows(jnana_db::ResultSet { columns: vec![jnana_db::Column::new("id", "int")], cells: vec![Some("1".into()); n], truncated: false });
         let mut call = result("call p()", StreamOutcome::Rows { count: 3, truncated: false });
@@ -465,20 +493,25 @@ mod tests {
         assert_eq!((m.tone, m.title.as_str()), (Tone::Unknown, "Outcome unknown"));
         assert_eq!(m.detail.as_ref().unwrap().title, "The connection dropped while this statement ran.");
         assert!(m.copy_sql);
-        let m = for_unknown("update t set a = 1", None, None, true);
+        let dropped = "The connection dropped";
+        let m = for_unknown("update t set a = 1", dropped, None, None, true);
         assert_eq!(
             m.detail.unwrap().body,
             "It may or may not have changed data. Check before you run it again. Jnana reconnected; nothing has run since."
         );
-        let m = for_unknown("COMMIT", None, None, true);
+        let m = for_unknown("COMMIT", dropped, None, None, true);
         assert_eq!(m.detail.unwrap().title, "The connection dropped while COMMIT ran.");
+        // Cancelling closed it: said so, from why the session ended.
+        let stopped = jnana_db::commit_cut_by(Some(&jnana_db::SessionEnd::Stop));
+        let m = for_unknown("COMMIT", stopped, None, None, false);
+        assert_eq!(m.detail.unwrap().title, "Cancelling closed the connection while COMMIT ran.");
         let txn = jnana_db::TxnId::for_test(7);
         let rolled = InFlight::RolledBack { statement: "update t set a = 1".into(), txn };
-        let m = for_unknown("update t set a = 1", Some(&rolled), Some((3, 42)), true);
+        let m = for_unknown("update t set a = 1", dropped, Some(&rolled), Some((3, 42)), true);
         assert_eq!((m.tone, m.title.as_str()), (Tone::Muted, "Rolled back with transaction 7"));
         assert_eq!(
             m.detail.unwrap().body,
-            "It ran inside transaction 7, which the server rolled back, so it has no effect. Neither do the transaction’s other 2 writes."
+            "It ran inside transaction 7, which the server rolls back, so it has no effect. Neither do the transaction’s other 2 writes."
         );
     }
 
@@ -488,7 +521,7 @@ mod tests {
         assert_eq!(m.title, "Not committed. Transaction 7 was lost with nfs-prod’s session.");
         assert_eq!(
             m.body.as_deref(),
-            Some("The server rolled back its 3 writes (42 rows) when the session was lost. Run them again on the new session if you still need them.")
+            Some("The session was lost, so the server rolls back its 3 writes (42 rows). Run them again on the new session if you still need them.")
         );
     }
 }
@@ -498,7 +531,8 @@ mod tests {
 pub fn cancel_unavailable_copy(name: &str, why: &jnana_db::CancelUnavailable) -> (String, Vec<String>) {
     use jnana_db::CancelUnavailable as U;
     let title = format!("Cancel isn’t available on {name}");
-    let runs_on = "The statement runs until it finishes. Closing the tab doesn’t stop it either.".to_string();
+    // The tooltip of the toolbar's Cancel.
+    let runs_on = "Press Cancel twice to close the connection instead.".to_string();
     let lines = match why {
         U::NoPrivilege { privilege, user } => vec![
             format!("Stopping a statement on this server needs the {privilege} privilege, and {user} doesn’t have it."),
@@ -537,7 +571,7 @@ mod cancel_copy_tests {
             lines,
             vec![
                 "Stopping a statement on this server needs the ALTER SYSTEM privilege, and nfs_ops doesn’t have it.",
-                "The statement runs until it finishes. Closing the tab doesn’t stop it either.",
+                "Press Cancel twice to close the connection instead.",
                 "Ask your DBA for the privilege.",
             ]
         );

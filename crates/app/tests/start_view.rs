@@ -120,7 +120,10 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
     assert_eq!(selected.len(), 1);
     let at = top(&ui, cx, selected[0]);
 
-    let candidate = found("reports", 5433);
+    // With a password, its sign-in starts at once; without one it would
+    // wait for the scan's end.
+    let mut candidate = found("reports", 5433);
+    candidate.profile.password = "made-up".into();
     let new = candidate.profile.id;
     cx.update(|cx| {
         Discovery::global(cx).update(cx, |d, cx| {
@@ -249,7 +252,7 @@ fn used_last_first_trouble_last_and_each_trouble_has_its_button(cx: &mut TestApp
     ui.look(cx, |w, _| {
         assert_eq!(w.find(part(away, "go")).label(), Some("order-away: Check again"));
         assert_eq!(w.find(part(locked, "go")).label(), Some("order-locked: Enter password…"));
-        assert_eq!(w.find(part(refused, "go")).label(), Some("order-refused: Edit…"));
+        assert_eq!(w.find(part(refused, "go")).label(), Some("order-refused: Enter password…"));
         assert_eq!(w.find(part(used, "go")).label(), Some("order-used: Connect"));
         assert_eq!(w.find(part(away, "summary")).value(), Some("Nothing answers on 127.0.0.1:5484. The server is probably stopped."));
         assert_eq!(w.find(part(locked, "summary")).value(), Some("127.0.0.1:5485 needs a password"));
@@ -324,6 +327,25 @@ fn new_connection_opens_the_palette_at_connections(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.press(cx, "secondary-n");
     ui.look(cx, |w, _| assert!(shown(w, "command"), "⌘N opens the palette (at Connections)"));
+}
+
+/// An address typed into the palette's Connections list is its first row,
+/// and New opens filled in from it: nothing typed is lost. (↵ connects at
+/// once, so it isn't pressed here.)
+#[gpui_kit::test]
+fn an_address_typed_in_the_palettes_connections_is_connected_with(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "secondary-n");
+    ui.type_text(cx, "postgres://app:made-up@127.0.0.1:1/shop");
+    ui.look(cx, |w, _| {
+        assert_eq!(
+            w.find("palette-address").label(),
+            Some("Connect with this connection string: postgres://app@127.0.0.1:1/shop"),
+            "without its password"
+        );
+    });
+    ui.press(cx, "secondary-n");
+    ui.look(cx, |w, _| assert!(!shown(w, "command") && shown(w, "address-input"), "New, filled in"));
 }
 
 #[gpui_kit::test]

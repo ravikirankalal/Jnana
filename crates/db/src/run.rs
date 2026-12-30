@@ -53,6 +53,21 @@ pub(crate) struct RunState {
     /// cleared once the server took the request, brought forward to now
     /// when it could not be delivered. See [`RunShared::stop_wanted`].
     stop_at: Option<(RunId, std::time::Instant)>,
+    /// When Oracle's break for `RunId` went out.
+    broke: Option<(RunId, std::time::Instant)>,
+    /// A Stop was told that nothing can tell the server to stop `RunId`.
+    told_cannot: Option<RunId>,
+    /// Who asked for the wait to be ended.
+    ended_by: Option<CancelledBy>,
+    /// The wait for `RunId` was ended for that reason.
+    given_up: Option<(RunId, crate::control::CancelUnavailable)>,
+    /// Who asked to stop `RunId`, delivered to the server or not.
+    asked: Option<(RunId, Option<CancelledBy>)>,
+    /// Jnana stopped `RunId` itself: its fetch loop sent no more.
+    ended_here: Option<RunId>,
+    /// Who stopped the run while it waited for a silent server, before any
+    /// statement of it was registered.
+    stopped_waiting: Option<CancelledBy>,
 }
 
 impl RunState {
@@ -68,6 +83,26 @@ impl RunState {
 
     pub(crate) fn start(&mut self) {
         self.started = true;
+    }
+
+    /// Notes who first asked to stop `run`.
+    fn ask_stop(&mut self, run: RunId, by: Option<CancelledBy>) {
+        if self.asked.as_ref().is_none_or(|(asked, _)| *asked != run) {
+            self.asked = Some((run, by));
+        }
+    }
+
+    /// Jnana stopped `run` itself: whoever asked is credited, also where
+    /// the server was never told (or refused).
+    fn end_here(&mut self, run: RunId) {
+        self.ended_here = Some(run);
+        if self.cancelled != Some(run)
+            && let Some((asked, by)) = &self.asked
+            && *asked == run
+        {
+            self.cancelled_by = by.clone();
+            self.cancelled = Some(run);
+        }
     }
 
     /// Registers the statement about to be sent; `false` (nothing
@@ -160,6 +195,28 @@ impl RunState {
         }
     }
 
+    /// Oracle's break for `run` went out: nothing says it arrived, so the
+    /// wait stays, and a second Stop may end it after
+    /// [`crate::limits::BREAK_ANSWER`].
+    pub(crate) fn break_sent(&mut self, run: RunId, at: std::time::Instant) {
+        self.broke = Some((run, at));
+    }
+
+    /// A second Stop at `now`: a break for the statement on the server has
+    /// gone unanswered long enough to stop waiting.
+    pub(crate) fn second_stop(&mut self, now: std::time::Instant) -> bool {
+        let Some((run, at)) = self.broke.filter(|(r, _)| self.running == Some(*r)) else { return false };
+        let due = now >= at + crate::limits::BREAK_ANSWER.get();
+        if due {
+            self.stop_by(run, now);
+        }
+        due
+    }
+
+    pub(crate) fn broke(&self, run: RunId) -> bool {
+        self.broke.is_some_and(|(r, _)| r == run)
+    }
+
     /// When to stop waiting for `run`, if ever.
     pub(crate) fn stop_time(&self, run: RunId) -> Option<std::time::Instant> {
         self.stop_at.filter(|(r, _)| *r == run && !self.finished).map(|(_, t)| t)
@@ -238,8 +295,16 @@ impl RunShared {
         self.stop_by(run, std::time::Instant::now() + CANCEL_DELIVERY);
         let r = session.cancel_running(run).await;
         match &r {
-            Ok(()) => self.stop_not_needed(run),
+            Ok(()) => {
+                self.stop_not_needed(run);
+                // Oracle's break: `Ok` says only that the bytes went out.
+                if session.cancels_by_break() {
+                    self.state.lock().break_sent(run, std::time::Instant::now());
+                }
+            }
             Err(CancelError::Failed(_) | CancelError::Unavailable(_)) => self.stop_by(run, std::time::Instant::now()),
+            // Refused by a server that answers: the statement is waited for.
+            Err(CancelError::NotTaken(_)) => self.stop_not_needed(run),
             Err(_) => {}
         }
         r
@@ -275,6 +340,56 @@ impl RunShared {
         self.state.lock().may_send()
     }
 
+    /// Stop waiting for `run` now because nothing can tell the server to
+    /// stop it: its connection is closed.
+    pub(crate) fn give_up(&self, run: RunId, why: crate::control::CancelUnavailable) {
+        self.state.lock().given_up = Some((run, why));
+        self.stop_by(run, std::time::Instant::now());
+    }
+
+    /// Why the wait for `run` was ended, when it was for that.
+    pub(crate) fn given_up(&self, run: RunId) -> Option<crate::control::CancelUnavailable> {
+        self.state.lock().given_up.as_ref().filter(|(r, _)| *r == run).map(|(_, why)| why.clone())
+    }
+
+    /// Who asked for the wait to be ended, when a cancel did that.
+    pub(crate) fn ended_by(&self) -> Option<CancelledBy> {
+        self.state.lock().ended_by.clone()
+    }
+
+    /// See [`RunState::broke`].
+    pub(crate) fn broke(&self, run: RunId) -> bool {
+        self.state.lock().broke(run)
+    }
+
+    /// Whether a cancel of statement `run` was asked for (by anyone) and not
+    /// withdrawn as undelivered.
+    pub(crate) fn cancel_asked(&self, run: RunId) -> bool {
+        self.state.lock().cancelled == Some(run)
+    }
+
+    /// Waits for `ready`, unless the run is stopped or its handle dropped
+    /// first (`false`): for what must be in before anything is sent.
+    pub(crate) async fn unless_halted(&self, ready: impl Future<Output = ()>) -> bool {
+        tokio::pin!(ready);
+        loop {
+            let changed = self.stop.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let s = self.state.lock();
+                if s.halted || s.dropped {
+                    return false;
+                }
+            }
+            tokio::select! {
+                () = &mut ready => return true,
+                () = &mut changed => {}
+                () = self.wait_dropped() => return false,
+            }
+        }
+    }
+
     /// See [`RunState::stopped_by`].
     pub(crate) fn stopped_by(&self, run: RunId) -> Option<CancelledBy> {
         self.state.lock().stopped_by(run)
@@ -290,6 +405,42 @@ impl RunShared {
 
     pub(crate) fn statement_ended(&self) {
         self.state.lock().statement_ended();
+    }
+
+    /// See [`RunState::stopped_waiting`].
+    pub(crate) fn stopped_waiting_by(&self) -> Option<CancelledBy> {
+        self.state.lock().stopped_waiting.clone()
+    }
+
+    /// See [`RunState::end_here`].
+    pub(crate) fn end_here(&self, run: RunId) {
+        self.state.lock().end_here(run);
+    }
+
+    /// Whether the stop asked for statement `run` ends it on Jnana's side.
+    /// A fetch under way is waited for ([`CANCEL_DELIVERY`] at most).
+    /// `false`: it runs on at the server, or it ended some other way.
+    async fn stopped_by_us(&self, session: &UserSession, run: RunId) -> bool {
+        let until = std::time::Instant::now() + CANCEL_DELIVERY;
+        loop {
+            let (ended, running) = {
+                let s = self.state.lock();
+                (s.ended_here == Some(run), s.running == Some(run))
+            };
+            if ended {
+                return true;
+            }
+            if !running {
+                return false;
+            }
+            if session.between_calls() {
+                return true;
+            }
+            if !session.fetch_under_way() || std::time::Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     /// Takes the start: `false` when the handle was dropped meanwhile.
@@ -319,6 +470,12 @@ impl RunShared {
 
     fn cancel_available(&self) -> bool {
         self.session.upgrade().is_some_and(|s| s.cancel_available())
+    }
+
+    /// Its Stop, without a handle: for what no tab owns as a run (COMMIT,
+    /// ROLLBACK, a grid edit).
+    pub(crate) fn canceller(self: Arc<Self>) -> RunCancel {
+        RunCancel { shared: self }
     }
 
     /// Marks the run dropped and sends its one cancel (closing a tab or the
@@ -447,6 +604,7 @@ impl RunCancel {
     /// thread.
     pub fn halt(&self) {
         self.shared.state.lock().halt();
+        self.shared.stop.notify_waiters();
     }
 
     async fn request(&self, by: Option<CancelledBy>) -> Result<(), CancelError> {
@@ -458,31 +616,105 @@ impl RunCancel {
             return Ok(());
         }
         let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
+        // It waits behind an answer the server hasn't given: nothing of it is
+        // there to cancel, and the stop above ends its wait.
+        if session.read_unanswered() {
+            let mut s = self.shared.state.lock();
+            if s.running.is_none() {
+                s.stopped_waiting = by.clone();
+            }
+            s.cancel(true, by);
+            return Ok(());
+        }
+        // Between two fetches nothing is on the server to cancel, whoever
+        // may cancel there: the fetch loop stops itself.
+        let running = self.shared.state.lock().running;
+        if let Some(run) = running {
+            self.shared.state.lock().ask_stop(run, by.clone());
+            if session.stop_fetching(run) {
+                self.shared.state.lock().cancel(true, by);
+                return Ok(());
+            }
+        }
         if let Some(u) = session.cancel_unavailable() {
+            // A fetch is under way and no more follow it: nothing runs on
+            // that the server would have to be told about.
+            if let Some(run) = running
+                && self.shared.stopped_by_us(&session, run).await
+            {
+                return Ok(());
+            }
+            // Stopping now means closing the connection: with a change open
+            // before the statement that is the person's to decide, and an
+            // agent's Stop neither does it nor counts as the person's first
+            // one.
+            if matches!(by, Some(CancelledBy::Agent(_))) && session.change_was_open() {
+                let words = session.past_limit().map_or_else(
+                    || "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
+                    |w| w.to_string(),
+                );
+                return Err(CancelError::PersonOnly(words));
+            }
             // The control lane can't reach the server: stop waiting for the
             // statement now (the session's link is treated as lost), so the
             // user is never stuck behind a server out of reach.
             if matches!(u, crate::control::CancelUnavailable::LaneFailed { .. }) {
                 let running = self.shared.state.lock().running;
                 if let Some(run) = running {
+                    self.shared.state.lock().ended_by = by;
                     self.shared.stop_by(run, std::time::Instant::now());
                 }
+                return Err(CancelError::Unavailable(u));
             }
-            return Err(CancelError::Unavailable(u));
+            // This user may not cancel: the first Stop says so, a second
+            // closes the connection, so no wait is left without an end.
+            let again = {
+                let mut s = self.shared.state.lock();
+                let Some(run) = s.running else { return Err(CancelError::NotRunning) };
+                let again = s.told_cannot == Some(run);
+                s.told_cannot = Some(run);
+                again.then_some(run)
+            };
+            let Some(run) = again else {
+                return Err(CancelError::Refused { why: u, costs: session.closing_costs() });
+            };
+            self.shared.state.lock().ended_by = by;
+            self.shared.give_up(run, u);
+            return Ok(());
         }
         let run = {
             let mut s = self.shared.state.lock();
             if s.running.is_none() {
-                return Err(CancelError::NotRunning);
+                // It may have been this cancel that ended it.
+                let ours = running.is_some() && s.ended_here == running;
+                return if ours { Ok(()) } else { Err(CancelError::NotRunning) };
             }
-            match s.cancel(true, by) {
+            match s.cancel(true, by.clone()) {
                 Some(run) => run,
-                // Already requested for this statement.
-                None => return Ok(()),
+                // Already requested for this statement. A second Stop ends
+                // the wait for a break nothing answered.
+                None => {
+                    let ended = s.second_stop(std::time::Instant::now());
+                    if ended {
+                        s.ended_by = by;
+                    }
+                    drop(s);
+                    if ended {
+                        self.shared.stop.notify_waiters();
+                    }
+                    return Ok(());
+                }
             }
         };
         let r = self.shared.deliver_cancel(&session, run).await;
-        if matches!(r, Err(CancelError::Failed(_) | CancelError::Unavailable(_))) {
+        // Whatever became of the request (the statement over before the
+        // server took it, or refused for now), Jnana's own stop may have
+        // ended it: that is the answer then.
+        if r.is_err() && self.shared.stopped_by_us(&session, run).await {
+            self.shared.stop_not_needed(run);
+            return Ok(());
+        }
+        if matches!(r, Err(CancelError::Failed(_) | CancelError::NotTaken(_) | CancelError::Unavailable(_))) {
             // Not delivered: a later Cancel may try again.
             self.shared.state.lock().cancel_not_delivered(run);
         }
@@ -490,13 +722,17 @@ impl RunCancel {
     }
 }
 
-/// A run's handle was dropped before it delivered (or it never started).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunDropped;
+/// A run's handle was dropped before it delivered (or it never started), or
+/// a fault of Jnana's own ended it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunDropped {
+    /// What ended it, when a fault of Jnana's own did.
+    said: Option<Arc<str>>,
+}
 
 impl std::fmt::Display for RunDropped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The run was stopped before it finished.")
+        f.write_str(self.said.as_deref().unwrap_or("The run was stopped before it finished."))
     }
 }
 
@@ -534,18 +770,23 @@ impl RunClock {
 }
 
 /// A run's result: a plain future, awaitable from any executor.
-pub struct RunDone<T>(oneshot::Receiver<T>, RunClock);
+pub struct RunDone<T>(oneshot::Receiver<T>, RunClock, Arc<std::sync::OnceLock<Arc<str>>>);
 
 impl<T> RunDone<T> {
     pub(crate) fn new(rx: oneshot::Receiver<T>, clock: RunClock) -> Self {
-        Self(rx, clock)
+        Self(rx, clock, Arc::default())
+    }
+
+    /// Where the run's task leaves the words of a fault that ended it.
+    pub(crate) fn fault(&self) -> Arc<std::sync::OnceLock<Arc<str>>> {
+        self.2.clone()
     }
 
     /// A result known at once (tests, or a run refused before it started).
     pub fn ready(value: T) -> Self {
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(value);
-        Self(rx, RunClock::default())
+        Self(rx, RunClock::default(), Arc::default())
     }
 
     /// The run's timing marks, readable after this future was awaited.
@@ -558,7 +799,8 @@ impl<T> Future for RunDone<T> {
     type Output = Result<T, RunDropped>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.0).poll(cx).map(|r| r.map_err(|_| RunDropped))
+        let said = self.2.clone();
+        Pin::new(&mut self.0).poll(cx).map(|r| r.map_err(|_| RunDropped { said: said.get().cloned() }))
     }
 }
 

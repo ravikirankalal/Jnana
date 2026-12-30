@@ -267,7 +267,7 @@ pub(crate) fn object_count(shown: usize, total: usize, filtering: bool) -> Strin
 /// row estimate ("≈ 1", "0"). The noun is singular for exactly one.
 pub(crate) fn object_tip(label: &str, kind: ObjectKind, meta: &str, frequent: bool) -> String {
     let one = meta.trim_start_matches('≈').trim() == "1";
-    match (frequent, kind) {
+    let what = match (frequent, kind) {
         (true, kind) if !meta.is_empty() => {
             format!("{label} · {} · {meta} {}, 30 days", kind.label(), if one { "open or run" } else { "opens and runs" })
         }
@@ -275,7 +275,8 @@ pub(crate) fn object_tip(label: &str, kind: ObjectKind, meta: &str, frequent: bo
             format!("{label} · table · {meta} {}", if one { "row" } else { "rows" })
         }
         (_, kind) => format!("{label} · {}", kind.label()),
-    }
+    };
+    format!("{what}\nDouble-click or ↵ to show its rows")
 }
 
 /// What an object row is called to a screen reader: "refunds, 38 opens and
@@ -309,6 +310,8 @@ mod tests {
 
     #[test]
     fn object_tips_say_one_row_and_one_run() {
+        assert!(object_tip("orders", ObjectKind::View, "view", false).ends_with("\nDouble-click or ↵ to show its rows"));
+        let object_tip = |label: &str, kind, meta: &str, frequent| object_tip(label, kind, meta, frequent).lines().next().unwrap_or_default().to_string();
         assert_eq!(object_tip("customers", ObjectKind::Table, "≈ 1", false), "customers · table · ≈ 1 row");
         assert_eq!(object_tip("customers", ObjectKind::Table, "≈ 12k", false), "customers · table · ≈ 12k rows");
         assert_eq!(object_tip("customers", ObjectKind::Table, "0", false), "customers · table · 0 rows");

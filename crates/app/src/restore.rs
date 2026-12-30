@@ -164,6 +164,22 @@ fn escape(sql: &str) -> String {
     out
 }
 
+/// What starts a path written through [`escape`]: one with a line break,
+/// which would otherwise end its line. Every other path is written as it is.
+const ESCAPED_PATH: char = '\u{1}';
+
+fn path_field(path: &Path) -> String {
+    let text = path.display().to_string();
+    if text.contains(['\n', '\r']) { format!("{ESCAPED_PATH}{}", escape(&text)) } else { text }
+}
+
+fn field_path(value: &str) -> PathBuf {
+    match value.strip_prefix(ESCAPED_PATH) {
+        Some(escaped) => PathBuf::from(unescape(escaped)),
+        None => PathBuf::from(value),
+    }
+}
+
 /// Reads [`escape`]'s output back; an unknown escape keeps its character.
 fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -303,8 +319,8 @@ pub fn unmerge_remembered(list: &mut Vec<Remembered>, moved: &RememberedMove, ke
 fn tab_lines(out: &mut String, c: &SavedConnection) {
     for tab in &c.tabs {
         match tab {
-            SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
-            SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path.display())),
+            SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path_field(path))),
+            SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path_field(path))),
             SavedTab::Schema { schema, name } => out.push_str(&format!("schema {} {schema}\t{name}\n", c.id)),
             // The draft is the rest of the line, verbatim.
             SavedTab::EditSchema { schema, name, draft } => {
@@ -546,8 +562,8 @@ impl SessionFile {
 /// One tab line's value, by its kind.
 fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
     Some(match kind {
-        "file" => SavedTab::File(PathBuf::from(value)),
-        "draft" => SavedTab::Draft(PathBuf::from(value)),
+        "file" => SavedTab::File(field_path(value)),
+        "draft" => SavedTab::Draft(field_path(value)),
         "schema" => {
             let (schema, name) = value.split_once('\t').filter(|(s, n)| !s.is_empty() && !n.is_empty())?;
             SavedTab::Schema { schema: schema.into(), name: name.into() }
@@ -621,12 +637,15 @@ pub fn save(session: &SavedSession, cx: &App) {
     save_file(&SessionFile { session: session.clone(), ..Default::default() }, cx);
 }
 
-/// Saves the open and the remembered connections.
-pub fn save_file(file: &SessionFile, cx: &App) {
-    let Some(path) = path(cx) else { return };
-    if let Err(e) = write(&path, &file.to_text()) {
+/// Saves the open and the remembered connections; `false` when the file
+/// couldn't be written, so the drafts it names would not come back.
+pub fn save_file(file: &SessionFile, cx: &App) -> bool {
+    let Some(path) = path(cx) else { return true };
+    let written = write(&path, &file.to_text());
+    if let Err(e) = &written {
         log::warn!("couldn't save the open connections: {e:#}");
     }
+    written.is_ok()
 }
 
 /// Untitled query tabs' text, kept while their connection is closed (14l):
@@ -641,13 +660,34 @@ pub mod drafts {
         crate::scratch::dir(cx).with_file_name("drafts").join(connection.to_string())
     }
 
-    /// Writes `text` as a new draft of `connection`.
-    pub fn write(connection: Uuid, text: &str, cx: &App) -> std::io::Result<PathBuf> {
+    /// Writes `text` as a new draft of `connection`; `name`, the one the
+    /// user gave its tab, goes in a file beside it (`<draft>.name`), which
+    /// an older Jnana leaves alone.
+    pub fn write(connection: Uuid, text: &str, name: Option<&str>, cx: &App) -> std::io::Result<PathBuf> {
         let dir = dir(connection, cx);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{}.sql", Uuid::new_v4()));
         std::fs::write(&path, text)?;
+        if let Some(name) = name {
+            std::fs::write(path.with_extension("name"), name)?;
+        }
         Ok(path)
+    }
+
+    /// The name the user gave the tab of the draft at `path`.
+    pub fn name(path: &std::path::Path) -> Option<String> {
+        let name = std::fs::read_to_string(path.with_extension("name")).ok()?;
+        Some(name.trim().to_string()).filter(|n| !n.is_empty())
+    }
+
+    /// Keeps the number the tab of the draft at `path` had (`<draft>.number`):
+    /// a tab with no name of its own is called by it ("Query 6").
+    pub fn set_number(path: &std::path::Path, number: usize) -> std::io::Result<()> {
+        std::fs::write(path.with_extension("number"), number.to_string())
+    }
+
+    pub fn number(path: &std::path::Path) -> Option<usize> {
+        std::fs::read_to_string(path.with_extension("number")).ok()?.trim().parse().ok()
     }
 
     /// The folder every connection's drafts folder is in.
@@ -665,11 +705,13 @@ pub mod drafts {
             && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<Uuid>().is_ok())
     }
 
-    /// Removes a draft (it came back into a tab, or was forgotten). Only a
-    /// file in a connection's drafts folder is ever removed.
+    /// Removes a draft (it came back into a tab, or was forgotten) and its
+    /// name. Only files in a connection's drafts folder are ever removed.
     pub fn remove(path: &std::path::Path, cx: &App) {
         if is_removable(path, &root(cx)) {
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(path.with_extension("name"));
+            let _ = std::fs::remove_file(path.with_extension("number"));
         }
     }
 
@@ -851,6 +893,19 @@ mod tests {
     fn an_escaped_backslash_n_stays_two_characters() {
         assert_eq!(unescape(&escape("a\\nb")), "a\\nb", "a literal backslash-n stays two characters");
         assert_eq!(unescape(&escape("a\n\tb\\")), "a\n\tb\\");
+    }
+
+    /// A script's path may hold a line break; it stays one line of the file,
+    /// and a path without one is written as it is.
+    #[test]
+    fn a_line_break_in_a_path_keeps_the_session_readable() {
+        let id = Uuid::new_v4();
+        let tabs = vec![SavedTab::File("/a/two\nlines.sql".into()), SavedTab::Draft("C:\\new\\draft.sql".into())];
+        let session = SavedSession { connections: vec![SavedConnection { id, tabs }], front: Some(id) };
+        let text = session.to_text();
+        assert!(text.contains("C:\\new\\draft.sql"), "{text}");
+        assert!(reads_whole(text.as_bytes()), "{text}");
+        assert_eq!(SavedSession::parse(&text), session);
     }
 
     /// Phase 23 removed Result history: a session saved with one of its

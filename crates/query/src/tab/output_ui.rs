@@ -250,7 +250,10 @@ impl QueryTab {
     /// ring already says it is alive.
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waits = self.lock_wait && !running.cancelling;
-        let mut label = if waits {
+        let held = self.past_limit.as_ref().filter(|_| !running.cancelling);
+        let mut label = if let Some(words) = held {
+            words.to_string()
+        } else if waits {
             "Waiting for a lock held by another session.".to_string()
         } else {
             running_label(running.cancelling, self.running_statement().map(|ix| ix + 1))
@@ -261,14 +264,15 @@ impl QueryTab {
             if let Some(agent) = &self.run_by {
                 label.push_str(&format!(" This is {agent}’s run."));
             }
-            label.push_str(if running.cancel_off {
-                " Nothing else runs until it ends."
-            } else {
-                " Nothing else runs until it ends (Esc stops it)."
-            });
+            label.push_str(" Nothing else runs until it ends (Esc stops it).");
         }
-        let cancel = (waits && !running.cancel_off).then(|| {
-            jnana_ui::IconButton::labelled("lock-wait-cancel", AppIcon::Stop, "Cancel")
+        let stop = match (held.is_some(), waits) {
+            (true, _) => Some(("past-limit-stop", "Stop")),
+            (false, true) => Some(("lock-wait-cancel", "Cancel")),
+            (false, false) => None,
+        };
+        let cancel = stop.map(|(id, label)| {
+            jnana_ui::IconButton::labelled(id, AppIcon::Stop, label)
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         });
@@ -295,7 +299,8 @@ impl QueryTab {
         let raw = self.raw;
         // Copies as last chosen; just after, a tick (the words stand under
         // the rows).
-        let copy = match &self.copied {
+        // No tick while a large copy is still being written.
+        let copy = match self.copied.as_ref().filter(|_| self.copy_work.is_none()) {
             Some((said, _)) => jnana_ui::system::IconButton::in_bar("copy-results", AppIcon::Copied, said.clone())
                 .tone(jnana_ui::Tone::Success)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -550,6 +555,7 @@ impl QueryTab {
                     }
                     .as_str())
                     .on_action(cx.listener(Self::copy_cell))
+                    .on_action(cx.listener(Self::cell_menu_key))
                     // The menu bar's Edit › Copy (phase 30).
                     .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_cell(&CopyCell, window, cx)))
                     .on_action(cx.listener(Self::copy_row))
@@ -640,17 +646,19 @@ impl QueryTab {
             context: Option<&'static str>,
         }
         let entries = [
-            Entry { id: "start-run", icon: AppIcon::Run, label: "Run a statement", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
-            Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
+            Entry { id: "start-table", icon: AppIcon::Table, label: "Open table or view…", action: Box::new(NewTableTab), context: None },
+            Entry { id: "start-run", icon: AppIcon::Run, label: "Run the statement at the cursor", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-history", icon: AppIcon::History, label: "Queries", action: Box::new(ShowHistory), context: None },
+            Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
             Entry { id: "start-explain", icon: AppIcon::Explain, label: "Explain a statement", action: Box::new(ExplainStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-connection", icon: AppIcon::Add, label: "New connection", action: Box::new(NewConnection), context: None },
         ];
         let focus = self.editor.focus_handle(cx);
         let muted = cx.theme().muted_foreground;
         div().id("start-commands").test_support().size_full().overflow_y_scroll().child(
-            v_flex().min_h_full().items_center().justify_center().py_4().child(
-                v_flex().w(rems(25.)).gap_0p5().children(entries.into_iter().map(|entry| {
+            v_flex().min_h_full().w_full().items_center().justify_center().py_4().px_1().child(
+                // 25 rem where the panel has it, else the panel's width.
+                v_flex().id("start-command-list").test_support().w_full().max_w(rems(25.)).gap_0p5().children(entries.into_iter().map(|entry| {
                     let action = entry.action.boxed_clone();
                     let focus = focus.clone();
                     Button::new(entry.id)
@@ -696,7 +704,7 @@ fn result_menu_items(
                     .action(Box::new(jnana_ui::actions::ToggleEditMode))
                     .disabled(blocked.is_some())
                     .on_click(on(|this, window, cx| {
-                        this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+                        this.results_ui.update(cx, |c, cx| c.user_toggle_edit(window, cx));
                     })),
             );
             // Why it is off, as the bar's button says in its tooltip.

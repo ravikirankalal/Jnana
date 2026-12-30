@@ -16,7 +16,10 @@
 //!   groups.
 //!
 //! The step that failed opens under its own line: what to do, with the one fix
-//! beside it, and what the server said. Every state has its own mark and its
+//! beside it, and what the server said. So does one that asks the user
+//! something (`asking`, board "ssh-new-server": a new server's key, a code),
+//! with the button that opens the question, and one under way whose program
+//! says something meanwhile. Every state has its own mark and its
 //! own spoken word, never colour alone. A step that took a second or more has
 //! its time in ink: that is where the time went. A line is 1.25 rem.
 //!
@@ -53,6 +56,7 @@ enum State {
     Nothing,
     LeftOut,
     Running,
+    Asking,
     Waiting,
     NotTried,
     Failed,
@@ -95,6 +99,12 @@ impl LogStep {
         Self::new(label, State::Running)
     }
 
+    /// It waits for the user's answer, and no time runs meanwhile. Its `fix`
+    /// is the button that opens the question.
+    pub fn asking(label: impl Into<SharedString>) -> Self {
+        Self::new(label, State::Asking)
+    }
+
     /// Its turn comes later. In a chain with a failure it is said to be not
     /// tried.
     pub fn waiting(label: impl Into<SharedString>) -> Self {
@@ -131,13 +141,14 @@ impl LogStep {
         self
     }
 
-    /// Under a failed step: what to do about it, two lines at most.
+    /// Under a step that failed, asks or is under way: what to do about it,
+    /// two lines at most.
     pub fn help(mut self, words: impl Into<SharedString>) -> Self {
         self.help = words.into();
         self
     }
 
-    /// Under a failed step: the message as it came, and whose it is ("The
+    /// Under the same steps: the message as it came, and whose it is ("The
     /// server said"). One line; the owner's Copy details has it whole. The
     /// owner takes any password out first. An empty message draws nothing.
     pub fn said(mut self, who: impl Into<SharedString>, message: impl Into<SharedString>) -> Self {
@@ -145,7 +156,8 @@ impl LogStep {
         self
     }
 
-    /// Beside a failed step: the one thing that corrects it.
+    /// Beside a failed step: the one thing that corrects it; beside one that
+    /// asks: what opens the question.
     pub fn fix(mut self, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.fix = Some((label.into(), std::rc::Rc::new(on_click)));
         self
@@ -168,6 +180,7 @@ impl LogStep {
             State::Nothing => "nothing there",
             State::LeftOut => "left out",
             State::Running => "under way",
+            State::Asking => "waiting for you",
             State::Waiting => "waiting",
             State::NotTried => "not tried",
             State::Failed => "failed",
@@ -228,12 +241,15 @@ struct Line {
     time: Option<(SharedString, bool)>,
     /// The state in words, for a screen reader; empty when the label says it.
     spoken: &'static str,
+    /// The label is never cut: it takes the lines it needs.
+    wraps: bool,
 }
 
 impl Line {
-    /// A quiet line that stands for several steps.
+    /// A quiet line that stands for several steps. Their names are all it
+    /// says, so it wraps and cuts none.
     fn several(id: SharedString, mark: AnyElement, label: String) -> Self {
-        Self { id, mark, label: label.into(), ink: Tone::Muted, strong: false, detail: SharedString::default(), end: SharedString::default(), said_ink: Tone::Muted, time: None, spoken: "" }
+        Self { id, mark, label: label.into(), ink: Tone::Muted, strong: false, detail: SharedString::default(), end: SharedString::default(), said_ink: Tone::Muted, time: None, spoken: "", wraps: true }
     }
 
     fn draw(self, cx: &App) -> AnyElement {
@@ -257,13 +273,21 @@ impl Line {
             .aria_label(said)
             .w_full()
             .min_w_0()
-            .h(rems(LINE))
+            .map(|d| if self.wraps { d.min_h(rems(LINE)).items_start() } else { d.h(rems(LINE)).items_center() })
             .gap_1p5()
-            .items_center()
-            .child(MarkColumn::new(self.mark))
-            .child(words(self.label).id(part("label")).min_w_0().truncate().text_sm().text_color(self.ink.fg(cx)).when(self.strong, |l| l.font_weight(FontWeight::MEDIUM)))
+            // The mark stands by the first line.
+            .child(div().flex().flex_none().h(rems(LINE)).items_center().child(MarkColumn::new(self.mark)))
+            .child(
+                words(self.label)
+                    .id(part("label"))
+                    .min_w_0()
+                    .map(|l| if self.wraps { l.flex_1() } else { l.truncate() })
+                    .text_sm()
+                    .text_color(self.ink.fg(cx))
+                    .when(self.strong, |l| l.font_weight(FontWeight::MEDIUM)),
+            )
             .when(!self.detail.is_empty(), |d| d.child(words(self.detail).id(part("detail")).min_w_0().truncate().text_xs().text_color(said_ink)))
-            .child(div().flex_1())
+            .when(!self.wraps, |d| d.child(div().flex_1()))
             .when(!self.end.is_empty(), |d| d.child(words(self.end).id(part("end")).flex_none().text_xs().text_color(said_ink)))
             .children(self.time.map(|(time, long)| {
                 words(time)
@@ -288,13 +312,14 @@ fn mark(state: State, cx: &App) -> AnyElement {
         State::Nothing => StateMark::new(MarkKind::Ran).tight().into_any_element(),
         State::LeftOut | State::NotTried => StateMark::new(MarkKind::NotRun).tight().into_any_element(),
         State::Running => Spinner::new().xsmall().primary().into_any_element(),
+        State::Asking => StateMark::new(MarkKind::Waiting).tight().into_any_element(),
         State::Waiting => StatusDot::new(Tone::Muted).ring().into_any_element(),
         State::Failed => icon(AppIcon::Error, Tone::Danger, cx),
     }
 }
 
-/// What a failed step opens to, on its label's line.
-fn failure(id: &str, help: SharedString, said: Option<(SharedString, SharedString)>, fix: Option<(SharedString, OnClick)>, cx: &App) -> AnyElement {
+/// What a step opens to, on its label's line.
+fn beneath(id: &str, help: SharedString, said: Option<(SharedString, SharedString)>, fix: Option<(SharedString, OnClick)>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let part = |name: &str| SharedString::from(format!("{id}-{name}"));
     let fix = fix.map(|(label, on_click)| Button::new(part("fix")).outline().xsmall().h(rems(1.6)).label(label).on_click(move |e, w, cx| on_click(e, w, cx)));
@@ -307,14 +332,17 @@ fn failure(id: &str, help: SharedString, said: Option<(SharedString, SharedStrin
             .child(words(format!("{who}:")).id(part("said-by")).flex_none().text_xs().text_color(theme.muted_foreground))
             .child(words(message).id(part("said")).min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground))
     });
-    let help = h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_3()
-        .items_start()
-        .child(words(help).id(part("help")).flex_1().min_w_0().line_clamp(2).text_xs().text_color(theme.foreground))
-        .children(fix);
-    v_flex().w_full().pl(rems(1.375)).child(help).children(said).into_any_element()
+    // With nothing to say and nothing to press, no line for it.
+    let help = (!help.is_empty() || fix.is_some()).then(|| {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .items_start()
+            .child(words(help).id(part("help")).flex_1().min_w_0().line_clamp(2).text_xs().text_color(theme.foreground))
+            .children(fix)
+    });
+    v_flex().w_full().pl(rems(1.375)).children(help).children(said).into_any_element()
 }
 
 impl RenderOnce for StepLog {
@@ -368,18 +396,24 @@ impl RenderOnce for StepLog {
                     id: line_id.clone(),
                     mark: mark(state, cx),
                     label: step.label,
-                    ink: if matches!(state, State::Passed | State::Running | State::Failed) { Tone::Normal } else { Tone::Muted },
-                    strong: matches!(state, State::Running | State::Failed),
+                    ink: if matches!(state, State::Passed | State::Running | State::Asking | State::Failed) { Tone::Normal } else { Tone::Muted },
+                    strong: matches!(state, State::Running | State::Asking | State::Failed),
                     detail: step.detail,
                     end: step.end,
-                    said_ink: if state == State::Failed { Tone::Danger } else { Tone::Muted },
+                    said_ink: match state {
+                        State::Failed => Tone::Danger,
+                        State::Asking => Tone::Warning,
+                        _ => Tone::Muted,
+                    },
                     time,
                     spoken,
+                    wraps: false,
                 }
                 .draw(cx),
             );
-            if state == State::Failed && (!step.help.is_empty() || step.said.is_some() || step.fix.is_some()) {
-                lines.push(failure(&line_id, step.help, step.said, step.fix, cx));
+            let opens = matches!(state, State::Failed | State::Asking | State::Running);
+            if opens && (!step.help.is_empty() || step.said.is_some() || step.fix.is_some()) {
+                lines.push(beneath(&line_id, step.help, step.said, step.fix, cx));
             }
         }
         lines.extend(last);
@@ -423,6 +457,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_step_that_asks_offers_its_question_and_the_rest_still_waits(cx: &mut TestAppContext) {
+        let opened = Rc::new(Cell::new(0));
+        let seen = opened.clone();
+        let window = harness::mount_sized(cx, 660., 300., move |_, _| {
+            let seen = seen.clone();
+            StepLog::chain("log", "Steps")
+                .step(LogStep::running("Run nc").help("Finish signing in.").said("nc said", "open the page"))
+                .step(LogStep::asking("SSH bastion").detail("New server").help("Nothing was sent yet.").fix("Answer…", move |_, _, _| seen.set(seen.get() + 1)))
+                .step(LogStep::waiting("Tunnel"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("log-1").label(), Some("SSH bastion, waiting for you, New server"));
+            assert_eq!(window.find("log-2").label(), Some("Tunnel, waiting"), "nothing failed");
+            let words = harness::labels(window);
+            assert!(words.contains(&"open the page".to_string()), "{words:?}");
+            assert!(window.find("log-1-help").bounds().top() >= window.find("log-1").bounds().bottom());
+        });
+        harness::act(cx, window, |window, cx| window.click("log-1-fix", cx));
+        assert_eq!(opened.get(), 1);
+    }
+
+    #[gpui_kit::test]
     fn in_a_chain_a_failure_opens_under_its_step_and_the_rest_was_not_tried(cx: &mut TestAppContext) {
         let fixed = Rc::new(Cell::new(0));
         let seen = fixed.clone();
@@ -454,6 +511,22 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("log-1-fix", cx));
         assert_eq!(fixed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_steps_not_tried_wrap_and_none_is_cut(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 255., 300., |_, _| {
+            StepLog::chain("log", "Steps")
+                .step(LogStep::failed("Run cloudflared").detail("Not found"))
+                .step(LogStep::waiting("SSH dana@bastion.example.com"))
+                .step(LogStep::waiting("Tunnel to db.example.com:5432"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (line, label) = (window.find("log-not-tried").bounds(), window.find("log-not-tried-label").bounds());
+            assert!(label.size.height > window.find("log-0").bounds().size.height, "more than one line: {label:?}");
+            assert!(label.right() <= px(255.5) && label.bottom() <= line.bottom() + px(0.5), "{label:?} in {line:?}");
+        });
     }
 
     #[gpui_kit::test]

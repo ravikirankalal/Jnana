@@ -7,7 +7,7 @@
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
-use jnana_db::{ConnectionProfile, EditFailureKind, Engine, Environment};
+use jnana_db::{ConnectionProfile, EditFailureKind, Engine, Environment, SessionEnd};
 
 use super::test_support::rows;
 use super::ui_tests::setup;
@@ -99,6 +99,7 @@ fn open_changes(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext)
                 PendingState::Ran => "ran",
                 PendingState::Running => "running",
                 PendingState::NotRun => "not run",
+                PendingState::Unknown => "unknown",
             };
             let value = |v: &Option<String>| v.clone().unwrap_or_else(|| "NULL".into());
             format!("{} {} {}>{} {state}", c.row.unwrap_or_default(), c.column.as_deref().unwrap_or(c.kind), value(&c.old), value(&c.new))
@@ -404,6 +405,19 @@ fn a_new_row_is_inserted_when_it_is_left(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn undoing_an_added_row_leaves_the_selection_on_a_row(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    click(&mut vcx, "edit-add-row");
+    type_in(&mut vcx, "9");
+    press(&mut vcx, "enter");
+    select(&tab, &mut vcx, 3, NAME);
+    press(&mut vcx, UNDO);
+    assert_eq!(shown(&controls, &mut vcx).len(), 3, "the added row is gone");
+    let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((2, NAME)));
+}
+
+#[gpui_kit::test]
 fn commit_sends_the_row_still_typed_unless_it_lacks_a_value(cx: &mut TestAppContext) {
     let (_tab, controls, db, mut vcx) = editing(cx);
     controls.update(&mut vcx, |c, _| c.set_required_for_test(vec!["name".into()]));
@@ -450,6 +464,54 @@ fn a_selected_cell_opens_on_enter_or_a_character_and_takes_null(cx: &mut TestApp
     select(&tab, &mut vcx, 1, NAME + 1);
     press(&mut vcx, if cfg!(target_os = "macos") { "cmd-shift-n" } else { "ctrl-shift-n" });
     assert!(db.statements()[1].contains("note = NULL"), "{:?}", db.statements());
+}
+
+/// With only a keyboard: ↓ chooses a row, → goes into its cells, and typing
+/// opens the one reached.
+#[gpui_kit::test]
+fn the_arrows_reach_a_cell_with_no_click(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    table.update_in(&mut vcx, |t, window, cx| gpui_kit::Focusable::focus_handle(t, cx).focus(window, cx));
+    press(&mut vcx, "down");
+    press(&mut vcx, "down");
+    press(&mut vcx, "right");
+    let chosen = table.read_with(&vcx, |t, _| t.selected_cell());
+    assert_eq!(chosen, Some((1, NAME - 1)), "the chosen row's first value");
+    press(&mut vcx, "right");
+    press(&mut vcx, "z");
+    press(&mut vcx, "enter");
+    assert_eq!(open_changes(&controls, &mut vcx), ["1 name b>z ran"]);
+}
+
+/// Turned on by its action (⌘K, the View menu, its key), edit mode takes the
+/// keyboard into the grid, where typing on a cell reached by the arrows
+/// works as after a click; off, the keyboard is back where it was.
+#[gpui_kit::test]
+fn edit_mode_takes_the_keyboard_into_the_grid_and_gives_it_back(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    let in_grid = |vcx: &mut VisualTestContext| vcx.update(|window, cx| gpui_kit::Focusable::focus_handle(table.read(cx), cx).contains_focused(window, cx));
+    let on_tab = |vcx: &mut VisualTestContext| vcx.update(|window, cx| gpui_kit::Focusable::focus_handle(tab.read(cx), cx).is_focused(window));
+    let toggle = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.dispatch_action(jnana_ui::actions::ToggleEditMode);
+        vcx.run_until_parked();
+    };
+    tab.update_in(&mut vcx, |t, window, cx| gpui_kit::Focusable::focus_handle(t, cx).focus(window, cx));
+    toggle(&mut vcx);
+    assert!(!controls.read_with(&vcx, |c, _| c.is_edit_mode()), "off: nothing was changed");
+    toggle(&mut vcx);
+    assert!(in_grid(&mut vcx), "on: into the grid");
+    toggle(&mut vcx);
+    assert!(on_tab(&mut vcx), "off: back where it was");
+    toggle(&mut vcx);
+    press(&mut vcx, "down");
+    press(&mut vcx, "right");
+    press(&mut vcx, "right");
+    press(&mut vcx, "z");
+    press(&mut vcx, "enter");
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>z ran"]);
 }
 
 /// The id column is a whole number.
@@ -648,7 +710,20 @@ fn a_statement_waiting_for_a_lock_is_said_and_stop_keeps_the_values(cx: &mut Tes
     db.release_all();
     vcx.run_until_parked();
     let words = label(&mut vcx, "edit-band-words");
-    assert!(words.starts_with("Stopped and rolled back.") && words.contains("2 changes are kept"), "{words}");
+    assert!(words.starts_with("Cancelled and rolled back.") && words.contains("2 changes are kept"), "{words}");
+}
+
+#[gpui_kit::test]
+fn a_change_left_running_past_its_time_limit_is_said_with_stop(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    db.hold();
+    set(&controls, &mut vcx, 1, 1, "B");
+    db.pass_time_limit("The time limit of 30 s has passed.");
+    pass(&mut vcx, 1);
+    assert_eq!(label(&mut vcx, "edit-band-words"), "The time limit of 30 s has passed.");
+    click(&mut vcx, "edit-band-act");
+    assert!(db.calls().contains(&"stop".to_string()), "{:?}", db.calls());
 }
 
 #[gpui_kit::test]
@@ -675,7 +750,94 @@ fn a_lost_commit_offers_reload(cx: &mut TestAppContext) {
     click(&mut vcx, "edit-band-act");
     assert_eq!(runs(&tab, &mut vcx), before + 1);
     assert_eq!(db.statements().len(), sent, "reading sends no change");
-    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>A not run"]);
+    // The cell, and what an agent is told, say what the band says.
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>A unknown"]);
+    let grid = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    let cell = grid.read_with(&vcx, |t, cx| gpui_kit::component::table::TableDelegate::cell_label(t.delegate(), 0, NAME, cx));
+    assert!(cell.as_ref().is_some_and(|c| c.contains("may or may not have committed") && !c.contains("not run")), "{cell:?}");
+}
+
+#[gpui_kit::test]
+fn the_band_says_what_ended_the_session(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    db.session_ends(SessionEnd::Stop);
+    db.fail_next("commit", EditFailureKind::CommitUnknown, "early eof");
+    click(&mut vcx, "edit-commit");
+    let words = label(&mut vcx, "edit-band-words");
+    assert!(words.contains("Cancelling closed the connection during COMMIT"), "{words}");
+}
+
+/// A table tab whose first `lost` reads find the session gone before they are
+/// sent; the reads after them answer.
+fn opened_on_a_lost_session(cx: &mut TestAppContext, lost: usize) -> (Entity<QueryTab>, VisualTestContext) {
+    setup(cx);
+    let profile = ConnectionProfile::new(Engine::Oracle);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                    let asked = std::cell::Cell::new(0);
+                    tab.simulate(std::rc::Rc::new(move |script: &str, _, _| {
+                        asked.set(asked.get() + 1);
+                        Some(jnana_db::Gated::Ran(if asked.get() <= lost {
+                            super::test_support::not_sent(0, script)
+                        } else {
+                            rows(0, script, COLUMNS, &[&[Some("1"), Some("a"), Some("x")]], false)
+                        }))
+                    }));
+                    tab
+                })
+            })
+        })
+        .expect("open the test window");
+    let vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    (tab, vcx)
+}
+
+#[gpui_kit::test]
+fn a_table_read_never_sent_is_sent_again_after_the_reconnect(cx: &mut TestAppContext) {
+    let (tab, mut vcx) = opened_on_a_lost_session(cx, 1);
+    assert_eq!(runs(&tab, &mut vcx), 2);
+    let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+    assert_eq!(shown(&controls, &mut vcx), ["1,a,x"]);
+    assert_eq!(tab.read_with(&vcx, |t, _| t.session_notice().cloned()), None);
+}
+
+#[gpui_kit::test]
+fn a_table_read_is_sent_again_only_once(cx: &mut TestAppContext) {
+    let (tab, mut vcx) = opened_on_a_lost_session(cx, usize::MAX);
+    assert_eq!(runs(&tab, &mut vcx), 2);
+}
+
+#[gpui_kit::test]
+fn a_table_that_could_not_be_loaded_says_so_on_the_edit_button(cx: &mut TestAppContext) {
+    setup(cx);
+    let profile = ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                    tab.simulate(std::rc::Rc::new(|script: &str, _, _| {
+                        Some(jnana_db::Gated::Ran(super::test_support::failed(0, script, "permission denied for table users")))
+                    }));
+                    tab
+                })
+            })
+        })
+        .expect("open the test window");
+    let vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+    let said = controls.read_with(&vcx, |c, cx| c.edit_availability(cx));
+    assert_eq!(said, crate::table_query::EditAvailability::Disabled("public.users couldn’t be loaded, so its rows can’t be edited.".into()));
 }
 
 /// ⌘Z (Ctrl elsewhere).

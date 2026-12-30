@@ -14,6 +14,7 @@ use jnana_connections::{ConnectionRegistry, StatementLog};
 use std::collections::HashMap;
 
 use jnana_db::HistoryEntry;
+use jnana_ui::system::EmptyState;
 use jnana_ui::{AppIcon, QueryMark, QueryRow};
 use jnana_ui::actions::key_binding;
 use uuid::Uuid;
@@ -67,6 +68,10 @@ pub struct HistorySearch {
     /// The tables each statement names ("refunds, customers"), by
     /// [`sql_key`]: shown on its row, and searched.
     tables: HashMap<String, String>,
+    /// History's runs, read once when the search opens; each key filters
+    /// them in memory.
+    entries: Vec<HistoryEntry>,
+    _read: Option<gpui_kit::Task<()>>,
     _sub: Subscription,
 }
 
@@ -98,7 +103,16 @@ impl HistorySearch {
                 this.refresh(cx);
             }
         });
-        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, names, runs: HashMap::new(), tables: HashMap::new(), _sub: sub };
+        let read = StatementLog::global(cx).read(cx).history().map(|history| {
+            cx.spawn(async move |this, cx| {
+                let entries = cx.background_spawn(async move { history.recent(None, usize::MAX) }).await;
+                _ = this.update(cx, |this: &mut Self, cx| {
+                    this.entries = entries;
+                    this.refresh(cx);
+                });
+            })
+        });
+        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, names, runs: HashMap::new(), tables: HashMap::new(), entries: Vec::new(), _read: read, _sub: sub };
         this.refresh(cx);
         this
     }
@@ -126,7 +140,7 @@ impl HistorySearch {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
-        let entries = StatementLog::global(cx).read(cx).history().map(|h| h.recent(None, usize::MAX)).unwrap_or_default();
+        let entries = &self.entries;
         let this = (self.scope == Scope::ThisConnection).then_some(self.connection);
         self.runs.clear();
         for e in entries.iter().filter(|e| this.is_none_or(|c| e.connection == c)) {
@@ -411,7 +425,7 @@ impl Render for HistorySearch {
                             .overflow_y_scroll()
                             .children(rows)
                             .when(self.results.is_empty(), |d| {
-                                d.child(div().p_3().text_sm().text_color(theme.muted_foreground).child("No statements in History match."))
+                                d.child(EmptyState::new("history-none", AppIcon::History, "No statements in History match.").inline())
                             }),
                     )
                     .child(div().w(rems(20.)).h_full().p_3().border_l_1().border_color(theme.border).children(preview)),
@@ -426,7 +440,7 @@ impl Render for HistorySearch {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child("↵ put the SQL at the prompt")
-                    .child("⌃R older matches")
+                    .child(jnana_ui::system_keys("⌃R older matches", "Ctrl+R older matches"))
                     .child("Esc back"),
             )
     }

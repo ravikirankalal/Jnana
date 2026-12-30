@@ -334,7 +334,9 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.look(cx, |w, _| {
         assert!(shown(w, "start-commands"));
-        assert_eq!(w.find("start-run").label(), Some("Run a statement"));
+        assert_eq!(w.find("start-table").label(), Some("Open table or view…"));
+        assert!(w.find("start-table").bounds().origin.y < w.find("start-run").bounds().origin.y, "a table first");
+        assert_eq!(w.find("start-run").label(), Some("Run the statement at the cursor"));
         assert_eq!(w.find("start-palette").label(), Some("Open a table or command"));
         assert_eq!(w.find("start-history").label(), Some("Queries"));
         assert!(!shown(w, "start-view"));
@@ -525,13 +527,13 @@ fn palette_lists_the_pane_commands_and_runs_them(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "command"), "⌘K opens the palette"));
     ui.type_text(cx, "panel");
     ui.look(cx, |w, _| {
-        for label in ["Toggle output panel", "Maximize output panel", "Dock output panel right"] {
+        for label in ["Toggle results panel", "Maximize results panel", "Dock results panel right"] {
             assert!(has_visible_label(w, label), "Panes lists {label:?}");
         }
         assert!(!has_visible_label(w, "Run statement"), "commands that don't match are filtered out");
     });
 
-    ui.click_label(cx, "Toggle output panel");
+    ui.click_label(cx, "Toggle results panel");
     assert!(tab.read_with(cx, |t, _| t.is_output_hidden()));
     ui.look(cx, |w, _| assert!(!shown(w, "command"), "running a command closes the palette"));
 }
@@ -779,6 +781,29 @@ fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestA
     });
 }
 
+/// The smallest window with both side panels: the path's names keep their
+/// place, and nothing of the path lies under the editor's tools.
+#[gpui_kit::test]
+fn the_path_line_keeps_its_names_in_the_smallest_window(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(880.), gpui_kit::px(560.)));
+    cx.run_until_parked();
+    ui.look(cx, |_, _| {});
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let bar = w.find("path-bar").bounds();
+        let end = w.find("show-schema").bounds();
+        let parts: Vec<_> = ["path-connection", "path-schema", "path-table"].iter().map(|id| w.find(*id).bounds()).collect();
+        for at in &parts {
+            assert!(at.size.width > gpui_kit::px(8.), "still to be seen: {parts:?}");
+            assert!(at.left() >= bar.left() && at.right() <= bar.right(), "inside the bar: {at:?} {bar:?}");
+            assert!(at.bottom() <= end.top() || at.right() <= end.left(), "not under the button: {at:?} {end:?}");
+        }
+        assert!(parts.windows(2).all(|two| two[0].right() <= two[1].left()), "in order: {parts:?}");
+    });
+}
+
 #[gpui_kit::test]
 fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -864,7 +889,11 @@ fn many_table_tabs_share_the_row_with_middle_shortened_labels(cx: &mut TestAppCo
     ui.look(cx, |w, _| {
         // Each tab is labelled with its whole name for assistive technology
         // (its tooltip shows it too); the row fits them all.
-        let front_width = visible_label(w, names[0]).bounds().size.width;
+        // The path line names the table in front too: its tab is the other.
+        let path = w.find("path-table").bounds();
+        let mut front: Vec<_> = w.find_all_by_label(names[0]).into_iter().filter(|e| e.visible() && e.bounds() != path).collect();
+        assert_eq!(front.len(), 1, "one tab labelled {}: {front:?}", names[0]);
+        let front_width = front.remove(0).bounds().size.width;
         let window_width = gpui_kit::px(1440.);
         for name in &names[1..] {
             let tab = visible_label(w, name).bounds();
@@ -1374,7 +1403,7 @@ fn renaming_a_script_in_the_tree_with_enter_renames_its_tab_and_row(cx: &mut Tes
     assert_eq!(ui.title(cx, &tab), "daily.sql");
     let row = script_row(&from);
     ui.act(cx, move |w, cx| w.right_click(row, cx));
-    ui.click_label(cx, "Rename");
+    ui.click_label(cx, "Rename…");
     ui.look(cx, |w, _| assert!(shown(w, "scripts-name-ok"), "Rename asks for the name"));
     ui.type_text(cx, "weekly");
     ui.press(cx, "enter");

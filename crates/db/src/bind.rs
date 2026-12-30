@@ -183,7 +183,7 @@ pub enum BindError {
     /// A numeric column's value is not a number (Oracle binds numbers as numbers).
     NotANumber { column: String, value: String },
     /// The grid doesn't hold the value itself, only a stand-in for it
-    /// ([`crate::is_unshown`]): writing that back would change the data.
+    /// ([`crate::is_stand_in`]): writing that back would change the data.
     NotShown { column: String },
 }
 

@@ -218,8 +218,8 @@ fn secret_clears(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<jnana_
         (Some(o), Some(n)) => {
             let kept = n.hops();
             for hop in o.hops().into_iter().filter(|h| !h.secret.is_empty()) {
-                let label = hop.label();
-                if !kept.iter().any(|k| k.label() == label && !k.secret.is_empty()) {
+                let label = hop.secret_key();
+                if !kept.iter().any(|k| k.secret_key() == label && !k.secret.is_empty()) {
                     out.push(SecretClear::Ssh(new.id, label));
                 }
             }
@@ -331,7 +331,17 @@ impl ProfileStore {
     }
 
     /// Adds or replaces a profile and saves the list.
-    pub fn save(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+    pub fn save(&mut self, mut profile: ConnectionProfile, cx: &mut Context<Self>) {
+        // An SSH secret that signed in before this profile had its hop.
+        let id = profile.id;
+        if let Some(ssh) = profile.ssh.as_mut()
+            && let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx)
+        {
+            asks.update(cx, |asks, _| {
+                asks.hand_over(id, ssh);
+                asks.saved(id);
+            });
+        }
         // A password other than this run's one is the user's to keep.
         if self.session_passwords.contains(&profile.id) && self.profile(profile.id).is_none_or(|p| p.password != profile.password) {
             self.session_passwords.remove(&profile.id);
@@ -346,8 +356,9 @@ impl ProfileStore {
         // An edit of a merged connection: its merge's Undo would undo the
         // edit too, so it is withdrawn (the toast's Undo then says so).
         self.withdraw_stale_undos(&profile);
-        match self.profiles.iter_mut().find(|p| p.id == profile.id) {
-            Some(slot) => *slot = profile,
+        // Looked for first: taking the list mutably forgets its targets.
+        match self.profiles.iter().position(|p| p.id == profile.id) {
+            Some(at) => self.profiles[at] = profile,
             None => self.profiles.push(profile),
         }
         if self.held {
@@ -378,6 +389,36 @@ impl ProfileStore {
         if std::mem::take(&mut self.held_changes) {
             self.announce(cx);
         }
+    }
+
+    /// Ends the hold but leaves what was held for [`Self::release_saves`]
+    /// (a scan writes its finds in batches; a save of the user's meanwhile
+    /// is written at once, them with it). Whether anything waits.
+    pub(crate) fn keep_saves(&mut self) -> bool {
+        self.held = false;
+        self.held_changes
+    }
+
+    /// Quitting while finds still wait: written here and now.
+    pub(crate) fn save_waiting_now(&mut self) {
+        if !std::mem::take(&mut self.held_changes) || self.loading.is_some() {
+            return;
+        }
+        let Some(store) = self.store.clone() else { return };
+        let mut profiles = self.profiles.to_vec();
+        for p in profiles.iter_mut().filter(|p| self.session_passwords.contains(&p.id)) {
+            p.password.clear();
+        }
+        let removed: std::collections::BTreeSet<Uuid> = self.told.removed.iter().filter(|id| self.profile(**id).is_none()).copied().collect();
+        let ticket = self.saves.ticket();
+        if let Some(Err(e)) = self.saves.write(ticket, || store.save_profiles_keeping(&profiles, &self.secret_clears, &removed)) {
+            log::warn!("couldn't save the connections found: {e:#}");
+        }
+    }
+
+    /// The first saved profile with `p`'s target (`found::same_target`).
+    pub(crate) fn first_with_target(&self, p: &ConnectionProfile) -> Option<&ConnectionProfile> {
+        self.profiles.with_target(&jnana_db::found::key(p)).first().and_then(|id| self.profile(*id))
     }
 
     /// The sign-in prompt with "Save it in the keychain" unticked: `id`
@@ -664,7 +705,7 @@ impl ProfileStore {
                 self.groups_written = Some(text);
                 self.told.groups = None;
             }
-            Err(e) => self.told.groups = Some(format!("Couldn’t save groups: {e}").into()),
+            Err(e) => self.told.groups = Some(format!("Couldn’t save groups: {}", jnana_ui::error_words(&e)).into()),
         }
         self.compose();
     }
@@ -774,7 +815,7 @@ impl ProfileStore {
             // The file couldn't be read (the keychain never fails a load):
             // as before, the error shows and the list is what was read.
             Err(e) => {
-                let why = format!("Couldn’t read saved connections: {e:#}");
+                let why = format!("Couldn’t read saved connections: {}", jnana_ui::error_words(&e));
                 self.load_error = Some(why.clone());
                 self.told.connections = Some(why.into());
             }
@@ -807,6 +848,15 @@ impl ProfileStore {
     /// (the keychain denied, or the list failed to load).
     pub fn load_error(&self) -> Option<&str> {
         self.load_error.as_deref()
+    }
+
+    /// What the keychain said when it didn't take or give the passwords; a
+    /// save it refused later is known here too. `None` while it loads.
+    pub fn keychain_error(&self) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
+        self.store.as_ref().and_then(|s| s.keychain_error())
     }
 
     /// Try again: asks the keychain again (macOS shows its prompt again)
@@ -1006,7 +1056,7 @@ mod tests {
         let bad = serde_json::json!({ "id": Uuid::new_v4(), "engine": "made-up-engine" });
         std::fs::write(store.connections_path(), serde_json::json!([good, bad]).to_string()).expect("written");
         let profiles = cx.update(|cx| install(cx, Some(store)));
-        let told = "1 saved connection couldn't be read. It is kept in connections.json.";
+        let told = "1 saved connection couldn’t be read. It is kept in connections.json.";
         cx.update(|cx| {
             let s = profiles.read(cx);
             assert_eq!(s.profiles().len(), 1, "the good one, at once");

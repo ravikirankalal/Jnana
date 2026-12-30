@@ -37,11 +37,11 @@ pub const COMMIT_EXTEND: Board = Board {
 };
 
 const FIVE: Duration = Duration::from_secs(5 * 60);
-const BODY: &str = "UPDATE changed 42 rows in shop on pid 4242.";
+const BODY: &str = "UPDATE changed 42 rows in shop.";
 
 /// The query tab's strip with `secs` left.
 fn strip(id: &'static str, secs: Option<u64>) -> CommitBar {
-    CommitBar::new(id, "Not committed yet.", BODY)
+    CommitBar::new(id, "Not committed yet: only you can see this.", BODY)
         .left(secs.map(Duration::from_secs))
         .keeps(FIVE, |_, _, _| {})
         .on_roll_back(|_, _, _| {})
@@ -65,7 +65,7 @@ fn margin(id: &'static str, secs: u64) -> impl IntoElement {
         .w(rems(11.))
         .items_end()
         .child(Caption::new(format!("{id}-count"), "1 write · 42 rows"))
-        .child(RollbackClock::new(id, Duration::from_secs(secs)).margin().keeps(FIVE, |_, _, _| {}))
+        .child(RollbackClock::new(id, Duration::from_secs(secs)).margin().if_left_open().keeps(FIVE, |_, _, _| {}))
 }
 
 fn inset(child: impl IntoElement) -> impl IntoElement {

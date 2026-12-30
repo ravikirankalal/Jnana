@@ -20,9 +20,15 @@ use crate::connect::Endpoint;
 use crate::{ConnectionProfile, Engine, Origin, Tracer};
 
 /// Whether the vendored driver's TNS break (with its reset handshake) is
-/// verified against a live server. Set to true in QA once
-/// `oracle_break_interrupts_sleep_and_session_stays_usable` passes.
+/// verified against a live server. Set to true once the `oracle_break_*`
+/// live tests pass on every version and setup it covers.
 pub const ORACLE_BREAK_VERIFIED: bool = false;
+
+/// [`ORACLE_BREAK_VERIFIED`], or `JNANA_ORACLE_BREAK=1`: how the tester
+/// tries the break in an ordinary build.
+pub fn oracle_break_trusted() -> bool {
+    ORACLE_BREAK_VERIFIED || std::env::var("JNANA_ORACLE_BREAK").is_ok_and(|v| v == "1")
+}
 
 /// How long one control-lane exchange (a cancel, a ping) may take before
 /// the lane's session is given up.
@@ -100,25 +106,77 @@ fn cancel_path_verified(break_usable: bool) -> bool {
 pub(crate) enum Target {
     Pid(i32),
     Thread(u64),
-    /// `sid,serial`; empty when unknown. (A break goes on the user
-    /// session's own socket instead.)
-    OracleSidSerial(String),
+    /// `sid,serial,@instance` as read at connect, empty when unknown, and the
+    /// session's audsid, by which the lane reads them again before a cancel. (A break
+    /// goes on the user session's own socket instead.)
+    OracleSidSerial(String, Option<u64>),
 }
 
 /// Why a cancel did not reach the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelError {
     Unavailable(CancelUnavailable),
+    /// A first Stop that can't reach the server: why, and what closing the
+    /// connection (the second Stop) would cost.
+    Refused { why: CancelUnavailable, costs: Closing },
     /// Nothing of this run is running.
     NotRunning,
+    /// The server was reached and would not take the cancel: the statement
+    /// runs on, its connection stays, and the cancel may be asked again.
+    NotTaken(String),
+    /// Only the person may stop it: an agent asked, where stopping means
+    /// closing the connection with a change open. The words say so.
+    PersonOnly(String),
     Failed(String),
+}
+
+/// What closing a connection over a statement costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// A COMMIT is on its way, which closing doesn't undo.
+    Commit,
+    /// A transaction is open, or the statement can change data.
+    Undoes,
+    Nothing,
+}
+
+/// Why this user's Stop can't reach the server.
+pub(crate) fn cannot(why: &CancelUnavailable) -> String {
+    match why {
+        CancelUnavailable::NoPrivilege { user, .. } | CancelUnavailable::SessionIdUnknown { user } => {
+            format!("{user} may not cancel on this server.")
+        }
+        _ => "This server can’t be told to cancel.".to_string(),
+    }
+}
+
+impl CancelError {
+    /// The words, with what is to be pressed again named as it is where they
+    /// are shown ("Cancel", "Esc").
+    pub fn naming(&self, press: &str) -> String {
+        if let CancelError::NotTaken(said) = self {
+            return format!("{said}. The statement is still running. Press {press} again to try again.");
+        }
+        let CancelError::Refused { why, costs } = self else { return self.to_string() };
+        let costs = match costs {
+            Closing::Commit => " Whether the COMMIT went through is then unknown.",
+            Closing::Undoes => " Changes not yet committed are undone.",
+            Closing::Nothing => "",
+        };
+        format!("{} Press {press} again to close the connection.{costs}", cannot(why))
+    }
 }
 
 impl std::fmt::Display for CancelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CancelError::Unavailable(u) => write!(f, "Cancel isn’t available: {u:?}"),
+            CancelError::Unavailable(CancelUnavailable::LaneFailed { message }) => {
+                write!(f, "The server couldn’t be told to stop: {message}")
+            }
+            CancelError::Unavailable(u) => f.write_str(&cannot(u)),
+            CancelError::Refused { .. } | CancelError::NotTaken(_) => f.write_str(&self.naming("Cancel")),
             CancelError::NotRunning => f.write_str("Nothing is running."),
+            CancelError::PersonOnly(words) => f.write_str(words),
             CancelError::Failed(e) => f.write_str(e),
         }
     }
@@ -165,11 +223,16 @@ impl ControlConn {
                 .fetch_all(c)
                 .await
                 .map_err(|e| crate::engine::mysql::driver::describe_error(&e)),
-            ControlConn::Oracle(c) => c
-                .query(sql, &[])
-                .await
-                .map(|r| r.rows.iter().map(|row| row.get(0).filter(|v| !v.is_null()).map(|v| v.to_string())).collect())
-                .map_err(|e| crate::engine::oracle::driver::describe_error(&e)),
+            ControlConn::Oracle(c) => match c.query(sql, &[]).await {
+                Ok(r) => {
+                    // Rows past the first batch aren't asked for.
+                    if r.has_more_rows {
+                        c.release_cursor(r.cursor_id).await;
+                    }
+                    Ok(r.rows.iter().map(|row| row.get(0).filter(|v| !v.is_null()).map(|v| v.to_string())).collect())
+                }
+                Err(e) => Err(crate::engine::oracle::driver::describe_error(&e)),
+            },
         }
     }
 
@@ -309,7 +372,7 @@ impl ControlLane {
     pub(crate) async fn open(&self, to: &LaneTarget, tracer: &Tracer) -> Result<(), String> {
         let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let started = Instant::now();
-        let opened = tokio::time::timeout(Duration::from_secs(30), ControlConn::open(self.engine, &to.profile, &to.endpoint))
+        let opened = crate::ssh::ask::within(Duration::from_secs(30), ControlConn::open(self.engine, &to.profile, &to.endpoint))
             .await
             .map_err(|_| "The control session did not open within 30 s.".to_string())
             .and_then(|r| r.map_err(|e| format!("{e:#}")));
@@ -341,7 +404,18 @@ impl ControlLane {
     /// Sends one cancel request for `target`, logged as Internal. A
     /// `LaneFailed` lane is reopened once first (`to`); on success the
     /// caller publishes the new capabilities.
-    pub(crate) async fn cancel(&self, target: &Target, to: &LaneTarget, tracer: &Tracer) -> Result<Sent, CancelError> {
+    ///
+    /// `still` is asked right before the request goes: a reopen, or a wait
+    /// for the lane, can outlast the statement, and the request names only
+    /// its session, so it would stop the next one. No server here takes a
+    /// cancel of one named statement.
+    pub(crate) async fn cancel(
+        &self,
+        target: &Target,
+        to: &LaneTarget,
+        tracer: &Tracer,
+        still: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Sent, CancelError> {
         let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let mut reopened = false;
         match self.path() {
@@ -365,12 +439,12 @@ impl ControlLane {
         let sql = match target {
             Target::Pid(pid) => format!("SELECT pg_cancel_backend({pid})"),
             Target::Thread(id) => format!("KILL QUERY {id}"),
-            Target::OracleSidSerial(s) if s.is_empty() => {
+            Target::OracleSidSerial(s, _) if s.is_empty() => {
                 let user = to.profile.user.clone();
                 return Err(CancelError::Unavailable(CancelUnavailable::SessionIdUnknown { user }));
             }
             // Oracle 18c+; requires ALTER SYSTEM.
-            Target::OracleSidSerial(s) => format!("ALTER SYSTEM CANCEL SQL '{s}'"),
+            Target::OracleSidSerial(s, _) => crate::engine::oracle::cancel_statement(s),
         };
         // A lane found dead (by its ping or a cancel) was emptied: reopen.
         if !reopened && self.conn.lock().await.is_none() {
@@ -383,20 +457,68 @@ impl ControlLane {
                 }
             }
         }
-        let started = Instant::now();
+        let mut sql = sql;
         let mut conn = self.conn.lock().await;
-        let (r, dead) = match conn.as_mut() {
-            Some(c) => match tokio::time::timeout(LANE_IO, c.execute(&sql)).await {
+        // Oracle: the session's sid and serial as they are now (a shared
+        // server's aren't always what it said at connect). Where the user
+        // may read neither view, what it said then. A view that was read
+        // and doesn't hold the session: nothing runs, nothing is sent.
+        if let Target::OracleSidSerial(known, Some(audsid)) = target {
+            for ask in crate::engine::oracle::session_lookups(known, *audsid) {
+                let Some(c) = conn.as_mut() else { break };
+                let asked = Instant::now();
+                let answer = tokio::time::timeout(LANE_IO, c.texts(&ask)).await;
+                match answer {
+                    Ok(Ok(rows)) => {
+                        tracer.record(Origin::Internal, &ask, asked, Ok(format!("{} row(s)", rows.len())));
+                        match crate::engine::oracle::session_now(known, &rows) {
+                            crate::engine::oracle::SessionNow::Is(now) => sql = crate::engine::oracle::cancel_statement(&now),
+                            crate::engine::oracle::SessionNow::Gone => return Err(CancelError::NotRunning),
+                            crate::engine::oracle::SessionNow::Unknown => {}
+                        }
+                        break;
+                    }
+                    Ok(Err(e)) => tracer.record(Origin::Internal, &ask, asked, Err(e)),
+                    Err(_) => {
+                        conn.take();
+                        return Err(CancelError::Failed(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())));
+                    }
+                }
+            }
+        }
+        let started = Instant::now();
+        let oracle = matches!(target, Target::OracleSidSerial(..));
+        let mut tries = 0u32;
+        let (r, dead) = loop {
+            // Asked before every try: a cancel names only its session, and
+            // would stop the next statement.
+            if !still() {
+                if tries > 0 {
+                    let ended = format!("the statement ended before the server took it ({tries} tries)");
+                    tracer.record(Origin::Internal, &sql, started, Ok(ended));
+                }
+                return Err(CancelError::NotRunning);
+            }
+            let Some(c) = conn.as_mut() else { break (Err("The control session is not open.".into()), false) };
+            tries += 1;
+            match tokio::time::timeout(LANE_IO, c.execute(&sql)).await {
+                // Oracle behind a dispatcher: see `cancel_refused_for_now`.
+                Ok(Err(e))
+                    if oracle
+                        && crate::engine::oracle::cancel_refused_for_now(&e)
+                        && started.elapsed() < crate::engine::oracle::CANCEL_AGAIN_FOR =>
+                {
+                    tokio::time::sleep(crate::engine::oracle::CANCEL_AGAIN_AFTER).await;
+                }
                 // A refusal on a healthy lane keeps it; a dead one is dropped.
                 Ok(Err(e)) => {
                     let alive = matches!(tokio::time::timeout(LANE_IO, c.ping()).await, Ok(true));
-                    (Err(e), !alive)
+                    break (Err(e), !alive);
                 }
-                Ok(r) => (r, false),
+                Ok(r) => break (r, false),
                 // Mid-exchange: never reused.
-                Err(_) => (Err(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())), true),
-            },
-            None => (Err("The control session is not open.".into()), false),
+                Err(_) => break (Err(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())), true),
+            }
         };
         if dead {
             conn.take();
@@ -406,9 +528,21 @@ impl ControlLane {
             Origin::Internal,
             &sql,
             started,
-            r.clone().map(|signalled| if signalled { "cancel requested" } else { "nothing to cancel" }.into()),
+            r.clone().map(|signalled| match (signalled, tries) {
+                (false, _) => "nothing to cancel".into(),
+                (true, 1) => "cancel requested".into(),
+                (true, n) => format!("cancel requested (sent {n} times)"),
+            }),
         );
-        if !r.map_err(CancelError::Failed)? {
+        let r = r.map_err(|e| match target {
+            // Still refused after all the tries: the server is there.
+            Target::OracleSidSerial(..) if crate::engine::oracle::cancel_refused_for_now(&e) => {
+                CancelError::NotTaken(crate::engine::oracle::cancel_refused(&e))
+            }
+            Target::OracleSidSerial(..) => CancelError::Failed(crate::engine::oracle::cancel_refused(&e)),
+            _ => CancelError::Failed(e),
+        });
+        if !r? {
             return Err(CancelError::NotRunning);
         }
         Ok(if reopened { Sent::ReopenedAndRequested } else { Sent::Requested })
@@ -525,11 +659,11 @@ mod tests {
     #[test]
     fn oracle_paths() {
         // The break is used only once verified.
-        let verified = ORACLE_BREAK_VERIFIED && cancel_path_verified(true);
+        let verified = oracle_break_trusted() && cancel_path_verified(true);
         assert_eq!(ora(true, Some(true), true, "Oracle 23.4.0.24.5") == CancelPath::Break, verified);
         // TLS (no break) or an unverified break, with ALTER SYSTEM: the control session.
         assert_eq!(ora(true, Some(true), false, "Oracle 23.4.0.24.5"), CancelPath::ControlSession);
-        if !ORACLE_BREAK_VERIFIED {
+        if !oracle_break_trusted() {
             assert_eq!(ora(true, Some(true), true, "Oracle 19.3.0.0.0"), CancelPath::ControlSession);
         }
         assert_eq!(

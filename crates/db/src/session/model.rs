@@ -351,6 +351,9 @@ pub struct SessionSnapshot {
     /// The user's session settings (`SET …`, `USE …`, `ALTER SESSION …`)
     /// the last reconnect did not restore, until replayed or dismissed.
     pub not_restored: Vec<String>,
+    /// Why the newest server session that ended did; `None` while none has.
+    /// Kept after a reconnect, so what that session cut off can still be told.
+    pub ended: Option<super::SessionEnd>,
 }
 
 /// A transaction a lost session took with it (the server rolled it back).
@@ -407,7 +410,7 @@ pub enum SessionEvent {
     /// `TxnRolledBack` / `TxnCommitted`, never with either; before
     /// `SessionLost` when the session was lost. Nothing in `txn` should be
     /// shown as committed or as rolled back.
-    TxnOutcomeUnknown { txn: LostTxn, statement: String },
+    TxnOutcomeUnknown { txn: LostTxn, statement: String, end: super::SessionEnd },
     /// User DDL that succeeded, from its classification at execution.
     DdlExecuted { statement: String },
     /// A statement of this connection entered the `ActivityLog`.
@@ -420,6 +423,7 @@ pub enum SessionEvent {
     /// rollback is published for it). `settings`: the user's session
     /// settings it held; `temp_objects`: its temporary tables.
     SessionLost {
+        end: super::SessionEnd,
         epoch: Epoch,
         txn: Option<LostTxn>,
         in_flight: Option<InFlight>,
@@ -432,7 +436,7 @@ pub enum SessionEvent {
     /// [`crate::Connection::replay_settings`]).
     Reconnected { epoch: Epoch, not_restored: Vec<String> },
     /// Reconnecting after a loss failed; the session stays lost.
-    ReconnectFailed { message: String },
+    ReconnectFailed { message: String, by: crate::connect::Speaker },
 }
 
 /// Why [`crate::Connection::commit`] / [`crate::Connection::rollback`] failed.
@@ -454,7 +458,7 @@ impl fmt::Display for TxnError {
             TxnError::Gone => f.write_str("This transaction already ended."),
             // TODO(mockup 3.0): copy to approve (decision D11).
             TxnError::Lost { .. } => f.write_str(
-                "This transaction was lost with its session, and the server rolled it back. Nothing was committed.",
+                "This transaction was lost with its session, and the server rolls it back. Nothing was committed.",
             ),
             TxnError::Failed(e) => f.write_str(e),
         }

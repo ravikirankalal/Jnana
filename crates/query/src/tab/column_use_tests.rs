@@ -51,6 +51,18 @@ fn a_new_filter_or_sort_counts_once_and_what_is_put_back_counts_nothing(cx: &mut
     assert_eq!(used(&tab, &mut vcx), counts(&[("id", 1), ("name", 1)]), "neither counts, nor does a limit after them");
 }
 
+/// "Filter by this value" on a cell that only stands in for its value makes
+/// no filter, so nothing is run or counted.
+#[gpui_kit::test]
+fn a_value_not_shown_makes_no_filter(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    let note = jnana_db::Column::new("note", "BLOB");
+    let marker = jnana_db::not_shown("2000000 bytes of binary data");
+    controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&note, Some(marker.clone()), false, window, cx));
+    vcx.run_until_parked();
+    assert_eq!(used(&tab, &mut vcx), counts(&[]));
+}
+
 #[gpui_kit::test]
 fn a_commit_counts_each_column_it_wrote_once(cx: &mut TestAppContext) {
     let (tab, controls, _db, mut vcx) = editing(cx);

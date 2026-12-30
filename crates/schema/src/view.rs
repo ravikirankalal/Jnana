@@ -209,7 +209,7 @@ impl SchemaTab {
         let mut notes: Vec<AnyElement> = Vec::new();
         let connection = self.connection();
         let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
-        let retry = |note: ErrorNote, cx: &mut Context<Self>| note.fix("Retry", cx.listener(|this, _, _, cx| this.refresh(cx))).into_any_element();
+        let retry = |note: ErrorNote, cx: &mut Context<Self>| note.fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx))).into_any_element();
         if lost {
             notes.push(Caption::new("schema-lost", "The connection was lost: shown as last read.").into_any_element());
         } else if !self.can_read(cx) {
@@ -218,7 +218,7 @@ impl SchemaTab {
                     .gap_2()
                     .items_center()
                     .child(Caption::new("schema-offline", "Not connected: shown as last read."))
-                    .child(IconButton::labelled("schema-reconnect", AppIcon::Refresh, "Connect").on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
+                    .child(IconButton::labelled("schema-reconnect", AppIcon::Connections, "Connect").on_click(cx.listener(|this, _, _, cx| this.connect(cx))))
                     .into_any_element(),
             );
         }
@@ -263,7 +263,7 @@ impl SchemaTab {
                 };
                 EmptyState::new("schema-gone", AppIcon::SchemaMap, title)
                     .description(format!("It was dropped or renamed. The tab stays bound to {name} and shows it again if it comes back."))
-                    .action("schema-look-again", "Look again", cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    .action("schema-look-again", "Try again", cx.listener(|this, _, _, cx| this.refresh(cx)))
                     .into_any_element()
             }
             Some(_) => return None,
@@ -286,7 +286,7 @@ impl SchemaTab {
                     .child(
                         ErrorNote::new("schema-failed", format!("Couldn’t read {name}"))
                             .body(why.clone())
-                            .fix("Retry", cx.listener(|this, _, _, cx| this.refresh(cx))),
+                            .fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
                     .into_any_element(),
                 None => LoadingRow::new(format!("Reading {name}…")).id("schema-reading").into_any_element(),

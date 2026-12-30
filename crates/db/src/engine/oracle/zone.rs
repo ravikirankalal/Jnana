@@ -89,6 +89,7 @@ impl LocalTimes {
             minute: moved.minute() as u8,
             second: ts.second,
             microsecond: ts.microsecond,
+            nanos_past_micro: ts.nanos_past_micro,
             tz_hour_offset: 0,
             tz_minute_offset: 0,
         };

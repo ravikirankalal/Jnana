@@ -63,12 +63,41 @@ pub enum FilterKind {
     Number,
     Temporal,
     Bool,
-    /// Uuid, JSON, binary and the rest: compared as written.
+    /// JSON, binary and the rest: compared as written.
     Other,
+    /// Types with no equality, or one that is not "the same value" (`json`,
+    /// `xml`, `point`, a `box` by its area): no "is" is offered.
+    Unequal,
+}
+
+/// Whether the server's `=` can't say two values of `type_name` are the same.
+fn has_no_equality(type_name: &str) -> bool {
+    let name = type_name.to_ascii_lowercase();
+    matches!(
+        name.trim_end_matches("[]"),
+        "json" | "xml" | "point" | "polygon" | "path" | "box" | "circle" | "jsonpath" | "pg_snapshot" | "txid_snapshot"
+    )
+}
+
+/// The value of `col` as its text, to compare a type with no equality.
+fn as_text(engine: Engine, col: &str) -> String {
+    match engine {
+        Engine::Postgres => format!("CAST({col} AS TEXT)"),
+        Engine::MySql => format!("CAST({col} AS CHAR)"),
+        Engine::Oracle => format!("JSON_SERIALIZE({col})"),
+    }
 }
 
 impl FilterKind {
     pub fn of(type_name: &str) -> Self {
+        if has_no_equality(type_name) {
+            return Self::Unequal;
+        }
+        // An enum (or another type of the database's own) is written and
+        // matched as text, whatever its name contains.
+        if crate::results::is_own_type(type_name) && !type_name.ends_with("[]") {
+            return Self::Text;
+        }
         match ValueKind::from_type_name(type_name) {
             // A uuid reads and filters like text (cast for the LIKE operators).
             ValueKind::Text | ValueKind::Uuid => Self::Text,
@@ -86,7 +115,7 @@ impl FilterKind {
             Self::Number => "#",
             Self::Temporal => "◷",
             Self::Bool => "◐",
-            Self::Other => "{}",
+            Self::Other | Self::Unequal => "{}",
         }
     }
 
@@ -110,6 +139,7 @@ impl FilterKind {
             }
             Self::Bool => &[Some(IsTrue), Some(IsFalse), None, Some(IsNull), Some(IsNotNull)],
             Self::Other => &[Some(Eq), Some(Ne), Some(Contains), None, Some(IsNull), Some(IsNotNull)],
+            Self::Unequal => &[Some(Contains), Some(NotContains), None, Some(IsNull), Some(IsNotNull)],
         }
     }
 
@@ -117,6 +147,7 @@ impl FilterKind {
     pub fn default_op(self) -> FilterOp {
         match self {
             Self::Bool => FilterOp::IsTrue,
+            Self::Unequal => FilterOp::Contains,
             _ => FilterOp::Eq,
         }
     }
@@ -126,7 +157,7 @@ impl FilterOp {
     /// The operator as the bar and the popover show it: words for text
     /// (`is`, `contains`), symbols for numbers and dates (`=`, `>`).
     pub fn label(self, kind: FilterKind) -> &'static str {
-        let words = matches!(kind, FilterKind::Text | FilterKind::Other);
+        let words = matches!(kind, FilterKind::Text | FilterKind::Other | FilterKind::Unequal);
         match self {
             Self::Eq if words => "is",
             Self::Ne if words => "is not",
@@ -234,6 +265,8 @@ pub struct TableQuery {
     /// how many rows have it (`SELECT col, COUNT(*) AS count … GROUP BY col
     /// ORDER BY col`), ignoring the sorts. `None`: the rows themselves.
     pub group: Option<String>,
+    /// How its literals are written: the session's, set when the SQL is.
+    pub style: LiteralStyle,
 }
 
 /// Rows a table query fetches until the user picks another limit, and the
@@ -245,7 +278,14 @@ pub const LIMIT_CHOICES: [Option<usize>; 5] = [Some(100), Some(500), Some(1_000)
 
 impl Default for TableQuery {
     fn default() -> Self {
-        Self { filters: Vec::new(), any: false, sorts: Vec::new(), limit: Some(DEFAULT_TABLE_LIMIT), group: None }
+        Self {
+            filters: Vec::new(),
+            any: false,
+            sorts: Vec::new(),
+            limit: Some(DEFAULT_TABLE_LIMIT),
+            group: None,
+            style: LiteralStyle::default(),
+        }
     }
 }
 
@@ -371,32 +411,67 @@ pub(crate) fn select_part<D: Dialect + ?Sized>(d: &D, target: &TableRef, q: &Tab
 }
 
 /// The filters as one condition (`a = 1 AND b > 2`, or with `any`
-/// `a = 1 OR b > 2`), `None` without filters. No condition holds an OR of its
-/// own and BETWEEN binds tighter than AND and OR, so none needs parentheses.
+/// `a = 1 OR b > 2`), `None` without filters. A condition with an OR of its own
+/// (a MySQL `FLOAT`'s) is in parentheses, and BETWEEN binds tighter than AND
+/// and OR, so none needs them added here.
 pub fn where_clause(engine: Engine, q: &TableQuery) -> Option<String> {
     if q.filters.is_empty() {
         return None;
     }
-    let parts: Vec<String> = q.filters.iter().map(|f| condition(engine, f)).collect();
+    let parts: Vec<String> = q.filters.iter().map(|f| condition_in(engine, f, q.style)).collect();
     let joiner = if q.any { " OR " } else { " AND " };
     Some(parts.join(joiner))
 }
 
 /// One filter as SQL.
 pub fn condition(engine: Engine, f: &Filter) -> String {
+    condition_in(engine, f, LiteralStyle::default())
+}
+
+/// [`condition`] with its literals as the session of `style` reads them.
+fn condition_in(engine: Engine, f: &Filter, style: LiteralStyle) -> String {
     let d = engine.dialect();
     let col = d.quote_ident(&f.column);
-    let lit = |v: &str| literal(engine, &f.type_name, Some(v));
+    let lit = |v: &str| d.literal(&f.type_name, Some(v), style);
+    // A `money` or `real` value is quoted also when it reads as a number
+    // (which needs no escaping), so it takes the column's type: PostgreSQL has
+    // no `money = integer`, and compares a `real` with a bare `0.1` as doubles,
+    // which finds nothing.
+    let typed = ["money", "float4", "real"].iter().any(|t| f.type_name.eq_ignore_ascii_case(t));
+    let lit = |v: &str| {
+        if engine == Engine::Postgres && let Some(t) = filter_cast(&f.type_name, v) {
+            return format!("CAST({} AS {t})", d.quote_literal(v, style));
+        }
+        let written = lit(v);
+        if typed && !written.starts_with('\'') { format!("'{written}'") } else { written }
+    };
+    // "is" on a type with no equality (from a cell's menu or a saved view)
+    // compares the value's text, which is what was shown.
+    let compared = match f.kind() {
+        FilterKind::Unequal => as_text(engine, &col),
+        _ => col.clone(),
+    };
     // LIKE patterns: case-insensitive, `!` escapes the wildcards.
     let like = |pattern: String, negate: bool| {
-        let pattern = d.quote_literal(&pattern, LiteralStyle::default());
-        let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
-        d.like_condition(&col, &pattern, negate, text)
+        let pattern = d.quote_literal(&pattern, style);
+        match searched_text(engine, &f.type_name, &col, style) {
+            Some(shown) => d.like_condition(&shown, &pattern, negate, true),
+            None => {
+                let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
+                d.like_condition(&col, &pattern, negate, text)
+            }
+        }
     };
     let escaped = escape_like(&f.value);
+    // MySQL shows a FLOAT rounded, so `= 0.1` alone finds nothing: the text
+    // the server shows is matched too, beside the value as typed.
+    let float = engine == Engine::MySql && f.type_name.eq_ignore_ascii_case("FLOAT");
+    let shown = || d.quote_literal(&f.value, style);
     match f.op {
-        FilterOp::Eq => format!("{col} = {}", lit(&f.value)),
-        FilterOp::Ne => format!("{col} <> {}", lit(&f.value)),
+        FilterOp::Eq if float => format!("({col} = {} OR CAST({col} AS CHAR) = {})", lit(&f.value), shown()),
+        FilterOp::Ne if float => format!("({col} <> {} AND CAST({col} AS CHAR) <> {})", lit(&f.value), shown()),
+        FilterOp::Eq => format!("{compared} = {}", lit(&f.value)),
+        FilterOp::Ne => format!("{compared} <> {}", lit(&f.value)),
         FilterOp::Gt => format!("{col} > {}", lit(&f.value)),
         FilterOp::Lt => format!("{col} < {}", lit(&f.value)),
         FilterOp::Ge => format!("{col} >= {}", lit(&f.value)),
@@ -411,6 +486,28 @@ pub fn condition(engine: Engine, f: &Filter) -> String {
         FilterOp::IsNull => format!("{col} IS NULL"),
         FilterOp::IsNotNull => format!("{col} IS NOT NULL"),
     }
+}
+
+/// The text "contains" searches where the column itself isn't what the grid
+/// shows: bytes as their hex, a MySQL BIT as its number, Oracle's JSON as it
+/// reads. `None`: the column, as the dialect searches it.
+fn searched_text(engine: Engine, type_name: &str, col: &str, style: LiteralStyle) -> Option<String> {
+    let is = |name: &str| type_name.eq_ignore_ascii_case(name);
+    let binary = ValueKind::from_type_name(type_name) == ValueKind::Binary;
+    match engine {
+        Engine::Postgres if is("bytea") => Some(format!("{} || encode({col}, 'hex')", engine.dialect().quote_literal("\\x", style))),
+        Engine::MySql if binary || is("GEOMETRY") || is("VECTOR") => Some(format!("CONCAT('0x', HEX({col}))")),
+        Engine::MySql if is("BIT") => Some(format!("CAST({col} + 0 AS CHAR)")),
+        Engine::Oracle if is("RAW") => Some(format!("RAWTOHEX({col})")),
+        Engine::Oracle if is("JSON") => Some(as_text(engine, col)),
+        _ => None,
+    }
+}
+
+/// Whether "contains" can search a column of type `type_name`: not an Oracle
+/// BLOB or VECTOR, whose shown text no condition can be written against.
+pub fn can_search(engine: Engine, type_name: &str) -> bool {
+    engine != Engine::Oracle || !["BLOB", "VECTOR"].iter().any(|t| type_name.eq_ignore_ascii_case(t))
 }
 
 fn escape_like(v: &str) -> String {
@@ -434,14 +531,191 @@ fn escape_like(v: &str) -> String {
 /// - everything else is a quoted string, which PostgreSQL and MySQL convert
 ///   to the column's type.
 pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
-    engine.dialect().literal(type_name, value, LiteralStyle::default())
+    literal_in(engine, type_name, value, LiteralStyle::default())
+}
+
+/// Whether no statement can hold this value, so a SQL export leaves its row
+/// out and says so: an Oracle BLOB or RAW of more than 2,000 bytes (4,000 hex
+/// digits), or a LONG of more than 4,000 bytes. Nothing joins pieces of them
+/// that loads everywhere.
+pub fn no_literal(engine: Engine, type_name: &str, value: &str) -> bool {
+    let base = type_name.split('(').next().unwrap_or(type_name).trim();
+    engine == Engine::Oracle
+        && value.len() > 4000
+        && ["BLOB", "RAW", "LONG", "LONG RAW"].iter().any(|t| base.eq_ignore_ascii_case(t))
+}
+
+/// A value in an INSERT handed to be run elsewhere (a file, the clipboard),
+/// which each engine's own client must load as it is:
+///
+/// - MySQL and MariaDB: a string that reads otherwise by the loader's mode or
+///   client (a backslash; a CR, which the client drops before a line break; a
+///   NUL, which it refuses) is written as its bytes, `_utf8mb4 X'…'`;
+/// - Oracle: no `&` (SQL*Plus's variable), no line break inside a value, and
+///   no line much over [`ORACLE_CUT`] characters ([`for_a_script`]).
+pub fn insert_literal(engine: Engine, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+    let written = literal_in(engine, type_name, value, style);
+    match engine {
+        Engine::Oracle => for_a_script(&written),
+        Engine::MySql if written.starts_with('\'') => match value.filter(|v| v.contains(['\\', '\r', '\0'])) {
+            Some(v) => {
+                let hex: String = v.bytes().map(|b| format!("{b:02X}")).collect();
+                format!("_utf8mb4 X'{hex}'")
+            }
+            None => written,
+        },
+        _ => written,
+    }
+}
+
+/// Where an Oracle line is cut: SQL*Plus refuses one over 4,999 characters.
+const ORACLE_CUT: usize = 1500;
+/// Where a list of columns or values starts its next line.
+const ORACLE_LINE: usize = 2000;
+
+/// An INSERT's column names or values, joined by commas; for Oracle over
+/// lines of about [`ORACLE_LINE`] characters.
+pub fn insert_list(engine: Option<Engine>, items: &[String]) -> String {
+    if engine != Some(Engine::Oracle) {
+        return items.join(", ");
+    }
+    let mut out = String::new();
+    let mut line = 0;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            if line + first_line(item) > ORACLE_LINE {
+                out.push_str(",\n");
+                line = 0;
+            } else {
+                out.push_str(", ");
+                line += 2;
+            }
+        }
+        out.push_str(item);
+        line = match item.rfind('\n') {
+            Some(at) => item[at + 1..].chars().count(),
+            None => line + item.chars().count(),
+        };
+    }
+    out
+}
+
+/// One statement of `head` (`INSERT INTO … VALUES`) and its `tuple`, on
+/// lines SQL*Plus takes.
+pub fn insert_statement(engine: Option<Engine>, head: &str, tuple: &str) -> String {
+    let last = head.rsplit('\n').next().unwrap_or(head).chars().count();
+    let apart = engine == Some(Engine::Oracle) && last + first_line(tuple) > ORACLE_LINE;
+    format!("{head}{}{tuple};", if apart { "\n" } else { " " })
+}
+
+fn first_line(s: &str) -> usize {
+    s.split('\n').next().unwrap_or(s).chars().count()
+}
+
+/// Oracle literals as any client loads them: inside a string an `&`, CR or LF
+/// is written apart (`CHR(38)`, `CHR(13)`, `CHR(10)`; in `UNISTR`, `\0026`,
+/// `\000D`, `\000A`), and a long string is cut and joined. Lines break only
+/// after `||`, so none is empty, ends in `-` or `;`, or starts with `#`.
+/// Plain SQL, where `SET DEFINE OFF` would be one tool's own command.
+fn for_a_script(sql: &str) -> String {
+    fn join(out: &mut String, col: &mut usize) {
+        if *col >= ORACLE_CUT {
+            out.push_str(" ||\n");
+            *col = 0;
+        } else {
+            out.push_str(" || ");
+            *col += 4;
+        }
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    // The characters on the line being written.
+    let mut col = 0;
+    // The string being read: `UNISTR`'s, or `N'…'`.
+    let mut string: Option<(bool, bool)> = None;
+    while let Some(c) = chars.next() {
+        let Some((unistr, national)) = string else {
+            if c == '\'' {
+                string = Some((out.ends_with("UNISTR("), out.ends_with('N')));
+            }
+            // A join already there ends the line when it is long.
+            if c == ' ' && col >= ORACLE_CUT && out.ends_with("||") {
+                out.push('\n');
+                col = 0;
+            } else {
+                out.push(c);
+                col += 1;
+            }
+            continue;
+        };
+        if c == '\'' && chars.peek() != Some(&'\'') {
+            string = None;
+            out.push(c);
+            col += 1;
+            continue;
+        }
+        let reopen = if national { "N'" } else { "'" };
+        if !unistr && matches!(c, '&' | '\r' | '\n') {
+            out.push('\'');
+            join(&mut out, &mut col);
+            let apart = format!("CHR({})", c as u32);
+            col += apart.len();
+            out.push_str(&apart);
+            join(&mut out, &mut col);
+            out.push_str(reopen);
+            col += reopen.len();
+            continue;
+        }
+        // One character as it is written, never cut apart.
+        let token = match c {
+            '\'' => {
+                chars.next();
+                "''".to_string()
+            }
+            '&' | '\r' | '\n' => format!("\\{:04X}", c as u32),
+            '\\' if unistr => escape(&mut chars),
+            c => c.to_string(),
+        };
+        if col >= ORACLE_CUT {
+            out.push_str(if unistr { "')" } else { "'" });
+            join(&mut out, &mut col);
+            out.push_str(if unistr { "UNISTR('" } else { reopen });
+            col += reopen.len();
+        }
+        col += token.chars().count();
+        out.push_str(&token);
+    }
+    out
+}
+
+/// The rest of a `UNISTR` escape whose backslash was read: a backslash, or a
+/// UTF-16 unit, with its pair when it is the first of one.
+fn escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    if chars.next_if_eq(&'\\').is_some() {
+        return "\\\\".into();
+    }
+    let unit: String = chars.by_ref().take(4).collect();
+    let high = u16::from_str_radix(&unit, 16).is_ok_and(|u| (0xD800..0xDC00).contains(&u));
+    let mut token = format!("\\{unit}");
+    if high && chars.next_if_eq(&'\\').is_some() {
+        token.push('\\');
+        token.extend(chars.by_ref().take(4));
+    }
+    token
+}
+
+/// [`literal`] as the session of `style` reads it.
+pub fn literal_in(engine: Engine, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+    engine.dialect().literal(type_name, value, style)
 }
 
 /// Whether `value` suits a column of type `type_name`; the message names
 /// `column` and what it needs.
 pub fn check_value(column: &str, type_name: &str, value: &str) -> Result<(), String> {
     match ValueKind::from_type_name(type_name) {
-        ValueKind::Number if !is_number(value) && !is_binary_float_value(type_name, value) => {
+        ValueKind::Number
+            if !is_number(value) && !is_binary_float_value(type_name, value) && !is_postgres_number(type_name, value) =>
+        {
             Err(format!("{column} needs a number"))
         }
         ValueKind::Bool if parse_bool(value).is_none() => Err(format!("{column} needs true or false")),
@@ -449,10 +723,55 @@ pub fn check_value(column: &str, type_name: &str, value: &str) -> Result<(), Str
     }
 }
 
+/// Whether PostgreSQL reads `value`, which is not plain digits, as a number of
+/// `type_name`: `money` as the server writes it (`$1,234.50`), and `NaN` and
+/// the infinities of `numeric` and the float types. No other engine names a
+/// column by these.
+fn is_postgres_number(type_name: &str, value: &str) -> bool {
+    let upper = type_name.to_ascii_uppercase();
+    if upper == "MONEY" {
+        return value.chars().any(|c| c.is_ascii_digit());
+    }
+    matches!(upper.split('(').next(), Some("NUMERIC" | "FLOAT4" | "FLOAT8"))
+        && matches!(value.trim().to_ascii_lowercase().as_str(), "nan" | "infinity" | "-infinity")
+}
+
 /// Whether `value` is one an Oracle BINARY_FLOAT or BINARY_DOUBLE column
 /// holds, `Inf`, `-Inf` and `NaN` included.
 pub(crate) fn is_binary_float_value(type_name: &str, value: &str) -> bool {
     matches!(type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") && value.trim().parse::<f64>().is_ok()
+}
+
+/// A zero with a minus sign (a float's `-0`): written bare it is the number
+/// zero negated, or plain zero, and the sign is lost, so it is quoted.
+pub fn is_negative_zero(v: &str) -> bool {
+    let v = v.trim();
+    v.starts_with('-') && v.parse::<f64>() == Ok(0.0)
+}
+
+/// Whether `type_name` is one of PostgreSQL's `reg*` types: they have no
+/// comparison of their own, so a bare string beside one is read as an oid.
+fn is_reg_type(type_name: &str) -> bool {
+    const REG: [&str; 12] = [
+        "regclass", "regcollation", "regconfig", "regdatabase", "regdictionary", "regnamespace", "regoper", "regoperator", "regproc",
+        "regprocedure", "regrole", "regtype",
+    ];
+    REG.iter().any(|t| type_name.eq_ignore_ascii_case(t))
+}
+
+/// The type to cast a PostgreSQL filter's value to, where an unknown string
+/// isn't read as the column's type: a `reg*`, or a composite (a type of the
+/// database's own, its value in parentheses), named as SQL writes it.
+fn filter_cast(type_name: &str, value: &str) -> Option<String> {
+    if is_reg_type(type_name) {
+        return Some(type_name.to_ascii_lowercase());
+    }
+    let composite = crate::results::is_own_type(type_name) && !type_name.ends_with("[]") && value.starts_with('(') && value.ends_with(')');
+    if !composite {
+        return None;
+    }
+    let (schema, name) = type_name.split_once('.')?;
+    Some(format!("{}.{}", crate::sql::quote_ident_standard(schema), crate::sql::quote_ident_standard(name)))
 }
 
 /// `-12`, `3.5`, `.5`, `1e-3`: what every engine reads as a number.
@@ -550,6 +869,7 @@ mod tests {
             sorts: vec![("total".into(), true)],
             limit: Some(100),
             group: None,
+            style: LiteralStyle::default(),
         }
     }
 
@@ -668,13 +988,40 @@ mod tests {
         );
     }
 
+    /// PostgreSQL reads a filter's value as the column's type: quoted for a
+    /// `real`, cast for a `reg*` and a composite; a minus zero keeps its sign.
+    #[test]
+    fn a_filter_value_is_read_as_the_column_s_type() {
+        let is = |ty: &str, v: &str| condition(Engine::Postgres, &Filter::new("c", ty, FilterOp::Eq, v));
+        assert_eq!(is("FLOAT4", "0.1"), "c = '0.1'");
+        assert_eq!(is("REGCLASS", "pg_class"), "c = CAST('pg_class' AS regclass)");
+        assert_eq!(is("public.pair", "(1,a)"), "c = CAST('(1,a)' AS public.pair)");
+        assert_eq!(is("public.mood", "sad"), "c = 'sad'");
+        assert_eq!(is("FLOAT8", "-0"), "c = '-0'");
+    }
+
+    /// "Contains" searches what the grid shows: bytes as hex, a MySQL BIT as
+    /// its number; an Oracle BLOB can't be searched.
+    #[test]
+    fn contains_searches_the_text_the_grid_shows() {
+        let has = |engine, ty: &str| condition(engine, &Filter::new("c", ty, FilterOp::Contains, "41"));
+        assert_eq!(has(Engine::MySql, "VARBINARY"), "CONCAT('0x', HEX(`c`)) LIKE '%41%' ESCAPE '!'");
+        assert_eq!(has(Engine::MySql, "BIT"), "CAST(`c` + 0 AS CHAR) LIKE '%41%' ESCAPE '!'");
+        assert!(has(Engine::Postgres, "bytea").starts_with("E'\\\\x' || encode(c, 'hex') ILIKE "), "{}", has(Engine::Postgres, "bytea"));
+        assert!(has(Engine::Oracle, "RAW").contains("RAWTOHEX(\"c\")"), "{}", has(Engine::Oracle, "RAW"));
+        assert!(!can_search(Engine::Oracle, "BLOB") && can_search(Engine::MySql, "BLOB"));
+    }
+
     #[test]
     fn literals_are_quoted_and_typed() {
         // Quotes double; MySQL also escapes backslashes.
         let f = Filter::new("note", "text", FilterOp::Eq, "it's \\ here");
-        assert_eq!(condition(Engine::Postgres, &f), "note = 'it''s \\ here'");
+        assert_eq!(condition(Engine::Postgres, &f), "note = E'it''s \\\\ here'");
         let f = Filter::new("note", "varchar", FilterOp::Eq, "it's \\ here");
         assert_eq!(condition(Engine::MySql, &f), "`note` = 'it''s \\\\ here'");
+        // Under NO_BACKSLASH_ESCAPES the backslash stands for itself.
+        let q = TableQuery { filters: vec![f], style: LiteralStyle::from_sql_mode("NO_BACKSLASH_ESCAPES"), ..TableQuery::default() };
+        assert_eq!(where_clause(Engine::MySql, &q).as_deref(), Some("`note` = 'it''s \\ here'"));
         // A number column with something that is not a number stays a string.
         assert_eq!(literal(Engine::Postgres, "int4", Some("12")), "12");
         assert_eq!(literal(Engine::Postgres, "int4", Some("1; drop")), "'1; drop'");
@@ -747,6 +1094,53 @@ mod tests {
         assert_eq!(Filter::new("total", "numeric", FilterOp::Gt, "").problem().as_deref(), Some("total needs a value"));
         assert!(Filter::new("total", "numeric", FilterOp::IsNull, "").problem().is_none());
         assert!(Filter::new("note", "text", FilterOp::Eq, "").problem().is_none());
+    }
+
+    /// What PostgreSQL writes in a number column is a value to filter by.
+    #[test]
+    fn money_nan_and_infinity_are_filter_values() {
+        for (ty, v) in [("MONEY", "$1,234.50"), ("MONEY", "-$0.01"), ("NUMERIC", "NaN"), ("FLOAT8", "-Infinity"), ("FLOAT4", "Infinity")] {
+            assert_eq!(Filter::new("n", ty, FilterOp::Eq, v).problem(), None, "{ty} {v}");
+        }
+        for (ty, v) in [("INT4", "NaN"), ("DECIMAL", "Infinity"), ("MONEY", "abc"), ("NUMERIC", "abc")] {
+            assert!(Filter::new("n", ty, FilterOp::Eq, v).problem().is_some(), "{ty} {v}");
+        }
+        assert_eq!(condition(Engine::Postgres, &Filter::new("n", "MONEY", FilterOp::Gt, "5")), "n > '5'");
+        assert_eq!(condition(Engine::Postgres, &Filter::new("n", "NUMERIC", FilterOp::Eq, "NaN")), "n = 'NaN'");
+    }
+
+    #[test]
+    fn a_mysql_float_is_also_matched_by_the_text_shown() {
+        let f = |op| condition(Engine::MySql, &Filter::new("r", "FLOAT", op, "0.1"));
+        assert_eq!(f(FilterOp::Eq), "(`r` = 0.1 OR CAST(`r` AS CHAR) = '0.1')");
+        assert_eq!(f(FilterOp::Ne), "(`r` <> 0.1 AND CAST(`r` AS CHAR) <> '0.1')");
+        assert_eq!(condition(Engine::Oracle, &Filter::new("R", "BINARY_FLOAT", FilterOp::Eq, "0.1")), "R = 0.1");
+    }
+
+    #[test]
+    fn a_type_of_the_databases_own_is_not_judged_by_its_name() {
+        for name in ["public.point_state", "lab.print_job", "interval_lab.mood"] {
+            assert_eq!(FilterKind::of(name), FilterKind::Text, "{name}");
+        }
+        let f = Filter::new("state", "public.point_state", FilterOp::Eq, "1");
+        assert_eq!(f.problem(), None);
+        assert_eq!(condition(Engine::Postgres, &f), "state = '1'");
+        let f = Filter::new("state", "public.point_state", FilterOp::Contains, "on");
+        assert_eq!(condition(Engine::Postgres, &f), "CAST(state AS TEXT) ILIKE '%on%' ESCAPE '!'");
+    }
+
+    #[test]
+    fn no_is_is_offered_where_the_type_has_no_equality() {
+        for name in ["JSON", "xml", "POINT", "BOX", "POLYGON[]"] {
+            let kind = FilterKind::of(name);
+            assert_eq!(kind.default_op(), FilterOp::Contains, "{name}");
+            assert!(!kind.operators().contains(&Some(FilterOp::Eq)) && !kind.operators().contains(&Some(FilterOp::Ne)), "{name}");
+        }
+        assert!(FilterKind::of("JSONB").operators().contains(&Some(FilterOp::Eq)));
+        // "Filter by this value" on such a column compares its text.
+        let f = Filter::new("doc", "JSON", FilterOp::Eq, "{}");
+        assert_eq!(condition(Engine::Postgres, &f), "CAST(doc AS TEXT) = '{}'");
+        assert_eq!(condition(Engine::MySql, &f), "CAST(`doc` AS CHAR) = '{}'");
     }
 
     #[test]

@@ -15,19 +15,32 @@ use crate::{
     sql::{quote_ident, quote_literal},
 };
 
+/// An expression as MySQL 8's `information_schema` lists it (a CHECK clause,
+/// an expression default, a generation expression), as `SHOW CREATE TABLE`
+/// writes it: one level of backslashes less. MariaDB lists them as written.
+pub(crate) fn listed_expression(listed: &str) -> String {
+    let mut out = String::with_capacity(listed.len());
+    let mut chars = listed.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push(chars.next().unwrap_or('\\')),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The metadata session of a MySQL connection (one, opened lazily by the
 /// scheduler).
 pub(crate) struct MyMeta {
     conn: Mutex<MySqlConnection>,
     /// Whether the server is MariaDB, read once (`SELECT VERSION()`).
     mariadb: std::sync::OnceLock<bool>,
-    /// Set once the session asks for statistics that are not cached.
-    fresh: tokio::sync::OnceCell<()>,
 }
 
 impl MyMeta {
     pub(crate) fn new(conn: MySqlConnection) -> Self {
-        Self { conn: Mutex::new(conn), mariadb: std::sync::OnceLock::new(), fresh: tokio::sync::OnceCell::new() }
+        Self { conn: Mutex::new(conn), mariadb: std::sync::OnceLock::new() }
     }
 
     pub(crate) async fn ping(&self) -> bool {
@@ -38,26 +51,12 @@ impl MyMeta {
         if let Some(&m) = self.mariadb.get() {
             return m;
         }
-        let Ok(rows) = self.send("SELECT VERSION()", tracer).await else { return false };
+        let Ok(rows) = self.meta_query("SELECT VERSION()", tracer).await else { return false };
         let m = rows.first().and_then(|r| r.first().cloned().flatten()).is_some_and(|v| v.to_lowercase().contains("mariadb"));
         *self.mariadb.get_or_init(|| m)
     }
 
     pub(crate) async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
-        // MySQL 8 keeps `information_schema`'s row counts and sizes for a
-        // day: this session, which only reads it, asks for them as they are.
-        // An older server has no such variable and says so once.
-        self.fresh
-            .get_or_init(|| async {
-                if !self.is_mariadb(tracer).await {
-                    let _ = self.send("SET SESSION information_schema_stats_expiry = 0", tracer).await;
-                }
-            })
-            .await;
-        self.send(sql, tracer).await
-    }
-
-    async fn send(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
         let started = Instant::now();
         match sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_all(&mut *self.conn.lock().await).await {
             Ok(rows) => {
@@ -97,6 +96,26 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME";
             .collect())
     }
 
+    /// The same list from the names and kinds alone: MariaDB answers them
+    /// from the directory and the `.frm` files, opening no table.
+    pub(crate) async fn list_object_names(&self, tracer: &Tracer) -> Result<Vec<DbObject>> {
+        let sql = "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+ORDER BY TABLE_SCHEMA, TABLE_NAME";
+        let rows = self.meta_query(sql, tracer).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| DbObject {
+                schema: r[0].clone().unwrap_or_default(),
+                name: r[1].clone().unwrap_or_default(),
+                kind: if r[2].as_deref() == Some("VIEW") { ObjectKind::View } else { ObjectKind::Table },
+                row_estimate: None,
+                size_bytes: None,
+            })
+            .collect())
+    }
+
     pub(crate) async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::MySql), quote_literal(table, Engine::MySql));
         let sql = format!(
@@ -114,6 +133,9 @@ ORDER BY ORDINAL_POSITION"
             .into_iter()
             .map(|r| {
                 let default = r[4].clone().filter(|_| !(null_is_none && says_null(&r)));
+                // MySQL alone says so of an expression default.
+                let expression = r[5].as_deref().is_some_and(|extra| extra.contains("DEFAULT_GENERATED"));
+                let default = if expression { default.map(|d| listed_expression(&d)) } else { default };
                 let (default, generated) = my_server_filled(default, r[5].as_deref());
                 ColumnInfo {
                     name: r[0].clone().unwrap_or_default(),
@@ -165,7 +187,7 @@ WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
         // A generated column has no COLUMN_DEFAULT: its expression is kept
         // apart, and asked for only when there is one.
         if columns.iter().any(|c| c.generated) {
-            // verify: MySQL lists an expression's quotes escaped.
+            let mariadb = self.is_mariadb(tracer).await;
             let rows = self
                 .meta_query(
                     &format!(
@@ -181,7 +203,8 @@ WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
                     .iter()
                     .find(|r| r[0].as_deref() == Some(c.name.as_str()))
                     .and_then(|r| r[1].clone())
-                    .filter(|e| !e.is_empty());
+                    .filter(|e| !e.is_empty())
+                    .map(|e| if mariadb { e } else { listed_expression(&e) });
             }
         }
 
@@ -243,7 +266,8 @@ ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHEC
         // checks per table (a column check is named after its column), so
         // its TABLE_NAME narrows them; MySQL has no such column and names
         // them per schema.
-        let table_filter = if self.is_mariadb(tracer).await { format!(" AND TABLE_NAME = {t}") } else { String::new() };
+        let mariadb = self.is_mariadb(tracer).await;
+        let table_filter = if mariadb { format!(" AND TABLE_NAME = {t}") } else { String::new() };
         let checks: std::collections::HashMap<String, String> = self
             .meta_query(
                 &format!(
@@ -255,6 +279,7 @@ ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHEC
             .unwrap_or_default()
             .into_iter()
             .filter_map(|r| Some((r[0].clone()?, r[1].clone()?)))
+            .map(|(name, clause)| (name, if mariadb { clause } else { listed_expression(&clause) }))
             .collect();
         let constraints = cons
             .into_iter()

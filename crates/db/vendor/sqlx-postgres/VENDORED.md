@@ -5,6 +5,7 @@
 - **Why:** the terminal prints server notices (`RAISE NOTICE`, `WARNING`, …) before a statement's result, as psql does. sqlx decodes each NoticeResponse but only logs it (target `sqlx::postgres::notice`); the notice never reaches the caller.
   - Phase 6 terminal QA, F10.
 - **Patch:** the stream keeps the notices it receives (at most 1000 until they are taken), and `PgConnection::take_notices()` hands them over, oldest first, as `PgDatabaseError` values (severity, message, detail, hint, code). Logging is unchanged. Every patched line carries a `// jnana` comment.
+- **Parameter status:** `PgConnection::parameter_status(name)` hands over what the server last reported (upstream keeps it private). Jnana reads `standard_conforming_strings` from it to read a statement as the server will.
 - **Time zone:** upstream sends `TimeZone=UTC` at startup; Jnana leaves it out (`src/connection/establish.rs`, `// jnana`), so a session has the zone the server gives it, as psql's does. Jnana decodes no time with sqlx's `chrono` types; code that did would have to mind the zone.
 - **Lints:** a path dependency gets no lint cap, so two upstream warnings with Jnana's feature set are allowed: `unused_imports` in `src/lib.rs`, `dead_code` on `PgNumeric::size_hint`.
 - **Upgrading sqlx:** re-apply the patch to the new `sqlx-postgres`, or drop this copy once upstream offers a notice handler.

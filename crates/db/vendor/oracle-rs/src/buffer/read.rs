@@ -501,33 +501,31 @@ impl ReadBuffer {
     ///
     /// Format: first byte is length (0-2), followed by that many bytes
     pub fn skip_ub2(&mut self) -> Result<()> {
+        self.skip_ub(2)
+    }
+
+    /// jnana patch 51: a longer length than the type has is no such number
+    /// (the reader has lost its place), and is refused.
+    fn skip_ub(&mut self, most: u8) -> Result<()> {
         let len = self.read_ub_length()?;
-        if len > 0 {
-            self.skip(len as usize)?;
+        if len > most {
+            return Err(Error::InvalidLengthIndicator(len));
         }
-        Ok(())
+        self.skip(len as usize)
     }
 
     /// Skip a UB4 (length-prefixed 4-byte integer)
     ///
     /// Format: first byte is length (0-4), followed by that many bytes
     pub fn skip_ub4(&mut self) -> Result<()> {
-        let len = self.read_ub_length()?;
-        if len > 0 {
-            self.skip(len as usize)?;
-        }
-        Ok(())
+        self.skip_ub(4)
     }
 
     /// Skip a UB8 (length-prefixed 8-byte integer)
     ///
     /// Format: first byte is length (0-8), followed by that many bytes
     pub fn skip_ub8(&mut self) -> Result<()> {
-        let len = self.read_ub_length()?;
-        if len > 0 {
-            self.skip(len as usize)?;
-        }
-        Ok(())
+        self.skip_ub(8)
     }
 
     /// Peek at the next byte without consuming it

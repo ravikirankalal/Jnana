@@ -116,8 +116,12 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
                 out.push(c.copied(n, Duration::ZERO));
             }
             Step::File(FileOp::WriteData { query, format, .. }) => {
-                let r = step("copy out", console::copy_out(t, &query, &format, RunRequest::default())).await.expect("copy out").ran().expect("ran");
-                out.push(r.text);
+                let (_, text) = step("copy out", console::copy_out(t, &query, &format, RunRequest::default(), || Ok(Vec::new())))
+                    .await
+                    .expect("copy out")
+                    .ran()
+                    .expect("ran");
+                out.push(String::from_utf8(text).expect("UTF-8"));
             }
             Step::Output(o) | Step::Error(o) => out.push(o),
             other => out.push(format!("{other:?}")),
@@ -424,9 +428,9 @@ async fn oracle() {
         None,
     )
     .await;
-    // FF: each column's own precision (6 for these literals).
-    has(&out, "2026-12-04 15:43:23.368983");
-    has(&out, "2026-12-04 18:31:49.407978 +05:30");
+    // FF: each column's own precision (9 for these literals).
+    has(&out, "2026-12-04 15:43:23.368983000");
+    has(&out, "2026-12-04 18:31:49.407978000 +05:30");
     // Live 9 Dec: SYSTIMESTAMP showed 3 digits; it has 6. A column of
     // precision 3 or 0 shows 3 or none.
     let out = exec(
@@ -444,6 +448,38 @@ async fn oracle() {
     drop(t2);
     closes_on_drop(&conn, t).await;
     conn.close().await;
+}
+
+/// `\copy … to` writes every value, also when the long ones are more
+/// together than one result holds; a value too large for a cell fails it
+/// with a sentence.
+#[test]
+fn live_console_copy_out_leaves_nothing_out() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(async {
+        let (conn, t, _c) = open(Engine::Postgres).await;
+        let format = console::DataFormat::csv();
+        let copy = |query: &'static str| console::copy_out(&t, query, &format, RunRequest::default(), || Ok(Vec::new()));
+        // 80 values of 1 MiB: more than a result's 64 MiB.
+        let query = "SELECT repeat('x', 1048576) FROM generate_series(1, 80)";
+        let (copied, text) = step("large copy", copy(query)).await.expect("copy out").ran().expect("ran");
+        assert_eq!(copied.rows, 80);
+        assert_eq!(text.len(), 80 * 1_048_577);
+        assert!(!text.contains(&b'<'), "no stand-in");
+        // More than a cell holds, of text and of bytes: written whole.
+        let query = "SELECT repeat('x', 17000000), decode(repeat('AB', 2000000), 'hex')";
+        let (_, text) = step("over a cell", copy(query)).await.expect("copy out").ran().expect("ran");
+        assert_eq!(text.len(), 17_000_000 + 1 + 2 + 4_000_000 + 1);
+        // More than an export writes of one value.
+        let too_large = step("too large", copy("SELECT repeat('x', 268435457) AS big")).await;
+        let said = too_large.expect_err("a value over the export's limit").to_string();
+        assert!(said.starts_with("Nothing was written: column big has a value"), "{said}");
+        assert!(said.contains("256 MiB"), "{said}");
+        closes_on_drop(&conn, t).await;
+        conn.close().await;
+    });
 }
 
 #[test]
@@ -678,7 +714,7 @@ async fn dead_link_frees_the_terminal() {
     drop(h);
     assert!(waited < Duration::from_secs(8), "freed {waited:?} after Esc");
     match &r.outcome {
-        Outcome::Unknown(e) => assert!(e.contains("Stopped waiting") && e.contains("may or may not have run"), "{e}"),
+        Outcome::Unknown(e) => assert!(e.contains("No longer waiting") && e.contains("may or may not have run"), "{e}"),
         other => panic!("silent link: {other:?}"),
     }
     eprintln!("silent link: freed {waited:?} after Esc");
@@ -787,7 +823,7 @@ async fn commit_in_flight_when_the_session_dies() {
     }
     assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. } | SessionEvent::TxnCommitted(_))), "{seen:?}");
     assert!(
-        seen.iter().any(|e| matches!(e, SessionEvent::TxnOutcomeUnknown { txn: t, statement } if t.id == txn && statement == "COMMIT")),
+        seen.iter().any(|e| matches!(e, SessionEvent::TxnOutcomeUnknown { txn: t, statement, .. } if t.id == txn && statement == "COMMIT")),
         "{seen:?}"
     );
     assert!(seen.iter().any(|e| matches!(e, SessionEvent::SessionLost { .. })), "{seen:?}");
@@ -923,10 +959,16 @@ async fn postgres_user_type_names() {
         other => panic!("{}: {other:?}", r.sql),
     };
     use jnana_db::ValueKind::{Other, Text};
-    let r = sql(&t, "select category, array[category] as cats from lab.catalog_items limit 3").await;
-    assert_eq!(columns(&r), [("lab.item_category".to_string(), Text), ("lab.item_category[]".to_string(), Other)]);
-    let r = sql(&t, "select category from lab.catalog_items where false").await;
-    assert_eq!(columns(&r), [("lab.item_category".to_string(), Text)], "zero rows");
+    let r = sql(&t, "select count(*) from pg_tables where schemaname = 'lab' and tablename in ('catalog_items', 'suppliers')").await;
+    let lab = matches!(&r.outcome, Outcome::Rows(rs) if rs.cell(0, 0) == Some("2"));
+    if lab {
+        let r = sql(&t, "select category, array[category] as cats from lab.catalog_items limit 3").await;
+        assert_eq!(columns(&r), [("lab.item_category".to_string(), Text), ("lab.item_category[]".to_string(), Other)]);
+        let r = sql(&t, "select category from lab.catalog_items where false").await;
+        assert_eq!(columns(&r), [("lab.item_category".to_string(), Text)], "zero rows");
+    } else {
+        eprintln!("skipped the lab types: they need the lab seed (dev/seed_lab_postgres.sql).");
+    }
     // Created after the session read its list: named in this very result.
     sql(&t, "create type pg_temp.jnana_live_mood as enum ('calm', 'busy')").await;
     sql(&t, "COMMIT").await;
@@ -934,8 +976,10 @@ async fn postgres_user_type_names() {
     let (name, kind) = columns(&r).remove(0);
     assert!(name.starts_with("pg_temp_") && name.ends_with(".jnana_live_mood") && kind == Text, "{name} {kind:?}");
     // A table's row type, looked up the same way.
-    let r = sql(&t, "select s from lab.suppliers s limit 1").await;
-    assert_eq!(columns(&r), [("lab.suppliers".to_string(), Other)]);
+    if lab {
+        let r = sql(&t, "select s from lab.suppliers s limit 1").await;
+        assert_eq!(columns(&r), [("lab.suppliers".to_string(), Other)]);
+    }
     closes_on_drop(&conn, t).await;
     conn.close().await;
 }

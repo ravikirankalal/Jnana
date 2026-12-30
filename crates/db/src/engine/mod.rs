@@ -86,12 +86,36 @@ pub trait Dialect: Send + Sync + 'static {
     /// Read, write or DDL, for presentation (the gutter, the Statements
     /// dialog, a tab's result note), by the statement's leading words.
     fn statement_kind(&self, stmt: &str) -> StatementKind {
-        kind::classify(stmt)
+        let kind = kind::classify(stmt);
+        // Where the leading word reads as harmless and the gate judges a
+        // write (`SET STATEMENT … FOR DELETE`, `SELECT` or `WITH … INTO`,
+        // `TABLE … INTO OUTFILE`, `EXPLAIN ANALYZE EXECUTE`), the label says
+        // what the gate says.
+        // The word as written: `first_keyword` answers a CTE with its main
+        // verb, which hid `WITH … SELECT … INTO` behind `SELECT`.
+        let words = crate::safety::words_by(stmt, self.lex_rules());
+        let leading = words.first().map(String::as_str);
+        // MariaDB's `ANALYZE UPDATE`, `ANALYZE FORMAT=JSON DELETE` run it.
+        let analyzes_a_write =
+            leading == Some("ANALYZE") && words.iter().any(|w| matches!(w.as_str(), "UPDATE" | "DELETE" | "INSERT" | "REPLACE"));
+        let may_hide = analyzes_a_write
+            || matches!(leading, Some("SET" | "WITH" | "SELECT" | "TABLE" | "VALUES" | "EXPLAIN" | "DESCRIBE" | "DESC"));
+        match (kind, may_hide.then(|| self.classify(stmt))) {
+            (StatementKind::Read, Some(crate::StatementClass::Write)) => StatementKind::Write,
+            (StatementKind::Read, Some(crate::StatementClass::Ddl)) => StatementKind::Ddl,
+            _ => kind,
+        }
     }
 
     fn txn_effect(&self, stmt: &str) -> TxnEffect;
     fn txn_step(&self, stmt: &str, autocommit_off: bool) -> TxnStep;
     fn implicit_commit(&self, stmt: &str) -> bool;
+    /// The verb of a statement that changes the server at once and is no
+    /// part of a transaction, without committing the open one (MySQL's `SET
+    /// GLOBAL`, `KILL`).
+    fn at_once_verb(&self, _stmt: &str) -> Option<String> {
+        None
+    }
     fn outside_transaction_verb(&self, _stmt: &str) -> Option<String> {
         None
     }
@@ -325,6 +349,11 @@ pub(crate) trait SessionDriver: Send + Sync {
     fn is_cut(&self) -> bool {
         false
     }
+
+    /// Why the driver itself gave the connection up, when it did.
+    fn cut_why(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Engine {
@@ -378,11 +407,58 @@ pub(crate) async fn open_control(
     ep: &crate::connect::Endpoint,
 ) -> anyhow::Result<crate::control::ControlConn> {
     use crate::control::ControlConn;
-    Ok(match engine {
-        Engine::Postgres => ControlConn::Postgres(postgres::driver::PgSession::connect_plain(p, ep).await?),
-        Engine::MySql => ControlConn::MySql(mysql::driver::MySession::connect_plain(p, ep).await?),
-        Engine::Oracle => ControlConn::Oracle(oracle::driver::OraSession::open(p, ep).await?),
-    })
+    let (p, ep) = (p.clone(), ep.clone());
+    signed_in(&p.clone(), Box::pin(async move {
+        let (p, ep) = (&p, &ep);
+        Ok::<_, anyhow::Error>(match engine {
+            Engine::Postgres => ControlConn::Postgres(postgres::driver::PgSession::connect_plain(p, ep).await?),
+            Engine::MySql => ControlConn::MySql(mysql::driver::MySession::connect_plain(p, ep).await?),
+            Engine::Oracle => ControlConn::Oracle(oracle::driver::OraSession::open(p, ep).await?),
+        })
+    }))
+    .await
+}
+
+/// `open`, unless the server already refused this password: then its words
+/// again, with nothing sent ([`crate::refused`]). `open` owns what it needs,
+/// so that it can outlive its caller and still be heard.
+async fn signed_in<T: Send + 'static>(p: &ConnectionProfile, open: BoxFuture<'static, anyhow::Result<T>>) -> anyhow::Result<T> {
+    let ssh = p.ssh.as_ref().map(|s| s.host.as_str()).unwrap_or_default();
+    // Where an account is one: an Oracle service has users of its own, the
+    // other engines' accounts serve the whole server.
+    let service = match p.engine {
+        Engine::Oracle => p.database.as_str(),
+        Engine::Postgres | Engine::MySql => "",
+    };
+    let to = format!("{:?} {}@{}:{}/{service} via {ssh}", p.engine, p.user, p.host, p.port);
+    let sent = crate::refused::Sent::new(to, (), &p.password);
+    let (engine, told) = (p.engine, sent.clone());
+    let attempt = Box::pin(async move {
+        let opened = open.await;
+        match &opened {
+            Ok(_) => told.accepted(),
+            Err(e) => {
+                let said = format!("{e:#}");
+                if wrong_password(engine, &said) {
+                    told.refused(&said);
+                }
+            }
+        }
+        opened
+    });
+    crate::refused::sign_in(&sent, attempt).await.unwrap_or_else(|held| Err(anyhow::anyhow!(held)))
+}
+
+/// Whether the server said the password (or the user) is wrong. A failure
+/// that says nothing about it (`pg_hba.conf`, a host that isn't allowed, a
+/// locked or expired account, a sign-in cut off with no reason) is not.
+fn wrong_password(engine: Engine, said: &str) -> bool {
+    match engine {
+        Engine::Postgres => said.contains("28P01"),
+        Engine::MySql => said.contains("ERROR 1045"),
+        // A refusal with no error behind it carries no code.
+        Engine::Oracle => said.contains("ORA-01017"),
+    }
 }
 
 /// Opens one user session (sign in and the server's info; no setup).
@@ -392,11 +468,16 @@ pub(crate) async fn open_session(
     tracer: &crate::Tracer,
 ) -> anyhow::Result<(crate::SessionBackend, ServerInfo)> {
     use crate::SessionBackend;
-    match profile.engine {
-        Engine::Postgres => postgres::driver::PgSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Postgres(b), i)),
-        Engine::MySql => mysql::driver::MySession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::MySql(b), i)),
-        Engine::Oracle => oracle::driver::OraSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Oracle(b), i)),
-    }
+    let (p, ep, tracer) = (profile.clone(), ep.clone(), tracer.clone());
+    signed_in(profile, Box::pin(async move {
+        let (p, ep, tracer) = (&p, &ep, &tracer);
+        match p.engine {
+            Engine::Postgres => postgres::driver::PgSession::connect(p, ep, tracer).await.map(|(b, i)| (SessionBackend::Postgres(b), i)),
+            Engine::MySql => mysql::driver::MySession::connect(p, ep, tracer).await.map(|(b, i)| (SessionBackend::MySql(b), i)),
+            Engine::Oracle => oracle::driver::OraSession::connect(p, ep, tracer).await.map(|(b, i)| (SessionBackend::Oracle(b), i)),
+        }
+    }))
+    .await
 }
 
 /// Opens the metadata session (plain, no setup).
@@ -406,15 +487,20 @@ pub(crate) async fn open_meta(
     info: &ServerInfo,
 ) -> anyhow::Result<crate::meta::MetaBackend> {
     use crate::meta::MetaBackend;
-    Ok(match p.engine {
-        Engine::Postgres => MetaBackend::Postgres(postgres::catalog::PgMeta::new(postgres::driver::PgSession::connect_plain(p, ep).await?)),
-        Engine::MySql => MetaBackend::MySql(mysql::catalog::MyMeta::new(mysql::driver::MySession::connect_plain(p, ep).await?)),
-        Engine::Oracle => MetaBackend::Oracle(oracle::catalog::OraMeta::new(
-            oracle::driver::OraSession::open(p, ep).await?,
-            info.current_user.clone(),
-            &info.version,
-        )),
-    })
+    let (p, ep, info) = (p.clone(), ep.clone(), info.clone());
+    signed_in(&p.clone(), Box::pin(async move {
+        let (p, ep) = (&p, &ep);
+        Ok::<_, anyhow::Error>(match p.engine {
+            Engine::Postgres => MetaBackend::Postgres(postgres::catalog::PgMeta::new(postgres::driver::PgSession::connect_plain(p, ep).await?)),
+            Engine::MySql => MetaBackend::MySql(mysql::catalog::MyMeta::new(mysql::driver::MySession::connect_plain(p, ep).await?)),
+            Engine::Oracle => MetaBackend::Oracle(oracle::catalog::OraMeta::new(
+                oracle::driver::OraSession::open(p, ep).await?,
+                info.current_user.clone(),
+                &info.version,
+            )),
+        })
+    }))
+    .await
 }
 
 /// A connect failure's driver message classified by the engine's own codes
@@ -438,10 +524,10 @@ pub(crate) fn common_literal<D: Dialect + ?Sized>(
     no: &str,
 ) -> String {
     use crate::ValueKind;
-    use crate::sql::{is_number, parse_bool};
+    use crate::sql::{is_negative_zero, is_number, parse_bool};
     let Some(v) = value else { return "NULL".into() };
     match ValueKind::from_type_name(type_name) {
-        ValueKind::Number if is_number(v) => v.trim().to_string(),
+        ValueKind::Number if is_number(v) && !is_negative_zero(v) => v.trim().to_string(),
         ValueKind::Bool => match parse_bool(v) {
             Some(b) => (if b { yes } else { no }).into(),
             None => d.quote_literal(v, style),

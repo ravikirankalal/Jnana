@@ -96,7 +96,8 @@ pub(crate) fn scan(input: &str, delimiter: &str) -> Scan {
         }
         match st {
             St::Normal => {
-                if starts(i, &delimiter) {
+                // Under `;`, a compound statement's own `;`s don't end it.
+                if starts(i, &delimiter) && !(delimiter == ";" && crate::sql::semicolon_inside(&buf, &crate::engine::mysql::dialect::LEX)) {
                     let text = buf.trim().to_string();
                     if !text.is_empty() {
                         out.units.push(Unit::Sql { text, end: End::Semicolon });
@@ -243,7 +244,14 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
     }
     let rest = s.rest.trim();
     if !rest.is_empty() {
-        steps.push(if script { sql(rest.to_string(), false) } else { Step::Input(rest.to_string()) });
+        let unclosed = c.delimiter == ";" && crate::sql::semicolon_inside(rest, &crate::engine::mysql::dialect::LEX);
+        steps.push(if !script {
+            Step::Input(rest.to_string())
+        } else if unclosed {
+            Step::Error(super::UNCLOSED.into())
+        } else {
+            sql(rest.to_string(), false)
+        });
     }
     steps
 }

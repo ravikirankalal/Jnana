@@ -19,6 +19,12 @@ impl QueryTab {
         self.results_ui.read(cx).has_pending_changes(cx)
     }
 
+    /// Whether a COMMIT of the grid's changes is under way: it can't be
+    /// taken back.
+    pub fn is_committing_edits(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).is_committing_edits()
+    }
+
     /// The grid's changes: run in its open transaction, and kept unrun.
     pub fn uncommitted_changes(&self, cx: &App) -> (usize, usize) {
         self.results_ui.read(cx).uncommitted_changes()
@@ -69,6 +75,12 @@ impl QueryTab {
         });
         self.on_text_edited(window, cx);
         cx.notify();
+    }
+
+    /// What the running line says since the statement's time limit passed
+    /// with the statement left running, if it did.
+    pub fn past_limit(&self) -> Option<std::sync::Arc<str>> {
+        self.past_limit.clone().filter(|_| self.running.is_some())
     }
 
     pub fn is_running(&self) -> bool {
@@ -236,6 +248,20 @@ impl QueryTab {
     /// clears it.
     pub fn set_next_run_reason(&mut self, reason: Option<String>) {
         self.next_run_reason = reason;
+    }
+
+    /// The number a tab with no name is called by ("Query 6").
+    pub fn number(&self) -> usize {
+        self.number
+    }
+
+    /// Gives a tab that came back the number it had; new tabs are numbered
+    /// after it.
+    pub fn restore_number(&mut self, number: usize, cx: &mut Context<Self>) {
+        self.number = number;
+        super::NEXT_QUERY_NUMBER.fetch_max(number.saturating_add(1), std::sync::atomic::Ordering::Relaxed);
+        self.update_title(cx);
+        cx.notify();
     }
 
     /// The name the user gave the tab, if any.

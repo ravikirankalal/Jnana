@@ -31,11 +31,22 @@ pub struct FindMatches {
     current: Option<usize>,
     /// Cells not searched: their values could not be shown.
     unsearched: usize,
+    /// A large result not searched yet: nothing is said of it.
+    pending: bool,
 }
 
 impl FindMatches {
     pub fn new(query: &str) -> Self {
         Self { needle: query.to_lowercase(), ..Self::default() }
+    }
+
+    /// `query`, its matches still to be found.
+    pub fn pending(query: &str) -> Self {
+        Self { pending: true, ..Self::new(query) }
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending
     }
 
     pub fn needle(&self) -> &str {
@@ -58,6 +69,7 @@ impl FindMatches {
             None => Some(0),
         };
         self.hits = hits;
+        self.pending = false;
     }
 
     pub fn set_unsearched(&mut self, cells: usize) {
@@ -97,7 +109,7 @@ impl FindMatches {
 
     /// "3 of 12", "No matches", or nothing before anything is typed.
     pub fn label(&self) -> Option<String> {
-        if self.needle.is_empty() {
+        if self.needle.is_empty() || self.pending {
             return None;
         }
         let found = match self.current {
@@ -151,6 +163,14 @@ impl FindBar {
 
     pub fn query(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
+    }
+
+    /// The automation driver's typing: opens the field holding `text`.
+    #[cfg(debug_assertions)]
+    pub fn type_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.open(window, cx);
     }
 
     /// Opens the field (or keeps it open) with its text selected for typing over.

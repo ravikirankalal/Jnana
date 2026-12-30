@@ -78,7 +78,7 @@ impl Connection {
         let stage = |what: &str| log::debug!("open terminal on {name:?} for {who:?}: {what}");
         stage("waiting for the open lock");
         let id = {
-            let closing = bounded("the open lock", LOCK_WAIT, self.opening.lock()).await?;
+            let closing = bounded("the open lock", LOCK_WAIT, self.unless_asked(self.opening.lock())).await??;
             if *closing {
                 return Err(OpenSessionError::Closed);
             }
@@ -93,7 +93,7 @@ impl Connection {
         let _reserved = Reserved { conn: self, id };
         stage(&format!("terminal {}: waiting for the transport", id.number() - TERMINAL_BASE));
         let dial = {
-            let _r = bounded("a reconnect under way", LOCK_WAIT, self.shared.reconnecting.lock()).await?;
+            let _r = bounded("a reconnect under way", LOCK_WAIT, self.unless_asked(self.shared.reconnecting.lock())).await??;
             bounded("the transport", LOCK_WAIT, self.shared.ensure_transport(true, &|_, _| {}))
                 .await?
                 .map_err(OpenSessionError::Connect)?;
@@ -108,11 +108,14 @@ impl Connection {
         // Bounded by its own sign-in timeout.
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new_for(id, self.shared.clone(), backend, info.clone(), Some(dial.reach), agent, display);
+        user.goes_by(dial.way.clone());
         stage("reading the current schema");
         // A session that doesn't answer its first query is not kept.
-        if let Err(e) = bounded("the current schema", STEP_WAIT, user.refresh_current_schema()).await {
+        let read = bounded("the current schema", STEP_WAIT, user.refresh_current_schema()).await;
+        // The read's own end may have come first: the same failure.
+        if read.is_err() || user.read_unanswered() {
             user.close(CLOSE_DRAIN, "-- disconnect: the new terminal session did not answer").await;
-            return Err(e);
+            return Err(read.err().unwrap_or_else(|| did_not_open("the current schema", STEP_WAIT)));
         }
         stage("registering");
         {
@@ -194,16 +197,20 @@ const STEP_WAIT: Duration = Duration::from_secs(20);
 
 /// `f`, or a timeout error naming `what` after `limit`.
 async fn bounded<T>(what: &str, limit: Duration, f: impl std::future::Future<Output = T>) -> Result<T, OpenSessionError> {
-    tokio::time::timeout(limit, f).await.map_err(|_| {
-        log::warn!("open terminal: {what} took longer than {} s", limit.as_secs());
-        OpenSessionError::Connect(connect::ConnectError::new(
-            connect::Stage::Open { target: String::new() },
-            connect::ConnectErrorKind::Timeout,
-            "The terminal’s connection didn’t open.",
-            format!("Waiting for {what} took longer than {} s. Try again.", limit.as_secs()),
-            "",
-        ))
-    })
+    // Standing still while a person answers the SSH tunnel.
+    crate::ssh::ask::within(limit, f).await.map_err(|_| did_not_open(what, limit))
+}
+
+/// The open that waited for `what` longer than `limit`.
+fn did_not_open(what: &str, limit: Duration) -> OpenSessionError {
+    log::warn!("open terminal: {what} took longer than {} s", limit.as_secs());
+    OpenSessionError::Connect(connect::ConnectError::new(
+        connect::Stage::Open { target: String::new() },
+        connect::ConnectErrorKind::Timeout,
+        "The terminal’s connection didn’t open.",
+        format!("Waiting for {what} took longer than {} s. Try again.", limit.as_secs()),
+        "",
+    ))
 }
 
 /// A terminal id an open under way holds; freed when the open ends.

@@ -4,6 +4,8 @@
 //! every trouble its run reports is said here, truthfully: a cancelled load
 //! is "Cancelled", never an empty grid; a refused run says its reason.
 
+use jnana_db::SessionEnd;
+
 use crate::messages::{Message, Problem, Tone};
 
 /// Which trouble the load ran into; Retry does what fits it.
@@ -80,7 +82,12 @@ pub fn load_problem(table: &str, messages: &[Message]) -> Option<LoadProblem> {
             },
             Some(Problem::Lost) => LoadProblem {
                 kind: LoadProblemKind::Lost,
-                title: "The connection was lost".into(),
+                // The entry starts with what cut it, as the session told it
+                // ([`crate::messages::for_unknown`]).
+                title: {
+                    let told = m.detail.as_ref().map_or("", |d| d.title.as_str());
+                    [SessionEnd::Stop, SessionEnd::AgentStop(String::new()), SessionEnd::JnanaStop, SessionEnd::TimeLimit].iter().map(SessionEnd::cut).find(|cut| told.starts_with(cut)).unwrap_or("The connection was lost").into()
+                },
                 line: format!("{table} didn’t load · {}", at(m)),
                 error: body(m).or_else(|| Some(m.title.clone())),
             },

@@ -451,9 +451,17 @@ impl AuthMessage {
         buf.skip(2)?;
 
         // Read message type
-        let msg_type = buf.read_u8()?;
+        let mut msg_type = buf.read_u8()?;
+        // jnana patches 47 and 50: what stands before the parameters (8) is
+        // read past: a warning (ORA-28002, the password expires soon; 28011),
+        // a shared server's piggyback.
+        while msg_type != MessageType::Error as u8 && msg_type != MessageType::Parameter as u8 {
+            crate::connection::read_aside(msg_type, &mut buf)?;
+            msg_type = buf.read_u8()?;
+        }
         if msg_type == MessageType::Error as u8 {
-            return Err(Error::AuthenticationFailed("Server returned error".to_string()));
+            // jnana patch 55.
+            return Err(Error::SignInRefused);
         }
 
         // Parse return parameters

@@ -11,14 +11,16 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
-    div, prelude::FluentBuilder as _, rems,
+    App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 
+use crate::system::chrome::room::{keep_width, last_width, words_width};
 use crate::system::{AgentMark, Band, OnClick, Tone, words};
 use crate::{Accent, AppIcon};
 
@@ -57,7 +59,8 @@ impl RollbackClock {
         Self { id: id.into(), left, if_left_open: false, margin: false, keep: None }
     }
 
-    /// "Rolls back in 4:12 if left open", the query strip's words.
+    /// "Undone in 4:12 unless you commit", where Commit is possible; without
+    /// it, "Undone in 4:12".
     pub fn if_left_open(mut self) -> Self {
         self.if_left_open = true;
         self
@@ -83,13 +86,9 @@ impl RollbackClock {
 
     fn words(&self) -> String {
         let t = clock_text(self.left);
-        if self.margin {
-            format!("rolls back in {t}")
-        } else if self.if_left_open {
-            format!("Rolls back in {t} if left open")
-        } else {
-            format!("Rolls back in {t}")
-        }
+        let undone = if self.margin { "undone" } else { "Undone" };
+        let unless = if self.if_left_open { " unless you commit" } else { "" };
+        format!("{undone} in {t}{unless}")
     }
 }
 
@@ -125,7 +124,10 @@ impl RenderOnce for RollbackClock {
             .test_support()
             .aria_label(SharedString::from(text.clone()))
             .flex_none()
-            .map(|d| if self.margin { d.flex().flex_col().items_end() } else { d.flex().flex_row().items_center().gap_2() })
+            // Where the line is too short for both, the control goes under
+            // the words, whole.
+            .max_w_full()
+            .map(|d| if self.margin { d.flex().flex_col().items_end() } else { d.flex().flex_row().flex_wrap().items_center().gap_x_2().gap_y_1() })
             .child(words(text).text_xs().text_color(ink))
             .children(keep)
     }
@@ -238,14 +240,42 @@ impl CommitBar {
     }
 }
 
+impl CommitBar {
+    /// What one line takes: the whole sentence, the buttons, the time and its
+    /// control.
+    fn line_width(&self, window: &mut Window, cx: &App) -> Pixels {
+        let mut said = vec!["Roll back".to_string()];
+        if self.on_commit.is_some() {
+            said.push("Commit".into());
+        }
+        if let Some(left) = self.left.filter(|_| !self.busy) {
+            let clock = RollbackClock::new("", left);
+            said.push(if self.on_commit.is_some() { clock.if_left_open().words() } else { clock.words() });
+            said.extend(self.keep.as_ref().map(|(limit, _)| keep_words(*limit)));
+        }
+        let words = said.iter().fold(px(0.), |sum, w| sum + words_width(w, window, cx));
+        // Its head is semibold, a little wider than it is measured.
+        let sentence = words_width(&format!("{} {}", self.head, self.body), window, cx) + words_width(&self.head, window, cx) * 0.08;
+        // The band's edges, the icon, the buttons' own room and the gaps.
+        words + sentence + rems(10.).to_pixels(window.rem_size())
+    }
+}
+
 impl RenderOnce for CommitBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The strip takes its stacked form by itself, at any width, where one
+        // line can't hold the whole sentence; the card does as it is told.
+        let need = self.line_width(window, cx);
+        let (width, seen) = last_width(Self::part(&self.id, "width"), window, cx);
+        let narrow = self.narrow || !self.prompt && seen.is_some_and(|w| w < need);
         let failed = self.on_commit.is_none();
         let spoken: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
-        let clock = self.left.map(|left| {
+        // With its Commit or Roll back on the way, nothing is left to undo.
+        let clock = self.left.filter(|_| !self.busy).map(|left| {
             let clock = RollbackClock::new(Self::clock_id(&self.id), left);
-            let clock = if self.prompt { clock } else { clock.if_left_open() };
-            match self.keep.filter(|_| !failed && !self.busy) {
+            // A failed transaction can't be committed.
+            let clock = if failed { clock } else { clock.if_left_open() };
+            match self.keep.filter(|_| !failed) {
                 Some((limit, handler)) => clock.keeps(limit, move |e, w, cx| handler(e, w, cx)),
                 None => clock,
             }
@@ -270,6 +300,7 @@ impl RenderOnce for CommitBar {
         let root = div()
             .id(self.id.clone())
             .test_support()
+            .on_prepaint(keep_width(width))
             .aria_label(spoken)
             .map(|d| if prompt { d } else { d.role(gpui_kit::Role::Alert) })
             .flex_none()
@@ -279,10 +310,18 @@ impl RenderOnce for CommitBar {
             let head_len = self.head.len();
             let line: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
             let sentence = StyledText::new(line).with_highlights([(0..head_len, HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })]);
-            let words_row = h_flex().min_w_0().gap_2().child(icon).child(div().min_w_0().when(!self.narrow, |d| d.truncate()).child(sentence));
+            let whole: SharedString = format!("{} {}", self.head, self.body).trim().to_string().into();
+            let said = div()
+                .id(Self::part(&self.id, "sentence"))
+                .test_support()
+                .min_w_0()
+                // Cut on one line, whole on the pointer.
+                .when(!narrow, |d| d.truncate().tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx)))
+                .child(sentence);
+            let words_row = h_flex().min_w_0().gap_2().child(icon).child(said);
             let band = Band::sub_header(Self::part(&self.id, "band")).tone(tone);
             return root
-                .child(if self.narrow {
+                .child(if narrow {
                     band.child(
                         v_flex()
                             .w_full()
@@ -324,7 +363,7 @@ impl RenderOnce for CommitBar {
                             .child(words(what).text_xs().font_weight(FontWeight::MEDIUM).text_color(ink))
                     })),
             );
-        let card = if self.narrow {
+        let card = if narrow {
             v_flex().gap_2().child(text).child(buttons.w_full().justify_end())
         } else {
             h_flex().items_start().gap_3().child(text.flex_1()).child(buttons)
@@ -352,7 +391,7 @@ mod tests {
         let (k, e) = (kept.clone(), ended.clone());
         let window = harness::mount_sized(cx, 900., 120., move |_, _| {
             let (k, roll, commit) = (k.clone(), e.clone(), e.clone());
-            CommitBar::new("bar", "Not committed yet.", "UPDATE changed 1 row in shop.")
+            CommitBar::new("bar", "Not committed yet: only you can see this.", "UPDATE changed 1 row in shop.")
                 .left(Some(Duration::from_secs(252)))
                 .keeps(FIVE, move |_, _, _| k.set(k.get() + 1))
                 .on_roll_back(move |_, _, _| roll.set(roll.get() + 1))
@@ -360,8 +399,8 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("bar").label(), Some("Not committed yet. UPDATE changed 1 row in shop."));
-            assert_eq!(window.find("bar-clock").label(), Some("Rolls back in 4:12 if left open"));
+            assert_eq!(window.find("bar").label(), Some("Not committed yet: only you can see this. UPDATE changed 1 row in shop."));
+            assert_eq!(window.find("bar-clock").label(), Some("Undone in 4:12 unless you commit"));
             assert_eq!(window.find("bar-clock-keep").label(), Some("Keep open 5 min"));
             assert_eq!(window.find("bar-rollback").label(), Some("Roll back"), "no time on Roll back");
             assert!(window.find("bar-clock-keep").bounds().origin.x > window.find("bar-commit").bounds().origin.x, "apart from the buttons");
@@ -402,7 +441,7 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert!(window.try_find("busy-clock-keep").is_none());
+            assert!(window.try_find("busy-clock").is_none() && window.try_find("busy-clock-keep").is_none(), "nothing about undoing");
             assert!(window.try_find("due-clock").is_some() && window.try_find("due-clock-keep").is_none());
         });
         harness::act(cx, window, |window, cx| window.click("busy-commit", cx));
@@ -413,8 +452,53 @@ mod tests {
     fn the_margin_clock_says_the_time_and_offers_to_keep_it(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| RollbackClock::new("margin", Duration::from_millis(41_200)).margin().keeps(FIVE, |_, _, _| {}).into_any_element());
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("margin").label(), Some("rolls back in 0:42"));
+            assert_eq!(window.find("margin").label(), Some("undone in 0:42"));
             assert_eq!(window.find("margin-keep").label(), Some("Keep open 5 min"));
+        });
+    }
+
+    /// The width of the smallest window's middle pane: everything stands
+    /// inside it, unasked.
+    #[gpui_kit::test]
+    fn in_a_narrow_pane_nothing_of_the_strip_is_cut(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 280., 400., |_, _| {
+            CommitBar::new("bar", "Not committed yet: only you can see this.", "UPDATE changed 1,204 rows in shop_production.")
+                .left(Some(Duration::from_secs(298)))
+                .keeps(FIVE, |_, _, _| {})
+                .on_roll_back(|_, _, _| {})
+                .on_commit(|_, _, _| {})
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for part in ["bar-rollback", "bar-commit", "bar-clock", "bar-clock-keep", "bar-sentence"] {
+                let at = window.find(part).bounds();
+                assert!(at.left() >= px(0.) && at.right() <= px(280.5), "{part} inside the pane: {at:?}");
+            }
+            let (keep, commit) = (window.find("bar-clock-keep").bounds(), window.find("bar-commit").bounds());
+            assert!(keep.top() >= commit.bottom(), "the time goes under the buttons: {keep:?} {commit:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_stacks_as_soon_as_its_sentence_needs_it_at_any_width(cx: &mut TestAppContext) {
+        let bar = |body: &'static str| {
+            CommitBar::new("bar", "Not committed yet: only you can see this.", body)
+                .left(Some(Duration::from_secs(298)))
+                .keeps(FIVE, |_, _, _| {})
+                .on_roll_back(|_, _, _| {})
+                .on_commit(|_, _, _| {})
+                .into_any_element()
+        };
+        const LONG: &str = "UPDATE changed 1,204 rows in shop_production.orders, UPDATE changed 980 rows in shop_production.order_lines, DELETE removed 17 rows in shop_production.carts, INSERT added 3 rows in shop_production.audit.";
+        let window = harness::mount_sized(cx, 900., 300., move |_, _| bar(LONG));
+        harness::look(cx, window, |window, _| {
+            let (sentence, commit) = (window.find("bar-sentence").bounds(), window.find("bar-commit").bounds());
+            assert!(commit.top() >= sentence.bottom(), "the buttons go under the whole sentence: {sentence:?} {commit:?}");
+        });
+        let window = harness::mount_sized(cx, 2400., 300., move |_, _| bar("UPDATE changed 1 row in shop."));
+        harness::look(cx, window, |window, _| {
+            let (sentence, commit) = (window.find("bar-sentence").bounds(), window.find("bar-commit").bounds());
+            assert!(commit.left() >= sentence.right() && commit.top() < sentence.bottom(), "one line where it fits: {sentence:?} {commit:?}");
         });
     }
 

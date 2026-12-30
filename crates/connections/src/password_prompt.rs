@@ -52,6 +52,28 @@ pub fn enter_password_or(id: Uuid, window: &mut Window, cx: &mut App, closed: im
     ask(id, window, cx, Box::new(move |window, cx| crate::doors::open_connection(id, window, cx)), Some(Box::new(closed)));
 }
 
+/// Whether what refused connection `id` was its SSH tunnel, not the
+/// database: then there is no database password to ask for, and connecting
+/// again asks the tunnel's own question.
+pub fn refused_by_tunnel(id: Uuid, cx: &App) -> bool {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    if registry.failed_by(id) != jnana_db::Speaker::Ssh {
+        return false;
+    }
+    let crate::ConnStatus::Failed(error) = registry.status(id) else { return false };
+    // Of what the tunnel says, what a secret answers.
+    ["refused the sign-in", "asks for more than Jnana", "passphrase for the key"].iter().any(|words| error.contains(words))
+}
+
+/// Whether only the person can open connection `id` now: its password is
+/// theirs to give, or its SSH tunnel refused one. What opens a connection for
+/// an agent asks this first and, if so, says it waits for them: it never
+/// reaches [`ask_password`] or [`enter_password`], which connect as the
+/// person's own press.
+pub fn waits_for_the_user(id: Uuid, cx: &App) -> bool {
+    needs_password(id, cx) || refused_by_tunnel(id, cx)
+}
+
 type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 struct PasswordPrompt {
@@ -79,6 +101,8 @@ impl PasswordPrompt {
         }
         let store = ProfileStore::global(cx);
         if let Some(mut p) = store.read(cx).profile(self.id).cloned() {
+            // Typed by the person: sent, even if the same was just refused.
+            jnana_db::send_again(&jnana_db::ConnectionProfile { password: typed.clone(), ..p.clone() });
             if self.save {
                 // Saved (the default): used from now on, after a restart too.
                 p.password = typed;
@@ -119,7 +143,7 @@ impl Render for PasswordPrompt {
                     .gap_1()
                     .child(
                         Checkbox::new("ask-password-save")
-                            .label("Save it in the keychain")
+                            .label("Save in the keychain")
                             .checked(self.save)
                             .on_change(cx.listener(|this, on: &bool, _, cx| {
                                 this.save = *on;
@@ -138,6 +162,15 @@ pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOn
 
 fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<Box<dyn FnOnce(&mut App)>>) {
     let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+    if refused_by_tunnel(id, cx) {
+        // Connecting from here, so that `then` finds it under way and doesn't
+        // come back to ask.
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByPerson, cx));
+        // Later: the press may come from inside the window shell's own
+        // update, which `then` goes back into.
+        window.defer(cx, then);
+        return;
+    }
     let title: SharedString = format!("Sign in to {}", p.display_name()).into();
     let user = if p.user.is_empty() { p.engine.default_user().to_string() } else { p.user.clone() };
     let subtitle: SharedString = format!("Password for {user} on {}", if p.host.is_empty() { "this computer".into() } else { p.host.clone() }).into();

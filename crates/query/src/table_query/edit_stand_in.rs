@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use jnana_db::sql::EditPlan;
-use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, LiteralStyle, SavedRow, TxnId};
+use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, LiteralStyle, SavedRow, SessionEnd, TxnId};
 
 use super::edit_db::{Call, EditDb};
 use super::journal::ActionId;
@@ -22,6 +22,10 @@ struct State {
     server: VecDeque<Vec<String>>,
     txn: u64,
     locked: bool,
+    past_limit: Option<Arc<str>>,
+    breaks: bool,
+    informs: bool,
+    ended: Option<SessionEnd>,
 }
 
 /// The statements of a literal script, each on one line: its own line breaks
@@ -95,9 +99,29 @@ impl StandInEdits {
         self.state().fail.push((call, kind, words.to_string()));
     }
 
+    /// The failures from now on come with a session that ended as `end`.
+    pub fn session_ends(&self, end: SessionEnd) {
+        self.state().ended = Some(end);
+    }
+
+    /// Cancels as Oracle does, by a break.
+    pub fn cancel_by_break(&self) {
+        self.state().breaks = true;
+    }
+
+    /// A user who may not cancel: the first stop only says so.
+    pub fn may_not_cancel(&self) {
+        self.state().informs = true;
+    }
+
     /// Asked who a slow statement waits for: another session.
     pub fn lock_rows(&self) {
         self.state().locked = true;
+    }
+
+    /// The statement running passed its time limit and was left running.
+    pub fn pass_time_limit(&self, words: &str) {
+        self.state().past_limit = Some(words.into());
     }
 
     /// The row the next statement reads back, every column.
@@ -114,12 +138,13 @@ impl StandInEdits {
             state.waiting.push_back(tx);
             rx
         });
+        let end = state.ended.clone();
         Box::pin(async move {
             if let Some(gate) = gate {
                 _ = gate.await;
             }
             match failure {
-                Some((_, kind, error)) => Err(EditFailure { kind, error, change: (call == "run").then_some(0) }),
+                Some((_, kind, error)) => Err(EditFailure { kind, error, change: (call == "run").then_some(0), end }),
                 None => Ok(value),
             }
         })
@@ -173,11 +198,36 @@ impl EditDb for StandInEdits {
         self.answer("stop", vec!["stop".into()], ())
     }
 
+    // Answered at once, also while the COMMIT is held.
+    fn stop_end(&self) -> Call<()> {
+        let mut state = self.state();
+        state.calls.push("stop end".into());
+        let failure = state.fail.iter().position(|f| f.0 == "stop end").map(|i| state.fail.remove(i));
+        Box::pin(async move {
+            match failure {
+                Some((_, kind, error)) => Err(EditFailure { kind, error, change: None, end: None }),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn cancels_by_break(&self) -> bool {
+        self.state().breaks
+    }
+
+    fn stop_only_informs(&self) -> bool {
+        self.state().informs
+    }
+
     fn keep_open(&self, _: TxnId) {
         self.state().calls.push("keep open".into());
     }
 
     // Answered at once, also while the statements are held.
+    fn past_limit(&self) -> Option<Arc<str>> {
+        self.state().past_limit.clone()
+    }
+
     fn blocked(&self, _: Option<Arc<jnana_db::Connection>>) -> Call<bool> {
         let locked = self.state().locked;
         Box::pin(async move { Ok(locked) })

@@ -149,7 +149,7 @@ impl EditSchemaTab {
     }
 
     fn waiting_words(&self) -> String {
-        format!("Waiting for another session's lock on {}. New queries on it wait too.", self.title())
+        format!("Waiting for another session’s lock on {}. New queries on it wait too.", self.title())
     }
 
     /// One statement with its words, warnings and state.
@@ -205,7 +205,7 @@ impl EditSchemaTab {
             }
             Some(StepState::Failed { message, lock_timeout }) => {
                 let means = match (lock_timeout, found.first()) {
-                    (true, _) => "It gave up waiting for another session's lock. Nothing is lost: apply when it is free.".to_string(),
+                    (true, _) => "It gave up waiting for another session’s lock. Nothing is lost: apply when it is free.".to_string(),
                     (false, Some(found)) => found.words.clone(),
                     (false, None) => String::new(),
                 };

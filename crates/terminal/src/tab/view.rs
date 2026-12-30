@@ -1161,8 +1161,11 @@ impl TerminalTab {
             && !self.commit_card_shows(cx)
         {
             let mut clock = jnana_ui::system::RollbackClock::new("terminal-txn-countdown", left).margin();
-            if w.txn != TxnShown::Failed && let Some(limit) = self.keep_limit(cx) {
-                clock = clock.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
+            if w.txn != TxnShown::Failed {
+                clock = clock.if_left_open();
+                if let Some(limit) = self.keep_limit(cx) {
+                    clock = clock.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
+                }
             }
             margin.push(clock.into_any_element());
         }
@@ -1376,7 +1379,7 @@ impl TerminalTab {
                     }));
                 }
                 let tab = menu_tab.clone();
-                menu.separator().item(PopupMenuItem::new("Include header row").checked(header).on_click(move |_, _, cx| {
+                menu.separator().item(PopupMenuItem::new("Include column names").checked(header).on_click(move |_, _, cx| {
                     _ = tab.update(cx, |t, cx| t.toggle_copy_header(cx));
                 }))
             });
@@ -1391,7 +1394,8 @@ impl TerminalTab {
                 .border_1()
                 .border_color(theme.border)
                 .font_family(theme.font_family.clone())
-                .when(!shown, |d| d.invisible().group_hover(group, |s| s.visible()))
+                // Clear, never `invisible()`, which takes no press.
+                .when(!shown, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
                 .child(main)
                 // The split's hairline (a documented 1 px hairline).
                 .child(div().w(gpui_kit::px(1.)).h(rems(1.0667)).bg(theme.border))

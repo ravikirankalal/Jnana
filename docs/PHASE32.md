@@ -320,7 +320,7 @@ they do.
 
 | Today | Becomes |
 |---|---|
-| `pending_changes` | `uncommitted_changes`: `{id, kind, row, column, old, new, by: "you"\|"user"\|name, state: "ran"\|"running"\|"not_run"}` |
+| `pending_changes` | `uncommitted_changes`: `{id, kind, row, column, old, new, by: "you"\|"user"\|name, state: "ran"\|"running"\|"not_run"\|"unknown"}` (unknown: a lost COMMIT took it; `tab_state` lists these under `may_have_committed`) |
 | `pending` (per row) | `uncommitted` |
 | `unsaved_changes` in table answers and `list_tabs` | `uncommitted` (a count). The error code `unsaved_changes` stays for files |
 | `table_query`'s `unsaved_changes` refusal | Goes: a query keeps the changes |

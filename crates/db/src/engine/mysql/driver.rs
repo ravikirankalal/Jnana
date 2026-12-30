@@ -25,6 +25,7 @@ pub struct MySession {
     connection_id: u64,
     /// From `@@session.sql_mode`, read at setup (open item C9).
     style: parking_lot::Mutex<crate::engine::LiteralStyle>,
+    settings: parking_lot::Mutex<Option<crate::sql::ServerSettings>>,
 }
 
 pub(crate) fn describe_error(e: &sqlx::Error) -> String {
@@ -80,21 +81,10 @@ fn error_position(message: &str, sql: &str) -> Option<usize> {
     Some(sql[..at].chars().count() + 1)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(2 + bytes.len() * 2);
-    s.push_str("0x");
-    for b in bytes.iter().take(512) {
-        s.push_str(&format!("{b:02X}"));
-    }
-    if bytes.len() > 512 {
-        s.push('…');
-    }
-    s
-}
-
 /// One cell as text (`None`: NULL): a BIT as its number; bytes that are not
-/// text (binary strings, GEOMETRY, VECTOR) as hex.
-fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
+/// text (binary strings, GEOMETRY, VECTOR) as hex, up to `max`.
+fn cell(row: &MySqlRow, i: usize, max: crate::ValueMax) -> Result<Option<Box<str>>> {
+    let hex = |bytes: &[u8]| crate::bytes_text("0x", bytes, max);
     let raw = row.try_get_raw(i)?;
     // The raw bytes of these can happen to read as text.
     let type_info = raw.type_info();
@@ -109,11 +99,11 @@ fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
         })
     } else if type_info.is_binary_string() || matches!(kind, "GEOMETRY" | "VECTOR") {
         // Bytes, not text: hex even when they happen to be valid UTF-8.
-        Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into())
+        Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| crate::undecodable("value")).into())
     } else {
         match row.try_get_unchecked::<&str, _>(i) {
             Ok(s) => Some(s.into()),
-            Err(_) => Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into()),
+            Err(_) => Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| crate::undecodable("value")).into()),
         }
     })
 }
@@ -124,8 +114,23 @@ impl MySession {
         *self.style.lock()
     }
 
-    pub(crate) fn set_literal_style(&self, style: crate::engine::LiteralStyle) {
-        *self.style.lock() = style;
+    /// Takes what `@@session.sql_mode` says (`None`: it couldn't be read).
+    pub(crate) fn note_sql_mode(&self, sql_mode: Option<&str>) {
+        if let Some(mode) = sql_mode {
+            *self.style.lock() = crate::engine::LiteralStyle::from_sql_mode(mode);
+        }
+        *self.settings.lock() = sql_mode.map(|mode| {
+            let mode = mode.to_ascii_uppercase();
+            crate::sql::ServerSettings {
+                backslash_escapes: !mode.contains("NO_BACKSLASH_ESCAPES"),
+                ansi_quotes: mode.split(',').any(|m| m.trim() == "ANSI_QUOTES"),
+            }
+        });
+    }
+
+    /// What is known of how this session's server reads text.
+    pub(crate) fn server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        *self.settings.lock()
     }
     pub(crate) fn options(p: &ConnectionProfile, ep: &Endpoint) -> MySqlConnectOptions {
         let s = &p.engine_settings.mysql;
@@ -192,7 +197,7 @@ impl MySession {
         };
         tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
         let connection_id = info.session_id.parse().unwrap_or(0);
-        Ok((Self { session: Mutex::new(Some(session)), connection_id, style: Default::default() }, info))
+        Ok((Self { session: Mutex::new(Some(session)), connection_id, style: Default::default(), settings: Default::default() }, info))
     }
 
     /// The connection id the control lane cancels (see `control`).
@@ -297,7 +302,8 @@ impl MySession {
                         *truncated = true;
                     } else {
                         for i in 0..n {
-                            cells.push(cell(&row, i)?);
+                            let max = sink.budget().max();
+                            cells.push(sink.budget().hold(&columns[i], cell(&row, i, max)?));
                         }
                     }
                 }
@@ -316,8 +322,9 @@ impl MySession {
                         sink.flush().await;
                         continue;
                     }
+                    let max = sink.budget().max();
                     for i in 0..ncols {
-                        sink.push(cell(&row, i)?);
+                        sink.push(cell(&row, i, max)?);
                     }
                     sink.end_row().await;
                 }
@@ -335,6 +342,12 @@ impl MySession {
             return Ok(Exec::Rows);
         }
         Ok(Exec::Affected(affected))
+    }
+
+    /// Whether a transaction is open, as the server's last OK or EOF packet
+    /// said (an error packet says nothing: a ping after it brings the flags).
+    pub(crate) async fn in_transaction(&self) -> Option<bool> {
+        self.session.lock().await.as_ref().map(|c| c.in_transaction())
     }
 
     /// Whether the session connection still answers.

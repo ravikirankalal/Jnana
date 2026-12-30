@@ -136,6 +136,24 @@ fn status(ui: &Ui, cx: &mut TestAppContext) -> (String, Option<AgentTone>, bool,
     ui.workspace.read_with(cx, |ws, cx| ws.agent_status_for_test(id, cx))
 }
 
+/// A silent tunnel: the agent is still connected, so the page says it is the
+/// server that isn't answering, never that the agent "isn't connected".
+#[gpui_kit::test]
+fn a_silent_tunnel_says_the_connection_isnt_answering(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    agent_on(cx);
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_tunnel_silent_for_test(id, true, cx)));
+    cx.run_until_parked();
+    let said = format!("{AGENT}: {} isn’t answering", profile().display_name());
+    let (title, tone, _, chip) = status(&ui, cx);
+    assert_eq!((title.as_str(), tone, chip.as_deref()), (said.as_str(), Some(AgentTone::Trouble), Some("Not answering")));
+    ui.press(cx, "secondary-shift-a");
+    ui.look(cx, |w, _| assert_eq!(w.find("agent-status").label(), Some(said.as_str())));
+}
+
 /// Selects entry `ix` of the test connection's list, as a click on its row
 /// does (nothing else moves); its detail opens.
 fn select(cx: &mut TestAppContext, ix: usize) {

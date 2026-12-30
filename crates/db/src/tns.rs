@@ -33,38 +33,52 @@ impl TnsAlias {
     }
 }
 
-/// Where `tnsnames.ora` is looked for: `$TNS_ADMIN`, then
-/// `~/oracle/network/admin`, then `$ORACLE_HOME/network/admin`. The first
-/// file that exists wins; `None` when there is none.
+/// Where a `tnsnames.ora` can be: `$TNS_ADMIN`, `~/oracle/network/admin`,
+/// `$ORACLE_HOME/network/admin`, `~/.oracle`, in that order. The one list,
+/// for connecting and for the scan.
+pub(crate) fn candidate_paths(tns_admin: Option<&Path>, home: Option<&Path>, oracle_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    out.extend(tns_admin.map(|d| d.join("tnsnames.ora")));
+    out.extend(home.map(|h| h.join("oracle/network/admin/tnsnames.ora")));
+    out.extend(oracle_home.map(|d| d.join("network/admin/tnsnames.ora")));
+    out.extend(home.map(|h| h.join(".oracle/tnsnames.ora")));
+    out
+}
+
+/// [`candidate_paths`] of this process, those that are files.
+fn files_here() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let (admin, home, oracle) = (var("TNS_ADMIN"), dirs::home_dir(), var("ORACLE_HOME"));
+    candidate_paths(admin.as_deref(), home.as_deref(), oracle.as_deref()).into_iter().filter(|p| p.is_file()).collect()
+}
+
+/// The first `tnsnames.ora` there is; `None` when there is none.
 pub fn default_path() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(dir) = std::env::var_os("TNS_ADMIN").filter(|v| !v.is_empty()) {
-        candidates.push(PathBuf::from(dir).join("tnsnames.ora"));
-    }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join("oracle/network/admin/tnsnames.ora"));
-    }
-    if let Some(dir) = std::env::var_os("ORACLE_HOME").filter(|v| !v.is_empty()) {
-        candidates.push(PathBuf::from(dir).join("network/admin/tnsnames.ora"));
-    }
-    candidates.into_iter().find(|p| p.is_file())
+    files_here().into_iter().next()
 }
 
 /// The aliases of `path` (a file, or a directory holding `tnsnames.ora`), or
-/// of [`default_path`]. Unreadable files and aliases without a host give
-/// nothing; `IFILE` includes are followed once.
+/// of every file [`candidate_paths`] names, the first of one name winning.
+/// Aliases without a host give nothing; `IFILE` includes are followed once.
 pub fn aliases(path: Option<&Path>) -> Vec<TnsAlias> {
-    let file = match path {
-        Some(p) if p.is_dir() => p.join("tnsnames.ora"),
-        Some(p) => p.to_path_buf(),
-        None => match default_path() {
-            Some(p) => p,
-            None => return Vec::new(),
-        },
+    read(path).0
+}
+
+/// [`aliases`], and why a file among them couldn't be read.
+pub(crate) fn read(path: Option<&Path>) -> (Vec<TnsAlias>, Vec<String>) {
+    let files = match path {
+        Some(p) if p.is_dir() => vec![p.join("tnsnames.ora")],
+        Some(p) => vec![p.to_path_buf()],
+        None => files_here(),
     };
-    let mut out = Vec::new();
-    read_file(&file, &mut out, 0);
-    out
+    let (mut out, mut why): (Vec<TnsAlias>, Vec<String>) = (Vec::new(), Vec::new());
+    for file in files {
+        let mut found = Vec::new();
+        read_file(&file, &mut found, &mut why, 0);
+        found.retain(|a| !out.iter().any(|had| had.name.eq_ignore_ascii_case(&a.name)));
+        out.append(&mut found);
+    }
+    (out, why)
 }
 
 /// The alias `name` (case-insensitive) from [`aliases`].
@@ -72,14 +86,19 @@ pub fn find(name: &str, path: Option<&Path>) -> Option<TnsAlias> {
     aliases(path).into_iter().find(|a| a.name.eq_ignore_ascii_case(name.trim()))
 }
 
-fn read_file(file: &Path, out: &mut Vec<TnsAlias>, depth: usize) {
-    let Ok(text) = std::fs::read_to_string(file) else { return };
+fn read_file(file: &Path, out: &mut Vec<TnsAlias>, why: &mut Vec<String>, depth: usize) {
+    // Capped, a file only, and in whatever encoding its editor left it.
+    let text = match crate::found::read_text(file) {
+        Ok(Some(text)) => text,
+        Ok(None) => return,
+        Err(e) => return why.push(e),
+    };
     for (name, descriptor) in parse_entries(&text) {
         if name.eq_ignore_ascii_case("IFILE") {
             if depth < 3 {
                 let inc = PathBuf::from(descriptor.trim_matches(|c| c == '"' || c == '\''));
                 let inc = if inc.is_relative() { file.parent().unwrap_or(Path::new(".")).join(inc) } else { inc };
-                read_file(&inc, out, depth + 1);
+                read_file(&inc, out, why, depth + 1);
             }
             continue;
         }

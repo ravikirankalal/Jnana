@@ -171,6 +171,9 @@ pub(crate) struct Collab {
     /// The block a code run's stop cancelled (17d): its end reads
     /// "Cancelled. · code run stopped".
     pub code_run_stopped: Option<u64>,
+    /// The block whose own lines already say it was cancelled, in Jnana's
+    /// words ([`jnana_db::ErrorKind::Cancelled`]): no "Cancelled." after them.
+    pub worded_cancel: Option<u64>,
     /// The step's full reference for Activity and history rows (17f): the
     /// session gets it with each of the agent's runs.
     pub code_step_ref: Option<jnana_db::CodeStepRef>,

@@ -7,6 +7,7 @@
 //! segment (pool_ui.rs), the agent pill's words (agent_status_ui.rs).
 
 use super::*;
+use super::header_ui::told_while;
 
 impl Workspace {
     /// "Closed Shop" and Reopen, after Close connection, until the user
@@ -37,9 +38,29 @@ impl Workspace {
         )
     }
 
-    /// The last save's outcome: "Saved 3 files in nfs-prod", or a failure
-    /// that brings forward the tab that failed.
+    /// The tab whose text can't be kept in its file, the one in front before
+    /// any other, with the few words and the whole sentence.
+    fn unkept_tab(&self, cx: &App) -> Option<(EntityId, SharedString, SharedString)> {
+        let front = self.front_query();
+        let tabs = front.into_iter().chain(self.conns.tabs().iter().flat_map(|c| c.all().cloned()));
+        tabs.into_iter().find_map(|tab| tab.read(cx).not_saved(cx).map(|(few, whole)| (tab.entity_id(), few, whole)))
+    }
+
+    /// "Not saved: the disk is full", for as long as a tab's text can't be
+    /// kept; else the last save's outcome: "Saved 3 files in nfs-prod", or a
+    /// failure that brings forward the tab that failed. A note or a save's
+    /// count stands over it for its few seconds.
     fn render_save_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let passing = self.save_status.as_ref().is_some_and(|s| s.note.is_some() || s.failed == 0);
+        if !passing && let Some((tab, few, whole)) = self.unkept_tab(cx) {
+            return Some(
+                IconButton::labelled("save-status", AppIcon::Error, few.to_string())
+                    .tone(jnana_ui::Tone::Danger)
+                    .tooltip(whole)
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
+                    .into_any_element(),
+            );
+        }
         let status = self.save_status.as_ref()?;
         let message = status.message();
         if status.failed == 0 {
@@ -86,7 +107,7 @@ impl Workspace {
         )
     }
 
-    /// While Jnana looks for databases: a spinner, "Finding databases · 9 of
+    /// While Jnana looks for databases: a spinner, "Looking for databases… · 9 of
     /// 17 · 19 found" and a small bar (`ScanStrip`, compact); a click opens
     /// the palette at Connections, the progress at its top.
     fn render_scan_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -96,7 +117,7 @@ impl Workspace {
             return None;
         }
         let count = format!("{} of {} · {} found", progress.done, progress.total, progress.found);
-        let text = format!("Finding databases · {count}");
+        let text = format!("Looking for databases… · {count}");
         Some(
             h_flex()
                 .id("status-scan")
@@ -104,7 +125,7 @@ impl Workspace {
                 .aria_label(SharedString::from(text))
                 .px_2()
                 .cursor_default()
-                .child(jnana_ui::system::ScanStrip::new("status-scan-strip", "Finding databases").count(count).progress(progress.fraction()).compact())
+                .child(jnana_ui::system::ScanStrip::new("status-scan-strip", "Looking for databases…").count(count).progress(progress.fraction()).compact())
                 .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx)))
                 .into_any_element(),
         )
@@ -185,7 +206,8 @@ impl Workspace {
             } else {
                 state.tooltip(crate::session::latency_of(connections, id)).into()
             };
-            h_flex()
+            let key = state.words().to_string();
+            let segment = h_flex()
                 .id("status-connection-state")
                 .test_support()
                 .aria_label(SharedString::from(text.clone().unwrap_or_else(|| state.words().to_string())))
@@ -194,8 +216,8 @@ impl Workspace {
                 .text_xs()
                 .text_color(color)
                 .child(StatusMark::new(state))
-                .children(text)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .children(text);
+            told_while(&key, tip, segment)
         };
         // QA Run 12 item 6: the connection whose tab is in front, at once
         // (the registry's active one lagged a switch behind when something
@@ -240,6 +262,7 @@ impl Workspace {
                 } else if let Some((word, text, actions)) = told {
                     // Run 12e: after the user's Esc on an open, Retry.
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
+                    let actions = self.without_box_retry(id, actions, cx);
                     bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
@@ -393,6 +416,7 @@ impl Workspace {
                     let word = if state == ConnState::Idle && self.waits_for_click(id, cx) { ConnWord::WaitingForConnect } else { word };
                     let text = if word == ConnWord::WaitingForConnect { word.label().to_string() } else { text };
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
+                    let actions = self.without_box_retry(id, actions, cx);
                     bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
@@ -473,7 +497,7 @@ impl Workspace {
             let cursor: SharedString = format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into();
             bar.right(segment(cursor.clone()).id("status-cursor").test_support().aria_label(cursor).text_color(muted))
         })
-        .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
+        .right(segment(format!("Limit {}", fmt::counted(limit as u64, "row")).into()).text_color(muted))
         // At the very end, on the side the bar never clips.
         .when_some(self.render_update_item(cx), |bar, item| bar.right(item))
         .into_any_element()
@@ -608,7 +632,7 @@ fn user_txn_shows(open_with_writes: bool, agent_owns: bool, agent_waits: bool) -
 /// colour ("Terminal 1: Session lost · 1 min ago").
 fn cs_segment(id: &'static str, word: &ConnWord, text: String, cx: &App) -> AnyElement {
     let tip = SharedString::from(text.clone());
-    h_flex()
+    let segment = h_flex()
         .id(id)
         .test_support()
         .aria_label(tip.clone())
@@ -618,9 +642,8 @@ fn cs_segment(id: &'static str, word: &ConnWord, text: String, cx: &App) -> AnyE
         .text_xs()
         .text_color(word.color(cx))
         .child(word.mark())
-        .child(div().min_w_0().truncate().child(text))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .into_any_element()
+        .child(div().min_w_0().truncate().child(text));
+    told_while(&tip, tip.clone(), segment).into_any_element()
 }
 
 /// Board CS15: the state's buttons at the status bar's right end, the same

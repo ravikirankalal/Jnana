@@ -181,10 +181,11 @@ impl Note {
             Note::Script { ran, named } => {
                 let statements = if *ran == 1 { "1 statement".to_string() } else { format!("{ran} statements") };
                 let takes = match named {
-                    1 => "⌘Z takes the name out".to_string(),
-                    2 => "⌘Z takes both names out".to_string(),
-                    _ => "⌘Z takes the names out".to_string(),
+                    1 => "takes the name out",
+                    2 => "takes both names out",
+                    _ => "takes the names out",
                 };
+                let takes = format!("{} {takes}", jnana_ui::system_keys("⌘Z", "Ctrl+Z"));
                 if *ran == 0 {
                     // Name queries in this file: nothing ran.
                     let queries = if *named == 1 { "1 query".to_string() } else { format!("{named} queries") };
@@ -279,8 +280,9 @@ mod tests {
         let (plan, out) = plan_all(text, &none, ON);
         assert!(out.starts_with("-- a note\nselect 1"), "{out}");
         assert_eq!(plan.written().count(), 2, "{out}");
-        assert_eq!(Note::of(&plan, 3, &|_| 0).unwrap().headline(), "Ran 3 statements · 2 named · ⌘Z takes both names out");
-        assert_eq!(Note::Script { ran: 0, named: 3 }.headline(), "Named 3 queries · ⌘Z takes the names out", "no run: Name queries in this file");
+        let undo = jnana_ui::system_keys("⌘Z", "Ctrl+Z");
+        assert_eq!(Note::of(&plan, 3, &|_| 0).unwrap().headline(), format!("Ran 3 statements · 2 named · {undo} takes both names out"));
+        assert_eq!(Note::Script { ran: 0, named: 3 }.headline(), format!("Named 3 queries · {undo} takes the names out"), "no run: Name queries in this file");
         // One replacement covers both edits: one undo step.
         let (range, new) = span(text, &plan.edits).unwrap();
         let mut once = text.to_string();

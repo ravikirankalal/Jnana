@@ -21,6 +21,8 @@ pub(crate) struct CellMark {
     /// server's, once the change has run).
     pub typed: Option<Option<String>>,
     pub look: EditLook,
+    /// Drawn as kept, and said differently: its COMMIT may have gone through.
+    pub unknown: bool,
 }
 
 /// Where a row's delete or insert stands.
@@ -32,6 +34,8 @@ pub(crate) enum RowState {
     /// Kept, in no transaction.
     NotRun,
     Refused,
+    /// Kept, and its COMMIT may or may not have gone through.
+    Unknown,
 }
 
 /// What is open over a whole row.
@@ -41,6 +45,19 @@ pub(crate) struct RowMark {
     pub insert: Option<RowState>,
     /// The other changes the delete's action holds, which its Undo takes too.
     pub delete_with: usize,
+}
+
+/// The changed columns out of view to the grid's sides, as its last frame
+/// found them: how many, and where each side's button goes (a data row and
+/// column). The line under the rows says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Sides {
+    pub left: usize,
+    pub right: usize,
+    pub to_left: Option<(usize, Option<usize>)>,
+    pub to_right: Option<(usize, Option<usize>)>,
+    /// The grid has no room for the whole words.
+    pub narrow: bool,
 }
 
 /// Edit mode, while it is on. Cells are (data row, data column).
@@ -71,6 +88,7 @@ pub(super) struct GridEdits {
     pub(super) typed: Vec<(usize, usize, Option<String>)>,
     /// Changes of an open field so far: the user is here.
     pub(super) strokes: u64,
+    pub(super) sides: Sides,
 }
 
 impl ResultsGrid {
@@ -102,6 +120,17 @@ impl ResultsGrid {
     /// The values typed since the last call, for the journal.
     pub(crate) fn take_typed(&mut self) -> Vec<(usize, usize, Option<String>)> {
         self.edit.as_mut().map(|e| std::mem::take(&mut e.typed)).unwrap_or_default()
+    }
+
+    pub(crate) fn sides(&self) -> Sides {
+        self.edit.as_ref().map_or_else(Sides::default, |e| e.sides)
+    }
+
+    /// Nothing the grid draws follows from it: no new revision.
+    pub(crate) fn set_sides(&mut self, sides: Sides) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.sides = sides;
+        }
     }
 
     /// How often an open field has changed; it moves as the user types.

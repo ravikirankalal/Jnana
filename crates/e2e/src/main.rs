@@ -6,8 +6,9 @@
 //! Not here: the databases (`databases.rs`), their SQL (`dialect.rs`), the
 //! app process and its socket (`app.rs`), a scenario's steps and waits
 //! (`ctx.rs`), the scenarios (`scenarios.rs`, `hangs.rs`), the numbers
-//! (`speed.rs`), the table (`report.rs`), pictures of the window
-//! (`shots.rs`).
+//! (`speed.rs`), the first use (`first.rs`, `first_home.rs`), SSH
+//! (`ssh.rs`), the table (`report.rs`), pictures of the window (`shots.rs`),
+//! the stand-in server (`stand_in.rs`).
 //!
 //! ```text
 //! cargo build -p jnana -p jnana-e2e
@@ -17,22 +18,27 @@
 //! xvfb-run -a target/debug/jnana-e2e --group hangs --db postgres \
 //!     --freeze "docker pause pg" --wake "docker unpause pg"
 //! xvfb-run -a target/debug/jnana-e2e --group speed --db postgres --tables 20000
+//! xvfb-run -a target/debug/jnana-e2e --group ssh
 //! ```
 
 mod app;
 mod ctx;
 mod databases;
 mod dialect;
+mod first;
+mod first_home;
 mod hangs;
 mod report;
 mod scenarios;
 mod shots;
 mod speed;
+mod ssh;
+mod stand_in;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: jnana-e2e [--db NAME]... [--def name,engine,host,port,user,password,database]... [--only scenario,...] [--shots state,...] [--group all|hangs|speed] [--freeze CMD --wake CMD] [--tables N] [--bin PATH] [--list]";
+const USAGE: &str = "usage: jnana-e2e [--db NAME]... [--def name,engine,host,port,user,password,database]... [--only scenario,...] [--shots state,...] [--group all|first|hangs|speed|ssh] [--freeze CMD --wake CMD] [--tables N] [--bin PATH] [--list]";
 
 struct Args {
     databases: Vec<String>,
@@ -82,10 +88,19 @@ fn run() -> anyhow::Result<bool> {
     let group: Vec<&scenarios::Scenario> = match args.group.as_str() {
         "all" => scenarios::all().collect(),
         "hangs" => hangs::SCENARIOS.iter().collect(),
-        "speed" => Vec::new(),
-        other => anyhow::bail!("no group {other}: all, hangs or speed"),
+        "speed" | "first" | "ssh" => Vec::new(),
+        other => anyhow::bail!("no group {other}: all, first, hangs, speed or ssh"),
     };
     let speed = args.group == "speed";
+    let first = args.group == "first";
+    let ssh = args.group == "ssh";
+    let cases = if first {
+        first::names(&args.only)
+    } else if ssh {
+        ssh::names(&args.only)
+    } else {
+        Vec::new()
+    };
     let scenarios: Vec<_> = group.into_iter().filter(|s| args.only.is_empty() || args.only.iter().any(|o| o == s.name)).collect();
     if args.list {
         for db in &table {
@@ -94,11 +109,14 @@ fn run() -> anyhow::Result<bool> {
         for s in &scenarios {
             println!("scenario {}", s.name);
         }
+        for case in &cases {
+            println!("case {case}");
+        }
         println!("states for --shots: {}", shots::STATES.join(", "));
         return Ok(true);
     }
     anyhow::ensure!(args.bin.is_file(), "no app at {} (build it, or pass --bin)", args.bin.display());
-    anyhow::ensure!(speed || !scenarios.is_empty(), "no scenario of those names; --list shows them");
+    anyhow::ensure!(speed || !scenarios.is_empty() || !cases.is_empty(), "no scenario of those names; --list shows them");
     let chosen: Vec<_> = match args.databases.as_slice() {
         [] => table.iter().collect(),
         names => names
@@ -107,11 +125,23 @@ fn run() -> anyhow::Result<bool> {
             .collect::<anyhow::Result<_>>()?,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    let mut report = report::Report::new(scenarios.iter().map(|s| s.name), chosen.iter().map(|d| d.name.as_str()));
+    let rows = scenarios.iter().map(|s| s.name as &str).chain(cases.iter().map(String::as_str));
+    let columns = first.then_some(first::HERE).into_iter().chain(chosen.iter().map(|d| d.name.as_str()));
+    let mut report = report::Report::new(rows, columns);
     if let Some(unknown) = args.shots.iter().find(|s| !shots::STATES.contains(&s.as_str())) {
         anyhow::bail!("no state {unknown}; --list shows them");
     }
     let mut pictures = shots::Shots::new(args.shots.clone());
+    if first {
+        first::run(&runtime, &args.bin, &chosen, &args.only, &mut report);
+        print!("{}", report.render());
+        return Ok(!report.failed());
+    }
+    if ssh {
+        ssh::run(&runtime, &args.bin, &chosen, &args.only, &mut report);
+        print!("{}", report.render());
+        return Ok(!report.failed());
+    }
     for db in chosen {
         eprintln!("== {}", db.name);
         if speed {
@@ -125,6 +155,15 @@ fn run() -> anyhow::Result<bool> {
 }
 
 fn main() -> ExitCode {
+    // A copy of this program started as a stand-in server does only that.
+    let mut words = std::env::args().skip(1);
+    if words.next().as_deref() == Some(stand_in::ARGUMENT) {
+        let (port, log) = (words.next().and_then(|p| p.parse::<u16>().ok()), words.next().map(PathBuf::from));
+        return match port.zip(log).map(|(port, log)| stand_in::serve(port, &log)) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

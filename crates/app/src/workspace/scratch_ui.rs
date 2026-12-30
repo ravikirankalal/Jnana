@@ -32,6 +32,7 @@ impl Workspace {
             Ok(path) => path,
             Err(e) => {
                 log::warn!("couldn’t make the scratch file of {connection}: {e}");
+                self.open_unsaved_instead(connection, &e, window, cx);
                 return None;
             }
         };
@@ -50,6 +51,25 @@ impl Workspace {
         }
         self.wire_tab(&tab, window, cx);
         Some(tab)
+    }
+
+    /// No scratch file: the connection still has a tab to type in, not saved
+    /// to any file, and the status bar says so for as long as that is true
+    /// ([`QueryTab::not_saved`]). Beside tabs that came back, the reason is
+    /// said once.
+    fn open_unsaved_instead(&mut self, connection: Uuid, why: &std::io::Error, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.conns.get(connection).map(|c| c.strip()).unwrap_or_default();
+        if tabs.iter().any(|t| t.read(cx).stands_in()) {
+            return;
+        }
+        if !tabs.is_empty() {
+            self.show_note(&format!("The scratch file couldn’t be made: {}.", jnana_ui::io_words(why)), window, cx);
+            return;
+        }
+        self.add_query_tab(connection, String::new(), false, window, cx);
+        if let Some(tab) = self.conns.get(connection).and_then(|c| c.strip().pop()) {
+            tab.update(cx, |tab, cx| tab.set_no_file(why, cx));
+        }
     }
 
     /// Brings `connection`'s one scratch tab forward, opening the connection

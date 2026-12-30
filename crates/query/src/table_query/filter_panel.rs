@@ -28,6 +28,8 @@ struct Condition {
 #[derive(Default)]
 pub struct FilterPanel {
     pub(super) columns: Vec<Column>,
+    /// The table's engine, for what "contains" can search there.
+    pub(super) engine: Option<jnana_db::Engine>,
     conditions: Vec<Condition>,
     any: bool,
     next_id: usize,
@@ -98,6 +100,11 @@ impl FilterPanel {
             if let Some(problem) = f.problem() {
                 return Err(problem);
             }
+            if matches!(f.op, FilterOp::Contains | FilterOp::NotContains)
+                && self.engine.is_some_and(|e| !jnana_db::sql::can_search(e, &f.type_name))
+            {
+                return Err(format!("“Contains” can’t search a {} column", f.type_name));
+            }
             out.push(f);
         }
         Ok(out)
@@ -122,6 +129,7 @@ impl Render for FilterPanel {
         let mut rows = v_flex().gap_2();
         for (ix, cond) in self.conditions.iter().enumerate() {
             let kind = self.kind(cond.column);
+            let searchable = self.columns.get(cond.column).is_none_or(|c| self.engine.is_none_or(|e| jnana_db::sql::can_search(e, &c.type_name)));
             let col_name = self.columns.get(cond.column).map(|c| c.name.clone()).unwrap_or_default();
             let me = cx.entity().downgrade();
             let columns: Vec<(String, &'static str)> =
@@ -198,7 +206,8 @@ impl Render for FilterPanel {
                     // 160 px, the check after the label, as the board's menu.
                     let mut menu =
                         menu.check_side(gpui_kit::component::Side::Right).min_w(rems(10.6667).to_pixels(window.rem_size()));
-                    for op in kind.operators() {
+                    let offered = kind.operators().iter().filter(|op| searchable || !matches!(op, Some(FilterOp::Contains | FilterOp::NotContains)));
+                    for op in offered {
                         match op {
                             None => menu = menu.separator(),
                             Some(op) => {

@@ -36,6 +36,7 @@ impl PaletteView {
                     Row::Group { label, meta } => self.render_group(label, meta, cx),
                     Row::Folder { path, count, folded } => self.render_folder(ix, path, *count, *folded, selected, cx),
                     Row::NewConn { item } => self.render_new_conn(ix, &self.items[*item], selected, cx),
+                    Row::Address { shown } => self.render_address(ix, shown, selected, cx),
                     Row::Note { title, help } => v_flex()
                         .px(rems(0.5333))
                         .pt(rems(0.8))

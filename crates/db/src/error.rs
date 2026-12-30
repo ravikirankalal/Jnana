@@ -37,6 +37,32 @@ pub struct DbError {
     pub position: Option<usize>,
 }
 
+/// What Jnana says of a connection the other end closed, whatever its driver
+/// calls it.
+pub const SERVER_CLOSED: &str = "The server closed the connection.";
+
+/// Whether `text` is a driver's words for a closed connection, not an answer
+/// of the server's: TLS without its goodbye, an end of file mid-message, a
+/// reset. The words themselves stay in Activity and the log.
+pub fn is_closed_connection(text: &str) -> bool {
+    if ["ERROR ", "FATAL ", "PANIC ", "ORA-"].iter().any(|server| text.starts_with(server)) {
+        return false;
+    }
+    let text = text.to_ascii_lowercase();
+    [
+        "close_notify",
+        "unexpected-eof",
+        "unexpected eof",
+        "unexpected end of file",
+        "early eof",
+        "bytes at eof",
+        "connection reset by peer",
+        "broken pipe",
+    ]
+    .iter()
+    .any(|sign| text.contains(sign))
+}
+
 /// The line a driver adds to an error's text for where it is (1-based, in
 /// characters: PostgreSQL's P field, or MySQL's near-text found): `POSITION:
 /// 15`. Not for display: [`without_position`] drops it.

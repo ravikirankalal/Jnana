@@ -12,7 +12,8 @@
 //! transaction that waits for Commit, with its countdown (`CommitBar`,
 //! `RollbackClock`); a table tab's query, read-only, with its controls (`QueryBar`);
 //! and the buttons on a scrolled grid's edges for what waits past them
-//! (`EdgeJumps`, with its ticks made once in `EdgeTrack`); the bar over a
+//! (`EdgeJumps`, with its ticks made once in `EdgeTrack`) and, under the rows,
+//! for the columns past its sides (`SideJumps`); the bar over a
 //! grid being edited and the line under it
 //! while its transaction is open (`EditStrip`, `OpenLine`); a dialog's
 //! title and text as a screen reader reads them (`DialogWords`); how a
@@ -58,6 +59,7 @@ mod room;
 mod scan_strip;
 mod segmented_choice;
 mod sheet_tabs;
+mod side_jumps;
 mod tab_drop_mark;
 mod trail;
 
@@ -87,9 +89,10 @@ pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterFiel
 pub use pick_list::PickList;
 pub use query_bar::QueryBar;
 pub use result_strip::{ResultItem, ResultStrip};
-pub(crate) use room::words_width;
+pub(crate) use room::{keep_width, last_width, words_width};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;
 pub use sheet_tabs::{SheetTab, SheetTabs};
+pub use side_jumps::SideJumps;
 pub use tab_drop_mark::TabDropMark;
 pub use trail::{Trail, TrailStop};

@@ -76,6 +76,12 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
             (e.at, line)
         }),
         ended_warns: run.ended.as_ref().is_some_and(|e| e.stopped_by.is_none()) && run_had_trouble(run),
+        // The run head's own tone, so the chip and the head never disagree.
+        ended_chip: run.ended.as_ref().and_then(|_| match head_facts(run).tone {
+            jnana_ui::Tone::Danger | jnana_ui::Tone::Warning => Some(jnana_ui::AgentTone::Trouble),
+            jnana_ui::Tone::Muted => Some(jnana_ui::AgentTone::Idle),
+            _ => None,
+        }),
     };
     Some((facts, run.band()))
 }

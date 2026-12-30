@@ -16,15 +16,18 @@
 //! - `model`: the ids, the state a snapshot shows, the events and errors.
 //! - `policy`: the transaction policy, steps and what the server says.
 //! - `handle`: the clock, [`Session`] (lock, fan-out, tokens) and the upkeep.
+//! - `end`: why a session ended ([`SessionEnd`]) and the words for it.
 //!
 //! Not here: the user session that owns a [`Session`] (`user.rs`), the
 //! connection that merges the sessions' events (`connection.rs`), the gate
 //! that decides what may run (`gate.rs`).
 
+mod end;
 mod handle;
 mod model;
 mod policy;
 
+pub use end::*;
 pub use handle::*;
 pub use model::*;
 pub use policy::*;
@@ -75,6 +78,20 @@ pub enum Input {
     /// session ([`SessionCore::epoch`]) the ping went to; a ping of a
     /// session a reconnect has since replaced is ignored.
     Ping { alive: bool, rtt: Option<Duration>, epoch: Epoch },
+    /// A ping is unanswered after [`crate::limits::PING_IDLE`]. Silence
+    /// proves nothing: a session with a change open, or a statement on it,
+    /// is kept and the ping is waited for; one with neither is given up.
+    PingSilent { epoch: Epoch },
+    /// The session is about to be replaced, or what carries it closed, on
+    /// purpose: the one place that decides it. It goes on with nothing open,
+    /// with the session already gone, or with `asked`, what the person was
+    /// shown and said to give up (its epoch and open transaction); then
+    /// nothing more starts on the session until the replacement ends
+    /// ([`Input::Unseal`] where it never started). Else [`Output::Kept`].
+    /// `only_lost`: a live session is kept, whatever is open on it.
+    Replace { asked: Option<(Epoch, Option<TxnId>)>, only_lost: bool },
+    /// A [`Input::Replace`] that nothing was replaced after.
+    Unseal,
     /// Once a second, from the upkeep task.
     Tick,
     /// Oracle sends no BEGIN: the transaction the caller is about to write in
@@ -84,6 +101,12 @@ pub enum Input {
     /// and nobody can say how much (a MySQL `CALL`): it holds
     /// [`Writes::uncounted`] writes. Nothing when none is open.
     WritesUncounted,
+    /// The COMMIT just finished failed and nobody can say whether the server
+    /// committed: the open transaction ends with its outcome unknown.
+    CommitUnknown { statement: String },
+    /// The statement just finished commits by itself and failed after it had
+    /// committed what was open (MySQL, MariaDB).
+    CommittedBefore,
     /// The user asked to keep `txn` open: its countdown starts again and
     /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
     /// (it ended, a commit or rollback is on its way, it failed, or the
@@ -92,6 +115,10 @@ pub enum Input {
     /// Session `epoch` is gone (a dead SSH tunnel, a failed statement's
     /// ping), with the statement that was running on it, if any.
     LinkLost { in_flight: Option<InFlight>, epoch: Epoch },
+    /// Why session `epoch` is about to be lost or closed, told by whoever
+    /// knows, just before it says so. Untold, a loss is
+    /// [`SessionEnd::Unknown`].
+    Ending { end: SessionEnd, epoch: Epoch },
     /// Session `epoch` was found gone while idle (the link check: a closed
     /// tunnel, the server's close on the socket). Ignored while a statement
     /// runs on it: that statement's own failure reports the loss, with what
@@ -104,7 +131,7 @@ pub enum Input {
     /// Reconnecting failed. `announce`: it was Jnana's own recovery after a
     /// loss, so it is published as [`SessionEvent::ReconnectFailed`] (the
     /// user's Reconnect gets the error itself).
-    ReconnectFailed { message: String, announce: bool },
+    ReconnectFailed { message: String, by: crate::connect::Speaker, announce: bool },
     /// The settings of `epoch`'s `not_restored` ran again.
     ReplayedSettings { epoch: Epoch },
     /// The user dismissed `epoch`'s `not_restored`.
@@ -139,6 +166,8 @@ pub enum Output {
     TxnGone,
     /// A Commit / Rollback named a transaction that session `epoch` lost.
     TxnLost { epoch: Epoch },
+    /// [`Input::Replace`] refused: the session stays as it is.
+    Kept,
 }
 
 /// The session state machine (see the module docs).
@@ -166,6 +195,12 @@ pub struct SessionCore {
     /// about uncounted writes (phase 14n).
     rewound_empty: Option<TxnId>,
     latency: Option<Duration>,
+    /// A replacement was allowed and isn't over: nothing new starts.
+    sealed: bool,
+    /// Why the newest server session that ended did ([`SessionSnapshot::ended`]).
+    ended: Option<SessionEnd>,
+    /// [`Input::Ending`], until the loss or the close it announced.
+    ending_as: Option<(Epoch, SessionEnd)>,
     /// The connection's id counters (shared by its sessions).
     ids: Arc<IdSource>,
     /// The transaction a COMMIT / ROLLBACK was asked for and not finished.
@@ -213,6 +248,9 @@ impl SessionCore {
             savepoints: Vec::new(),
             rewound_empty: None,
             latency,
+            sealed: false,
+            ended: None,
+            ending_as: None,
             ids,
             ending: None,
             lost_txns: Vec::new(),
@@ -235,6 +273,15 @@ impl SessionCore {
             latency: self.latency,
             epoch: self.epoch,
             not_restored: self.not_restored.clone(),
+            ended: self.ended.clone(),
+        }
+    }
+
+    /// What was told of the current session's end, or `otherwise`.
+    fn end_of_current(&mut self, otherwise: SessionEnd) -> SessionEnd {
+        match self.ending_as.take() {
+            Some((epoch, end)) if epoch == self.epoch => end,
+            _ => otherwise,
         }
     }
 
@@ -266,6 +313,8 @@ impl SessionCore {
             epoch: self.epoch,
             txn: self.txn.as_ref().map(|t| t.id),
             open: self.txn.as_ref().map(|t| (t.writes.len(), t.uncounted())),
+            // The session's own to say (`user::gating`).
+            settings: None,
         }
     }
 
@@ -276,6 +325,12 @@ impl SessionCore {
     /// The current session's epoch: +1 each time a reconnect replaces it.
     pub fn epoch(&self) -> Epoch {
         self.epoch
+    }
+
+    /// Whether a replacement was allowed and isn't over (see
+    /// [`Input::Replace`]).
+    pub fn sealed(&self) -> bool {
+        self.sealed
     }
 
     /// Whether statements can run on the current backend: connected, or
@@ -353,6 +408,11 @@ impl SessionCore {
                     self.lose(None, policy, &mut out);
                 }
             }
+            Input::PingSilent { epoch } => {
+                if epoch == self.epoch && self.txn.is_none() && self.in_flight.is_empty() {
+                    self.lose(None, policy, &mut out);
+                }
+            }
             Input::Tick => {
                 if let Some(action) = self.tick(now, policy) {
                     out.push(Output::Action(action));
@@ -360,6 +420,11 @@ impl SessionCore {
             }
             Input::LinkLost { epoch, .. } if epoch != self.epoch => {}
             Input::LinkLost { in_flight, .. } => self.lose(in_flight, policy, &mut out),
+            Input::Ending { end, epoch } => {
+                if epoch == self.epoch {
+                    self.ending_as = Some((epoch, end));
+                }
+            }
             Input::IdleLinkLost { epoch } => {
                 if epoch == self.epoch && !self.in_flight.iter().any(|(_, e, _)| *e == self.epoch) {
                     self.lose(None, policy, &mut out);
@@ -371,10 +436,28 @@ impl SessionCore {
                     self.link = Link::Reconnecting;
                 }
             }
+            Input::Replace { asked, only_lost } => {
+                let gone = matches!(self.link, Link::Lost | Link::Closed) || (self.link == Link::Reconnecting && self.reconnect_from == Link::Lost);
+                let open = self.txn.is_some() || self.in_flight.iter().any(|(_, epoch, _)| *epoch == self.epoch);
+                let consented = asked.is_some_and(|(epoch, txn)| epoch == self.epoch && txn == self.txn.as_ref().map(|t| t.id));
+                if !gone && (only_lost || (open && !consented)) {
+                    out.push(Output::Kept);
+                } else {
+                    self.sealed = true;
+                }
+            }
+            Input::Unseal => self.sealed = false,
             Input::Reconnected { latency } => {
+                self.sealed = false;
                 // The old session took its transaction with it.
                 let committing = self.committing();
-                if let Some(id) = self.end_with_session(committing, &mut out) {
+                // A session not yet lost ends because it is replaced.
+                let lost = self.link == Link::Lost || (self.link == Link::Reconnecting && self.reconnect_from == Link::Lost);
+                if !lost {
+                    self.ended = Some(self.end_of_current(SessionEnd::Closed));
+                }
+                let end = self.ended.clone().unwrap_or(SessionEnd::Unknown);
+                if let Some(id) = self.end_with_session(committing, &end, &mut out) {
                     self.remember_lost(id);
                 }
                 self.ending = None;
@@ -405,17 +488,29 @@ impl SessionCore {
                     self.not_restored.clear();
                 }
             }
-            Input::ReconnectFailed { message, announce } => {
+            Input::ReconnectFailed { message, by, announce } => {
+                self.sealed = false;
                 if self.link == Link::Reconnecting {
                     self.link = self.reconnect_from;
                 }
                 if announce {
-                    out.push(Output::Event(SessionEvent::ReconnectFailed { message }));
+                    out.push(Output::Event(SessionEvent::ReconnectFailed { message, by }));
                 }
             }
             Input::BeginImplicit => {
-                if self.link == Link::Connected && self.txn.is_none() {
+                if self.link == Link::Connected && self.txn.is_none() && !self.sealed {
                     self.open_txn(TxnOrigin::User, now, policy, &mut out);
+                }
+            }
+            Input::CommittedBefore => {
+                if self.txn.is_some() {
+                    let end = self.commit_end();
+                    self.end_txn(end, &mut out);
+                }
+            }
+            Input::CommitUnknown { statement } => {
+                if self.txn.is_some() {
+                    self.end_with_session(Some(statement), &SessionEnd::UnknownCommit, &mut out);
                 }
             }
             Input::WritesUncounted => {
@@ -441,7 +536,12 @@ impl SessionCore {
                 // Closed under a COMMIT still running (the close's drain ran
                 // out): its outcome is unknown, not rolled back.
                 let committing = self.committing();
-                self.end_with_session(committing, &mut out);
+                // A session lost before this close keeps why it was lost.
+                if !matches!(self.link, Link::Lost | Link::Closed) {
+                    self.ended = Some(self.end_of_current(SessionEnd::Closed));
+                }
+                let end = self.ended.clone().unwrap_or(SessionEnd::Closed);
+                self.end_with_session(committing, &end, &mut out);
                 self.link = Link::Closed;
                 self.reconnect_from = Link::Closed;
             }
@@ -778,6 +878,8 @@ impl SessionCore {
             Link::Reconnecting if self.reconnect_from != Link::Lost => self.reconnect_from = Link::Lost,
             Link::Reconnecting | Link::Lost | Link::Closed => return,
         }
+        let end = self.end_of_current(SessionEnd::Unknown);
+        self.ended = Some(end.clone());
         let txn = self.txn.as_ref().map(LostTxn::of);
         // The statement in flight as its own run found it; else (found lost
         // by a ping, the link check, a closed tunnel) the one this session
@@ -791,12 +893,13 @@ impl SessionCore {
             Some(InFlight::Unknown { statement }) if self.txn.is_some() => Some(statement.clone()),
             _ => None,
         };
-        if let Some(id) = self.end_with_session(committing, out) {
+        if let Some(id) = self.end_with_session(committing, &end, out) {
             self.remember_lost(id);
         }
         self.ending = None;
         self.pending_ddl.clear();
         out.push(Output::Event(SessionEvent::SessionLost {
+            end,
             epoch: self.epoch,
             txn,
             in_flight,
@@ -820,7 +923,7 @@ impl SessionCore {
     /// statement committing it) was in flight, whose outcome is unknown:
     /// then [`SessionEvent::TxnOutcomeUnknown`], never a rollback. The one
     /// rule for every way a session ends. The id when it rolled back.
-    fn end_with_session(&mut self, committing: Option<String>, out: &mut Vec<Output>) -> Option<TxnId> {
+    fn end_with_session(&mut self, committing: Option<String>, end: &SessionEnd, out: &mut Vec<Output>) -> Option<TxnId> {
         match committing {
             Some(statement) if self.txn.is_some() => {
                 let t = self.txn.take()?;
@@ -830,7 +933,7 @@ impl SessionCore {
                     self.ending = None;
                 }
                 self.pending_ddl.clear();
-                out.push(Output::Event(SessionEvent::TxnOutcomeUnknown { txn: LostTxn::of(&t), statement }));
+                out.push(Output::Event(SessionEvent::TxnOutcomeUnknown { txn: LostTxn::of(&t), statement, end: end.clone() }));
                 None
             }
             _ => self.end_txn(TxnEnd::Rollback(RollbackCause::SessionLost), out),
@@ -1843,6 +1946,7 @@ mod tests {
             [
                 rolled_back(id, RollbackCause::SessionLost, 1, 5),
                 SessionEvent::SessionLost {
+                    end: SessionEnd::Unknown,
                     epoch: Epoch::FIRST,
                     txn: Some(LostTxn { id, statements: 1, rows_changed: 5, writes: txn.writes.clone() }),
                     in_flight: None,
@@ -1872,8 +1976,9 @@ mod tests {
         let mut h = Harness::new();
         h.apply(Input::LinkLost { in_flight: None, epoch: Epoch::FIRST });
         h.apply(Input::ReconnectStarted);
-        let e = typed(h.apply(Input::ReconnectFailed { message: "refused".into(), announce: true }));
-        assert_eq!(e, [SessionEvent::ReconnectFailed { message: "refused".into() }]);
+        let by = crate::connect::Speaker::Driver;
+        let e = typed(h.apply(Input::ReconnectFailed { message: "refused".into(), by, announce: true }));
+        assert_eq!(e, [SessionEvent::ReconnectFailed { message: "refused".into(), by }]);
         assert_eq!(h.core.snapshot().link, Link::Lost);
         assert!(h.tick().is_empty(), "nothing pings a lost session");
     }
@@ -1886,7 +1991,7 @@ mod tests {
         h.apply(Input::ReconnectStarted);
         assert!(h.core.usable(), "the old session still runs statements");
         // A failure goes back to connected, the transaction intact.
-        assert!(typed(h.apply(Input::ReconnectFailed { message: "x".into(), announce: false })).is_empty());
+        assert!(typed(h.apply(Input::ReconnectFailed { message: "x".into(), by: Default::default(), announce: false })).is_empty());
         assert_eq!(h.core.snapshot().link, Link::Connected);
         assert_eq!(h.txn().id, id);
         // Success replaces the session: its transaction is gone, and the
@@ -1978,6 +2083,37 @@ mod tests {
         let mut h = Harness::with(TxnPolicy::default());
         h.advance(Duration::from_secs(3600));
         assert!(h.tick().is_empty());
+    }
+
+    #[test]
+    fn a_session_is_replaced_on_purpose_only_with_nothing_open_or_as_asked() {
+        let mut h = Harness::new();
+        let replace = |asked, only_lost| Input::Replace { asked, only_lost };
+        h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
+        h.user("UPDATE t SET v = 1", Engine::Postgres, 5);
+        let id = h.txn().id;
+        assert!(h.apply(replace(None, false)).contains(&Output::Kept));
+        assert!(h.apply(replace(Some((Epoch::FIRST, None)), false)).contains(&Output::Kept), "another transaction than asked about");
+        assert!(!h.core.sealed());
+        assert!(!h.apply(replace(Some((Epoch::FIRST, Some(id))), false)).contains(&Output::Kept));
+        assert!(h.core.sealed());
+        h.apply(Input::Unseal);
+        h.user("ROLLBACK", Engine::Postgres, 0);
+        assert!(h.apply(replace(None, true)).contains(&Output::Kept), "a live session is no lost one");
+        assert!(!h.apply(replace(None, false)).contains(&Output::Kept), "nothing open");
+    }
+
+    #[test]
+    fn a_silent_ping_loses_only_a_session_with_nothing_open() {
+        let mut h = Harness::new();
+        h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
+        h.user("UPDATE t SET v = 1", Engine::Postgres, 5);
+        assert!(typed(h.apply(Input::PingSilent { epoch: Epoch::FIRST })).is_empty());
+        assert_eq!(h.core.snapshot().link, Link::Connected);
+        assert!(h.core.snapshot().txn.is_some(), "the change stays");
+        h.user("ROLLBACK", Engine::Postgres, 0);
+        h.apply(Input::PingSilent { epoch: Epoch::FIRST });
+        assert_eq!(h.core.snapshot().link, Link::Lost);
     }
 
     #[test]
@@ -2216,6 +2352,7 @@ mod tests {
         assert_eq!(
             lost,
             SessionEvent::SessionLost {
+                end: SessionEnd::Unknown,
                 epoch: Epoch::FIRST,
                 txn: None,
                 in_flight: None,
@@ -2281,7 +2418,7 @@ mod tests {
         let e = typed(h.apply(Input::LinkLost { in_flight: Some(in_flight.clone()), epoch: Epoch::FIRST }));
         assert!(!e.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. })), "{e:?}");
         assert!(matches!(&e[..], [
-            SessionEvent::TxnOutcomeUnknown { txn: u, statement },
+            SessionEvent::TxnOutcomeUnknown { txn: u, statement, .. },
             SessionEvent::SessionLost { in_flight: Some(f), txn: Some(t), .. },
         ] if u.id == id && u.statements == 1 && statement == "COMMIT" && *f == in_flight && t.id == id));
         assert!(h.core.snapshot().txn.is_none());
@@ -2316,7 +2453,7 @@ mod tests {
         start(&mut h, "COMMIT", true);
         let e = typed(h.apply(Input::Close));
         assert!(!rolled_back_any(&e), "{e:?}");
-        assert!(matches!(&e[..], [SessionEvent::TxnOutcomeUnknown { txn, statement }] if txn.id == id && statement == "COMMIT"), "{e:?}");
+        assert!(matches!(&e[..], [SessionEvent::TxnOutcomeUnknown { txn, statement, end: SessionEnd::Closed }] if txn.id == id && statement == "COMMIT"), "{e:?}");
         // A write in flight instead: the server rolls the transaction back.
         let (mut h, id) = with_write();
         start(&mut h, "UPDATE t SET v = 2", false);
@@ -2326,6 +2463,30 @@ mod tests {
         let (mut h, id) = with_write();
         let e = typed(h.apply(Input::Close));
         assert!(matches!(&e[..], [SessionEvent::TxnRolledBack { txn, cause: RollbackCause::SessionLost, .. }] if *txn == id), "{e:?}");
+    }
+
+    #[test]
+    fn a_session_keeps_why_it_ended() {
+        let mut h = Harness::new();
+        assert_eq!(h.core.snapshot().ended, None);
+        h.apply(Input::Ending { end: SessionEnd::Stop, epoch: Epoch::FIRST });
+        h.apply(Input::LinkLost { in_flight: None, epoch: Epoch::FIRST });
+        assert_eq!(h.core.snapshot().ended, Some(SessionEnd::Stop));
+        // The first reason stays, and a reconnect doesn't forget it.
+        h.apply(Input::Close);
+        assert_eq!(h.core.snapshot().ended, Some(SessionEnd::Stop));
+        let mut h = Harness::new();
+        h.apply(Input::LinkLost { in_flight: None, epoch: Epoch::FIRST });
+        h.apply(Input::Reconnected { latency: None });
+        assert_eq!(h.core.snapshot().ended, Some(SessionEnd::Unknown));
+        // A live session replaced or closed: by the person.
+        h.apply(Input::Reconnected { latency: None });
+        assert_eq!(h.core.snapshot().ended, Some(SessionEnd::Closed));
+        // What was told of an earlier session is not this one's.
+        let epoch = h.core.epoch();
+        h.apply(Input::Ending { end: SessionEnd::Stop, epoch: Epoch::FIRST });
+        h.apply(Input::LinkLost { in_flight: None, epoch });
+        assert_eq!(h.core.snapshot().ended, Some(SessionEnd::Unknown));
     }
 
     #[test]
@@ -2471,7 +2632,7 @@ mod tests {
         assert_eq!(book.take(t, hash, Source::Typed, state, clock.now()), None);
         // A transaction opened in between, or a new session.
         let t = issue(&mut book, 6);
-        let opened = GateState { epoch: Epoch::FIRST, txn: Some(TxnId(1)), open: Some((0, false)) };
+        let opened = GateState { epoch: Epoch::FIRST, txn: Some(TxnId(1)), open: Some((0, false)), settings: None };
         assert_eq!(book.take(t, hash, Source::Typed, opened, clock.now()), None);
         let t = issue(&mut book, 7);
         assert_eq!(book.take(t, hash, Source::Typed, GateState::idle(Epoch(2)), clock.now()), None);

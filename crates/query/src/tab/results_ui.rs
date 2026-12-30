@@ -10,6 +10,9 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::export::{began, ended, part_of, write_whole};
+
+const COPY_STOPPED: &str = "Copy stopped: something else was copied";
 
 /// Which rows a copy takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,11 @@ impl QueryTab {
                 // Another cell or row chosen: an open cell left behind is
                 // settled, its field's own leaving or not.
                 TableEvent::SelectCell(..) | TableEvent::SelectRow(..) => {
+                    table.update(cx, |t, cx| {
+                        let cell = t.selected_cell();
+                        t.delegate_mut().keyboard_on(cell);
+                        cx.notify();
+                    });
                     if ResultsGrid::left_open_cell(table.read(cx)) {
                         this.results_ui.update(cx, |c, cx| c.close_cell(cx));
                     }
@@ -96,6 +104,18 @@ impl QueryTab {
         self.shown_output()?.table(self.selected_set).cloned()
     }
 
+    /// The keyboard into the grid edit mode is on, when that grid is in sight.
+    pub(crate) fn focus_edit_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opened_front().is_none()
+            && !self.activity_front
+            && !self.raw
+            && !self.is_output_hidden()
+            && let Some(table) = self.selected_table()
+        {
+            gpui_kit::Focusable::focus_handle(table.read(cx), cx).focus(window, cx);
+        }
+    }
+
     /// The grid of the result shown, if it has rows (read by the automation
     /// driver).
     pub fn shown_results(&self) -> Option<Entity<TableState<ResultsGrid>>> {
@@ -133,7 +153,7 @@ impl QueryTab {
                     _ => None,
                 };
                 let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();
-                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, more: o.more.clone(), notices: o.notices.clone(), output }
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, cancelled_here: o.cancelled_here, grid, more: o.more.clone(), notices: o.notices.clone(), output }
             })
             .collect();
         (receipts, self.selected_output)
@@ -251,9 +271,14 @@ impl QueryTab {
             }
             menu.menu("Show raw results", Box::new(ToggleRawResults))
         });
+        // Esc gives the keyboard back to what had it (the grid).
+        let before = window.focused(cx);
         menu.focus_handle(cx).focus(window, cx);
-        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+        let subscription = cx.subscribe_in(&menu, window, move |this, menu, _: &DismissEvent, window, cx| {
             this.context_menu = None;
+            if let Some(before) = before.as_ref().filter(|_| menu.focus_handle(cx).contains_focused(window, cx)) {
+                before.focus(window, cx);
+            }
             cx.notify();
         });
         self.context_menu = Some(OpenMenu { menu, position: self.right_click_at.get(), _subscription: subscription });
@@ -273,7 +298,7 @@ impl QueryTab {
     fn shown_rows(&self, with_cell: bool, cx: &App) -> Option<(ResultRows, Vec<usize>, BTreeSet<usize>)> {
         let (table, sql, engine) = self.front_source()?;
         let state = table.read(cx);
-        let rows = state.delegate().export_rows().with_source(export_table_name(&sql, engine), engine);
+        let rows = state.delegate().export_rows().with_source(export_table_name(&sql, engine), engine).written_in(self.literal_style(cx));
         Some((rows, selected_rows(state, with_cell), state.delegate().struck_rows()))
     }
 
@@ -299,21 +324,62 @@ impl QueryTab {
             rows
         };
         let rows = rows.without(&struck);
-        let text = rows.render(format, &self.copy_options());
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_copied(&rows, format, cx);
+        self.put_on_clipboard(rows, format, cx);
     }
 
-    fn show_copied(&mut self, rows: &ResultRows, format: TextFormat, cx: &mut Context<Self>) {
+    /// Something newer is being copied in this tab: a large copy still being
+    /// written is given up, and says so.
+    pub(super) fn drop_large_copy(&mut self, cx: &mut Context<Self>) {
+        if self.copy_work.take().is_some() {
+            self.say_copied(COPY_STOPPED.into(), cx);
+        }
+    }
+
+    /// Writes `rows` to the clipboard and says so; a large set is written out
+    /// off the window's thread, and only while the clipboard still holds what
+    /// it did, so it never lands on a later copy.
+    fn put_on_clipboard(&mut self, rows: ResultRows, format: TextFormat, cx: &mut Context<Self>) {
+        let options = self.copy_options();
+        let count = rows.len();
+        let write = move || {
+            let text = rows.render(format, &options);
+            (text, Self::words_of_copy(&rows, format))
+        };
+        self.drop_large_copy(cx);
+        let put = |this: &mut Self, (text, words): (String, String), cx: &mut Context<Self>| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            this.say_copied(words, cx);
+        };
+        if count <= BACKGROUND_ROWS {
+            return put(self, write(), cx);
+        }
+        // Stands until the text is written.
+        self.copied = Some((format!("Copying {} rows…", fmt::count(count as u64)).into(), Task::ready(())));
+        cx.notify();
+        let held = cx.read_from_clipboard();
+        self.copy_work = Some(cx.spawn(async move |this, cx| {
+            let written = cx.background_executor().spawn(async move { write() }).await;
+            _ = this.update(cx, |this, cx| {
+                this.copy_work = None;
+                // Another application may have copied meanwhile.
+                if cx.read_from_clipboard() == held {
+                    put(this, written, cx);
+                } else {
+                    this.say_copied(COPY_STOPPED.into(), cx);
+                }
+            });
+        }));
+    }
+
+    fn words_of_copy(rows: &ResultRows, format: TextFormat) -> String {
         let count = rows.written(format);
         let told = rows.not_shown(format).map(|told| format!(" · {told}")).unwrap_or_default();
-        let label = format!(
+        format!(
             "Copied {} row{} as {}{told}",
             fmt::count(count as u64),
             if count == 1 { "" } else { "s" },
             format.short_label()
-        );
-        self.say_copied(label, cx);
+        )
     }
 
     /// The Copy button says `label` for a while.
@@ -334,6 +400,7 @@ impl QueryTab {
         let Some(table) = self.front_table() else { return };
         let grid = table.read(cx).delegate();
         let (text, unshown) = (grid.column_text(c), grid.column_unshown(c));
+        self.drop_large_copy(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say_unshown_copied(unshown, cx);
     }
@@ -409,20 +476,43 @@ impl QueryTab {
         if self.raw_key.as_ref() == Some(&key) {
             return;
         }
+        // Rows still arriving: what is shown stays until the fetch ends.
+        let shows_it = self.raw_key.as_ref().is_some_and(|k| k.table == key.table);
+        if grid.fetch() == Fetch::Arriving && shows_it {
+            return;
+        }
+        let large = grid.row_count() > BACKGROUND_ROWS;
         let Some((rows, _, struck)) = self.shown_rows(false, cx) else { return };
-        let text = rows.without(&struck).render(self.raw_format, &key.options);
-        self.raw_bytes = text.len();
-        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        let (format, options) = (key.format, key.options.clone());
+        let write = move || rows.without(&struck).render(format, &options);
         self.raw_key = Some(key);
+        self.raw_work = None;
+        if !large {
+            let text = write();
+            self.raw_bytes = text.len();
+            editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+            return;
+        }
+        if !shows_it {
+            // Never another result's text while this one is written.
+            self.raw_bytes = 0;
+            editor.update(cx, |editor, cx| editor.set_value("", window, cx));
+        }
+        self.raw_work = Some(cx.spawn_in(window, async move |this, cx| {
+            let text = cx.background_executor().spawn(async move { write() }).await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.raw_bytes = text.len();
+                editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+                cx.notify();
+            });
+        }));
     }
 
     /// Copy all in the Raw view: the text shown.
     pub(super) fn copy_raw(&mut self, cx: &mut Context<Self>) {
         let Some((rows, _, struck)) = self.shown_rows(false, cx) else { return };
         let rows = rows.without(&struck);
-        let format = self.raw_format;
-        cx.write_to_clipboard(ClipboardItem::new_string(rows.render(format, &self.copy_options())));
-        self.show_copied(&rows, format, cx);
+        self.put_on_clipboard(rows, self.raw_format, cx);
     }
 
     /// Asks where to save, then formats and writes the shown result off the
@@ -433,7 +523,8 @@ impl QueryTab {
             return;
         }
         let grid = table.read(cx).delegate();
-        let rows = grid.export_rows().without(&grid.struck_rows()).with_source(export_table_name(&sql, engine), engine);
+        let style = self.literal_style(cx);
+        let rows = grid.export_rows().without(&grid.struck_rows()).with_source(export_table_name(&sql, engine), engine).written_in(style);
         // The file holds what is shown, so it says what isn't in the table yet.
         let uncommitted = match grid.uncommitted_rows() {
             0 => String::new(),
@@ -446,55 +537,51 @@ impl QueryTab {
         self.exporting = true;
         let count = rows.written(format.text_format());
         let told = rows.not_shown(format.text_format()).map(|told| format!("; {told}")).unwrap_or_default();
+        let rows_words = format!("{} row{}", fmt::count(count as u64), if count == 1 { "" } else { "s" });
+        // The tab may be closed before this ends: the window says how it went.
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = match path.await {
-                Ok(Ok(Some(path))) => {
-                    let written = cx
-                        .background_spawn(async move {
-                            std::fs::write(&path, format.render(&rows)).map(|()| path)
-                        })
-                        .await;
-                    Some(match written {
-                        Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}{uncommitted}{told}",
-                            fmt::count(count as u64),
-                            if count == 1 { "" } else { "s" },
-                            path.display()
-                        )),
-                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
-                    })
-                }
+            let chosen = match path.await {
+                Ok(Ok(Some(path))) => Some(path),
                 // No save dialog on this system (e.g. Linux without a desktop
                 // portal): save next to the user's other downloads instead.
-                Ok(Err(_)) => {
-                    let written = cx
-                        .background_spawn(async move {
-                            let path = fallback_export_path(&directory, &name);
-                            std::fs::write(&path, format.render(&rows)).map(|()| path)
-                        })
-                        .await;
-                    Some(match written {
-                        Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}{uncommitted}{told}",
-                            fmt::count(count as u64),
-                            if count == 1 { "" } else { "s" },
-                            path.display()
-                        )),
-                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
-                    })
-                }
+                Ok(Err(_)) => Some(cx.background_spawn(async move { fallback_export_path(&directory, &name) }).await),
                 _ => None, // cancelled
             };
-            _ = this.update_in(cx, |this, window, cx| {
-                this.exporting = false;
-                if let Some(note) = outcome {
-                    window.push_notification(note, cx);
+            if let Some(chosen) = chosen {
+                let (path, temp) = cx.background_spawn(async move { part_of(&chosen) }).await;
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let what = format!("Exporting {rows_words} to {file}");
+                if cx.update(|_, cx| began(temp.clone(), what, cx)).is_ok() {
+                    let (to, part) = (path.clone(), temp.clone());
+                    let written = cx.background_spawn(async move { write_whole(&to, &part, format.render(&rows).as_bytes()) }).await;
+                    let (failed, said) = match written {
+                        Ok(()) => (false, format!("Exported {rows_words} to {}{uncommitted}{told}", path.display())),
+                        Err(e) => (true, format!("Couldn’t export {rows_words} to {}: {e}", path.display())),
+                    };
+                    _ = cx.update(|window, cx| {
+                        ended(&temp, &said, cx);
+                        let note = if failed { Notification::error(said) } else { Notification::success(said) };
+                        window.push_notification(note, cx);
+                    });
                 }
+            }
+            _ = this.update(cx, |this, cx| {
+                this.exporting = false;
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// ⇧F10 in a grid: the selected cell's right-click menu, at the cell.
+    pub(super) fn cell_menu_key(&mut self, _: &jnana_ui::actions::OpenContextMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.front_table() else { return cx.propagate() };
+        if table.read(cx).selected_cell().is_none() {
+            return cx.propagate();
+        }
+        let (row, column) = table.read(cx).delegate().cell_anchors();
+        row.open_menu_across(&column, window, cx);
     }
 
     pub(super) fn copy_cell(&mut self, _: &CopyCell, _: &mut Window, cx: &mut Context<Self>) {
@@ -511,6 +598,12 @@ impl QueryTab {
                 None => return,
             },
         };
+        // One cell that only stands in for its value: nothing to copy.
+        if unshown > 0 && state.selected_cell().is_some_and(|(_, col)| grid.data_col(col).is_some()) {
+            self.say_copied("Nothing copied: this value isn’t shown in full".into(), cx);
+            return;
+        }
+        self.drop_large_copy(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say_unshown_copied(unshown, cx);
     }

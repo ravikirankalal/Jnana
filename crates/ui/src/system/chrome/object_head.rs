@@ -123,7 +123,7 @@ mod tests {
             ObjectHead::new("head", ObjectKind::View, "customer_reference_notes_by_carrier", move |_, _, _| seen.set(seen.get() + 1))
                 .meta(["public", "view"])
                 .choosing(true)
-                .command(IconButton::new("rows", AppIcon::Table, "Open rows"))
+                .command(IconButton::new("rows", AppIcon::Table, "Show rows"))
                 .command(IconButton::new("close", AppIcon::Close, "Close details"))
                 .into_any_element()
         });

@@ -57,7 +57,7 @@ impl OraMeta {
     /// table instead of quoting them in: one shared cursor for every table,
     /// so a table opened for the first time skips the hard parse (~1.1-1.5 s
     /// a query on podimpl, against ~0.1-0.3 s for a parsed one).
-    async fn meta_query_with(&self, sql: &str, binds: &[&str], tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
+    pub(super) async fn meta_query_with(&self, sql: &str, binds: &[&str], tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
         let started = Instant::now();
         let traced = traced_sql(sql, binds);
         let params: Vec<Value> = binds.iter().map(|b| Value::String((*b).to_string())).collect();
@@ -215,7 +215,8 @@ ORDER BY 1, 2";
     /// maintain, in one query (defaults left out before 23ai: see
     /// [`crate::catalog::ora_all_columns_sql`]).
     pub(crate) async fn all_columns(&self, schema: Option<&str>, tracer: &Tracer) -> Result<Vec<crate::catalog::CatalogColumn>> {
-        let (sql, binds) = crate::catalog::ora_all_columns_sql(schema, self.has_default_vc, self.has_identity);
+        let own = schema == Some(self.user.as_str());
+        let (sql, binds) = crate::catalog::ora_all_columns_sql(schema, self.has_default_vc, self.has_identity, own);
         let binds: Vec<&str> = binds.iter().map(String::as_str).collect();
         let rows = self.meta_query_with(&sql, &binds, tracer).await?;
         Ok(rows.iter().map(crate::catalog::ora_column).collect())
@@ -625,12 +626,17 @@ END;",
         };
         let value = result.rows.first().and_then(|r| r.get(0)).cloned();
         let text = match value {
-            Some(Value::Lob(LobValue::Locator(loc))) => self.meta.read_clob(&loc).await.map_err(|e| anyhow!(describe_error(&e)))?,
-            Some(Value::Lob(LobValue::Inline(b))) => String::from_utf8_lossy(&b).into_owned(),
-            Some(Value::String(s)) => s,
-            Some(v) if !v.is_null() => v.to_string(),
-            _ => String::new(),
+            Some(Value::Lob(LobValue::Locator(loc))) => self.meta.read_clob(&loc).await.map_err(|e| anyhow!(describe_error(&e))),
+            Some(Value::Lob(LobValue::Inline(b))) => Ok(String::from_utf8_lossy(&b).into_owned()),
+            Some(Value::String(s)) => Ok(s),
+            Some(v) if !v.is_null() => Ok(v.to_string()),
+            _ => Ok(String::new()),
         };
+        // A LOB query's one row can come with its cursor still open.
+        if result.has_more_rows {
+            self.meta.release_cursor(result.cursor_id).await;
+        }
+        let text = text?;
         tracer.record(Origin::Internal, &traced, started, Ok("1 row".into()));
         Ok(text.trim().to_string())
     }

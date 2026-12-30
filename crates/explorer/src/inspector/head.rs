@@ -44,7 +44,7 @@ impl Inspector {
         if self.front_table != Some(TableName { schema: schema.clone(), name: name.clone() }) {
             let (schema, name) = (schema.clone(), name.clone());
             head = head.command(
-                IconButton::new("inspector-open-rows", AppIcon::Table, "Open rows").on_click(cx.listener(move |_, _, _, cx| {
+                IconButton::new("inspector-open-rows", AppIcon::Table, "Show rows").on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(Intent::OpenTable { connection, schema: schema.clone(), name: name.clone() })
                 })),
             );
@@ -102,7 +102,7 @@ impl Inspector {
         let d = self.details()?;
         let mut facts = Vec::new();
         if let Some(n) = d.row_estimate {
-            facts.push(format!("{} rows", fmt::estimate(n)));
+            facts.push(format!("{} {}", fmt::estimate(n), fmt::noun(n.max(0) as u64, "row")));
         }
         if let Some(b) = d.size_bytes {
             facts.push(fmt::bytes(b));

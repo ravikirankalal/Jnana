@@ -54,6 +54,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::actions::{SelectNextColumn, SelectPrevColumn};
 use gpui_kit::component::scroll::{ScrollableMask, Scrollbar};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
@@ -340,6 +341,29 @@ fn wheeled(pointing: Entity<Pointing>) -> Wheel {
     })
 }
 
+/// The arrows into the cells: the kit's table starts choosing rows and, with
+/// ← or →, columns, so ← or → with no cell chosen chooses one (the first
+/// value of the chosen row, else of the first) and a keyboard alone reaches
+/// every cell.
+fn into_cells(table: &Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut App) {
+    // A cell's field keeps its own arrows.
+    if !table.focus_handle(cx).is_focused(window) {
+        return;
+    }
+    let state = table.read(cx);
+    let grid = state.delegate();
+    if state.selected_cell().is_some() || grid.row_count() == 0 || grid.columns().is_empty() {
+        return;
+    }
+    let (row, col) = (state.selected_row().unwrap_or(0), grid.lead());
+    table.update(cx, |t, cx| {
+        t.set_selected_cell(row, col, cx);
+        t.scroll_to_row(row, cx);
+        t.scroll_to_col(col, cx);
+    });
+    cx.stop_propagation();
+}
+
 impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
@@ -422,10 +446,25 @@ impl Render for GridView {
         // grid, so it reads the scroll the grid has just laid out.
         let edges = (matches!(self.host, Host::Tab) && self.table.read(cx).delegate().is_editing())
             .then(|| div().absolute().inset_0().child(Edges::new(&self.table, header)));
-        div().relative().size_full().child(gestures(&self.pointing)).child(grid).children(pointing_keys).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
+        let (left, right) = (self.table.clone(), self.table.clone());
+        let root = div()
+            .relative()
+            .size_full()
+            .capture_action(move |_: &SelectPrevColumn, window, cx| into_cells(&left, window, cx))
+            .capture_action(move |_: &SelectNextColumn, window, cx| into_cells(&right, window, cx));
+        root.child(gestures(&self.pointing)).child(grid).children(pointing_keys).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             let width = Some(bounds.size.width);
+            // The grid is in this frame now: the keyboard may come to it.
+            let table = view.read(cx).table.clone();
+            if let Some(from) = table.update(cx, |t, _| t.delegate_mut().take_keys_from()) {
+                window.defer(cx, move |window, cx| {
+                    if from.is_focused(window) {
+                        table.focus_handle(cx).focus(window, cx);
+                    }
+                });
+            }
             let again = view.update(cx, |this, cx| {
                 let moved = std::mem::replace(&mut this.width, width) != width;
                 // Read after the table drew: a scroll it made itself (to a

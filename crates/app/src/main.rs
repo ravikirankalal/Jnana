@@ -56,9 +56,15 @@ fn main() {
                 window_min_size: Some(size(px(880.), px(560.))),
                 ..TitleBar::window_options()
             };
-            let (_window, _startup) =
-                gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| jnana::Startup::new(launched, window, cx)))
-                    .expect("failed to open the Jnana window");
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| jnana::Startup::new(launched, window, cx)));
+            let (_window, _startup) = match opened {
+                Ok(opened) => opened,
+                Err(e) => {
+                    say_the_window_would_not_open(&format!("{e:#}"));
+                    cx.quit();
+                    return;
+                }
+            };
             // Agents over MCP: listens while Preferences › Agents allows it.
             #[cfg(unix)]
             jnana::agents::start(_window, _startup.clone(), cx);
@@ -69,4 +75,22 @@ fn main() {
             jnana::update::start(cx);
             cx.activate(true);
     });
+}
+
+/// There is no window to say it in: macOS shows an alert; elsewhere, and if
+/// that fails, it goes to stderr. Logged either way.
+fn say_the_window_would_not_open(why: &str) {
+    const TITLE: &str = "Jnana couldn’t open its window";
+    log::error!("{TITLE}: {why}");
+    // The words go as arguments, never as part of the script.
+    #[cfg(target_os = "macos")]
+    if std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", "on run argv", "-e", "display alert (item 1 of argv) message (item 2 of argv) as critical", "-e", "end run"])
+        .args([TITLE, why])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    eprintln!("{TITLE}: {why}");
 }

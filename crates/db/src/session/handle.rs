@@ -141,6 +141,8 @@ pub(crate) struct Applied {
     pub gone: bool,
     /// The named transaction was lost with this session.
     pub lost: Option<Epoch>,
+    /// [`Input::Replace`] was refused.
+    pub kept: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -277,6 +279,11 @@ impl Session {
         self.inner.lock().core.in_flight.iter().any(|(r, _, _)| *r == run)
     }
 
+    /// Whether a statement committing the open transaction is in flight.
+    pub(crate) fn is_committing(&self) -> bool {
+        self.inner.lock().core.committing().is_some()
+    }
+
     pub(crate) fn now(&self) -> Instant {
         self.clock.now()
     }
@@ -316,6 +323,7 @@ impl Session {
                 Output::Action(a) => applied.actions.push(a),
                 Output::TxnGone => applied.gone = true,
                 Output::TxnLost { epoch } => applied.lost = Some(epoch),
+                Output::Kept => applied.kept = true,
             }
         }
         if inner.core.link() == Link::Closed {
@@ -389,7 +397,8 @@ impl Session {
         target: impl FnOnce() -> R,
     ) -> Option<(RunId, Epoch, R)> {
         let mut inner = self.inner.lock();
-        if expect.is_some_and(|e| e != inner.core.epoch()) {
+        // Nothing new starts on a session about to be replaced.
+        if inner.core.sealed() || expect.is_some_and(|e| e != inner.core.epoch()) {
             return None;
         }
         let run = self.ids.next_run();
@@ -506,11 +515,16 @@ async fn watch_link(weak: Weak<crate::UserSession>) {
         if link != Link::Connected || user.actor.snapshot().running.is_some() {
             continue;
         }
-        let tunnel_gone = !user.shared.transport_alive();
+        let tunnel_gone = user.tunnel_closed();
         if tunnel_gone || user.backend().peer_closed() == Some(true) {
             let epoch = user.actor.snapshot().epoch;
             // Applied only if the session is still idle (checked under the
             // session's lock: a statement may have started meanwhile).
+            // A closed socket doesn't say who closed it (a silent link's
+            // keep-alive closes it too); the tunnel's end does.
+            if tunnel_gone {
+                user.actor.apply(Input::Ending { end: SessionEnd::TunnelClosed, epoch });
+            }
             user.actor.apply(Input::IdleLinkLost { epoch });
             if user.actor.snapshot().link != Link::Connected {
                 log::info!(
@@ -540,14 +554,20 @@ async fn tick_upkeep(weak: Weak<crate::UserSession>) {
             // transaction between the idle check and its rollback. A busy
             // session is in use, so it needs neither this tick's rollback nor
             // its ping.
+            // Behind an unanswered ping nothing is sent: no second ping, and
+            // an idle rollback goes out once the server answers.
+            if user.read_unanswered() {
+                continue;
+            }
             let Ok(_lock) = user.run_lock.try_lock() else { continue };
             for action in user.actor.apply(Input::Tick).actions {
                 match action {
                     Action::Rollback { txn, cause } => {
-                        let _ = user.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal).await;
+                        // Holds the run lock: Stop ends its wait too.
+                        let _ = user.stoppable(user.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal)).await;
                     }
                     Action::Ping => {
-                        user.ping().await;
+                        user.keep_alive_ping().await;
                     }
                     // Only commands ask for a commit; a lost session
                     // reconnects on its next use, never from here.

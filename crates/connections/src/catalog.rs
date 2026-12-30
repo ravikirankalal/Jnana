@@ -71,6 +71,8 @@ pub enum CatalogInput {
     Reload { id: Uuid },
     /// Load `load` answered.
     Loaded { id: Uuid, load: u64, result: Result<Arc<SchemaSnapshot>, SharedString> },
+    /// The row estimates and sizes of load `load` answered, after its names.
+    SizesLoaded { id: Uuid, load: u64, snapshot: Arc<SchemaSnapshot> },
     /// The user's DDL succeeded on `id`; `active` is whether it is in front.
     Ddl { id: Uuid, active: bool },
     /// The debounce after the last DDL ran out.
@@ -108,6 +110,8 @@ pub struct CatalogCore {
     versions: HashMap<Uuid, u64>,
     /// The load each entry waits for (older answers are dropped).
     loads: HashMap<Uuid, u64>,
+    /// The load each entry's snapshot came from.
+    shown: HashMap<Uuid, u64>,
     last_load: u64,
     /// Connections seen lost, so their return makes the entry stale.
     lost: HashSet<Uuid>,
@@ -163,9 +167,20 @@ impl CatalogCore {
                     Ok(snapshot) => {
                         e.snapshot = Some(snapshot);
                         e.state = CatalogState::Ready;
+                        self.shown.insert(id, load);
                     }
                     Err(message) => e.state = CatalogState::Failed(message),
                 }
+                let version = self.bump(id);
+                out.push(CatalogOutput::Changed { id, version });
+            }
+            CatalogInput::SizesLoaded { id, load, snapshot } => {
+                // Only for the list still shown, unchanged since.
+                if self.shown.get(&id) != Some(&load) {
+                    return out;
+                }
+                let Some(e) = self.entries.get_mut(&id).filter(|e| e.state == CatalogState::Ready) else { return out };
+                e.snapshot = Some(snapshot);
                 let version = self.bump(id);
                 out.push(CatalogOutput::Changed { id, version });
             }
@@ -206,6 +221,7 @@ impl CatalogCore {
                 CatalogLink::Gone => {
                     self.lost.remove(&id);
                     self.loads.remove(&id);
+                    self.shown.remove(&id);
                     if self.entries.remove(&id).is_some() {
                         let version = self.bump(id);
                         out.push(CatalogOutput::Changed { id, version });
@@ -225,6 +241,8 @@ impl CatalogCore {
 pub struct SchemaCatalog {
     core: CatalogCore,
     loads: HashMap<Uuid, Task<()>>,
+    /// Sizes being read after their names.
+    sizes: HashMap<Uuid, Task<()>>,
     debounce: HashMap<Uuid, Task<()>>,
     _subscription: gpui_kit::Subscription,
 }
@@ -239,6 +257,7 @@ pub(crate) fn install(cx: &mut App, registry: &Entity<ConnectionRegistry>) -> En
     let entity = cx.new(|cx: &mut Context<SchemaCatalog>| SchemaCatalog {
         core: CatalogCore::default(),
         loads: HashMap::new(),
+        sizes: HashMap::new(),
         debounce: HashMap::new(),
         _subscription: cx.subscribe(&registry, SchemaCatalog::on_registry_event),
     });
@@ -333,16 +352,40 @@ impl SchemaCatalog {
             MetaPriority::Soon => MetaRequest::soon(),
             MetaPriority::Now => MetaRequest::now(None),
         };
-        let ticket = meta.list_objects(if fresh { req.fresh() } else { req });
+        let request = if fresh { req.fresh() } else { req };
+        // Where sizes are slow, the panel gets the names first and the
+        // sizes fill in.
+        let names_first = meta.object_names_first();
+        let ticket = if names_first { meta.list_object_names(request) } else { meta.list_objects(request) };
         let task = cx.spawn(async move |this, cx| {
             let result = ticket.await;
             _ = this.update(cx, |this, cx| {
                 this.loads.remove(&id);
+                let named = names_first && result.is_ok();
                 let result = result.map(|o| Arc::new(SchemaSnapshot::new((*o).clone()))).map_err(|e| SharedString::from(e.to_string()));
                 this.apply(CatalogInput::Loaded { id, load, result }, cx);
+                if named {
+                    this.load_sizes(id, load, fresh, cx);
+                }
             });
         });
         self.loads.insert(id, task);
+    }
+
+    /// The row estimates and sizes, behind every other read. A failure
+    /// leaves the names as they are (Activity has it).
+    fn load_sizes(&mut self, id: Uuid, load: u64, fresh: bool, cx: &mut Context<Self>) {
+        let Some(meta) = ConnectionRegistry::global(cx).read(cx).metadata(id) else { return };
+        let req = MetaRequest::later();
+        let ticket = meta.list_objects(if fresh { req.fresh() } else { req });
+        let task = cx.spawn(async move |this, cx| {
+            let Ok(objects) = ticket.await else { return };
+            _ = this.update(cx, |this, cx| {
+                let snapshot = Arc::new(SchemaSnapshot::new((*objects).clone()));
+                this.apply(CatalogInput::SizesLoaded { id, load, snapshot }, cx);
+            });
+        });
+        self.sizes.insert(id, task);
     }
 
     fn on_registry_event(&mut self, registry: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
@@ -401,6 +444,35 @@ mod tests {
 
         fn object(name: &str) -> DbObject {
             DbObject { schema: "public".into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None }
+        }
+
+        /// Where sizes are slow (MariaDB), the list shows from the names and
+        /// the row estimates and sizes fill in.
+        #[gpui_kit::test]
+        fn names_show_before_sizes(cx: &mut TestAppContext) {
+            cx.executor().allow_parking();
+            let registry = cx.update(|cx| crate::model::install(cx, None, false));
+            let id = Uuid::new_v4();
+            let fake = cx.update(|cx| {
+                registry.update(cx, |r, cx| {
+                    r.simulate_session(id, cx);
+                    let fake = r.simulate_metadata(id);
+                    fake.set_objects(vec![DbObject { row_estimate: Some(7), size_bytes: Some(4096), ..object("orders") }]);
+                    fake.set_names_first(true);
+                    fake.ungate_objects();
+                    fake
+                })
+            });
+            let catalog = cx.update(|cx| SchemaCatalog::global(cx));
+            cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, MetaPriority::Soon, cx)));
+            let size = |cx: &mut TestAppContext| {
+                cx.update(|cx| catalog.read(cx).snapshot(id).map(|s| (s.objects[0].row_estimate, s.objects[0].size_bytes)))
+            };
+            settle(cx, "the names", |cx| size(cx).is_some());
+            assert_eq!(size(cx), Some((None, None)));
+            settle(cx, "the sizes to be asked for", |_| fake.started().len() == 2);
+            fake.release();
+            settle(cx, "the sizes", |cx| size(cx) == Some((Some(7), Some(4096))));
         }
 
         /// DdlExecuted → Stale → one reload 300 ms after the last of three

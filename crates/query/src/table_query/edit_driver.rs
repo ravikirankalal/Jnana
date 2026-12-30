@@ -25,6 +25,7 @@ use super::edit_db::{Call, EditDb, Reply, SessionDb, inserted_keys, settle};
 use super::edit_rows::{Told, row_of};
 use super::journal::{ActionId, ActionState, Change, Journal, NewRow, Step, Stop, StopCause};
 use super::*;
+use crate::esc_stops::EscStops;
 use crate::grid::{CellMark, RowMark, RowState};
 use crate::txn::TxEvent;
 
@@ -51,6 +52,8 @@ pub(super) struct Driver {
     pub(super) busy: bool,
     /// Roll back was pressed: the statement in flight is to be stopped.
     stop_asked: bool,
+    /// The statement's stop was an agent's Stop, not the user's cancel.
+    pub(super) stopped_by_agent: bool,
     /// The changes of the statement plan in flight, in its order.
     sent: Vec<Sent>,
     /// "Row 5003, total": the statement the server refused.
@@ -84,6 +87,14 @@ pub(super) struct Driver {
     pub(super) step: u64,
     /// The statement in flight is slow; true when it waits for a lock.
     pub(super) slow: Option<bool>,
+    /// Its time limit passed and it was left running: the words for that.
+    pub(super) past_limit: Option<Arc<str>>,
+    /// The COMMIT or ROLLBACK at the server, by where it went.
+    pub(super) ending: Option<Arc<dyn EditDb>>,
+    /// Where that end stands for Esc.
+    pub(super) esc: EscStops,
+    /// Why the cancel of it couldn't be sent.
+    pub(super) stop_failed: Option<String>,
     /// The open field's changes seen, and when typing last kept the
     /// transaction open.
     pub(super) strokes: u64,
@@ -132,7 +143,7 @@ enum Way {
 }
 
 fn not_run(error: impl Into<String>) -> EditFailure {
-    EditFailure { kind: EditFailureKind::NotRun, error: error.into(), change: None }
+    EditFailure { kind: EditFailureKind::NotRun, error: error.into(), change: None, end: None }
 }
 
 pub(super) async fn call<T: Send + 'static>(db: &Arc<dyn EditDb>, work: Call<T>, cx: &gpui_kit::AsyncApp) -> Result<T, EditFailure> {
@@ -266,6 +277,7 @@ impl ResultsControls {
     fn send_run(&mut self, action: ActionId, changes: Vec<Change>, cx: &mut Context<Self>) {
         self.edits.busy = true;
         self.edits.step += 1;
+        self.edits.stopped_by_agent = false;
         let plan = match self.plan_for(&changes, cx) {
             Ok(plan) => plan,
             // A value that can't be bound: nothing is sent, and what had run
@@ -362,6 +374,7 @@ impl ResultsControls {
         self.edits.agent.end_actor = self.edits.agent.ending_for();
         let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.agent.ender.take(), ..Default::default() };
         self.tab_changed(cx);
+        self.end_sent(db.clone(), cx);
         cx.spawn(async move |this, cx| {
             let answer = if commit {
                 Answer::Committed(call(&db, db.commit(open.id, by), cx).await)
@@ -405,6 +418,7 @@ impl ResultsControls {
         }
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
         self.edits.busy = true;
+        self.end_sent(db.clone(), cx);
         self.gone(cx);
         self.note_end("rolled_back", super::agent::EndedBy::Jnana, Some("undone"), 0);
         let by = EditBy::from(Some(self.tab.entity_id().as_u64()));
@@ -449,7 +463,19 @@ impl ResultsControls {
     /// Cancels the edit statement running on the server.
     fn stop_statement(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
-        cx.spawn(async move |_, cx| _ = call(&db, db.stop(open.id), cx).await).detach();
+        cx.spawn(async move |this, cx| {
+            // A stop that can't go is said; the band keeps its Stop.
+            if let Err(failure) = call(&db, db.stop(open.id), cx).await {
+                _ = this.update(cx, |this, cx| {
+                    if this.edits.busy {
+                        this.edits.stop_failed = Some(failure.error);
+                        cx.notify();
+                        this.tab_changed(cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn answered(&mut self, answer: Answer, cx: &mut Context<Self>) {
@@ -458,6 +484,10 @@ impl ResultsControls {
         self.edits.busy = false;
         self.edits.stop_asked = false;
         self.edits.slow = None;
+        self.edits.past_limit = None;
+        self.edits.ending = None;
+        self.edits.esc = EscStops::default();
+        self.edits.stop_failed = None;
         match answer {
             Answer::Ran(action, Ok(applied)) => {
                 let sent = std::mem::take(&mut self.edits.sent);
@@ -538,9 +568,10 @@ impl ResultsControls {
         let asked_back = self.edits.journal.rollback_asked();
         let calls = self.agent_calls_open();
         let server = failure.error.clone();
+        let cut = jnana_db::commit_cut_by(failure.end.as_ref());
         settle(&mut self.edits.journal, Reply::Failed(failure));
         if !asked_back {
-            self.agent_calls_failed(calls, kind, &server);
+            self.agent_calls_failed(calls, kind, &server, cut);
         }
         if !self.edits.journal.actions().iter().any(|a| a.state == ActionState::Ran) {
             if had_txn {
@@ -565,7 +596,7 @@ impl ResultsControls {
     fn row_words(&self, sent: &Sent, cx: &App) -> Option<String> {
         let grid = self.edits.grid.as_ref()?.read(cx).delegate();
         let key = |row: usize| {
-            let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).unwrap_or_else(|| "NULL".into())).collect();
+            let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).map_or_else(|| "NULL".into(), |v| jnana_db::stand_in_words(&v).to_string())).collect();
             format!("Row {}", key.join(", "))
         };
         Some(match sent {
@@ -696,6 +727,7 @@ impl ResultsControls {
                         ActionState::Open | ActionState::Wrong => None,
                         ActionState::Waiting | ActionState::Running => Some(RowState::OnItsWay),
                         ActionState::Ran => Some(RowState::Ran),
+                        ActionState::NotRun if action.unknown => Some(RowState::Unknown),
                         ActionState::NotRun => Some(RowState::NotRun),
                         ActionState::Failed => Some(RowState::Refused),
                     };
@@ -709,7 +741,7 @@ impl ResultsControls {
                                     ActionState::NotRun => (Some(value.clone()), EditLook::NotRun),
                                     ActionState::Failed | ActionState::Wrong => (Some(value.clone()), EditLook::Refused),
                                 };
-                                marks.insert((row, *column), CellMark { typed, look });
+                                marks.insert((row, *column), CellMark { typed, look, unknown: action.unknown });
                             }
                             Change::Delete { row } => {
                                 if let Some(row) = row_of(delegate, *row) {
@@ -794,20 +826,102 @@ impl ResultsControls {
 
     /// Cancels the edit statement on its way, asking nothing else: the server
     /// rolls the transaction back and every value is kept. False when none is
-    /// (a COMMIT is never cancelled).
+    /// (a COMMIT is never cancelled). Only for an agent's Stop.
     pub(super) fn stop_running_edit(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.edits.busy || self.edits.journal.is_committing() {
             return false;
         }
+        self.edits.stopped_by_agent = true;
         self.edits.stop_asked = true;
         self.stop_statement(cx);
         true
     }
 
+    /// Whether a COMMIT is on its way: at the server, or going as soon as the
+    /// statement before it answers.
+    pub(crate) fn is_committing_edits(&self) -> bool {
+        self.edits.journal.is_committing()
+    }
+
+    /// Whether a COMMIT or ROLLBACK of the grid's is at the server.
+    pub(crate) fn is_ending_edits(&self) -> bool {
+        self.edits.ending.is_some()
+    }
+
+    /// A COMMIT or ROLLBACK went to `db`: timed, for what Esc may do
+    /// ([`EscStops`]).
+    fn end_sent(&mut self, db: Arc<dyn EditDb>, cx: &mut Context<Self>) {
+        let breaks = db.cancels_by_break();
+        let informs = db.stop_only_informs();
+        self.edits.ending = Some(db);
+        self.edits.esc = EscStops::default();
+        self.edits.stop_failed = None;
+        self.edits.step += 1;
+        self.esc_after(jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks, informs), cx);
+    }
+
+    /// Moves the end under way on, `wait` from now.
+    fn esc_after(&mut self, wait: std::time::Duration, on: impl FnOnce(&mut EscStops) + 'static, cx: &mut Context<Self>) {
+        let step = self.edits.step;
+        let wait = cx.background_executor().timer(wait);
+        cx.spawn(async move |this, cx| {
+            wait.await;
+            _ = this.update(cx, |this, cx| {
+                if this.edits.step == step && this.edits.ending.is_some() {
+                    on(&mut this.edits.esc);
+                    cx.notify();
+                    this.tab_changed(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Esc while the grid's COMMIT or ROLLBACK is at the server: the key is
+    /// taken, and is the user's Stop when [`EscStops`] says so. False when
+    /// none is under way.
+    pub(crate) fn stop_edit_end(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(db) = self.edits.ending.clone() else { return false };
+        let breaking = self.edits.esc == EscStops::Break;
+        if !self.edits.esc.press() {
+            return true;
+        }
+        let step = self.edits.step;
+        cx.spawn(async move |this, cx| {
+            let sent = call(&db, db.stop_end(), cx).await;
+            _ = this.update(cx, |this, cx| {
+                if this.edits.step != step || this.edits.ending.is_none() {
+                    return;
+                }
+                match sent {
+                    // Timed from when the break went.
+                    Ok(()) if breaking => this.esc_after(jnana_db::limits::BREAK_ANSWER.get(), EscStops::break_unanswered, cx),
+                    Ok(()) => {}
+                    Err(failure) => {
+                        this.edits.stop_failed = Some(failure.error);
+                        cx.notify();
+                        this.tab_changed(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        self.tab_changed(cx);
+        true
+    }
+
+    /// Whether there is a slow statement to stop: what the band's button and
+    /// Esc both ask.
+    pub(crate) fn can_stop_slow(&self) -> bool {
+        self.edits.busy && (self.edits.slow.is_some() || self.edits.past_limit.is_some())
+    }
+
     /// The slow statement's Stop: it is cancelled, the server rolls back and
     /// every value is kept, a Commit pressed meanwhile with them.
-    pub(super) fn stop_slow(&mut self, cx: &mut Context<Self>) {
-        if self.edits.busy && self.edits.slow.is_some() {
+    pub(crate) fn stop_slow(&mut self, cx: &mut Context<Self>) {
+        if self.can_stop_slow() {
+            self.edits.stopped_by_agent = false;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }
@@ -823,6 +937,7 @@ impl ResultsControls {
         self.edits.agent.ender = None;
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
+            self.edits.stopped_by_agent = false;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }
@@ -844,9 +959,11 @@ impl ResultsControls {
 
     /// Run the kept changes again. After a lost COMMIT it asks first.
     pub fn run_edits_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::CommitUnknown) {
+        if let Some(stop) = self.edits.journal.stop().filter(|s| s.cause == StopCause::CommitUnknown) {
+            let cut = jnana_db::commit_cut_by(stop.end.as_ref());
             let me = cx.entity().downgrade();
             edit_leave::open_run_again(
+                cut,
                 move |_, cx| _ = me.update(cx, |this, cx| this.run_again_now(true, cx)),
                 window,
                 cx,
@@ -865,7 +982,7 @@ impl ResultsControls {
             && let Some(id) = self.connection
             && ConnectionRegistry::global(cx).read(cx).connection(id).is_none()
         {
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, cx));
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
             self.edits.reconnecting = true;
             cx.notify();
             return;
@@ -900,7 +1017,13 @@ impl ResultsControls {
     pub(crate) fn edit_txn_event(&mut self, event: &TxEvent, cx: &mut Context<Self>) {
         let Some(open) = self.edits.txn else { return };
         let ours = |connection: &SessionKey, txn: &TxnId| *txn == open.id && open.key.is_none_or(|k| k == *connection);
-        let stop = |cause| Stop { cause, words: String::new() };
+        // Why its session ended, where that is how it ended.
+        let session = match event {
+            TxEvent::RolledBack { connection, .. } | TxEvent::OutcomeUnknown { connection, .. } => Some(*connection),
+            _ => None,
+        };
+        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.snapshot().ended);
+        let stop = |cause| Stop { cause, words: String::new(), end: end.clone() };
         match event {
             TxEvent::Committed { connection, txn, .. } if ours(connection, txn) => {
                 let done = self.done_by_commit(cx);

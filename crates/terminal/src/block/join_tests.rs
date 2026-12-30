@@ -14,7 +14,7 @@ fn blk(id: u64, sql: &str, open: bool, tag: &str) -> Block {
     let mut b = Block::new(id, "shop=>".into(), sql.into());
     b.mark = Mark::Ok;
     b.statements = vec![sql.into()];
-    b.lines = vec![Line::out(tag)];
+    b.lines = vec![Line::out(tag)].into();
     b.at = Some(BlockAt { user: "u".into(), database: "shop".into(), schema: None, txn: if open { TxnShown::Open { writes: 1, uncounted: false } } else { TxnShown::Idle } });
     b
 }
@@ -384,7 +384,7 @@ fn a_commit_lost_mid_flight_is_neither_committed_nor_rolled_back_known_gap() {
     let write = blk(2, "insert into t values (1);", true, "INSERT 0 1");
     let mut commit = blk(3, "commit;", true, "");
     commit.mark = Mark::Error;
-    commit.lines = vec![Line::new(LineKind::Error, "The connection to Shop was lost while the statement ran: it may or may not have run.")];
+    commit.lines = vec![Line::new(LineKind::Error, "The connection to Shop was lost while the statement ran: it may or may not have run.")].into();
     let blocks = vec![begin, write, commit];
     let states: Vec<_> = blocks.iter().zip(rails(&blocks, TxnShown::Idle)).map(|(b, (_, after))| txn_state(b, b.writes(PG), after)).collect();
     for (b, (state, bar)) in blocks.iter().zip(&states) {

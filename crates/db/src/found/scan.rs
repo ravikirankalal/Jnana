@@ -8,15 +8,17 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use super::readers::{self, Hit, Kind, Read, Reader};
-use super::{Candidate, Origin, ScanEvent, ScanOptions, key};
+use super::{Candidate, Origin, ScanEvent, ScanOptions, key_in, key_with};
 use crate::{Engine, Environment};
 
 /// Places read at the same time.
 const AT_ONCE: usize = 4;
-/// The longest one place may take; a slower one is left behind with a note.
+/// The longest one place may take; a slower one is left behind with what it
+/// gave and a note.
 const PLACE_LIMIT: Duration = Duration::from_secs(10);
-/// The most connections one place may give (a generated file can't flood the list).
-const MAX_HITS: usize = 500;
+/// The most connections one place may give (a generated file can't flood the
+/// list); what is over is said.
+const MAX_HITS: usize = 2000;
 
 /// Runs every place, a few at a time, on tokio; events as they happen.
 /// Dropping the receiver stops it.
@@ -32,25 +34,34 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
     order.sort_by_key(|r| readers::RUN_ORDER.iter().position(|id| *id == r.id).unwrap_or(usize::MAX));
     // Boxed up front: a lazily mapped iterator inside the spawned future
     // trips the compiler's Send check on its closure.
-    type Job = std::pin::Pin<Box<dyn std::future::Future<Output = Option<(&'static Reader, Read)>> + Send>>;
+    type Job = std::pin::Pin<Box<dyn std::future::Future<Output = Option<(&'static Reader, Read, bool)>> + Send>>;
     let mut jobs: Vec<Job> = Vec::new();
     for r in order {
         let tx = tx.clone();
         let opts = opts.clone();
         jobs.push(Box::pin(async move {
             tx.send(ScanEvent::PlaceStarted(r.id)).await.ok()?;
-            Some((r, read_place(r, opts).await))
+            let mut timed_out = false;
+            let read = read_place(r, opts, &mut timed_out).await;
+            Some((r, read, timed_out))
         }));
     }
     let mut done = futures::stream::iter(jobs).buffer_unordered(AT_ONCE);
-    let mut merge = Merge::new(opts.forgotten.clone());
+    let mut merge = Merge::new(opts.forgotten.clone(), Some(opts.home.clone()));
     // Ports only confirm what was found elsewhere, or add what nothing
     // else knew: merged after every other place.
     let mut weak: Vec<Hit> = Vec::new();
     while let Some(next) = done.next().await {
         // The receiver is gone: stop.
-        let Some((r, mut read)) = next else { return };
-        read.hits.truncate(MAX_HITS);
+        let Some((r, mut read, timed_out)) = next else { return };
+        if timed_out && tx.send(ScanEvent::PlaceTimedOut { place: r.id }).await.is_err() {
+            return;
+        }
+        if read.hits.len() > MAX_HITS {
+            let cut = format!("{MAX_HITS} of {}", read.hits.len());
+            read.note = Some(read.note.map_or_else(|| cut.clone(), |note| format!("{note} · {cut}")));
+            read.hits.truncate(MAX_HITS);
+        }
         let mut keys = HashSet::new();
         if matches!(r.kind, Kind::Ports) {
             weak.append(&mut read.hits);
@@ -81,7 +92,7 @@ async fn run(opts: ScanOptions, tx: mpsc::Sender<ScanEvent>) {
 }
 
 /// One place, bounded in time; a panic or a timeout becomes its note.
-async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>) -> Read {
+async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>, timed_out: &mut bool) -> Read {
     if r.id == "shell_history" && !opts.shell_history {
         return Read::note("Switched off");
     }
@@ -90,23 +101,37 @@ async fn read_place(r: &'static Reader, opts: Arc<ScanOptions>) -> Read {
     }
     match r.kind {
         Kind::Blocking(f) => {
-            let task = tokio::task::spawn_blocking(move || f(&opts));
-            match tokio::time::timeout(PLACE_LIMIT, task).await {
+            let limit = opts.place_limit.unwrap_or(PLACE_LIMIT);
+            let kept = readers::util::Kept::default();
+            let into = kept.clone();
+            let task = tokio::task::spawn_blocking(move || readers::util::keeping_in(into, || f(&opts)));
+            match tokio::time::timeout(limit, task).await {
                 Ok(Ok(read)) => read,
                 Ok(Err(e)) => {
                     log::warn!(target: "jnana::db", "reading {} failed: {e}", r.id);
                     Read::note("Couldn't be read")
                 }
-                Err(_) => Read::note(format!("Took longer than {} s; skipped", PLACE_LIMIT.as_secs())),
+                Err(_) => {
+                    *timed_out = true;
+                    let hits = std::mem::take(&mut *kept.lock());
+                    Read { hits, found: None, note: Some(format!("stopped after {} s", limit.as_secs())) }
+                }
             }
         }
-        Kind::Ports => ports().await,
+        Kind::Ports => ports(opts.home.clone()).await,
     }
 }
 
-/// Probes the localhost ports at once (each probe has its own short limit).
-async fn ports() -> Read {
-    let probes = futures::future::join_all(readers::PORTS.iter().map(|&p| crate::discover::probe_port("127.0.0.1", p)));
+/// Probes the localhost ports (each probe has its own short limit) where
+/// what listens is of this computer: a greeting read through a forward would
+/// come from another.
+async fn ports(home: std::path::PathBuf) -> Read {
+    let listening = tokio::task::spawn_blocking(move || super::listening_now(&home, readers::PORTS)).await.unwrap_or_default();
+    let here = readers::PORTS.iter().copied().filter(|&p| super::by_itself::local_listener(listening.of(p)));
+    let probes = futures::future::join_all(here.map(|p| async move {
+        let _turn = super::reach::CONTACTS.acquire().await;
+        crate::discover::probe_port("127.0.0.1", p).await
+    }));
     let open: Vec<crate::discover::Found> = probes.await.into_iter().flatten().collect();
     let n = open.len();
     let hits = open
@@ -123,11 +148,13 @@ async fn ports() -> Read {
 pub(crate) struct Merge {
     by_key: HashMap<String, Candidate>,
     forgotten: HashSet<String>,
+    /// Where the scan reads: its SSH config says what a tunnel's host is.
+    home: Option<std::path::PathBuf>,
 }
 
 impl Merge {
-    pub(crate) fn new(forgotten: HashSet<String>) -> Self {
-        Self { by_key: HashMap::new(), forgotten }
+    pub(crate) fn new(forgotten: HashSet<String>, home: Option<std::path::PathBuf>) -> Self {
+        Self { by_key: HashMap::new(), forgotten, home }
     }
 
     /// Adds `h`; the candidate as it now stands, or `None` when its key was
@@ -142,11 +169,13 @@ impl Merge {
         if p.name.trim().is_empty() {
             p.name = p.suggested_name();
         }
-        let mut k = key(&p);
+        let mut k = key_in(&p, self.home.as_deref());
+        // Deleted when the key had no tunnel port: still deleted.
+        let before = key_with(&p, self.home.as_deref(), false);
         if weak && let Some(existing) = self.by_key.values().find(|c| same_server(c, p.engine, p.port)) {
             k = existing.key.clone();
         }
-        if self.forgotten.contains(&k) {
+        if self.forgotten.contains(&k) || self.forgotten.contains(&before) {
             return None;
         }
         let c = self.by_key.entry(k.clone()).or_insert_with(|| Candidate {
@@ -178,6 +207,13 @@ impl Merge {
         for n in h.needs_you {
             if !c.needs_you.contains(&n) {
                 c.needs_you.push(n);
+            }
+        }
+        // A socket's path is never dialled: the row says so.
+        if c.profile.ssh.is_none() && crate::connect::is_socket_path(&c.profile.host) {
+            let words = crate::connect::socket_words(c.profile.port);
+            if !c.needs_you.contains(&words) {
+                c.needs_you.push(words);
             }
         }
         // A password from anywhere answers "Enter the password"-style needs.

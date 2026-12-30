@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, Step, Stop, expect, failed};
-use crate::scenarios::{Scenario, close_connection, open_table, scenario, table_name};
+use crate::scenarios::{Scenario, close_connection, editable, open_table, scenario, table_name};
 
 pub const SCENARIOS: &[Scenario] = &[
     scenario("hang-run", run),
@@ -80,6 +80,7 @@ fn run(ctx: &mut Ctx) -> Step {
 fn commit(ctx: &mut Ctx) -> Step {
     let table = table_name(ctx, "edit");
     let query = open_table(ctx, &table, 5).or_else(|_| open_table(ctx, &table, 4))?;
+    editable(ctx, &query)?;
     ctx.step("change a cell, then freeze and commit")?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_on" }))?;
     ctx.call("grid_action", json!({ "query": query, "action": "edit_set", "row": 0, "column": 1, "value": "frozen" }))?;
@@ -98,11 +99,18 @@ fn open(ctx: &mut Ctx) -> Step {
     let table = table_name(ctx, "types");
     let schema = ctx.dialect.schema.clone();
     ctx.step("open a table while frozen")?;
+    let mut query = Value::Null;
     frozen(ctx, |ctx| {
-        ctx.call_within("explorer_open", json!({ "connection": id, "schema": schema, "table": table }), LIMIT)?;
+        let opened = ctx.call_within("explorer_open", json!({ "connection": id, "schema": schema, "table": table }), LIMIT)?;
+        query = opened["query"].clone();
         let read = ctx.call("query_read", json!({}))?;
         Ok(state_of_tab(&read))
-    })
+    })?;
+    // Its read is Jnana's own: it loads with nothing pressed, so a tab left
+    // asking for "Try again" fails here.
+    ctx.step("the table loads by itself once woken")?;
+    ctx.wait("the table's row, without Try again", "query_read", json!({ "query": query, "rows": 1 }), |v| v["running"] == false && v["grid"]["row_count"] == 1)?;
+    Ok(())
 }
 
 fn refresh(ctx: &mut Ctx) -> Step {
@@ -120,11 +128,17 @@ fn connect(ctx: &mut Ctx) -> Step {
     close_connection(ctx)?;
     ctx.step("connect while frozen")?;
     frozen(ctx, |ctx| {
-        let out = ctx.call_within("connect", json!({ "connection": id }), LIMIT)?;
+        let out = ctx.call_within("connect", json!({ "connection": id, "as_person": true }), LIMIT)?;
         Ok(format!("status={} error={} timed_out={}", out["status"], out["error"], out["timed_out"]))
     })?;
+    // `connect` on a failed connection is its "Try again". The attempt made
+    // while frozen may still be under way, and end in its timeout during this
+    // call: then it is pressed once more, as a person would.
     ctx.step("it connects once woken")?;
-    let out = ctx.call_within("connect", json!({ "connection": id }), LIMIT)?;
+    let mut out = ctx.call_within("connect", json!({ "connection": id, "as_person": true }), LIMIT)?;
+    if out["status"] == "failed" {
+        out = ctx.call_within("connect", json!({ "connection": id, "as_person": true }), LIMIT)?;
+    }
     expect(out["status"] == "connected", "connected", &out)
 }
 

@@ -52,6 +52,9 @@ pub(super) enum State {
     Refused,
     /// Something only the user can do.
     NeedsYou(String),
+    /// Its SSH tunnel asks a question that waits: the question's id, the
+    /// row's line and the button's words.
+    SshWaits(u64, String, &'static str),
 }
 
 /// What the window's connection is, for one with a tab open: the registry's
@@ -110,13 +113,14 @@ impl State {
             State::SigningIn => None,
             State::Lost => Some("Reconnect"),
             State::Away(_) => Some("Check again"),
-            State::NoPassword => Some("Enter password…"),
-            State::Refused | State::NeedsYou(_) | State::Failed(_) => Some("Edit…"),
+            State::NoPassword | State::Refused => Some("Enter password…"),
+            State::NeedsYou(_) | State::Failed(_) => Some("Edit…"),
+            State::SshWaits(_, _, button) => Some(button),
         }
     }
 
     pub fn trouble(&self) -> bool {
-        matches!(self, State::Lost | State::Failed(_) | State::Away(_) | State::NoPassword | State::Refused | State::NeedsYou(_))
+        matches!(self, State::Lost | State::Failed(_) | State::Away(_) | State::NoPassword | State::Refused | State::NeedsYou(_) | State::SshWaits(..))
     }
 }
 
@@ -156,8 +160,14 @@ impl Row {
         needle.split_whitespace().all(|w| hay.contains(w))
     }
 
+    /// A connection the search found, never opened, that keeps no password:
+    /// nothing has gone wrong, it just asks when it is opened.
+    fn never_asked(&self) -> bool {
+        self.state == State::NoPassword && !self.open && self.profile.origin.is_some() && self.profile.last_used.is_none()
+    }
+
     pub fn standing(&self) -> Standing {
-        Standing { trouble: self.state.trouble(), new: self.new, used: self.profile.last_used }
+        Standing { trouble: self.state.trouble() && !self.never_asked(), new: self.new, used: self.profile.last_used }
     }
 
     /// Where it connects and, once used, when.
@@ -218,10 +228,14 @@ impl Row {
                 (Tone::Warning, text)
             }
             State::NoPassword if self.open => (Tone::Warning, format!("Not connected: {} asks for the password", host_label(p))),
-            State::NoPassword => (Tone::Warning, format!("{} needs a password", host_label(p))),
+            State::NoPassword => (if self.never_asked() { Tone::Muted } else { Tone::Warning }, format!("{} needs a password", host_label(p))),
             State::Refused => (Tone::Danger, format!("{failed}{} refused the password", host_label(p))),
-            State::NeedsYou(what) if what.is_empty() => (Tone::Warning, format!("{} needs something from you", host_label(p))),
+            // The server's words aren't kept over a restart: how to get them.
+            State::NeedsYou(what) if what.is_empty() => {
+                (Tone::Warning, format!("Signing in to {} didn’t work. Edit…, then Test, says why.", host_label(p)))
+            }
             State::NeedsYou(what) => (Tone::Warning, format!("{}: {what}", host_label(p))),
+            State::SshWaits(_, line, _) => (Tone::Warning, line.clone()),
         }
     }
 }
@@ -238,8 +252,6 @@ struct Extra {
     tab: bool,
     /// Its server didn't answer.
     anyway: bool,
-    /// Its password was refused (the row's button is Edit…).
-    password: bool,
 }
 
 /// The menu of connection `id`.
@@ -286,13 +298,6 @@ fn menu(menu: PopupMenu, view: &WeakEntity<StartView>, id: Uuid, extra: Extra, c
                 .on_click(move |_, window, cx| {
                     _ = connect.update(cx, |this, cx| this.connect(id, window, cx));
                 })
-                .into_item(cx),
-        );
-    }
-    if extra.password {
-        menu = menu.item(
-            MenuRow::new("start-menu-password", "Enter password…")
-                .on_click(move |_, window, cx| crate::password_prompt::enter_password(id, window, cx))
                 .into_item(cx),
         );
     }
@@ -368,7 +373,6 @@ pub(super) fn row(row: &Row, lit: bool, tag: bool, menu_open: bool, cx: &mut Con
     let extra = Extra {
         tab: row.open && row.state.action() != Some("Go to tab"),
         anyway: !row.open && matches!(row.state, State::Away(_)),
-        password: row.state == State::Refused,
     };
     let more = lit.then(|| {
         let (view, opened) = (view.clone(), view.clone());
@@ -414,7 +418,7 @@ mod tests {
         };
         let failed = |error: &str| Tab::Failed { error: error.into(), answers_now: false };
         assert_eq!(said(Tab::Connected, false), ("localhost/shop, open now".into(), Some("Go to tab"), false));
-        assert_eq!(said(failed("password authentication failed for user \"app\""), false), ("Couldn’t connect: localhost refused the password".into(), Some("Edit…"), true));
+        assert_eq!(said(failed("password authentication failed for user \"app\""), false), ("Couldn’t connect: localhost refused the password".into(), Some("Enter password…"), true));
         assert_eq!(said(failed("Connection refused"), false), ("Couldn’t connect: no answer from localhost:5432".into(), Some("Check again"), true));
         assert_eq!(said(failed("no password was sent"), true), ("Not connected: localhost asks for the password".into(), Some("Enter password…"), true));
         assert_eq!(said(Tab::Idle, true).1, Some("Enter password…"));
@@ -438,7 +442,25 @@ mod tests {
         assert_eq!(row(State::NoPassword).line().1, "localhost needs a password");
         assert_eq!(row(State::NoPassword).state.action(), Some("Enter password…"));
         assert_eq!(row(State::Refused).line().1, "localhost refused the password");
-        assert_eq!(row(State::Refused).state.action(), Some("Edit…"));
+        assert_eq!(row(State::Refused).state.action(), Some("Enter password…"));
         assert_eq!(row(State::SigningIn).state.action(), None);
+    }
+
+    #[test]
+    fn a_found_connection_never_opened_is_no_trouble_for_having_no_password() {
+        let mut found = row(State::NoPassword);
+        assert!(found.standing().trouble, "one the user made");
+        found.profile.origin = Some(jnana_db::found::Origin {
+            key: "k".into(),
+            sources: Vec::new(),
+            imported_at: SystemTime::now(),
+            last_sign_in: None,
+            scripts: 0,
+            history: 0,
+        });
+        assert!(!found.standing().trouble);
+        assert_eq!((found.line().0, found.state.action()), (Tone::Muted, Some("Enter password…")));
+        found.profile.last_used = Some(SystemTime::now());
+        assert!(found.standing().trouble && found.line().0 == Tone::Warning, "once it was opened");
     }
 }

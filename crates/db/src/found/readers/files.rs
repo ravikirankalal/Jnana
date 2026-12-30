@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::docker::{self, Container, State};
 use super::gui::from_string;
-use super::util::{behind_a_prompt, damaged, folder_of, hit, project_dirs, read_tail, read_text, unquote, yaml_broken};
+use super::util::{behind_a_prompt, damaged, folder_of, hit, keep, project_dirs, read_tail, read_text, unquote, yaml_broken};
 use super::{Hit, Read, Vars};
 use crate::{ConnectionProfile, Engine, Environment, OracleConnectBy};
 
@@ -36,6 +36,7 @@ pub(crate) fn shell_history(home: &Path) -> Read {
         let Some(text) = read_tail(&path, HISTORY_TAIL) else { continue };
         any = true;
         hits.extend(history_parse(&text, shell));
+        keep(&hits);
     }
     let note = if !any { Some("No history".into()) } else { None };
     Read { hits, found: None, note }
@@ -215,6 +216,24 @@ impl Running<'_> {
     }
 }
 
+/// The names this computer's hosts file gives an address: what it knows
+/// without asking a name server.
+fn hosts_file_names() -> Vec<String> {
+    let path = if cfg!(windows) { r"C:\Windows\System32\drivers\etc\hosts" } else { "/etc/hosts" };
+    let text = read_text(Path::new(path)).ok().flatten().unwrap_or_default();
+    let lines = text.lines().filter_map(|l| l.split('#').next());
+    lines.flat_map(|l| l.split_whitespace().skip(1)).map(str::to_ascii_lowercase).collect()
+}
+
+/// Whether `host` can be meant from this computer: a name with a dot, an
+/// address, `localhost`, or one the hosts file has.
+fn known_here(host: &str, names: &[String]) -> bool {
+    host.is_empty()
+        || host.contains(['.', ':', '/'])
+        || host.eq_ignore_ascii_case("localhost")
+        || names.iter().any(|n| n.eq_ignore_ascii_case(host))
+}
+
 pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> Read {
     let roots: Vec<PathBuf> = roots.iter().filter(|r| !behind_a_prompt(home, r) && r.is_dir()).cloned().collect();
     if roots.is_empty() {
@@ -225,6 +244,8 @@ pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> R
     let mut errors = Vec::new();
     let mut unpublished: Vec<String> = Vec::new();
     let mut broken: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    let names_here = hosts_file_names();
     for dir in project_dirs(home, &roots) {
         // A project's file, unless it is a link into a folder macOS guards.
         let mut read = |f: &Path| {
@@ -286,6 +307,12 @@ pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> R
         for mut h in named {
             let host = h.profile.host.clone();
             let Some((_, s)) = services.iter().find(|(_, s)| s.name.eq_ignore_ascii_case(&host)) else {
+                // With no compose file, a bare name the hosts file doesn't
+                // have may be one only a container knows, or one a company's
+                // network resolves: listed, and said.
+                if services.is_empty() && !known_here(&host, &names_here) && !unknown.contains(&host) {
+                    unknown.push(host);
+                }
                 hits.push(h);
                 continue;
             };
@@ -314,9 +341,20 @@ pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> R
         for (label, s) in &services {
             hits.extend(service_hits(s, label));
         }
+        keep(&hits);
     }
     let mut notes = errors;
     notes.append(&mut broken);
+    if !unknown.is_empty() {
+        let more = unknown.len().saturating_sub(NAMED_UNPUBLISHED);
+        unknown.truncate(NAMED_UNPUBLISHED);
+        let mut what = unknown.join(", ");
+        if more > 0 {
+            what.push_str(&format!(" and {more} more"));
+        }
+        let are = if unknown.len() + more == 1 { "isn’t" } else { "aren’t" };
+        notes.push(format!("{what} {are} in this computer’s hosts file"));
+    }
     if !unpublished.is_empty() {
         let more = unpublished.len().saturating_sub(NAMED_UNPUBLISHED);
         unpublished.truncate(NAMED_UNPUBLISHED);

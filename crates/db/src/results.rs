@@ -28,9 +28,18 @@ impl ValueKind {
     pub fn from_type_name(name: &str) -> Self {
         let n = name.to_ascii_uppercase();
         let n = n.as_str();
+        // A type of the database's own (`lab.point_state`): the words in its
+        // name say nothing about its values. `citext` is text by what it is.
+        if is_own_type(n) {
+            return if n.ends_with(".CITEXT") { ValueKind::Text } else { ValueKind::Other };
+        }
+        // MySQL's catalog writes an enum's labels into the type's name.
+        if n.starts_with("ENUM(") || n.starts_with("SET(") {
+            return ValueKind::Text;
+        }
         // An array, a range or a point is written as text, whatever its
-        // name contains (`INT4[]`, `INT4RANGE`, `POINT`).
-        if n.ends_with("[]") || n.contains("RANGE") || n == "POINT" {
+        // name contains (`INT4[]`, `INT4RANGE`, `POINT`, `INT2VECTOR`).
+        if n.ends_with("[]") || n.contains("RANGE") || n == "POINT" || n == "INT2VECTOR" {
             ValueKind::Other
         } else if n.starts_with("INTERVAL") {
             ValueKind::Temporal
@@ -61,6 +70,12 @@ impl ValueKind {
     pub fn right_aligned(self) -> bool {
         matches!(self, ValueKind::Number)
     }
+}
+
+/// Whether `name` is a type the database defines: those are named by their
+/// schema (`lab.point_state`), the server's built-in ones never are.
+pub(crate) fn is_own_type(name: &str) -> bool {
+    name.split('(').next().is_some_and(|base| base.contains('.'))
 }
 
 #[derive(Debug, Clone)]
@@ -106,21 +121,49 @@ impl ResultSet {
     }
 }
 
-/// The text of a cell whose value the driver has no decoder for.
+/// Starts a cell's text that stands in for its value: a noncharacter, which
+/// text from a server isn't meant to hold (one that does is refused, never
+/// written wrong). It is kept with the cell and never shown, copied, written
+/// or sent ([`stand_in_words`]).
+pub const STAND_IN: char = '\u{FDD0}';
+
+/// The stand-in for a value the driver has no decoder for.
 pub fn undecodable(what: &str) -> String {
-    format!("<undecodable {what}>")
+    format!("{STAND_IN}<undecodable {what}>")
 }
 
-/// The text of a cell whose value was not read (a LOB too large).
+/// The stand-in for a value that was not kept (a LOB too large, a long value
+/// past the result's budget).
 pub fn not_shown(what: &str) -> String {
-    format!("<not shown: {what}>")
+    format!("{STAND_IN}<not shown: {what}>")
 }
 
 /// Whether a cell's text stands in for a value instead of being it
-/// ([`undecodable`], [`not_shown`]): it can't be edited, used as a key or
-/// written out as the value.
-pub fn is_unshown(text: &str) -> bool {
-    (text.starts_with("<undecodable") || text.starts_with("<not shown: ")) && text.ends_with('>')
+/// ([`undecodable`], [`not_shown`]): it can't be edited, used as a key,
+/// compared or written out as the value.
+pub fn is_stand_in(text: &str) -> bool {
+    text.starts_with(STAND_IN)
+}
+
+/// What is said of values written from a column [`rounded_by_server`].
+pub const FLOAT_ROUNDED: &str = "FLOAT values rounded, as the server shows them";
+
+/// Whether the server sends this column's values rounded: a MySQL or MariaDB
+/// `FLOAT`, shown to six digits.
+pub fn rounded_by_server(engine: Engine, type_name: &str) -> bool {
+    engine == Engine::MySql && type_name.eq_ignore_ascii_case("FLOAT")
+}
+
+/// A cell's text as it may leave Jnana: a stand-in without its mark.
+pub fn stand_in_words(text: &str) -> &str {
+    text.strip_prefix(STAND_IN).unwrap_or(text)
+}
+
+/// Whether `text`, given back as a value, is a stand-in's words (an agent
+/// reads them without the mark).
+pub fn quotes_stand_in(text: &str) -> bool {
+    let words = stand_in_words(text);
+    (words.starts_with("<undecodable") || words.starts_with("<not shown: ")) && words.ends_with('>')
 }
 
 /// What a backend's `execute` produced; rows went to the [`stream::Sink`].
@@ -195,19 +238,35 @@ pub struct StatementResult {
     pub sent: Option<String>,
 }
 
-/// The outcome of a COMMIT the link dropped under (the approved "Outcome
-/// unknown" copy).
-pub(crate) const COMMIT_UNKNOWN: &str =
-    "Outcome unknown. The connection dropped while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
+/// The "Outcome unknown" words (the approved copy) for a COMMIT whose session
+/// ended as `end` tells.
+pub(crate) fn unknown_commit_words(end: Option<&crate::SessionEnd>) -> String {
+    format!(
+        "Outcome unknown. {} while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.",
+        crate::commit_cut_by(end)
+    )
+}
+
+/// A COMMIT that failed with nothing to say whether the server saved it.
+pub(crate) const COMMIT_UNSURE: &str =
+    "The commit failed, and whether it was saved is unknown: check the data before you redo any of it.";
 
 /// The error of grid edits whose COMMIT's outcome never came: they may or may
-/// not be written, so it is never said that nothing was.
+/// not be written, so it is never said that nothing was. `end`: why the
+/// session ended, as it knows.
 #[derive(Debug)]
-pub struct CommitUnknown(pub String);
+pub struct CommitUnknown {
+    pub error: String,
+    pub end: Option<crate::SessionEnd>,
+}
 
 impl std::fmt::Display for CommitUnknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0.contains(COMMIT_UNKNOWN) { f.write_str(&self.0) } else { write!(f, "{COMMIT_UNKNOWN}\n{}", self.0) }
+        if self.error.starts_with("Outcome unknown.") {
+            f.write_str(&self.error)
+        } else {
+            write!(f, "{}\n{}", unknown_commit_words(self.end.as_ref()), self.error)
+        }
     }
 }
 
@@ -227,9 +286,21 @@ pub enum ErrorKind {
     /// The link dropped while the statement ran: it may or may not have
     /// taken effect ([`Outcome::Unknown`]).
     OutcomeUnknown,
-    /// The gate refused it right before it was sent (the session changed
-    /// since the run was checked); nothing was sent.
+    /// Refused right before it was sent, by the gate (the session changed
+    /// since the run was checked) or by the driver (a bind with no value);
+    /// nothing was sent.
     Refused,
+    /// A cancel no server worded: Jnana stopped the statement itself,
+    /// between two calls, or the server answered an interrupted statement as
+    /// if it had finished. The error's words are Jnana's own
+    /// ([`cancelled_between_calls`]).
+    Cancelled,
+}
+
+/// The words for a statement Jnana stopped itself after `rows` rows, where
+/// nothing of it was on the server.
+pub(crate) fn cancelled_between_calls(rows: usize) -> String {
+    format!("Cancelled after {rows} row{}. The server had nothing running.", if rows == 1 { "" } else { "s" })
 }
 
 // ---------------------------------------------------------------------------

@@ -22,8 +22,13 @@ const KEPT: usize = 20;
 /// A closed query tab, enough to open it again.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Closed {
-    File(PathBuf),
-    Text(String),
+    /// A file tab, and the name its tab had.
+    File { path: PathBuf, title: String },
+    /// A file tab closed with text its file never got (the save failed).
+    Unsaved { path: PathBuf, title: String, text: String },
+    /// An untitled tab's text, the name the user gave it and the number it
+    /// had ("Query 6").
+    Text { text: String, name: Option<String>, number: Option<usize> },
     Table { schema: String, name: String },
     Schema { schema: String, name: String },
     /// An Edit schema tab; a draft discarded with it stays discarded.
@@ -31,15 +36,16 @@ pub(crate) enum Closed {
 }
 
 impl Closed {
-    /// How the tab list names it: the file's name, the table, or the
-    /// untitled text's first line.
+    /// How the tab list names it: the name its file tab had, the table, or
+    /// the untitled text's first line.
     pub(crate) fn title(&self) -> String {
         match self {
-            Closed::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+            Closed::File { title, .. } | Closed::Unsaved { title, .. } => title.clone(),
             Closed::Table { name, .. } => name.clone(),
             Closed::Schema { name, .. } => format!("{name}, schema"),
             Closed::EditSchema { name, .. } => format!("{name}, edit schema"),
-            Closed::Text(text) => {
+            Closed::Text { name: Some(name), .. } => name.clone(),
+            Closed::Text { text, .. } => {
                 let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
                 let short: String = line.chars().take(40).collect();
                 if short.len() < line.len() { format!("{short}…") } else { short }
@@ -57,13 +63,17 @@ impl Workspace {
         let closed = if let Some(target) = t.home_target() {
             Closed::Table { schema: target.schema().to_string(), name: target.name().to_string() }
         } else if let Some(path) = t.file_path() {
-            Closed::File(path.to_path_buf())
+            let (path, title) = (path.to_path_buf(), t.title().to_string());
+            match t.unwritten_text(cx) {
+                Some(text) => Closed::Unsaved { path, title, text },
+                None => Closed::File { path, title },
+            }
         } else {
             let text = t.sql(cx);
             if text.trim().is_empty() {
                 return;
             }
-            Closed::Text(text)
+            Closed::Text { text, name: t.custom_title().map(|n| n.to_string()), number: Some(t.number()) }
         };
         self.push_closed(connection, tab.entity_id(), closed);
     }
@@ -145,18 +155,34 @@ impl Workspace {
             Closed::Table { schema, name } => self.open_table(connection, schema.into(), name.into(), window, cx),
             Closed::Schema { schema, name } => self.open_schema_tab(connection, schema.into(), name.into(), window, cx),
             Closed::EditSchema { schema, name } => self.open_edit_schema(connection, schema.into(), name.into(), None, window, cx),
-            Closed::File(path) if path.is_file() => {
+            Closed::File { path, .. } if path.is_file() => {
                 let tab = scripts::open_file_tab(&path, connection, window, cx);
                 self.add_tab(connection, tab, window, cx);
             }
-            Closed::File(path) => {
+            Closed::File { path, .. } => {
                 self.show_note(&format!("{} is no longer there.", path.display()), window, cx);
             }
-            Closed::Text(text) => {
-                let tab = cx.new(|cx| QueryTab::new(Some(connection), text, false, window, cx));
-                self.add_tab(connection, tab, window, cx);
+            Closed::Unsaved { path, text, .. } if path.is_file() => {
+                let tab = scripts::open_file_tab(&path, connection, window, cx);
+                self.add_tab(connection, tab.clone(), window, cx);
+                tab.update(cx, |tab, cx| tab.restore_unwritten(text, window, cx));
             }
+            // The file itself is gone or unreadable: the text still comes
+            // back, in an untitled tab.
+            Closed::Unsaved { text, .. } => self.reopen_text(connection, text, None, None, window, cx),
+            Closed::Text { text, name, number } => self.reopen_text(connection, text, name, number, window, cx),
         }
+    }
+
+    fn reopen_text(&mut self, connection: Uuid, text: String, name: Option<String>, number: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = cx.new(|cx| QueryTab::new(Some(connection), text, false, window, cx));
+        if let Some(number) = number {
+            self.give_number_back(&tab, number, cx);
+        }
+        if let Some(name) = name {
+            tab.update(cx, |tab, cx| tab.set_custom_title(Some(name.into()), cx));
+        }
+        self.add_tab(connection, tab, window, cx);
     }
 
     /// ⌃⌘N: connection `n` (1-based) in the switcher's order; nothing when

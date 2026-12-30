@@ -49,6 +49,8 @@ pub struct AcceptMessage {
     pub supports_fast_auth: bool,
     /// Whether server supports OOB (out of band) data
     pub supports_oob: bool,
+    /// Whether server asks the client to check that urgent data passes
+    pub supports_oob_check: bool,
     /// Whether server supports end-of-response marker
     pub supports_end_of_response: bool,
 }
@@ -158,6 +160,8 @@ impl AcceptMessage {
             accept_data,
             supports_fast_auth,
             supports_oob,
+            // jnana patch 46: the server asks for the check.
+            supports_oob_check: (flags2 & accept_flags::CHECK_OOB) != 0,
             supports_end_of_response,
         })
     }

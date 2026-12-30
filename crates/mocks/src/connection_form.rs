@@ -72,21 +72,21 @@ use jnana_ui::{AppIcon, engine_icon};
 use crate::{Board, EntryPoint};
 
 /// The dialog: as wide as the smallest window allows (848 of 880 px).
-const WIDE: f32 = 848. / 15.;
+pub(crate) const WIDE: f32 = 848. / 15.;
 /// The body between header and footer: the same for every state.
-const BODY: f32 = 28.;
+pub(crate) const BODY: f32 = 28.;
 /// The other pages' list.
-const NAV: f32 = 12.;
+pub(crate) const NAV: f32 = 12.;
 /// The columns: the port, the database, the colour button. The group takes
 /// what the colour leaves of the two, so it starts where the port does.
-const PORT: f32 = 5.5;
+pub(crate) const PORT: f32 = 5.5;
 const THIRD: f32 = 14.;
 const COLOUR: f32 = 3.5;
 const GROUP: f32 = PORT + THIRD - COLOUR;
 /// Between fields side by side, within a group, and between groups.
-const GAP: f32 = 0.75;
+pub(crate) const GAP: f32 = 0.75;
 const NEAR: f32 = 6. / 15.;
-const APART: f32 = 14. / 15.;
+pub(crate) const APART: f32 = 14. / 15.;
 
 pub const CONNECTION_FORM: Board = Board {
     id: "connection-form",
@@ -98,7 +98,7 @@ pub const CONNECTION_FORM: Board = Board {
         EntryPoint { place: "macOS menu File, \"New Connection…\"; the switcher's \"New connection…\"; ⌘K; a tab's \"New connection\"", opens: "the same, by way of the palette", new: false },
         EntryPoint { place: "start view: New connection, an engine tile, a pasted string", opens: "this page, the engine chosen or the string read", new: false },
         EntryPoint { place: "Connections panel +, a group's \"New connection in …\"", opens: "this page, Group filled for a group", new: false },
-        EntryPoint { place: "footer of New: \"Find on this computer…\"", opens: "the local scan, whose pick fills this page", new: true },
+        EntryPoint { place: "footer of New: \"Look for databases…\"", opens: "the local scan, whose pick fills this page", new: true },
         EntryPoint { place: "New's More menu, \"Import from DBeaver…\"", opens: "the import dialog, in place of this one", new: true },
         EntryPoint { place: "Edit connection… (panel row menu, start view's Edit…, palette ⌘↵, switcher's \"Edit {name}…\", found connections)", opens: "Edit connection, on this page", new: false },
         EntryPoint { place: "Connections panel's failure card, \"Edit connection…\" after a refused password", opens: "this page, the password focused", new: false },
@@ -124,7 +124,7 @@ enum Db {
 
 /// How a box draws its words.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Look {
+pub(crate) enum Look {
     Typed,
     Placeholder,
     /// The keyboard is here.
@@ -135,7 +135,7 @@ enum Look {
     Wrong,
 }
 
-type Val = (&'static str, Look);
+pub(crate) type Val = (&'static str, Look);
 
 fn typed(text: &'static str) -> Val {
     (text, Look::Typed)
@@ -185,12 +185,12 @@ const EMPTY: Form = Form {
     colour: 0,
 };
 
-fn key(p: &str, part: &str) -> SharedString {
+pub(crate) fn key(p: &str, part: &str) -> SharedString {
     format!("{p}-{part}").into()
 }
 
 /// A text box, with what stands at its end inside it.
-fn boxed(id: SharedString, value: Val, end: Option<AnyElement>, cx: &App) -> AnyElement {
+pub(crate) fn boxed(id: SharedString, value: Val, end: Option<AnyElement>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (text, look) = value;
     let ink = match look {
@@ -228,7 +228,7 @@ fn boxed(id: SharedString, value: Val, end: Option<AnyElement>, cx: &App) -> Any
     row.child(div().flex_1().min_w_0().child(Label::new(text).id(id).truncate().text_sm().text_color(ink))).children(wrong).children(end).into_any_element()
 }
 
-fn input(id: SharedString, value: Val, cx: &App) -> AnyElement {
+pub(crate) fn input(id: SharedString, value: Val, cx: &App) -> AnyElement {
     boxed(id, value, None, cx)
 }
 
@@ -293,12 +293,12 @@ fn colour(p: &str, chosen: usize, cx: &App) -> AnyElement {
 }
 
 /// A column of a fixed width.
-fn column(width: f32, content: impl IntoElement) -> AnyElement {
+pub(crate) fn column(width: f32, content: impl IntoElement) -> AnyElement {
     div().flex_none().w(rems(width)).child(content).into_any_element()
 }
 
 /// The column that takes what is left.
-fn rest(content: impl IntoElement) -> AnyElement {
+pub(crate) fn rest(content: impl IntoElement) -> AnyElement {
     div().flex_1().min_w_0().child(content).into_any_element()
 }
 
@@ -452,7 +452,7 @@ fn result(p: &str, what: Outcome, cx: &App) -> AnyElement {
 }
 
 /// A quiet button on a line of words.
-fn small(id: SharedString, label: &'static str) -> Button {
+pub(crate) fn small(id: SharedString, label: &'static str) -> Button {
     Button::new(id).ghost().xsmall().h(rems(1.6)).label(label)
 }
 
@@ -573,7 +573,7 @@ fn list(p: &str, pages: Pages, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-enum Foot {
+pub(crate) enum Foot {
     /// New: whether "Save without connecting" is offered (unreachable).
     New(bool),
     /// New while a test runs: nothing else to start.
@@ -582,7 +582,7 @@ enum Foot {
     Edit(bool, &'static str, &'static str),
 }
 
-fn header(p: &str, foot: &Foot, cx: &App) -> AnyElement {
+pub(crate) fn header(p: &str, foot: &Foot, cx: &App) -> AnyElement {
     let title = if matches!(foot, Foot::Edit(..)) { "Edit connection" } else { "New connection" };
     let mut band = Band::header(key(p, "header")).child(Label::new(title).id(key(p, "title")).font_weight(FontWeight::SEMIBOLD));
     if let Foot::Edit(open, _, _) = foot {
@@ -596,14 +596,14 @@ fn header(p: &str, foot: &Foot, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn footer(p: &str, foot: &Foot, cx: &App) -> AnyElement {
+pub(crate) fn footer(p: &str, foot: &Foot, cx: &App) -> AnyElement {
     let cancel = Button::new(key(p, "cancel")).outline().label("Cancel");
     let testing = matches!(foot, Foot::Testing);
     let test = Button::new(key(p, "test")).outline().label("Test").disabled(testing);
     let band = Band::footer(key(p, "footer"));
     match foot {
         Foot::New(_) | Foot::Testing => {
-            let mut band = band.child(Button::new(key(p, "find")).ghost().label("Find on this computer…"));
+            let mut band = band.child(Button::new(key(p, "find")).ghost().label("Look for databases…"));
             if matches!(foot, Foot::New(true)) {
                 band = band.child(Button::new(key(p, "save-anyway")).ghost().label("Save without connecting"));
             }
@@ -619,7 +619,7 @@ fn footer(p: &str, foot: &Foot, cx: &App) -> AnyElement {
 }
 
 /// The dialog's surface, named `p` (every part's ids are under it).
-fn surface(p: &str, width: f32, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn surface(p: &str, width: f32, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
     v_flex()
         .id(SharedString::from(p.to_string()))
@@ -947,11 +947,11 @@ fn smallest(id: &'static str, dialog: AnyElement, cx: &App) -> AnyElement {
 }
 
 /// One headed state.
-fn part(id: &'static str, title: &'static str, body: AnyElement) -> AnyElement {
+pub(crate) fn part(id: &'static str, title: &'static str, body: AnyElement) -> AnyElement {
     v_flex().flex_none().gap_1().child(SectionHeader::new(id, title).large()).child(body).into_any_element()
 }
 
-fn line(parts: Vec<AnyElement>) -> AnyElement {
+pub(crate) fn line(parts: Vec<AnyElement>) -> AnyElement {
     h_flex().items_start().gap(rems(1.6)).children(parts).into_any_element()
 }
 

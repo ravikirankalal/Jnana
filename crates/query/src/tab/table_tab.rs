@@ -1,11 +1,12 @@
 //! A table tab is for viewing data (phase 22, board TT): its result section
 //! is the whole tab. No editor, splitter, output tab bar or Messages; a load
-//! that didn't work says so in place of the grid (TT12, TT13), with Retry
+//! that didn't work says so in place of the grid (TT12, TT13), with Try again
 //! and Copy error; the result's commands stand at the end of the result's
 //! tabs, and the run time, find and what was copied on the line under the
 //! rows (phase 36).
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
@@ -14,7 +15,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::fmt;
-use jnana_ui::{AppIcon, IconButton, ProgressBar};
+use jnana_ui::{AppIcon, ProgressBar};
 use jnana_ui::system::BottomLine;
 use jnana_ui::actions::{FindInResults, OpenStatements, RunScript, RunStatement, RunTableQuery, ToggleRawResults};
 
@@ -165,16 +166,7 @@ impl QueryTab {
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
                 // An opened tab is read only.
                 if this.opened_front().is_none() {
-                    this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
-                    // Turned on from the palette or the View menu, the
-                    // keyboard is on the tab: the grid's keys need the grid.
-                    if this.results_ui.read(cx).is_edit_mode()
-                        && !this.activity_front
-                        && !this.raw
-                        && let Some(table) = this.selected_table()
-                    {
-                        table.focus_handle(cx).focus(window, cx);
-                    }
+                    this.results_ui.update(cx, |c, cx| c.user_toggle_edit(window, cx));
                 }
             }))
             // Heard here, not on the grid: the palette and the View menu
@@ -205,6 +197,7 @@ impl QueryTab {
                         this.results_ui.update(cx, |c, cx| c.step_view(false, window, cx));
                     }))
                     .children(self.render_merge_note(cx))
+                    .children(self.render_ssh_strip(cx))
                     .children(self.render_session_notice(cx))
                     .children(self.render_not_restored(cx))
                     .children(self.render_agent_strip(cx))
@@ -303,9 +296,10 @@ impl QueryTab {
                     .gap_2()
                     .items_center()
                     .child(Icon::new(icon).small().flex_none().text_color(color))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(SharedString::from(problem.title.clone()))),
+                    // As an ErrorNote reads: what, why, then the buttons.
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(color).child(SharedString::from(problem.title.clone()))),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(problem.line.clone())))
+            .child(div().text_xs().text_color(theme.foreground).child(SharedString::from(problem.line.clone())))
             .children(problem.error.clone().map(|error| {
                 div()
                     .id("table-load-error")
@@ -330,15 +324,23 @@ impl QueryTab {
                 h_flex()
                     .gap_1()
                     .child(
-                        IconButton::in_bar("table-retry", AppIcon::Refresh, "Retry")
-                            .primary()
-                            .tooltip(retry_tip)
-                            .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::QUERY_CONTEXT))
+                        Button::new("table-retry")
+                            .outline()
+                            .xsmall()
+                            .label("Try again")
+                            .tooltip_with_action(retry_tip, &RunTableQuery, Some(jnana_ui::actions::QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.retry_table_load(window, cx))),
                     )
                     .child(
-                        IconButton::in_bar("table-copy-error", AppIcon::Copy, "Copy error")
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                        Button::new("table-copy-error")
+                            .ghost()
+                            .xsmall()
+                            .text_color(theme.link)
+                            .label("Copy error")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.drop_large_copy(cx);
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            })),
                     ),
             )
             .into_any_element()

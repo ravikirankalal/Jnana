@@ -52,7 +52,8 @@ impl ResultsControls {
                                 Some(server) => server.get(c).and_then(|v| v.as_deref()),
                                 None => typed.iter().find(|(tc, _)| *tc == c).map_or_else(|| delegate.cell(*row, c), |(_, v)| v.as_deref()),
                             };
-                            now != delegate.cell(*row, c)
+                            // Two stand-ins are never the same value.
+                            now != delegate.cell(*row, c) || now.is_some_and(jnana_db::is_stand_in)
                         })
                     });
                 Some(SavedRowValues { row: *row, typed, server, missing, off_filter, off_sort, unkeyed })
@@ -75,8 +76,12 @@ impl ResultsControls {
     /// Whether a row as the server has it passes the filters its grid was
     /// fetched with.
     fn still_matches(&self, row: &[Option<Box<str>>], columns: &[Column]) -> bool {
+        // Nothing can be told of a stand-in, so it isn't said to have left.
         let test = |f: &Filter| {
-            columns.iter().position(|c| c.name == f.column).is_none_or(|c| local_match(f, row.get(c).and_then(|v| v.as_deref())))
+            columns.iter().position(|c| c.name == f.column).is_none_or(|c| {
+                let value = row.get(c).and_then(|v| v.as_deref());
+                value.is_some_and(jnana_db::is_stand_in) || local_match(f, value)
+            })
         };
         let filters = &self.applied.filters;
         if filters.is_empty() {

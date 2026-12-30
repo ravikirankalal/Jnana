@@ -32,7 +32,8 @@ pub(crate) fn uncommitted_sessions(id: Uuid, cx: &App) -> Vec<SessionKey> {
     txn::Transactions::try_global(cx)
         .map(|t| {
             let t = t.read(cx);
-            t.open_sessions(id).into_iter().filter(|k| t.uncommitted(*k).is_some()).collect()
+            // Not one the user already went on over (a COMMIT under way).
+            t.open_sessions(id).into_iter().filter(|k| t.uncommitted(*k).is_some() && !txn::is_let_go(*k, cx)).collect()
         })
         .unwrap_or_default()
 }
@@ -48,14 +49,14 @@ pub(crate) fn sessions_with_transaction(id: Uuid, cx: &App) -> Vec<SessionKey> {
     let mut keys: Vec<SessionKey> = uncommitted_sessions(id, cx);
     // Any other open one Jnana recorded (a BEGIN with no writes yet).
     for key in txn::pending_sessions(id, cx) {
-        if !keys.contains(&key) {
+        if !keys.contains(&key) && !txn::is_let_go(key, cx) {
             keys.push(key);
         }
     }
     let connections = ConnectionRegistry::global(cx).read(cx);
     for view in connections.sessions(id) {
         let live = view.state.as_ref().is_some_and(|s| s.txn.is_some() && s.link != jnana_db::Link::Lost);
-        if live && !keys.contains(&view.key) {
+        if live && !keys.contains(&view.key) && !txn::is_let_go(view.key, cx) {
             keys.push(view.key);
         }
     }
@@ -75,16 +76,48 @@ impl Workspace {
     pub fn request_reconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         // Only lost sessions are replaced (their transactions went with
         // them): a live transaction elsewhere is not in the way.
-        let replaces_all = self.apply_pending.contains(&id) || ConnectionRegistry::global(cx).read(cx).connection(id).is_none();
-        if !replaces_all || !has_open_transaction(id, cx) {
-            self.reconnect_now(id, cx);
+        // So are sessions the server or their SSH tunnel has stopped
+        // answering for: those are asked about too, and given up by name.
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let silent = registry.silent_sessions(id);
+        let replaces_all = self.apply_pending.contains(&id)
+            || ((registry.connection(id).is_none() || registry.tunnel_silent(id)) && silent.is_empty());
+        let silent = if replaces_all { Vec::new() } else { silent };
+        // A silent session is asked about when the screen has a transaction
+        // there, or one can't be ruled out. What is given up is what is seen
+        // here: the database leaves any other alone.
+        let keys: Vec<SessionKey> = if replaces_all {
+            sessions_with_transaction(id, cx)
+        } else if silent.is_empty() {
+            Vec::new()
+        } else {
+            let shown = sessions_with_transaction(id, cx);
+            let asked = |s: &&jnana_db::SilentSession| s.open || shown.contains(&SessionKey::new(id, s.session));
+            silent.iter().filter(asked).map(|s| SessionKey::new(id, s.session)).collect()
+        };
+        let by_name = !silent.is_empty();
+        let go = move |this: &mut Self, cx: &mut Context<Self>| {
+            if silent.is_empty() {
+                this.reconnect_now(id, cx);
+            } else {
+                this.release_held(id, cx);
+                ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect_giving_up_silent(id, silent, cx));
+                cx.notify();
+            }
+        };
+        if keys.is_empty() {
+            go(self, cx);
             return;
         }
         let this = cx.entity().downgrade();
-        let keys = sessions_with_transaction(id, cx);
-        txn::guard_each(keys, GuardReason::Reconnect, window, cx, move |_, cx| {
-            _ = this.update(cx, |this, cx| this.reconnect_now(id, cx));
-        });
+        let then = move |_: &mut Window, cx: &mut App| {
+            _ = this.update(cx, |this, cx| go(this, cx));
+        };
+        if by_name {
+            txn::guard_silent(keys, window, cx, then);
+        } else {
+            txn::guard_each(keys, GuardReason::Reconnect, window, cx, then);
+        }
     }
 
     /// Ends `id`'s session, asking first while a transaction is open.
@@ -113,7 +146,9 @@ impl Workspace {
     pub(super) fn reconnect_now(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.release_held(id, cx);
         let connections = ConnectionRegistry::global(cx);
-        let replaces_all = self.apply_pending.contains(&id) || connections.read(cx).connection(id).is_none();
+        let replaces_all = self.apply_pending.contains(&id)
+            || connections.read(cx).connection(id).is_none()
+            || (connections.read(cx).tunnel_silent(id) && connections.read(cx).silent_sessions(id).is_empty());
         if replaces_all {
             txn::forget_connection(id, cx);
         }
@@ -122,12 +157,12 @@ impl Workspace {
             self.apply_dismissed.remove(&id);
             connections.update(cx, |c, cx| {
                 c.disconnect(id, cx);
-                c.connect(id, cx);
+                c.connect(id, jnana_connections::Asked::ByPerson, cx);
             });
         } else if connections.read(cx).connection(id).is_some() {
-            connections.update(cx, |c, cx| c.reconnect(id, cx));
+            connections.update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx));
         } else {
-            connections.update(cx, |c, cx| c.connect(id, cx));
+            connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByPerson, cx));
         }
         cx.notify();
     }
@@ -139,6 +174,18 @@ impl Workspace {
         self.held.contains(&id)
             && super::restore_ui::is_production(id, cx)
             && self.connection_state(id, cx) != jnana_ui::status::ConnState::Connected
+    }
+
+    /// The user's own press to open `id`: an idle one connects as theirs, so
+    /// that what an SSH tunnel asks comes up at once. Called before the tab
+    /// opens; not where a click or a password is still wanted first, nor for
+    /// an open they stopped.
+    pub(crate) fn pressed_to_open(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let wants_password = self.conns.get(id).is_none() && jnana_connections::password_prompt::needs_password(id, cx);
+        if wants_password || self.waits_for_click(id, cx) || self.terminals_of(id).iter().any(|t| t.read(cx).stopped_by_user()) {
+            return;
+        }
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect_pressed(id, cx));
     }
 
     /// Points the window at `id`. `switch_to` connects, except a connection

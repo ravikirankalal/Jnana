@@ -20,11 +20,11 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, ExternalPaths, Focusable as _, InteractiveElement as _,
     ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems, transparent_black,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
-use jnana_ui::system::{Answers, DialogWords, Question as _};
+use jnana_ui::system::{ActionCard, Answers, DialogWords, Question as _};
 use uuid::Uuid;
 
 use super::{SaveStatus, SidebarView, Workspace};
@@ -431,17 +431,19 @@ impl Workspace {
     /// commits on or off, gets the close guard (Commit, Roll back or
     /// Cancel): Oracle commits on a clean disconnect, so leaving would save
     /// writes the user never chose to save. `then` runs unless one was
-    /// cancelled.
-    pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+    /// cancelled. Not asked about: the transactions of the `given_up` tabs,
+    /// whose ROLLBACK the server has not answered (quitting).
+    pub(super) fn flush_before_leaving(&mut self, given_up: &[gpui_kit::EntityId], window: &mut Window, cx: &mut Context<Self>, then: Then) {
         self.save_for_leaving(cx);
         let ids: Vec<uuid::Uuid> = self.conns.tabs().iter().map(|t| t.id).collect();
-        let keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+        let mut keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+        keys.retain(|key| super::connection::uncommitted_tab(*key, cx).is_none_or(|tab| !given_up.contains(&tab)));
         if keys.is_empty() {
             then(self, true, window, cx);
             return;
         }
         let me = cx.entity().downgrade();
-        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::Leave, window, cx, move |window, cx| {
             _ = me.update(cx, |this, cx| then(this, true, window, cx));
         });
     }
@@ -456,8 +458,22 @@ impl Workspace {
         if self.is_scratch_tab(tab) {
             return;
         }
+        // A COMMIT under way on its session can't be taken back: that is
+        // asked, with no Roll back.
+        let key = tab.read(cx).session_key(cx);
+        if let Some(key) = key
+            && jnana_query::txn::commit_under_way(key, cx)
+            && !jnana_query::txn::is_let_go(key, cx)
+        {
+            let this = cx.entity().downgrade();
+            let closing = tab.clone();
+            jnana_query::txn::guard(key, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.request_close_query_tab(&closing, window, cx));
+            });
+            return;
+        }
         // Grid edits not committed: the tab asks what to do with them first.
-        if tab.read(cx).has_unapplied_edits(cx) {
+        if tab.read(cx).has_unapplied_edits(cx) && !key.is_some_and(|key| jnana_query::txn::is_let_go(key, cx)) {
             self.conns.show_query(tab);
             self.focus_front(window, cx);
             let this = cx.entity().downgrade();
@@ -480,6 +496,11 @@ impl Workspace {
             });
             return;
         }
+        if let Some(reason) = tab.update(cx, |t, cx| t.save_for_close(cx)) {
+            let close = tab.clone();
+            self.ask_over_failed_save(tab, &reason, window, cx, move |this, window, cx| this.close_query_tab(&close, window, cx));
+            return;
+        }
         if !scripts::needs_close_prompt(tab, cx) {
             self.close_query_tab(tab, window, cx);
             return;
@@ -495,6 +516,42 @@ impl Workspace {
                 }
             }),
         );
+    }
+
+    /// Closing a tab whose save fails: the words quitting uses, Cancel first.
+    /// `then` runs after Close.
+    pub(super) fn ask_over_failed_save(
+        &mut self,
+        tab: &Entity<QueryTab>,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let name = tab.read(cx).title();
+        let title: SharedString = format!("Close {name}?").into();
+        let what = format!("{name} couldn\u{2019}t be saved: {reason}");
+        let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>>>> =
+            Rc::new(RefCell::new(Some(Box::new(then))));
+        let this = cx.entity().downgrade();
+        let width = rems(28.).to_pixels(window.rem_size());
+        let asked = jnana_ui::ask_question(title.clone(), cx);
+        window.open_dialog(cx, move |dialog, _, _| {
+            let _asked = asked.clone();
+            let (then, this) = (then.clone(), this.clone());
+            let card = ActionCard::dialog("close-unsaved", title.clone())
+                .ends(what.clone(), "Its latest edits are lost.")
+                .quiet("Cancel")
+                .on_quiet(|_, window, cx| window.close_dialog(cx))
+                .primary("Close")
+                .on_primary(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    let Some(then) = then.borrow_mut().take() else { return };
+                    _ = this.update(cx, |this, cx| then(this, window, cx));
+                });
+            // The card is its own frame.
+            dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)
+        });
     }
 
     /// "Query 3 isn’t saved yet": Don’t save, Cancel, Save. `then` learns
@@ -653,7 +710,9 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
             .map(|v| v.key)
             .find(|key| {
                 // Its writes, Confirm commits on or off (uncommitted()).
-                jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())) || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id())
+                !jnana_query::txn::is_let_go(*key, cx)
+                    && (jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id()))
+                        || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id()))
             })
     })
 }
@@ -663,7 +722,7 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
 pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let key = tab.read(cx).session_key(cx)?;
     let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-    let open = jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some();
+    let open = (jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some()) && !jnana_query::txn::is_let_go(key, cx);
     open.then_some(key)
 }
 

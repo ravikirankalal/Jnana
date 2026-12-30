@@ -67,7 +67,7 @@ pub fn ask(window: &mut Window, cx: &mut App) {
                     show_text(head, AppIcon::Bug, example.clone(), window, cx)
                 }
             })
-            .quiet("Don't send")
+            .quiet("Don’t send")
             .on_quiet(|_, window, cx| answer(false, window, cx))
             .primary("Send reports")
             .on_primary(|_, window, cx| answer(true, window, cx))
@@ -225,7 +225,7 @@ impl Render for Problem {
                 if sending { card } else { card.quiet("Cancel").on_quiet(close) }
             }
             Step::Sent => ActionCard::dialog("report-sent", "Report sent").hero(AppIcon::Success, Tone::Success).primary("Done").on_primary(close),
-            Step::Failed => ActionCard::dialog("report-failed", "Couldn't send")
+            Step::Failed => ActionCard::dialog("report-failed", "Couldn’t send")
                 .hero(AppIcon::Warning, Tone::Warning)
                 .line("Nothing was sent. Your words are still here.")
                 .quiet("Close")

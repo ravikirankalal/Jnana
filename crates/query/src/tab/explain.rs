@@ -54,7 +54,7 @@ impl QueryTab {
         if connections.read(cx).connection(id).is_none() {
             self.show_problem("Not connected", Some("Connect, then explain again.".into()), cx);
             if !matches!(connections.read(cx).status(id), ConnStatus::Connecting) {
-                connections.update(cx, |c, cx| c.connect(id, cx));
+                connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
             }
             return;
         }
@@ -122,7 +122,7 @@ impl QueryTab {
                     }
                     Err(e) => {
                         let what = if analyze { "Explain analyze failed" } else { "Explain failed" };
-                        this.show_driver_problem(what, format!("{e:#}"), None, cx);
+                        this.show_driver_problem(what, jnana_db::Speaker::Driver, format!("{e:#}"), None, cx);
                     }
                 }
                 cx.notify();
@@ -132,11 +132,21 @@ impl QueryTab {
     }
 
     pub(super) fn on_explain(&mut self, _: &ExplainStatement, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect_pressed(cx);
         self.explain(false, window, cx);
     }
 
     pub(super) fn on_explain_analyze(&mut self, _: &ExplainAnalyze, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect_pressed(cx);
         self.explain(true, window, cx);
+    }
+
+    /// The person pressed Explain: a connection not opened yet connects as
+    /// theirs.
+    fn connect_pressed(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.connection(cx) {
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect_pressed(id, cx));
+        }
     }
 
     fn toggle_raw_plan(&mut self, cx: &mut Context<Self>) {

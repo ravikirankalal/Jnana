@@ -402,7 +402,7 @@ pub(super) fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: 
     let rename = {
         let view = view.clone();
         let path = target.path().to_path_buf();
-        MenuRow::new("scripts-menu-rename", "Rename")
+        MenuRow::new("scripts-menu-rename", "Rename…")
             .keys("f2")
             .on_click(move |_, window, cx| {
                 let path = path.clone();

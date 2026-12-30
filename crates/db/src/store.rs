@@ -71,6 +71,9 @@ pub enum PasswordStorage {
     Keychain,
     /// `connections.json` itself (mode 0600 on Unix): no keychain available.
     File,
+    /// In memory until Jnana quits, never in a file: the macOS Keychain
+    /// refused, is locked or isn't there.
+    ThisRun,
 }
 
 impl PasswordStorage {
@@ -78,6 +81,7 @@ impl PasswordStorage {
         match self {
             PasswordStorage::Keychain => keychain::NAME,
             PasswordStorage::File => "the settings file",
+            PasswordStorage::ThisRun => "memory, until you quit",
         }
     }
 }
@@ -97,6 +101,14 @@ pub struct Store {
     explicit_secrets: bool,
     /// What could not be read of `connections.json`; shared by the clones.
     file: std::sync::Arc<parking_lot::Mutex<connections_file::FileState>>,
+    /// Whether a refusing keychain means [`PasswordStorage::ThisRun`] rather
+    /// than the file (macOS).
+    run_only: bool,
+    /// The secrets the keychain didn't take, for this run; keys as in the
+    /// keychain item.
+    held: std::sync::Arc<parking_lot::Mutex<std::collections::BTreeMap<String, String>>>,
+    /// The keychain answered at first and refused a later save.
+    refused: std::sync::Arc<parking_lot::Mutex<Option<String>>>,
 }
 
 /// Whether `JNANA_NO_KEYCHAIN=1` asks for File storage. Tests can say so
@@ -146,7 +158,22 @@ impl Store {
 
     /// A store at an explicit directory (created on first save).
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), passwords: Default::default(), vault: Vault::os(), explicit_secrets: false, file: Default::default() }
+        Self {
+            dir: dir.into(),
+            passwords: Default::default(),
+            vault: Vault::os(),
+            explicit_secrets: false,
+            file: Default::default(),
+            run_only: cfg!(target_os = "macos"),
+            held: Default::default(),
+            refused: Default::default(),
+        }
+    }
+
+    /// Whether secrets a keychain refuses are kept for this run only, never
+    /// in the file (the default on macOS).
+    pub fn keeping_refused_for_the_run(self, run_only: bool) -> Self {
+        Self { run_only, ..self }
     }
 
     /// Forces where passwords go instead of probing the keychain (tests, or a
@@ -157,9 +184,16 @@ impl Store {
     }
 
     /// Uses `secrets` instead of the OS keychain (tests). Such a store
-    /// always asks `secrets`, whatever `JNANA_NO_KEYCHAIN` says.
+    /// always asks `secrets`, whatever `JNANA_NO_KEYCHAIN` says; it falls
+    /// back to the file unless [`Store::keeping_refused_for_the_run`].
     pub fn with_secret_store(self, secrets: std::sync::Arc<dyn SecretStore>) -> Self {
-        Self { vault: std::sync::Arc::new(Vault::new(secrets)), passwords: Default::default(), explicit_secrets: true, ..self }
+        Self {
+            vault: std::sync::Arc::new(Vault::new(secrets)),
+            passwords: Default::default(),
+            explicit_secrets: true,
+            run_only: false,
+            ..self
+        }
     }
 
     /// Where passwords are kept. The first call reads the keychain item (the
@@ -176,20 +210,22 @@ impl Store {
         } else if self.vault.load() {
             Resolved { storage: PasswordStorage::Keychain, asked: true }
         } else {
-            Resolved { storage: PasswordStorage::File, asked: true }
+            let storage = if self.run_only { PasswordStorage::ThisRun } else { PasswordStorage::File };
+            Resolved { storage, asked: true }
         };
         *passwords = Some(r);
         r.storage
     }
 
-    /// Why passwords fell back to File: the keychain was asked and did not
-    /// answer (access denied, the item unreadable), with its error. `None`
-    /// when the keychain answered, was not asked yet, or File was chosen on
-    /// purpose (`JNANA_NO_KEYCHAIN`, [`Store::with_password_storage`]).
+    /// Why passwords aren't in the keychain: it was asked and did not answer
+    /// (access denied, the item unreadable), or refused a later save, with
+    /// its error. `None` when the keychain answered, was not asked yet, or
+    /// File was chosen on purpose (`JNANA_NO_KEYCHAIN`,
+    /// [`Store::with_password_storage`]).
     pub fn keychain_error(&self) -> Option<String> {
         match *self.passwords.lock() {
-            Some(Resolved { storage: PasswordStorage::File, asked: true }) => self.vault.error(),
-            _ => None,
+            Some(Resolved { storage: PasswordStorage::File | PasswordStorage::ThisRun, asked: true }) => self.vault.error(),
+            _ => self.refused.lock().clone(),
         }
     }
 
@@ -197,9 +233,11 @@ impl Store {
     /// [`Store::password_storage`] (or profile load) asks the keychain
     /// again. False when there was no failure to forget.
     pub fn retry_keychain(&self) -> bool {
+        // A refused save is tried again by the next load.
+        let refused = self.refused.lock().take().is_some();
         let mut passwords = self.passwords.lock();
-        if !matches!(*passwords, Some(Resolved { storage: PasswordStorage::File, asked: true })) {
-            return false;
+        if !matches!(*passwords, Some(Resolved { storage: PasswordStorage::File | PasswordStorage::ThisRun, asked: true })) {
+            return refused;
         }
         if !self.vault.reset_unavailable() {
             return false;
@@ -210,7 +248,12 @@ impl Store {
 
     /// The saved password of profile `id`, from the cached keychain item.
     pub fn password(&self, id: uuid::Uuid) -> Option<String> {
-        (self.password_storage() == PasswordStorage::Keychain).then(|| self.vault.get(&id.to_string())).flatten()
+        let held = || self.held.lock().get(&id.to_string()).cloned();
+        match self.password_storage() {
+            PasswordStorage::Keychain => held().or_else(|| self.vault.get(&id.to_string())),
+            PasswordStorage::ThisRun => held(),
+            PasswordStorage::File => None,
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -353,8 +396,9 @@ pub mod vault {
         }
 
         /// Moves the pre-phase-3 per-connection items of `ids` into the vault,
-        /// writes it (also when nothing was found, so this runs once), then
-        /// deletes the old items. Each old item may cost one prompt, once.
+        /// writes it, then deletes the old items. Nothing found writes nothing:
+        /// there is no item before there is a password. Each old item may cost
+        /// one prompt, once.
         pub(crate) fn migrate_legacy(&self, ids: &[uuid::Uuid]) {
             let found: Vec<(String, String)> = ids
                 .iter()
@@ -367,7 +411,7 @@ pub mod vault {
                 for (k, v) in &found {
                     secrets.entry(k.clone()).or_insert_with(|| v.clone());
                 }
-                true
+                !found.is_empty()
             });
             if written {
                 if let State::Loaded { migrate, .. } = &mut *self.state.lock() {
@@ -523,7 +567,7 @@ fn read_by_entry<T: Serialize + DeserializeOwned + Default>(path: &Path) -> Resu
 
 /// [`write_json`], keeping a copy of a file not all of which could be read.
 fn save_json<T: Serialize + DeserializeOwned>(dir: &Path, name: &str, value: &T) -> Result<()> {
-    crate::files::save(&dir.join(name), |old| serde_json::from_slice::<T>(old).is_ok(), || write_json(dir, name, value))
+    crate::files::save_keeping_fields::<T>(&dir.join(name), || write_json(dir, name, value))
 }
 
 fn write_json<T: Serialize + ?Sized>(dir: &Path, name: &str, value: &T) -> Result<()> {

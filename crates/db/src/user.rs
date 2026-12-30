@@ -14,7 +14,12 @@
 //!   reads on the backend.
 //! - `transactions`: commit, rollback, grid edits and replayed settings.
 //! - `edit_txn`: the grid's edit transaction, one action at a time.
+//! - `stop`: Stop for what is sent outside an owned run (COMMIT, ROLLBACK,
+//!   grid edits).
+//! - `outstanding`: Jnana's own statements with an end, and the one still
+//!   unanswered.
 //! - `program`: what a MySQL or MariaDB `CALL` or compound statement changed.
+//! - `repeated_hour`: MySQL's TIMESTAMP keys that name two moments.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
 //! connection's pool and lanes (`connection.rs`, `pool.rs`), the gate's rules
@@ -23,12 +28,19 @@
 mod edit_txn;
 mod gating;
 mod link;
+mod outstanding;
 mod program;
+mod repeated_hour;
 mod starts;
 mod state;
+mod stop;
 mod transactions;
 
+use outstanding::Waited;
+
 pub use edit_txn::{EditBy, EditFailure, EditFailureKind};
+pub use link::SilentSession;
+pub use state::SchemaOwed;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,9 +55,9 @@ use crate::run::{RUN, RunDone, RunHandle, RunShared};
 use crate::session::{self, Epoch, Link, RollbackCause, SessionEvents, SessionSnapshot, TxnError, TxnId};
 use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
-    APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
+    APPROVED, AppliedEdits, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNLISTED, UNRECORDED, gate, in_flight_of, safety, sql,
+    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNLISTED, UNRECORDED, gate, in_flight_of, limits, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -85,6 +97,8 @@ pub struct UserSession {
     pub(crate) shared: Arc<Shared>,
     pub(crate) actor: Arc<session::Session>,
     backend: parking_lot::RwLock<Arc<SessionBackend>>,
+    /// The SSH tunnel the backend goes through, if it goes through one.
+    way: parking_lot::RwLock<Option<crate::ssh::TunnelWay>>,
     /// Held for a whole run, and by commit, rollback, grid edits, schema
     /// switches, replays and the automatic ROLLBACK: nothing slips between a
     /// run's statements.
@@ -100,10 +114,21 @@ pub struct UserSession {
     pid: crate::PidCell,
     /// Runs started on the session (for close).
     runs: Mutex<Vec<Weak<RunShared>>>,
+    /// The COMMIT, ROLLBACK or edit under way, for Stop (see `stop`).
+    stoppable: Mutex<Option<Arc<RunShared>>>,
+    /// A statement of Jnana's own still unanswered (see `outstanding`).
+    unanswered: Arc<Mutex<Option<outstanding::Outstanding>>>,
+    /// The safety check got no answer: run before the next statement.
+    recheck_due: AtomicBool,
     /// Closing: queued runs never start.
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
     timeout_warned: AtomicBool,
+    /// The run left running past its time limit, and what to say of it (see
+    /// [`UserSession::past_limit`]).
+    past_limit: Mutex<Option<(session::RunId, Arc<str>, bool)>>,
+    /// A transaction was open before the statement last sent.
+    open_before: AtomicBool,
     /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
     /// not asked again on this session.
     txn_check_off: AtomicBool,
@@ -117,6 +142,10 @@ pub struct UserSession {
     /// statement that counted warnings, read right after it, before any of
     /// Jnana's follow-up queries could replace the server's list.
     warning_rows: parking_lot::Mutex<Vec<(String, String, String)>>,
+    /// MySQL: what the server listed (level, code, message) for the last
+    /// statement of the user's, when Jnana's own ROLLBACK after it emptied
+    /// that list. Told with a diagnostics statement typed next.
+    cleared_diagnostics: parking_lot::Mutex<Vec<(String, String, String)>>,
     /// MySQL: what the last terminal step returned after its result (a
     /// CALL's further result sets and closing OK, the rest of a delimited
     /// group up to its first error), in order. Replaced by every step.
@@ -129,6 +158,11 @@ pub struct UserSession {
     /// set it up (off on a confirm-commits connection). Cleared when the
     /// session is replaced.
     autocommit_on: parking_lot::Mutex<Option<bool>>,
+    /// What the user is owed about the last COMMIT that went through
+    /// ([`UserSession::take_commit_note`]).
+    commit_note: parking_lot::Mutex<Option<String>>,
+    /// The statement last sent is one that can change data.
+    writing: AtomicBool,
     /// MySQL: autocommit is off on the session as Jnana set it up for
     /// Confirm commits (at connect, or since [`Self::follow_confirm_commits`]).
     confirm_applied: AtomicBool,
@@ -162,6 +196,11 @@ pub struct UserSession {
 /// server answers with ROLLBACK.
 pub const COMMIT_ROLLED_BACK: &str =
     "Nothing was committed: an earlier statement failed in this transaction, so the server rolled it back.";
+
+/// A statement held back because the safety check after an earlier one is
+/// still unanswered.
+const SAFETY_UNVERIFIED: &str =
+    "Not run: the server hasn’t answered Jnana’s check of this connection’s safety settings. Run it again in a moment, or reconnect.";
 
 /// The note on a `SET autocommit = 1` that committed the open transaction.
 pub const AUTOCOMMIT_COMMITTED: &str = "Turning autocommit on committed the open transaction.";
@@ -244,6 +283,7 @@ impl UserSession {
             shared,
             actor,
             backend: parking_lot::RwLock::new(Arc::new(backend)),
+            way: Default::default(),
             run_lock: tokio::sync::Mutex::new(()),
             edits: Default::default(),
             info: parking_lot::RwLock::new(info),
@@ -252,15 +292,23 @@ impl UserSession {
             tracer,
             pid,
             runs: Mutex::new(Vec::new()),
+            stoppable: Mutex::new(None),
+            unanswered: Arc::default(),
+            recheck_due: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
+            past_limit: Mutex::new(None),
+            open_before: AtomicBool::new(false),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
             warning_rows: parking_lot::Mutex::new(Vec::new()),
+            cleared_diagnostics: parking_lot::Mutex::new(Vec::new()),
             more_results: parking_lot::Mutex::new(Vec::new()),
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
+            commit_note: parking_lot::Mutex::new(None),
+            writing: AtomicBool::new(false),
             confirm_applied: AtomicBool::new(shared_confirm_off),
             manual_commit: AtomicBool::new(false),
             output_enabled: AtomicBool::new(false),
@@ -291,6 +339,129 @@ impl UserSession {
     /// (`SET search_path`, a temporary table…), pinning it to its tab.
     pub fn state_pin(&self) -> Option<String> {
         self.actor.state_pin()
+    }
+
+    /// Whether a COMMIT of the open transaction (or a statement that commits
+    /// it) is on its way to the server: it can't be taken back.
+    pub fn is_committing(&self) -> bool {
+        self.actor.is_committing()
+    }
+
+    /// Ends the connection of a COMMIT nobody can vouch for, rolling back
+    /// first (Oracle commits on a clean logoff), and opens a new one where
+    /// the connection reconnects by itself. Returns what to say of it.
+    async fn close_after_unknown(&self, epoch: Epoch) -> &'static str {
+        let backend = self.backend();
+        let _ = tokio::time::timeout(limits::CLOSE_ROLLBACK.get(), async {
+            let mut sink = stream::Sink::collect(0);
+            let _ = backend.execute("ROLLBACK", &[], &mut sink, None).await;
+        })
+        .await;
+        let old = backend.clone();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
+        });
+        self.actor.apply(session::Input::Ending { end: session::SessionEnd::UnknownCommit, epoch });
+        let applied = self.actor.apply(session::Input::LinkLost { in_flight: None, epoch });
+        if applied.actions.contains(&session::Action::Reconnect) {
+            let _ = Box::pin(self.replace_session(|_, _| {}, true)).await;
+            CLOSED_AFTER_UNKNOWN
+        } else {
+            CLOSED_AFTER_UNKNOWN_MANUAL
+        }
+    }
+
+    /// What closing the connection now would cost, for what a Stop that
+    /// can't reach the server says.
+    pub(crate) fn closing_costs(&self) -> control::Closing {
+        if self.is_committing() {
+            control::Closing::Commit
+        } else if self.snapshot().txn.is_some() || self.writing.load(Ordering::Relaxed) {
+            control::Closing::Undoes
+        } else {
+            control::Closing::Nothing
+        }
+    }
+
+    /// What to say of the statement running now when its time limit has
+    /// passed and it still runs: shown where the run's state is, with a Stop
+    /// beside it.
+    pub fn past_limit(&self) -> Option<Arc<str>> {
+        let said = self.past_limit.lock();
+        said.as_ref().filter(|(run, ..)| self.actor.is_running(*run)).map(|(_, words, _)| words.clone())
+    }
+
+    /// The first words for `run` stand: what is shown doesn't change under
+    /// the reader, except that being left running is said over a retry.
+    fn hold_past_limit(&self, run: session::RunId, limit: Duration, how: PastLimit<'_>) {
+        let kept = matches!(how, PastLimit::Kept);
+        let mut said = self.past_limit.lock();
+        if !self.actor.is_running(run) || said.as_ref().is_some_and(|(held, _, was_kept)| *held == run && (*was_kept || !kept)) {
+            return;
+        }
+        let words = how.words(limit);
+        self.tracer.record(Origin::Internal, "-- statement time limit passed: still running", Instant::now(), Err(words.clone()));
+        *said = Some((run, words.into(), kept));
+    }
+
+    /// Whether a change was open before the statement running now: closing
+    /// its connection would undo more than the statement's own work.
+    pub(crate) fn change_was_open(&self) -> bool {
+        self.open_before.load(Ordering::Relaxed)
+    }
+
+    /// Whether a Stop on this session only says why it can't cancel, the
+    /// first time: the second closes the connection.
+    pub fn stop_only_informs(&self) -> bool {
+        self.cancel_unavailable().is_some()
+    }
+
+    /// What a COMMIT that went through left to say (PostgreSQL: not yet on
+    /// the standby); once.
+    pub fn take_commit_note(&self) -> Option<String> {
+        self.commit_note.lock().take()
+    }
+
+    /// What became of the open transaction after its COMMIT failed with
+    /// `error` on a link that answers: by the error itself, else as the
+    /// server says where it can, else unknown. Never "still open" unsure.
+    async fn commit_verdict(&self, error: &str) -> CommitVerdict {
+        let engine = self.engine();
+        if sql::server_rolled_back(engine, error) || sql::failed_commit_rolled_back(engine, error) {
+            return CommitVerdict::RolledBack;
+        }
+        // XAER_RMFAIL: an XA transaction refuses a plain COMMIT and stays.
+        // Not so a COMMIT that a read-only server refuses (1290): the server
+        // rolls back first.
+        if engine == Engine::MySql && error.starts_with("ERROR 1399 ") {
+            return CommitVerdict::StillOpen;
+        }
+        match self.server_txn().await {
+            Some(session::ServerTxn::Open { .. } | session::ServerTxn::Aborted) => CommitVerdict::StillOpen,
+            // Oracle: none open says nothing of whether it committed first.
+            Some(session::ServerTxn::None) if engine != Engine::Oracle => CommitVerdict::RolledBack,
+            _ => CommitVerdict::Unknown,
+        }
+    }
+
+    /// MySQL: a statement that commits by itself failed (or was `stopped`)
+    /// while the server stopped answering. Once it answers, it is asked
+    /// whether the transaction is still open; where it isn't, it was
+    /// committed.
+    fn ask_once_answered(&self, stopped: bool) {
+        let (Some(me), Some(txn)) = (self.shared.session(self.id), self.snapshot().txn.map(|t| t.id)) else { return };
+        crate::runtime().spawn(async move {
+            if me.answered().await != Waited::Ready {
+                return;
+            }
+            let _lock = me.run_lock.lock().await;
+            let open = me.server_flag(true).await;
+            if open == Some(false) && me.snapshot().txn.is_some_and(|t| t.id == txn) {
+                me.actor.apply(session::Input::CommittedBefore);
+                let said = committed_before_words(stopped);
+                me.tracer.record(Origin::Internal, "-- asked again once the server answered", Instant::now(), Ok(said));
+            }
+        });
     }
 
     pub(crate) fn backend(&self) -> Arc<SessionBackend> {
@@ -437,6 +608,11 @@ impl UserSession {
                 rewritten: None,
             };
         }
+        // A safety check given up on earlier: before anything of the user's.
+        let unverified = origin == Origin::User
+            && purpose == session::Purpose::Statement
+            && self.recheck_due.load(Ordering::Relaxed)
+            && !self.verify_safety().await;
         // So this statement is told as not run, never "may or may not".
         self.notice_cut();
         let refusal = if source == gate::Source::Internal {
@@ -455,6 +631,8 @@ impl UserSession {
                 let msg = self.recover().await;
                 (StreamOutcome::Error(msg), Some(ErrorKind::SessionLost))
             }
+        } else if unverified {
+            (StreamOutcome::Error(SAFETY_UNVERIFIED.into()), Some(ErrorKind::Refused))
         } else {
             let in_txn = self.in_transaction();
             let guard = if source == gate::Source::Internal {
@@ -529,6 +707,7 @@ impl UserSession {
                     if recorded {
                         history_run = self.shared.history_sent(input.typed.unwrap_or(stmt), class, self.history_agent());
                     }
+                    said.in_read_guard = guard == gate::Guard::ReadTxn;
                     let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
                     if guarded_read && self.actor.usable() {
                         let end = if matches!(outcome, StreamOutcome::Error(_)) { UNDO_READ } else { KEEP_READ };
@@ -544,10 +723,27 @@ impl UserSession {
                         gate::explain_read_only_refusal(e);
                     }
                     // `send` refuses (sends nothing) on a replaced session.
-                    sent = kind != Some(ErrorKind::Refused);
+                    sent = kind != Some(ErrorKind::Refused) && !sink.not_sent();
+                    // A statement the server couldn't parse opened no table
+                    // and no transaction: the ROLLBACK after a read alone
+                    // would end nothing, and only empty the server's list.
+                    let nothing_opened = guard == gate::Guard::EndRead && unparsed(engine, &outcome);
+                    let asks_diagnostics = gate::reads_diagnostics(stmt, engine);
+                    if origin == Origin::User && engine == Engine::MySql {
+                        let mut cleared = self.cleared_diagnostics.lock();
+                        if !asks_diagnostics {
+                            cleared.clear();
+                        } else if !cleared.is_empty() {
+                            note = Some(cleared_words(&cleared));
+                        }
+                    }
                     if let Some(a) = after
+                        && !nothing_opened
                         && self.actor.usable()
                     {
+                        if origin == Origin::User && engine == Engine::MySql {
+                            self.keep_diagnostics(&outcome, sink.warnings()).await;
+                        }
                         let mut s = stream::Sink::collect(0);
                         let _ = Box::pin(self.exec(Stmt::from(a), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
                     }
@@ -565,7 +761,12 @@ impl UserSession {
                         && self.snapshot().txn.is_some_and(|t| {
                             guard_rollback_due(t.id == id, t.opened_by, t.writes.len(), t.writes.uncounted())
                         })
-                        && Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                        && {
+                            if origin == Origin::User && engine == Engine::MySql {
+                                self.keep_diagnostics(&outcome, sink.warnings()).await;
+                            }
+                            Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                        }
                         && failed
                     {
                         note = Some(GUARD_ROLLED_BACK.to_string());
@@ -603,6 +804,20 @@ impl UserSession {
                     self.output_enabled.store(true, Ordering::Relaxed);
                     self.output_off_by_user.store(false, Ordering::Relaxed);
                 }
+            }
+        }
+        // PostgreSQL, a COMMIT stopped while it waited for a standby: it has
+        // committed, and answers so with a warning.
+        if engine == Engine::Postgres && is_commit_of(stmt, purpose) {
+            let unreplicated = matches!(outcome, StreamOutcome::Affected(_) | StreamOutcome::Rows { .. })
+                && sink.notices().iter().any(|n| n.message.contains("synchronous replication"));
+            // Every COMMIT replaces it: never a note of an earlier one.
+            // Kept for the Commit bar's own COMMIT: a typed one says it with
+            // its result.
+            let by_bar = matches!(purpose, session::Purpose::End { .. });
+            *self.commit_note.lock() = (unreplicated && by_bar).then(|| COMMITTED_UNREPLICATED.to_string());
+            if unreplicated {
+                sink.set_note(COMMITTED_UNREPLICATED.into());
             }
         }
         if let Some(n) = sink.take_note() {
@@ -686,6 +901,14 @@ impl UserSession {
             // Logged after the statement that caused it.
             let _ = self.refresh_current_schema().await;
         }
+        // One of Jnana's own statements after this one got no answer: said
+        // with the result.
+        if let Some(said) = self.unanswered_note() {
+            note = Some(match note.take() {
+                Some(other) => format!("{other}\n{said}"),
+                None => said,
+            });
+        }
         Executed { outcome, elapsed, kind, end_gone, note, sent, rewritten: if sent { rewritten } else { None } }
     }
 
@@ -707,6 +930,29 @@ impl UserSession {
         let binds = input.bound.map(|b| b.binds.as_slice()).unwrap_or(&[]);
         let engine = self.engine();
         let caps = engine.capabilities();
+        // Never behind an answer still outstanding (`outstanding`). Waited for
+        // before the run is registered: nothing counts as in flight, or
+        // against the time limit, while it waits, and nothing that waited is
+        // ever told as maybe sent.
+        if self.read_unanswered() {
+            let before = self.actor.snapshot().epoch;
+            let waited = self.answered().await;
+            if waited == Waited::Stopped {
+                said.cancelled_by = RUN.try_with(|r| r.stopped_waiting_by()).ok().flatten();
+                return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
+            }
+            if waited == Waited::Gone || !self.actor.usable() || self.actor.snapshot().epoch != before {
+                sink.set_not_sent();
+                // The ping it waited behind found the session gone: as for a
+                // run on a session already lost, reconnect once, never send.
+                let found_lost = waited == Waited::Ready
+                    && purpose == session::Purpose::Statement
+                    && !self.actor.usable()
+                    && self.profile().reconnect == ReconnectMode::Automatic;
+                let message = if found_lost { self.recover().await } else { outstanding::gone_unsent(&self.profile().display_name()) };
+                return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
+            }
+        }
         let open_before = self.snapshot().txn;
         let in_txn = open_before.as_ref().map(|t| t.id);
         // What that transaction held, and whether a failure already ended it
@@ -724,26 +970,67 @@ impl UserSession {
             && purpose != session::Purpose::Guard
             && crate::statement_commits(session::TxnStep::with(stmt, engine, self.autocommit_off()), purpose))
         .then(|| stmt.trim().to_string());
+        let commits_sent = commits.is_some();
         let Some((run, epoch, backend)) = self.actor.start_run(approved, commits, || self.backend()) else {
             let name = self.profile().display_name();
             return (StreamOutcome::Error(gate::session_replaced_message(&name, None)), Some(ErrorKind::Refused));
         };
+        self.writing.store(class != StatementClass::Read, Ordering::Relaxed);
+        self.open_before.store(in_txn.is_some(), Ordering::Relaxed);
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
         let closing_guard = closes_guard(purpose, stmt);
+        // A Stop meant for an earlier statement is not this one's.
+        if let SessionBackend::Oracle(o) = &*self.backend() {
+            o.clear_stop();
+        }
         if !RUN.try_with(|r| r.statement_started(run, closing_guard)).unwrap_or(true) {
             // Dropped since the last check: nothing is sent.
             return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
         }
-        // Oracle has no session statement timeout: cancel from here, through
-        // the control lane (only its timer is ever aborted).
-        let watchdog = match (caps.server_statement_timeout, self.profile().statement_timeout) {
+        // Oracle has no session statement timeout, and MySQL's stops only a
+        // SELECT: cancel from here, through the control lane (only its timer
+        // is ever aborted). MariaDB's server stops every statement, so here
+        // the timer is the net under it, later, and the message is the
+        // server's.
+        // Set once the timer asked the server to stop the statement.
+        let timer_fired = Arc::new(AtomicBool::new(false));
+        // A grid edit (bound values) ends by itself on Oracle also without
+        // one: nothing else would end an answer that never comes.
+        let edit_limit = (engine == Engine::Oracle
+            && self.profile().statement_timeout.is_none()
+            && input.bound.is_some_and(|b| !b.binds.is_empty()))
+        .then(|| crate::limits::EDIT_ANSWER.get());
+        // Never on a COMMIT or ROLLBACK ([`crate::limits`]).
+        let ends_txn = matches!(purpose, session::Purpose::End { .. })
+            || sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "COMMIT" || w == "ROLLBACK");
+        let watchdog = match (caps.server_statement_timeout, self.profile().statement_timeout.or(edit_limit).filter(|_| !ends_txn)) {
             (false, Some(limit)) => {
+                let grace = if self.server_info().version.starts_with("MariaDB") { MARIADB_TIMER_GRACE } else { Duration::ZERO };
                 let me = self.shared.session(self.id);
+                let fired = timer_fired.clone();
+                let waiting = crate::run::RUN.try_with(Arc::clone).ok();
                 Some(tokio::spawn(async move {
-                    tokio::time::sleep(limit).await;
+                    tokio::time::sleep(limit + grace).await;
                     if let Some(me) = me {
-                        me.timeout_cancel(run).await;
+                        fired.store(true, Ordering::SeqCst);
+                        // Never silently past its limit: whatever is not
+                        // ended here is said.
+                        match me.timeout_cancel(run, limit).await {
+                            // Where nothing can ever tell the server to stop,
+                            // the limit ends the wait itself, unless a change
+                            // open before the statement would be undone: that
+                            // is the person's to decide.
+                            Some(why) => match waiting {
+                                Some(waiting) if !me.change_was_open() => waiting.give_up(run, why),
+                                _ => me.hold_past_limit(run, limit, PastLimit::Kept),
+                            },
+                            // The statement's end aborts this watchdog.
+                            None => {
+                                tokio::time::sleep(crate::run::CANCEL_DELIVERY).await;
+                                me.hold_past_limit(run, limit, PastLimit::Asked);
+                            }
+                        }
                     }
                 }))
             }
@@ -763,17 +1050,61 @@ impl UserSession {
         let program = safety::runs_a_program(stmt, engine);
         let mariadb = engine == Engine::MySql && self.server_info().version.to_ascii_lowercase().contains("mariadb");
         let written_before = if program && mariadb { self.rows_written().await } else { None };
+        // When the statement was really sent.
+        let went = std::sync::OnceLock::<Instant>::new();
+        // Found gone by the ping the statement waited behind.
+        let gone_meanwhile = AtomicBool::new(false);
+        let statement = async {
+            // Never behind an answer still outstanding (`outstanding`).
+            // (One of its own, sent since the run was registered.)
+            let waited = self.answered().await;
+            if waited == Waited::Stopped {
+                return None;
+            }
+            if waited == Waited::Gone || !self.actor.usable() || self.actor.snapshot().epoch != epoch {
+                gone_meanwhile.store(true, Ordering::SeqCst);
+                return None;
+            }
+            let _ = went.set(Instant::now());
+            Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await)
+        };
         let exec = match &stop {
             Some(r) => tokio::select! {
                 biased;
-                e = backend.execute(stmt, binds, sink, early_stop.as_ref()) => Some(e),
+                e = statement => Some(e),
                 () = r.stop_wanted(run) => None,
             },
-            None => Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await),
+            None => Some(statement.await),
         };
         if let Some(w) = watchdog {
             w.abort();
         }
+        // Jnana's own queries after it are not stopped with it.
+        if let SessionBackend::Oracle(o) = &*backend {
+            o.clear_stop();
+        }
+        if matches!(exec, Some(None)) {
+            // Stopped while waiting: nothing was sent.
+            let _ = RUN.try_with(|r| r.statement_ended());
+            if gone_meanwhile.load(Ordering::SeqCst) {
+                sink.set_not_sent();
+                let message = outstanding::gone_unsent(&self.profile().display_name());
+                return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
+            }
+            return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
+        }
+        if exec.is_none() && went.get().is_none() {
+            // Stopped, and the server is out of reach: nothing was sent.
+            self.abort_outstanding();
+            let b = backend.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), b.close()).await;
+            });
+            let _ = RUN.try_with(|r| r.statement_ended());
+            let message = format!("Not run: {} didn’t answer, so the connection was closed.", self.profile().display_name());
+            return (StreamOutcome::Error(self.set_aside(message, cancelled_end(stop.as_ref()))), Some(ErrorKind::SessionLost));
+        }
+        let exec = exec.flatten();
         let gave_up = exec.is_none();
         if gave_up {
             // Its socket goes now (half a reply is all it would read).
@@ -788,14 +1119,60 @@ impl UserSession {
             Some(Ok(Exec::Affected(n))) => StreamOutcome::Affected(n),
             Some(Ok(Exec::Error(e))) => StreamOutcome::Error(e),
             Some(Err(e)) => StreamOutcome::Error(format!("{e:#}")),
+            // Nothing could tell the server to stop.
+            None if stop.as_ref().is_some_and(|r| r.given_up(run).is_some()) => {
+                let why = stop.as_ref().and_then(|r| r.given_up(run));
+                StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, in_txn.is_some(), class != StatementClass::Read))
+            }
+            // Oracle's break went out and nothing answered it.
+            None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
+                StreamOutcome::Error(cancel_unanswered_message(&self.profile().display_name()))
+            }
             None => StreamOutcome::Error(cancel_unreached_message(&self.profile().display_name())),
         };
+        // MySQL's SLEEP answers 1 when interrupted, with no error: a read that
+        // was stopped is never told as done. (A write it was part of did
+        // happen, and stays told as it is.) The server worded nothing, so the
+        // words are Jnana's own.
+        let mut interrupted = false;
+        if engine == Engine::MySql
+            && !mariadb
+            && !matches!(outcome, StreamOutcome::Error(_))
+            && !safety::is_write(stmt, engine)
+            && crate::engine::mysql::dialect::calls_sleep(stmt)
+        {
+            let limit = self.profile().statement_timeout;
+            if timer_fired.load(Ordering::SeqCst) || limit.is_some_and(|l| went.get().is_some_and(|sent| sent.elapsed() >= l)) {
+                outcome = StreamOutcome::Error(SLEEP_TIMED_OUT.into());
+            } else if stop.as_ref().is_some_and(|r| r.cancel_asked(run)) {
+                outcome = StreamOutcome::Error(SLEEP_CANCELLED.into());
+                interrupted = true;
+            }
+        }
+        // A wait the statement's time limit ended: the limit is named.
+        if edit_limit.is_none()
+            && timer_fired.load(Ordering::SeqCst)
+            && let Some(limit) = self.profile().statement_timeout
+            && let StreamOutcome::Error(e) = &mut outcome
+        {
+            // After the server's words: what it is is read from their start.
+            *e = format!("{e}\nThe statement timeout of {} s ran out.", limit.as_secs());
+        }
+        // Jnana's own break, not the user's Stop: said so.
+        if let Some(limit) = edit_limit
+            && timer_fired.load(Ordering::SeqCst)
+            // Left running: whatever ended it was not Jnana.
+            && self.past_limit.lock().as_ref().is_none_or(|(held, _, kept)| *held != run || !*kept)
+            && let StreamOutcome::Error(e) = &mut outcome
+        {
+            *e = format!("No answer within {} seconds (is the row locked by another session?), so Jnana stopped the statement. {e}", limit.as_secs());
+        }
         let failed = matches!(outcome, StreamOutcome::Error(_));
         // A failure on a link that no longer answers is the link's loss. The
         // check is bounded: a dead link that is not yet closed never holds
         // the run.
         let lost = gave_up
-            || (failed && !tokio::time::timeout(PING_AFTER_FAILURE, backend.ping()).await.unwrap_or(false));
+            || (failed && !self.answers_after_failure(&backend, PING_AFTER_FAILURE, in_txn.is_some()).await);
         // MySQL: the statement's warnings, read now. Any query Jnana sends
         // after it (the autocommit read, the transaction check) may replace
         // the server's list, and a failed one puts its own error there.
@@ -803,12 +1180,7 @@ impl UserSession {
         if engine == Engine::MySql && origin == Origin::User {
             let rows = if sink.warnings() > 0 && !lost {
                 match self.session_rows("SHOW WARNINGS").await {
-                    Ok(rs) => (0..rs.row_count())
-                        .map(|i| {
-                            let cell = |c: usize| rs.cell(i, c).unwrap_or_default().to_string();
-                            (cell(0), cell(1), cell(2))
-                        })
-                        .collect(),
+                    Ok(rs) => diagnostics_rows(&rs),
                     Err(_) => Vec::new(),
                 }
             } else {
@@ -837,7 +1209,13 @@ impl UserSession {
         guard.disarm();
         // Who asked to stop it, if it didn't complete: a statement that
         // finished before the cancel took is not "stopped".
-        if failed || gave_up {
+        // A cancel Jnana worded itself: typed, not told by its text.
+        let own_cancel = interrupted || sink.cancelled();
+        said.cancelled_here = own_cancel;
+        if own_cancel {
+            let _ = RUN.try_with(|r| r.end_here(run));
+        }
+        if failed || gave_up || own_cancel {
             said.cancelled_by = RUN.try_with(|r| r.stopped_by(run)).ok().flatten();
         }
         let _ = RUN.try_with(|r| r.statement_ended());
@@ -861,17 +1239,110 @@ impl UserSession {
                 Err(_) => {}
             }
         }
+        // MySQL: the sql_mode may be another now, and with it how the
+        // server reads the next statement (the user's or an agent's SET, or
+        // a prepared one).
+        if engine == Engine::MySql && !lost && purpose != session::Purpose::Guard && crate::engine::mysql::dialect::may_set_sql_mode(stmt) {
+            let mode = self.session_row("SELECT @@session.sql_mode").await.ok().and_then(|row| row.first().cloned().flatten());
+            if let SessionBackend::MySql(b) = &*backend {
+                b.note_sql_mode(mode.as_deref());
+            }
+        }
         // A program that changed nothing is a read: it opens nothing and is
         // no write of the transaction's (which it may still have ended).
         let (class, step) = match changed {
             Some(program::Changed::Nothing) => (StatementClass::Read, session::TxnStep::None),
             _ => (class, step),
         };
-        // Phase 14n: what the server says about the transaction now.
-        let server = if lost || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
+        // What changed the server at once (SET GLOBAL, KILL) is no write of
+        // a transaction: none is opened, and an open one doesn't count it.
+        let (class, step) = if engine.dialect().at_once_verb(stmt).is_some() {
+            (StatementClass::Read, session::TxnStep::None)
+        } else {
+            (class, step)
+        };
+        // A COMMIT of the open transaction that failed: what became of it.
+        let commit_failed = match &outcome {
+            StreamOutcome::Error(e) if failed && !lost && in_txn.is_some() && is_commit_of(stmt, purpose) => {
+                Some(self.commit_verdict(e).await)
+            }
+            _ => None,
+        };
+        if let (Some(verdict), StreamOutcome::Error(e)) = (commit_failed, &mut outcome) {
+            *e = commit_words(engine, verdict, e);
+            if verdict == CommitVerdict::Unknown {
+                outcome = StreamOutcome::Unknown(e.clone());
+            }
+        }
+        // MySQL, MariaDB: an error says nothing of the transaction, and a
+        // statement that commits by itself (ALTER TABLE …) has committed
+        // what was open also when it then failed or was stopped. So after
+        // any error with changes open, the server is asked, and believed.
+        let held_changes = held.is_some_and(|(writes, uncounted)| writes > 0 || uncounted);
+        let asked = if engine == Engine::MySql
+            && !lost
+            && failed
+            && held_changes
+            && commit_failed.is_none()
+            && purpose == session::Purpose::Statement
+        {
+            Some(self.server_flag(true).await)
+        } else {
+            None
+        };
+        // What became of those changes, where the transaction is gone and
+        // the error didn't roll it back itself.
+        let mut gone = None;
+        if let (Some(open), StreamOutcome::Error(e)) = (asked, &mut outcome)
+            && open != Some(true)
+        {
+            let commits_itself = matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
+            // The server couldn't be asked because it isn't answering: that
+            // proves nothing, and the transaction stays as it was. One that
+            // commits by itself may have committed: the server is asked
+            // again once it answers.
+            let silent = open.is_none() && self.read_unanswered();
+            gone = match open {
+                Some(false) if commits_itself => Some(Gone::Committed),
+                Some(false) if sql::server_rolled_back(engine, e) => None,
+                Some(false) => Some(Gone::Unsure),
+                None if silent => None,
+                _ => Some(Gone::Unanswered),
+            };
+            let said = match gone {
+                Some(Gone::Committed) => Some(committed_before_words(stopped_statement(e))),
+                Some(Gone::Unsure) => Some("The server says no transaction is open after this error: check what was saved.".to_string()),
+                Some(Gone::Unanswered) => Some("Whether the earlier changes were committed is unknown.".to_string()),
+                None if silent && commits_itself => {
+                    self.ask_once_answered(stopped_statement(e));
+                    Some("Your earlier changes may still be open here, or already saved by this statement: Jnana asks the server once it answers.".to_string())
+                }
+                None => None,
+            };
+            if let Some(said) = said {
+                e.push('\n');
+                e.push_str(&said);
+            }
+        }
+        // Phase 14n: what the server says about the transaction now. Not
+        // after a failed COMMIT: "none open" would read as committed. MySQL
+        // and MariaDB say it in every answer that isn't an error. Never
+        // inside Jnana's read guard: the answer would be the guard's
+        // transaction, which ends next, and the session would keep it (a
+        // misspelled verb leaving a "transaction" that was never opened).
+        let server = if lost
+            || said.in_read_guard
+            || commit_failed.is_some()
+            || gone.is_some()
+            || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some())
+        {
+            None
+        } else if engine != Engine::MySql {
+            self.server_txn().await
+        } else if failed {
             None
         } else {
-            self.server_txn().await
+            self.server_flag(false).await.map(|open| if open { session::ServerTxn::Open { wrote: false } } else { session::ServerTxn::None })
         };
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
@@ -879,11 +1350,20 @@ impl UserSession {
             // As typed, when the console wrapped it (a bind-variable block).
             None => input.typed.unwrap_or(stmt).trim().to_string(),
         };
-        let server_rolled_back = matches!(&outcome, StreamOutcome::Error(e)
-                if !lost && (sql::server_rolled_back(engine, e)
-                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e))))
+        // The server's answer outranks what the error's words suggest.
+        let server_rolled_back = commit_failed == Some(CommitVerdict::RolledBack)
+            || (commit_failed.is_none() && asked != Some(Some(true)) && gone.is_none()
+                && matches!(&outcome, StreamOutcome::Error(e)
+                    if !lost && (sql::server_rolled_back(engine, e)
+                        // MySQL's 1317 and 3100 speak of a COMMIT only.
+                        || (step == session::TxnStep::Commits
+                            && (engine != Engine::MySql || is_commit_of(stmt, purpose))
+                            && sql::failed_commit_rolled_back(engine, e)))))
             // A deadlock part-way through a CALL's results.
             || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e));
+        // EXPLAIN ANALYZE of a write ran it: its rows are the plan's lines,
+        // not rows changed, and how many changed isn't told.
+        let explained = class == StatementClass::Write && matches!(sql::first_keyword(&statement).as_str(), "EXPLAIN" | "ANALYZE");
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -898,15 +1378,43 @@ impl UserSession {
                 (Some(program::Changed::Counted(n)), _) => n,
                 (Some(_), _) => 0,
                 (None, StreamOutcome::Affected(n)) => *n,
-                (None, StreamOutcome::Rows { count, .. }) if matches!(class, StatementClass::Write) && !program => *count as u64,
+                (None, StreamOutcome::Rows { count, .. }) if matches!(class, StatementClass::Write) && !program && !explained => *count as u64,
                 _ => 0,
             },
             server_rolled_back,
             server,
         });
         *end_gone = applied.gone;
+        match gone {
+            Some(Gone::Committed) => {
+                self.actor.apply(session::Input::CommittedBefore);
+            }
+            // Never told as rolled back, nor left open to be "rolled back".
+            Some(Gone::Unsure | Gone::Unanswered) => {
+                self.actor.apply(session::Input::CommitUnknown { statement: stmt.trim().to_string() });
+                // It may still hold them: the next COMMIT must not save them.
+                // Not while the server is silent: nothing is closed by time.
+                if gone == Some(Gone::Unanswered)
+                    && !self.read_unanswered()
+                    && let StreamOutcome::Error(e) = &mut outcome
+                {
+                    e.push('\n');
+                    e.push_str(self.close_after_unknown(epoch).await);
+                }
+            }
+            None => {}
+        }
+        if commit_failed == Some(CommitVerdict::Unknown) {
+            self.actor.apply(session::Input::CommitUnknown { statement: stmt.trim().to_string() });
+            // The server may still hold that transaction: the next COMMIT
+            // on this connection would save its changes too.
+            if let StreamOutcome::Unknown(e) = &mut outcome {
+                e.push('\n');
+                e.push_str(self.close_after_unknown(epoch).await);
+            }
+        }
         // It may have written and nobody can say how much: no number.
-        if changed == Some(program::Changed::Uncounted) {
+        if changed == Some(program::Changed::Uncounted) || explained && !failed {
             self.actor.apply(session::Input::WritesUncounted);
         }
         // The transaction it ran in (Activity marks its rows with that
@@ -923,7 +1431,7 @@ impl UserSession {
         }
         // What the statement did to a transaction that its own words and the
         // server's answer don't say (MySQL, MariaDB, Oracle).
-        if !lost && !server_rolled_back && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {
+        if !lost && !server_rolled_back && gone.is_none() && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {
             let verb = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
             let ends = matches!(step, session::TxnStep::Commits | session::TxnStep::RollsBack);
             let what = |writes: usize, uncounted: bool| match writes {
@@ -966,12 +1474,21 @@ impl UserSession {
         // and no error: the statement did not do what it says.
         let refused_commit = aborted
             && engine == Engine::Postgres
-            && purpose == session::Purpose::Statement
+            && matches!(purpose, session::Purpose::Statement | session::Purpose::End { end: session::TxnEnd::Commit, .. })
             && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
         match outcome {
             StreamOutcome::Error(e) if lost => {
                 let in_flight = (purpose != session::Purpose::Guard).then(|| in_flight_of(stmt, step, purpose, in_txn));
                 said.note = in_flight.as_ref().map(crate::lost_note);
+                // Why, as far as it is known: said before the loss is.
+                let end = if gave_up {
+                    if timer_fired.load(Ordering::SeqCst) { session::SessionEnd::TimeLimit } else { cancelled_end(stop.as_ref()) }
+                } else if self.tunnel_closed() {
+                    session::SessionEnd::TunnelClosed
+                } else {
+                    self.driver_cut().unwrap_or_else(|| session::SessionEnd::told_by_server(engine, &e))
+                };
+                self.actor.apply(session::Input::Ending { end, epoch });
                 let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
                 if applied.actions.contains(&session::Action::Reconnect) {
                     // Published as Reconnected / ReconnectFailed; the
@@ -989,7 +1506,9 @@ impl UserSession {
                         }
                     }
                 }
-                // Said plainly: the link went while the statement ran.
+                // Said plainly: the link went while the statement ran. The
+                // driver's own words for that stay in Activity.
+                let e = if crate::error::is_closed_connection(&e) { crate::error::SERVER_CLOSED.to_string() } else { e };
                 let e = if gave_up {
                     e
                 } else {
@@ -1004,7 +1523,10 @@ impl UserSession {
                     (StreamOutcome::Unknown(e), Some(ErrorKind::OutcomeUnknown))
                 }
             }
+            StreamOutcome::Error(e) if sink.not_sent() => (StreamOutcome::Error(e), Some(ErrorKind::Refused)),
+            StreamOutcome::Error(e) if own_cancel => (StreamOutcome::Error(e), Some(ErrorKind::Cancelled)),
             StreamOutcome::Error(e) => (StreamOutcome::Error(e), Some(ErrorKind::Server)),
+            StreamOutcome::Unknown(e) => (StreamOutcome::Unknown(e), Some(ErrorKind::OutcomeUnknown)),
             _ if refused_commit => (StreamOutcome::Error(COMMIT_ROLLED_BACK.into()), Some(ErrorKind::Server)),
             ok => (ok, None),
         }
@@ -1015,21 +1537,28 @@ impl UserSession {
         crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note()))
     }
 
-    /// The Oracle statement timeout ran out for `run`: cancel it through the
-    /// control lane, or say once that it cannot.
-    async fn timeout_cancel(&self, run: session::RunId) {
-        match self.cancel_running(run).await {
-            Err(CancelError::Unavailable(_)) => {
-                if !self.timeout_warned.swap(true, Ordering::SeqCst) {
-                    self.tracer.record(
-                        Origin::Internal,
-                        "-- statement timeout: cancel unavailable",
-                        Instant::now(),
-                        Err("cancel unavailable".into()),
-                    );
+    /// The Oracle statement timeout ran out for `run`: cancel it. A cancel
+    /// that didn't go (the cancel connection can't open) is said once, with
+    /// the reason, and tried again for as long as the statement runs.
+    /// `Some`: nothing can ever send it, so the wait is to be ended.
+    async fn timeout_cancel(&self, run: session::RunId, limit: Duration) -> Option<CancelUnavailable> {
+        loop {
+            let why = match self.cancel_running(run).await {
+                Ok(()) | Err(CancelError::NotRunning) => return None,
+                // A fetch is under way: the loop stops once it returns, so
+                // the connection isn't given up for want of a cancel.
+                Err(CancelError::Unavailable(_)) if self.fetch_under_way() => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    continue;
                 }
+                Err(CancelError::Unavailable(u)) if !matches!(u, CancelUnavailable::LaneFailed { .. }) => return Some(u),
+                Err(e) => e.to_string(),
+            };
+            self.hold_past_limit(run, limit, PastLimit::Retrying(&why));
+            if !self.timeout_warned.swap(true, Ordering::SeqCst) {
+                self.tracer.record(Origin::Internal, "-- statement timeout: the cancel didn’t go", Instant::now(), Err(why));
             }
-            _ => {}
+            tokio::time::sleep(limits::CANCEL_AGAIN.get()).await;
         }
     }
 
@@ -1045,8 +1574,17 @@ impl UserSession {
         };
         for check in safety::safety_checks(self.profile(), &version) {
             let value = match read(check.sql).await {
+                // No answer: the statement's result stands and `exec` says
+                // so; nothing of the user's runs before the check has.
+                Err(_) if self.read_unanswered() => {
+                    self.recheck_due.store(true, Ordering::Relaxed);
+                    return Ok(None);
+                }
                 Ok(v) => v,
-                Err(e) => return Err(self.set_aside(safety::recheck_failed_message(&e))),
+                Err(e) => {
+                    let said = safety::recheck_failed_message(&e);
+                    return Err(self.set_aside(said.clone(), session::SessionEnd::SetAside(Some(said))));
+                }
             };
             if value.trim().eq_ignore_ascii_case(check.expect) {
                 continue;
@@ -1063,17 +1601,79 @@ impl UserSession {
             };
             return match restored {
                 Ok(()) => Ok(Some(safety::drift_message(&check).to_string())),
-                Err(e) => Err(self.set_aside(safety::restore_failed_message(&check, &e))),
+                Err(e) => {
+                    let said = safety::restore_failed_message(&check, &e);
+                    Err(self.set_aside(said.clone(), session::SessionEnd::SetAside(Some(said))))
+                }
             };
         }
         Ok(None)
     }
 
-    /// Treats the session as lost after a safety check failed. Returns `message`.
-    fn set_aside(&self, message: String) -> String {
+    /// Runs the safety check that got no answer, once the old one is in.
+    /// False while it still can't be told; a check that fails sets the
+    /// session aside.
+    async fn verify_safety(&self) -> bool {
+        if self.answered().await != Waited::Ready {
+            return false;
+        }
+        self.recheck_due.store(false, Ordering::Relaxed);
+        let _ = Box::pin(self.recheck_safety()).await;
+        !self.recheck_due.load(Ordering::Relaxed)
+    }
+
+    /// MySQL: keeps what the server lists for the statement that just ran
+    /// (`outcome`, counting `warnings`), before a ROLLBACK of Jnana's empties
+    /// it. A failed one counts none, and its error is on the list.
+    async fn keep_diagnostics(&self, outcome: &StreamOutcome, warnings: u32) {
+        let rows = if warnings > 0 {
+            self.warning_rows()
+        } else if matches!(outcome, StreamOutcome::Error(_)) {
+            match self.session_rows("SHOW WARNINGS").await {
+                Ok(rs) => diagnostics_rows(&rs),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            return;
+        };
+        *self.cleared_diagnostics.lock() = rows;
+    }
+
+    /// Treats the session as lost, ended as `end` says. Returns `message`.
+    fn set_aside(&self, message: String, end: session::SessionEnd) -> String {
         let (epoch, ()) = self.actor.current(|| ());
+        let _ = self.actor.apply(session::Input::Ending { end, epoch });
         let _ = self.actor.apply(session::Input::LinkLost { in_flight: None, epoch });
         message
+    }
+
+    /// Jnana's own end of the session, when its driver can say why it gave
+    /// the connection up.
+    fn driver_cut(&self) -> Option<session::SessionEnd> {
+        self.backend().cut_why().map(|why| session::SessionEnd::SetAside(Some(why)))
+    }
+
+    /// Set where the backend is opened or replaced.
+    pub(crate) fn goes_by(&self, way: Option<crate::ssh::TunnelWay>) {
+        *self.way.write() = way;
+    }
+
+    pub(crate) fn way(&self) -> Option<crate::ssh::TunnelWay> {
+        self.way.read().clone()
+    }
+
+    /// Whether the tunnel this session goes by has closed. Another tunnel of
+    /// the connection closing says nothing of it.
+    pub(crate) fn tunnel_closed(&self) -> bool {
+        self.way.read().as_ref().is_some_and(|w| w.is_closed())
+    }
+
+    /// The session's SSH tunnel is gone: an idle session on it is lost. One
+    /// running a statement hears from that statement.
+    pub(crate) fn lost_with_tunnel(&self) {
+        if self.tunnel_closed() && self.actor.usable() && self.snapshot().running.is_none() {
+            self.set_aside(String::new(), session::SessionEnd::TunnelClosed);
+        }
     }
 
     /// Marks the session lost when its driver gave the connection up (a call
@@ -1081,7 +1681,12 @@ impl UserSession {
     /// told of the loss, and of its transaction, with nothing sent.
     fn notice_cut(&self) {
         if self.actor.usable() && self.backend().is_cut() {
-            self.set_aside(String::new());
+            let end = if self.tunnel_closed() {
+                session::SessionEnd::TunnelClosed
+            } else {
+                self.driver_cut().unwrap_or(session::SessionEnd::Unknown)
+            };
+            self.set_aside(String::new(), end);
         }
     }
 
@@ -1122,6 +1727,7 @@ impl UserSession {
                     stream::MoreResult::Rows(rs) => (Outcome::Rows(rs), None),
                     stream::MoreResult::Affected(n) => (Outcome::Affected(n), None),
                     stream::MoreResult::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
+                    stream::MoreResult::Cancelled(e) => (Outcome::Error(e), Some(ErrorKind::Cancelled)),
                 };
                 StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0, sent: None }
             })
@@ -1141,16 +1747,18 @@ impl UserSession {
 
     /// Runs a script, delivering results as they arrive: for each statement
     /// `Started`, then `Columns` and `Rows` chunks, then `Done`. Stops at the
-    /// first error. The whole script passes the gate first.
+    /// first error. The whole script passes the gate first. `budget` is each
+    /// statement's room for long values.
     pub(crate) async fn stream_as(
         &self,
         source: gate::Source,
         script: &str,
         row_limit: usize,
+        budget: crate::ResultBudget,
         req: RunRequest,
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> Gated<()> {
-        let statements = sql::split_statements(script, self.engine());
+        let statements = sql::split_statements_in(script, self.engine(), self.server_settings());
         let approved = match self.gated_run(source, &statements, req).await {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
@@ -1164,7 +1772,7 @@ impl UserSession {
                     if tx.send(StreamEvent::Started { stmt: i, sql: stmt.clone() }).await.is_err() {
                         break;
                     }
-                    let mut sink = stream::Sink::stream(row_limit, &tx, i).reading_output();
+                    let mut sink = stream::Sink::stream(row_limit, &tx, i).reading_output().holding(budget.clone());
                     let r = RUN_STATEMENT
                         .scope(i, self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement))
                         .await;
@@ -1195,7 +1803,7 @@ impl UserSession {
     }
 
     pub(crate) async fn script_as(&self, source: gate::Source, script: &str, row_limit: usize, req: RunRequest) -> Gated<Vec<StatementResult>> {
-        let statements = sql::split_statements(script, self.engine());
+        let statements = sql::split_statements_in(script, self.engine(), self.server_settings());
         let approved = match self.gated_run(source, &statements, req).await {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
@@ -1230,7 +1838,7 @@ impl UserSession {
         row_limit: usize,
         req: RunRequest,
     ) -> Gated<Option<(Range<usize>, StatementResult)>> {
-        let Some(range) = sql::statement_at(src, cursor, self.engine()) else { return Gated::Ran(None) };
+        let Some(range) = sql::statement_at_in(src, cursor, self.engine(), self.server_settings()) else { return Gated::Ran(None) };
         let stmt = src[range.clone()].trim().to_string();
         let approved = match self.gated_run(gate::Source::Typed, std::slice::from_ref(&stmt), req).await {
             Ok(epoch) => epoch,
@@ -1248,7 +1856,7 @@ impl UserSession {
     /// of History. Oracle's `EXPLAIN PLAN` runs on the metadata lane (a
     /// `Now` job that is never shared).
     pub(crate) async fn explain(&self, sql_text: &str, analyze: bool, req: RunRequest) -> Result<Gated<Plan>> {
-        let mut stmts = sql::split_statements(sql_text, self.engine());
+        let mut stmts = sql::split_statements_in(sql_text, self.engine(), self.server_settings());
         if stmts.len() != 1 {
             anyhow::bail!("Explain needs exactly one statement, got {}.", stmts.len());
         }
@@ -1311,12 +1919,18 @@ impl UserSession {
     pub(crate) async fn close(&self, drain: Duration, label: &str) {
         let started = Instant::now();
         self.abandon_runs();
+        // What waits for a silent server (a Commit too) ends now, unsent.
+        self.abort_outstanding();
         let lock = tokio::time::timeout(drain, self.run_lock.lock()).await.ok();
+        // Its connection is going: nothing waits behind it any more.
+        self.abort_outstanding();
         if lock.is_some()
             && self.actor.usable()
             && let Some(t) = self.snapshot().txn
         {
-            let _ = self.send_end(t.id, session::TxnEnd::Rollback(RollbackCause::SessionLost), Origin::Internal).await;
+            // With an end: closing the socket below rolls back as well.
+            let rollback = self.send_end(t.id, session::TxnEnd::Rollback(RollbackCause::SessionLost), Origin::Internal);
+            let _ = tokio::time::timeout(limits::CLOSE_ROLLBACK.get(), rollback).await;
         }
         // Past the drain the sockets are closed under the run: the session
         // ends, so nothing can desync.
@@ -1342,15 +1956,175 @@ impl Drop for InUse {
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
 
+/// What became of the open transaction when its COMMIT failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitVerdict {
+    RolledBack,
+    StillOpen,
+    Unknown,
+}
+
+/// Whether `stmt` asks to commit: Jnana's own COMMIT of a transaction, or one
+/// typed (`END` on PostgreSQL). Not a statement that commits by itself.
+fn is_commit_of(stmt: &str, purpose: session::Purpose) -> bool {
+    matches!(purpose, session::Purpose::End { end: session::TxnEnd::Commit, .. })
+        || (purpose == session::Purpose::Statement
+            && sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "COMMIT" || w == "END"))
+}
+
+/// What a failed COMMIT is told as: the server's words, after what became of
+/// the changes.
+fn commit_words(engine: Engine, verdict: CommitVerdict, error: &str) -> String {
+    // Stopped by a cancel: MySQL 1317, Oracle ORA-01013, PostgreSQL 57014.
+    let stopped = error.starts_with("ERROR 1317 ")
+        || error.contains("ORA-01013")
+        || (engine == Engine::Postgres && crate::DbError::parse(engine, error).sqlstate.as_deref() == Some("57014"));
+    match verdict {
+        CommitVerdict::Unknown => format!("{}\n{error}", crate::results::COMMIT_UNSURE),
+        CommitVerdict::RolledBack if stopped => format!("{COMMIT_STOPPED}\n{error}"),
+        CommitVerdict::RolledBack if engine == Engine::MySql => format!("The commit failed; the server rolled the changes back.\n{error}"),
+        CommitVerdict::RolledBack | CommitVerdict::StillOpen => error.to_string(),
+    }
+}
+
+/// The rows of a `SHOW WARNINGS`: level, code and message.
+fn diagnostics_rows(rs: &crate::ResultSet) -> Vec<(String, String, String)> {
+    (0..rs.row_count())
+        .map(|i| {
+            let cell = |c: usize| rs.cell(i, c).unwrap_or_default().to_string();
+            (cell(0), cell(1), cell(2))
+        })
+        .collect()
+}
+
+/// Whether `outcome` is a MySQL or MariaDB parse error (1064): the server
+/// executed nothing of the statement.
+fn unparsed(engine: Engine, outcome: &StreamOutcome) -> bool {
+    matches!(outcome, StreamOutcome::Error(e)
+        if engine == Engine::MySql && crate::DbError::parse(engine, e).code.as_deref() == Some("1064"))
+}
+
+/// Said with a diagnostics statement after Jnana's ROLLBACK emptied the
+/// server's list: what the server had listed, in its own words.
+fn cleared_words(rows: &[(String, String, String)]) -> String {
+    let listed = rows.iter().map(|(level, code, message)| format!("{level} {code}: {message}")).collect::<Vec<_>>().join("\n");
+    format!("Jnana sent a ROLLBACK after the statement before this, which can empty the server’s list. Before it, the server listed:\n{listed}")
+}
+
+/// Why a session whose wait a cancel ended was lost: by whose.
+fn cancelled_end(run: Option<&Arc<crate::run::RunShared>>) -> session::SessionEnd {
+    match run.and_then(|r| r.ended_by()) {
+        Some(crate::CancelledBy::Agent(agent)) => session::SessionEnd::AgentStop(agent.to_string()),
+        Some(crate::CancelledBy::Jnana) => session::SessionEnd::JnanaStop,
+        Some(crate::CancelledBy::User) | None => session::SessionEnd::Stop,
+    }
+}
+
+/// Said after an unknown COMMIT, whose connection is closed.
+const CLOSED_AFTER_UNKNOWN: &str =
+    "The connection was closed, so nothing the server still held of it can be committed later. The next statement runs on a new one.";
+const CLOSED_AFTER_UNKNOWN_MANUAL: &str =
+    "The connection was closed, so nothing the server still held of it can be committed later. Reconnect to go on.";
+
+/// Whether `error` is MySQL or MariaDB stopping a statement: `KILL QUERY` or
+/// a time limit.
+fn stopped_statement(error: &str) -> bool {
+    error.starts_with("ERROR 1317 ") || error.starts_with("ERROR 3024 ") || error.starts_with("ERROR 1969 ")
+}
+
+/// A statement that commits by itself, stopped or failed: what came before
+/// it is saved.
+fn committed_before_words(stopped: bool) -> String {
+    let how = if stopped { "was stopped" } else { "failed" };
+    format!("The earlier changes were committed when this statement began; the statement itself {how}.")
+}
+
+/// What became of the open changes of a transaction the server, asked after
+/// an error, no longer has (or couldn't be asked about).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gone {
+    Committed,
+    /// No transaction, and nothing says whether it was saved.
+    Unsure,
+    /// The server didn't answer the question.
+    Unanswered,
+}
+
+/// A COMMIT that was stopped and rolled back.
+const COMMIT_STOPPED: &str = "The commit was stopped; the server rolled the changes back.";
+
+/// A PostgreSQL COMMIT stopped while it waited for a synchronous standby.
+const COMMITTED_UNREPLICATED: &str =
+    "Committed, but the server stopped waiting for its standby: the changes may not be replicated there.";
+
 /// How long the link check after a failed statement may take: a link that
 /// doesn't answer within it is lost.
 const PING_AFTER_FAILURE: Duration = Duration::from_secs(5);
+/// How long after MariaDB's own statement limit Jnana's timer fires.
+const MARIADB_TIMER_GRACE: Duration = Duration::from_secs(2);
+/// For a `SLEEP` that `KILL QUERY` or the time limit cut short, which MySQL
+/// answers as finished, with no error.
+const SLEEP_CANCELLED: &str = "Cancelled. The server answered as if the statement had finished, so no result is shown.";
+const SLEEP_TIMED_OUT: &str = "Stopped by the statement timeout. The server answered as if the statement had finished, so no result is shown.";
 
 /// A statement whose cancel could not reach the server: the wait was
 /// stopped and the session's connection closed. Its outcome is unknown.
 pub(crate) fn cancel_unreached_message(name: &str) -> String {
     format!(
-        "Stopped waiting: the cancel could not reach {name}, so the connection was closed. \
+        "No longer waiting: the cancel couldn’t reach {name}, so the connection was closed. \
+         The statement may or may not have run; check before you run it again."
+    )
+}
+
+/// What a statement still running past its time limit is said to be.
+enum PastLimit<'a> {
+    /// Left running: closing its connection would undo a change that was
+    /// open before it.
+    Kept,
+    /// The cancel didn't go (the reason), and is tried again.
+    Retrying(&'a str),
+    /// The server took the cancel and the statement still runs.
+    Asked,
+}
+
+impl PastLimit<'_> {
+    fn words(&self, limit: Duration) -> String {
+        let t = if limit.subsec_millis() == 0 { format!("{} s", limit.as_secs()) } else { format!("{:.1} s", limit.as_secs_f64()) };
+        let then = match self {
+            PastLimit::Kept => "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
+            // A Stop can't reach the server either: it closes at once.
+            PastLimit::Retrying(why) => format!(
+                "Jnana couldn’t stop this statement yet and is trying again ({}). Stopping it now closes the connection.",
+                why.trim_end_matches('.')
+            ),
+            PastLimit::Asked => "Jnana asked the server to stop this statement, and it is still running.".to_string(),
+        };
+        format!("The time limit of {t} has passed. {then}")
+    }
+}
+
+/// The wait for a statement ended because nothing can tell the server to
+/// stop it. `open`: a transaction was open before it; `writes`: the statement
+/// itself could write.
+fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, open: bool, writes: bool) -> String {
+    let closed = if commits {
+        "The connection was closed. Whether the COMMIT went through is unknown."
+    } else if open {
+        "The connection was closed. Changes not yet committed are undone."
+    } else if writes {
+        "The connection was closed. What this statement changed and had not committed is undone."
+    } else {
+        "The connection was closed."
+    };
+    let why = why.map(control::cannot).unwrap_or_default();
+    format!("{why} {closed}")
+}
+
+/// A statement whose break the server never answered, and the user stopped
+/// waiting. Its outcome is unknown.
+fn cancel_unanswered_message(name: &str) -> String {
+    format!(
+        "No longer waiting: {name} didn’t answer the cancel, so the connection was closed. \
          The statement may or may not have run; check before you run it again."
     )
 }

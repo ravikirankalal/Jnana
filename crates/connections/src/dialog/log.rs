@@ -1,6 +1,6 @@
 //! The steps of a connection (board `connection-form`): the last try's rows as
 //! a `StepLog`, the line above them, the footer's line while they are hidden,
-//! and how each reads in Copy details; the SSH tunnel test's steps too.
+//! and how each reads in Copy details.
 //!
 //! Not here: the component (`jnana_ui::system::StepLog`), running a connect
 //! (`super`), the words of a failure (`logic.rs`), or the fields they stand
@@ -25,7 +25,7 @@ use jnana_ui::system::{Caption, IconButton, LogStep, StatusDot, StepLog, Tone};
 use super::connection_page::Said;
 use super::style::cv;
 use super::{Attempt, ConnectionDialog, Kind, Row, RowState};
-use crate::core_api::{HopResult, Stage};
+use crate::core_api::Stage;
 
 /// From here on a step under way says when Jnana gives up on it.
 const SLOW: Duration = Duration::from_secs(5);
@@ -42,7 +42,7 @@ pub(super) fn step_line(row: &Row, engine: Engine) -> String {
     let state = match &row.state {
         None | Some(RowState::Skipped) => "not tried".to_string(),
         Some(RowState::Off) => "off, so not encrypted".to_string(),
-        Some(RowState::Running(_)) => "under way".to_string(),
+        Some(RowState::Running(_, waits)) => waits.clone().unwrap_or_else(|| "under way".to_string()),
         Some(RowState::Done { took, detail }) => {
             let words = timed("done".to_string(), *took);
             if detail.is_empty() { words } else { format!("{words}, {detail}") }
@@ -61,26 +61,6 @@ fn secure(rows: &[Row]) -> Option<&'static str> {
         Some(RowState::Done { detail, .. }) if !detail.is_empty() => Some("Encrypted"),
         _ => None,
     }
-}
-
-/// The steps of a tunnel test: every SSH host, then the forward.
-pub(super) fn tunnel_log(results: &[HopResult]) -> StepLog {
-    let mut log = StepLog::chain("route", "Steps of the tunnel");
-    for (ix, hop) in results.iter().enumerate() {
-        let label = if ix + 1 == results.len() { format!("Tunnel to {}", hop.label) } else { format!("SSH {}", hop.label) };
-        log = log.step(match &hop.error {
-            _ if hop.ok => {
-                let step = LogStep::passed(label);
-                match hop.ms {
-                    Some(ms) => step.time(Duration::from_millis(ms.max(1))),
-                    None => step,
-                }
-            }
-            Some(why) => LogStep::failed(label).detail(jnana_db::ssh_reason(why)).help(why.clone()),
-            None => LogStep::waiting(label),
-        });
-    }
-    log
 }
 
 impl ConnectionDialog {
@@ -108,12 +88,14 @@ impl ConnectionDialog {
             let step = match &row.state {
                 None | Some(RowState::Skipped) => LogStep::waiting(label),
                 Some(RowState::Off) => LogStep::left_out(label).detail("Off, so not encrypted"),
-                Some(RowState::Running(since)) => {
+                Some(RowState::Running(since, waits)) => {
                     let so_far = since.elapsed();
                     let step = LogStep::running(label).time(so_far);
-                    match row.stage.limit().filter(|_| so_far >= SLOW) {
-                        Some(limit) => step.detail(format!("nothing back yet, Jnana stops waiting at {} s", limit.as_secs())),
-                        None => step,
+                    // Queued, it is on no limit: what it waits for instead.
+                    match (waits, row.stage.limit().filter(|_| so_far >= SLOW)) {
+                        (Some(waits), _) => step.detail(waits.clone()),
+                        (None, Some(limit)) => step.detail(format!("nothing back yet, Jnana stops waiting at {} s", limit.as_secs())),
+                        (None, None) => step,
                     }
                 }
                 Some(RowState::Done { took, detail }) => {
@@ -127,11 +109,18 @@ impl ConnectionDialog {
                         step = step.time(*took);
                     }
                     if let Some(copy) = &failure {
-                        step = step.help(copy.body.clone());
+                        // A changed key: what it means, and nothing to press.
+                        let refused = matches!(row.stage, Stage::Tunnel { .. }) && self.changed_key(cx).is_some();
+                        step = step.help(if refused { crate::ssh_asks::refusal::MEANS.to_string() } else { copy.body.clone() });
                         if let Some((who, message)) = &copy.said {
                             step = step.said(*who, message.clone());
+                        } else if matches!(row.stage, Stage::Tunnel { .. })
+                            && let Some(words) = jnana_db::ssh_program_said(self.profile.id)
+                        {
+                            // A program's words are not in the error: kept apart.
+                            step = step.said("The program said", jnana_db::without_secrets(&words, &self.preview_profile(cx)));
                         }
-                        if let Some((fix, text)) = &copy.fix {
+                        if let Some((fix, text)) = copy.fix.as_ref().filter(|_| !refused) {
                             let fix = *fix;
                             step = step.fix(text.clone(), cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx)));
                         }
@@ -172,7 +161,7 @@ impl ConnectionDialog {
             Attempt::Idle => return div().into_any_element(),
             Attempt::Running { rows, test_only, started } => {
                 let doing = if *test_only { "Testing" } else { "Connecting" };
-                let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(_)))).map(|r| r.stage.label(self.profile.engine));
+                let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(..)))).map(|r| r.stage.label(self.profile.engine));
                 let said = at.map_or_else(|| doing.to_string(), |at| format!("{doing}: {at}"));
                 let so_far = started.elapsed().as_secs();
                 let head = head
@@ -209,6 +198,11 @@ impl ConnectionDialog {
             }
         };
         let steps = self.render_steps("steps", cx);
+        // A good try of a new connection has saved nothing.
+        let unsaved = (matches!(self.attempt, Attempt::Tested { .. }) && !matches!(self.kind, Kind::Edit { .. }))
+            .then(|| div().pt(cv(6.)).child(Caption::new("log-unsaved", "Nothing is saved yet: Connect saves it.")));
+        let refused = matches!(self.attempt, Attempt::Failed { .. }).then(|| self.changed_key(cx)).flatten();
+        let refused = refused.map(|key| crate::ssh_asks::refusal::changed_key_facts(&key));
         v_flex()
             .id("connection-log")
             .test_support()
@@ -221,7 +215,7 @@ impl ConnectionDialog {
             .border_color(theme.border)
             .child(head)
             // Seven steps fit; a longer way through more SSH hosts scrolls.
-            .child(div().id("log-body").flex_1().min_h_0().overflow_y_scroll().px(cv(15.)).pt(cv(4.)).children(steps))
+            .child(div().id("log-body").flex_1().min_h_0().overflow_y_scroll().px(cv(15.)).pt(cv(4.)).children(steps).children(refused).children(unsaved))
             .into_any_element()
     }
 

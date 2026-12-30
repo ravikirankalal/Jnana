@@ -13,6 +13,14 @@ use uuid::Uuid;
 
 pub use jnana_scripts::{SaveNewMode, ScriptsView, ScriptsViewEvent};
 
+/// Notes a first start, before this run writes anything in the settings
+/// folder (see [`jnana_scripts::mark_first_start`]).
+pub fn mark_first_start() {
+    if let Ok(dir) = jnana_db::Store::default_dir() {
+        jnana_scripts::mark_first_start(&dir);
+    }
+}
+
 /// Sets up scripts. Call once at startup, after `jnana_connections::init`.
 pub fn init(cx: &mut App) {
     jnana_scripts::init(cx);
@@ -53,6 +61,13 @@ pub fn folders(connection: Uuid, cx: &App) -> Vec<PathBuf> {
     Scripts::global(cx).read(cx).folders(connection).iter().map(|f| f.path().to_path_buf()).collect()
 }
 
+/// [`folders`] without any that must not be read unasked
+/// ([`Scripts::may_read`]): what ⌘K walks.
+pub fn readable_folders(connection: Uuid, cx: &App) -> Vec<PathBuf> {
+    let scripts = Scripts::global(cx).read(cx);
+    scripts.folders(connection).iter().map(|f| f.path().to_path_buf()).filter(|p| scripts.may_read(p)).collect()
+}
+
 /// Reads the connection's folders again from disk.
 pub fn refresh(connection: Uuid, cx: &mut App) {
     Scripts::global(cx).update(cx, |s, cx| s.refresh(connection, cx));
@@ -86,6 +101,11 @@ pub fn display_path(path: &Path) -> String {
 /// the file name. A file that cannot be read opens a tab that says why.
 pub fn open_file_tab(path: &Path, connection: Uuid, window: &mut Window, cx: &mut App) -> Entity<QueryTab> {
     let path = path.to_path_buf();
+    // Reading it asks for its folder where the system asks: no reason to
+    // leave the rest of that folder unread after.
+    if let Some(scripts) = Scripts::try_global(cx) {
+        scripts.update(cx, |s, cx| s.use_folder(&path, cx));
+    }
     cx.new(|cx| QueryTab::open_file(path, connection, window, cx))
 }
 

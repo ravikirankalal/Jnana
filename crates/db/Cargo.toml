@@ -16,7 +16,8 @@ sqlx.workspace = true
 # error used to drop the connection) and for error-message parsing on 20c+
 # servers. Changes are marked "jnana patch"; see vendor/oracle-rs/JNANA-PATCHES.md.
 oracle-rs = { path = "vendor/oracle-rs" }
-tokio = { workspace = true, features = ["net", "io-util"] }
+# "process": an SSH config's ProxyCommand, run once it is allowed.
+tokio = { workspace = true, features = ["net", "io-util", "process"] }
 # A session's TCP state, read without reading its data (link_probe.rs).
 libc = "0.2"
 anyhow.workspace = true
@@ -64,3 +65,6 @@ keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "
 # The in-process SSH server of the tunnel tests needs a host key; the same
 # rand russh already builds.
 rand = { version = "0.10", features = ["thread_rng"] }
+# The data type check reads back what export writes (tests/types_live.rs). A
+# dev-only cycle: jnana-query itself depends on this crate.
+jnana-query = { path = "../query" }

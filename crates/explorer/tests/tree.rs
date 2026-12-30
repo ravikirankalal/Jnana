@@ -331,7 +331,7 @@ fn the_context_menu_offers_a_query_on_the_table_and_quotes_its_name(cx: &mut Tes
     let tree = boot(cx, Engine::Postgres, vec![table("public", "Order Items"), table("public", "orders")]);
     let row = tree.row(cx, "Order Items");
     tree.act(cx, |window, cx| window.right_click(row, cx));
-    for label in ["Preview rows", "Table details", "New query on Order Items", "Copy name", "Copy qualified name"] {
+    for label in ["Show rows","Table details", "New query on Order Items", "Copy name", "Copy qualified name"] {
         assert!(tree.shows_label(cx, label), "the menu has {label:?}");
     }
     tree.click_label(cx, "New query on Order Items");
@@ -347,13 +347,33 @@ fn the_context_menu_offers_a_query_on_the_table_and_quotes_its_name(cx: &mut Tes
     assert_eq!(tree.clipboard(cx).as_deref(), Some(r#"public."Order Items""#));
 }
 
+/// ⇧F10 opens the selected row's menu, the arrows reach its first entry, and
+/// Esc gives the keyboard back to the tree.
+#[gpui_kit::test]
+fn shift_f10_opens_the_selected_rows_menu(cx: &mut TestAppContext) {
+    let tree = boot(cx, Engine::Postgres, shop());
+    tree.select(cx, "orders");
+    tree.press(cx, "shift-f10");
+    assert!(tree.shows_label(cx, "Show schema"), "the row's own menu");
+    tree.press(cx, "escape");
+    assert!(!tree.shows_label(cx, "Show schema"));
+    tree.press(cx, "secondary-shift-c");
+    assert_eq!(tree.clipboard(cx).as_deref(), Some("public.orders"), "the tree has the keyboard again");
+
+    tree.intents.borrow_mut().clear();
+    tree.press(cx, "shift-f10");
+    tree.press(cx, "down");
+    tree.press(cx, "enter");
+    assert!(tree.intents.borrow().iter().any(|i| matches!(i, Intent::OpenTable { name, .. } if name.as_ref() == "orders")), "Show rows, the first entry");
+}
+
 #[gpui_kit::test]
 fn the_context_menu_opens_a_tables_schema(cx: &mut TestAppContext) {
     let tree = boot(cx, Engine::Postgres, shop());
     let row = tree.row(cx, "orders");
     tree.act(cx, |window, cx| window.right_click(row, cx));
     tree.intents.borrow_mut().clear();
-    tree.click_label(cx, "Open schema");
+    tree.click_label(cx, "Show schema");
     let asked = tree.intents.borrow().iter().any(
         |i| matches!(i, Intent::OpenSchema { connection, schema, name } if *connection == tree.id && schema.as_ref() == "public" && name.as_ref() == "orders"),
     );

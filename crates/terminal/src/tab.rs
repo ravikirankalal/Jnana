@@ -55,7 +55,7 @@ mod launch;
 mod outcome;
 mod registry;
 mod rules;
-pub use rules::no_terminator_text;
+pub use rules::{NOT_CONNECTED_STARTS, no_terminator_text};
 pub(crate) use rules::{CONFIRM_CANCEL, CONFIRM_RUN};
 use rules::*;
 mod run;
@@ -232,12 +232,16 @@ enum Flow {
     /// Stop: an error under WHENEVER SQLERROR / ON_ERROR_STOP, a
     /// confirmation, a refusal, `\q`.
     Stop,
+    /// Stop: a program's `CREATE` failed, so what came with it isn't sent.
+    NotSent,
 }
 
 struct Running {
     block: u64,
     handle: Option<RunHandle>,
     cancelling: bool,
+    /// The user was the first to ask for that: said as their cancel.
+    by_user: bool,
     /// A statement's outcome is unknown (the link dropped, or a stop gave
     /// up waiting): never told as cancelled, which says it didn't happen.
     unknown: bool,
@@ -274,6 +278,9 @@ struct Running {
     /// Run 9: how long the app held the agent's call before it came here,
     /// and why ("to close Preferences"): part of what the user waited.
     held: Option<(Duration, SharedString)>,
+    /// The statement's time limit passed and it was left running: the words
+    /// for that, as said in the block.
+    past_limit: Option<Arc<str>>,
     _task: Task<()>,
     /// macOS: no App Nap while a statement runs, so the result is shown
     /// the moment it arrives, also with Jnana in the background.
@@ -559,10 +566,10 @@ pub struct TerminalTab {
     simulated: Option<Simulated>,
     /// Headless tests: the prompt reads as in a transaction with one write
     /// (a simulated run has no session to ask).
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     simulated_txn_open: bool,
     /// Headless tests: the time left before the automatic rollback.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     simulated_rollback_in: Option<Duration>,
     /// Headless tests: what `link_state` answers, ahead of `simulated`.
     #[cfg(feature = "test-support")]
@@ -771,9 +778,9 @@ impl TerminalTab {
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             simulated_txn_open: false,
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             simulated_rollback_in: None,
             #[cfg(feature = "test-support")]
             forced_link: None,
@@ -859,6 +866,17 @@ impl TerminalTab {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// What the running statement's block says since its time limit passed
+    /// with the statement left running, if it did.
+    pub fn past_limit(&self) -> Option<Arc<str>> {
+        self.running.as_ref().and_then(|r| r.past_limit.clone())
+    }
+
+    /// How long the running statement has run.
+    pub fn run_age(&self) -> Option<std::time::Duration> {
+        self.running.as_ref().map(|r| r.started.elapsed())
     }
 
     /// Whether the running block's statement has been handed to the server:
@@ -975,6 +993,7 @@ impl TerminalTab {
     /// asks for it and stays held: the connection connecting releases it
     /// (`release_hold`), and its own connection opens then.
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        ConnectionRegistry::global(cx).read(cx).send_again(self.connection);
         if self.held_for_password(cx) {
             self.open_on_release = true;
             cx.emit(TerminalEvent::EnterPassword { connection: self.connection });
@@ -1183,14 +1202,14 @@ impl TerminalTab {
     /// Headless tests: the next blocks start as in an open transaction
     /// (one write), so a COMMIT or ROLLBACK after a write joins it, and an
     /// agent waiting on it gets the Commit bar.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_txn_open(&mut self, open: bool) {
         self.simulated_txn_open = open;
     }
 
     /// Headless tests: the time left before the automatic rollback, which a
     /// simulated transaction has no session to say.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_rollback_in(&mut self, left: Option<Duration>) {
         self.simulated_rollback_in = left;
     }
@@ -1198,11 +1217,15 @@ impl TerminalTab {
     /// Time left before the open transaction rolls back by itself; `None`
     /// with none open or Auto-rollback off.
     pub(crate) fn rollback_in(&self) -> Option<Duration> {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if self.simulated_rollback_in.is_some() {
             return self.simulated_rollback_in;
         }
-        self.session().and_then(|s| s.auto_rollback_in())
+        // Not while its COMMIT or ROLLBACK is on the way.
+        if self.running.is_some() && self.end_by_bar.is_some() {
+            return None;
+        }
+        self.session().filter(|s| !s.is_committing()).and_then(|s| s.auto_rollback_in())
     }
 
     /// The transaction at the prompt as the transaction line reads it: a
@@ -1217,9 +1240,9 @@ impl TerminalTab {
     /// Whether a headless test stands in an open transaction (never in
     /// the app).
     fn simulated_txn(&self) -> bool {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         return self.simulated_txn_open;
-        #[cfg(not(feature = "test-support"))]
+        #[cfg(not(any(test, feature = "test-support")))]
         false
     }
 }

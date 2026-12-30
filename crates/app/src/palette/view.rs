@@ -135,6 +135,11 @@ fn row_mark(part: &str, icon: AppIcon, tab: Option<TabKind>, front: bool, slot: 
 
 type TableKey = (Uuid, SharedString, SharedString);
 
+/// The recent queries the last opening read, for the next one's first frame.
+struct LastRecent(Vec<RecentQuery>);
+
+impl gpui_kit::Global for LastRecent {}
+
 pub struct PaletteView {
     workspace: WeakEntity<Workspace>,
     input: Entity<InputState>,
@@ -179,6 +184,7 @@ pub struct PaletteView {
     jnana_reads: bool,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
+    _recent_task: Option<Task<()>>,
     /// Highlights this frame may still make (`sql_hl` keeps them); the
     /// rest show plain until a later frame.
     hl: sql_hl::Budget,
@@ -200,6 +206,10 @@ pub struct PaletteView {
     for_terminal: bool,
     /// Opened over a tab with no Table details: no row offers them.
     details_off: bool,
+    /// Connections: what is typed reads as this address ([`Row::Address`]).
+    address: Option<jnana_connections::Address>,
+    /// Connections: it is written as an address that can't be read.
+    unreadable: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -216,10 +226,10 @@ impl PaletteView {
         let memory = memory::memory(cx);
         let now = memory::now_secs();
         let commands = Rc::new(commands);
-        // One indexed read per query, a few hundred at most: fast enough to
-        // have the Recent view whole on the first frame.
+        // The first frame has what the last opening read; History is read
+        // again in the background.
         let history = sources::history(cx);
-        let queries = history.as_deref().map(|h| sources::recent_queries(h, sources::QUERIES)).unwrap_or_default();
+        let queries = cx.try_global::<LastRecent>().map(|last| last.0.clone()).unwrap_or_default();
         let mut items = sources::gather(&open, &commands, &queries, &sources::Spots::new(), &memory, now, cx);
         sources::front_only(&mut items, open.active);
         let tabs = open.connections.iter().flat_map(|c| c.tabs.iter()).map(|t| (t.entity_id(), t.clone())).collect();
@@ -253,6 +263,8 @@ impl PaletteView {
                     this.input.read(cx).focus_handle(cx).is_focused(window)
                         && this.chip().is_some()
                         && this.selectable.is_empty()
+                        // An address that can't be read is being mended.
+                        && !this.unreadable
                         && !this.input.read(cx).value().is_empty()
                         && this.input.read(cx).selected_range().is_empty()
                 };
@@ -314,6 +326,12 @@ impl PaletteView {
                 this.rebuild_items(cx);
             });
         });
+        let recent_task = history.clone().map(|history| {
+            cx.spawn(async move |this, cx| {
+                let found = cx.background_spawn(async move { sources::recent_queries(&history, sources::QUERIES) }).await;
+                _ = this.update(cx, |this, cx| this.take_recent(found, cx));
+            })
+        });
         let mut this = Self {
             workspace,
             input,
@@ -343,6 +361,7 @@ impl PaletteView {
             jnana_reads: false,
             text_task: None,
             _files_task: Some(files_task),
+            _recent_task: recent_task,
             hl: sql_hl::Budget::default(),
             text_hl: RefCell::default(),
             preview_scroll: ScrollHandle::new(),
@@ -352,6 +371,8 @@ impl PaletteView {
             scanning: false,
             for_terminal: false,
             details_off: false,
+            address: None,
+            unreadable: false,
             _subscriptions: subscriptions,
         };
         this.rebuild_rows(None, cx);
@@ -431,6 +452,20 @@ impl PaletteView {
     // State
     // ------------------------------------------------------------------
 
+    /// The recent queries, read: a row the user moved to stays selected.
+    fn take_recent(&mut self, found: Vec<RecentQuery>, cx: &mut Context<Self>) {
+        let untouched = self.selected == index::first_pick(&self.items, &self.rows, &self.selectable);
+        cx.set_global(LastRecent(found.clone()));
+        self.queries = found;
+        self.searched.clear();
+        self.rebuild_items(cx);
+        if untouched {
+            self.rebuild_rows(None, cx);
+        }
+        self.read_spots(cx);
+        self.search_history(cx);
+    }
+
     /// Everything again (a catalog arrived, the files were found), keeping
     /// the selected item selected.
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
@@ -488,6 +523,7 @@ impl PaletteView {
         let live = index::Live { scanning, folders, pin: self.pin.take(), jnana_reads: self.jnana_reads };
         let before = self.selected_item().map(|i| i.key.clone());
         self.rows = index::rows_with(&self.items, self.scope, &query, &self.memory, self.now, front, &live);
+        self.read_address(&query);
         self.selectable = index::selectable(&self.rows);
         self.selected = keep
             .and_then(|key| {
@@ -497,6 +533,9 @@ impl PaletteView {
                 })
             })
             .unwrap_or_else(|| {
+                if self.address.is_some() {
+                    return 0;
+                }
                 let pick = index::first_pick(&self.items, &self.rows, &self.selectable);
                 if query.trim().is_empty() { pick } else { index::connection_over_new(&self.items, &self.rows, &self.selectable, pick) }
             });
@@ -527,8 +566,26 @@ impl PaletteView {
             None if self.scope == Scope::Help => self.scope = Scope::All,
             None => {}
         }
+        self.sync_mask(window, cx);
         self.rebuild_rows(None, cx);
         self.search_history(cx);
+    }
+
+    /// Whether the box holds what may be a password: in Connections, where
+    /// an address is read, as the first page's field masks it.
+    fn hides_text(&self, cx: &App) -> bool {
+        self.scope == Scope::Connections && jnana_connections::hides_typed(&self.input.read(cx).value())
+    }
+
+    fn sync_mask(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let hide = self.hides_text(cx);
+        self.input.update(cx, |input, cx| input.set_masked(hide, window, cx));
+    }
+
+    /// The typed text as the debug snapshot says it.
+    #[cfg(debug_assertions)]
+    fn query_shown(&self, cx: &App) -> String {
+        if self.hides_text(cx) { "••••".into() } else { self.query(cx) }
     }
 
     /// Searches History for the typed text (All and Recent queries), so
@@ -566,6 +623,7 @@ impl PaletteView {
         }
         self.sync_placeholder(window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.sync_mask(window, cx);
         self.rebuild_rows(None, cx);
     }
 
@@ -805,7 +863,26 @@ impl PaletteView {
             self.set_scope(scope, window, cx);
             return;
         }
+        if matches!(self.selected_row(), Some(Row::Address { .. })) {
+            if action == RowAction::Primary {
+                self.open_address(true, window, cx);
+            }
+            return;
+        }
         let Some(item) = self.selected_item().cloned() else { return };
+        // "New connection…" keeps what was typed.
+        if item.key == index::NEW_CONNECTION && self.address.is_some() {
+            self.open_address(false, window, cx);
+            return;
+        }
+        // Its SSH tunnel asks something: ↵ is its Answer… or Look at it….
+        if action == RowAction::Primary
+            && let Some(waiting) = self.ssh_wait(&item, cx)
+        {
+            window.close_dialog(cx);
+            jnana_connections::answer_ssh_wait(waiting.id, window, cx);
+            return;
+        }
         // ↵ (or a click) runs the row's default: Enter password… for a
         // connection without a password that works.
         let action = if action == RowAction::Primary { actions::default_action(&item) } else { action };
@@ -956,10 +1033,15 @@ impl PaletteView {
         let empty_state = index::is_empty_state(&self.rows);
         let entries = self.selected_item().map(|i| self.actions_of(i)).unwrap_or_default();
         let new_conn = matches!(self.selected_row(), Some(Row::NewConn { .. }));
+        let address = matches!(self.selected_row(), Some(Row::Address { .. }));
         let primary: Option<SharedString> = if help {
             Some("Use prefix".into())
+        } else if address {
+            Some("Connect".into())
         } else if empty_state || new_conn {
             self.selected_item().map(|i| SharedString::from(i.label.trim_end_matches('…').to_string()))
+        } else if let Some(waiting) = self.selected_item().and_then(|i| self.ssh_wait(i, cx)) {
+            Some(jnana_connections::ssh_button_words(&waiting).into())
         } else {
             entries.first().map(|e| e.short.map(SharedString::from).unwrap_or_else(|| e.label.clone()))
         };
@@ -1011,7 +1093,7 @@ impl PaletteView {
                                 .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::Secondary, window, cx))),
                         )
                     })
-                    .when(primary.is_some() && !help && !empty_state, |this| {
+                    .when(primary.is_some() && !help && !empty_state && !address, |this| {
                         this.child(div().mx(rems(0.2667)).h(rems(1.0667)).border_l_1().border_color(theme.border)).child(
                             Button::new("palette-actions")
                                 .ghost()

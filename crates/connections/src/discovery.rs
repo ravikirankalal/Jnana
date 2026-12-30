@@ -8,10 +8,11 @@
 //! user asked to forget. The first launch scans by itself; later runs start
 //! only from Scan again.
 //!
-//! The user's rule: Jnana signs in by itself only to a database whose
-//! connection ends on this computer ([`ends_on_this_computer`], the one
-//! gate). Any other waits, untried, until the user asks (Connect, Enter
-//! password…, Try again, saving a password in Edit).
+//! The user's rules: by itself Jnana contacts only databases on this
+//! computer; any other waits, its row silent, until the user asks (Connect,
+//! Check again, opening it). A sign-in by itself happens once per server and
+//! user, kept over restarts, until the connection is changed or the user
+//! asks ([`Discovery::claim_sign_in`], then `found::may_sign_in`).
 //!
 //! Not here: the page that shows what was found (`crate::start_view`).
 
@@ -31,17 +32,24 @@ use crate::profiles::{ProfileEvent, ProfileStore};
 pub use jnana_db::found::SignIn;
 pub use jnana_db::found::reach::Reach;
 
-/// Whether `host` is this computer.
-pub fn is_local(host: &str) -> bool {
-    matches!(host.trim().to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal")
+pub use jnana_db::found::{ends_here, is_local};
+
+/// The server and user `p` signs in as, one spelling for this computer.
+fn account_of(p: &ConnectionProfile) -> String {
+    let (host, port) = p.reach_target().unwrap_or_else(|| (p.host.clone(), p.port));
+    let host = if is_local(&host) { "localhost".to_string() } else { host.to_ascii_lowercase() };
+    one_field(&format!("{:?}|{host}|{port}|{}", p.engine, p.user))
 }
 
-/// Whether opening `p` reaches no other computer: a local host (or a local
-/// socket path) and no SSH tunnel. A TNS alias is judged by the address it
-/// resolves to, never by the host saved beside it; one that doesn't resolve
-/// is not this computer.
-fn ends_on_this_computer(p: &ConnectionProfile) -> bool {
-    p.ssh.is_none() && p.reach_target().is_some_and(|(host, _)| is_local(&host) || host.starts_with('/'))
+/// What of `p` makes it another connection to try once more. Never the
+/// password itself, only whether there is one.
+fn mark_of(p: &ConnectionProfile) -> String {
+    one_field(&format!("{}|{}|{:?}|{}", p.host, p.database, p.tls_mode, !p.password.is_empty()))
+}
+
+/// Fit for one field of a line of the state file.
+fn one_field(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// How many sign-in tries run at once.
@@ -55,6 +63,10 @@ const TURN_EVENTS: usize = 32;
 const TURN_FEWEST: usize = 8;
 const TURN_TIME: Duration = Duration::from_millis(4);
 const TURN_PAUSE: Duration = Duration::from_millis(2);
+/// The longest a scan's finds wait to be saved and announced; a place's end
+/// writes them sooner. Writing and drawing each one alone took most of the
+/// time with hundreds.
+const BATCH: Duration = Duration::from_secs(1);
 
 /// What [`Discovery`] announces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +106,8 @@ pub struct PlaceStatus {
     pub note: Option<String>,
     /// Where it reads (the first is the usual one), for Where Jnana looks.
     pub paths: Vec<PathBuf>,
+    /// It was not read to its end in its time.
+    pub timed_out: bool,
 }
 
 /// The scan's progress, for the start view, the palette and the status bar.
@@ -159,15 +173,30 @@ pub struct Discovery {
     /// scan starts by itself).
     dir: Option<PathBuf>,
     scan: Option<Task<()>>,
+    /// The timer of the finds not yet saved and announced ([`BATCH`]).
+    batch: Option<Task<()>>,
+    brought_unsaved: bool,
     queue: VecDeque<Uuid>,
     trying: HashMap<Uuid, Task<()>>,
     /// Tests: sign-in tries wait in the queue.
     hold: bool,
+    /// The tries by itself already made, kept over restarts: the account,
+    /// the connection tried and its [`mark_of`] then.
+    tried: HashMap<String, (Uuid, String)>,
+    /// The accounts tried since the running (or last) scan began.
+    claimed: HashSet<String>,
+    /// Queued tries the user asked for: no further gate.
+    asked: HashSet<Uuid>,
+    /// Found with no password while a scan runs: tried when it ends, so a
+    /// password another place has comes first.
+    later: Vec<Uuid>,
     /// Whether each saved connection's server answers (phase 11f), from
     /// the check at launch, Scan again or Check again; never on a timer.
     reach: HashMap<Uuid, Reach>,
     /// When the last check ran, and whether it was the launch's.
     checked_at: Option<(SystemTime, bool)>,
+    /// When each connection was last knocked on.
+    knocked: HashMap<Uuid, SystemTime>,
     /// Checks running (one per launch, Check again, or batch of new rows).
     checking: usize,
     _profiles: gpui_kit::Subscription,
@@ -205,9 +234,16 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             scan: None,
             queue: VecDeque::new(),
             trying: HashMap::new(),
+            batch: None,
+            brought_unsaved: false,
             hold: false,
+            tried: state.tried.clone(),
+            claimed: HashSet::new(),
+            asked: HashSet::new(),
+            later: Vec::new(),
             reach: HashMap::new(),
             checked_at: None,
+            knocked: HashMap::new(),
             checking: 0,
             _profiles: cx.subscribe(&profiles, |this: &mut Discovery, _, e: &ProfileEvent, cx| {
                 if *e == ProfileEvent::Changed {
@@ -230,6 +266,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
                     p.state = PlaceState::Done;
                     p.found = *found;
                     p.note = note.clone().filter(|n| !n.is_empty());
+                    p.timed_out = state.timed_out.contains(id);
                 }
             }
             this.progress.done = this.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
@@ -237,6 +274,15 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             this.progress.finished_at = state.finished_at;
         }
         this.show_dbeaver_workspace();
+        // Quitting mid-scan loses nothing already found.
+        cx.on_app_quit(|this, cx| {
+            ProfileStore::global(cx).update(cx, |s, _| s.save_waiting_now());
+            if this.brought_unsaved {
+                this.save_state();
+            }
+            async {}
+        })
+        .detach();
         this
     });
     cx.set_global(GlobalDiscovery(entity.clone()));
@@ -248,8 +294,8 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
         if live && !this.scanned_once && !unread {
             this.scan_again(cx);
         } else if live {
-            // Every launch knocks once on each saved server.
-            this.check(true, cx);
+            // Every launch knocks once on each saved server of this computer.
+            this.check(true, false, cx);
         }
     });
     entity
@@ -351,7 +397,12 @@ impl Discovery {
     /// per key; kept across launches).
     pub fn mark_brought(&mut self, key: String) {
         if self.brought.insert(key) {
-            self.save_state();
+            // A scan marks hundreds: written with its batch.
+            if self.progress.running && self.scan.is_some() {
+                self.brought_unsaved = true;
+            } else {
+                self.save_state();
+            }
         }
     }
 
@@ -374,11 +425,12 @@ impl Discovery {
     pub fn scan_again(&mut self, cx: &mut Context<Self>) {
         // QA 2: JNANA_NO_DISCOVERY means never read this computer, Scan
         // again included (the Start view says it is off).
-        if self.progress.running || scanning_off() {
+        if self.progress.running || scanning_off() || !may_contact(cx) {
             return;
         }
         let launch = self.checked_at.is_none();
-        self.check(launch, cx);
+        self.check(launch, false, cx);
+        self.claimed.clear();
         let opts = self.options();
         self.progress = Progress {
             running: true,
@@ -426,22 +478,46 @@ impl Discovery {
         store.update(cx, |s, _| s.hold_saves());
         let started = Instant::now();
         let (mut event, mut applied, mut finished) = (Some(first), 0, false);
+        let mut place_ended = false;
         while let Some(now) = event.take() {
             if matches!(now, ScanEvent::Finished) {
                 finished = true;
                 break;
             }
+            place_ended |= matches!(now, ScanEvent::PlaceDone { .. });
             self.take_in(now, cx);
             applied += 1;
             if applied < TURN_EVENTS && (applied < TURN_FEWEST || started.elapsed() < TURN_TIME) {
                 event = next();
             }
         }
-        store.update(cx, |s, cx| s.release_saves(cx));
-        cx.emit(DiscoveryEvent::Changed);
-        cx.notify();
+        let waiting = store.update(cx, |s, _| s.keep_saves());
         if finished {
             self.apply(ScanEvent::Finished, cx);
+        } else if !waiting || place_ended {
+            self.flush(cx);
+        } else if self.batch.is_none() {
+            // Nothing is announced or drawn until then.
+            self.batch = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BATCH).await;
+                _ = this.update(cx, |this, cx| this.flush(cx));
+            }));
+        }
+    }
+
+    /// Saves and announces what a scan has found since the last time.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.write_batch(cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    fn write_batch(&mut self, cx: &mut Context<Self>) {
+        self.batch = None;
+        ProfileStore::global(cx).update(cx, |s, cx| s.release_saves(cx));
+        // After the profiles they speak of.
+        if std::mem::take(&mut self.brought_unsaved) {
+            self.save_state();
         }
     }
 
@@ -464,9 +540,22 @@ impl Discovery {
     }
 
     /// Check again: knocks on every saved connection's server once (a
-    /// plain network connection, 2 s at most, never a sign-in).
+    /// plain network connection, 2 s at most, never a sign-in), those of
+    /// other computers too.
     pub fn check_again(&mut self, cx: &mut Context<Self>) {
-        self.check(false, cx);
+        self.check(false, true, cx);
+    }
+
+    /// Knocks on one connection's server alone. The time of the last check of
+    /// them all ([`Self::checked_at`]) stays.
+    pub fn check_one(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let profile = ProfileStore::global(cx).read(cx).profile(id).cloned();
+        self.knock(profile.into_iter().collect(), true, cx);
+    }
+
+    /// When connection `id`'s server was last knocked on since Jnana started.
+    pub fn knocked_at(&self, id: Uuid) -> Option<SystemTime> {
+        self.knocked.get(&id).copied()
     }
 
     /// Notes what a connect found out: its server answers, or not.
@@ -479,9 +568,9 @@ impl Discovery {
         cx.notify();
     }
 
-    fn check(&mut self, launch: bool, cx: &mut Context<Self>) {
+    fn check(&mut self, launch: bool, asked: bool, cx: &mut Context<Self>) {
         let profiles: Vec<jnana_db::ConnectionProfile> = ProfileStore::global(cx).read(cx).profiles().to_vec();
-        self.check_these(profiles, launch, cx);
+        self.check_these(profiles, launch, asked, cx);
     }
 
     /// Checks the rows no check has covered yet: found by a scan that just
@@ -500,29 +589,62 @@ impl Discovery {
             .collect();
         // The first check of this run counts as the launch's.
         let launch = self.checked_at.is_none();
-        self.check_these(profiles, launch, cx);
+        self.check_these(profiles, launch, false, cx);
     }
 
     fn is_live(&self) -> bool {
         self.dir.is_some() && std::env::var_os("JNANA_NO_DISCOVERY").is_none()
     }
 
-    fn check_these(&mut self, profiles: Vec<jnana_db::ConnectionProfile>, launch: bool, cx: &mut Context<Self>) {
+    /// `asked`: the user clicked. Otherwise only servers of this computer are
+    /// contacted, and the rows of the others stay silent.
+    fn check_these(&mut self, mut profiles: Vec<jnana_db::ConnectionProfile>, launch: bool, asked: bool, cx: &mut Context<Self>) {
+        if profiles.is_empty() {
+            return;
+        }
+        // "Checked at": the launch's, then what the user asked for. A later
+        // check of a few rows says nothing about the others.
+        if asked || self.checked_at.is_none() {
+            self.checked_at = Some((SystemTime::now(), launch));
+        }
+        if !asked {
+            // A socket is never dialled; its row says so.
+            profiles.retain(|p| ends_here(p) || (p.ssh.is_none() && p.host.trim().starts_with('/')));
+        }
+        self.knock(profiles, asked, cx);
+    }
+
+    fn knock(&mut self, profiles: Vec<jnana_db::ConnectionProfile>, asked: bool, cx: &mut Context<Self>) {
         if profiles.is_empty() {
             return;
         }
         for p in &profiles {
             self.reach.insert(p.id, Reach::Checking);
+            self.knocked.insert(p.id, SystemTime::now());
         }
-        self.checked_at = Some((SystemTime::now(), launch));
+        if !may_contact(cx) {
+            cx.emit(DiscoveryEvent::Reach);
+            cx.notify();
+            return;
+        }
         self.checking += 1;
-        let task = jnana_ui::on_tokio(&(), async move { found::reach::check_all(&profiles).await });
+        let task = jnana_ui::on_tokio(&(), async move {
+            if asked {
+                found::reach::check_all(&profiles).await
+            } else {
+                found::reach::check_by_itself(&profiles).await
+            }
+        });
         cx.spawn(async move |this, cx| {
             let results = task.await;
             _ = this.update(cx, |this, cx| {
                 this.checking = this.checking.saturating_sub(1);
+                let results: Vec<(Uuid, Option<Reach>)> = results;
                 for (id, reach) in results {
-                    this.reach.insert(id, reach);
+                    match reach {
+                        Some(reach) => this.reach.insert(id, reach),
+                        None => this.reach.remove(&id),
+                    };
                 }
                 this.ports_from_reach(cx);
                 cx.emit(DiscoveryEvent::Reach);
@@ -565,6 +687,9 @@ impl Discovery {
             return;
         }
         self.scan = None; // dropping the receiver stops the scanner
+        for id in std::mem::take(&mut self.later) {
+            self.fresh.remove(&id);
+        }
         for place in &mut self.progress.places {
             if matches!(place.state, PlaceState::Waiting | PlaceState::Looking) {
                 place.state = PlaceState::Stopped;
@@ -582,6 +707,8 @@ impl Discovery {
         self.forgotten.insert(key);
         self.save_state();
         self.queue.retain(|q| *q != id);
+        self.later.retain(|q| *q != id);
+        self.asked.remove(&id);
         self.trying.remove(&id);
         self.sign_ins.remove(&id);
         self.fresh.remove(&id);
@@ -601,9 +728,12 @@ impl Discovery {
     /// Tries signing in to profile `id` again (Try again on a refused or
     /// unreachable one). Nothing while a try for it runs.
     pub fn try_again(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if ProfileStore::global(cx).read(cx).profile(id).is_none() {
-            return;
-        }
+        let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+        jnana_db::send_again(&p);
+        self.asked.insert(id);
+        self.later.retain(|q| *q != id);
+        self.tried.insert(account_of(&p), (id, mark_of(&p)));
+        self.save_state();
         self.try_sign_in(id, cx);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
@@ -618,6 +748,7 @@ impl Discovery {
         self.progress.total = self.progress.places.len();
         self.seen.clear();
         self.arrived.clear();
+        self.claimed.clear();
         self.scans += 1;
         self.scan = None;
         cx.emit(DiscoveryEvent::Changed);
@@ -654,6 +785,11 @@ impl Discovery {
                 }
             }
             ScanEvent::Found(candidate) => self.import(candidate, cx),
+            ScanEvent::PlaceTimedOut { place } => {
+                if let Some(p) = self.place_mut(place) {
+                    p.timed_out = true;
+                }
+            }
             ScanEvent::PlaceDone { place, found, note } => {
                 let dbeaver = place == "dbeaver";
                 if dbeaver {
@@ -690,7 +826,12 @@ impl Discovery {
         self.progress.now = None;
         self.progress.finished_at = Some(SystemTime::now());
         self.scanned_once = true;
+        self.write_batch(cx);
         self.save_state();
+        for id in std::mem::take(&mut self.later) {
+            self.fresh.remove(&id);
+            self.try_by_itself(id, cx);
+        }
         // The rows this scan found get their reach check (QA: a fresh
         // config with its servers stopped said nothing about them).
         self.check_unchecked(cx);
@@ -700,7 +841,8 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Saves `candidate` to the profile store at once: a new found profile,
+    /// Puts `candidate` in the profile store (written with its batch,
+    /// [`BATCH`]): a new found profile,
     /// or its places merged into the saved profile with the same target
     /// (phase 15, decision 15: `same_target`, so an edited host still
     /// matches). A profile the user made keeps its settings; the place, its
@@ -714,7 +856,7 @@ impl Discovery {
             self.progress.found += 1;
         }
         let store = ProfileStore::global(cx);
-        let existing = store.read(cx).profiles().iter().find(|p| found::same_target(p, &candidate.profile)).cloned();
+        let existing = store.read(cx).first_with_target(&candidate.profile).cloned();
         let id = match existing {
             // The user's own: "Already saved · also in SQL Developer".
             Some(mut p) if p.origin.is_none() => {
@@ -774,15 +916,69 @@ impl Discovery {
     }
 
     /// A sign-in Jnana starts on its own (a found connection, one a scan
-    /// found a password for, the once-a-run try with none): only where the
-    /// connection ends on this computer. Every such try goes through here.
+    /// found a password for, one with none at launch). Every such try goes
+    /// through here.
     fn try_by_itself(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let here = ProfileStore::global(cx).read(cx).profile(id).is_some_and(ends_on_this_computer);
-        if !here {
+        let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+        if self.progress.running && p.password.is_empty() && ends_here(&p) {
+            if !self.later.contains(&id) {
+                self.later.push(id);
+            }
+            self.fresh.insert(id);
             return;
         }
+        if !self.claim_sign_in(&p) {
+            return;
+        }
+        self.later.retain(|q| *q != id);
         self.fresh.insert(id);
         self.try_sign_in(id, cx);
+    }
+
+    /// Takes the one try by itself for `p`'s account, or says there is none
+    /// to take: another computer, Production, Oracle with no password, or
+    /// tried before and not changed since. Who takes it still asks
+    /// `found::may_sign_in_now` and gives it back
+    /// ([`Self::release_sign_in`]) when that says no.
+    pub fn claim_sign_in(&mut self, p: &ConnectionProfile) -> bool {
+        let production = p.environment == Some(jnana_db::Environment::Production);
+        let oracle_blank = p.engine == jnana_db::Engine::Oracle && p.password.is_empty();
+        if !ends_here(p) || production || oracle_blank {
+            return false;
+        }
+        let account = account_of(p);
+        if self.claimed.contains(&account) {
+            return false;
+        }
+        match self.tried.get(&account) {
+            Some((who, mark)) => {
+                if *who != p.id || *mark == mark_of(p) {
+                    return false;
+                }
+            }
+            // Tried by a version that kept no record: once is enough, unless
+            // a password has come since.
+            None => {
+                let before = p.origin.as_ref().and_then(|o| o.last_sign_in.as_ref()).map(|(kind, _)| *kind);
+                if before.is_some_and(|kind| kind != found::SignInKind::NoPassword || p.password.is_empty()) {
+                    self.tried.insert(account, (p.id, mark_of(p)));
+                    self.save_state();
+                    return false;
+                }
+            }
+        }
+        self.claimed.insert(account.clone());
+        self.tried.insert(account, (p.id, mark_of(p)));
+        self.save_state();
+        true
+    }
+
+    /// Nothing was contacted for a claimed try: it can be taken again.
+    pub fn release_sign_in(&mut self, p: &ConnectionProfile) {
+        let account = account_of(p);
+        self.claimed.remove(&account);
+        self.tried.remove(&account);
+        self.save_state();
     }
 
     /// Phase 15e: a scan or import ends with the automatic merge pass (15b).
@@ -803,23 +999,46 @@ impl Discovery {
     }
 
     fn pump(&mut self, cx: &mut Context<Self>) {
-        while !self.hold && self.trying.len() < SIGN_IN_AT_ONCE {
+        while !self.hold && may_contact(cx) && self.trying.len() < SIGN_IN_AT_ONCE {
             let Some(id) = self.queue.pop_front() else { return };
             let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { continue };
             // Tried with no password at all, on a connection that asks each
             // time (found with none, QA #3).
             let tried_without = profile.password.is_empty() && profile.password_source == jnana_db::PasswordSource::AskEachTime;
+            let asked = self.asked.remove(&id);
+            let tried = profile.clone();
             let task = cx.spawn(async move |this, cx| {
-                let result = jnana_ui::on_tokio(&(), async move { found::try_sign_in(&profile).await }).await;
-                let _ = this.update(cx, |this, cx| {
-                    if tried_without && matches!(result, SignIn::Ok { .. }) {
-                        no_password_needed(id, cx);
+                let result = jnana_ui::on_tokio(&(), async move {
+                    // By itself: only where the port's owner is known.
+                    if !asked && !found::may_sign_in_now(&profile).await {
+                        return None;
                     }
-                    this.signed_in(id, result, cx)
+                    Some(found::try_sign_in(&profile).await)
+                })
+                .await;
+                let _ = this.update(cx, |this, cx| match result {
+                    Some(result) => {
+                        if tried_without && matches!(result, SignIn::Ok { .. }) {
+                            no_password_needed(id, cx);
+                        }
+                        this.signed_in(id, result, cx)
+                    }
+                    None => this.left_untried(&tried, cx),
                 });
             });
             self.trying.insert(id, task);
         }
+    }
+
+    /// A queued try by itself contacted nothing: the row is untried.
+    fn left_untried(&mut self, p: &ConnectionProfile, cx: &mut Context<Self>) {
+        self.trying.remove(&p.id);
+        self.fresh.remove(&p.id);
+        self.sign_ins.remove(&p.id);
+        self.release_sign_in(p);
+        self.pump(cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
     }
 
     /// A sign-in try ended: keep it, store it on the profile, settle `id`.
@@ -864,9 +1083,9 @@ impl Discovery {
             }
         }
         // Live QA (12 Dec): a found connection that still asks each time,
-        // with no password: one try without one per run, so a server that
-        // needs none (local trust) stops the prompt. Through the gate: this
-        // computer's only.
+        // with no password: a try without one, so a server that needs none
+        // (local trust) stops the prompt. Through the gate: this computer's
+        // only, and once.
         let retry: Vec<Uuid> = profiles
             .iter()
             .filter(|p| p.origin.is_some() && p.password.is_empty() && p.password_source == jnana_db::PasswordSource::AskEachTime)
@@ -959,7 +1178,15 @@ impl Discovery {
                 let note = p.note.as_deref().map(|n| n.replace('\n', " ")).unwrap_or_default();
                 text.push_str(&format!("place {} {} {note}\n", p.id, p.found).trim_end());
                 text.push('\n');
+                if p.timed_out {
+                    text.push_str(&format!("timed_out {}\n", p.id));
+                }
             }
+        }
+        let mut tried: Vec<(&String, &(Uuid, String))> = self.tried.iter().collect();
+        tried.sort();
+        for (account, (id, mark)) in tried {
+            text.push_str(&format!("tried\t{id}\t{account}\t{mark}\n"));
         }
         for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
             let mut keys: Vec<&String> = set.iter().collect();
@@ -992,6 +1219,9 @@ struct State {
     dbeaver_workspace: Option<(PathBuf, usize)>,
     forgotten: HashSet<String>,
     brought: HashSet<String>,
+    tried: HashMap<String, (Uuid, String)>,
+    /// The places of the last run that were not read to their end.
+    timed_out: HashSet<String>,
     /// The last run's result per place: (id, found, note).
     places: Vec<(String, usize, Option<String>)>,
     finished_at: Option<SystemTime>,
@@ -1000,7 +1230,7 @@ struct State {
 /// Whether every line of the state file is one this version reads.
 fn state_whole(bytes: &[u8]) -> bool {
     const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
-    const STARTS: [&str; 5] = ["forget ", "brought ", "dbeaver_workspace ", "place ", "finished_at "];
+    const STARTS: [&str; 7] = ["forget ", "brought ", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
     std::str::from_utf8(bytes).is_ok_and(|text| {
         text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
     })
@@ -1023,7 +1253,16 @@ fn load_state(dir: &std::path::Path) -> State {
             "no_project_folders" => state.no_project_folders = true,
             "dbeaver_unread" => state.dbeaver_unread = true,
             _ => {
-                if let Some(key) = line.strip_prefix("forget ") {
+                if let Some(rest) = line.strip_prefix("tried\t") {
+                    let mut parts = rest.splitn(3, '\t');
+                    if let (Some(id), Some(account), Some(mark)) = (parts.next(), parts.next(), parts.next())
+                        && let Ok(id) = Uuid::parse_str(id)
+                    {
+                        state.tried.insert(account.to_string(), (id, mark.to_string()));
+                    }
+                } else if let Some(id) = line.strip_prefix("timed_out ") {
+                    state.timed_out.insert(id.to_string());
+                } else if let Some(key) = line.strip_prefix("forget ") {
                     state.forgotten.insert(key.to_string());
                 } else if let Some(rest) = line.strip_prefix("dbeaver_workspace ") {
                     // dbeaver_workspace <count> <path>
@@ -1049,6 +1288,15 @@ fn load_state(dir: &std::path::Path) -> State {
     state
 }
 
+/// Whether discovery may touch this computer or a server: never under a
+/// headless test, whatever its store or environment. The scan, the check and
+/// the sign-in each ask here before they start; a test plays their results by
+/// hand ([`Discovery::apply`], [`Discovery::note_reach`],
+/// [`Discovery::signed_in`]).
+fn may_contact(cx: &App) -> bool {
+    !cx.is_test()
+}
+
 /// Whether discovery is switched off for this run (`JNANA_NO_DISCOVERY`,
 /// set by tests and QA): no scan at launch, and Scan again does nothing.
 pub fn scanning_off() -> bool {
@@ -1071,7 +1319,7 @@ fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
 }
 
 fn waiting(p: found::Place) -> PlaceStatus {
-    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None, paths: p.paths }
+    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None, paths: p.paths, timed_out: false }
 }
 
 /// Phase 15e: `candidate`'s places, scripts and history counted on the
@@ -1143,6 +1391,8 @@ mod tests {
 
         let plain = |host: &str, database: &str| {
             let mut c = candidate(host);
+            // An account each: one server and user is tried once.
+            c.profile.user = database.into();
             c.profile.database = database.into();
             c.key = found::key(&c.profile);
             c
@@ -1160,8 +1410,27 @@ mod tests {
         let mut tunnelled = plain("localhost", "tunnelled");
         tunnelled.profile.ssh = Some(jnana_db::SshTunnel::new("bastion", "ops"));
         tunnelled.key = found::key(&tunnelled.profile);
-        let here = [plain("localhost", "a"), plain("127.0.0.1", "b"), plain("::1", "c"), plain("/var/run/postgresql", "d"), tns("GATE_HERE", "here")];
-        let away = [plain("db.example.com", "e"), plain("10.0.0.9", "f"), tunnelled, tns("GATE_FAR", "far"), tns("GATE_UNKNOWN", "lost")];
+        let mut oracle_here = tns("GATE_HERE", "here");
+        oracle_here.profile.password = "made-up".into();
+        let here = [plain("localhost", "a"), plain("127.0.0.1", "b"), plain("::1", "c"), oracle_here];
+        let mut production = plain("localhost", "live");
+        production.profile.environment = Some(jnana_db::Environment::Production);
+        let mut same_account = plain("127.0.0.1", "other");
+        same_account.profile.user = "a".into();
+        same_account.key = found::key(&same_account.profile);
+        let away = [
+            plain("db.example.com", "e"),
+            plain("10.0.0.9", "f"),
+            tunnelled,
+            tns("GATE_FAR", "far"),
+            tns("GATE_UNKNOWN", "lost"),
+            // A socket is never dialled; Oracle never without a password;
+            // Production never; one account once.
+            plain("/var/run/postgresql", "d"),
+            tns("GATE_HERE", "blank"),
+            production,
+            same_account,
+        ];
         let ids = |list: &[Candidate]| list.iter().map(|c| c.profile.id).collect::<Vec<_>>();
         let (here_ids, away_ids) = (ids(&here), ids(&away));
 
@@ -1172,6 +1441,8 @@ mod tests {
                 for c in here.iter().chain(away.iter()) {
                     d.apply(ScanEvent::Found(c.clone()), cx);
                 }
+                // Those with no password are tried when the scan ends.
+                d.apply(ScanEvent::Finished, cx);
             })
         });
         // A later scan finds a password for a remote one: saved, not tried.
@@ -1192,6 +1463,30 @@ mod tests {
                 assert!(!d.is_fresh(*id) && d.is_new(*id));
             }
             assert_eq!(store.read(cx).profile(away_ids[0]).map(|p| p.password.as_str()), Some("pw"), "the password found is kept");
+        });
+    }
+
+    /// Once per server and user, over restarts, until the connection is
+    /// changed.
+    #[gpui_kit::test]
+    fn a_try_by_itself_is_taken_once_and_kept(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        cx.update(|cx| crate::profiles::install(cx, None));
+        let p = candidate("localhost").profile;
+        let first = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| first.update(cx, |d, _| assert!(d.claim_sign_in(&p))));
+        let again = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| {
+            again.update(cx, |d, _| {
+                assert!(!d.claim_sign_in(&p), "kept over a restart");
+                let mut changed = p.clone();
+                changed.password = "made-up".into();
+                assert!(d.claim_sign_in(&changed), "the connection is another now");
+                d.release_sign_in(&changed);
+                assert!(d.claim_sign_in(&changed), "nothing was contacted");
+            })
         });
     }
 
@@ -1243,8 +1538,8 @@ mod tests {
     }
 
     /// The user's report: the first key waited half a second behind a scan.
-    /// A burst is applied a turn at a time, each announced once, and a key
-    /// pressed meanwhile is handled with most of the burst still to come.
+    /// A burst is applied a turn at a time, and a key pressed meanwhile is
+    /// handled with most of the burst still to come.
     #[gpui_kit::test]
     fn a_burst_is_applied_in_turns_and_a_key_gets_in_between(cx: &mut TestAppContext) {
         let store = cx.update(|cx| crate::profiles::install(cx, None));
@@ -1279,7 +1574,45 @@ mod tests {
             assert_eq!(store.read(cx).profiles().len(), 200, "nothing lost");
         });
         let changes = changes.get();
-        assert!((200 / TURN_EVENTS..=200 / TURN_FEWEST + 1).contains(&changes), "one announcement a turn: {changes}");
+        assert!((1..=2).contains(&changes), "a burst is announced in one batch, not a turn each: {changes}");
+    }
+
+    /// A scan's finds are announced at the end of a place, and at least
+    /// every second.
+    #[gpui_kit::test]
+    fn finds_are_saved_in_batches(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = changes.clone();
+        cx.update(|cx| {
+            cx.subscribe(&store, move |_, e: &ProfileEvent, _| counted.set(counted.get() + usize::from(*e == ProfileEvent::Changed))).detach();
+        });
+        let (send, events) = futures::channel::mpsc::unbounded();
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.hold_sign_ins(true);
+                d.begin_simulated(cx);
+                d.scan = Some(Discovery::follow(events, cx));
+            })
+        });
+        let found = |host: &str| send.unbounded_send(ScanEvent::Found(candidate(host))).expect("followed");
+        let pass = |cx: &mut TestAppContext, time: Duration| {
+            cx.executor().advance_clock(time);
+            cx.run_until_parked();
+        };
+        found("a.example.com");
+        pass(cx, TURN_PAUSE);
+        found("b.example.com");
+        pass(cx, TURN_PAUSE);
+        assert_eq!(changes.get(), 0, "still waiting");
+        cx.update(|cx| assert_eq!(store.read(cx).profiles().len(), 2, "but kept"));
+        pass(cx, BATCH);
+        assert_eq!(changes.get(), 1, "a second at the longest");
+        found("c.example.com");
+        send.unbounded_send(ScanEvent::PlaceDone { place: "dbeaver", found: 1, note: None }).expect("followed");
+        pass(cx, TURN_PAUSE);
+        assert_eq!(changes.get(), 2, "or at its place's end");
     }
 
     /// Stop between turns keeps everything that was announced.
@@ -1314,6 +1647,24 @@ mod tests {
         assert!(scanning_off());
         discovery.update(cx, |d, cx| d.scan_again(cx));
         assert!(!discovery.read_with(cx, |d, _| d.progress.running), "no scan started");
+    }
+
+    /// "Check again" on one connection knocks on that server alone.
+    #[gpui_kit::test]
+    fn check_one_knocks_on_that_server_alone(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let (mut a, mut b) = (candidate("127.0.0.1").profile, candidate("127.0.0.1").profile);
+        a.id = Uuid::new_v4();
+        b.id = Uuid::new_v4();
+        let (first, second) = (a.id, b.id);
+        cx.update(|cx| store.update(cx, |s, cx| [a, b].into_iter().for_each(|p| s.save(p, cx))));
+        discovery.update(cx, |d, cx| d.check_one(first, cx));
+        discovery.read_with(cx, |d, _| {
+            assert_eq!(d.reach(first), Reach::Checking);
+            assert!(d.knocked_at(first).is_some() && d.knocked_at(second).is_none());
+            assert!(d.checked_at().is_none(), "not a check of them all");
+        });
     }
 
     /// Phase 15e: a found copy of the user's own connection adds its place

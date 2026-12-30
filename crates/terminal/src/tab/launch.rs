@@ -10,12 +10,24 @@
 use super::*;
 
 impl TerminalTab {
+    /// Adds a block. One older than those a save keeps stays, with its
+    /// statement and outcome, and lets its result's rows go.
+    pub(super) fn push_block(&mut self, block: Block) {
+        self.blocks.push(block);
+        // The new block isn't finished, so a save keeps one more before it.
+        let old = self.blocks.len().saturating_sub(crate::store::KEEP_BLOCKS + 1);
+        for block in &mut self.blocks[..old] {
+            block.drop_rows();
+        }
+    }
+
     pub(super) fn start_running(&mut self, block: u64, task: Task<()>, cx: &mut Context<Self>) {
         let awake = cx.background_executor().prevent_app_nap("Running a terminal statement");
         self.running = Some(Running {
             block,
             handle: None,
             cancelling: false,
+            by_user: false,
             unknown: false,
             watch: false,
             left: Vec::new(),
@@ -31,6 +43,7 @@ impl TerminalTab {
             rows: 0,
             // An agent's run takes the hold its call had (Run 9).
             held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
+            past_limit: None,
             _task: task,
             _awake: awake,
         });
@@ -143,7 +156,7 @@ impl TerminalTab {
             }
         }
         block.name = block_name(&queued);
-        self.blocks.push(block);
+        self.push_block(block);
         self.selected = None;
         self.run_queued(id, queued, window, cx);
     }
@@ -157,7 +170,7 @@ impl TerminalTab {
         block.agent = next.agent;
         block.name = next.name;
         block.at = Some(self.block_at(cx));
-        self.blocks.push(block);
+        self.push_block(block);
         self.selected = None;
         self.run_queued(id, next.steps, window, cx);
     }
@@ -175,7 +188,7 @@ impl TerminalTab {
         let mut block = Block::new(id, self.native_prompt(cx), input);
         self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
-        self.blocks.push(block);
+        self.push_block(block);
         self.selected = None;
         self.run_queued(id, steps.into_iter().map(Queued::typed).collect(), window, cx);
     }
@@ -249,6 +262,15 @@ impl TerminalTab {
         self.collab.late_stop = true;
     }
 
+    /// For the headless tests: what a server session says at the running
+    /// statement's time limit when it leaves it running.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_past_limit(&mut self, words: &str, cx: &mut Context<Self>) {
+        if let Some(block) = self.running.as_ref().map(|r| r.block) {
+            self.say_past_limit(block, Some(words.into()), cx);
+        }
+    }
+
     /// Whether that answer is still held: no stop has arrived.
     #[cfg(feature = "test-support")]
     pub(super) fn holds_answer_for_stop(&mut self) -> bool {
@@ -265,6 +287,9 @@ impl TerminalTab {
         }
         let again = self.mark_stopping();
         let Some(running) = self.running.as_mut() else { return };
+        if !again {
+            running.by_user = by == Some(CancelledBy::User);
+        }
         // The statement's answer is here, or being followed up: it ran, and
         // the run ends by itself saying so. A second stop ends it at once.
         let answered = !again && !running.watch && running.sent.is_some();
@@ -284,8 +309,16 @@ impl TerminalTab {
                         None => canceller.cancel().await,
                     }
                 });
-                cx.spawn(async move |_, _| {
-                    let _ = request.await;
+                let block = running.block;
+                cx.spawn(async move |this, cx| {
+                    // Where the server can't be told, the block says so: a
+                    // second stop closes the connection. The block also says
+                    // where the server would not take the cancel: the
+                    // statement runs on and Esc asks again.
+                    if let Err(e @ (jnana_db::CancelError::Refused { .. } | jnana_db::CancelError::NotTaken(_) | jnana_db::CancelError::PersonOnly(_))) = request.await {
+                        // A block has no button: Esc (or ⌃C).
+                        _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.naming("Esc"))], Mark::Ok, cx));
+                    }
                 })
                 .detach();
             }

@@ -108,6 +108,13 @@ impl ResultsControls {
             // A cell left open without the keyboard is settled first.
             self.close_cell(cx);
         }
+        // Pressed while a followed table's rows, or the table's keys, are on
+        // their way: the press is kept and done when they are in.
+        self.want_keys(cx);
+        if (self.arriving && !self.load_failed) || self.keys_reading(cx) {
+            self.follow_asked = Some(new_tab);
+            return true;
+        }
         let own = self.table.is_some() && self.applied.group.is_none() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let found = match self.grid().filter(|_| own) {
             None => Err("Nothing to follow here."),
@@ -132,6 +139,18 @@ impl ResultsControls {
             Err(why) => window.push_notification(Notification::info(why), cx),
         }
         true
+    }
+
+    /// Does the follow that was pressed before it could be done, once it can.
+    pub(super) fn run_asked_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new_tab) = self.follow_asked else { return };
+        if self.keys_reading(cx) {
+            return;
+        }
+        self.follow_asked = None;
+        let me = cx.entity().downgrade();
+        // Once the grid has what this update is putting on it.
+        window.defer(cx, move |window, cx| _ = me.update(cx, |this, cx| this.follow_selected(new_tab, window, cx)));
     }
 
     /// One key follows; several, or a cell with none, open the menu at `at`.
@@ -204,9 +223,13 @@ impl ResultsControls {
         });
         // The keyboard goes on into the grid only from the tab itself, never
         // from where the user took it meanwhile.
-        if self.tab_focus.as_ref().is_some_and(|f| f.is_focused(window)) {
-            table.focus_handle(cx).focus(window, cx);
+        if let Some(from) = self.tab_focus.clone().filter(|f| f.is_focused(window)) {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().take_keys_when_drawn(from);
+                cx.notify();
+            });
         }
+        self.run_asked_follow(window, cx);
     }
 
     /// A followed table's load failed: a table or column that isn't there

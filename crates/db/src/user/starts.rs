@@ -39,6 +39,8 @@ impl UserSession {
             Vec::new()
         });
         let in_use = InUse(self.clone());
+        let done = RunDone::new(rx, clock);
+        let fault = done.fault();
         crate::runtime().spawn(async move {
             let in_use = in_use;
             let guard = tokio::select! {
@@ -54,7 +56,19 @@ impl UserSession {
                 return;
             }
             task_clock.mark(|m| m.locked = Some(std::time::Instant::now()));
-            let out = RUN.scope(shared.clone(), work(me.clone())).await;
+            let ran = crate::contained("running this statement", Box::pin(RUN.scope(shared.clone(), work(me.clone())))).await;
+            let out = match ran {
+                Ok(out) => out,
+                Err(said) => {
+                    // Its connection may be half way through an answer: set
+                    // aside, and the run ends with the words.
+                    let _ = fault.set(said.clone().into());
+                    let end = crate::session::SessionEnd::SetAside(Some(said.clone()));
+                    me.set_aside(said, end);
+                    shared.finish();
+                    return;
+                }
+            };
             task_clock.mark(|m| m.worked = Some(std::time::Instant::now()));
             shared.finish();
             // The pool settles the run (not busy; pinned when it left state
@@ -65,7 +79,7 @@ impl UserSession {
             task_clock.mark(|m| m.replied = Some(std::time::Instant::now()));
             let _ = tx.send(out);
         });
-        (handle, RunDone::new(rx, clock))
+        (handle, done)
     }
 
     /// Streams a script typed by the user (see [`UserSession::stream_as`]).
@@ -81,7 +95,8 @@ impl UserSession {
         let names = Arc::new(req.names.clone());
         let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)));
+            let budget = crate::ResultBudget::default();
+            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, budget, req, tx)));
             crate::as_run_of(agent, tab, run).await
         })
     }
@@ -95,10 +110,33 @@ impl UserSession {
         req: RunRequest,
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
+        self.start_unrecorded_stream(script, row_limit, crate::ResultBudget::default(), req, tx)
+    }
+
+    /// [`UserSession::start_streaming_unrecorded`] for a query whose rows are
+    /// written to a file as they come: every row, each value whole up to what
+    /// one cell holds, with no total, since none are kept.
+    pub fn start_export(
+        self: &Arc<Self>,
+        query: &str,
+        req: RunRequest,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
+    ) -> (RunHandle, RunDone<Gated<()>>) {
+        self.start_unrecorded_stream(query, usize::MAX, crate::ResultBudget::per_value(), req, tx)
+    }
+
+    fn start_unrecorded_stream(
+        self: &Arc<Self>,
+        script: &str,
+        row_limit: usize,
+        budget: crate::ResultBudget,
+        req: RunRequest,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
+    ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
         let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            let run = UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx));
+            let run = UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, budget, req, tx));
             crate::as_run_of(agent, tab, run).await
         })
     }

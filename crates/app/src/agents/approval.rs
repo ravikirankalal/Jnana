@@ -247,6 +247,24 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
     Approval::Stopped(out)
 }
 
+/// Why a statement of `sql` can't be proven to only read on `tab`'s
+/// connection ([`jnana_db::unproven`]), if one can't.
+pub(super) async fn unproven_write(tab: &Entity<TerminalTab>, sql: &str, engine: jnana_db::Engine, cx: &mut AsyncApp) -> Option<String> {
+    let (connection, schema, settings) = cx.update(|cx| {
+        let tab = tab.read(cx);
+        let session = tab.session().cloned();
+        (
+            ConnectionRegistry::global(cx).read(cx).connection(tab.connection()),
+            session.as_ref().and_then(|s| s.current_schema()),
+            session.and_then(|s| s.server_settings()),
+        )
+    });
+    let connection = connection?;
+    let statements = jnana_db::sql::split_statements_in(sql, engine, settings);
+    let found = jnana_ui::on_tokio(cx, async move { connection.unproven_writes(&statements, schema.as_deref()).await }).await;
+    found.into_iter().next().map(|hidden| hidden.why)
+}
+
 /// Asks the user before the agent's `sql` runs in `tab`, when the access
 /// there is Ask before writes and `sql` writes: one card, the same on
 /// every connection, Production included (16 Dec: no typed name).
@@ -280,13 +298,18 @@ pub(super) async fn approve(
         cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some() && tab.read(cx).agent_own_txn().is_none(), tab.read(cx).engine()));
     // A file's writes are asked always, like procedural code.
     let file_writes = args.get("_file_writes").and_then(Value::as_bool).unwrap_or(false);
+    // A read by its words that the server can't be held to (a function with
+    // its own transaction): a possible write, asked like one, saying why.
+    let hidden = if check.writes { None } else { unproven_write(tab, sql, engine, cx).await };
+    let why = hidden.map(|why| format!("{why} {reason}"));
+    let asked = why.as_deref().unwrap_or(reason);
     // Procedural code may write whatever its statements say: asked always.
-    if !check.writes && !file_writes && !holds_procedural_code(sql, engine) {
+    if !check.writes && why.is_none() && !file_writes && !holds_procedural_code(sql, engine) {
         return Ok(Approval::NotNeeded);
     }
     // Its only "writes" are statements no server can parse: no card, the
     // server's syntax error comes back.
-    if !file_writes && !holds_procedural_code(sql, engine) {
+    if !file_writes && why.is_none() && !holds_procedural_code(sql, engine) {
         let statements = jnana_db::sql::split_statements(sql, engine);
         let writes: Vec<&String> = statements.iter().filter(|s| jnana_db::safety::is_write(s, engine)).collect();
         if !writes.is_empty() && writes.iter().all(|s| unparsable(s, engine) || transaction_control(s, engine)) {
@@ -307,7 +330,8 @@ pub(super) async fn approve(
     let always = cx.update(|cx| {
         let agent = who.clone()?;
         // A file's writes (`_file_writes`) and code blocks are writes too.
-        let kind = jnana_db::AllowKind::of_script(sql, engine).or_else(|| (file_writes || holds_procedural_code(sql, engine)).then_some(jnana_db::AllowKind::Writes))?;
+        let kind = jnana_db::AllowKind::of_script(sql, engine)
+            .or_else(|| (file_writes || why.is_some() || holds_procedural_code(sql, engine)).then_some(jnana_db::AllowKind::Writes))?;
         // Board AC: the agent's grant, the same on every connection.
         let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, kind)?.to_string();
         Some((agent, kind, since))
@@ -366,8 +390,8 @@ pub(super) async fn approve(
             // `guest` is the program (B2: its display name is the
             // terminal's).
             let guest = if tab.agent_name().is_none() { who.as_deref() } else { None };
-            tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits: false }, None, guest, window, cx)?;
-            tab.label_approval_line(super::names::sent(args).into_iter().next(), reason, cx);
+            tab.ask_approval(sql, asked, None, ApprovalKind::Real { commits: false }, None, guest, window, cx)?;
+            tab.label_approval_line(super::names::sent(args).into_iter().next(), asked, cx);
             Ok::<(), String>(())
         })
     })

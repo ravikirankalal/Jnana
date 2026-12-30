@@ -2,7 +2,7 @@
 //! `edit-schema`, phase 35): Copy SQL, Discard and the one button that runs
 //! them, named for what it does, then one line that says what a failure would
 //! leave behind. Where data is lost or the connection is Production the button
-//! asks first. While they run it is Stop. At the foot of the statements' panel
+//! asks first. While they run it is Cancel. At the foot of the statements' panel
 //! the line stands over the one button: read down, then decide.
 //!
 //! Not here: what will run (`ChangePlan`), changes that have run and wait for
@@ -85,7 +85,7 @@ impl ApplyBar {
         self
     }
 
-    /// It is on its way: only Stop is left.
+    /// It is on its way: only Cancel is left.
     pub fn running(mut self) -> Self {
         self.running = true;
         self
@@ -146,7 +146,7 @@ impl RenderOnce for ApplyBar {
         let (id, foot) = (self.id, self.foot);
         let says = self.says.map(|(tone, text)| div().w_full().text_xs().text_color(tone.fg(cx)).child(words(text).id(SharedString::from(format!("{id}-says")))));
         let commands = if self.running {
-            h_flex().w_full().justify_end().child(button(&id, "stop", "Stop", self.on_stop).outline())
+            h_flex().w_full().justify_end().child(button(&id, "stop", "Cancel", self.on_stop).outline())
         } else {
             let (ready, loses) = (self.ready, self.loses);
             let styled = |apply: Button| {
@@ -212,7 +212,7 @@ mod tests {
     use crate::system::harness;
 
     /// Without a guard the button runs it; with one it asks, and only the
-    /// answer does; not ready, nothing does; running, only Stop is left.
+    /// answer does; not ready, nothing does; running, only Cancel is left.
     #[gpui_kit::test]
     fn the_button_does_what_it_says_and_asks_where_it_must(cx: &mut TestAppContext) {
         for (guarded, ready, running, expected) in

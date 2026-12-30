@@ -30,13 +30,27 @@ impl QueryTab {
         if let Some(name) = self.title_from_name() {
             return name;
         }
-        // A script is named after its file.
-        if let Some(name) = self.file.as_ref().and_then(|f| f.file_name()) {
+        // A script is named after its file, unless the name is only the one
+        // Jnana gave it (`Query 6.sql`). Such a tab is named as it was before
+        // there was a file, so that closing it and opening it again, which
+        // may be what makes the file, changes nothing.
+        let file_name = self.file.as_ref().and_then(|f| f.file_name());
+        if !self.needs_name()
+            && let Some(name) = file_name.clone()
+        {
             return name;
         }
-        derive_title(&self.editor.read(cx).value())
-            .unwrap_or_else(|| format!("Query {}", self.number))
-            .into()
+        // The text's own name: its first statement's, else its comment.
+        if let Some(name) = self.statements.get(0).and_then(|s| s.name()) {
+            return SharedString::from(name.to_string());
+        }
+        if let Some(comment) = derive_title(&self.editor.read(cx).value()) {
+            return comment.into();
+        }
+        match file_name {
+            Some(file) => file.strip_suffix(".sql").map_or_else(|| file.clone(), |stem| SharedString::from(stem.to_string())),
+            None => format!("Query {}", self.number).into(),
+        }
     }
 
     pub(super) fn update_title(&mut self, cx: &mut Context<Self>) {
@@ -52,6 +66,7 @@ impl QueryTab {
             self.refresh_text_marks(cx);
         }
         let RegistryEvent::StatusChanged(id) = event else { return };
+        self.settle_reconnecting(*id, cx);
         self.on_session_status(*id, window, cx);
         let Some(kind) = self.pending else { return };
         if self.connection(cx) != Some(*id) {
@@ -81,7 +96,15 @@ impl QueryTab {
                     RunKind::Script => self.statement_sql(0, cx),
                     RunKind::Statement | RunKind::Table => None,
                 };
-                self.show_driver_problem(&title, e, sql, cx);
+                let by = ConnectionRegistry::global(cx).read(cx).failed_by(*id);
+                self.show_driver_problem(&title, by, e, sql, cx);
+            }
+            // The user cancelled the connect: the run that waited for it is
+            // not sent, now or when the connection is opened later.
+            ConnStatus::Idle => {
+                self.pending = None;
+                self.show_problem("Not connected", Some("Connecting was cancelled: nothing was sent.".into()), cx);
+                cx.notify();
             }
             _ => {}
         }
@@ -100,9 +123,9 @@ impl QueryTab {
     /// driver's, with Reconnect and run again (phase 23). `sql`: the
     /// statement that never went, under the row as board `q23-not-sent`
     /// shows and as a refusal's row already does (QA 24).
-    pub(super) fn show_driver_problem(&mut self, title: &str, error: String, sql: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn show_driver_problem(&mut self, title: &str, by: jnana_db::Speaker, error: String, sql: Option<String>, cx: &mut Context<Self>) {
         self.messages = vec![Message::new(Tone::Error, title, Some(error.clone())).with_problem(messages::Problem::Connect)];
-        self.push_not_sent(not_sent::from_driver(title, &error).statement(sql), cx);
+        self.push_not_sent(not_sent::from_driver(title, by, &error).statement(sql), cx);
         cx.notify();
     }
 
@@ -132,9 +155,10 @@ impl QueryTab {
     /// misses: after an edit, a reload or a change of engine.
     pub(super) fn refresh_text_marks(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine(cx);
+        let settings = self.server_settings(cx);
         self.statements = {
             let text = self.editor.read(cx).value();
-            Statements::parse(&text, engine)
+            Statements::parse_in(&text, engine, settings)
         };
         self.mark_extra_keywords(cx);
         self.cursor_statement = None;

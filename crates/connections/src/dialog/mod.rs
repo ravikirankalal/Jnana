@@ -26,6 +26,7 @@ pub(crate) mod pickers;
 mod render;
 mod style;
 pub(crate) mod twin;
+pub(crate) mod tunnel;
 #[cfg(test)]
 mod ui_tests;
 
@@ -46,19 +47,18 @@ use jnana_db::{
     Connection, ConnectionProfile, Engine, Environment, OracleConnectAs, OracleConnectBy, PasswordSource, SshAuth, SshHop,
     SshTunnel, TabColor, TlsMode,
 };
-use jnana_ui::on_tokio;
 use jnana_ui::system::{Answers, DialogWords, Question as _, YesOrNo};
 use uuid::Uuid;
 
 use crate::{ConnectionRegistry, ProfileStore, StatementLog};
-use crate::core_api::{self, ConnectError, Fix, Found, HopResult, Listed, Stage, StageState, TnsAlias};
+use crate::core_api::{self, ConnectError, Fix, Found, Listed, Stage, StageState, TnsAlias};
 
 /// How a step stands; `Done` and `Failed` carry its time (zero: not timed by
 /// itself) and the short detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowState {
-    /// Since when.
-    Running(Instant),
+    /// Since when, and what it waits its turn for, while it does.
+    Running(Instant, Option<String>),
     Done { took: Duration, detail: String },
     Failed { took: Duration, detail: String },
     /// Not part of this connection (TLS off).
@@ -70,7 +70,8 @@ pub(crate) enum RowState {
 impl From<StageState> for RowState {
     fn from(s: StageState) -> Self {
         match s {
-            StageState::Running => RowState::Running(Instant::now()),
+            StageState::Running => RowState::Running(Instant::now(), None),
+            StageState::Queued { said } => RowState::Running(Instant::now(), Some(said)),
             StageState::Done { elapsed, detail } => RowState::Done { took: elapsed, detail },
             StageState::Failed { elapsed, detail } => RowState::Failed { took: elapsed, detail },
             StageState::Off => RowState::Off,
@@ -301,7 +302,7 @@ pub(crate) enum Focus {
     Cancel,
     /// The scan's list: its first button.
     Find,
-    /// The footer's "Find on this computer…".
+    /// The footer's "Look for databases…".
     FindButton,
 }
 
@@ -378,7 +379,7 @@ pub struct ConnectionDialog {
     host_typed: bool,
     /// What the footer says after Stop: the step the connect was at.
     pub(crate) stopped: Option<String>,
-    /// The footer's "Find on this computer…", where Esc from the scan's list
+    /// The footer's "Look for databases…", where Esc from the scan's list
     /// returns.
     pub(crate) find_focus: FocusHandle,
     pub(crate) inputs: Inputs,
@@ -402,7 +403,7 @@ pub struct ConnectionDialog {
     pub(crate) ssh_kind: SshKind,
     pub(crate) jumps: Vec<SshHop>,
     pub(crate) adding_jump: bool,
-    pub(crate) tunnel_test: Loading<Vec<HopResult>>,
+    pub(crate) tunnel: tunnel::TunnelTest,
     pub(crate) attempt: Attempt,
     /// The user hid the steps: the fields are back, one line stays.
     pub(crate) log_hidden: bool,
@@ -604,6 +605,17 @@ impl ConnectionDialog {
             }
         }));
 
+        // The header's chip says how the connection stands now.
+        subscriptions.push(cx.observe(&connections, |_, _, cx| cx.notify()));
+
+        // A secret asked for during a test signs in: the form keeps it.
+        if let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx) {
+            subscriptions.push(cx.observe_in(&asks, window, |this: &mut Self, _, window, cx| this.take_ssh_secrets(window, cx)));
+            // One that was never saved is forgotten with its form.
+            asks.update(cx, |asks, _| asks.form_opened());
+            cx.on_release(move |this: &mut Self, cx| asks.update(cx, |asks, _| asks.form_closed(this.profile.id))).detach();
+        }
+
         let mut this = Self {
             kind: Kind::New,
             step: Step::Form,
@@ -632,7 +644,7 @@ impl ConnectionDialog {
             ssh_kind: SshKind::Agent,
             jumps: Vec::new(),
             adding_jump: false,
-            tunnel_test: Loading::Idle,
+            tunnel: tunnel::TunnelTest::default(),
             attempt: Attempt::Idle,
             log_hidden: false,
             field_error: None,
@@ -758,6 +770,11 @@ impl ConnectionDialog {
                 self.inputs.port.update(cx, |s, cx| s.set_value("", window, cx));
                 self.step = Step::Form;
                 self.pending_focus = Some(Focus::Host);
+                self.start_on_alias(window, cx);
+                // With the alias picker there is no Host to type in.
+                if matches!(self.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_)) && engine == Engine::Oracle {
+                    self.pending_focus = Some(Focus::Password);
+                }
             }
             Entry::Pasted(parsed) => {
                 let mut profile = ConnectionProfile::new(parsed.engine);
@@ -801,7 +818,7 @@ impl ConnectionDialog {
         }
     }
 
-    /// "Find on this computer…": the scan in the form's place.
+    /// "Look for databases…": the scan in the form's place.
     pub(crate) fn open_find(&mut self, cx: &mut Context<Self>) {
         self.cancel_connect(cx);
         self.finding = true;
@@ -839,7 +856,22 @@ impl ConnectionDialog {
         }
         self.profile.engine = engine;
         self.set_placeholders(engine, window, cx);
+        self.start_on_alias(window, cx);
         self.on_field_changed(cx);
+    }
+
+    /// A new Oracle connection with no server typed yet starts on the alias
+    /// picker when `tnsnames.ora` has aliases. A pasted or found address is
+    /// written after this and keeps what it says.
+    fn start_on_alias(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = [&self.inputs.host, &self.inputs.database].iter().any(|i| !Self::value(i, cx).is_empty());
+        if !matches!(self.kind, Kind::New) || self.profile.engine != Engine::Oracle || typed {
+            return;
+        }
+        let Some(first) = self.tns_aliases.first().cloned() else { return };
+        self.apply_alias(&first);
+        self.profile.engine_settings.oracle.connect_by = OracleConnectBy::Tns(first.name);
+        self.tns.update(cx, |s, cx| s.set_selected_index(Some(gpui_kit::component::IndexPath::new(0)), window, cx));
     }
 
     fn set_placeholders(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
@@ -1060,7 +1092,9 @@ impl ConnectionDialog {
         set(&i.port, p.port.to_string(), window, cx);
         let ssh = p.ssh.clone();
         set(&i.ssh_host, ssh.as_ref().map(|s| s.host.clone()).unwrap_or_default(), window, cx);
-        set(&i.ssh_port, ssh.as_ref().map(|s| s.port.to_string()).unwrap_or_else(|| "22".into()), window, cx);
+        // Empty (the placeholder says 22) unless the person set it, or it is another.
+        let port = ssh.as_ref().filter(|s| s.port != 22 || s.port_given == Some(true)).map(|s| s.port.to_string());
+        set(&i.ssh_port, port.unwrap_or_default(), window, cx);
         set(&i.ssh_user, ssh.as_ref().map(|s| s.user.clone()).unwrap_or_default(), window, cx);
         let key = match ssh.as_ref().map(|s| &s.auth) {
             Some(SshAuth::KeyFile(path)) => core_api::tilde(path),
@@ -1161,10 +1195,13 @@ impl ConnectionDialog {
         }
         p.ssh = if self.ssh_on {
             let ssh_port = Self::value(&i.ssh_port, cx);
-            let port = if ssh_port.is_empty() {
-                22
+            // An empty field is "not set", apart from 22 typed. A profile
+            // saved before that was kept, left as it was, stays as it was.
+            let (port, port_given) = if ssh_port.is_empty() {
+                let before = self.profile.ssh.as_ref().filter(|s| s.port == 22 && s.port_given != Some(true));
+                (22, before.map_or(Some(false), |s| s.port_given))
             } else {
-                ssh_port.parse::<u16>().map_err(|_| (Focus::SshHost, format!("“{ssh_port}” isn’t an SSH port.")))?
+                (ssh_port.parse::<u16>().map_err(|_| (Focus::SshHost, format!("“{ssh_port}” isn’t an SSH port.")))?, Some(true))
             };
             let auth = match self.ssh_kind {
                 SshKind::KeyFile => SshAuth::KeyFile(
@@ -1176,6 +1213,7 @@ impl ConnectionDialog {
             Some(SshTunnel {
                 host: Self::value(&i.ssh_host, cx),
                 port,
+                port_given,
                 user: Self::value(&i.ssh_user, cx),
                 auth,
                 secret: i.ssh_secret.read(cx).value().to_string(),
@@ -1363,7 +1401,8 @@ impl ConnectionDialog {
                 return;
             }
         };
-        self.jumps.push(SshHop { host, port: port.unwrap_or(22), user, auth: SshAuth::Agent, secret: String::new() });
+        let port_given = Some(port.is_some());
+        self.jumps.push(SshHop { host, port: port.unwrap_or(22), port_given, user, auth: SshAuth::Agent, secret: String::new() });
         self.inputs.jump.update(cx, |s, cx| s.set_value("", window, cx));
         self.adding_jump = false;
         self.on_field_changed(cx);
@@ -1392,32 +1431,6 @@ impl ConnectionDialog {
                 this.on_field_changed(cx);
             });
         }));
-    }
-
-    pub(crate) fn test_tunnel(&mut self, cx: &mut Context<Self>) {
-        let profile = match self.collect(cx) {
-            Ok(p) => p,
-            Err((_, e)) => {
-                self.advanced_error = Some(e);
-                cx.notify();
-                return;
-            }
-        };
-        let Some(ssh) = profile.ssh.clone() else { return };
-        self.tunnel_test = Loading::Busy;
-        let (host, port) = (profile.host.clone(), profile.port);
-        let fut = on_tokio(cx, async move { jnana_db::test_tunnel_to(&ssh, &host, port).await });
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let mut result = fut.await;
-            for hop in &mut result {
-                hop.error = hop.error.take().map(|why| jnana_db::without_secrets(&why, &profile));
-            }
-            _ = this.update(cx, |this, cx| {
-                this.tunnel_test = Loading::Ready(result);
-                cx.notify();
-            });
-        }));
-        cx.notify();
     }
 
     // -----------------------------------------------------------------------
@@ -1550,6 +1563,7 @@ impl ConnectionDialog {
             return;
         }
         self.drop_held();
+        jnana_db::send_again(&profile);
         let rows = core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
         self.attempt = Attempt::Running { rows, test_only, started: Instant::now() };
         self.log_hidden = false;
@@ -1561,11 +1575,13 @@ impl ConnectionDialog {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Stage, StageState)>();
         let log = StatementLog::global(cx).read(cx).activity().clone();
         let started = std::time::Instant::now();
-        let fut = on_tokio(
+        // The user pressed Test or Connect: an SSH tunnel may ask them.
+        crate::ssh_asks::pressed(profile.id, cx);
+        let fut = jnana_ui::on_tokio_stoppable(
             cx,
-            Connection::connect_staged(profile.clone(), log, move |stage, state| {
+            jnana_db::by_person(Connection::connect_staged(profile.clone(), log, move |stage, state| {
                 let _ = tx.unbounded_send((stage, state));
-            }),
+            })),
         );
         self.tasks.clear();
         self.tasks.push(cx.spawn(async move |this, cx| {
@@ -1657,7 +1673,7 @@ impl ConnectionDialog {
                     if ix == failed_at {
                         let took = match &row.state {
                             Some(RowState::Failed { took, .. }) => *took,
-                            Some(RowState::Running(since)) => since.elapsed(),
+                            Some(RowState::Running(since, _)) => since.elapsed(),
                             _ => Duration::ZERO,
                         };
                         row.state = Some(RowState::Failed { took, detail: copy.detail.clone() });
@@ -1688,7 +1704,7 @@ impl ConnectionDialog {
     pub(crate) fn cancel_connect(&mut self, cx: &mut Context<Self>) {
         if let Attempt::Running { rows, started, .. } = &self.attempt {
             // The step under way, or the next one when none has said so yet.
-            let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(_)))).or_else(|| rows.iter().find(|r| r.state.is_none()));
+            let at = rows.iter().find(|r| matches!(r.state, Some(RowState::Running(..)))).or_else(|| rows.iter().find(|r| r.state.is_none()));
             let at = at.map(|r| format!(" at {}", r.stage.label(self.profile.engine))).unwrap_or_default();
             self.stopped = Some(format!("Stopped{at}, after {}", jnana_db::fmt::duration(started.elapsed())));
             self.tasks.clear();
@@ -1952,7 +1968,10 @@ impl ConnectionDialog {
         if crate::password_prompt::needs_password(id, cx) {
             crate::password_prompt::enter_password(id, window, cx);
         } else {
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            ConnectionRegistry::global(cx).update(cx, |c, cx| {
+                c.connect_pressed(id, cx);
+                c.set_active(id, cx);
+            });
         }
     }
 
@@ -1978,6 +1997,7 @@ impl ConnectionDialog {
         });
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if connect {
+                c.connect_pressed(id, cx);
                 c.set_active(id, cx);
             } else {
                 c.activate_idle(id, cx);
@@ -2075,9 +2095,11 @@ impl ConnectionDialog {
             s.note_recent_host(&profile);
         });
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
-            if open {
+            // With a change open nothing is closed by a save: the window
+            // offers "Reconnect to apply", which asks.
+            if open && !c.any_txn(id) {
                 c.disconnect(id, cx);
-                c.connect(id, cx);
+                c.connect(id, crate::Asked::ByPerson, cx);
             }
         });
         window.close_dialog(cx);
@@ -2099,9 +2121,15 @@ impl ConnectionDialog {
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             let (toggle, read) = (keep.clone(), keep.clone());
+            // Deleting closes it, and the server undoes what isn't committed.
+            let words = if ConnectionRegistry::global(cx).read(cx).any_txn(id) {
+                "It has changes that aren’t committed: deleting it undoes them. Jnana also forgets its settings and saved password."
+            } else {
+                "Jnana forgets its settings and saved password. The database itself isn’t touched."
+            };
             let body = gpui_kit::component::v_flex()
                 .gap_3()
-                .child(DialogWords::new("delete-connection-text", "Jnana forgets its settings and saved password. The database itself isn’t touched."))
+                .child(DialogWords::new("delete-connection-text", words))
                 .child(
                     gpui_kit::component::v_flex()
                         .gap_1()

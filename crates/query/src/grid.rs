@@ -28,6 +28,7 @@
 //! - new_rows: the rows edit mode adds, and the ones that leave the view
 //! - carry: the changed rows taken into the grid of a query run again
 //! - places: where the changes stand among the rows, and going to one
+//! - reorder: a large result's sort and find, off the window's thread
 //! - rules: what each column can take, told before anything is sent
 //! - open: drawing the cell being typed into, and its keys
 //! - field: the open cell's field, of one line or of several that keep breaks
@@ -96,6 +97,8 @@ mod new_rows;
 mod open;
 mod places;
 pub(crate) use places::{Kinds, Places, Spot};
+mod reorder;
+pub(crate) use reorder::BACKGROUND_ROWS;
 mod rows;
 mod rules;
 pub(crate) use rules::{ColumnRule, Takes};
@@ -108,7 +111,7 @@ pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers, widths as column_widths};
 pub(crate) use saved::SavedRowValues;
 use saved::SavedRows;
-pub(crate) use edits::{CellMark, RowMark, RowState};
+pub(crate) use edits::{CellMark, RowMark, RowState, Sides};
 use edits::GridEdits;
 use new_rows::NewRows;
 use columns::{Metrics, header_name_width, whole_pixels};
@@ -223,6 +226,10 @@ pub struct ResultsGrid {
     fetch: Fetch,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
     cells: Arc<Vec<Option<Box<str>>>>,
+    /// The keyboard is to come here from this handle once the grid is drawn:
+    /// a key pressed on a focused grid that is in no frame yet reaches
+    /// nothing.
+    keys_from: Option<gpui_kit::FocusHandle>,
     /// View row → data row: the rows shown, in the order shown.
     order: Arc<Vec<usize>>,
     /// The local sort (regular tabs, or without a handler).
@@ -258,6 +265,17 @@ pub struct ResultsGrid {
     /// The changes' places at a revision (see [`Self::places`]).
     places: RefCell<Option<(u64, Rc<Places>)>>,
     find: Option<FindMatches>,
+    /// The sort or search of a large result under way (`reorder`); a newer
+    /// one drops it.
+    work: Option<gpui_kit::Task<()>>,
+    /// `order` doesn't yet follow `sort`: a background pass is to make it.
+    unsorted: bool,
+    /// Rows arrived that the sort, filter or Find haven't taken in.
+    behind: bool,
+    /// When arriving rows were last sorted or searched.
+    reordered_at: Option<std::time::Instant>,
+    #[cfg(test)]
+    sorts_done: usize,
     edit: Option<GridEdits>,
     editor: Option<CellEditor>,
     /// What is kept of the rows edits changed in this grid.
@@ -291,6 +309,11 @@ pub struct ResultsGrid {
     header_menu: Option<HeaderMenu>,
     /// The data column whose column menu (the controls') is open.
     menu_column: Option<usize>,
+    /// The selected cell (row, table column), and where its row and its
+    /// column's header are drawn, for ⇧F10.
+    key_cell: Option<(usize, usize)>,
+    key_row: jnana_ui::ItemAnchor,
+    key_col: jnana_ui::ItemAnchor,
     /// No filter can be added: a tab opened on kept rows has none to run.
     pub(crate) filterless: bool,
     /// The focus of the last header menu opened here: the grid stays live
@@ -307,6 +330,16 @@ pub struct ResultsGrid {
 }
 
 impl ResultsGrid {
+    /// The table's selection, as its events say it.
+    pub(crate) fn keyboard_on(&mut self, cell: Option<(usize, usize)>) {
+        self.key_cell = cell;
+    }
+
+    /// Where the selected cell's row and column are, for its menu.
+    pub(crate) fn cell_anchors(&self) -> (jnana_ui::ItemAnchor, jnana_ui::ItemAnchor) {
+        (self.key_row.clone(), self.key_col.clone())
+    }
+
     pub fn new(rs: ResultSet, window: &mut Window, cx: &App) -> Self {
         let mut grid = Self::from_result(rs);
         let cells = grid.cells.clone();
@@ -340,6 +373,13 @@ impl ResultsGrid {
             revision: 0,
             places: RefCell::default(),
             find: None,
+            work: None,
+            unsorted: false,
+            behind: false,
+            keys_from: None,
+            reordered_at: None,
+            #[cfg(test)]
+            sorts_done: 0,
             edit: None,
             editor: None,
             saved: SavedRows::default(),
@@ -357,6 +397,9 @@ impl ResultsGrid {
             hovered_header: None,
             header_menu: None,
             menu_column: None,
+            key_cell: None,
+            key_row: Default::default(),
+            key_col: Default::default(),
             filterless: false,
             menu_focus: Rc::default(),
             live: true,
@@ -382,7 +425,10 @@ impl ResultsGrid {
     /// Whether the rows here still begin with `cells`: false once a filter,
     /// a sort on the server or an edit has replaced them.
     pub(crate) fn holds(&self, cells: &[Option<Box<str>>]) -> bool {
-        self.cells.len() >= cells.len() && self.cells[..cells.len()] == *cells
+        // Two stand-ins are never known to be the same value.
+        self.cells.len() >= cells.len()
+            && self.cells[..cells.len()] == *cells
+            && !cells.iter().any(|c| c.as_deref().is_some_and(jnana_db::is_stand_in))
     }
 
     /// The first `max` rows as the server sent them, their columns and how
@@ -689,6 +735,22 @@ mod tests {
         assert!(!g.is_picked(1));
     }
 
+    /// A stand-in is no value: it sorts after the others either way up, find
+    /// doesn't match its words, and a copied column doesn't hold its mark.
+    #[test]
+    fn a_stand_in_sorts_last_is_not_found_and_copies_without_its_mark() {
+        let stand_in = jnana_db::not_shown("9000 characters of text");
+        let mut g = grid(&[[Some("1"), Some(stand_in.as_str())], [Some("2"), Some("zebra")], [Some("3"), Some("apple")]]);
+        for direction in [ColumnSort::Ascending, ColumnSort::Descending] {
+            g.sort = Some((1, direction));
+            g.apply_sort(1, direction);
+            assert_eq!(g.value(2, 0), Some("1"), "last");
+        }
+        g.set_find(Some("characters"));
+        assert!(g.find.as_ref().is_some_and(|f| f.is_empty()));
+        assert!(!g.column_text(1).contains(jnana_db::STAND_IN) && !g.row_tsv(2).contains(jnana_db::STAND_IN));
+    }
+
     #[test]
     fn column_text_follows_the_order() {
         let mut g = grid(&[[Some("2"), Some("b")], [Some("1"), None]]);
@@ -763,6 +825,7 @@ mod tests {
             sorts: vec![("id".into(), true)],
             limit: None,
             group: None,
+            style: Default::default(),
         };
         g.set_local_query(Some(q.clone()));
         assert_eq!((0..g.row_count()).map(|r| g.value(r, 0)).collect::<Vec<_>>(), [Some("3"), Some("2")]);
@@ -778,6 +841,23 @@ mod tests {
         g.set_local_query(None);
         assert_eq!(g.row_count(), 5);
         assert_eq!(g.value(0, 0), Some("3"), "the server's order again");
+    }
+
+    #[test]
+    fn arriving_rows_are_sorted_in_few_passes() {
+        let mut g = grid(&[[Some("1"), Some("a")]]);
+        g.cycle_sort(0);
+        g.cycle_sort(0);
+        let before = g.sorts_done;
+        for n in 2..=20 {
+            g.arrived(vec![Some(n.to_string().into()), Some("x".into())]);
+        }
+        // The first chunk at once; the rest wait.
+        assert!(g.sorts_done - before < 5, "{} passes for 19 chunks", g.sorts_done - before);
+        assert_eq!(g.row_count(), 20, "every row is shown meanwhile");
+        g.catch_up();
+        assert_eq!(g.value(0, 0), Some("20"));
+        assert_eq!(g.value(19, 0), Some("1"));
     }
 
     #[test]
@@ -811,6 +891,7 @@ mod tests {
             sorts: vec![],
             limit: None,
             group: None,
+            style: Default::default(),
         }));
         assert_eq!(g.row_count(), 1);
         assert_eq!(limit_note(&g, false).as_deref(), Some("Stopped at the 3-row limit"));

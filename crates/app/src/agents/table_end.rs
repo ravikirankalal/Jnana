@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn a_commit_never_reads_as_done_when_it_was_not() {
-        let failed = |kind| EditFailure { kind, error: "server words".into(), change: None };
+        let failed = |kind| EditFailure { kind, error: "server words".into(), change: None, end: None };
         assert_eq!(end_answer(true, Ok(()))["status"], "committed");
         assert_eq!(end_answer(true, Err(&failed(EditFailureKind::CommitRefused)))["status"], "commit_failed");
         assert_eq!(end_answer(true, Err(&failed(EditFailureKind::CommitUnknown)))["status"], "unknown");

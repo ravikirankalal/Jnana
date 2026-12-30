@@ -91,7 +91,10 @@ pub(in crate::agents) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx
         .connection(cx)
         .and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id))
         .is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
-    let (not_run, open): (Vec<&PendingChange>, Vec<&PendingChange>) = changes.iter().partition(|c| c.state == PendingState::NotRun);
+    let (kept, open): (Vec<&PendingChange>, Vec<&PendingChange>) =
+        changes.iter().partition(|c| matches!(c.state, PendingState::NotRun | PendingState::Unknown));
+    // What a lost COMMIT took is never listed as not run.
+    let (unknown, not_run): (Vec<&PendingChange>, Vec<&PendingChange>) = kept.into_iter().partition(|c| c.state == PendingState::Unknown);
     // Once the user has undone something there, the transaction is theirs.
     let held_by = match controls.agent_users_hand() {
         true => Some(Who::User),
@@ -130,6 +133,7 @@ pub(in crate::agents) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx
         }),
         uncommitted: open.iter().map(|c| waiting(c)).collect(),
         not_run: not_run.iter().map(|c| waiting(c)).collect(),
+        may_have_committed: unknown.iter().map(|c| waiting(c)).collect(),
         typing: controls.agent_typing(cx),
         running,
         query: Some(query),
@@ -184,7 +188,7 @@ pub(in crate::agents) fn listed_transaction(client: ClientId, tab: &Entity<Query
 /// something in it, so it is theirs too. A failed statement rolls it back,
 /// so one that is open is never aborted.
 fn transaction_json(changes: &[PendingChange], me: &str, users_hand: bool) -> Value {
-    let open: Vec<&PendingChange> = changes.iter().filter(|c| c.state != PendingState::NotRun).collect();
+    let open: Vec<&PendingChange> = changes.iter().filter(|c| !matches!(c.state, PendingState::NotRun | PendingState::Unknown)).collect();
     if open.is_empty() {
         return json!({ "open": false });
     }

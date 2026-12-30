@@ -292,6 +292,12 @@ impl Workspace {
                     Ok(text) => {
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
                         self.leave_drafts.insert(query.entity_id(), path.clone());
+                        if let Some(number) = restore::drafts::number(path) {
+                            self.give_number_back(&query, number, cx);
+                        }
+                        if let Some(name) = restore::drafts::name(path) {
+                            query.update(cx, |q, cx| q.set_custom_title(Some(name.into()), cx));
+                        }
                         Some(Made::Query(self.restore_query(id, query, window, cx)))
                     }
                     Err(_) => None,
@@ -366,7 +372,9 @@ impl Workspace {
                 front_tab = made;
             }
         }
-        if opened == 0 {
+        // Without a scratch file there may be one already, the unsaved tab
+        // that stands in for it (`ensure_scratch_tab`): never a second.
+        if opened == 0 && self.conns.get(id).is_some_and(|c| c.strip().is_empty()) {
             let query = cx.new(|cx| QueryTab::new(Some(id), String::new(), false, window, cx));
             self.restore_query(id, query, window, cx);
         }
@@ -384,6 +392,22 @@ impl Workspace {
 
     /// Puts a restored query tab in `id`'s strip, held; a table tab reads
     /// the server when it is first shown, not all at once.
+    /// An untitled tab that comes back is called by the number it had
+    /// ("Query 6"), or by the next one no open tab is called by.
+    pub(super) fn give_number_back(&self, tab: &Entity<QueryTab>, number: usize, cx: &mut Context<Self>) {
+        let others: Vec<String> = self
+            .all_query_tabs()
+            .iter()
+            .filter(|q| q.entity_id() != tab.entity_id())
+            .map(|q| q.read(cx).title().to_string())
+            .collect();
+        let mut number = number;
+        while others.iter().any(|title| *title == format!("Query {number}")) {
+            number += 1;
+        }
+        tab.update(cx, |q, cx| q.restore_number(number, cx));
+    }
+
     fn restore_query(&mut self, id: Uuid, query: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
         query.update(cx, |q, cx| {
             q.set_held(true, cx);
@@ -468,7 +492,12 @@ impl Workspace {
             let new = if text.trim().is_empty() {
                 None
             } else {
-                Some(restore::drafts::write(id, &text, cx).map_err(|e| format!("The text of {title} couldn\u{2019}t be saved ({e})."))?)
+                let name = tab.custom_title().map(|n| n.to_string());
+                let number = tab.number();
+                let unsaved = |e: std::io::Error| format!("The text of {title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e));
+                let path = restore::drafts::write(id, &text, name.as_deref(), cx).map_err(unsaved)?;
+                restore::drafts::set_number(&path, number).map_err(unsaved)?;
+                Some(path)
             };
             let old = match new {
                 Some(path) => self.leave_drafts.insert(q.entity_id(), path),
@@ -480,7 +509,7 @@ impl Workspace {
         }
         for terminal in self.terminals_of(id) {
             let title = self.bar_title_of(&terminal, cx);
-            terminal.update(cx, |t, cx| t.keep_saved(cx)).map_err(|e| format!("{title} couldn\u{2019}t be saved ({e})."))?;
+            terminal.update(cx, |t, cx| t.keep_saved(cx)).map_err(|e| format!("{title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e)))?;
         }
         Ok(())
     }
@@ -569,7 +598,8 @@ impl Workspace {
                 continue;
             }
             // The older draft goes only once the new one is written.
-            match restore::drafts::write(connection, &text, cx) {
+            let name = tab.custom_title().map(|n| n.to_string());
+            match restore::drafts::write(connection, &text, name.as_deref(), cx) {
                 Ok(path) => {
                     self.leave_drafts.insert(q.entity_id(), path);
                     if let Some(path) = before {
@@ -665,9 +695,9 @@ impl Workspace {
 
     /// Writes which connections and tabs are open, and the remembered ones,
     /// for the next launch.
-    pub(super) fn persist_session(&self, cx: &App) {
+    pub(super) fn persist_session(&self, cx: &App) -> bool {
         if self.restoring || self.leaving {
-            return;
+            return true;
         }
         let mut connections = Vec::new();
         let mut fronts = Vec::new();
@@ -690,7 +720,7 @@ impl Workspace {
             remembered: self.remembered.clone(),
             panels,
         };
-        restore::save_file(&file, cx);
+        restore::save_file(&file, cx)
     }
 
     /// The closed connection whose remembered tabs hold terminal `terminal`

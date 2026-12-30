@@ -364,6 +364,7 @@ impl QueryTab {
             Block::Unsent { row, .. } => row.statement.as_ref().map(|s| s.to_string()),
         });
         if let Some(text) = text {
+            self.drop_large_copy(cx);
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -424,7 +425,7 @@ impl QueryTab {
         let unknown = matches!(e.note, Some((jnana_db::NoteTone::Unknown, _)));
         let read = known.is_some_and(|k| k.1);
         block = if groups::cancelled(e) {
-            block.outcome(MarkKind::NotRun, groups::stopped_label(e.cancelled_by.as_ref()))
+            block.outcome(MarkKind::NotRun, groups::stopped_label(e))
         } else if unknown || ending == Some(TxnEnding::Unknown) {
             block.outcome(MarkKind::Failed, "Outcome unknown")
         } else if e.status.is_err() {
@@ -572,12 +573,16 @@ impl QueryTab {
         block = block.action("Go to statement", move |_, window, cx| {
             _ = tab.update(cx, |this, cx| this.go_to_logged(&of.sql, of.name.as_ref().map(|n| n.to_string()), window, cx));
         });
-        let of = text.clone();
-        block = block.action("Copy statement", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(of.copied.to_string())));
+        let (of, newer) = (text.clone(), cx.weak_entity());
+        block = block.action("Copy statement", move |_, _, cx| {
+            _ = newer.update(cx, |this, cx| this.drop_large_copy(cx));
+            cx.write_to_clipboard(ClipboardItem::new_string(of.copied.to_string()));
+        });
         if text.literal.is_some() {
-            let of = text.clone();
+            let (of, newer) = (text.clone(), cx.weak_entity());
             block = block.action("Copy as literal SQL", move |_, _, cx| {
                 if let Some(literal) = &of.literal {
+                    _ = newer.update(cx, |this, cx| this.drop_large_copy(cx));
                     cx.write_to_clipboard(ClipboardItem::new_string(literal.to_string()));
                 }
             });
@@ -595,12 +600,14 @@ impl QueryTab {
         block
             .action(label_result, move |_, window, cx| {
                 if let Some((rows, told)) = one.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
+                    _ = one.update(cx, |this, cx| this.drop_large_copy(cx));
                     cx.write_to_clipboard(ClipboardItem::new_string(rows));
                     say_not_shown(told, window, cx);
                 }
             })
             .action(label_both, move |_, window, cx| {
                 if let Some((rows, told)) = two.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
+                    _ = two.update(cx, |this, cx| this.drop_large_copy(cx));
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("{}\n\n{rows}", text.copied)));
                     say_not_shown(told, window, cx);
                 }

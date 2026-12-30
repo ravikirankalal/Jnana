@@ -114,7 +114,9 @@ fn theirs_stand(message: impl Into<String>) -> AgentEditRefusal {
 pub(super) fn holds(g: &ResultsGrid, row: usize, key: &[(String, Option<String>)]) -> bool {
     !key.is_empty()
         && key.iter().all(|(name, value)| {
-            value.is_some() && g.columns().iter().position(|c| c.name == *name).is_some_and(|col| g.committed_value(row, col).or_else(|| g.current_value(row, col)) == *value)
+            // A stand-in names no row: two of them are never the same value.
+            value.as_deref().is_some_and(|v| !jnana_db::is_stand_in(v))
+                && g.columns().iter().position(|c| c.name == *name).is_some_and(|col| g.committed_value(row, col).or_else(|| g.current_value(row, col)) == *value)
         })
 }
 
@@ -158,6 +160,10 @@ impl ResultsControls {
         };
         // A value the column can never take, said before anyone is asked.
         let fits = |col: usize, column: &str, value: Option<&str>| -> Result<(), AgentEditRefusal> {
+            // What it read of a value not shown is not that value.
+            if value.is_some_and(jnana_db::quotes_stand_in) {
+                return Err(refused(format!("that is what {column} shows in place of a value that isn't shown, not the value")));
+            }
             if generated.iter().any(|c| c.eq_ignore_ascii_case(column)) {
                 return Err(refused(format!("{column} is computed by the server and can't be set")));
             }
@@ -188,6 +194,10 @@ impl ResultsControls {
             if self.delete_blocked(g, target_of(g, data_row)) {
                 return Err(refused(format!("row {row} can't be changed again: the server didn't say its key")));
             }
+            let unshown = |c: usize| g.current_value(data_row, c).is_some_and(|v| jnana_db::is_stand_in(&v));
+            if keys.iter().any(|&k| unshown(k)) {
+                return Err(refused(format!("row {row}'s key isn't shown in full, so the row can't be named")));
+            }
             Ok(data_row)
         };
 
@@ -197,6 +207,9 @@ impl ResultsControls {
             let column = g.columns()[col].name.clone();
             let data_row = changeable(cell.row)?;
             fits(col, &column, cell.value.as_deref())?;
+            if g.current_value(data_row, col).is_some_and(|v| jnana_db::is_stand_in(&v)) {
+                return Err(refused(format!("row {}, {column} holds a value Jnana can't show in full, so it can't be changed", cell.row)));
+            }
             if theirs.iter().any(|p| p.row == Some(cell.row) && p.session.as_deref() != Some(session) && p.column.as_deref() == Some(column.as_str())) {
                 return Err(theirs_stand(format!("row {}, {column} holds a change that isn't yours", cell.row)));
             }
@@ -222,7 +235,11 @@ impl ResultsControls {
             if theirs.iter().any(|p| p.row == Some(row) && p.session.as_deref() != Some(session)) {
                 return Err(theirs_stand(format!("row {row} holds a change that isn't yours")));
             }
-            let values = g.columns().iter().enumerate().map(|(c, column)| (column.name.clone(), g.current_value(data_row, c))).collect();
+            let values: Vec<(String, Option<String>)> = g.columns().iter().enumerate().map(|(c, column)| (column.name.clone(), g.current_value(data_row, c))).collect();
+            // A row can't be checked unchanged when a value of it isn't shown.
+            if let Some((column, _)) = values.iter().find(|(_, v)| v.as_deref().is_some_and(jnana_db::is_stand_in)) {
+                return Err(refused(format!("row {row}, {column} holds a value Jnana can't show in full, so the row can't be checked before a delete")));
+            }
             plan.delete.push(PlannedDelete { data_row, row, key: key_of(data_row), values });
         }
         for row in &edit.add {
@@ -382,7 +399,7 @@ impl ResultsControls {
             let g = grid.read(cx).delegate();
             let col = g.columns().iter().position(|c| c.name == cell.column)?;
             let row = self.data_row_with(g, &cell.key)?;
-            Some(g.current_value(row, col))
+            Some(g.current_value(row, col).map(|v| crate::cut_for_agent(&g.columns()[col].type_name, v)))
         })
     }
 
@@ -408,7 +425,12 @@ impl ResultsControls {
         };
         let data_row = key.as_ref().and_then(|key| self.data_row_with(g, key).or_else(|| g.new_row_at(id)));
         let values = match data_row {
-            Some(row) => g.columns().iter().enumerate().map(|(c, column)| (column.name.clone(), g.current_value(row, c))).collect(),
+            Some(row) => g
+                .columns()
+                .iter()
+                .enumerate()
+                .map(|(c, column)| (column.name.clone(), g.current_value(row, c).map(|v| crate::cut_for_agent(&column.type_name, v))))
+                .collect(),
             None => given(),
         };
         let row = match &key {

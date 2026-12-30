@@ -38,12 +38,14 @@ use std::time::Duration;
 use crate::{Engine, Outcome, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
-pub use run::{Copied, copy_in, copy_out, describe, server_output};
+pub use run::{AfterLoad, Copied, after_failed_load, copy_in, copy_out, describe, server_output};
 pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, SettingValue, TerminalDefaults, COLOUR_RESULTS_COMMAND};
 pub use terminal::TerminalSession;
 pub(crate) use format::compiled_with_errors;
 pub(crate) use my::statements as mysql_statements;
 pub(crate) use ora::is_plsql;
+/// Said for a script that ends inside a block: none of it is sent.
+const UNCLOSED: &str = "Not sent: the script ends inside a block or a bracket that isn’t closed.";
 pub use ora::sqlplus_command;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
@@ -180,6 +182,29 @@ pub enum OnError {
     Continue,
     /// Stop the script (and any steps left); end the transaction as asked.
     Stop { then: Option<EndTxn> },
+}
+
+/// Whether `sql` creates a program (procedure, function, trigger, event,
+/// package, type). When one fails, what was pasted after it is not sent: a
+/// body read wrongly would otherwise run piece by piece.
+pub fn creates_program(sql: &str) -> bool {
+    use crate::sql::TokenKind::{Function, Ident, Keyword, Type};
+    // Words alone: `DEFINER = `root`@`%`` stands before the kind.
+    let mut words = crate::sql::lex(sql, &crate::sql::LexRules::STANDARD)
+        .into_iter()
+        .filter(|t| matches!(t.kind, Keyword | Ident | Type | Function))
+        .map(|t| sql[t.start..t.end].to_ascii_uppercase());
+    if words.next().is_none_or(|w| w != "CREATE") {
+        return false;
+    }
+    words
+        .take(12)
+        .find_map(|w| match w.as_str() {
+            "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT" | "PACKAGE" | "TYPE" => Some(true),
+            "TABLE" | "VIEW" | "INDEX" | "DATABASE" | "SCHEMA" | "USER" | "ROLE" | "SEQUENCE" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

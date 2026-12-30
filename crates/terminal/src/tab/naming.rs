@@ -43,7 +43,8 @@ impl TerminalTab {
             ask: ask_name.as_deref().map(|n| (n, agent_name.as_str())),
             added: &added,
         };
-        let mut plan = names::plan(input, &sql, self.engine, &who);
+        let settings = self.session().and_then(|s| s.server_settings());
+        let mut plan = names::plan_in(input, &sql, self.engine, settings, &who);
         // A name someone gave this query elsewhere (a rename in History)
         // stays: Jnana's own name never replaces it. QA Run 11b: an
         // agent's name stays the agent's; a statement the user types never

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::docker::{State, list};
-use super::util::{expand, hit, read_text};
+use super::util::{hit, keep};
 use super::{Hit, Read};
-use crate::{ConnectionProfile, Engine, SshAuth, SshHop, SshTunnel};
+use crate::ssh::config::SshConfig;
+use crate::{ConnectionProfile, Engine, SshTunnel};
 
 /// The longest both clients together may take, under the place's own limit.
 const CONTAINERS_LIMIT: Duration = Duration::from_secs(8);
@@ -43,6 +44,7 @@ pub(crate) fn containers(home: &Path, clients: &[PathBuf]) -> Read {
                 }
             }
         }
+        keep(&hits);
     }
     let mut notes = Vec::new();
     if !installed {
@@ -60,58 +62,27 @@ pub(crate) fn ssh_config_path(home: &Path) -> PathBuf {
     home.join(".ssh/config")
 }
 
+/// The local ports the configuration's `LocalForward`s take, whatever they
+/// lead to.
+pub(crate) fn forwarded_ports(home: &Path) -> Vec<u16> {
+    let Ok(Some(config)) = SshConfig::load(home) else { return Vec::new() };
+    config
+        .forwards()
+        // `[bind:]port host:hostport`
+        .filter_map(|v| v.split_whitespace().next()?.rsplit([':', '/']).next()?.parse().ok())
+        .collect()
+}
+
 pub(crate) fn ssh(home: &Path) -> Read {
-    let path = ssh_config_path(home);
-    let text = match read_text(&path) {
-        Ok(Some(t)) => t,
+    let config = match SshConfig::load(home) {
+        Ok(Some(c)) => c,
         Ok(None) => return Read::note("No SSH config"),
         Err(e) => return Read::note(e),
     };
-    let mut text = text;
-    // `Include` once; relative paths are under ~/.ssh, and a `*` in the file
-    // name (`config.d/*`) is expanded.
-    let includes: Vec<String> = text
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let (k, v) = l.split_once(char::is_whitespace)?;
-            k.eq_ignore_ascii_case("include").then(|| v.trim().to_string())
-        })
-        .collect();
-    for inc in includes.iter().flat_map(|v| v.split_whitespace()).take(16) {
-        let p = if inc.starts_with('~') || inc.starts_with('/') { expand(home, inc) } else { home.join(".ssh").join(inc) };
-        for p in matching(&p) {
-            if let Ok(Some(more)) = read_text(&p) {
-                text.push('\n');
-                text.push_str(&more);
-            }
-        }
-    }
-    let hits = ssh_config_parse(home, &text);
+    let hits = forwards_to_databases(&config);
     let n = hits.len();
     let note = Some(if n == 0 { "No forwards to a database port".to_string() } else { format!("{n} forward{} to a database port", if n == 1 { "" } else { "s" }) });
     Read { hits, found: None, note }
-}
-
-/// The files an `Include` path names, sorted; hidden files are not matched
-/// by `*`, as in OpenSSH.
-fn matching(path: &Path) -> Vec<PathBuf> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (Some((before, after)), Some(dir)) = (name.split_once('*'), path.parent()) else { return vec![path.to_path_buf()] };
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            !n.starts_with('.') && n.len() >= before.len() + after.len() && n.starts_with(before) && n.ends_with(after)
-        })
-        .map(|e| e.path())
-        .take(32)
-        .collect();
-    out.sort();
-    out
 }
 
 /// The engine a remote port means: its usual ports, and the common
@@ -120,105 +91,32 @@ fn engine_for_port(port: u16) -> Option<Engine> {
     Engine::ALL.into_iter().find(|e| e.alternate_ports().contains(&port))
 }
 
+/// `[bind:]port host:hostport`: where it leads.
+fn remote_of(forward: &str) -> Option<(String, u16)> {
+    let (host, port) = forward.split_whitespace().nth(1)?.rsplit_once(':')?;
+    Some((host.trim_matches(['[', ']']).to_string(), port.parse().ok()?))
+}
+
 /// `Host` blocks with `LocalForward` to a database port: each as a
 /// connection to that host and port through an SSH tunnel to the block's
 /// host (Jnana opens its own tunnel; the forward need not be running).
-pub(crate) fn ssh_config_parse(home: &Path, text: &str) -> Vec<Hit> {
-    #[derive(Default)]
-    struct Block {
-        alias: String,
-        host_name: Option<String>,
-        user: Option<String>,
-        port: Option<u16>,
-        identity: Option<String>,
-        jump: Option<String>,
-        forwards: Vec<(String, u16)>,
-    }
-    let mut blocks: Vec<Block> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (k, v) = match line.split_once(|c: char| c.is_whitespace() || c == '=') {
-            Some((k, v)) => (k.trim().to_ascii_lowercase(), v.trim().trim_start_matches('=').trim().to_string()),
-            None => continue,
-        };
-        if k == "host" {
-            // The first pattern without wildcards names the block.
-            let alias = v.split_whitespace().find(|a| !a.contains(['*', '?', '!'])).unwrap_or("").to_string();
-            blocks.push(Block { alias, ..Block::default() });
-            continue;
-        }
-        if k == "match" {
-            blocks.push(Block::default());
-            continue;
-        }
-        let Some(b) = blocks.last_mut() else { continue };
-        match k.as_str() {
-            "hostname" => b.host_name = Some(v),
-            "user" => b.user = Some(v),
-            "port" => b.port = v.parse().ok(),
-            "identityfile" => {
-                b.identity.get_or_insert(v);
-            }
-            "proxyjump" => b.jump = Some(v),
-            "localforward" => {
-                // `[bind:]port host:hostport`
-                let mut parts = v.split_whitespace();
-                let _local = parts.next();
-                let Some(remote) = parts.next() else { continue };
-                let (h, p) = match remote.rsplit_once(':') {
-                    Some((h, p)) => (h.trim_matches(['[', ']']).to_string(), p.parse::<u16>().ok()),
-                    None => continue,
-                };
-                if let Some(p) = p {
-                    b.forwards.push((h, p));
-                }
-            }
-            _ => {}
-        }
-    }
+fn forwards_to_databases(config: &SshConfig) -> Vec<Hit> {
     let mut out = Vec::new();
-    for b in blocks.iter().filter(|b| !b.alias.is_empty()) {
-        for (host, port) in &b.forwards {
-            let Some(engine) = engine_for_port(*port) else { continue };
+    for (alias, forwards) in config.declared() {
+        for (host, port) in forwards.into_iter().filter_map(remote_of) {
+            let Some(engine) = engine_for_port(port) else { continue };
             let mut p = ConnectionProfile::new(engine);
-            p.host = host.clone();
-            p.port = *port;
-            let mut t = SshTunnel::new(b.host_name.clone().unwrap_or_else(|| b.alias.clone()), b.user.clone().unwrap_or_default());
-            if let Some(port) = b.port {
-                t.port = port;
-            }
-            if let Some(id) = &b.identity {
-                t.auth = SshAuth::KeyFile(expand(home, id));
-            }
-            if let Some(jump) = b.jump.as_deref().filter(|j| !j.eq_ignore_ascii_case("none")) {
-                t.jumps = jump.split(',').map(|j| jump_hop(&blocks_lookup(&blocks, j.trim()))).collect();
-            }
+            p.host = host;
+            p.port = port;
+            // The name as the config declares it, with nothing set: how it
+            // is reached and checked stays the config's to say, at each
+            // connect.
+            let mut t = SshTunnel::new(alias, "");
+            t.port_given = Some(false);
             p.ssh = Some(t);
-            p.name = format!("{} via {}", p.suggested_name(), b.alias);
-            out.push(hit("ssh", "~/.ssh/config", Some(format!("SSH through {}", b.alias)), p));
+            p.name = format!("{} via {alias}", p.suggested_name());
+            out.push(hit("ssh", "~/.ssh/config", Some(format!("SSH through {alias}")), p));
         }
-    }
-
-    /// A jump given as an alias resolves through its own block.
-    fn blocks_lookup(blocks: &[Block], jump: &str) -> (String, Option<String>, Option<u16>) {
-        let (user, rest) = match jump.split_once('@') {
-            Some((u, r)) => (Some(u.to_string()), r),
-            None => (None, jump),
-        };
-        let (host, port) = match rest.rsplit_once(':') {
-            Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse().ok()),
-            _ => (rest.to_string(), None),
-        };
-        match blocks.iter().find(|b| b.alias == host) {
-            Some(b) => (b.host_name.clone().unwrap_or(host), user.or_else(|| b.user.clone()), port.or(b.port)),
-            None => (host, user, port),
-        }
-    }
-    fn jump_hop((host, user, port): &(String, Option<String>, Option<u16>)) -> SshHop {
-        SshHop { host: host.clone(), port: port.unwrap_or(22), user: user.clone().unwrap_or_default(), auth: SshAuth::Agent, secret: String::new() }
     }
     out
 }

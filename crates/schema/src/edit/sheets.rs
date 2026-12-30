@@ -26,7 +26,7 @@ const TYPING: &str = "Tab right · ↵ below · Esc undo";
 const CHOOSING: &str = "↑ ↓ choose · ↵ take it · Esc close the list";
 
 fn rest() -> String {
-    format!("Double-click or ↵ to change any cell · the bin at a line's end drops it, or {}⌫", words::secondary())
+    format!("Double-click or ↵ to change any cell · the bin at a line’s end drops it, or {}⌫", words::secondary())
 }
 
 /// What a cell is marked with beyond its value: why it can't be kept or
@@ -39,7 +39,7 @@ fn tab_words(tab: Tab) -> (&'static str, &'static str, &'static str) {
         Tab::Foreign => ("Foreign keys", "New foreign key", "No foreign keys: no column has to match a row of another table."),
         Tab::Index => ("Indexes", "New index", "No indexes: one makes finding rows by its columns faster."),
         Tab::Unique => ("Unique", "New unique rule", "No unique rules: one refuses a second row with the same values."),
-        Tab::Check => ("Checks", "New check", "No checks: one refuses rows its condition isn't true for."),
+        Tab::Check => ("Checks", "New check", "No checks: one refuses rows its condition isn’t true for."),
     }
 }
 
@@ -210,7 +210,7 @@ impl EditSchemaTab {
                         Part::Over if tab == Tab::Check => DraftCell::code(text.clone()),
                         Part::Over => DraftCell::name(text.clone()),
                         Part::Target => DraftCell::target(text.clone()).if_empty("Choose what it points to"),
-                        Part::Method => DraftCell::text(text.clone()).if_empty("The server's own method"),
+                        Part::Method => DraftCell::text(text.clone()).if_empty("The server’s own method"),
                         Part::Rule | Part::Name => DraftCell::text(text.clone()),
                     };
                     let was = grid::key_was_text(draft, key.id, *part).filter(|was| !key.dropped && *was != text);
@@ -304,7 +304,8 @@ impl EditSchemaTab {
         ];
         let rows = self.column_rows(draft, offer, &wrong, refusals, refused);
         let add = cx.weak_entity();
-        let mut sheet = DraftSheet::new(sheet_id(Sheet::Columns), headings, rows).numbered().roomy().keeps(&self.widths[0]).add("New column").on_add(
+        // A long name (1) narrows before its type is cut.
+        let mut sheet = DraftSheet::new(sheet_id(Sheet::Columns), headings, rows).numbered().roomy().gives_way(1).keeps(&self.widths[0]).add("New column").on_add(
             move |_, window, cx| {
                 _ = add.update(cx, |this, cx| {
                     if this.keep(cx) && this.add_column().is_some() {

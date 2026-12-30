@@ -98,7 +98,11 @@ impl TypeInfo for MySqlTypeInfo {
     }
 
     fn name(&self) -> &str {
-        self.r#type.name(self.flags, self.max_size)
+        // jnana: a string or BLOB type is named for bytes (BINARY, BLOB…) only
+        // in the binary character set; the server flags `_bin` text BINARY too.
+        let mut flags = self.flags; // jnana
+        flags.set(ColumnFlags::BINARY, self.is_binary_string()); // jnana
+        self.r#type.name(flags, self.max_size) // jnana
     }
 }
 

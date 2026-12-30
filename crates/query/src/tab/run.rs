@@ -21,9 +21,23 @@ pub(super) fn run_text(
     engine: Engine,
     numbered: impl Fn(usize) -> Option<std::ops::Range<usize>>,
 ) -> (Option<std::ops::Range<usize>>, String) {
+    run_text_in(kind, text, selection, cursor, engine, None, numbered)
+}
+
+/// [`run_text`] for a session whose `settings` are known: the statement at
+/// the cursor ends where its server ends it.
+fn run_text_in(
+    kind: RunKind,
+    text: &str,
+    selection: std::ops::Range<usize>,
+    cursor: usize,
+    engine: Engine,
+    settings: Option<jnana_db::sql::ServerSettings>,
+    numbered: impl Fn(usize) -> Option<std::ops::Range<usize>>,
+) -> (Option<std::ops::Range<usize>>, String) {
     let ran = match kind {
         RunKind::Statement if !selection.is_empty() => Some(selection),
-        RunKind::Statement => jnana_db::sql::statement_at(text, cursor, engine),
+        RunKind::Statement => jnana_db::sql::statement_at_in(text, cursor, engine, settings),
         RunKind::Numbered(ix) => numbered(ix),
         RunKind::Range(first, last) => numbered(first).zip(numbered(last)).map(|(a, b)| a.start..b.end),
         RunKind::Script | RunKind::Table => None,
@@ -138,6 +152,9 @@ impl QueryTab {
         #[cfg(not(any(test, feature = "test-support")))]
         let simulated = false;
         if !simulated && connections.read(cx).connection(id).is_none() {
+            // The person's own run connects as theirs; an agent's run and a
+            // table's read do not.
+            let asked = if self.run_by.is_none() && kind != RunKind::Table { jnana_connections::Asked::ByPerson } else { jnana_connections::Asked::ByItself };
             match connections.read(cx).status(id) {
                 ConnStatus::Connecting => self.pending = Some(kind),
                 ConnStatus::Failed(e) => {
@@ -145,15 +162,16 @@ impl QueryTab {
                     self.messages = vec![Message::new(Tone::Info, "Reconnecting…", Some(e.clone()))];
                     // One row for the connection's state: it becomes
                     // "Reconnected", or the driver's failure (phase 23).
-                    self.push_not_sent(not_sent::reconnecting(&e), cx);
-                    connections.update(cx, |c, cx| c.connect(id, cx));
+                    let by = connections.read(cx).failed_by(id);
+                    self.push_not_sent(not_sent::reconnecting(by, &e), cx);
+                    connections.update(cx, |c, cx| c.connect(id, asked, cx));
                 }
                 _ => {
                     if self.hold_run(kind, id, cx) {
                         return;
                     }
                     self.pending = Some(kind);
-                    connections.update(cx, |c, cx| c.connect(id, cx));
+                    connections.update(cx, |c, cx| c.connect(id, asked, cx));
                 }
             }
             cx.notify();
@@ -277,6 +295,11 @@ impl QueryTab {
         if self.editor.read(cx).value().trim().is_empty() {
             return;
         }
+        // The numbers in the gutter are those of the statements that run: cut
+        // as this session reads the text.
+        if self.statements.settings() != connection.server_settings() {
+            self.refresh_text_marks(cx);
+        }
         // Names first (phase 12): the `-- jnana:` lines are part of the
         // run's edit, one undo step, and History records them with the run.
         let reason = self.next_run_reason.take();
@@ -289,7 +312,8 @@ impl QueryTab {
         let text = editor.value().to_string();
         let selection = editor.selected_range();
         let cursor = editor.cursor();
-        let (ran, script) = run_text(kind, &text, selection.clone(), cursor, connection.engine(), |ix| {
+        let settings = connection.server_settings();
+        let (ran, script) = run_text_in(kind, &text, selection.clone(), cursor, connection.engine(), settings, |ix| {
             self.statements.get(ix).map(|s| s.range().clone())
         });
         // Which file statement the run starts at, to number its results and
@@ -310,7 +334,7 @@ impl QueryTab {
         }
 
         let script = self.before_sqlplus(kind, script);
-        let statements = jnana_db::sql::split_statements(&script, connection.engine());
+        let statements = jnana_db::sql::split_statements_in(&script, connection.engine(), connection.server_settings());
         let total = statements.len();
         if total == 0 {
             self.next_run_source = None;
@@ -380,10 +404,22 @@ impl QueryTab {
                     return;
                 }
             }
-            // A run that never started (its handle dropped while it waited)
-            // ends like one that ran nothing.
-            let gated = work.await.unwrap_or(Gated::Ran(()));
-            _ = this.update_in(cx, |this, window, cx| this.in_stop(stop, cx, |this, cx| this.finish_gated(gated, relaunch, window, cx)));
+            // A run that never started ends like one that ran nothing, and
+            // says so unless the user stopped it.
+            let ended = work.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.in_stop(stop, cx, |this, cx| {
+                    let unsent = ended.is_err();
+                    let unsent = unsent && this.running.as_ref().is_some_and(|r| !r.cancelling) && this.left.is_none();
+                    // A table's own read whose connection was closed under it
+                    // (a reconnect) is sent again as the run ends.
+                    this.table_unread |= unsent && relaunch.kind == RunKind::Table && this.run_by.is_none();
+                    this.finish_gated(ended.unwrap_or(Gated::Ran(())), relaunch, window, cx);
+                    if unsent {
+                        this.say_never_sent(cx);
+                    }
+                })
+            });
         });
         let ticker = cx.spawn(async move |this, cx| {
             loop {
@@ -402,13 +438,13 @@ impl QueryTab {
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, RunKind::Script | RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
-        let cancel_off = self.cancel_unavailable(cx).is_some();
         self.running = Some(Running {
             engine: connection.engine(),
             handle: Some(handle),
             stop,
-            cancel_off,
             cancelling: false,
+            stop_again: false,
+            asked: 0,
             lease,
             _task: task,
             _ticker: ticker,
@@ -439,6 +475,7 @@ impl QueryTab {
         self.rows_commit_unknown = false;
         self.outputs.clear();
         self.run_sent = 0;
+        self.table_unread = false;
         self.selected_output = 0;
         self.selected_set = 0;
         self.table_subscription = None;
@@ -454,6 +491,20 @@ impl QueryTab {
     /// The end of a run, as the gate let it go: it ran (its results are
     /// shown already), it waits for a yes (asked now; yes sends it again
     /// with the token), or it was refused (nothing was sent).
+    /// The run ended without being started: its connection was closed under
+    /// it (a reconnect) before anything was sent. Said, with Try again on a
+    /// table tab: never an empty tab.
+    pub(super) fn say_never_sent(&mut self, cx: &mut Context<Self>) {
+        const TITLE: &str = "The connection was closed before the query was sent";
+        if self.is_table_tab() {
+            self.messages.push(Message::new(Tone::Error, TITLE, None).with_problem(messages::Problem::Lost));
+            self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+        } else {
+            self.show_problem(TITLE, Some("Nothing was sent. Run it again.".into()), cx);
+        }
+        cx.notify();
+    }
+
     fn finish_gated(&mut self, gated: Gated<()>, relaunch: Relaunch, window: &mut Window, cx: &mut Context<Self>) {
         match gated {
             Gated::Ran(()) => self.finish(relaunch.total, window, cx),
@@ -517,7 +568,7 @@ impl QueryTab {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
                 let name = statement.and_then(|n| self.statements.get(n)).and_then(|s| s.name()).map(str::to_string);
-                self.outputs.push(StatementOutput { sql, statement, name, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, stopped: false, notices: Vec::new(), agent: self.run_by.clone() });
+                self.outputs.push(StatementOutput { sql, statement, name, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, stopped: false, cancelled_here: false, notices: Vec::new(), agent: self.run_by.clone() });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let stmt = stmt + self.stmt_offset;
@@ -552,12 +603,14 @@ impl QueryTab {
                     StreamOutcome::Unknown(_) => {
                         let reconnected = self.lost_strip.as_ref().is_some_and(|s| s.reconnected());
                         let in_flight = self.lost_in_flight.as_ref().filter(|f| session_ui::in_flight_statement(f) == summary.sql.trim());
-                        messages::for_unknown(&summary.sql, in_flight, self.lost_writes, reconnected)
+                        let end = self.session_end(cx);
+                        messages::for_unknown(&summary.sql, jnana_db::commit_cut_by(end.as_ref()), in_flight, self.lost_writes, reconnected)
                     }
                     _ => messages::for_summary(&summary, row_limit),
                 };
                 message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
                 if message.session_lost {
+                    self.table_unread |= !summary.sent && self.run_kind == Some(RunKind::Table) && self.run_by.is_none();
                     message.problem = Some(messages::Problem::Lost);
                 } else if summary.error_kind == Some(ErrorKind::Refused) {
                     message.problem = Some(messages::Problem::Refused);
@@ -591,6 +644,10 @@ impl QueryTab {
                         // the rows it changed).
                         jnana_db::MoreResult::Affected(_) => {}
                         jnana_db::MoreResult::Error(e) => failed_later = Some(e),
+                        jnana_db::MoreResult::Cancelled(e) => {
+                            failed_later = Some(e);
+                            summary.error_kind = Some(ErrorKind::Cancelled);
+                        }
                     }
                 }
                 let Some(sql) = self.outputs.get(stmt).map(|o| o.sql.clone()) else { return };
@@ -610,6 +667,7 @@ impl QueryTab {
                 output.elapsed = summary.elapsed;
                 output.notices = summary.notices.clone();
                 output.kind = Some(summary.kind);
+                output.cancelled_here = summary.error_kind == Some(ErrorKind::Cancelled);
                 match summary.outcome {
                     StreamOutcome::Rows { count, truncated } => {
                         if let OutputBody::Rows(table) = &output.body {
@@ -622,7 +680,7 @@ impl QueryTab {
                                     t.refresh(cx);
                                 }
                                 t.delegate_mut().set_truncated(truncated);
-                                t.delegate_mut().set_fetch(Fetch::Whole);
+                                ResultsGrid::end_fetch(t, Fetch::Whole, cx);
                                 // Its fetch completed: the rows are as of now.
                                 t.delegate_mut().mark_loaded(chrono::Local::now());
                                 cx.notify();
@@ -634,7 +692,7 @@ impl QueryTab {
                         match &output.body {
                             OutputBody::Rows(table) if stopping && table.read(cx).delegate().fetched_rows() > 0 => {
                                 table.update(cx, |t, cx| {
-                                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                                    ResultsGrid::end_fetch(t, Fetch::Stopped, cx);
                                     cx.notify();
                                 });
                             }
@@ -780,7 +838,7 @@ impl QueryTab {
                 && table.read(cx).delegate().fetch() == Fetch::Arriving
             {
                 table.update(cx, |t, cx| {
-                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                    ResultsGrid::end_fetch(t, Fetch::Stopped, cx);
                     cx.notify();
                 });
             }
@@ -924,6 +982,15 @@ impl QueryTab {
         self.after_run(cx);
         if next.is_none() {
             self.stmt_offset = 0;
+        }
+        // A table tab's own read that never left is sent again by itself,
+        // once, on the session the reconnect opened.
+        let unread = std::mem::take(&mut self.table_unread);
+        let again = unread && !self.table_reread && self.reconnects_itself(cx);
+        self.table_reread = again;
+        if again {
+            self.notice = None;
+            self.queue_table_run(window, cx);
         }
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();

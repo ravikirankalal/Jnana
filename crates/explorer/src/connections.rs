@@ -22,6 +22,7 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex,
+    button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
@@ -39,7 +40,7 @@ use jnana_connections::{
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
 use jnana_ui::system::{GroupRow, IconButton, ListRow, MarkColumn, MenuRow, ObjectMark, SectionHeader};
-use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
+use jnana_ui::{AppIcon, ItemAnchor, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, OpenContextMenu, key_binding}};
 use uuid::Uuid;
 
 actions!(
@@ -441,6 +442,8 @@ pub struct ConnectionsPage {
     renaming: Option<(Renaming, Entity<InputState>)>,
     /// The row whose menu was opened last: its tooltip stays off.
     menu_row: Option<Uuid>,
+    /// Where the selected row is, for ⇧F10.
+    menu_anchor: ItemAnchor,
     scroll: ScrollHandle,
     /// The shell changed what the panel shows while it was drawing the
     /// window, so a kept drawing of the panel is out of date.
@@ -474,6 +477,7 @@ impl ConnectionsPage {
         let mut subscriptions = vec![
             cx.subscribe(&ProfileStore::global(cx), |_, _, _: &jnana_connections::ProfileEvent, cx| cx.notify()),
             cx.observe(&ConnectionRegistry::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&jnana_connections::SshAsks::global(cx), |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.keep_selection_shown(cx);
@@ -506,6 +510,7 @@ impl ConnectionsPage {
             selected: None,
             renaming: None,
             menu_row: None,
+            menu_anchor: ItemAnchor::default(),
             scroll: ScrollHandle::new(),
             stale: false,
             _subscriptions: subscriptions,
@@ -952,7 +957,7 @@ impl ConnectionsPage {
             if folded { "folded" } else { "open" }
         );
         // The row's drops, clicks and menu are on the box around it.
-        div()
+        let row = div()
             .id(ElementId::Name(format!("connections-page-group-{path}").into()))
             .test_support()
             .role(Role::Label)
@@ -978,7 +983,9 @@ impl ConnectionsPage {
                 let folded = ProfileStore::global(cx).read(cx).is_folded(&click_path);
                 this.set_folded(&click_path, !folded, cx);
             }))
-            .child(line)
+            .child(line);
+        self.menu_anchor
+            .mark(row, selected)
             .context_menu(move |menu, window, cx| group_menu(&weak, &menu_path, &focus, menu, window, cx))
             .into_any_element()
     }
@@ -1000,10 +1007,13 @@ impl ConnectionsPage {
         // Only what needs you: not for an open connection, which works.
         let reach = discovery.as_ref().map(|d| d.read(cx).reach(id));
         let status = ConnectionRegistry::global(cx).read(cx).status(id);
+        // Open, and its SSH tunnel says nothing just now.
+        let silent = ConnectionRegistry::global(cx).read(cx).tunnel_silent(id);
         // The green dot only while its session works.
-        let live = open && matches!(status, ConnStatus::Connected | ConnStatus::Connecting);
+        let live = open && !silent && matches!(status, ConnStatus::Connected | ConnStatus::Connecting);
         let warning = match &status {
             ConnStatus::Failed(e) => Some(warning_of_failure(e)),
+            _ if silent => Some(Warning::NotAnswering),
             _ if open => None,
             _ if reach.as_ref().is_some_and(|r| r.is_not_answering()) => Some(Warning::NotAnswering),
             _ => sign_in.as_ref().and_then(warning_of),
@@ -1053,17 +1063,22 @@ impl ConnectionsPage {
         // Open's words, before the edge column; the state mark is the edge's.
         // A narrow panel keeps its room for the name.
         let narrow = self.narrow;
-        let right: Option<AnyElement> = match place {
-            Place::Open { tabs, current } if !narrow => Some(
-                h_flex()
-                    .flex_none()
-                    .gap_2()
-                    .text_xs()
-                    .when(current, |s| s.child(div().text_color(theme.link).child("this tab")))
-                    .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
-                    .into_any_element(),
-            ),
-            _ => None,
+        let right: Vec<AnyElement> = match place {
+            Place::Open { tabs, current } if !narrow => {
+                let word = |part: &str, color: Hsla, text: String| {
+                    div()
+                        .id(ElementId::Name(format!("connections-page-open-{part}-{id}").into()))
+                        .test_support()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(color)
+                        .child(text)
+                        .into_any_element()
+                };
+                let this = current.then(|| word("this", theme.link, "this tab".to_string()));
+                this.into_iter().chain([word("tabs", theme.muted_foreground, tabs_text(tabs))]).collect()
+            }
+            _ => Vec::new(),
         };
         // The right-edge column holds the state: the green dot of a live
         // session, else a warning (a mark, its words in the tooltip: the
@@ -1077,7 +1092,7 @@ impl ConnectionsPage {
         let row_label = format!(
             "{name}{}, {}",
             profile.environment.filter(|e| e.is_marked()).map(|e| format!(", {}", e.label())).unwrap_or_default(),
-            if live { "connected" } else { "closed" }
+            if silent { "not answering" } else if live { "connected" } else { "closed" }
         );
         // The name first, the environment in its own colour after it (whole:
         // a long name gives way, a warning doesn't), the
@@ -1101,10 +1116,8 @@ impl ConnectionsPage {
             ),
             (None, None) => line,
         };
-        let line = match right {
-            Some(right) => line.trailing(right),
-            None => line,
-        };
+        // They give way to the name.
+        let line = right.into_iter().fold(line, |line, word| line.aside(word));
         // ⧉ at the row's right end when the same database and user is
         // saved twice with different safety (phase 15f, board 2a); its
         // words in the hover, in the accent colour.
@@ -1143,15 +1156,37 @@ impl ConnectionsPage {
             }))
         });
         let line = line.trailing(div().flex_none().w(rems(24. / 15.)).children(close));
+        // A question of its SSH tunnel: the row says it on a second line,
+        // with the way to answer, as the start page's rows do.
+        let waiting = jnana_connections::SshAsks::try_global(cx).and_then(|asks| asks.read(cx).of_profile(id).cloned());
+        let line = match &waiting {
+            Some(waiting) => {
+                let question = waiting.id;
+                // The button stands on the second line: the name keeps the
+                // first one.
+                line.summary(jnana_ui::system::Tone::Warning, jnana_connections::ssh_row_words(waiting)).summary_action(
+                    Button::new(SharedString::from(format!("{element_id}-answer")))
+                        .outline()
+                        .xsmall()
+                        .label(jnana_connections::ssh_button_words(waiting))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            jnana_connections::answer_ssh_wait(question, window, cx);
+                        }),
+                )
+            }
+            None => line,
+        };
         // The row's drag, drops, clicks, tooltip and menu are on the box
         // around it. Its words (board "connections-rows") are the row's label.
-        div()
+        let row = div()
             .id(ElementId::Name(element_id.into()))
             .test_support()
             .role(Role::Label)
             .aria_label(row_label)
             .w_full()
-            .h(ListRow::HEIGHT)
+            // One line's height, but for a row that waits for an answer.
+            .when(waiting.is_none(), |row| row.h(ListRow::HEIGHT))
             .rounded(theme.radius)
             .cursor_pointer()
             // Not while its menu is open: it would cover the first item.
@@ -1177,7 +1212,9 @@ impl ConnectionsPage {
                 this.menu_row = None;
                 this.open_connection(id, cx);
             }))
-            .child(line)
+            .child(line);
+        self.menu_anchor
+            .mark(row, selected)
             .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &twins, &focus, menu, window, cx))
             .into_any_element()
     }
@@ -1193,6 +1230,8 @@ enum Place {
 impl Render for ConnectionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         PANEL_DRAWS.with(|n| n.set(n.get() + 1));
+        // The selected row records its place again, if it is drawn.
+        self.menu_anchor.clear();
         let lines = self.lines(cx);
         let header = self.render_header(cx);
         let footer = self.render_footer(cx);
@@ -1223,6 +1262,13 @@ impl Render for ConnectionsPage {
                     })
                     // ⌘F in the list opens the filter (phase 21b).
                     .on_action(move |_: &FocusPanelFilter, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
+                    // ⇧F10: the selected row's menu.
+                    .on_action({
+                        let anchor = self.menu_anchor.clone();
+                        move |_: &OpenContextMenu, window, cx| {
+                            anchor.open_menu(window, cx);
+                        }
+                    })
                     .flex_1()
                     .min_h_0()
                     // 0.5 + a row's 0.5 inset: the marks' column starts 1 rem in,
@@ -1330,10 +1376,10 @@ fn conn_menu(
                     });
                 }))
         })
-        .item(PopupMenuItem::new("Check again").on_click(|_, _, cx| {
-            // Knocks on every saved connection's server once (never a sign-in).
+        .item(PopupMenuItem::new("Check again").on_click(move |_, _, cx| {
+            // Knocks on this connection's server once (never a sign-in).
             if let Some(d) = Discovery::try_global(cx) {
-                d.update(cx, |d, cx| d.check_again(cx));
+                d.update(cx, |d, cx| d.check_one(id, cx));
             }
         }))
         .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| {

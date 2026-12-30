@@ -1005,6 +1005,7 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
         };
         let state = if is_open {
             match registry.status(id) {
+                ConnStatus::Connected if registry.tunnel_silent(id) => ConnState::NotAnswering,
                 ConnStatus::Connected => ConnState::Connected,
                 ConnStatus::Connecting => ConnState::Connecting,
                 ConnStatus::Failed(why) => ConnState::Failed(why),
@@ -1076,7 +1077,7 @@ pub fn file_roots(open: &OpenTabs, cx: &App) -> Vec<FileRoot> {
             ids.push(p.id);
         }
     }
-    ids.into_iter().map(|id| FileRoot { connection: id, folders: crate::scripts::folders(id, cx) }).collect()
+    ids.into_iter().map(|id| FileRoot { connection: id, folders: crate::scripts::readable_folders(id, cx) }).collect()
 }
 
 /// Walks the folders for `.sql` files (hidden folders skipped, at most

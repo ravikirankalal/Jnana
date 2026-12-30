@@ -8,6 +8,7 @@ use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, Sq
 use tokio::sync::Mutex;
 
 use crate::bind::Bind;
+use crate::sql::ServerSettings;
 
 use crate::{
     connect::Endpoint,
@@ -31,6 +32,14 @@ pub struct PgSession {
     types: parking_lot::Mutex<HashMap<u32, UserType>>,
     /// Logs that lookup in Activity, as Jnana's own statement.
     tracer: Tracer,
+    /// How the server reads a statement's text, as it last reported.
+    settings: parking_lot::Mutex<Option<ServerSettings>>,
+}
+
+/// The server's word on `standard_conforming_strings`.
+fn reported_settings(conn: &PgConnection) -> Option<ServerSettings> {
+    let standard = conn.parameter_status("standard_conforming_strings")?;
+    Some(ServerSettings { backslash_escapes: standard == "off", ansi_quotes: false })
 }
 
 /// A type the database defines, as a result column shows it.
@@ -234,7 +243,8 @@ impl PgSession {
             Err(e) => Err(e.to_string()),
         };
         tracer.record(Origin::Internal, &sql, started, status);
-        Ok((Self { session: Mutex::new(Some(session)), backend_pid, types, tracer: tracer.clone() }, info))
+        let settings = parking_lot::Mutex::new(reported_settings(&session));
+        Ok((Self { session: Mutex::new(Some(session)), backend_pid, types, tracer: tracer.clone(), settings }, info))
     }
 
     /// The server process id, the control lane cancels (see `control`).
@@ -250,6 +260,11 @@ impl PgSession {
     /// (nothing stays behind on the server) with the values sent as text;
     /// without, as a simple-protocol query, exactly as typed.
     ///
+    /// What is known of how this session's server reads text.
+    pub(crate) fn server_settings(&self) -> Option<ServerSettings> {
+        *self.settings.lock()
+    }
+
     /// The notices the statement raised (`RAISE NOTICE`, warnings) go to
     /// the sink in order, also when it then fails.
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
@@ -259,6 +274,7 @@ impl PgSession {
         // not this statement's.
         conn.take_notices();
         let r = Self::execute_on(conn, stmt, binds, sink, early_stop, &self.types, &self.tracer).await;
+        *self.settings.lock() = reported_settings(conn);
         for n in conn.take_notices() {
             sink.push_notice(Notice {
                 severity: n.severity_str(),
@@ -317,11 +333,15 @@ impl PgSession {
                         let cell = if raw.is_null() {
                             None
                         } else {
-                            let text: &str = row.try_get_unchecked(i).unwrap_or("<undecodable>");
-                            Some(match (*is_bool, text) {
+                            // Borrowed: this runs for every cell of every row.
+                            let text: std::borrow::Cow<'_, str> = match row.try_get_unchecked::<&str, _>(i) {
+                                Ok(text) => text.into(),
+                                Err(_) => crate::undecodable("value").into(),
+                            };
+                            Some(match (*is_bool, text.as_ref()) {
                                 (true, "t") => "true".into(),
                                 (true, "f") => "false".into(),
-                                _ => text.into(),
+                                (_, other) => other.into(),
                             })
                         };
                         sink.push(cell);

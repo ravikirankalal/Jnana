@@ -89,17 +89,33 @@ impl<'a> Side<'a> {
 
     /// The first value of the first row `sql` answers with.
     pub fn value(&self, sql: &str) -> anyhow::Result<Option<String>> {
-        self.one(sql)
+        let value = self.one(sql);
+        match &value {
+            Err(_) => drop(self.one("ROLLBACK")),
+            // With autocommit off a read opens a snapshot on MySQL: ended, so
+            // the next read sees what the app committed since.
+            Ok(_) if self.engine == Engine::MySql => drop(self.one("COMMIT")),
+            Ok(_) => {}
+        }
+        value
     }
 
     fn one(&self, sql: &str) -> anyhow::Result<Option<String>> {
         let session = self.connection.session(SessionId::FIRST).ok_or_else(|| anyhow::anyhow!("no session"))?;
-        let results = self.runtime.block_on(async {
-            let (handle, done) = session.start_script(sql, 10, RunRequest::default());
-            let results = tokio::time::timeout(std::time::Duration::from_secs(60), done).await;
-            drop(handle);
-            results
-        });
+        let run = |request: RunRequest| {
+            self.runtime.block_on(async {
+                let (handle, done) = session.start_script(sql, 10, request);
+                let results = tokio::time::timeout(std::time::Duration::from_secs(60), done).await;
+                drop(handle);
+                results
+            })
+        };
+        let mut results = run(RunRequest::default());
+        // The gate asks before a fixture is made or dropped: answered yes, as
+        // the person running this would. A refusal stays one.
+        if let Ok(Ok(Gated::NeedsConfirmation(asked))) = results {
+            results = run(RunRequest { token: Some(asked.token), ..RunRequest::default() });
+        }
         match results.map_err(|_| anyhow::anyhow!("no answer in 60 s: {sql}"))? {
             Ok(Gated::Ran(results)) => match results.iter().find_map(|r| match &r.outcome {
                 Outcome::Error(e) | Outcome::Unknown(e) => Some(e.clone()),
@@ -111,17 +127,19 @@ impl<'a> Side<'a> {
                     _ => None,
                 })),
             },
-            Ok(_) => anyhow::bail!("not sent (refused or asked about): {sql}"),
+            Ok(_) => anyhow::bail!("not sent (refused, or asked about twice): {sql}"),
             Err(_) => anyhow::bail!("the run was dropped: {sql}"),
         }
     }
 
-    /// Runs one statement and keeps it (Oracle never commits by itself).
+    /// Runs one statement and keeps it: every write waits for a COMMIT, on
+    /// every engine. A refused one is rolled back.
     pub fn execute(&self, sql: &str) -> anyhow::Result<()> {
-        self.one(sql)?;
-        if self.engine == Engine::Oracle && sql != "COMMIT" {
-            self.one("COMMIT")?;
+        if let Err(e) = self.one(sql) {
+            let _ = self.one("ROLLBACK");
+            return Err(e);
         }
+        self.one("COMMIT")?;
         Ok(())
     }
 }

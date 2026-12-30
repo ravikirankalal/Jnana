@@ -171,18 +171,18 @@ struct Failed {
 
 /// The band under a failed call's line: the reason in Jnana's words, its
 /// tone, and the server's own text.
-fn failed_words(kind: EditFailureKind, refused: Option<&str>, server: &str) -> (String, Tone, Option<String>) {
+fn failed_words(kind: EditFailureKind, refused: Option<&str>, server: &str, cut: &str) -> (String, Tone, Option<String>) {
     use EditFailureKind as Kind;
     let words = match kind {
         Kind::NotRun => "Not run: nothing of this edit was sent.".to_string(),
         Kind::Refused => format!("{} was refused.", refused.unwrap_or("The change")),
         Kind::Deadlock => "The server ended a deadlock by rolling this back.".to_string(),
         Kind::LockTimeout => "Another session held the row for too long.".to_string(),
-        Kind::ConnectionLost => "The connection dropped, so the server rolled back.".to_string(),
+        Kind::ConnectionLost => format!("{cut}, so the server rolls it back."),
         Kind::Stopped => "Stopped and rolled back.".to_string(),
         Kind::Ended => "The transaction had ended, so nothing of it is changed.".to_string(),
         Kind::CommitRefused => "Commit refused and rolled back.".to_string(),
-        Kind::CommitUnknown => "The connection dropped during COMMIT. It may or may not have committed.".to_string(),
+        Kind::CommitUnknown => format!("{cut} during COMMIT. It may or may not have committed."),
     };
     let words = match kind {
         Kind::NotRun | Kind::CommitUnknown => words,
@@ -370,6 +370,8 @@ pub enum PendingState {
     Running,
     /// Typed and kept, in no transaction.
     NotRun,
+    /// Kept, and its COMMIT may or may not have gone through.
+    Unknown,
 }
 
 /// One uncommitted change, for an agent.
@@ -471,6 +473,11 @@ impl ResultsControls {
             let mut built = Vec::new();
             for f in filters {
                 let ty = type_of(&f.column).ok_or_else(|| format!("no column {} in the table", f.column))?;
+                if matches!(f.op, FilterOp::Contains | FilterOp::NotContains)
+                    && self.table.as_ref().is_some_and(|t| !jnana_db::sql::can_search(t.engine, &ty))
+                {
+                    return Err(format!("\"contains\" can't search {} ({ty}): use another condition", f.column));
+                }
                 let mut filter = Filter::new(f.column, ty, f.op, f.value);
                 filter.value2 = f.value2;
                 built.push(filter);
@@ -534,7 +541,7 @@ impl ResultsControls {
         let not_null = columns.iter().map(|c| not_null_names.iter().any(|n| n.eq_ignore_ascii_case(c))).collect();
         let shown = g.row_count();
         let n = shown.min(max);
-        let rows = (0..n).map(|r| (0..columns.len()).map(|c| g.shown_value(r, c)).collect()).collect();
+        let rows = (0..n).map(|r| (0..columns.len()).map(|c| g.shown_value(r, c).map(|v| crate::cut_for_agent(&types[c], v))).collect()).collect();
         let pending = (0..n).map(|r| g.data_row(r).is_some_and(|d| (0..columns.len()).any(|c| g.mark(d, c).is_some()))).collect();
         let added = (0..n).filter_map(|r| g.data_row(r).filter(|d| g.is_new(*d)).and_then(|d| g.new_row_id(d)).map(|id| (r, id))).collect();
         let empty = (shown == 0).then(|| g.empty_text().title);
@@ -576,6 +583,7 @@ impl ResultsControls {
             let state = match action.state {
                 ActionState::Ran => PendingState::Ran,
                 ActionState::Running | ActionState::Waiting => PendingState::Running,
+                _ if action.unknown => PendingState::Unknown,
                 _ => PendingState::NotRun,
             };
             let by = action.by.as_ref().map(|a| named(&a.note).to_string());
@@ -636,7 +644,24 @@ impl ResultsControls {
                 out.insert(at, change);
             }
         }
-        out.into_values().collect()
+        // Long binary values are told as `agent_rows` tells them.
+        let cut = |column: &str, value: Option<String>| {
+            let type_name = g.columns().iter().find(|c| c.name == column).map(|c| c.type_name.as_str()).unwrap_or_default();
+            value.map(|v| crate::cut_for_agent(type_name, v))
+        };
+        out.into_values()
+            .map(|mut change| {
+                if let Some(column) = change.column.clone() {
+                    change.old = cut(&column, change.old.take());
+                    change.new = cut(&column, change.new.take());
+                }
+                change.key = std::mem::take(&mut change.key).into_iter().map(|(name, v)| {
+                    let v = cut(&name, v);
+                    (name, v)
+                }).collect();
+                change
+            })
+            .collect()
     }
 
     /// Whether edit mode is on.
@@ -705,7 +730,7 @@ impl ResultsControls {
             let key = row.map(|row| {
                 g.key_columns()
                     .iter()
-                    .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k))))
+                    .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k)).map(|v| jnana_db::stand_in_words(&v).to_string())))
                     .collect()
             });
             Some(RefusedChange {
@@ -813,6 +838,7 @@ impl ResultsControls {
     pub fn agent_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
         if self.agent_owns_all(session) {
             self.roll_back_edits(cx);
+            self.edits.stopped_by_agent = true;
             return true;
         }
         let dropped = self.edits.journal.drop_unrun(id);
@@ -905,7 +931,7 @@ impl ResultsControls {
         let key = g
             .key_columns()
             .iter()
-            .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k))))
+            .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k)).map(|v| jnana_db::stand_in_words(&v).to_string())))
             .collect();
         Some((key, g.column_name(col).unwrap_or_default().to_string()))
     }
@@ -971,7 +997,7 @@ impl ResultsControls {
     /// A step failed: each of `calls` whose work went with it says so, and,
     /// where nothing of the user's was stopped (their band tells it then), a
     /// band gives the reason and the server's words.
-    pub(super) fn agent_calls_failed(&mut self, calls: Vec<(u32, ActionState)>, kind: EditFailureKind, server: &str) {
+    pub(super) fn agent_calls_failed(&mut self, calls: Vec<(u32, ActionState)>, kind: EditFailureKind, server: &str, cut: &str) {
         let journal = &self.edits.journal;
         let gone: Vec<(u32, ActionState)> = calls
             .into_iter()
@@ -980,7 +1006,7 @@ impl ResultsControls {
         let sending = gone.iter().find(|(_, s)| *s == ActionState::Running).map(|(id, _)| *id);
         let Some(banded) = sending.or_else(|| gone.iter().map(|(id, _)| *id).max()) else { return };
         let after = journal.last_id();
-        let mut band = journal.stop().is_none().then(|| failed_words(kind, self.edits.refused.as_deref(), server));
+        let mut band = journal.stop().is_none().then(|| failed_words(kind, self.edits.refused.as_deref(), server, cut));
         // What had run before the call that failed went with it.
         let earlier = gone.iter().filter(|(id, was)| sending.is_some() && sending != Some(*id) && *was == ActionState::Ran).count();
         if let (Some((words, ..)), Some(line)) = (&mut band, self.edits.agent.lines.iter().find(|l| l.action == banded))
@@ -1139,6 +1165,7 @@ impl ResultsControls {
                 _ if line.committed => ((self.editing && actions.is_empty()).then(|| line.did.words(Tense::Committed))?, Some((MarkKind::Committed, "Committed"))),
                 (None, Some(action)) => match action.state {
                     ActionState::Ran => (line.did.words(Tense::Done), Some((MarkKind::Uncommitted, "Not committed"))),
+                    ActionState::NotRun if action.unknown => (line.did.words(Tense::Done), Some((MarkKind::Failed, "Outcome unknown"))),
                     ActionState::NotRun | ActionState::Failed => (line.did.words(Tense::Done), Some((MarkKind::NotRun, "Not run"))),
                     _ => (line.did.words(Tense::Sending), None),
                 },

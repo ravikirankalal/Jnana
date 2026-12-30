@@ -214,7 +214,7 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("mysql://blog@maria.example.com:3306/blog", &["dbeaver"]),
         ("oracle://sales@ora.example.com:1521/sales", &["dbeaver"]),
         ("postgres://shop_ro@db.example.com:5433/shop", &["dbeaver", "shell_history"]),
-        ("mysql://root@game.example.net~ssh:42069/levels", &["jetbrains"]),
+        ("mysql://root@game.example.net:2022~ssh:42069/levels", &["jetbrains"]),
         ("postgres://orders_ro@orders-db.example.com:5433/orders", &["pgadmin"]),
         ("postgres://postgres@localhost:5432/postgres", &["pgadmin", "usql"]),
         ("mysql://root@localhost:3306/", &["mysql", "usql", "workbench"]),
@@ -262,7 +262,8 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("postgres://postgres@localhost:5432/shop_test", &["projects"]),
         ("postgres://shop@localhost:5432/shop_production", &["projects"]),
         ("postgres://postgres@db.internal.example.com:5432/postgres", &["ssh"]),
-        ("mysql://root@bastion.example.com~ssh:3306/", &["ssh"]),
+        // The alias `bastion`, as the host and port the config gives it.
+        ("mysql://root@bastion.example.com:2222~ssh:3306/", &["ssh"]),
         ("postgres://postgres@warehouse.internal.example.com:5433/postgres", &["ssh"]),
     ];
     let got: BTreeMap<String, Vec<&str>> = found
@@ -296,7 +297,7 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("bastion.example.com", 2222, "ops"));
     assert_eq!(t.auth, SshAuth::KeyFile("/home/someone/.ssh/id_ed25519".into()));
     // DataGrip: the IDE's SSH configuration.
-    let game = p("mysql://root@game.example.net~ssh:42069/levels");
+    let game = p("mysql://root@game.example.net:2022~ssh:42069/levels");
     assert_eq!((game.name.as_str(), game.ssh.as_ref().unwrap().port), ("game-db", 2022));
     // mysql_config_editor's file, quoted password with a space and a `#`.
     assert_eq!(p("mysql://app@db-staging.example.com:3307/").password, "fixture#pw with space");
@@ -319,12 +320,13 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     assert_eq!(p("mysql://root@localhost:3310/laravel").password, "fixture-pw");
     assert_eq!(c("postgres://shop@localhost:5432/shop_production").sources[0].detail.as_deref(), Some("production"));
     assert!(p("postgres://shop@localhost:5432/shop_production").password.is_empty(), "ERB is not evaluated");
-    // SSH forwards, the included file's too.
+    // SSH forwards, the included file's too: the name the config declares and
+    // nothing set, so how it is reached stays the config's to say at connect.
     let pg = p("postgres://postgres@db.internal.example.com:5432/postgres").ssh.as_ref().unwrap().clone();
-    assert_eq!((pg.host.as_str(), pg.port, pg.user.as_str()), ("bastion.example.com", 2222, "deploy"));
-    assert_eq!(pg.auth, SshAuth::KeyFile(home.0.join(".ssh/prod_ed25519")));
-    assert_eq!((pg.jumps[0].host.as_str(), pg.jumps[0].user.as_str()), ("jump.example.com", "ops"));
-    assert_eq!(p("postgres://postgres@warehouse.internal.example.com:5433/postgres").ssh.as_ref().unwrap().host, "analytics-gw.example.com");
+    assert_eq!((pg.host.as_str(), pg.port_given, pg.user.as_str()), ("bastion", Some(false), ""));
+    assert_eq!(pg.auth, SshAuth::Agent);
+    assert!(pg.jumps.is_empty());
+    assert_eq!(p("postgres://postgres@warehouse.internal.example.com:5433/postgres").ssh.as_ref().unwrap().host, "analytics");
     // A password typed on a command line is never kept.
     for key in ["postgres://me@localhost:5434/shop_dev", "mysql://crm@crm-db.example.com:3307/crm", "oracle://hr@ora-hr.example.com:1521/hr"] {
         assert!(p(key).password.is_empty(), "{key}");
@@ -381,6 +383,23 @@ fn stand_in(home: &Home, body: &str) -> Vec<PathBuf> {
 #[cfg(unix)]
 fn local_docker(ps: &str, inspect: &str) -> String {
     format!("case \"$1\" in\ncontext) echo 'unix:///var/run/docker.sock' ;;\nps) {ps} ;;\ninspect) {inspect} ;;\nesac")
+}
+
+/// A container published on a network address only is reached there, not on
+/// `localhost`, so it is not contacted by itself; one published on every
+/// address or on loopback is `localhost`'s.
+#[cfg(unix)]
+#[test]
+fn a_container_is_found_at_the_address_it_is_published_on() {
+    let home = Home::new();
+    let docker = local_docker(
+        "printf 'lan\\tpostgres:16\\t192.0.2.7:5471->5432/tcp\\nall\\tpostgres:16\\t0.0.0.0:5472->5432/tcp\\nown\\tpostgres:16\\t[::1]:5473->5432/tcp\\n'",
+        "true",
+    );
+    let (found, _) = scanned_with(&home, stand_in(&home, &docker));
+    let mut at: Vec<(&str, u16)> = found.values().map(|c| (c.profile.host.as_str(), c.profile.port)).collect();
+    at.sort_by_key(|(_, port)| *port);
+    assert_eq!(at, [("192.0.2.7", 5471), ("localhost", 5472), ("localhost", 5473)]);
 }
 
 #[cfg(unix)]
@@ -641,6 +660,161 @@ fn a_word_from_a_newer_build_leaves_the_list_readable() {
     let list: Vec<ConnectionProfile> = serde_json::from_value(serde_json::Value::Array(vec![newer, finer, saved_after(SignInKind::Ok)])).unwrap();
     let kinds: Vec<SignInKind> = list.iter().filter_map(|p| p.origin.as_ref()?.last_sign_in.map(|(k, _)| k)).collect();
     assert_eq!(kinds, [SignInKind::Untried, SignInKind::NeedsYou, SignInKind::Ok]);
+}
+
+// ---------------------------------------------------------------------------
+// First starts: what a file or a client can do to the scan.
+// ---------------------------------------------------------------------------
+
+fn alias(name: &str, host: &str) -> String {
+    format!("{name}=(DESCRIPTION=(ADDRESS=(HOST={host})(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=s)))\n")
+}
+
+#[test]
+fn a_tnsnames_with_a_letter_that_is_not_utf8_is_read_and_so_is_every_file() {
+    let home = Home::new();
+    let mut latin = b"# caf\xe9\n".to_vec();
+    latin.extend_from_slice(alias("latin", "ora-latin.example").as_bytes());
+    home.write("oracle/network/admin/tnsnames.ora", &latin);
+    home.write(".oracle/tnsnames.ora", alias("second", "ora-second.example").as_bytes());
+    let (found, _) = scanned_with(&home, Vec::new());
+    for key in ["oracle://@ora-latin.example:1521/s", "oracle://@ora-second.example:1521/s"] {
+        assert!(found.contains_key(key), "{key} in {:?}", found.keys());
+    }
+}
+
+#[test]
+fn a_place_that_gives_more_than_the_list_takes_says_so() {
+    let home = Home::new();
+    let many: String = (0..2005).map(|i| alias(&format!("a{i}"), &format!("h{i}.example"))).collect();
+    home.write(".oracle/tnsnames.ora", many.as_bytes());
+    let (_, notes) = scanned_with(&home, Vec::new());
+    assert!(notes.get("oracle").is_some_and(|n| n.ends_with("2000 of 2005")), "{:?}", notes.get("oracle"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_place_that_is_too_slow_keeps_what_it_gave() {
+    let home = Home::new();
+    let docker = local_docker("printf 'kept\\tpostgres:16\\t0.0.0.0:5499->5432/tcp\\n'", "true");
+    let clients = stand_in(&home, &docker);
+    home.write("bin/podman", b"#!/bin/sh\nsleep 30\n");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(home.0.join("bin/podman"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut opts = ScanOptions::new(home.0.clone());
+    opts.container_clients = Some(clients);
+    opts.variables = Some(Default::default());
+    opts.place_limit = Some(std::time::Duration::from_secs(2));
+    let mut rx = scan(opts);
+    let (mut ports, mut slow, mut note) = (Vec::new(), Vec::new(), None);
+    loop {
+        match rx.blocking_recv().expect("the scan ends with Finished") {
+            ScanEvent::Found(c) => ports.push(c.profile.port),
+            // Said as a state, not only in words.
+            ScanEvent::PlaceTimedOut { place } => slow.push(place),
+            ScanEvent::PlaceDone { place: "docker", note: said, .. } => note = said,
+            ScanEvent::Finished => break,
+            _ => {}
+        }
+    }
+    assert!(ports.contains(&5499), "{ports:?}");
+    assert_eq!(note.as_deref(), Some("stopped after 2 s"));
+    assert!(slow.contains(&"docker"), "{slow:?}");
+}
+
+/// Every file beside `dir`'s, with its size and time.
+fn listing(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let m = e.metadata().unwrap();
+            (e.file_name().to_string_lossy().into_owned(), m.len(), m.modified().unwrap())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_database_in_use_is_read_and_nothing_beside_it_is_touched() {
+    let home = Home::new();
+    let folder = home.0.join(".pgadmin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let writer = rusqlite::Connection::open(folder.join("pgadmin4.db")).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE server (name TEXT, host TEXT, port INTEGER, username TEXT, maintenance_db TEXT);
+             INSERT INTO server VALUES ('held', 'pgadmin.example', 5432, 'u', 'd');",
+        )
+        .unwrap();
+    let before = listing(&folder);
+    let (found, _) = scanned_with(&home, Vec::new());
+    assert!(found.contains_key("postgres://u@pgadmin.example:5432/d"), "{:?}", found.keys());
+    assert_eq!(listing(&folder), before);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_damaged_database_is_said() {
+    let home = Home::new();
+    home.write(".pgadmin/pgadmin4.db", b"not a database, but long enough to be taken for one: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789");
+    let (_, notes) = scanned_with(&home, Vec::new());
+    assert!(notes.get("pgadmin").is_some_and(|n| n.contains("couldn't read")), "{:?}", notes.get("pgadmin"));
+}
+
+/// A FIFO where a settings file belongs would hold a reader for ever.
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_never_opened() {
+    let home = Home::new();
+    for rel in [".bash_history", ".oracle/tnsnames.ora", ".mylogin.cnf", ".pgpass"] {
+        let path = home.0.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    }
+    // It ends.
+    let _ = scanned_with(&home, Vec::new());
+}
+
+#[test]
+fn a_short_host_the_hosts_file_lacks_is_listed_and_said() {
+    let home = Home::new();
+    home.write("code/app/.env", b"DATABASE_URL=postgres://u:made-up@jnana-no-such-host:5432/x\nOTHER_URL=postgres://u@localhost:5432/kept\n");
+    let (found, notes) = scanned_with(&home, Vec::new());
+    assert!(found.contains_key("postgres://u@localhost:5432/kept"), "{:?}", found.keys());
+    assert!(found.keys().any(|k| k.contains("jnana-no-such-host")), "{:?}", found.keys());
+    let note = notes.get("projects").map(String::as_str).unwrap_or_default();
+    assert!(note.contains("jnana-no-such-host isn’t in this computer’s hosts file"), "{note}");
+}
+
+#[test]
+fn a_socket_is_said_and_never_dialled() {
+    let home = Home::new();
+    home.write(".pg_service.conf", b"[local]\nhost=/var/run/postgresql\nuser=u\ndbname=d\n");
+    let (found, _) = scanned_with(&home, Vec::new());
+    let c = found.values().find(|c| c.profile.host.starts_with('/')).expect("found");
+    assert!(c.needs_you.contains(&"Jnana can’t use a socket yet. Try localhost:5432.".to_string()), "{:?}", c.needs_you);
+    assert_eq!(c.profile.reach_target(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_client_jnana_cant_read_is_named() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.0.join("Applications/TablePlus.app")).unwrap();
+    let (_, notes) = scanned_with(&home, Vec::new());
+    let note = notes.get("native_clients").expect("listed");
+    assert!(note.starts_with("Jnana can’t read TablePlus"), "{note}");
+}
+
+#[test]
+fn the_url_schemes_a_paste_takes_are_the_ones_a_url_takes() {
+    for url in ["pgsql://u@db.example/d", "mysqlx://u@db.example/d"] {
+        assert!(ConnectionProfile::from_url(url).is_ok(), "{url}");
+    }
 }
 
 /// The same sentences for what only the other engines say.

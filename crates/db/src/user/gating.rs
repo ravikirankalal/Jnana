@@ -106,6 +106,11 @@ impl UserSession {
             (Engine::MySql, false) => "SET SESSION TRANSACTION READ WRITE",
             _ => return,
         };
+        // Never behind an answer still outstanding; stopped, the run sends
+        // nothing either.
+        if self.answered().await != super::Waited::Ready {
+            return;
+        }
         let backend = self.backend();
         let started = Instant::now();
         let mut sink = crate::stream::Sink::collect(0);
@@ -138,7 +143,8 @@ impl UserSession {
     pub(crate) async fn gated_run(&self, source: gate::Source, statements: &[String], req: RunRequest) -> Result<Epoch, GateStop> {
         let name = self.profile().display_name();
         let first = statements.first().map(String::as_str).unwrap_or_default();
-        let state = self.actor.gate_state();
+        let mut state = self.actor.gate_state();
+        state.settings = self.server_settings();
         let hash = session::script_hash(statements);
         // Consumed whenever presented, valid or not.
         let covered = req.token.and_then(|t| self.actor.take_token(t, hash, source, state));
@@ -158,7 +164,16 @@ impl UserSession {
             }
             self.sync_server_read_only().await;
         }
-        match gate::evaluate(self.mode(), self.engine(), gate::prefs(), state, source, statements, &name) {
+        let mode = self.mode();
+        match gate::evaluate(mode, self.engine(), gate::prefs(), state, source, statements, &name) {
+            // Where the session may only read, a read by its words has to be
+            // one the server holds to.
+            gate::Verdict::Allow if mode.read_only && matches!(source, gate::Source::Typed | gate::Source::Generated | gate::Source::Explain { analyze: true }) => {
+                match self.shared.unproven_reads(statements, self.current_schema().as_deref()).await.into_iter().next() {
+                    Some(hidden) => Err(self.refused_unproven(hidden, &name)),
+                    None => Ok(state.epoch),
+                }
+            }
             gate::Verdict::Allow => Ok(state.epoch),
             gate::Verdict::Refuse(r) => Err(self.refused(r)),
             gate::Verdict::Confirm(reasons) => {
@@ -174,6 +189,19 @@ impl UserSession {
                 }
             }
         }
+    }
+
+    /// A statement that reads by its words and can't be proven to, refused
+    /// with why.
+    fn refused_unproven(&self, hidden: crate::unproven::HiddenWrite, name: &str) -> GateStop {
+        let only_agent = self.agent_read_only() && !self.profile().read_only;
+        let lead = match self.agent.as_ref().filter(|_| only_agent) {
+            Some(agent) => agent.read_only_message(),
+            None => format!("{name} is read-only, and this statement can’t be proven to only read."),
+        };
+        let r = Refusal { reason: RefuseReason::ReadOnly, statement: hidden.statement, message: format!("{lead} {}", hidden.why) };
+        self.tracer.record(Origin::User, &r.statement, Instant::now(), Err(r.message.clone()));
+        GateStop::Refused(r)
     }
 
     /// Logs a refusal once, as the user's statement, and stops the run.

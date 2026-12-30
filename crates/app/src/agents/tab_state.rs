@@ -364,6 +364,9 @@ pub struct TabState {
     /// "deadlock", "commit_unknown").
     pub not_run: Vec<Waiting>,
     pub not_run_because: Option<&'static str>,
+    /// Sent with a COMMIT whose answer never came: it may be written, so it
+    /// is neither uncommitted nor not run.
+    pub may_have_committed: Vec<Waiting>,
     /// The cell the user is typing in: its row and column.
     pub typing: Option<(RowKey, String)>,
     /// "edit", "query" or "load".
@@ -412,6 +415,11 @@ impl TabState {
             }
             listed(&mut not_run, &self.not_run, me, self.running != Some("query"));
             out.insert("not_run".into(), not_run);
+        }
+        if !self.may_have_committed.is_empty() {
+            let mut unknown = json!({ "count": self.may_have_committed.len(), "because": "commit_unknown" });
+            listed(&mut unknown, &self.may_have_committed, me, self.running != Some("query"));
+            out.insert("may_have_committed".into(), unknown);
         }
         if let Some((key, column)) = &self.typing {
             out.insert("typing".into(), json!({ "key": key_json(key), "column": column }));

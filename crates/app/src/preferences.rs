@@ -455,7 +455,7 @@ impl PreferencesView {
             // Each row and each cap in it has an id of its own: a keycap's
             // accessibility id comes from its keys, and two rows share keys.
             .child(v_flex().children(shortcuts().into_iter().enumerate().map(|(ix, (label, action, context))| {
-                let keys = all_bindings(action.as_ref(), context, window).into_iter().enumerate();
+                let keys = all_bindings(action.as_ref(), context, window, cx).into_iter().enumerate();
                 h_flex()
                     .id(("pref-shortcut", ix))
                     .py_1p5()
@@ -479,10 +479,16 @@ impl PreferencesView {
         };
         let profiles = jnana_connections::ProfileStore::global(cx).read(cx);
         // The keychain refused: say why, and offer Try again (it asks again).
-        let keychain_failed = profiles.load_error().is_some() && profiles.password_storage() == Some(PasswordStorage::File);
+        let refused = profiles.keychain_error();
+        let keychain_failed = refused.is_some();
         let passwords = match profiles.password_storage() {
             _ if profiles.is_loading() => "Loading from the keychain…".to_string(),
-            _ if keychain_failed => profiles.load_error().unwrap_or_default().to_string(),
+            Some(PasswordStorage::File) if keychain_failed => profiles.load_error().unwrap_or_default().to_string(),
+            _ if keychain_failed => format!(
+                "Kept until you quit Jnana, never written to a file: {}",
+                refused.unwrap_or_default()
+            ),
+            Some(PasswordStorage::ThisRun) => "Kept until you quit Jnana, never written to a file".to_string(),
             Some(PasswordStorage::Keychain) => format!("In {}", PasswordStorage::Keychain.label()),
             Some(PasswordStorage::File) => "In the connections file, readable only by your user".to_string(),
             None => "Not saved: the settings folder is unavailable".to_string(),
@@ -559,8 +565,8 @@ impl PreferencesView {
                         h_flex().child(
                             Button::new("show-in-folder")
                                 .small()
-                                .label("Show in folder")
-                                .on_click(move |_, _, cx| cx.open_with_system(&dir)),
+                                .label(jnana_ui::reveal_label())
+                                .on_click(move |_, _, cx| cx.reveal_path(&dir)),
                         )
                     })),
             )
@@ -617,27 +623,55 @@ impl Render for PreferencesView {
 }
 
 /// Keyboard shortcuts as Preferences lists them: [`shortcut_reference`],
-/// with New terminal (⌃`) after New query tab. Its action lives in the
-/// terminal crate, which `jnana_ui` can't name (terminal discovery, A).
+/// with New terminal (⌃`) after New query tab and the terminal's own keys
+/// before Quit. Their actions live in the terminal crate, which `jnana_ui`
+/// can't name (terminal discovery, A).
 fn shortcuts() -> Vec<(&'static str, Box<dyn gpui_kit::Action>, Option<&'static str>)> {
     let mut all = shortcut_reference();
     let at = all.iter().position(|(label, ..)| *label == "New query tab").map_or(all.len(), |i| i + 1);
     all.insert(at, (crate::workspace::NEW_TERMINAL, Box::new(jnana_terminal::OpenTerminal), None));
+    let at = all.iter().position(|(label, ..)| *label == "Quit").unwrap_or(all.len());
+    all.splice(at..at, terminal_shortcuts());
     all
+}
+
+/// The keys that work in a terminal tab (`jnana_terminal::init` binds them).
+fn terminal_shortcuts() -> Vec<(&'static str, Box<dyn gpui_kit::Action>, Option<&'static str>)> {
+    use jnana_terminal as t;
+    let (tab, prompt) = (Some(t::CONTEXT), Some(t::PROMPT_KEYS));
+    vec![
+        ("Run the prompt (terminal)", Box::new(t::Submit), prompt),
+        ("New line in the prompt (terminal)", Box::new(t::NewLine), prompt),
+        ("Complete (terminal)", Box::new(t::Complete), prompt),
+        ("Earlier statement (terminal)", Box::new(t::HistoryUp), prompt),
+        ("Later statement (terminal)", Box::new(t::HistoryDown), prompt),
+        ("Search history (terminal)", Box::new(t::SearchHistory), tab),
+        ("Show suggestions (terminal)", Box::new(t::SuggestOpen), prompt),
+        ("Take the suggestion at the line’s end (terminal)", Box::new(t::SuggestRight), prompt),
+        ("Take the whole suggestion (terminal)", Box::new(t::SuggestTakeAll), prompt),
+        ("Cancel or clear (terminal)", Box::new(t::Interrupt), tab),
+        ("Previous block (terminal)", Box::new(t::PrevBlock), tab),
+        ("Next block (terminal)", Box::new(t::NextBlock), tab),
+        ("Block menu (terminal)", Box::new(t::OpenBlockMenu), tab),
+        ("Copy block (terminal)", Box::new(t::CopyBlock), tab),
+        ("Clear terminal", Box::new(t::ClearBlocks), tab),
+        ("Open a block’s result (Activity)", Box::new(t::OpenBlockResult), Some(jnana_ui::actions::RESULTS_CONTEXT)),
+    ]
 }
 
 /// Every key binding of `action` visible in `context`, as keycaps.
 ///
 /// Resolved against `context` alone, not the dialog's own focus path, so a
 /// binding scoped to a query tab still shows while Preferences has focus.
-fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window) -> Vec<Keycap> {
+fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window, cx: &App) -> Vec<Keycap> {
+    let keycap = |binding: &gpui_kit::KeyBinding| binding.keystrokes().first().map(|k| Keycap::text(Kbd::format(k.as_keystroke())));
+    // A context inside another ("TerminalPrompt > Input") can't be asked for
+    // by one name; such actions are bound there alone.
+    if context.is_some_and(|c| c.contains('>')) {
+        return cx.key_bindings().borrow().bindings_for_action(action).rev().filter_map(keycap).collect();
+    }
     let context = context.and_then(|c| gpui_kit::KeyContext::parse(c).ok()).unwrap_or_default();
-    window
-        .bindings_for_action_in_context(action, context)
-        .iter()
-        .rev()
-        .filter_map(|binding| binding.keystrokes().first().map(|k| Keycap::text(Kbd::format(k.as_keystroke()))))
-        .collect()
+    window.bindings_for_action_in_context(action, context).iter().rev().filter_map(keycap).collect()
 }
 
 
@@ -653,6 +687,16 @@ mod tests {
         let at = all.iter().position(|(label, ..)| *label == "New query tab").expect("New query tab is listed");
         assert_eq!(all[at + 1].0, "New terminal");
         assert_eq!(all[at + 1].1.name(), gpui_kit::Action::name(&jnana_terminal::OpenTerminal));
-        assert_eq!(all.len(), shortcut_reference().len() + 1);
+        assert_eq!(all.len(), shortcut_reference().len() + 1 + terminal_shortcuts().len());
+    }
+
+    /// The keys a user looks for in the list: the window's, the editor's
+    /// search, the panel's filter and the terminal's.
+    #[test]
+    fn shortcuts_list_the_window_the_searches_and_the_terminal() {
+        let labels: Vec<&str> = shortcuts().iter().map(|(label, ..)| *label).collect();
+        for label in ["Close window", "Find in SQL", "Filter panel", "Run the prompt (terminal)", "Search history (terminal)", "Block menu (terminal)"] {
+            assert!(labels.contains(&label), "{label} is listed: {labels:?}");
+        }
     }
 }

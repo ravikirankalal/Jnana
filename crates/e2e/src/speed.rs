@@ -93,7 +93,10 @@ fn one_run(bin: &Path, db: &Database, dialect: &Dialect, dir: &Path, tables: usi
     measures.add("open a table (ms)", ms(started));
 
     let big = dialect.table("big");
-    for (load, sort, n) in [("100,000 rows loaded (ms)", "sort 100,000 (ms)", 100_000), ("1,000,000 rows loaded (ms)", "sort 1,000,000 (ms)", 1_000_000)] {
+    for (load, sort, find, n) in [
+        ("100,000 rows loaded (ms)", "sort 100,000 (ms)", "find in 100,000 (ms)", 100_000),
+        ("1,000,000 rows loaded (ms)", "sort 1,000,000 (ms)", "find in 1,000,000 (ms)", 1_000_000),
+    ] {
         let sql = dialect.first(&big, n);
         let tab = call(&mut app, "new_query_tab", json!({ "connection": id, "sql": sql }))?;
         let query = tab["query"].clone();
@@ -103,7 +106,13 @@ fn one_run(bin: &Path, db: &Database, dialect: &Dialect, dir: &Path, tables: usi
         measures.add(load, ms(started));
         let started = Instant::now();
         call(&mut app, "grid_action", json!({ "query": query, "action": "sort", "column": 1, "desc": true, "rows": 1 }))?;
+        // The tool answers before the rows are in order: the last name first.
+        let last = format!("row {}", n - 1);
+        until(&mut app, "query_read", json!({ "query": query, "rows": 1 }), |v| v["grid"]["rows"][0]["cells"][1] == last.as_str())?;
         measures.add(sort, ms(started));
+        let started = Instant::now();
+        call(&mut app, "grid_action", json!({ "query": query, "action": "find", "text": "row 99999", "rows": 1 }))?;
+        measures.add(find, ms(started));
     }
     if let Some(mb) = app.memory_mb() {
         measures.add("memory at the end (MB)", mb);
@@ -150,5 +159,4 @@ pub fn run(runtime: &Runtime, bin: &Path, db: &Database, tables: usize, report: 
             report.number(metric, &db.name, median(values));
         }
     }
-    report.gap("speed of find in results: query_read gives no find matches".to_string());
 }

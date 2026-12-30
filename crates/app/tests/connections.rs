@@ -69,7 +69,7 @@ const CONFIRM_ID: Uuid = Uuid::from_u128(0x7368_6f70_636f_6e66_0000_0000_0000_00
 const UPDATE: &str = "UPDATE orders SET status = 'refunded' WHERE id < 43";
 
 fn snap(rev: u64, txn: Option<TxnInfo>) -> SessionSnapshot {
-    SessionSnapshot { rev, link: Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
+    SessionSnapshot { rev, link: Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None }
 }
 
 fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
@@ -169,6 +169,34 @@ fn each_state_shows_its_shape_and_words_in_the_tab_the_sidebar_and_the_status_ba
 }
 
 #[gpui_kit::test]
+fn cancel_beside_connecting_ends_it_with_no_error_and_nothing_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let tab = ui.front(cx);
+    // A connect in flight after a failed one (the port answers nothing).
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(id, cx)));
+    cx.run_until_parked();
+    ui.type_text(cx, "select 1");
+    ui.press(cx, "secondary-enter");
+
+    ui.click(cx, "connection-header-cancel");
+    assert_eq!(state_label(&ui, cx, id), "Not connected", "not the earlier failure");
+    ui.look(cx, |window, _| {
+        assert!(!shown(window, "connection-header-cancel"));
+        assert_eq!(window.find("connection-header-connect").label(), Some("Connect"));
+    });
+    // Connected later: the statement that waited is not sent then. (The key
+    // press itself is on record; a send would start the run again.)
+    let asked = ui.run_requests(cx, &tab);
+    assert_eq!(asked.len(), 1, "the press, waiting for the connect");
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.run_until_parked();
+    assert_eq!(ui.run_requests(cx, &tab), asked, "nothing sent since");
+    assert!(!tab.read_with(cx, |t, _| t.is_running()));
+}
+
+#[gpui_kit::test]
 fn production_restored_at_launch_waits_for_a_click(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
@@ -207,7 +235,7 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
         // mark and its words, a click to the Commit bar), not a tab pill.
         assert!(shown(window, "connection-header-txn"), "the connection header shows the open transaction");
         let strip = window.find("commit-strip");
-        assert_eq!(strip.label(), Some("Not committed yet. UPDATE changed 42 rows in shop (confirm)."));
+        assert_eq!(strip.label(), Some("Not committed yet: only you can see this. UPDATE changed 42 rows in shop (confirm)."));
         assert!(has_visible_label(window, "Roll back") || shown(window, "commit-strip-rollback"));
         assert!(shown(window, "commit-strip-commit"));
     });
@@ -253,8 +281,8 @@ fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext)
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
         assert!(
-            body.starts_with("Transaction open on shop (confirm). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:5")
-                || body.ends_with("in 5:00."),
+            body.starts_with("Transaction open on shop (confirm). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it is undone in 4:5")
+                || body.ends_with("in 5:00 unless you commit."),
             "{body}"
         );
         assert_eq!(window.find("tx-guard-cancel").focused(), Some(true), "Cancel has the default focus, never Commit");
@@ -589,6 +617,21 @@ fn the_tab_lines_take_the_front_environment_colour(cx: &mut TestAppContext) {
     });
 }
 
+/// ⇧F10 in the Connections panel opens the selected row's menu.
+#[gpui_kit::test]
+fn shift_f10_opens_the_selected_connections_menu(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    let shows = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| has_visible_label(w, "Copy connection string"));
+    ui.press(cx, "down");
+    assert!(!shows(&ui, cx));
+    ui.press(cx, "shift-f10");
+    assert!(shows(&ui, cx));
+    ui.press(cx, "escape");
+    assert!(!shows(&ui, cx));
+}
+
 /// The Connections panel: "Production" stays whole and the name gives way;
 /// a narrow panel says "Prod", so that the name keeps its room.
 #[gpui_kit::test]
@@ -611,6 +654,256 @@ fn a_narrow_connections_panel_shortens_the_environment_word(cx: &mut TestAppCont
     let short = word(&ui, cx);
     assert!(short < whole * 0.7, "{short:?} narrow, {whole:?} wide");
     cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(300.))));
+}
+
+/// An open connection whose tunnel says nothing is not shown as working in
+/// the Connections panel either.
+#[gpui_kit::test]
+fn a_silent_tunnel_is_said_on_the_panels_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_tunnel_silent_for_test(id, true, cx)));
+    ui.press(cx, "secondary-shift-o");
+    ui.look(cx, |w, _| {
+        let row = w.find(gpui_kit::SharedString::from(format!("connections-page-open-{id}"))).label().map(str::to_string);
+        assert!(row.as_deref().is_some_and(|l| l.ends_with("not answering")), "{row:?}");
+    });
+}
+
+/// Reconnect over a change on a session the server has stopped answering:
+/// asked first, saying it gives the change up, and Cancel reconnects
+/// nothing.
+#[gpui_kit::test]
+fn reconnect_asks_before_giving_up_a_change_on_a_silent_session(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    let silent = jnana_db::SilentSession {
+        session: jnana_db::SessionId::FIRST,
+        epoch: jnana_db::Epoch::FIRST,
+        txn: None,
+        open: true,
+    };
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_silent_sessions_for_test(id, vec![silent], cx)));
+    let before = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx)));
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.contains("isn’t answering") && body.contains("Reconnect gives it up"), "{body}");
+    });
+    ui.click(cx, "tx-guard-cancel");
+    ui.look(cx, |window, _| assert!(!shown(window, "tx-guard-body")));
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), before);
+}
+
+/// Two tabs with a change open on one silent SSH tunnel: a tab's own
+/// Reconnect (the registry's, asking nothing itself) gets one question for
+/// both, and Cancel gives up neither.
+#[gpui_kit::test]
+fn a_reconnect_on_a_silent_tunnel_asks_once_for_every_open_change(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    let open = |n: u8| jnana_db::SilentSession {
+        session: jnana_db::SessionId::new(n),
+        epoch: jnana_db::Epoch::FIRST,
+        txn: None,
+        open: true,
+    };
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.set_tunnel_silent_for_test(id, true, cx);
+            c.set_silent_sessions_for_test(id, vec![open(1), open(2)], cx);
+        })
+    });
+    let before = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx))
+    });
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.starts_with("2 tabs have open changes on ") && body.contains("Reconnect gives it up"), "{body}");
+    });
+    ui.click(cx, "tx-guard-cancel");
+    ui.look(cx, |window, _| assert!(!shown(window, "tx-guard-body")));
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), before);
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).silent_sessions(id).len()), 2);
+}
+
+/// Every button of the header, the tab's strip, the connect box and the
+/// panel's row that reaches back into the window or the registry, pressed as
+/// a person presses it: none may update the window from inside its own update.
+#[gpui_kit::test]
+fn every_connection_button_can_be_pressed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let refused = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| {
+            let why = "password authentication failed for user \"postgres\"";
+            ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, why, std::time::SystemTime::now(), cx));
+        });
+    };
+    // The header's Enter password… and Retry.
+    refused(&ui, cx);
+    ui.click(cx, "connection-header-connect");
+    ui.press(cx, "escape");
+    ui.click(cx, "connection-header-action-1");
+    ui.settle_connection(cx);
+    // Cancel beside "Connecting to …".
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(id, cx)));
+    ui.click(cx, "connection-header-cancel");
+
+    // The box over the tabs: Try again, Copy details, Hide steps, Stop.
+    let steps = |state: jnana_db::SshStepState| vec![jnana_db::SshStep { label: "SSH app@bastion.example.com:22".into(), state }];
+    let failed = || jnana_db::SshStepState::Failed { detail: "Password refused".into(), help: "Refused.".into(), said: None, ms: 4 };
+    refused(&ui, cx);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.set_connect_steps_for_test(id, steps(failed()), cx)));
+    ui.click(cx, "connect-box-steps-0-fix");
+    ui.settle_connection(cx);
+    refused(&ui, cx);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.set_connect_steps_for_test(id, steps(failed()), cx)));
+    ui.click(cx, "connect-box-copy");
+    ui.click(cx, "connect-box-hide");
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.connecting_for_test(id, cx);
+            r.set_connect_steps_for_test(id, steps(jnana_db::SshStepState::Running { said: None }), cx);
+        })
+    });
+    ui.click(cx, "connect-box-stop");
+
+    // The header's Retry of a tunnel that isn't answering.
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.simulate_session(id, cx);
+            r.set_tunnel_silent_for_test(id, true, cx);
+        })
+    });
+    ui.click(cx, "connection-header-connect");
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.set_tunnel_silent_for_test(id, false, cx)));
+
+    // Answer…, in the header, the strip and the panel's row.
+    let asks = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| {
+            let waiting = jnana_db::SshWaiting {
+                id: 41,
+                profile: id,
+                connection: PROFILE_NAME.into(),
+                question: jnana_db::SshQuestion::NewServer {
+                    server: jnana_db::SshServer { host: "bastion.example.com".into(), port: 22, reached: "directly".into(), hop: 0 },
+                    key_type: "ED25519".into(),
+                    fingerprint: "SHA256:made-up".into(),
+                    known_hosts: "/home/dana/.ssh/known_hosts".into(),
+                },
+                live: false,
+                stopped: false,
+            };
+            jnana_connections::SshAsks::global(cx).update(cx, |asks, cx| {
+                asks.stand_in(vec![waiting], std::rc::Rc::new(|_, _| Ok(jnana_db::SshAnswered::Sent)), std::rc::Rc::new(|_| {}), cx);
+            });
+        });
+    };
+    let row = gpui_kit::SharedString::from(format!("connections-page-open-{id}-answer"));
+    // A card takes no answer for a moment after it opens, and stays on screen
+    // for a moment after it closes (its fade).
+    let settle = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |_, _| ());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        ui.look(cx, |_, _| ());
+    };
+    let header = gpui_kit::SharedString::from("connection-header-answer");
+    // Cancel by the mouse first: the last one leaves the tabs for the page.
+    for (button, cancel) in [(header.clone(), true), (header, false), ("ssh-strip-answer".into(), false), (row, false)] {
+        asks(&ui, cx);
+        if button.starts_with("connections-page") {
+            ui.press(cx, "secondary-shift-o");
+        }
+        ui.click(cx, button.clone());
+        ui.look(cx, |w, _| assert!(shown(w, "ssh-card"), "{button} opens the card"));
+        settle(&ui, cx);
+        if cancel {
+            ui.click(cx, "ssh-card-quiet");
+        } else {
+            ui.press(cx, "escape");
+        }
+        settle(&ui, cx);
+        ui.look(cx, |w, _| assert!(!shown(w, "ssh-card"), "{button}: the card closes"));
+    }
+}
+
+/// After a tunnel's failure the box has the one Try again, and the Database
+/// panel blames the SSH host, not the database's server.
+#[gpui_kit::test]
+fn a_failed_tunnel_has_one_try_again_and_blames_its_own_host(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.fail_for_test(id, "bastion.example.com refused the sign-in. Check the user and the key or password for this host.", std::time::SystemTime::now(), cx);
+            r.set_failed_by_for_test(id, jnana_db::Speaker::Ssh, cx);
+            let state = jnana_db::SshStepState::Failed { detail: "Password refused".into(), help: String::new(), said: None, ms: 4 };
+            r.set_connect_steps_for_test(id, vec![jnana_db::SshStep { label: "SSH app@bastion.example.com:22".into(), state }], cx);
+        })
+    });
+    ui.press(cx, "secondary-shift-d");
+    let others = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| (shown(w, "explorer-retry-connect"), shown(w, "connection-header-action-1"), shown(w, "status-action-1")))
+    };
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("explorer-connect-cause").label(), Some("bastion.example.com refused the sign-in."));
+        assert!(shown(w, "connect-box-steps-0-fix"), "the box's Try again");
+        assert!(shown(w, "explorer-enter-password"), "asks the tunnel's question");
+    });
+    assert_eq!(others(&ui, cx), (false, false, false), "the other places give way");
+    ui.click(cx, "connect-box-hide");
+    let (panel, header, _) = others(&ui, cx);
+    assert!(panel && header, "put away, they offer it again");
+}
+
+/// The header's tooltip goes with the state it spoke of: after Cancel,
+/// "Connecting to …" doesn't stay over "Not connected".
+#[gpui_kit::test]
+fn the_headers_tooltip_goes_with_its_state(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(id, cx)));
+    let tip = ui.look(cx, |w, _| {
+        let said = w.find("connection-header-state").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Connecting to "), "{said}");
+        gpui_kit::SharedString::from(format!("tip-{said}"))
+    });
+    ui.look(cx, |w, _| assert!(shown(w, tip.clone()), "the tooltip's box is named by the state"));
+    ui.click(cx, "connection-header-cancel");
+    ui.look(cx, |w, _| assert!(!shown(w, tip.clone()), "gone with it, and its open tooltip with it"));
+}
+
+/// With two buttons to offer, line 2's words keep a line of their own, and
+/// both stay inside the header.
+#[gpui_kit::test]
+fn two_buttons_in_the_header_stand_under_its_words(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let refused = "password authentication failed for user \"postgres\"";
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, refused, std::time::SystemTime::now(), cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let header = w.find("connection-header").bounds();
+        let line = w.find("connection-header-state").bounds();
+        let (first, second) = (w.find("connection-header-connect").bounds(), w.find("connection-header-action-1").bounds());
+        assert!(first.right() <= header.right() && second.right() <= header.right(), "inside the header: {first:?} {second:?} in {header:?}");
+        assert!(first.top() > line.top(), "under the words: {first:?} in {line:?}");
+        assert!(line.size.height > first.size.height, "two lines: {line:?}");
+    });
 }
 
 /// Board LN2: your own transaction, nobody waiting: header line 2 shows
@@ -641,6 +934,13 @@ fn line_2_shows_your_transaction_without_a_pause_mark(cx: &mut TestAppContext) {
     assert!(!waiting, "nobody waits: no pause mark");
     assert!(!agent, "no agent on your transaction");
     ui.look(cx, |w, _| assert!(w.within("connection-header-txn").try_find("state-mark-uncommitted").is_some(), "the ring"));
+    ui.look(cx, |w, _| {
+        let dot = w.find("connection-header-dot").bounds();
+        for part in ["connection-header-txn-time", "connection-header-txn-writes"] {
+            let said = w.find(part).bounds();
+            assert!(said.right() <= dot.left(), "whole and clear of the dot: {part} {said:?}, dot {dot:?}");
+        }
+    });
     // Another tab in front; the click brings the transaction's tab back.
     ui.press(cx, "secondary-t");
     assert_ne!(ui.front(cx).entity_id(), tab.entity_id());
@@ -650,4 +950,56 @@ fn line_2_shows_your_transaction_without_a_pause_mark(cx: &mut TestAppContext) {
     cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(200.))));
     let (words, _, _) = lead(&ui, cx);
     assert!(words.is_some_and(|w| w.ends_with(" · 1 write")), "full words for assistive technology");
+}
+
+/// A question of an SSH tunnel that nobody pressed for waits wherever the
+/// connection is shown, and opens only from there.
+#[gpui_kit::test]
+fn a_waiting_ssh_question_is_offered_where_the_connection_is(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let waiting = jnana_db::SshWaiting {
+        id: 41,
+        profile: id,
+        connection: PROFILE_NAME.into(),
+        question: jnana_db::SshQuestion::NewServer {
+            server: jnana_db::SshServer { host: "bastion.example.com".into(), port: 22, reached: "directly".into(), hop: 0 },
+            key_type: "ED25519".into(),
+            fingerprint: "SHA256:made-up".into(),
+            known_hosts: "/home/dana/.ssh/known_hosts".into(),
+        },
+        live: false,
+        stopped: false,
+    };
+    cx.update(|cx| {
+        jnana_connections::SshAsks::global(cx).update(cx, |asks, cx| {
+            asks.stand_in(vec![waiting], std::rc::Rc::new(|_, _| Ok(jnana_db::SshAnswered::Sent)), std::rc::Rc::new(|_| {}), cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "ssh-card"), "nothing pops up by itself");
+        assert_eq!(w.find("connection-header-ssh").label(), Some("bastion.example.com is new"));
+        assert!(shown(w, "connection-header-answer"), "the header");
+        assert_eq!(w.find("ssh-strip").label(), Some("Not connected: bastion.example.com is new, and waits for your answer."));
+        assert!(shown(w, "ssh-strip-answer"), "the tab's strip");
+    });
+    // The Connections panel's row, under Open for the tab there is.
+    ui.press(cx, "secondary-shift-o");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, gpui_kit::SharedString::from(format!("connections-page-open-{id}-answer"))), "the panel's row");
+        let name = w.find(gpui_kit::SharedString::from(format!("connections-page-open-{id}-line-title"))).bounds();
+        assert!(name.size.width > gpui_kit::px(30.), "a waiting row keeps its name: {name:?}");
+    });
+    // The palette's row: ↵ answers it, and the card opens then.
+    ui.press(cx, "secondary-n");
+    // The whole name: the tests share saved connections, others say "shop".
+    ui.type_text(cx, PROFILE_NAME);
+    ui.look(cx, |w, _| {
+        let primary = w.find("palette-primary").label().map(str::to_string);
+        assert!(primary.as_deref().is_some_and(|l| l.contains("Answer…")), "the palette: {primary:?}");
+    });
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| assert!(shown(w, "ssh-card") && !shown(w, "command")));
 }

@@ -111,6 +111,9 @@ actions!(
         /// focus in Connections, Database, Scripts or the Agent panel; in
         /// the open field, selects its text). The panel answers.
         FocusPanelFilter,
+        /// ⇧F10: the right-click menu of the item that has the keyboard, at
+        /// the item. The item's owner answers ([`crate::ItemAnchor`]).
+        OpenContextMenu,
         /// Turn the table tab's edit mode on or off (no default key).
         ToggleEditMode,
         /// The connection before (after) the current one in the switcher's
@@ -281,6 +284,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Queries everywhere, a query tab and a terminal included.
         key_binding(SHOW_HISTORY_KEYS, Box::new(ShowHistory), None, cx),
         key_binding("secondary-shift-w", Box::new(CloseWindow), None, cx),
+        // A terminal's and Activity's blocks bind it to their own menu, in
+        // their deeper contexts.
+        key_binding("shift-f10", Box::new(OpenContextMenu), None, cx),
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
         key_binding("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
@@ -455,6 +461,11 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Save script as…", Box::new(SaveScriptAs), None),
         ("Save all", Box::new(SaveAll), None),
         ("Close tab", Box::new(CloseTab), None),
+        ("Close window", Box::new(CloseWindow), None),
+        ("Open the selected item’s menu", Box::new(OpenContextMenu), None),
+        // The editor's own search: the kit binds it in its inputs.
+        ("Find in SQL", Box::new(gpui_kit::component::input::Search), Some("Input")),
+        ("Filter panel", Box::new(FocusPanelFilter), Some(PANEL_FILTER_SCOPES[0])),
         ("New connection", Box::new(NewConnection), None),
         ("Queries", Box::new(ShowHistory), None),
         ("Show agent activity", Box::new(ShowAgentActivity), None),
@@ -477,12 +488,12 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Show Scripts view", Box::new(ShowScriptsView), None),
         ("Refresh sidebar view", Box::new(RefreshSidebar), None),
         ("Toggle table details", Box::new(ToggleDetails), None),
-        ("Choose a table for the details", Box::new(ChooseDetailsTable), None),
-        ("Toggle output panel", Box::new(ToggleOutput), None),
-        ("Maximize output panel", Box::new(MaximizeOutput), None),
-        ("Dock output panel right or bottom", Box::new(DockOutput), None),
+        ("Choose a table for the details…", Box::new(ChooseDetailsTable), None),
+        ("Toggle results panel", Box::new(ToggleOutput), None),
+        ("Maximize results panel", Box::new(MaximizeOutput), None),
+        ("Dock results panel right or bottom", Box::new(DockOutput), None),
         ("Show activity", Box::new(ToggleActivity), None),
-        ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
+        ("Copy value", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Delete rows (edit mode)", Box::new(DeleteRows), Some(RESULTS_CONTEXT)),
         ("Edit the selected cell (edit mode)", Box::new(EditCell), Some(RESULTS_CONTEXT)),
         ("Set the cell to NULL (edit mode)", Box::new(SetCellNull), Some(RESULTS_CONTEXT)),
@@ -601,6 +612,8 @@ mod tests {
     fn every_shortcut_in_the_reference_has_a_key(cx: &mut TestAppContext) {
         // Preferences lists these; one without a binding would show no key.
         cx.update(|cx| {
+            // The kit's inputs bind the editor's own search.
+            gpui_kit::init(cx);
             bind_keys(cx);
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();

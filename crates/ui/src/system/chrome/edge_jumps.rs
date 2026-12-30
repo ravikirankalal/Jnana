@@ -8,19 +8,19 @@
 //! the rows and the scrollbars. Only the buttons take the pointer, and a press
 //! on one never reaches the rows beneath; the wheel passes through.
 //!
-//! Above and below count changed rows, by kind; left and right count changed
-//! columns. The caller counts; an edge with nothing past it draws nothing.
-//! The ticks of a long table are made once ([`EdgeTrack`]) and drawn from
-//! that, however often the caller redraws.
+//! Above and below count changed rows, by kind. The caller counts; an edge
+//! with nothing past it draws nothing. The ticks of a long table are made once
+//! ([`EdgeTrack`]) and drawn from that, however often the caller redraws.
 //!
-//! Not here: which rows and columns are out of view, and going to one (the
-//! grid); the counts on the edit strip (`ChangeCounts`).
+//! Not here: which rows are out of view, and going to one (the grid); the
+//! changed columns out of view to the sides (`SideJumps`, on the line under
+//! the rows); the counts on the edit strip (`ChangeCounts`).
 
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative};
 
 use crate::AppIcon;
@@ -64,8 +64,6 @@ pub struct EdgeJumps {
     id: SharedString,
     above: Kinds,
     below: Kinds,
-    left: usize,
-    right: usize,
     track: Option<Rc<EdgeTrack>>,
     on_go: Option<OnGo>,
 }
@@ -101,7 +99,7 @@ fn ticks(total: usize, rows: impl Iterator<Item = (usize, DiffKind)>) -> Vec<(f3
 
 impl EdgeJumps {
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), above: (0, 0, 0), below: (0, 0, 0), left: 0, right: 0, track: None, on_go: None }
+        Self { id: id.into(), above: (0, 0, 0), below: (0, 0, 0), track: None, on_go: None }
     }
 
     /// Changed rows wholly or partly above the view.
@@ -113,18 +111,6 @@ impl EdgeJumps {
     /// Changed rows wholly or partly below the view.
     pub fn below(mut self, edits: usize, inserts: usize, deletes: usize) -> Self {
         self.below = (edits, inserts, deletes);
-        self
-    }
-
-    /// Changed columns, of the rows in view, out of view to the left.
-    pub fn left(mut self, columns: usize) -> Self {
-        self.left = columns;
-        self
-    }
-
-    /// Changed columns, of the rows in view, out of view to the right.
-    pub fn right(mut self, columns: usize) -> Self {
-        self.right = columns;
         self
     }
 
@@ -184,15 +170,7 @@ impl RenderOnce for EdgeJumps {
                 jump(edge, icon, said, name, tone(kinds), cx)
             })
         };
-        let columns = |edge: Edge, n: usize, cx: &App| {
-            (n > 0).then(|| {
-                let (icon, way) = if edge == Edge::Left { (AppIcon::Back, "left") } else { (AppIcon::Forward, "right") };
-                let name = format!("Go to the next change to the {way}: {n} changed {}", if n == 1 { "column" } else { "columns" });
-                jump(edge, icon, n.to_string(), name, Tone::Warning, cx)
-            })
-        };
         let (above, below) = (rows(Edge::Above, self.above, cx), rows(Edge::Below, self.below, cx));
-        let (left, right) = (columns(Edge::Left, self.left, cx), columns(Edge::Right, self.right, cx));
         let track = self.track.map(|track| {
             let EdgeTrack { total, changed, ref marks } = *track;
             let color = |kind: DiffKind| match kind {
@@ -213,7 +191,6 @@ impl RenderOnce for EdgeJumps {
                 .children(marks.iter().map(|&(at, kind)| div().absolute().left_0().right_0().top(relative(at)).h(px(2.)).bg(color(kind).fg(cx))))
         });
         let row_edge = || h_flex().absolute().left_0().right_0().justify_center();
-        let column_edge = || v_flex().absolute().top_0().bottom_0().justify_center();
         div()
             .id(id.clone())
             .test_support()
@@ -222,9 +199,6 @@ impl RenderOnce for EdgeJumps {
             .children(track)
             .children(above.map(|b| row_edge().top_0p5().child(b)))
             .children(below.map(|b| row_edge().bottom_0p5().child(b)))
-            .children(left.map(|b| column_edge().left_0p5().child(b)))
-            // Inside the ticks.
-            .children(right.map(|b| column_edge().right_1p5().child(b)))
     }
 }
 
@@ -249,22 +223,19 @@ mod tests {
             div()
                 .relative()
                 .size_full()
-                .child(EdgeJumps::new("e").below(2, 0, 1).right(1).track(1000, [(3, DiffKind::Edit), (900, DiffKind::Delete)]).on_go(move |edge, _, _| seen.borrow_mut().push(edge)))
+                .child(EdgeJumps::new("e").below(2, 0, 1).track(1000, [(3, DiffKind::Edit), (900, DiffKind::Delete)]).on_go(move |edge, _, _| seen.borrow_mut().push(edge)))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert!(window.try_find("e-above").is_none() && window.try_find("e-left").is_none(), "nothing there, nothing drawn");
+            assert!(window.try_find("e-above").is_none(), "nothing there, nothing drawn");
             assert_eq!(window.find("e-below").label(), Some("Go to the next change below: 2 edits · 1 delete"));
-            assert_eq!(window.find("e-right").label(), Some("Go to the next change to the right: 1 changed column"));
             assert_eq!(window.find("e-track").label(), Some("2 changed rows marked along 1000"));
             let all = window.find("e").bounds();
-            let (below, right) = (window.find("e-below").bounds(), window.find("e-right").bounds());
+            let below = window.find("e-below").bounds();
             assert!(below.bottom() <= all.bottom() && all.bottom() - below.bottom() < px(8.), "on the bottom edge");
-            assert!(right.right() <= window.find("e-track").bounds().left() && all.right() - right.right() < px(12.), "on the right edge, inside the ticks");
         });
         harness::act(cx, window, |window, cx| window.click("e-below", cx));
-        harness::act(cx, window, |window, cx| window.click("e-right", cx));
-        assert_eq!(*went.borrow(), [Edge::Below, Edge::Right]);
+        assert_eq!(*went.borrow(), [Edge::Below]);
     }
 
     /// A press on a button is the button's alone: the row under it doesn't

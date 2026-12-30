@@ -39,13 +39,7 @@ pub fn success_tint(theme: &Theme) -> Hsla {
 
 // A labelled field, with its suffix, hints, message or error and its fix, is
 // `jnana_ui::FormField` (board "dialog-fields-pages", 20 Dec 2026). The
-// helpers below stay for what it is not: a label with a button beside it
-// (Route), and a hint outside a field.
-
-/// A label that is not a field's: 12 px, medium (Route's, with its button).
-pub fn label(text: impl Into<SharedString>) -> Div {
-    div().text_xs().font_weight(FontWeight::MEDIUM).child(text.into())
-}
+// helper below stays for what it is not: a hint outside a field.
 
 /// Help outside a field: 12 px, muted (an Edit's "Was: ..." on Safety).
 pub fn hint(text: impl Into<SharedString>, theme: &Theme) -> Div {

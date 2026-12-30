@@ -215,15 +215,17 @@ pub(super) fn rollback_why(cause: RollbackCause) -> &'static str {
     }
 }
 
-/// "1 row change undone", "3 row changes undone", "2 writes undone".
-fn undone_words(writes: Option<usize>, rows: u64) -> String {
-    match (rows, writes) {
+/// "1 row change undone", "3 row changes undone", "2 writes undone"; `None`
+/// where there was nothing to undo, which is not worth saying.
+fn undone_words(writes: Option<usize>, rows: u64) -> Option<String> {
+    Some(match (rows, writes) {
         (1, _) => "1 row change undone".into(),
         (0, Some(1)) => "1 write undone".into(),
         (0, Some(n)) if n > 0 => format!("{n} writes undone"),
-        (0, _) => "nothing to undo".into(),
+        (0, Some(_)) => return None,
+        (0, None) => "writes Jnana couldn’t count undone".into(),
         (n, _) => format!("{n} row changes undone"),
-    }
+    })
 }
 
 /// [`rollback_why`] with the connection's limit for a timeout: "it was
@@ -257,7 +259,10 @@ fn lost_json(where_: &str, handle: Option<String>, why: &str, e: &Ended, at: &st
         "writes": e.writes,
         "rows_changed": e.rows_changed,
         "at": at,
-        "message": format!("Jnana rolled back the open transaction by itself ({why}): {}. Nothing in it is saved; run the writes again if they are still wanted.", undone_words(e.writes, e.rows_changed)),
+        "message": match undone_words(e.writes, e.rows_changed) {
+            Some(undone) => format!("Jnana rolled back the open transaction by itself ({why}): {undone}. Nothing in it is saved; run the writes again if they are still wanted."),
+            None => format!("Jnana rolled back the open transaction by itself ({why}). It held no writes."),
+        },
     })
 }
 
@@ -302,7 +307,8 @@ fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &
             outcome: Some("rolled back automatically".into()),
             ..Default::default()
         };
-        let sentence = format!("In {where_}, {why}: {}.", undone_words(e.writes, e.rows_changed));
+        let undone = undone_words(e.writes, e.rows_changed).map(|u| format!(": {u}")).unwrap_or_default();
+        let sentence = format!("In {where_}, {why}{undone}.");
         let told = crate::agent_steps::Told { sub: sentence, answer: lost.to_string(), at: chrono::Local::now(), failed: false };
         steps.update(cx, |s, cx| {
             s.push_told(connection, entry, told, cx);
@@ -906,10 +912,11 @@ mod tests {
     /// never a silent `transaction: null`.
     #[test]
     fn a_rollback_jnana_did_is_told_with_what_was_undone() {
-        assert_eq!(undone_words(Some(1), 1), "1 row change undone");
-        assert_eq!(undone_words(Some(2), 5), "5 row changes undone");
-        assert_eq!(undone_words(Some(2), 0), "2 writes undone");
-        assert_eq!(undone_words(None, 0), "nothing to undo");
+        assert_eq!(undone_words(Some(1), 1).as_deref(), Some("1 row change undone"));
+        assert_eq!(undone_words(Some(2), 5).as_deref(), Some("5 row changes undone"));
+        assert_eq!(undone_words(Some(2), 0).as_deref(), Some("2 writes undone"));
+        assert_eq!(undone_words(Some(0), 0), None);
+        assert_eq!(undone_words(None, 0).as_deref(), Some("writes Jnana couldn’t count undone"));
         let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", by: None, writes: Some(1), rows_changed: 1, at: chrono::Local::now(), why: None };
         let why = rollback_why_with(RollbackCause::Timeout, Some(std::time::Duration::from_secs(300)));
         assert_eq!(why, "it was left open longer than 5 minutes, the connection's automatic rollback limit");

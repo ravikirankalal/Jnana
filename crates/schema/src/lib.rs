@@ -22,5 +22,7 @@ mod tab;
 mod tests;
 mod view;
 
+#[cfg(debug_assertions)]
+pub use edit::{DriverEdit, DriverState};
 pub use edit::{EditSchemaEvent, EditSchemaTab};
 pub use tab::{SchemaTab, SchemaTabEvent};

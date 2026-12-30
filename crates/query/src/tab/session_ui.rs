@@ -27,9 +27,10 @@ use gpui_kit::{
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
 use jnana_db::{BlockedBy, Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId, UserSession};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, CommitBar, Spinner, TxnEnding};
+use jnana_ui::system::{Band, CommitBar, MarkKind, Spinner, StateMark, TxnEnding};
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
+use crate::esc_stops::EscStops;
 use crate::messages;
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
 
@@ -37,6 +38,13 @@ use crate::txn::{self, RunWrites, TxEvent, Transactions};
 /// and how often after that (as the table tab does).
 const LOCK_ASK_AFTER: Duration = Duration::from_secs(3);
 const LOCK_ASK_EVERY: Duration = Duration::from_secs(5);
+
+/// How often a running statement is looked at for its time limit having
+/// passed with the statement left running.
+const LIMIT_LOOK_EVERY: Duration = Duration::from_millis(500);
+
+/// The end of a lost session's sentence while a reconnect is on its way.
+const RECONNECTING: &str = " Jnana is reconnecting.";
 
 /// What the strip under the output bar says after a lost session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,22 +87,26 @@ impl LostStrip {
                 } else {
                     ""
                 };
+                let with = match writes {
+                    0 => String::new(),
+                    n => format!(", with its {} ({})", messages::plural(*n as u64, "write"), messages::plural(*rows, "row")),
+                };
                 (
                     format!("Transaction {id} may or may not be committed."),
-                    format!(
-                        "{name} lost its session at {at} while COMMIT ran, with its {} ({}). Check the data before you redo any of it.{then}",
-                        messages::plural(*writes as u64, "write"),
-                        messages::plural(*rows, "row")
-                    ),
+                    format!("{name} lost its session at {at} while COMMIT ran{with}. Check the data before you redo any of it.{then}"),
                 )
             }
             LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, run_since, .. } => {
-                let undone = format!(
-                    "its {} ({}) {} undone",
-                    messages::plural(*writes as u64, "write"),
-                    messages::plural(*rows, "row"),
-                    if *writes == 1 { "is" } else { "are" }
-                );
+                // With no writes there is nothing to say was undone.
+                let undone = match writes {
+                    0 => String::new(),
+                    n => format!(
+                        ", so its {} ({}) {} undone",
+                        messages::plural(*n as u64, "write"),
+                        messages::plural(*rows, "row"),
+                        if *n == 1 { "is" } else { "are" }
+                    ),
+                };
                 let then = if *run_since {
                     ""
                 } else if *reconnected {
@@ -105,7 +117,7 @@ impl LostStrip {
                     " Jnana is reconnecting."
                 };
                 let when = if *manual && !*reconnected { String::new() } else { format!(" at {at}") };
-                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}.{then}"))
+                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}{undone}.{then}"))
             }
             LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production, .. } => {
                 let who = if *production { "Production".to_string() } else { name.clone() };
@@ -313,7 +325,7 @@ impl QueryTab {
                 });
                 // The statement in flight, if its run already reported it.
                 if let Some(f) = in_flight {
-                    self.restate_in_flight(f, false);
+                    self.restate_in_flight(f, false, cx);
                 }
             }
             SessionNotice::Reconnected { epoch, not_restored } => {
@@ -355,7 +367,7 @@ impl QueryTab {
                     }),
                 }
                 if let Some(f) = self.lost_in_flight.clone() {
-                    self.restate_in_flight(&f, true);
+                    self.restate_in_flight(&f, true, cx);
                 }
                 let temp = std::mem::take(&mut self.lost_temp);
                 self.not_restored = (!not_restored.is_empty() || !temp.is_empty()).then(|| NotRestored {
@@ -366,11 +378,13 @@ impl QueryTab {
                     expanded: false,
                     replay: Replay::Idle,
                 });
-                if refused_run {
+                // A table tab's read is sent again by itself: there is
+                // nothing for the user to run again.
+                if refused_run && (manual || !self.is_table_tab()) {
                     self.note_reconnected(&name, cx);
                 }
             }
-            SessionNotice::ReconnectFailed { message } => {
+            SessionNotice::ReconnectFailed { message, by } => {
                 if during_run {
                     self.run_notice = Some(false);
                 }
@@ -381,7 +395,7 @@ impl QueryTab {
                 // The tab's own row says it too, in the driver's voice: a
                 // reconnect that failed on its own is news the user never
                 // asked for, so it must not be only in Messages (phase 23).
-                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", message), cx);
+                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", *by, message), cx);
                 self.messages.push(m);
                 self.keep_one_reconnect();
             }
@@ -389,9 +403,30 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Whether a lost session was replaced without the user's Reconnect:
+    /// not on a Manual profile, nor when the reconnect failed, nor on a
+    /// connection that is no longer there (nothing connects one for this).
+    pub(super) fn reconnects_itself(&self, cx: &Context<Self>) -> bool {
+        let Some(id) = self.connection(cx) else { return false };
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let manual = registry.profile(id).is_some_and(|p| p.reconnect == ReconnectMode::Manual);
+        let lost = self.session_key_or_primary(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
+        let live = registry.connection(id).is_some();
+        #[cfg(any(test, feature = "test-support"))]
+        let live = live || self.simulated.is_some();
+        live && !manual && !lost
+    }
+
+    /// Why the tab's session ended, when one of its server sessions did.
+    pub(super) fn session_end(&self, cx: &Context<Self>) -> Option<jnana_db::SessionEnd> {
+        let key = self.session_key_or_primary(cx)?;
+        ConnectionRegistry::global(cx).read(cx).user_session(key)?.snapshot().ended
+    }
+
     /// Rewrites the "Outcome unknown" entry of the statement the lost
     /// session had in flight, now that the session said what became of it.
-    fn restate_in_flight(&mut self, in_flight: &InFlight, reconnected: bool) {
+    fn restate_in_flight(&mut self, in_flight: &InFlight, reconnected: bool, cx: &Context<Self>) {
+        let cut = jnana_db::commit_cut_by(self.session_end(cx).as_ref());
         let stmt = in_flight_statement(in_flight);
         let writes = self.lost_writes;
         if let Some(m) = self
@@ -401,7 +436,7 @@ impl QueryTab {
             .find(|m| matches!(m.tone, Tone::Unknown | Tone::Muted) && m.sql.as_deref() == Some(stmt))
         {
             let at = m.at;
-            *m = messages::for_unknown(stmt, Some(in_flight), writes, reconnected);
+            *m = messages::for_unknown(stmt, cut, Some(in_flight), writes, reconnected);
             m.at = at;
         }
     }
@@ -410,9 +445,46 @@ impl QueryTab {
     /// stops being so goes, and this one is watched for a lock wait.
     pub(super) fn on_run_sent(&mut self, session: Arc<UserSession>, cx: &mut Context<Self>) {
         self.run_ignored = false;
-        self.results_ui.update(cx, |c, _| c.page_stopped = None);
+        self.results_ui.update(cx, |c, _| {
+            c.page_stopped = None;
+            c.own_cancel = false;
+        });
         self.drop_stale_strip();
+        self.watch_past_limit(session.clone(), cx);
         self.watch_lock_wait(session, cx);
+    }
+
+    /// Says on the running line, and once among the messages, that the time
+    /// limit passed and the statement was left running (`jnana_db` decides
+    /// that).
+    fn watch_past_limit(&mut self, session: Arc<UserSession>, cx: &mut Context<Self>) {
+        self.past_limit = None;
+        self.limit_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIMIT_LOOK_EVERY).await;
+                let words = session.waiting_words();
+                let running = this.update(cx, |this, cx| {
+                    this.say_past_limit(words, cx);
+                    this.running.is_some()
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// `words`: what the session says of the run waiting or running on, or
+    /// nothing any more. New words are also kept among the messages.
+    pub(super) fn say_past_limit(&mut self, words: Option<Arc<str>>, cx: &mut Context<Self>) {
+        if self.running.is_none() || self.past_limit == words {
+            return;
+        }
+        if let Some(words) = &words {
+            self.messages.push(Message::new(Tone::Warning, words.to_string(), None));
+        }
+        self.past_limit = words;
+        cx.notify();
     }
 
     /// "Jnana reconnected; nothing has run since." stops being so with the
@@ -734,7 +806,13 @@ impl QueryTab {
             return;
         }
         let connections = ConnectionRegistry::global(cx).read(cx);
-        match connections.status(id) {
+        // A Reconnect that failed while other sessions live on leaves the
+        // status as it was: its reason ends the wait.
+        let (status, by) = match connections.reconnect_error(id) {
+            Some((e, by)) => (ConnStatus::Failed(e.to_string()), by),
+            None => (connections.status(id), connections.failed_by(id)),
+        };
+        match status {
             ConnStatus::Connected if !connections.is_lost(id) => {
                 self.awaiting_reconnect = None;
                 for m in &mut self.messages {
@@ -759,7 +837,7 @@ impl QueryTab {
                 // The message's own Reconnect buttons stay for a manual retry.
                 message.session_lost = true;
                 self.messages.push(message);
-                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", &e), cx);
+                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", by, &e), cx);
                 self.keep_one_reconnect();
                 cx.notify();
             }
@@ -854,6 +932,11 @@ impl QueryTab {
                 }
                 cx.notify();
             }
+            TxEvent::CommitNote { connection, note } if mine(connection) => {
+                self.messages.push(Message::new(Tone::Info, note.clone(), None));
+                self.front_activity(cx);
+                cx.notify();
+            }
             TxEvent::Gone(id) if mine(id) => {
                 self.messages.push(Message::new(Tone::Info, jnana_db::TxnError::Gone.to_string(), None));
                 // The commit itself was never sent (phase 23).
@@ -880,7 +963,9 @@ impl QueryTab {
                 // a bare "41 updated" would read as committed
                 // (q23-transaction-unknown).
                 self.mark_txn_ended(*txn, TxnEnding::Unknown, cx);
-                let title = "The connection dropped while your COMMIT ran.";
+                // A dropped connection, or a COMMIT the server failed without
+                // saying what became of it.
+                let title = "Whether your COMMIT was saved is unknown.";
                 self.push_not_sent(super::not_sent::transaction_ended(TxnEnding::Unknown, title, &held), cx);
                 // Rows read inside it may be true and may not: the bottom
                 // line says exactly that while they are on screen.
@@ -902,7 +987,9 @@ impl QueryTab {
                 // The COMMIT or ROLLBACK itself failed: the transaction is
                 // still open and nothing is settled, which is the one thing
                 // the user must not miss (phase 23).
-                self.push_not_sent(super::not_sent::ending_failed("Couldn’t finish the transaction", message), cx);
+                // Still open unless the server ended it with its answer.
+                let open = ConnectionRegistry::global(cx).read(cx).user_session(*connection).is_none_or(|s| s.snapshot().txn.is_some());
+                self.push_not_sent(super::not_sent::ending_failed("Couldn’t finish the transaction", message, open), cx);
                 self.messages.push(Message::new(Tone::Error, "Couldn’t finish the transaction", Some(message.clone())));
                 cx.notify();
             }
@@ -920,9 +1007,9 @@ impl QueryTab {
         }
     }
 
-    /// The Production strip under the output bar: "Not committed yet. UPDATE
-    /// changed 42 rows in nfs-prod (Production)." with Roll back, Commit and
-    /// "Rolls back in 4:32 if left open".
+    /// The Production strip under the output bar: "Not committed yet: only
+    /// you can see this. UPDATE changed 42 rows in nfs-prod (Production)."
+    /// with Roll back, Commit and "Undone in 4:32 unless you commit".
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.session_key_or_primary(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
@@ -944,21 +1031,22 @@ impl QueryTab {
             let aborted = pending.aborted();
             let connections = ConnectionRegistry::global(cx).read(cx);
             let profile = connections.profile(id.connection)?;
-            // The strip names the query connection by its pid.
-            let label = txn::session_label(&txn::connection_label(profile), txn::session_pid(id, cx).as_deref());
+            let label = txn::connection_label(profile);
             // No Always allow (board AC): the user's commits follow the
             // Autocommit tick; an agent's follow its allowed writes.
             let summary = if empty || aborted { pending.empty_summary(&label) } else { pending.summary(&label) };
             (pending.id(), summary, pending.remaining(Instant::now()), profile.auto_rollback, t.is_busy(id), empty, aborted)
         };
-        // "Not committed yet." heads a bar with writes; one without says
+        // Also while the grid, the editor or another tab ends it.
+        let busy = busy || txn::commit_under_way(id, cx) || self.results_ui.read(cx).is_ending_edits();
+        // "Not committed yet: …" heads a bar with writes; one without says
         // only what it is.
         let head = if empty && !aborted {
             ""
         } else if aborted {
             "Transaction failed."
         } else {
-            "Not committed yet."
+            "Not committed yet: only you can see this."
         };
         // An agent waiting on it (its lock wait, board LK): the bar names
         // it and its step, in bold, instead.
@@ -967,6 +1055,20 @@ impl QueryTab {
         let (head, body) = match waiting {
             Some(text) => (text, String::new()),
             None => (head.to_string(), summary),
+        };
+        // Beside its buttons, which wait: where the end under way stands.
+        let esc = transactions.read(cx).esc_stops(id);
+        // A Commit or Roll back waiting behind a server that isn't answering.
+        let silent = transactions.read(cx).is_busy(id).then(|| ConnectionRegistry::global(cx).read(cx).user_session(id).and_then(|s| s.server_silent())).flatten();
+        let (head, body) = match esc.words() {
+            _ if silent.is_some() => {
+                let stop = esc.words().map(|w| format!(" {w}.")).unwrap_or_default();
+                (String::new(), format!("{}{stop}", silent.as_deref().unwrap_or_default()))
+            }
+            // Alone: after the summary the bar would cut it off.
+            Some(words) if matches!(esc, EscStops::BreakOut | EscStops::Unanswered) => (String::new(), words.to_string()),
+            Some(words) => (head, format!("{body} {words}.").trim_start().to_string()),
+            None => (head, body),
         };
         let rollback = transactions.clone();
         let mut bar = CommitBar::new("commit-strip", head, body)
@@ -997,9 +1099,20 @@ impl QueryTab {
     pub(super) fn render_lost_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let strip = self.lost_strip.as_ref()?;
         let theme = cx.theme().clone();
-        let (bold, text) = strip.text();
+        let (bold, mut text) = strip.text();
         let info = strip.is_info();
         let busy = self.awaiting_reconnect.is_some();
+        // "Jnana is reconnecting" only while it is; else the button is the
+        // way back.
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let under_way = busy
+            || self.connection(cx).is_some_and(|id| registry.link(id) == Some(jnana_db::Link::Reconnecting) || registry.status(id) == ConnStatus::Connecting);
+        let nobody = !under_way && text.ends_with(RECONNECTING);
+        if nobody {
+            text.truncate(text.len() - RECONNECTING.len());
+            text.push_str(" Reconnect to continue.");
+        }
+        let button = strip.action().or(nobody.then_some("Reconnect"));
         let has_txn = matches!(strip, LostStrip::Lost { txn: Some(_), .. });
         let dismissable = !matches!(strip.action(), Some(_));
         Some(
@@ -1040,7 +1153,7 @@ impl QueryTab {
                                     })),
                             )
                         })
-                        .children(strip.action().map(|label| {
+                        .children(button.map(|label| {
                             Button::new("lost-strip-reconnect")
                                 .primary()
                                 .small()
@@ -1185,7 +1298,10 @@ impl QueryTab {
                                             .outline()
                                             .small()
                                             .label("Copy statements")
-                                            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(statements.clone()))),
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.drop_large_copy(cx);
+                                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(statements.clone()));
+                                            })),
                                     )
                                 })
                                 .child(
@@ -1237,6 +1353,52 @@ impl QueryTab {
 
     /// "Reconnected to nfs-prod. Your last statement did not run; run it
     /// again." above the editor, with Run again and Dismiss.
+    /// The strip while this tab's connection waits for an answer to its SSH
+    /// tunnel's question (boards `ssh-new-server`, `ssh-server-asks`).
+    pub(super) fn render_ssh_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let connection = self.connection(cx)?;
+        let asks = jnana_connections::SshAsks::try_global(cx)?;
+        let Some(waiting) = asks.read(cx).of_profile(connection).cloned() else {
+            // Nothing waits: a connect refused for a changed key says so,
+            // with both fingerprints and nothing to press on with.
+            let failed = matches!(ConnectionRegistry::global(cx).read(cx).status(connection), ConnStatus::Failed(_));
+            return failed.then(|| jnana_connections::changed_key_box(connection, cx)).flatten();
+        };
+        // While it connects, the window's box over the tabs asks it, at its
+        // step (`jnana_connections::ConnectBox`): not twice.
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        if waiting.live && registry.status(connection) == ConnStatus::Connecting && registry.connect_steps(connection).is_some() {
+            return None;
+        }
+        let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
+        let held = asks.read(cx).held(waiting.id);
+        let words = SharedString::from(jnana_connections::ssh_strip_words(&waiting, lost, held));
+        let id = waiting.id;
+        Some(
+            div()
+                .id("ssh-strip")
+                .test_support()
+                .role(gpui_kit::Role::Alert)
+                .aria_label(words.clone())
+                .flex_none()
+                .w_full()
+                .child(
+                    Band::sub_header("ssh-strip-band")
+                        .tone(jnana_ui::Tone::Warning)
+                        .child(StateMark::new(MarkKind::Waiting).tight())
+                        .child(div().flex_1().min_w_0().text_xs().child(words))
+                        .child(
+                            Button::new("ssh-strip-answer")
+                                .outline()
+                                .xsmall()
+                                .label(jnana_connections::ssh_button_words(&waiting))
+                                .on_click(move |_, window, cx| jnana_connections::answer_ssh_wait(id, window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_session_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = self.notice.clone()?;
         let theme = cx.theme().clone();

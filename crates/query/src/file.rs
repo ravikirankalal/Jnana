@@ -183,7 +183,7 @@ pub(crate) fn describe_io_error(e: &std::io::Error) -> String {
         NotFound => "its folder no longer exists".into(),
         StorageFull => "the disk is full".into(),
         ReadOnlyFilesystem => "the disk is read-only".into(),
-        kind => kind.to_string(),
+        _ => jnana_ui::io_words(e),
     }
 }
 

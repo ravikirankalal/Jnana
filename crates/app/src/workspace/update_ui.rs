@@ -51,7 +51,7 @@ impl Workspace {
             let (later, restart) = (me.clone(), me.clone());
             ActionCard::popover("update-ready", title.clone())
                 .app_mark()
-                .link("What's new", url.clone())
+                .link("What’s new", url.clone())
                 .quiet("Later")
                 .on_quiet(move |_, _, cx| {
                     _ = later.update(cx, |this, cx| {
@@ -95,7 +95,7 @@ impl Workspace {
                 None => card.line("Its signature and contents, before it can be installed."),
             };
             match &now.notes {
-                Some(url) => card.link("What's new", url.clone()),
+                Some(url) => card.link("What’s new", url.clone()),
                 None => card,
             }
         })
@@ -139,6 +139,10 @@ impl Workspace {
         let version = staged.version.clone();
         let mut ends = self.applying_ends(cx);
         ends.extend(self.restart_would_end(cx));
+        // Text that can't be written is asked about as when quitting.
+        let unsaved = self.save_for_leaving(cx);
+        let kept = unsaved.is_empty();
+        ends.extend(unsaved);
         if ends.is_empty() {
             self.leave_and_install(staged, window, cx);
             return;
@@ -148,9 +152,10 @@ impl Workspace {
         let width = rems(28.).to_pixels(window.rem_size());
         window.open_dialog(cx, move |dialog, _, _| {
             let (me, staged) = (me.clone(), staged.clone());
-            let mut card = ActionCard::dialog("update-restart", title.clone())
-                .app_mark()
-                .line("Your tabs and unsaved text are kept.");
+            let mut card = ActionCard::dialog("update-restart", title.clone()).app_mark();
+            if kept {
+                card = card.line("Your tabs and unsaved text are kept.");
+            }
             for (what, happens) in &ends {
                 card = card.ends(what.clone(), *happens);
             }
@@ -162,6 +167,8 @@ impl Workspace {
                     window.close_dialog(cx);
                     let staged = staged.clone();
                     _ = me.update(cx, |this, cx| {
+                        // Said here: not asked about again.
+                        this.let_go_of_commits(None, cx);
                         let applying = this.applying_edits(None, cx);
                         this.stop_applying_then(applying, window, cx, move |this, window, cx| this.leave_and_install(staged, window, cx));
                     });
@@ -190,12 +197,18 @@ impl Workspace {
             for (id, connection) in &tabs {
                 for key in book.open_sessions(*id) {
                     let tab = book.open(key).and_then(|p| p.tab()).and_then(title_of);
+                    // Its COMMIT can't be taken back: there is nothing to ask.
+                    if jnana_query::txn::commit_under_way(key, cx) {
+                        let place = tab.map(|t| t.to_string()).unwrap_or_else(|| connection.clone());
+                        ends.push((format!("A commit is still under way, in {place}"), jnana_query::txn::COMMIT_UNDER_WAY));
+                        continue;
+                    }
                     let what = match tab {
                         Some(tab) => format!("Open transaction on {connection}, in {tab}"),
                         None => format!("Open transaction on {connection}"),
                     };
                     ends.push(match book.uncommitted(key) {
-                        Some(_) => (what, "You'll be asked to commit or roll back."),
+                        Some(_) => (what, "You’ll be asked to commit or roll back."),
                         None => (what, "It has no writes; it ends."),
                     });
                 }
@@ -215,6 +228,7 @@ impl Workspace {
                 ends.push((format!("A statement is running on {}, in {}", name(*id), t.title()), RUNNING));
             }
         }
+        ends.extend(Self::exporting_now(cx));
         #[cfg(unix)]
         if let Some(runs) = crate::agents::code::run::CodeRuns::try_global(cx) {
             for run in runs.read(cx).live() {
@@ -238,6 +252,7 @@ impl Workspace {
     /// user goes on: install, then quit and open the new app.
     fn leave_and_install(&mut self, staged: Staged, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_before_leaving(
+            &[],
             window,
             cx,
             Box::new(|this, go_on, window, cx| {
@@ -259,7 +274,7 @@ impl Workspace {
             Err(_) => {
                 let why = "This copy of Jnana can no longer be replaced where it is".to_string();
                 state.update(cx, |u, cx| u.install_failed(why.clone(), cx));
-                say("The update wasn't installed", format!("{why}. Jnana is still running."), window, cx);
+                say("The update wasn’t installed", format!("{why}. Jnana is still running."), window, cx);
                 return;
             }
         };
@@ -292,7 +307,7 @@ impl Workspace {
                     Err(e) => {
                         let why = e.to_string();
                         state.update(cx, |u, cx| u.install_failed(why.clone(), cx));
-                        say("The update wasn't installed", format!("{why}. Jnana is still running."), window, cx);
+                        say("The update wasn’t installed", format!("{why}. Jnana is still running."), window, cx);
                     }
                 }
             });
@@ -305,11 +320,11 @@ impl Workspace {
     fn quit_into(&mut self, app: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let keys: Vec<_> = self.conns.tabs().iter().flat_map(|t| super::connection::uncommitted_sessions(t.id, cx)).collect();
         let (system, app) = (updater(cx).read(cx).system(), app.to_path_buf());
-        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::Leave, window, cx, move |window, cx| {
             match system.open_after_exit(std::process::id(), &app) {
                 Ok(()) => cx.quit(),
                 // Installed, but it can't be opened again by itself: stay.
-                Err(e) => say("The update is installed", format!("Jnana couldn't arrange to open again: {e}. Quit and open it yourself."), window, cx),
+                Err(e) => say("The update is installed", format!("Jnana couldn’t arrange to open again: {e}. Quit and open it yourself."), window, cx),
             }
         });
     }

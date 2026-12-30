@@ -239,7 +239,10 @@ async fn apply(
     events: UnboundedSender<ApplyEvent>,
 ) -> ApplyReport {
     let mut report = ApplyReport { outcome: ApplyOutcome::Applied, steps: vec![StepState::NotRun; plan.steps.len()], left_over: None };
+    // Never "Applied" for nothing: a change that was asked for and isn't in
+    // the plan (a locked column, say) didn't happen.
     if plan.is_empty() {
+        report.outcome = ApplyOutcome::NotStarted(NotStarted::Refused("There is nothing to change.".into()));
         return report;
     }
     if let Err(why) = ready(&s, &plan, reread, &events).await {

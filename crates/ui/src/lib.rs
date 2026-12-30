@@ -15,6 +15,8 @@ pub use card_keys::{CARD_CONTEXT, CardAllow, CardKeys};
 mod components;
 mod history;
 mod icons;
+mod item_menu;
+pub use item_menu::ItemAnchor;
 mod layout;
 mod mark_travel;
 mod open_menus;
@@ -47,6 +49,10 @@ pub use brand::{BrandMark, LOADING_TURN, MarkLines, MarkShade};
 pub use mark_travel::{MarkPoint, mark_faces};
 pub use components::{EngineBadge, Shortcut};
 pub use history::HistoryCleared;
+mod key_words;
+pub use key_words::system_keys;
+mod os_words;
+pub use os_words::{error_words, io_words};
 pub use icons::{AppIcon, engine_color, engine_icon, engine_mark, engine_mark_label};
 pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
@@ -104,6 +110,37 @@ pub fn init(cx: &mut App) {
     system::bind_answer_keys(cx);
 }
 
+/// [`on_tokio`] for what a Cancel must end at once (a connect, a test of
+/// one): dropping the future stops the work on the runtime too, with whatever
+/// it started (an SSH `ProxyCommand`'s program). Never for work that writes.
+pub fn on_tokio_stoppable<C: ?Sized, F>(cx: &C, fut: F) -> impl Future<Output = F::Output> + 'static + use<C, F>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    struct OnDrop<F: FnMut()>(F);
+    impl<F: FnMut()> Drop for OnDrop<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let _ = cx;
+    let handle = jnana_db::spawn(fut);
+    let task = handle.abort_handle();
+    // Nothing to stop once it has answered.
+    let stop = OnDrop(move || task.abort());
+    async move {
+        let _stop = stop;
+        match handle.await {
+            Ok(out) => out,
+            Err(e) => {
+                log::error!("a database task did not answer: {e}");
+                std::future::pending().await
+            }
+        }
+    }
+}
+
 /// Runs `fut` on the database (tokio) runtime and returns a future that any
 /// executor can await, typically a GPUI `cx.spawn` task. The UI thread never
 /// blocks on the network: it only polls the join handle.
@@ -129,10 +166,14 @@ where
     async move {
         match handle.await {
             Ok(out) => out,
-            // Carries the task's own panic on, so it is reported once, from
-            // where it happened.
-            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(e) => panic!("database task cancelled: {e}"),
+            // Never carried on into the window, which it would take down. The
+            // panic hook has reported it. Connecting, running, metadata reads
+            // and COMMIT turn their own panics into errors before this; for
+            // what else is left, no answer comes.
+            Err(e) => {
+                log::error!("a database task did not answer: {e}");
+                std::future::pending().await
+            }
         }
     }
 }
