@@ -198,6 +198,28 @@ impl NotSentRow {
 }
 
 impl QueryTab {
+    /// Turns a "Reconnecting…" row into what happened, once the connect of
+    /// `id` has ended: a run that no longer waits for it (stopped, the tab
+    /// put away) leaves nothing else to do so.
+    pub(super) fn settle_reconnecting(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
+        if self.connection(cx) != Some(id) || !self.not_sent.iter().any(|r| r.key.as_ref() == "connect" && r.title.as_ref() == RECONNECTING) {
+            return;
+        }
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        let row = match registry.status(id) {
+            jnana_connections::ConnStatus::Connecting => return,
+            jnana_connections::ConnStatus::Connected => Some(NotSentRow::new("connect", NoteTone::Info, "Reconnected", "A new session is open.")),
+            jnana_connections::ConnStatus::Failed(e) => Some(from_driver("Reconnect failed", registry.failed_by(id), &e)),
+            // Cancelled: there is nothing to say of it.
+            jnana_connections::ConnStatus::Idle => None,
+        };
+        match row {
+            Some(row) => self.add_not_sent(row, false, cx),
+            None => self.not_sent.retain(|r| r.key.as_ref() != "connect"),
+        }
+        cx.notify();
+    }
+
     /// Adds one of the tab's own rows, newest first. A row replaces the one
     /// with its key rather than joining it, so a state that moves on
     /// ("Reconnecting…" → "Reconnected") stays one row.
@@ -385,8 +407,11 @@ pub(crate) fn reconnecting(by: Speaker, error: &str) -> NotSentRow {
         "" => "Nothing has been sent yet.".to_string(),
         e => format!("{}. Nothing has been sent yet.", quoted(e, by)),
     };
-    NotSentRow::new("connect", NoteTone::Info, "Reconnecting…", sentence)
+    NotSentRow::new("connect", NoteTone::Info, RECONNECTING, sentence)
 }
+
+/// The title of [`reconnecting`]'s row, which never outlives the connect.
+const RECONNECTING: &str = "Reconnecting…";
 
 /// The session is open again. It carries the connect row's key, so it
 /// replaces the failure rather than sitting under it: one row that moved

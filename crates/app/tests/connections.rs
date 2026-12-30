@@ -791,6 +791,24 @@ fn a_failed_tunnel_has_one_try_again_and_blames_its_own_host(cx: &mut TestAppCon
     assert!(panel && header, "put away, they offer it again");
 }
 
+/// The header's tooltip goes with the state it spoke of: after Cancel,
+/// "Connecting to …" doesn't stay over "Not connected".
+#[gpui_kit::test]
+fn the_headers_tooltip_goes_with_its_state(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(id, cx)));
+    let tip = ui.look(cx, |w, _| {
+        let said = w.find("connection-header-state").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Connecting to "), "{said}");
+        gpui_kit::SharedString::from(format!("tip-{said}"))
+    });
+    ui.look(cx, |w, _| assert!(shown(w, tip.clone()), "the tooltip's box is named by the state"));
+    ui.click(cx, "connection-header-cancel");
+    ui.look(cx, |w, _| assert!(!shown(w, tip.clone()), "gone with it, and its open tooltip with it"));
+}
+
 /// With two buttons to offer, line 2's words keep a line of their own, and
 /// both stay inside the header.
 #[gpui_kit::test]

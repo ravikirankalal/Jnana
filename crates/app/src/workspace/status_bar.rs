@@ -7,6 +7,7 @@
 //! segment (pool_ui.rs), the agent pill's words (agent_status_ui.rs).
 
 use super::*;
+use super::header_ui::told_while;
 
 impl Workspace {
     /// "Closed Shop" and Reopen, after Close connection, until the user
@@ -205,7 +206,8 @@ impl Workspace {
             } else {
                 state.tooltip(crate::session::latency_of(connections, id)).into()
             };
-            h_flex()
+            let key = state.words().to_string();
+            let segment = h_flex()
                 .id("status-connection-state")
                 .test_support()
                 .aria_label(SharedString::from(text.clone().unwrap_or_else(|| state.words().to_string())))
@@ -214,8 +216,8 @@ impl Workspace {
                 .text_xs()
                 .text_color(color)
                 .child(StatusMark::new(state))
-                .children(text)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .children(text);
+            told_while(&key, tip, segment)
         };
         // QA Run 12 item 6: the connection whose tab is in front, at once
         // (the registry's active one lagged a switch behind when something
@@ -630,7 +632,7 @@ fn user_txn_shows(open_with_writes: bool, agent_owns: bool, agent_waits: bool) -
 /// colour ("Terminal 1: Session lost · 1 min ago").
 fn cs_segment(id: &'static str, word: &ConnWord, text: String, cx: &App) -> AnyElement {
     let tip = SharedString::from(text.clone());
-    h_flex()
+    let segment = h_flex()
         .id(id)
         .test_support()
         .aria_label(tip.clone())
@@ -640,9 +642,8 @@ fn cs_segment(id: &'static str, word: &ConnWord, text: String, cx: &App) -> AnyE
         .text_xs()
         .text_color(word.color(cx))
         .child(word.mark())
-        .child(div().min_w_0().truncate().child(text))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .into_any_element()
+        .child(div().min_w_0().truncate().child(text));
+    told_while(&tip, tip.clone(), segment).into_any_element()
 }
 
 /// Board CS15: the state's buttons at the status bar's right end, the same

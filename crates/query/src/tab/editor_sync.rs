@@ -66,6 +66,7 @@ impl QueryTab {
             self.refresh_text_marks(cx);
         }
         let RegistryEvent::StatusChanged(id) = event else { return };
+        self.settle_reconnecting(*id, cx);
         self.on_session_status(*id, window, cx);
         let Some(kind) = self.pending else { return };
         if self.connection(cx) != Some(*id) {

@@ -82,6 +82,40 @@ fn move_cursor_to(tab: &Entity<QueryTab>, offset: usize, cx: &mut VisualTestCont
     cx.run_until_parked();
 }
 
+/// "Reconnecting…" is what is happening, not a record: once the connect ends
+/// it says so, also when no run waits for it any more.
+#[gpui_kit::test]
+fn a_reconnecting_row_turns_into_what_happened(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    setup(cx);
+    let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, "SELECT 1;".into(), false, window, cx))))
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    let registry = |vcx: &mut VisualTestContext| vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx));
+    let connections = registry(&mut vcx);
+    vcx.update(|_, cx| connections.update(cx, |c, cx| c.fail_for_test(id, "Connection refused", std::time::SystemTime::now(), cx)));
+    let rows = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.not_sent_notes().into_iter().map(|n| n.title).collect::<Vec<_>>());
+    // The run asks for the connection again; the connect is dropped before it
+    // can reach anything, and a stand-in session answers instead.
+    tab.update_in(&mut vcx, |t, window, cx| {
+        t.set_connection(Some(id), cx);
+        t.run_statement(window, cx);
+        assert!(t.not_sent_notes().iter().any(|n| n.title == "Reconnecting…"), "while it connects");
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.cancel_connect(id, cx);
+            c.simulate_session(id, cx);
+        });
+    });
+    vcx.run_until_parked();
+    let said = rows(&mut vcx);
+    assert!(said.contains(&"Reconnected".to_string()) && !said.contains(&"Reconnecting…".to_string()), "{said:?}");
+}
+
 /// In a narrow editor the naming note wraps; its mark never stands alone.
 #[gpui_kit::test]
 fn a_narrow_naming_note_keeps_its_mark_beside_its_words(cx: &mut TestAppContext) {

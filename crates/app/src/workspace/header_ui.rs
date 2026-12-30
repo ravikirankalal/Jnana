@@ -775,7 +775,8 @@ impl Workspace {
             let said = SharedString::from(if held { format!("Not shown while you type: {}", waiting.words()) } else { waiting.words() });
             let question = waiting.id;
             busy = true;
-            first = row()
+            let asks = row()
+                .w_full()
                 .id("connection-header-ssh")
                 .test_support()
                 .role(gpui_kit::Role::Label)
@@ -787,12 +788,8 @@ impl Workspace {
                         .xsmall()
                         .label(jnana_connections::ssh_button_words(&waiting))
                         .on_click(move |_, window, cx| jnana_connections::answer_ssh_wait(question, window, cx)),
-                )
-                .tooltip({
-                    let said = said.clone();
-                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(said.clone()).build(window, cx)
-                })
-                .into_any_element();
+                );
+            first = told_while(&said, said.clone(), asks).w_full().into_any_element();
         }
         if !busy {
             // Board CS: the connection's own state in ConnWord's words,
@@ -878,18 +875,16 @@ impl Workspace {
             } else {
                 row().child(words(text, color)).children(extra).children(buttons).children(cancel)
             };
-            first = content
+            let content = content
+                .w_full()
                 .id("connection-header-state")
                 .test_support()
                 .role(gpui_kit::Role::Label)
                 .aria_label(spoken.clone())
-                .aria_value(spoken)
-                .tooltip({
-                    let full = line.full.clone();
-                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-                })
-                // The state's mark is the dot at the header's right edge.
-                .into_any_element();
+                .aria_value(spoken);
+            // The state's mark is the dot at the header's right edge.
+            let full = SharedString::from(line.full.clone());
+            first = told_while(&full, full.clone(), content).w_full().into_any_element();
         }
         // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
         // name drops when narrow; with others waiting too, narrow, the
@@ -952,6 +947,19 @@ impl Workspace {
             .children(others_button)
             .into_any_element()
     }
+}
+
+/// `child` with the tooltip `tip`, for as long as it is in the state `key`:
+/// the box is named by it, so a change of state takes an open tooltip away
+/// rather than leave the old words over the new ones.
+pub(super) fn told_while(key: &str, tip: SharedString, child: impl IntoElement) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(SharedString::from(format!("tip-{key}")))
+        .test_support()
+        .flex()
+        .min_w_0()
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .child(child)
 }
 
 /// The URL line 2 gives while connected: `user@host:port/database`.
