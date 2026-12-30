@@ -217,6 +217,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
                 rows: r.rows,
                 affected: r.affected,
                 error_text: r.error_text.clone(),
+                cancelled_here: r.cancelled_here,
                 position: r.error.as_ref().and_then(|e| e.position),
                 // Every result set it returned (a CALL), not the first alone.
                 result: r.grid.as_ref().map(|first| {

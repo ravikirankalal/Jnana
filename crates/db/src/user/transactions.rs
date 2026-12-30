@@ -28,6 +28,8 @@ pub(super) struct StepFailure {
     pub(super) error: String,
     /// The link went while it ran: whether it ran is not known.
     pub(super) lost: bool,
+    /// Jnana stopped it itself ([`ErrorKind::Cancelled`]).
+    pub(super) cancelled: bool,
 }
 
 impl UserSession {
@@ -277,11 +279,12 @@ impl UserSession {
         let caps = plan.engine.capabilities();
         match self.names_two_moments(plan, step).await {
             Ok(None) => {}
-            Ok(Some(error)) | Err(error) => return Err(StepFailure { error, lost: false }),
+            Ok(Some(error)) | Err(error) => return Err(StepFailure { error, lost: false, cancelled: false }),
         }
         // A RETURNING insert answers with its one row.
         let (result, insert_id) = self.run_bound(&step.statement, 1).await;
         let lost = matches!(result.outcome, Outcome::Unknown(_)) || matches!(result.error_kind, Some(ErrorKind::SessionLost | ErrorKind::OutcomeUnknown));
+        let cancelled = result.error_kind == Some(ErrorKind::Cancelled);
         let mut row_key = step.row_key.clone();
         let unchanged = step.verb == "UPDATE" && caps.counts_changed_rows && matches!(result.outcome, Outcome::Affected(0));
         let problem = match result.outcome {
@@ -304,7 +307,7 @@ impl UserSession {
             }
         };
         if let Some(error) = problem {
-            return Err(StepFailure { error, lost });
+            return Err(StepFailure { error, lost, cancelled });
         }
         if insert_id > 0 {
             for (key, column) in row_key.iter_mut().zip(&plan.key_columns) {

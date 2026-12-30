@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use jnana_db::{InFlight, MoreResult, Refusal, RefuseReason, StreamOutcome, StreamSummary, TxnId, fmt, sql};
+use jnana_db::{ErrorKind, InFlight, MoreResult, Refusal, RefuseReason, StreamOutcome, StreamSummary, TxnId, fmt, sql};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -271,6 +271,19 @@ fn rows(n: u64) -> String {
 pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
     let verb = verb(&r.sql);
     let took = fmt::duration(r.elapsed);
+    // Jnana stopped it between two calls: a cancel in its own words, no
+    // failure of the server's.
+    let cancelled = r.more.iter().find_map(|m| match m {
+        MoreResult::Cancelled(e) => Some(e),
+        _ => None,
+    });
+    let cancelled = cancelled.or(match &r.outcome {
+        StreamOutcome::Error(e) if r.error_kind == Some(ErrorKind::Cancelled) => Some(e),
+        _ => None,
+    });
+    if let Some(e) = cancelled {
+        return Message::new(Tone::Info, format!("{verb} cancelled after {took}"), Some(e.clone()));
+    }
     // It failed after its first result.
     let failed_later = r.more.iter().find_map(|m| match m {
         MoreResult::Error(e) => Some(e),
@@ -293,7 +306,7 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
             match m {
                 MoreResult::Rows(rs) => sets.push((rs.row_count(), rs.truncated)),
                 MoreResult::Affected(n) => affected += n,
-                MoreResult::Error(_) => {}
+                MoreResult::Error(_) | MoreResult::Cancelled(_) => {}
             }
         }
         let mut body = Vec::new();
@@ -404,6 +417,19 @@ mod tests {
         let m = for_summary(&result("select * from nope", StreamOutcome::Error(err.into())), 1000);
         assert_eq!(m.tone, Tone::Error);
         assert_eq!(m.body.as_deref(), Some(err));
+    }
+
+    #[test]
+    fn jnanas_own_cancel_is_told_as_a_cancel_by_its_type() {
+        let said = "Cancelled after 500 rows. The server had nothing running.";
+        let mut r = result("select * from t", StreamOutcome::Error(said.into()));
+        r.error_kind = Some(ErrorKind::Cancelled);
+        let m = for_summary(&r, 1000);
+        assert_eq!((m.tone, m.title.as_str(), m.body.as_deref()), (Tone::Info, "SELECT cancelled after 12.4 ms", Some(said)));
+        // A later result set it stopped at.
+        let mut r = result("begin p; end;", StreamOutcome::Affected(1));
+        r.more = vec![MoreResult::Cancelled(said.into())];
+        assert_eq!(for_summary(&r, 1000).tone, Tone::Info);
     }
 
     #[test]

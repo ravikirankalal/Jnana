@@ -911,7 +911,7 @@ mod tests {
     /// A failed file statement: status failed and run's error shape.
     #[test]
     fn run_file_says_a_sql_error() {
-        let ran = [Ran { statement: Some(0), sql: "SELEC 1".into(), elapsed_ms: 3, body: "error", rows: None, affected: None, error_text: None, position: None, result: None, printed: None }];
+        let ran = [Ran { statement: Some(0), sql: "SELEC 1".into(), elapsed_ms: 3, body: "error", rows: None, affected: None, error_text: None, cancelled_here: false, position: None, result: None, printed: None }];
         let text = "ERROR 42601: syntax error at or near \"SELEC\"\nPOSITION: 1";
         let out = run_file_answer(4, false, &ran, 0, None, Some(text), vec![], "-- jnana: Typo\nSELEC 1;\n", Engine::Postgres);
         assert_eq!((out["status"].as_str(), out["failed"].as_u64()), (Some("failed"), Some(1)));
@@ -927,8 +927,8 @@ mod tests {
     #[test]
     fn run_file_lists_every_statement() {
         let ran = [
-            Ran { statement: Some(0), sql: "UPDATE t SET a = 1 WHERE false".into(), elapsed_ms: 2, body: "affected", rows: None, affected: Some(0), error_text: None, position: None, result: None, printed: None },
-            Ran { statement: Some(1), sql: "SELECT 42".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: None, printed: None },
+            Ran { statement: Some(0), sql: "UPDATE t SET a = 1 WHERE false".into(), elapsed_ms: 2, body: "affected", rows: None, affected: Some(0), error_text: None, cancelled_here: false, position: None, result: None, printed: None },
+            Ran { statement: Some(1), sql: "SELECT 42".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, cancelled_here: false, position: None, result: None, printed: None },
         ];
         let text = "-- jnana: Nothing\nUPDATE t SET a = 1 WHERE false;\n-- jnana: Answer\nSELECT 42;\n";
         let shown = json!({ "rows": 1, "tsv": "42" });
@@ -945,9 +945,9 @@ mod tests {
     fn run_file_gives_each_statement_its_own_error_and_rows() {
         let rows = json!({ "rows": 1, "tsv": "1" });
         let ran = [
-            Ran { statement: Some(0), sql: "SELECT 1".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: Some(rows.clone()), printed: None },
-            Ran { statement: Some(1), sql: "SELECT nope".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42703: column \"nope\" does not exist".into()), position: Some(7), result: None, printed: None },
-            Ran { statement: Some(2), sql: "SELEC 2".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42601: syntax error at or near \"SELEC\"".into()), position: Some(0), result: None, printed: None },
+            Ran { statement: Some(0), sql: "SELECT 1".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, cancelled_here: false, position: None, result: Some(rows.clone()), printed: None },
+            Ran { statement: Some(1), sql: "SELECT nope".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42703: column \"nope\" does not exist".into()), cancelled_here: false, position: Some(7), result: None, printed: None },
+            Ran { statement: Some(2), sql: "SELEC 2".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42601: syntax error at or near \"SELEC\"".into()), cancelled_here: false, position: Some(0), result: None, printed: None },
         ];
         let text = "SELECT 1;\nSELECT nope;\nSELEC 2;\n";
         let out = run_file_answer(2, false, &ran, 0, None, Some("tab-level text"), vec![], text, Engine::Postgres);
@@ -1323,6 +1323,7 @@ mod tests {
                 rows: None,
                 affected: None,
                 error_text: None,
+                cancelled_here: false,
                 position: None,
                 result: None,
                 printed: None,
@@ -1349,6 +1350,7 @@ mod tests {
                 rows: None,
                 affected: None,
                 error_text: Some("ERROR 57014".into()),
+                cancelled_here: false,
                 position: None,
                 result: None,
                 printed: None,
@@ -1455,6 +1457,7 @@ mod tests {
                 rows: None,
                 affected: None,
                 error_text: None,
+                cancelled_here: false,
                 position: None,
                 result: None,
                 printed: None,

@@ -50,6 +50,11 @@ pub enum Error {
     #[error("Oracle waits for the OUT binds to be flushed")]
     FlushOutBinds,
 
+    /// jnana patch 54: the statement was stopped by a break between two of
+    /// its fetches, so the further one isn't sent. The server said nothing.
+    #[error("cancelled between two fetches: nothing was running on the server")]
+    Stopped,
+
     /// General protocol error
     #[error("protocol error: {0}")]
     Protocol(String),

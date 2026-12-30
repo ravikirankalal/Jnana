@@ -3623,16 +3623,22 @@ fn live_oracle_cancel_while_the_reader_holds_back() {
         // Nothing is read: the loop waits to hand its rows on.
         tokio::time::sleep(Duration::from_secs(2)).await;
         step("cancel", handle.cancel()).await.unwrap_or_else(|e| panic!("cancel failed: {e:#}"));
-        let mut outcome = None;
+        let mut ended = None;
         while let Some(ev) = step("the stream ends", rx.recv()).await {
             if let StreamEvent::Done { summary, .. } = ev {
-                outcome = Some(summary.outcome);
+                ended = Some(summary);
             }
         }
         let _ = step("run done", done).await;
         drop(handle);
-        let outcome = outcome.expect("a Done");
-        assert!(matches!(&outcome, StreamOutcome::Error(e) if e.contains("ORA-01013") && e.contains("rows)")), "{outcome:?}");
+        let ended = ended.expect("a Done");
+        // Jnana's own cancel, typed and in its own words: no server's error.
+        assert_eq!(ended.error_kind, Some(jnana_db::ErrorKind::Cancelled), "{:?}", ended.outcome);
+        assert!(
+            matches!(&ended.outcome, StreamOutcome::Error(e) if e.starts_with("Cancelled after ") && e.ends_with("The server had nothing running.") && !e.contains("ORA-")),
+            "{:?}",
+            ended.outcome
+        );
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM jnana_tt_held").await, "3", "the open change stays");
         let t = conn.snapshot().txn.expect("the transaction stays");
         step("rollback", conn.rollback(t.id)).await.expect("rollback");

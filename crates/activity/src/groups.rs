@@ -349,6 +349,10 @@ pub fn stopped_label(e: &ActivityEntry) -> String {
 /// no red.
 pub fn cancelled(e: &ActivityEntry) -> bool {
     let Err(err) = &e.status else { return false };
+    // Jnana's own cancel is typed: no server's words to read.
+    if e.cancelled_here {
+        return true;
+    }
     let lower = err.to_lowercase();
     ["57014", "canceling statement due to user request", "1317", "query execution was interrupted", "ora-01013", "user requested cancel"]
         .iter()
@@ -560,6 +564,14 @@ mod tests {
         }
         let broken = entry(1, Origin::User, "select o.totl from orders o", 3, false);
         assert!(failed(&broken) && !cancelled(&broken));
+        // Jnana's own cancel is told by its type: its words name no code.
+        let mut own = entry(1, Origin::User, "select * from t", 900, false);
+        own.status = Err("Cancelled after 500 rows. The server had nothing running.".into());
+        assert!(failed(&own) && !cancelled(&own), "the words alone say nothing");
+        own.cancelled_here = true;
+        own.cancelled_by = Some(CancelledBy::User);
+        assert!(cancelled(&own) && !failed(&own));
+        assert_eq!(result_label(&own), "Cancelled by you");
     }
 
     #[test]

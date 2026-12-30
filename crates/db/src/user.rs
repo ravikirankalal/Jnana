@@ -1024,7 +1024,9 @@ impl UserSession {
         };
         // MySQL's SLEEP answers 1 when interrupted, with no error: a read that
         // was stopped is never told as done. (A write it was part of did
-        // happen, and stays told as it is.)
+        // happen, and stays told as it is.) The server worded nothing, so the
+        // words are Jnana's own.
+        let mut interrupted = false;
         if engine == Engine::MySql
             && !mariadb
             && !matches!(outcome, StreamOutcome::Error(_))
@@ -1033,9 +1035,10 @@ impl UserSession {
         {
             let limit = self.profile().statement_timeout;
             if timer_fired.load(Ordering::SeqCst) || limit.is_some_and(|l| went.get().is_some_and(|sent| sent.elapsed() >= l)) {
-                outcome = StreamOutcome::Error(MYSQL_TIMED_OUT.into());
+                outcome = StreamOutcome::Error(SLEEP_TIMED_OUT.into());
             } else if stop.as_ref().is_some_and(|r| r.cancel_asked(run)) {
-                outcome = StreamOutcome::Error(MYSQL_INTERRUPTED.into());
+                outcome = StreamOutcome::Error(SLEEP_CANCELLED.into());
+                interrupted = true;
             }
         }
         // A wait the statement's time limit ended: the limit is named.
@@ -1096,7 +1099,10 @@ impl UserSession {
         guard.disarm();
         // Who asked to stop it, if it didn't complete: a statement that
         // finished before the cancel took is not "stopped".
-        if failed || gave_up {
+        // A cancel Jnana worded itself: typed, not told by its text.
+        let own_cancel = interrupted || sink.cancelled();
+        said.cancelled_here = own_cancel;
+        if failed || gave_up || own_cancel {
             said.cancelled_by = RUN.try_with(|r| r.stopped_by(run)).ok().flatten();
         }
         let _ = RUN.try_with(|r| r.statement_ended());
@@ -1392,6 +1398,7 @@ impl UserSession {
                     (StreamOutcome::Unknown(e), Some(ErrorKind::OutcomeUnknown))
                 }
             }
+            StreamOutcome::Error(e) if own_cancel => (StreamOutcome::Error(e), Some(ErrorKind::Cancelled)),
             StreamOutcome::Error(e) => (StreamOutcome::Error(e), Some(ErrorKind::Server)),
             StreamOutcome::Unknown(e) => (StreamOutcome::Unknown(e), Some(ErrorKind::OutcomeUnknown)),
             _ if refused_commit => (StreamOutcome::Error(COMMIT_ROLLED_BACK.into()), Some(ErrorKind::Server)),
@@ -1564,6 +1571,7 @@ impl UserSession {
                     stream::MoreResult::Rows(rs) => (Outcome::Rows(rs), None),
                     stream::MoreResult::Affected(n) => (Outcome::Affected(n), None),
                     stream::MoreResult::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
+                    stream::MoreResult::Cancelled(e) => (Outcome::Error(e), Some(ErrorKind::Cancelled)),
                 };
                 StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0, sent: None }
             })
@@ -1896,10 +1904,10 @@ const COMMITTED_UNREPLICATED: &str =
 const PING_AFTER_FAILURE: Duration = Duration::from_secs(5);
 /// How long after MariaDB's own statement limit Jnana's timer fires.
 const MARIADB_TIMER_GRACE: Duration = Duration::from_secs(2);
-/// MySQL's own words for a statement stopped by `KILL QUERY` and by its time
-/// limit.
-const MYSQL_INTERRUPTED: &str = "ERROR 1317 (70100): Query execution was interrupted";
-const MYSQL_TIMED_OUT: &str = "ERROR 3024 (HY000): Query execution was interrupted, maximum statement execution time exceeded";
+/// For a `SLEEP` that `KILL QUERY` or the time limit cut short, which MySQL
+/// answers as finished, with no error.
+const SLEEP_CANCELLED: &str = "Cancelled. The server answered as if the statement had finished, so no result is shown.";
+const SLEEP_TIMED_OUT: &str = "Stopped by the statement timeout. The server answered as if the statement had finished, so no result is shown.";
 
 /// A statement whose cancel could not reach the server: the wait was
 /// stopped and the session's connection closed. Its outcome is unknown.

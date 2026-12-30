@@ -346,6 +346,9 @@ pub struct OutputReceipt {
     pub error: Option<jnana_db::error::DbError>,
     /// The same error as text to show (without PostgreSQL's "POSITION: n" line).
     pub error_text: Option<String>,
+    /// The error is Jnana's own cancel ([`jnana_db::ErrorKind::Cancelled`]),
+    /// not the server's words.
+    pub cancelled_here: bool,
     /// The result grid, for a result with rows.
     pub grid: Option<Entity<TableState<ResultsGrid>>>,
     /// The result sets after `grid`'s (MariaDB's CALL), in order.
@@ -411,6 +414,8 @@ struct StatementOutput {
     /// The error is the answer to a cancel someone asked for (the user, an
     /// agent, Jnana), not a failure: a server's own timeout is not one.
     stopped: bool,
+    /// The error is Jnana's own cancel: typed, as no server worded it.
+    cancelled_here: bool,
     /// What the server said while it ran: notices, warnings, DBMS_OUTPUT.
     notices: Vec<jnana_db::Notice>,
     /// The agent that ran it (`None`: the user), as its result tab marks it.

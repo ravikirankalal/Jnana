@@ -153,7 +153,7 @@ impl QueryTab {
                     _ => None,
                 };
                 let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();
-                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, more: o.more.clone(), notices: o.notices.clone(), output }
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, cancelled_here: o.cancelled_here, grid, more: o.more.clone(), notices: o.notices.clone(), output }
             })
             .collect();
         (receipts, self.selected_output)

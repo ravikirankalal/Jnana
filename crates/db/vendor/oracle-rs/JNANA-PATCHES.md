@@ -435,3 +435,6 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     cursor, so about 298 DBMS_OUTPUT reads later the session failed with
     ORA-01000; the ping that follows a failed statement is a query, failed the
     same way, and the connection was given up with its transaction.
+54. **A fetch not sent after a break is `Error::Stopped`** (`connection.rs`
+    `fetch_more`; `error.rs`). It was a made-up `ORA-01013`, told as the
+    server's answer.

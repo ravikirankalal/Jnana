@@ -230,9 +230,11 @@ impl TerminalTab {
         let spool = self.spool.clone();
         let echoes = self.console.spool_echoes();
         let by_code_run = self.collab.code_run_stopped.take_if(|b| *b == id).is_some();
+        let worded = self.collab.worded_cancel.take_if(|b| *b == id).is_some();
         let Some(b) = self.block_mut(id) else { return };
         b.mark = mark;
-        if mark == Mark::Cancelled {
+        // Where the statement's own lines said it, only a code run adds.
+        if mark == Mark::Cancelled && (by_code_run || !worded) {
             b.lines.push(Line::muted(if by_code_run { code_run::STOPPED_LINE } else { "Cancelled." }));
         }
         let now = chrono::Local::now();
@@ -356,6 +358,9 @@ impl TerminalTab {
         let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
         if let Some(run) = self.running.as_mut().filter(|run| run.block == id) {
             run.unknown |= matches!(r.outcome, Outcome::Unknown(_));
+        }
+        if r.error_kind == Some(jnana_db::ErrorKind::Cancelled) {
+            self.collab.worded_cancel = Some(id);
         }
         let on_error = self.console.observe(r, in_txn);
         let formatted = self.console.format_lines(r, expanded);

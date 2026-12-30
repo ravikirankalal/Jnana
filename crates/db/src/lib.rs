@@ -370,6 +370,7 @@ mod tests {
             own: None,
             note: None,
             cancelled_by: None,
+            cancelled_here: false,
             txn: None,
             error_position: None,
         }

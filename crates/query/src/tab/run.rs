@@ -564,7 +564,7 @@ impl QueryTab {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
                 let name = statement.and_then(|n| self.statements.get(n)).and_then(|s| s.name()).map(str::to_string);
-                self.outputs.push(StatementOutput { sql, statement, name, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, stopped: false, notices: Vec::new(), agent: self.run_by.clone() });
+                self.outputs.push(StatementOutput { sql, statement, name, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, stopped: false, cancelled_here: false, notices: Vec::new(), agent: self.run_by.clone() });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let stmt = stmt + self.stmt_offset;
@@ -640,6 +640,10 @@ impl QueryTab {
                         // the rows it changed).
                         jnana_db::MoreResult::Affected(_) => {}
                         jnana_db::MoreResult::Error(e) => failed_later = Some(e),
+                        jnana_db::MoreResult::Cancelled(e) => {
+                            failed_later = Some(e);
+                            summary.error_kind = Some(ErrorKind::Cancelled);
+                        }
                     }
                 }
                 let Some(sql) = self.outputs.get(stmt).map(|o| o.sql.clone()) else { return };
@@ -659,6 +663,7 @@ impl QueryTab {
                 output.elapsed = summary.elapsed;
                 output.notices = summary.notices.clone();
                 output.kind = Some(summary.kind);
+                output.cancelled_here = summary.error_kind == Some(ErrorKind::Cancelled);
                 match summary.outcome {
                     StreamOutcome::Rows { count, truncated } => {
                         if let OutputBody::Rows(table) = &output.body {

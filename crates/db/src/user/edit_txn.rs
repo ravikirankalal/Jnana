@@ -455,7 +455,7 @@ impl UserSession {
                         }
                         Err(failed) => {
                             let mut kind = kind_of(plan.engine, &failed.error, failed.lost);
-                            if self.stopped(txn) {
+                            if self.stopped(txn) || failed.cancelled {
                                 kind = EditFailureKind::Stopped;
                             }
                             let error = crate::error::without_position(&failed.error).into_owned();
@@ -498,6 +498,7 @@ impl UserSession {
     async fn savepoint_statement(&self, stmt: String) -> Result<(), EditFailure> {
         let r = UNLISTED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Internal)).await;
         match r.outcome {
+            Outcome::Error(e) if r.error_kind == Some(crate::ErrorKind::Cancelled) => Err(EditFailure::new(EditFailureKind::Stopped, e)),
             Outcome::Error(e) => Err(EditFailure::new(kind_of(self.engine(), &e, false), e)),
             Outcome::Unknown(e) => Err(self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, e))),
             _ => Ok(()),

@@ -2250,10 +2250,7 @@ impl Connection {
         // away with what it left; the statement is still stopped.
         if self.stopped.load(Ordering::SeqCst) {
             inner.queue_cursor_close(cursor_id);
-            return Err(Error::OracleError {
-                code: 1013,
-                message: "ORA-01013: user requested cancel of current operation".to_string(),
-            });
+            return Err(Error::Stopped); // jnana patch 54
         }
         let seq_num = inner.next_sequence_number();
         let large_sdu = inner.large_sdu;
@@ -6480,7 +6477,7 @@ mod tests {
         conn.stopped.store(true, Ordering::SeqCst);
         let columns = [ColumnInfo::new("ID", crate::constants::OracleType::Number)];
         let error = conn.fetch_more(1, &columns, 100).await.unwrap_err();
-        assert!(error.to_string().contains("ORA-01013"), "{error}");
+        assert!(matches!(error, Error::Stopped), "{error}");
         assert!(!conn.is_closed());
     }
 

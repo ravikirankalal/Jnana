@@ -73,9 +73,6 @@ const FIRST_FETCH_BATCH: u32 = 100;
 /// A LOB is read through its locator this many units at a time.
 const LOB_PIECE: u64 = 128 << 10;
 const QUICK_FETCH: std::time::Duration = std::time::Duration::from_millis(200);
-/// Oracle's words for a cancelled statement, which Jnana's own stop between
-/// two fetches is told with.
-const STOPPED: &str = "ORA-01013: user requested cancel of current operation";
 
 fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
     match t {
@@ -547,7 +544,7 @@ FROM dual";
             // A returned cursor's further batches are asked for as its first.
             if self.stop_asked() {
                 self.session.release_cursor(id).await;
-                return Some(MoreResult::Error(format!("{STOPPED} (after {rows} rows)")));
+                return Some(MoreResult::Cancelled(crate::results::cancelled_between_calls(rows)));
             }
             result = match self.session.fetch_cursor_with_size(&cursor, FETCH_BATCH).await {
                 Ok(next) => next,
@@ -576,7 +573,8 @@ FROM dual";
             let _running = Running::start(&self.running);
             // Cancelled before anything went: nothing is sent.
             if self.stop_asked() {
-                return Ok(Exec::Error(STOPPED.to_string()));
+                sink.set_cancelled();
+                return Ok(Exec::Error("Cancelled before it was sent: nothing ran.".to_string()));
             }
             match self.session.execute(stmt, &values).await {
                 Ok(r) => r,
@@ -663,6 +661,12 @@ FROM dual";
                     next.columns = cols;
                     result = next;
                 }
+                // The driver's own stop, after a break that fell between
+                // two fetches: not a word of the server's.
+                Err(oracle_rs::Error::Stopped) => {
+                    stopped = true;
+                    break;
+                }
                 Err(e) => {
                     return Ok(Exec::Error(format!("{} (after {} rows)", describe_error(&e), sink.row_count())));
                 }
@@ -683,9 +687,10 @@ FROM dual";
                 sink.row_count()
             )));
         }
-        // Told as the server tells a cancel that reaches it.
+        // Jnana's own stop, in its own words: the server said nothing.
         if stopped {
-            return Ok(Exec::Error(format!("{STOPPED} (after {} rows)", sink.row_count())));
+            sink.set_cancelled();
+            return Ok(Exec::Error(crate::results::cancelled_between_calls(sink.row_count())));
         }
         Ok(Exec::Rows)
     }
@@ -725,10 +730,6 @@ FROM dual";
                 break;
             }
             lines.push(text(r.out_values.get(3)).unwrap_or_default());
-            if self.stop_asked() {
-                lines.push("(Cancel: the rest of DBMS_OUTPUT was not read.)".to_string());
-                break;
-            }
         }
         Ok(lines)
     }

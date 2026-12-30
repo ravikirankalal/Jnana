@@ -84,6 +84,8 @@ pub(crate) struct Sink<'a> {
     last_flush: Instant,
     first_rows_after: Option<Duration>,
     receiver_gone: bool,
+    /// See [`Sink::set_cancelled`].
+    cancelled: bool,
     /// MySQL: the warnings the statement raised (its OK/EOF packets' count).
     warnings: u32,
     /// What the driver has to say about a statement that ran (Oracle: a
@@ -131,6 +133,8 @@ pub enum MoreResult {
     Affected(u64),
     /// The statement failed here: the results before it did arrive.
     Error(String),
+    /// Jnana stopped it here, between two calls, in its own words.
+    Cancelled(String),
 }
 
 impl<'a> Sink<'a> {
@@ -155,6 +159,7 @@ impl<'a> Sink<'a> {
             last_flush: now,
             first_rows_after: None,
             receiver_gone: false,
+            cancelled: false,
             warnings: 0,
             note: None,
             more: Vec::new(),
@@ -220,9 +225,20 @@ impl<'a> Sink<'a> {
     /// The error a statement ended with after its first result, if it did.
     pub fn more_error(&self) -> Option<&str> {
         self.more.iter().find_map(|m| match m {
-            MoreResult::Error(e) => Some(e.as_str()),
+            MoreResult::Error(e) | MoreResult::Cancelled(e) => Some(e.as_str()),
             _ => None,
         })
+    }
+
+    /// Jnana stopped the statement itself and worded the error: it is told as
+    /// a cancel ([`crate::ErrorKind::Cancelled`]), not as the server's.
+    pub fn set_cancelled(&mut self) {
+        self.cancelled = true;
+    }
+
+    /// Whether Jnana stopped it, in its first result or a later one.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled || self.more.iter().any(|m| matches!(m, MoreResult::Cancelled(_)))
     }
 
     /// The result sets after the first one.

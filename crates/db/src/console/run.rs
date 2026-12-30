@@ -224,7 +224,7 @@ pub async fn copy_out<W: Write + Send>(
             rows = rs.row_count();
         }
         Some(MoreResult::Affected(_)) => bail!("The query returned no rows to copy."),
-        Some(MoreResult::Error(e)) => bail!(e),
+        Some(MoreResult::Error(e) | MoreResult::Cancelled(e)) => bail!(e),
     }
     let Some(mut out) = file.out else { bail!("The query returned no rows to copy.") };
     // A row of no columns is an empty line.

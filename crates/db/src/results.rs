@@ -289,6 +289,17 @@ pub enum ErrorKind {
     /// The gate refused it right before it was sent (the session changed
     /// since the run was checked); nothing was sent.
     Refused,
+    /// A cancel no server worded: Jnana stopped the statement itself,
+    /// between two calls, or the server answered an interrupted statement as
+    /// if it had finished. The error's words are Jnana's own
+    /// ([`cancelled_between_calls`]).
+    Cancelled,
+}
+
+/// The words for a statement Jnana stopped itself after `rows` rows, where
+/// nothing of it was on the server.
+pub(crate) fn cancelled_between_calls(rows: usize) -> String {
+    format!("Cancelled after {rows} row{}. The server had nothing running.", if rows == 1 { "" } else { "s" })
 }
 
 // ---------------------------------------------------------------------------
