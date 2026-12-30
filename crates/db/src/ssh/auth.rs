@@ -94,6 +94,8 @@ pub(super) struct Typed {
     pub why: Option<Why>,
     /// The connection was cut off before anything secret could go on it.
     pub cut: bool,
+    /// A password went out on this connection.
+    pub password_sent: bool,
     /// The fingerprint of the key this connection's server showed.
     pub server_key: Option<String>,
     /// The key the hop's secret was typed for: it goes to no other.
@@ -390,6 +392,7 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                     own(&mut hop, question, typed_here).await?;
                     may_send(handle, watch, &hop, typed_here).await?;
                 }
+                typed_here.lock().password_sent = true;
                 tokio::time::timeout(PASSWORD_ANSWER, handle.authenticate_password(user.clone(), hop.secret.clone()))
                     .await
                     .map_err(|_| {
@@ -405,6 +408,7 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 let told = question.told();
                 let reply = ask::ask(question, None, watch.closed()).await;
                 let answer = typed(reply, shown, told, typed_here)?.into_iter().next().unwrap_or_default();
+                typed_here.lock().password_sent = true;
                 handle.authenticate_password(user.clone(), answer).await.map_err(|e| e.to_string())?.into()
             }
             // A saved password is sent once: not again as an answer.
@@ -592,6 +596,7 @@ async fn interactive<S: AsyncRead + Unpin>(
                             may_send(handle, watch, hop, typed_here).await?;
                         }
                         *password_went = true;
+                        typed_here.lock().password_sent = true;
                         vec![hop.secret.clone()]
                     }
                     // The same question again: the answer was wrong.

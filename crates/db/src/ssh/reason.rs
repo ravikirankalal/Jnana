@@ -48,12 +48,10 @@ pub(super) fn server_said(words: &str, most: usize) -> String {
     format!(" {SERVER_SAID}{clean}”.")
 }
 
-/// `message` with `secrets` taken out of the server's words in it.
-pub(super) fn mask_server_words(message: String, secrets: &[String]) -> String {
-    let Some(at) = message.find(SERVER_SAID) else { return message };
-    let (ours, theirs) = message.split_at(at + SERVER_SAID.len());
-    let theirs = secrets.iter().filter(|s| !s.is_empty()).fold(theirs.to_string(), |words, secret| words.replace(secret.as_str(), "••••"));
-    format!("{ours}{theirs}")
+/// A server's words with `secrets` taken out: done to them as they came,
+/// before [`server_said`] cleans, trims or cuts anything.
+pub(super) fn masked(words: &str, secrets: &[String]) -> String {
+    secrets.iter().filter(|s| !s.is_empty()).fold(words.to_string(), |words, secret| words.replace(secret.as_str(), "••••"))
 }
 
 /// The title and the hint of a failed tunnel. `host`: the SSH host that

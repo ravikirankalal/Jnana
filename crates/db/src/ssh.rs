@@ -42,7 +42,7 @@ use known_hosts::{KnownHosts, Verdict};
 pub use reason::ssh_reason;
 pub(crate) use reason::{Why, tunnel_trouble};
 use crate::refused::Sent;
-use reason::{COULD_NOT_REACH, mask_server_words, server_said};
+use reason::{COULD_NOT_REACH, masked, server_said};
 use route::Hop;
 
 /// Limit for reaching and signing in to one hop.
@@ -715,11 +715,29 @@ where
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let why = parting.lock().take();
-        return Err(why.map_or(e, |why| {
+        let said = parting.lock().take();
+        return Err(said.map_or(e, |said| {
             let keys = !matches!(hop.auth, SshAuth::Password);
-            typed.lock().why = keys.then_some(Why::TooManyKeys);
-            ended(&hop.shown, &why, keys)
+            let mut typed = typed.lock();
+            // A reason already known stands, and a connection given up (to
+            // wait, or by a server that stopped waiting with nothing sent)
+            // has none.
+            if typed.why.is_none() && typed.wait.is_none() && (typed.password_sent || !typed.hung_up) {
+                typed.why = if typed.password_sent {
+                    // It may be the password: in doubt, and those who wait
+                    // hear it (sshd at MaxAuthTries ends instead of refusing).
+                    Some(Why::CodeRefused)
+                } else {
+                    keys.then_some(Why::TooManyKeys)
+                };
+            }
+            // A server may repeat what it was just sent.
+            let entered = typed.secret.iter().map(|s| s.expose().to_string());
+            let secrets: Vec<String> = [hop.secret.clone()].into_iter().chain(entered).chain(typed.mask.iter().cloned()).collect();
+            if typed.password_sent {
+                typed.hung_up = false;
+            }
+            ended(&hop.shown, &masked(&said, &secrets), keys)
         }));
     }
     // Let in only to be told to change it: nothing would be forwarded.
@@ -906,14 +924,6 @@ where
     let attempt = Box::pin(async move {
         let signed = sign_in(&hop, &env, stream, &waiting, &ask_about, &typed).await;
         let entered = typed.lock().secret.clone();
-        // A server may repeat in its own words what it was just sent: taken
-        // out before anything keeps or shows them.
-        let signed = signed.map_err(|e| {
-            let typed = typed.lock();
-            let entered = entered.iter().map(|s| s.expose().to_string());
-            let secrets: Vec<String> = [hop.secret.clone()].into_iter().chain(entered).chain(typed.mask.iter().cloned()).collect();
-            mask_server_words(e, &secrets)
-        });
         let why = if signed.is_err() { typed.lock().why } else { None };
         let went = entered.is_some() || !hop.secret.is_empty() || !matches!(hop.auth, SshAuth::Password);
         let password_went = matches!(hop.auth, SshAuth::Password) && went;
@@ -1177,7 +1187,8 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         }
         // Dropped before anything was sent (a busy sshd does that): it goes
         // once or twice more, after a pause that grows and isn't the others'.
-        if cuts < 2 && typed.cut && outcome.is_err() {
+        // Never a program: it was allowed to run, not to run again.
+        if cuts < 2 && typed.cut && outcome.is_err() && command.is_none() {
             cuts += 1;
             let apart = (uuid::Uuid::new_v4().as_u128() % 300) as u64;
             tokio::time::sleep(Duration::from_millis(400) * cuts + Duration::from_millis(apart)).await;

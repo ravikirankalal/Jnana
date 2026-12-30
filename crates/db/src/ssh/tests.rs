@@ -1304,6 +1304,11 @@ fn a_servers_parting_words_are_only_quoted() {
         assert!(!said.contains("stale-password") && said.contains("••••"), "{said}");
         assert_eq!(sent.load(Ordering::SeqCst), 1, "not tried again");
 
+        // Said back with its final dot, it is still taken out whole.
+        let port_dot = ssh_server(TestServer { parting: Some("bye {password}"), ..TestServer::default() }).await;
+        let said = refused(&tunnel(port_dot, SshAuth::Password, "ends-in.a.dot."), &env).await.expect("ended");
+        assert!(said.contains("bye ••••") && !said.contains("ends-in"), "{said}");
+
         // Typed, and said back by the server.
         let id = Uuid::new_v4();
         let ssh = tunnel(port, SshAuth::Password, "");
@@ -1314,6 +1319,49 @@ fn a_servers_parting_words_are_only_quoted() {
         let said = said.expect("ended");
         assert!(!said.contains("hunter42"), "{said}");
         assert_eq!(sent.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// A server that ends the connection instead of refusing (sshd at
+/// MaxAuthTries) has been sent the password once: those waiting are told, and
+/// nothing sends it again by itself.
+#[test]
+fn a_server_that_hangs_up_on_a_password_is_sent_it_once() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { parting: Some("Too many authentication failures"), ..TestServer::default() };
+        let sent = server.passwords.clone();
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "stale");
+        let id = Uuid::new_v4();
+        let itself = || ask::for_profile(id, "Shop".into(), refused(&ssh, &env));
+        let (a, b, c) = tokio::join!(itself(), itself(), itself());
+        // And an agent's next one.
+        for said in [a, b, c, itself().await] {
+            assert!(said.is_some());
+        }
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// A program that fails ran on one permission: it isn't run again.
+#[cfg(unix)]
+#[test]
+fn a_program_that_fails_runs_once() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let ran = home.0.join("ran");
+        home.write(".ssh/config", &format!("Host gone\n  ProxyCommand sh -c 'echo ran >> \"{}\"; exit 1'\n", ran.display()));
+        let mut ssh = SshTunnel::new("gone", "me");
+        ssh.auth = SshAuth::Agent;
+        let id = Uuid::new_v4();
+        let (said, ()) = tokio::join!(
+            ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env))),
+            answering(id, |_| SshAnswer::Allow)
+        );
+        assert_eq!(ssh_reason(&said.expect("failed")), "Program failed");
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "ran\n");
     });
 }
 
