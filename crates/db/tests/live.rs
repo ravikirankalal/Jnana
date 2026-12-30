@@ -812,8 +812,6 @@ fn live_mysql_diagnostics_after_a_failed_read() {
     });
 }
 
-/// An ALTER TABLE commits what was open before it begins: stopped, it is
-/// never told as rolled back.
 /// A Stop that lands on the COMMIT itself proves nothing on MySQL and
 /// MariaDB: whenever it isn't a success, it is told as unknown, never as
 /// rolled back. Swept over delays, so some cancels land inside the COMMIT.
@@ -932,8 +930,46 @@ fn live_oracle_a_failed_ddl_is_told_as_the_server_left_it() {
     });
 }
 
+/// Oracle's commit before a DDL can be refused (a deferred constraint): that
+/// rolls the transaction back, and is told so, never as committed.
 #[test]
-fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
+fn live_oracle_a_refused_commit_before_a_ddl_is_told_rolled_back() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        for sql in ["DROP TABLE jnana_dc_child PURGE", "DROP TABLE jnana_dc_parent PURGE", "DROP TABLE jnana_dc_new PURGE"] {
+            let _ = apply(&other, sql).await;
+        }
+        done(&other, "CREATE TABLE jnana_dc_parent (id int PRIMARY KEY)").await;
+        done(&other, "CREATE TABLE jnana_dc_child (id int REFERENCES jnana_dc_parent DEFERRABLE INITIALLY DEFERRED)").await;
+        let conn = connected(Engine::Oracle).await;
+        one(&conn, "INSERT INTO jnana_dc_child VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        let mut events = conn.sessions().remove(0).events();
+        let r = one(&conn, "CREATE TABLE jnana_dc_new (a int)", 10).await;
+        let said = error(&r).to_string();
+        assert!(said.contains("ORA-02091"), "{said}");
+        assert!(!said.contains("committed") && !said.contains("unknown"), "{said}");
+        assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{:?}", r.note);
+        let seen = typed(&drain(&mut events));
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { txn, .. } if *txn == open)), "{seen:?}");
+        assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(_) | SessionEvent::TxnEndedUnseen(_))), "{seen:?}");
+        assert!(!conn.in_transaction(), "nothing to commit");
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_dc_child", 10).await).cell(0, 0), Some("0"));
+        commit_open(&other).await;
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_dc_child PURGE").await;
+        done(&other, "DROP TABLE jnana_dc_parent PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// A stop (1317) can be the implicit commit's own: with the transaction gone,
+/// neither "committed" nor "rolled back" is claimed.
+#[test]
+fn live_mysql_a_stopped_alter_claims_nothing_it_cannot_prove() {
     if !enabled() {
         return;
     }
@@ -956,8 +992,8 @@ fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
         step("cancel", handle.cancel()).await.expect("cancel");
         let r = step("stopped", done).await.expect("ran").ran().expect("ran");
         let said = error(&r[0]);
-        assert!(said.contains("The earlier changes were committed"), "{said}");
-        assert!(!said.contains("rolled"), "{said}");
+        assert!(said.contains("check what was saved"), "{said}");
+        assert!(!said.contains("were committed") && !said.contains("rolled"), "{said}");
         assert!(!conn.in_transaction());
         commit_open(&other).await;
         let r = one(&other, "SELECT count(*) FROM jnana_alter_a", 10).await;

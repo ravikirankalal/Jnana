@@ -586,6 +586,14 @@ pub fn failed_commit_rolled_back(engine: Engine, message: &str) -> bool {
     engine.dialect().failed_commit_rolled_back(message)
 }
 
+/// Whether the error `message` of a statement that commits by itself leaves
+/// it open whether the changes before it were committed: it may have come from
+/// that commit. Judged after [`server_rolled_back`] and
+/// [`failed_commit_rolled_back`].
+pub fn commit_unproven(engine: Engine, message: &str) -> bool {
+    engine.dialect().commit_unproven(message)
+}
+
 /// Classifies `stmt` for transaction tracking (see each engine's dialect).
 /// `ROLLBACK TO [SAVEPOINT]` never closes.
 pub fn txn_effect(stmt: &str, engine: Engine) -> TxnEffect {
@@ -1146,6 +1154,24 @@ mod tests {
         assert!(!failed_commit_rolled_back(Engine::MySql, "ERROR 1180 (HY000): Got error 1 during COMMIT"));
         // Stopped midway (KILL QUERY), MySQL and MariaDB may have saved it.
         assert!(!failed_commit_rolled_back(Engine::MySql, "ERROR 1317 (70100): Query execution was interrupted"));
+    }
+
+    #[test]
+    fn an_error_that_may_be_the_commit_own_proves_nothing() {
+        for code in ["1180", "1205", "1317", "3024", "1969"] {
+            assert!(commit_unproven(Engine::MySql, &format!("ERROR {code} (HY000): x")), "{code}");
+        }
+        for code in ["00060", "02049", "02051", "02052", "02054"] {
+            assert!(commit_unproven(Engine::Oracle, &format!("ORA-{code}: x")), "{code}");
+        }
+        // Said outright: rolled back.
+        assert!(server_rolled_back(Engine::MySql, "ERROR 1213 (40001): x"));
+        assert!(failed_commit_rolled_back(Engine::MySql, "ERROR 3100 (HY000): x"));
+        assert!(failed_commit_rolled_back(Engine::Oracle, "ORA-02050: transaction 1.2.3 rolled back"));
+        // The statement's own errors prove the commit before it went through.
+        for (engine, own) in [(Engine::MySql, "ERROR 1050 (42S01): Table 't' already exists"), (Engine::Oracle, "ORA-00955: name is already used")] {
+            assert!(!commit_unproven(engine, own) && !failed_commit_rolled_back(engine, own) && !server_rolled_back(engine, own), "{own}");
+        }
     }
 
     #[test]

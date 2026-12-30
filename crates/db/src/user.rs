@@ -144,7 +144,7 @@ pub struct UserSession {
     /// The transaction to ask the server about before anything else is sent
     /// (MySQL, Oracle), what to tell if it was committed, and Oracle's id
     /// of it.
-    to_settle: Mutex<Option<(TxnId, String, Option<String>)>>,
+    to_settle: Mutex<Option<(TxnId, Option<String>, Option<String>)>>,
     /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
     /// not asked again on this session.
     txn_check_off: AtomicBool,
@@ -506,9 +506,12 @@ impl UserSession {
     /// A statement that commits by itself, and the server couldn't be asked
     /// afterwards. Once it answers, it is asked whether the transaction is
     /// still open (`before`: Oracle's id of it); where it isn't, it was
-    /// committed, and `said` tells it.
-    fn ask_once_answered(&self, said: String, before: Option<String>) {
+    /// committed, and `said` tells it (`None`: the statement's error doesn't
+    /// let it be told, so it ends unknown). Until then a lost session leaves
+    /// it unknown, never rolled back.
+    fn ask_once_answered(&self, stmt: &str, said: Option<String>, before: Option<String>) {
         let (Some(me), Some(txn)) = (self.shared.session(self.id), self.snapshot().txn.map(|t| t.id)) else { return };
+        self.actor.apply(session::Input::InDoubt { statement: Some(stmt.trim().to_string()) });
         *self.to_settle.lock() = Some((txn, said, before));
         crate::runtime().spawn(async move {
             if me.answered().await != Waited::Ready {
@@ -534,8 +537,14 @@ impl UserSession {
         // No answer yet: asked again next time.
         let Some(open) = open else { return };
         *self.to_settle.lock() = None;
-        if !open && self.snapshot().txn.is_some_and(|t| t.id == txn) {
-            self.actor.apply(session::Input::CommittedBefore);
+        if open {
+            self.actor.apply(session::Input::InDoubt { statement: None });
+        } else if self.snapshot().txn.is_some_and(|t| t.id == txn) {
+            let (input, said) = match said {
+                Some(said) => (session::Input::CommittedBefore, said),
+                None => (session::Input::EndedUnseen, NONE_OPEN_UNSURE.to_string()),
+            };
+            self.actor.apply(input);
             self.tracer.record(Origin::Internal, "-- asked again once the server answered", Instant::now(), Ok(said));
         }
     }
@@ -1352,10 +1361,16 @@ impl UserSession {
         // the same transaction is still open, whatever the statement's words.
         // Gone after a failure, it was committed before the statement ran;
         // not to be asked, nothing is claimed until the server answers.
+        // The error is judged first: one that speaks of a rollback (the
+        // commit before the DDL refused) is told as that, and the step stays.
         let mut committed_first = false;
         let mut unsettled = None;
+        let refused = matches!(&outcome, StreamOutcome::Error(e)
+            if sql::server_rolled_back(engine, e) || sql::failed_commit_rolled_back(engine, e));
+        let unproven = matches!(&outcome, StreamOutcome::Error(e) if sql::commit_unproven(engine, e));
         if let Some(Some(before)) = &txn_before
             && !lost
+            && !refused
         {
             let mut after = self.local_txn_id().await;
             if after.is_none() {
@@ -1446,10 +1461,14 @@ impl UserSession {
         // the error didn't roll it back itself.
         let mut gone = None;
         if committed_first {
-            gone = Some(Gone::Committed);
+            gone = Some(if unproven { Gone::Unsure } else { Gone::Committed });
             if held_changes && let StreamOutcome::Error(e) = &mut outcome {
                 e.push('\n');
-                e.push_str(&committed_before_words(own_cancel || said.cancelled_by.is_some()));
+                if unproven {
+                    e.push_str(NONE_OPEN_UNSURE);
+                } else {
+                    e.push_str(&committed_before_words(own_cancel || said.cancelled_by.is_some()));
+                }
             }
         }
         if let Some(before) = &unsettled {
@@ -1467,11 +1486,13 @@ impl UserSession {
                     sink.set_note(note);
                 }
             }
+            // `None`: gone would not prove it committed.
             let settled = match failed {
-                true => committed_before_words(own_cancel || said.cancelled_by.is_some()),
-                false => "This statement committed the open transaction, as the server answered later.".to_string(),
+                _ if unproven => None,
+                true => Some(committed_before_words(own_cancel || said.cancelled_by.is_some())),
+                false => Some("This statement committed the open transaction, as the server answered later.".to_string()),
             };
-            self.ask_once_answered(settled, Some(before.clone()));
+            self.ask_once_answered(stmt, settled, Some(before.clone()));
         }
         if let (Some(open), StreamOutcome::Error(e)) = (asked, &mut outcome)
             && open != Some(true)
@@ -1482,19 +1503,23 @@ impl UserSession {
             // commits by itself may have committed: the server is asked
             // again once it answers.
             let silent = open.is_none() && self.read_unanswered();
+            // The error is judged first.
+            let rolled = sql::server_rolled_back(engine, e) || commits_itself && sql::failed_commit_rolled_back(engine, e);
+            let unproven = sql::commit_unproven(engine, e);
             gone = match open {
-                Some(false) if commits_itself => Some(Gone::Committed),
-                Some(false) if sql::server_rolled_back(engine, e) => None,
+                _ if rolled => None,
+                Some(false) if commits_itself && !unproven => Some(Gone::Committed),
                 Some(false) => Some(Gone::Unsure),
                 None if silent => None,
                 _ => Some(Gone::Unanswered),
             };
             let said = match gone {
                 Some(Gone::Committed) => Some(committed_before_words(stopped_statement(e))),
-                Some(Gone::Unsure) => Some("The server says no transaction is open after this error: check what was saved.".to_string()),
+                Some(Gone::Unsure) => Some(NONE_OPEN_UNSURE.to_string()),
                 Some(Gone::Unanswered) => Some("Whether the earlier changes were committed is unknown.".to_string()),
-                None if silent && commits_itself => {
-                    self.ask_once_answered(committed_before_words(stopped_statement(e)), None);
+                None if silent && commits_itself && !rolled => {
+                    let settled = (!unproven).then(|| committed_before_words(stopped_statement(e)));
+                    self.ask_once_answered(stmt, settled, None);
                     Some("Your earlier changes may still be open here, or already saved by this statement: Jnana asks the server once it answers.".to_string())
                 }
                 None => None,
@@ -1576,9 +1601,8 @@ impl UserSession {
             || (commit_failed.is_none() && asked != Some(Some(true)) && gone.is_none()
                 && matches!(&outcome, StreamOutcome::Error(e)
                     if !lost && (sql::server_rolled_back(engine, e)
-                        // MySQL's 3100 speaks of a COMMIT only.
-                        || (step == session::TxnStep::Commits
-                            && (engine != Engine::MySql || is_commit_of(stmt, purpose))
+                        // A COMMIT's, or the commit a statement runs first.
+                        || (matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens)
                             && sql::failed_commit_rolled_back(engine, e)))))
             // A deadlock part-way through a CALL's results.
             || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e));
@@ -2332,6 +2356,9 @@ enum Gone {
     /// The server didn't answer the question.
     Unanswered,
 }
+
+/// The transaction is gone after an error that doesn't say how.
+const NONE_OPEN_UNSURE: &str = "The server says no transaction is open after this error: check what was saved.";
 
 /// A COMMIT that was stopped and rolled back.
 const COMMIT_STOPPED: &str = "The commit was stopped; the server rolled the changes back.";

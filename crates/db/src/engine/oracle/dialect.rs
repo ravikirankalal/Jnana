@@ -94,9 +94,16 @@ impl Dialect for OraDialect {
         commits_by_rule(word(0), word(1))
     }
 
-    /// ORA-02091: the COMMIT rolled the transaction back.
+    /// ORA-02091 and ORA-02050: the COMMIT rolled the transaction back.
     fn failed_commit_rolled_back(&self, message: &str) -> bool {
-        message.contains("ORA-02091")
+        ["ORA-02091", "ORA-02050"].iter().any(|code| message.contains(code))
+    }
+
+    /// Deadlock (00060) and the distributed commit's errors that don't say
+    /// how it ended. (ORA-02053 says committed; a stop, ORA-01013, rolls back
+    /// no transaction.)
+    fn commit_unproven(&self, message: &str) -> bool {
+        ["ORA-00060", "ORA-02049", "ORA-02051", "ORA-02052", "ORA-02054"].iter().any(|code| message.contains(code))
     }
 
     /// `ALTER SESSION SET CURRENT_SCHEMA`.

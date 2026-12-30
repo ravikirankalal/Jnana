@@ -110,6 +110,10 @@ pub enum Input {
     /// The statement just finished commits by itself and failed after it had
     /// committed what was open (MySQL, MariaDB).
     CommittedBefore,
+    /// Whether `statement` committed the open transaction is not known yet
+    /// (`None`: it is open, after all): a session that ends meanwhile leaves
+    /// it unknown, never rolled back.
+    InDoubt { statement: Option<String> },
     /// The user asked to keep `txn` open: its countdown starts again and
     /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
     /// (it ended, a commit or rollback is on its way, it failed, or the
@@ -197,6 +201,9 @@ pub struct SessionCore {
     /// none: the server keeps its transaction id, which then says nothing
     /// about uncounted writes (phase 14n).
     rewound_empty: Option<TxnId>,
+    /// The statement that may have committed this transaction, until the
+    /// server says ([`Input::InDoubt`]).
+    doubt: Option<(TxnId, String)>,
     latency: Option<Duration>,
     /// A replacement was allowed and isn't over: nothing new starts.
     sealed: bool,
@@ -250,6 +257,7 @@ impl SessionCore {
             pending_ddl: Vec::new(),
             savepoints: Vec::new(),
             rewound_empty: None,
+            doubt: None,
             latency,
             sealed: false,
             ended: None,
@@ -512,6 +520,7 @@ impl SessionCore {
                 }
             }
             Input::EndedUnseen => self.end_unseen(&mut out),
+            Input::InDoubt { statement } => self.doubt = self.txn.as_ref().zip(statement).map(|(t, s)| (t.id, s)),
             Input::CommitUnknown { statement } => {
                 if self.txn.is_some() {
                     self.end_with_session(Some(statement), &SessionEnd::UnknownCommit, &mut out);
@@ -918,7 +927,11 @@ impl SessionCore {
         // The statement in flight as its own run found it; else (found lost
         // by a ping, the link check, a closed tunnel) the one this session
         // knows is committing its transaction, if any.
-        let in_flight = in_flight.or_else(|| self.committing().map(|statement| InFlight::Unknown { statement }));
+        // Or one that may already have committed it (`doubt`).
+        let in_flight = match self.doubted() {
+            Some(statement) => Some(InFlight::Unknown { statement }),
+            None => in_flight.or_else(|| self.committing().map(|statement| InFlight::Unknown { statement })),
+        };
         // The statement in flight was the one committing the open
         // transaction: it may or may not be committed. The transaction is
         // gone from this session either way, but it is not reported (or
@@ -949,7 +962,14 @@ impl SessionCore {
     /// on the current session.
     fn committing(&self) -> Option<String> {
         self.txn.as_ref()?;
-        self.in_flight.iter().rev().find(|(_, epoch, commits)| *epoch == self.epoch && commits.is_some())?.2.clone()
+        let running = self.in_flight.iter().rev().find(|(_, epoch, commits)| *epoch == self.epoch && commits.is_some());
+        running.and_then(|(_, _, commits)| commits.clone()).or_else(|| self.doubted())
+    }
+
+    /// The statement that may have committed the open transaction.
+    fn doubted(&self) -> Option<String> {
+        let open = self.txn.as_ref()?.id;
+        self.doubt.as_ref().filter(|(id, _)| *id == open).map(|(_, statement)| statement.clone())
     }
 
     /// The server session ended (lost, replaced or closed) with the open
@@ -1315,6 +1335,28 @@ mod tests {
         assert_eq!((h.txn().id, h.txn().writes.len()), (t.id, 1));
         let e = typed(h.apply(Input::CommittedBefore));
         assert_eq!(e.first(), Some(&SessionEvent::TxnCommitted(t.id)), "{e:?}");
+    }
+
+    #[test]
+    fn a_session_lost_while_a_commit_is_in_doubt_is_unknown() {
+        let engine = Engine::Oracle;
+        let mut h = Harness::new();
+        h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        h.apply(Input::InDoubt { statement: Some("CREATE TABLE x (a int)".into()) });
+        let epoch = h.core.epoch();
+        let e = typed(h.apply(Input::LinkLost { in_flight: None, epoch }));
+        assert!(matches!(&e[0], SessionEvent::TxnOutcomeUnknown { txn, .. } if txn.id == t.id), "{e:?}");
+        assert!(!e.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. })), "{e:?}");
+
+        // Settled as still open: a later loss is an ordinary one.
+        let mut h = Harness::new();
+        h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+        h.apply(Input::InDoubt { statement: Some("CREATE TABLE x (a int)".into()) });
+        h.apply(Input::InDoubt { statement: None });
+        let epoch = h.core.epoch();
+        let e = typed(h.apply(Input::LinkLost { in_flight: None, epoch }));
+        assert!(matches!(&e[0], SessionEvent::TxnRolledBack { .. }), "{e:?}");
     }
 
     #[test]

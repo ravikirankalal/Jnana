@@ -163,6 +163,13 @@ impl Dialect for MyDialect {
         message.starts_with("ERROR 3100 ")
     }
 
+    /// An engine's error during COMMIT (1180), a lock wait that timed out
+    /// (1205), or a stop or time limit (1317, 3024, 1969): each can be the
+    /// implicit commit's own.
+    fn commit_unproven(&self, message: &str) -> bool {
+        ["ERROR 1180 ", "ERROR 1205 ", "ERROR 1317 ", "ERROR 3024 ", "ERROR 1969 "].iter().any(|code| message.starts_with(code))
+    }
+
     /// `USE`, and `DROP DATABASE` / `DROP SCHEMA` (of the current one).
     fn may_change_session_schema(&self, stmt: &str) -> bool {
         let w = sql::leading_keywords(stmt, 3);
