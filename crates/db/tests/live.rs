@@ -930,6 +930,45 @@ fn live_oracle_a_failed_ddl_is_told_as_the_server_left_it() {
     });
 }
 
+/// A Stop that reaches Oracle as a DDL finishes, then ROLLBACK at once: a
+/// rollback is claimed only where the earlier change really is gone. Swept
+/// over delays, so some breaks come late.
+#[test]
+fn live_oracle_a_rollback_after_a_late_stop_claims_only_what_happened() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_ls PURGE").await;
+        let _ = apply(&other, "DROP TABLE jnana_ls_ddl PURGE").await;
+        done(&other, "CREATE TABLE jnana_ls (id int)").await;
+        let conn = connected(Engine::Oracle).await;
+        for id in 0..200u64 {
+            one(&conn, &format!("INSERT INTO jnana_ls VALUES ({id})"), 10).await;
+            let ddl = "CREATE TABLE jnana_ls_ddl (a int)";
+            let Gated::NeedsConfirmation(asked) = gated(&conn, ddl).await else { panic!("the DDL asks first") };
+            let (handle, ran) = conn.s1().start_script(ddl, 10, RunRequest::with_token(Some(asked.token)));
+            tokio::time::sleep(Duration::from_millis(id % 40)).await;
+            let _ = step("cancel", handle.cancel()).await;
+            let _ = step("stopped", ran).await.expect("ran").ran();
+            let rolled = match conn.snapshot().txn {
+                Some(t) => step("rollback", conn.rollback(t.id)).await.is_ok(),
+                None => false,
+            };
+            if rolled {
+                let sql = format!("SELECT count(*) FROM jnana_ls WHERE id = {id}");
+                assert_eq!(rows(&one(&other, &sql, 10).await).cell(0, 0), Some("0"), "{id}: told rolled back");
+                commit_open(&other).await;
+            }
+            let _ = apply(&other, "DROP TABLE jnana_ls_ddl PURGE").await;
+        }
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_ls PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
 /// Oracle's commit before a DDL can be refused (a deferred constraint): that
 /// rolls the transaction back, and is told so, never as committed.
 #[test]

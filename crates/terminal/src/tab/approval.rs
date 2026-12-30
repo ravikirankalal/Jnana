@@ -355,6 +355,21 @@ impl TerminalTab {
         jnana_db::sql::split_statements_in(sql, self.engine, settings).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
     }
 
+    /// What the card says of the open transaction when a statement of `sql`
+    /// commits by itself: the question the person's own prompt asks, and
+    /// whose changes are in it when some are theirs.
+    fn saves_open_changes(&self, sql: &str, cx: &App) -> Option<String> {
+        let crate::prompt::TxnShown::Open { writes, uncounted } = self.block_at(cx).txn else { return None };
+        let settings = self.session().and_then(|s| s.server_settings());
+        let stmt = jnana_db::sql::split_statements_in(sql, self.engine, settings).into_iter().find(|s| jnana_db::commits_implicitly(s, self.engine))?;
+        let verb = jnana_db::gate::takes_effect_at_once(&stmt, self.engine).unwrap_or_else(|| jnana_db::sql::first_keyword(&stmt));
+        let mut words = jnana_db::gate::implicit_commit_question(&verb, Some((writes, uncounted)))?;
+        if self.persons_change_open() {
+            words.push_str(" Your own changes are in it.");
+        }
+        Some(words)
+    }
+
     /// The answers the prompt waiting here offers, in its buttons' words.
     pub fn prompt_choices(&self) -> Option<&'static str> {
         if self.collab.approval.is_some() {
@@ -806,7 +821,10 @@ impl TerminalTab {
         // The card says what allowing does: it doesn't save, unless the
         // statement commits by itself.
         if !held {
-            let words = foot_line(false, &name, self.commits_by_itself(&a.sql));
+            let words = match self.saves_open_changes(&a.sql, cx) {
+                Some(saves) => format!("Allow runs it. {saves}"),
+                None => foot_line(false, &name, self.commits_by_itself(&a.sql)),
+            };
             rows.push(div().id("approval-commit-words").text_color(theme.muted_foreground).child(words.clone()).aria_label(words).test_support().into_any_element());
         }
         if let (Some(typed), Some(want)) = (a.typed.clone(), a.confirm_name.clone()) {

@@ -158,7 +158,7 @@ impl UserSession {
             };
             return Err(TxnError::Failed(why));
         }
-        self.settle_committed().await;
+        self.settle_before_end().await.map_err(TxnError::Failed)?;
         self.ask_to_end(txn, end)?;
         self.send_end(txn, end, origin).await
     }

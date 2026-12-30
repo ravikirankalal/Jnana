@@ -549,6 +549,29 @@ impl UserSession {
         }
     }
 
+    /// Before a COMMIT or ROLLBACK, while [`Self::ask_once_answered`]'s
+    /// question is open: neither may claim an outcome for the earlier changes.
+    /// The server is asked again (a late break is spent on the first asking);
+    /// still not known, the transaction ends unknown and the statement is not
+    /// sent. `Err`: why it isn't. The caller holds the run lock.
+    pub(super) async fn settle_before_end(&self) -> Result<(), String> {
+        for _ in 0..3 {
+            self.settle_committed().await;
+            if self.to_settle.lock().is_none() {
+                return Ok(());
+            }
+            tokio::time::sleep(SETTLE_AGAIN).await;
+        }
+        // Nothing is closed while the server is only slow to answer.
+        if self.read_unanswered() {
+            return Err("Nothing was sent: whether your earlier changes were committed isn't known until the server answers.".into());
+        }
+        *self.to_settle.lock() = None;
+        self.actor.apply(session::Input::EndedUnseen);
+        let closed = self.close_after_unknown(self.snapshot().epoch).await;
+        Err(format!("Whether your earlier changes were committed is unknown: check what was saved. {closed}"))
+    }
+
     pub(crate) fn backend(&self) -> Arc<SessionBackend> {
         self.backend.read().clone()
     }
@@ -1038,7 +1061,15 @@ impl UserSession {
                 return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
             }
         }
-        self.settle_committed().await;
+        let ends = is_commit_of(stmt, purpose)
+            || matches!(session::TxnStep::with(stmt, engine, false), session::TxnStep::RollsBack | session::TxnStep::RollsBackAndOpens);
+        if ends && purpose != session::Purpose::Guard {
+            if let Err(why) = self.settle_before_end().await {
+                return (StreamOutcome::Error(why), Some(ErrorKind::Refused));
+            }
+        } else {
+            self.settle_committed().await;
+        }
         let open_before = self.snapshot().txn;
         let in_txn = open_before.as_ref().map(|t| t.id);
         // What that transaction held, and whether a failure already ended it
@@ -2363,6 +2394,9 @@ enum Gone {
     /// The server didn't answer the question.
     Unanswered,
 }
+
+/// Between the askings of [`UserSession::settle_before_end`].
+const SETTLE_AGAIN: Duration = Duration::from_millis(200);
 
 /// The transaction is gone after an error that doesn't say how.
 const NONE_OPEN_UNSURE: &str = "The server says no transaction is open after this error: check what was saved.";

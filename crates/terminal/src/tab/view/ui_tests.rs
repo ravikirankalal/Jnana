@@ -330,6 +330,27 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
     .expect("the test window is open");
 }
 
+/// A statement that commits by itself, with changes open: the card asks what
+/// the person's prompt asks, not only that it can't be rolled back.
+#[gpui_kit::test]
+fn the_card_says_a_committing_statement_saves_the_open_changes(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| {
+            t.engine = jnana_db::Engine::Oracle;
+            t.simulate_txn_open(true);
+            window.focus(&t.focus, cx);
+            t.ask_approval("create table t2 (id int);", "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("approval-commit-words").label(),
+            Some("Allow runs it. CREATE TABLE commits by itself: it would commit the open transaction (1 write) first.")
+        );
+    })
+    .expect("the test window is open");
+}
+
 /// The card says allowing doesn't commit (no tick: every write waits for
 /// COMMIT); Always allow writes has no key, only its menu item.
 #[gpui_kit::test]
