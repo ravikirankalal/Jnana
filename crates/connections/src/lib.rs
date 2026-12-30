@@ -22,6 +22,7 @@ pub mod password_prompt;
 pub mod places;
 pub mod pool_ui;
 pub mod sessions;
+mod ssh_asks;
 mod start_view;
 mod status;
 mod typed;
@@ -31,6 +32,8 @@ pub use dialog::{Mode, Section, confirm_delete_connection, open_connection_dialo
 pub use places::open_where_jnana_looks;
 pub use start_view::{StartView, status_words, trouble_count};
 pub use typed::{Address, Field, Typed, hides_typed, read_typed};
+pub use ssh_asks::refusal::changed_key_box;
+pub use ssh_asks::{SshAsks, act as answer_ssh_wait, attend as attend_ssh, button_words as ssh_button_words, row_words as ssh_row_words, strip_words as ssh_strip_words};
 pub use jnana_db::SchemaSnapshot;
 pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};
 pub use keys::{ForeignKeys, Known};

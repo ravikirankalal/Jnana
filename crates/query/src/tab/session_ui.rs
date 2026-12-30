@@ -27,7 +27,7 @@ use gpui_kit::{
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
 use jnana_db::{BlockedBy, Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId, UserSession};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, CommitBar, Spinner, TxnEnding};
+use jnana_ui::system::{Band, CommitBar, MarkKind, Spinner, StateMark, TxnEnding};
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::esc_stops::EscStops;
@@ -1289,6 +1289,45 @@ impl QueryTab {
 
     /// "Reconnected to nfs-prod. Your last statement did not run; run it
     /// again." above the editor, with Run again and Dismiss.
+    /// The strip while this tab's connection waits for an answer to its SSH
+    /// tunnel's question (boards `ssh-new-server`, `ssh-server-asks`).
+    pub(super) fn render_ssh_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let connection = self.connection(cx)?;
+        let asks = jnana_connections::SshAsks::try_global(cx)?;
+        let Some(waiting) = asks.read(cx).of_profile(connection).cloned() else {
+            // Nothing waits: a connect refused for a changed key says so,
+            // with both fingerprints and nothing to press on with.
+            let failed = matches!(ConnectionRegistry::global(cx).read(cx).status(connection), ConnStatus::Failed(_));
+            return failed.then(|| jnana_connections::changed_key_box(connection, cx)).flatten();
+        };
+        let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
+        let words = SharedString::from(jnana_connections::ssh_strip_words(&waiting, lost));
+        let id = waiting.id;
+        Some(
+            div()
+                .id("ssh-strip")
+                .test_support()
+                .role(gpui_kit::Role::Alert)
+                .aria_label(words.clone())
+                .flex_none()
+                .w_full()
+                .child(
+                    Band::sub_header("ssh-strip-band")
+                        .tone(jnana_ui::Tone::Warning)
+                        .child(StateMark::new(MarkKind::Waiting).tight())
+                        .child(div().flex_1().min_w_0().text_xs().child(words))
+                        .child(
+                            Button::new("ssh-strip-answer")
+                                .outline()
+                                .xsmall()
+                                .label(jnana_connections::ssh_button_words(&waiting))
+                                .on_click(move |_, window, cx| jnana_connections::answer_ssh_wait(id, window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_session_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = self.notice.clone()?;
         let theme = cx.theme().clone();

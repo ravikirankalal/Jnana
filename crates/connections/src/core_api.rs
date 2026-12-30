@@ -1,6 +1,6 @@
 //! The `jnana-db` phase 3 APIs the dialog uses, in one place: parsing,
 //! discovery, `tnsnames.ora`, the staged connect, the database and schema
-//! lists and the tunnel test. Mostly re-exports, plus the few conversions the
+//! lists. Mostly re-exports, plus the few conversions the
 //! dialog wants (sentences for errors, short meta for list rows).
 
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use jnana_db::{ConnectionProfile, Engine, OracleConnectBy};
 pub use jnana_db::discover::Found;
 pub use jnana_db::parse::ParsedConnection;
 pub use jnana_db::tns::TnsAlias;
-pub use jnana_db::{ConnectError, ConnectErrorKind, Fix, HopResult, Stage, StageState};
+pub use jnana_db::{ConnectError, ConnectErrorKind, Fix, Stage, StageState};
 
 /// Reads a pasted connection string; the error is a sentence for the user.
 pub fn connection_string(text: &str) -> Result<ParsedConnection, String> {

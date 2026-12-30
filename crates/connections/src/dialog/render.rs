@@ -7,7 +7,7 @@
 //! does (`super`).
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme, WindowExt as _, h_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex,
     button::{Button, ButtonVariants as _},
     input::Input,
     list::ListItem,
@@ -23,11 +23,10 @@ use gpui_kit::{
 use jnana_db::{Engine, Environment, TlsMode};
 
 use super::logic::{self, Page, SectionKey};
-use super::log::tunnel_log;
-use super::style::{BODY_HEIGHT, NAV_WIDTH, cv, hint, label, panel, segmented, segmented_fit, success_tint};
+use super::style::{BODY_HEIGHT, NAV_WIDTH, cv, hint, panel, segmented, segmented_fit, success_tint};
 use super::{CONTEXT, ConnectionDialog, Kind, Loading, SshKind, Step};
 use gpui_kit::base::TestSupportExt as _;
-use jnana_ui::system::{Band, Caption, IconButton, ListRow, MenuRow, Spinner, StatusDot, busy};
+use jnana_ui::system::{Band, Caption, IconButton, ListRow, MenuRow, Spinner, StatusDot};
 use jnana_ui::{AppIcon, FormField, SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
@@ -357,7 +356,8 @@ impl ConnectionDialog {
         };
         let problems = self.problems(cx);
         // The page the last try's failed step belongs to is marked.
-        let failed = self.attempt.error().map(|copy| copy.page);
+        let tunnel_failed = self.tunnel_failed(&p).then_some(Page::Ssh);
+        let failed = self.attempt.error().map(|copy| copy.page).or(tunnel_failed);
         let clickable = self.step == Step::Form;
         v_flex()
             .id("pages")
@@ -466,27 +466,9 @@ impl ConnectionDialog {
                     SshKind::Agent => 1,
                     SshKind::Password => 2,
                 };
-                let mut body = v_flex().gap(cv(14.)).child(
-                    h_flex()
-                        .items_start()
-                        .gap_3()
-                        .pb(cv(12.))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .gap(cv(2.))
-                                .child("Connect through an SSH tunnel")
-                                .child(Caption::new("ssh-tunnel-note", "Jnana opens the tunnel, then reaches the host on the Connection page through it.")),
-                        )
-                        .child(
-                            Switch::new("ssh-on")
-                                .checked(self.ssh_on)
-                                .accessibility_label("Connect through an SSH tunnel")
-                                .on_change(cx.listener(|this, on: &bool, window, cx| this.set_ssh_on(*on, window, cx))),
-                        ),
-                );
+                // The switch, the test beside it and its steps right under
+                // (board `ssh-test-tunnel`); the fields after them.
+                let mut body = v_flex().gap(cv(14.)).child(self.render_tunnel_top(cx)).children(self.render_tunnel_answer(cx));
                 if self.ssh_on {
                     let credential: AnyElement = match self.ssh_kind {
                         SshKind::KeyFile => {
@@ -530,7 +512,6 @@ impl ConnectionDialog {
                             }))
                             .into_any_element()
                     };
-                    let route = self.render_route(cx);
                     body = body
                         .child(
                             h_flex()
@@ -560,7 +541,7 @@ impl ConnectionDialog {
                         )
                         .child(credential)
                         .child(FormField::new("Jump hosts").child(v_flex().gap(cv(6.)).children(jumps).child(add)))
-                        .child(route);
+                        .children(self.render_allowed_programs(cx));
                 }
                 body.into_any_element()
             }
@@ -881,27 +862,6 @@ impl ConnectionDialog {
                 .child(FormField::new("NLS_NUMERIC_CHARACTERS").child(Input::new(&i.nls_numeric).id("nls-numeric").font_family(mono.clone())))
                 .into_any_element(),
         }
-    }
-
-    fn render_route(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let testing = matches!(self.tunnel_test, Loading::Busy);
-        let steps = match &self.tunnel_test {
-            Loading::Ready(results) => Some(tunnel_log(results)),
-            _ => None,
-        };
-        v_flex()
-            .gap(cv(6.))
-            .child(
-                h_flex().justify_between().child(label("Route")).child({
-                    let button = Button::new("test-tunnel").outline().xsmall().accessibility_label("Test tunnel");
-                    if testing {
-                        busy(button, Some("Test tunnel".into()), Size::XSmall, false)
-                    } else {
-                        button.label("Test tunnel").on_click(cx.listener(|this, _, _, cx| this.test_tunnel(cx)))
-                    }
-                }),
-            )
-            .children(steps)
     }
 
     fn render_pick(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

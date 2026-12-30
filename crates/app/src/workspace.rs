@@ -658,6 +658,13 @@ impl Workspace {
                     this.sync_scripts(cx);
                 }
             }),
+            // An SSH tunnel asks or stops asking: the card of what a person
+            // just pressed for opens (never one nobody pressed for), and the
+            // places that wait are drawn again.
+            cx.observe_in(&jnana_connections::SshAsks::global(cx), window, |_, _, window, cx| {
+                window.defer(cx, jnana_connections::attend_ssh);
+                cx.notify();
+            }),
             // Navigation from the features: one handler.
             cx.subscribe_in(&scripts_view, window, |this, _, intent: &Intent, window, cx| this.handle_intent(intent, window, cx)),
             cx.subscribe_in(&explorer, window, |this, _, intent: &Intent, window, cx| this.handle_intent(intent, window, cx)),

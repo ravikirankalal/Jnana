@@ -26,6 +26,7 @@ pub(crate) mod pickers;
 mod render;
 mod style;
 pub(crate) mod twin;
+mod tunnel;
 #[cfg(test)]
 mod ui_tests;
 
@@ -51,7 +52,7 @@ use jnana_ui::system::{Answers, DialogWords, Question as _, YesOrNo};
 use uuid::Uuid;
 
 use crate::{ConnectionRegistry, ProfileStore, StatementLog};
-use crate::core_api::{self, ConnectError, Fix, Found, HopResult, Listed, Stage, StageState, TnsAlias};
+use crate::core_api::{self, ConnectError, Fix, Found, Listed, Stage, StageState, TnsAlias};
 
 /// How a step stands; `Done` and `Failed` carry its time (zero: not timed by
 /// itself) and the short detail.
@@ -402,7 +403,7 @@ pub struct ConnectionDialog {
     pub(crate) ssh_kind: SshKind,
     pub(crate) jumps: Vec<SshHop>,
     pub(crate) adding_jump: bool,
-    pub(crate) tunnel_test: Loading<Vec<HopResult>>,
+    pub(crate) tunnel: tunnel::TunnelTest,
     pub(crate) attempt: Attempt,
     /// The user hid the steps: the fields are back, one line stays.
     pub(crate) log_hidden: bool,
@@ -632,7 +633,7 @@ impl ConnectionDialog {
             ssh_kind: SshKind::Agent,
             jumps: Vec::new(),
             adding_jump: false,
-            tunnel_test: Loading::Idle,
+            tunnel: tunnel::TunnelTest::default(),
             attempt: Attempt::Idle,
             log_hidden: false,
             field_error: None,
@@ -1421,33 +1422,6 @@ impl ConnectionDialog {
         }));
     }
 
-    pub(crate) fn test_tunnel(&mut self, cx: &mut Context<Self>) {
-        let profile = match self.collect(cx) {
-            Ok(p) => p,
-            Err((_, e)) => {
-                self.advanced_error = Some(e);
-                cx.notify();
-                return;
-            }
-        };
-        let Some(ssh) = profile.ssh.clone() else { return };
-        jnana_db::send_again(&profile);
-        self.tunnel_test = Loading::Busy;
-        let (host, port) = (profile.host.clone(), profile.port);
-        let fut = on_tokio(cx, async move { jnana_db::test_tunnel_to(&ssh, &host, port).await });
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let mut result = fut.await;
-            for hop in &mut result {
-                hop.error = hop.error.take().map(|why| jnana_db::without_secrets(&why, &profile));
-            }
-            _ = this.update(cx, |this, cx| {
-                this.tunnel_test = Loading::Ready(result);
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
     // -----------------------------------------------------------------------
     // Keyboard and paste
     // -----------------------------------------------------------------------
@@ -1590,11 +1564,12 @@ impl ConnectionDialog {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Stage, StageState)>();
         let log = StatementLog::global(cx).read(cx).activity().clone();
         let started = std::time::Instant::now();
+        // The user pressed Test or Connect: an SSH tunnel may ask them.
         let fut = on_tokio(
             cx,
-            Connection::connect_staged(profile.clone(), log, move |stage, state| {
+            jnana_db::by_person(Connection::connect_staged(profile.clone(), log, move |stage, state| {
                 let _ = tx.unbounded_send((stage, state));
-            }),
+            })),
         );
         self.tasks.clear();
         self.tasks.push(cx.spawn(async move |this, cx| {

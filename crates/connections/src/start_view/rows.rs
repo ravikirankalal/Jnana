@@ -52,6 +52,9 @@ pub(super) enum State {
     Refused,
     /// Something only the user can do.
     NeedsYou(String),
+    /// Its SSH tunnel asks a question that waits: the question's id, the
+    /// row's line and the button's words.
+    SshWaits(u64, String, &'static str),
 }
 
 /// What the window's connection is, for one with a tab open: the registry's
@@ -112,11 +115,12 @@ impl State {
             State::Away(_) => Some("Check again"),
             State::NoPassword | State::Refused => Some("Enter password…"),
             State::NeedsYou(_) | State::Failed(_) => Some("Edit…"),
+            State::SshWaits(_, _, button) => Some(button),
         }
     }
 
     pub fn trouble(&self) -> bool {
-        matches!(self, State::Lost | State::Failed(_) | State::Away(_) | State::NoPassword | State::Refused | State::NeedsYou(_))
+        matches!(self, State::Lost | State::Failed(_) | State::Away(_) | State::NoPassword | State::Refused | State::NeedsYou(_) | State::SshWaits(..))
     }
 }
 
@@ -231,6 +235,7 @@ impl Row {
                 (Tone::Warning, format!("Signing in to {} didn’t work. Edit…, then Test, says why.", host_label(p)))
             }
             State::NeedsYou(what) => (Tone::Warning, format!("{}: {what}", host_label(p))),
+            State::SshWaits(_, line, _) => (Tone::Warning, line.clone()),
         }
     }
 }

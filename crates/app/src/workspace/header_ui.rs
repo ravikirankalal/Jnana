@@ -756,6 +756,32 @@ impl Workspace {
             }
             None => busy = false,
         }
+        // A question of its SSH tunnel leads the line, over all else (boards
+        // `ssh-new-server`, `ssh-server-asks`, `ssh-program`).
+        let ssh = jnana_connections::SshAsks::try_global(cx).and_then(|asks| asks.read(cx).of_profile(id).cloned());
+        if let Some(waiting) = ssh {
+            let said = SharedString::from(waiting.words());
+            let question = waiting.id;
+            busy = true;
+            first = row()
+                .id("connection-header-ssh")
+                .test_support()
+                .role(gpui_kit::Role::Label)
+                .aria_label(said.clone())
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.warning).child(said.clone()))
+                .child(
+                    Button::new("connection-header-answer")
+                        .outline()
+                        .xsmall()
+                        .label(jnana_connections::ssh_button_words(&waiting))
+                        .on_click(move |_, window, cx| jnana_connections::answer_ssh_wait(question, window, cx)),
+                )
+                .tooltip({
+                    let said = said.clone();
+                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(said.clone()).build(window, cx)
+                })
+                .into_any_element();
+        }
         if !busy {
             // Board CS: the connection's own state in ConnWord's words,
             // mark and actions; the terminal in front, or a lost session

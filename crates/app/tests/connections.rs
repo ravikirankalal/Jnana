@@ -694,3 +694,49 @@ fn line_2_shows_your_transaction_without_a_pause_mark(cx: &mut TestAppContext) {
     let (words, _, _) = lead(&ui, cx);
     assert!(words.is_some_and(|w| w.ends_with(" · 1 write")), "full words for assistive technology");
 }
+
+/// A question of an SSH tunnel that nobody pressed for waits wherever the
+/// connection is shown, and opens only from there.
+#[gpui_kit::test]
+fn a_waiting_ssh_question_is_offered_where_the_connection_is(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let waiting = jnana_db::SshWaiting {
+        id: 41,
+        profile: id,
+        connection: PROFILE_NAME.into(),
+        question: jnana_db::SshQuestion::NewServer {
+            server: jnana_db::SshServer { host: "bastion.example.com".into(), port: 22, reached: "directly, as the first SSH host".into(), hop: 0 },
+            key_type: "ED25519".into(),
+            fingerprint: "SHA256:made-up".into(),
+            known_hosts: "/home/dana/.ssh/known_hosts".into(),
+        },
+        live: false,
+        stopped: false,
+    };
+    cx.update(|cx| {
+        jnana_connections::SshAsks::global(cx).update(cx, |asks, cx| {
+            asks.stand_in(vec![waiting], std::rc::Rc::new(|_, _| Ok(jnana_db::SshAnswered::Sent)), std::rc::Rc::new(|_| {}), cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "ssh-card"), "nothing pops up by itself");
+        assert_eq!(w.find("connection-header-ssh").label(), Some("bastion.example.com is new"));
+        assert!(shown(w, "connection-header-answer"), "the header");
+        assert_eq!(w.find("ssh-strip").label(), Some("Not connected: bastion.example.com is new, and waits for your answer."));
+        assert!(shown(w, "ssh-strip-answer"), "the tab's strip");
+    });
+    // The Connections panel's row, under Open for the tab there is.
+    ui.press(cx, "secondary-shift-o");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, gpui_kit::SharedString::from(format!("connections-page-open-{id}-answer"))), "the panel's row");
+    });
+    // The palette's row: ↵ answers it, and the card opens then.
+    ui.press(cx, "secondary-n");
+    ui.type_text(cx, "shop");
+    ui.look(cx, |w, _| assert!(w.find("palette-primary").label().is_some_and(|l| l.contains("Answer…")), "the palette"));
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| assert!(shown(w, "ssh-card") && !shown(w, "command")));
+}

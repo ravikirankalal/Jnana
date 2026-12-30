@@ -541,6 +541,86 @@ fn line(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> O
     look(cx, window, |window, _| window.try_find(id).and_then(|e| e.label().map(str::to_string)))
 }
 
+/// A program that runs on without a way through says what it may want, with
+/// its own words; a changed key shows both fingerprints and offers nothing.
+#[gpui_kit::test]
+fn a_slow_program_and_a_changed_key_say_what_they_are(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            d.ssh_on = true;
+            d.show_page(super::logic::Page::Ssh, cx);
+            let profile = d.preview_profile(cx);
+            d.tunnel.begin(profile);
+            let state = jnana_db::SshStepState::Running { said: Some("A browser window should have opened".into()) };
+            d.tunnel_progressed(vec![jnana_db::SshStep { label: "Run cloudflared".into(), state }], cx);
+        })
+    });
+    let help = |cx: &mut TestAppContext| look(cx, window, |window, _| window.try_find("route-0-help").is_some());
+    assert!(!help(cx), "not at once");
+    for _ in 0..6 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    assert!(help(cx));
+
+    act(cx, window, |_, cx| {
+        jnana_db_changed(cx);
+        view.update(cx, |d, cx| {
+            d.tunnel.ended(false);
+            cx.notify();
+        })
+    });
+    look(cx, window, |window, _| assert!(window.try_find("ssh-changed-keys").is_some()));
+}
+
+fn jnana_db_changed(cx: &mut gpui_kit::App) {
+    let changed = std::rc::Rc::new(|_| {
+        Some(jnana_db::SshChangedKey {
+            host: "bastion.example.com".into(),
+            file: "/home/dana/.ssh/known_hosts".into(),
+            line: 12,
+            recorded: "SHA256:old".into(),
+            shown: "SHA256:new".into(),
+        })
+    });
+    crate::ssh_asks::SshAsks::global(cx).update(cx, |asks, cx| asks.stand_in_changed(changed, cx));
+}
+
+/// The SSH page's test, its results said by hand: the head, the steps under
+/// the switch, and Hide steps.
+#[gpui_kit::test]
+fn a_tunnel_test_says_how_it_ended_under_the_switch(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    let step = |label: &str, state| jnana_db::SshStep { label: label.into(), state };
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            d.ssh_on = true;
+            d.show_page(super::logic::Page::Ssh, cx);
+            let profile = d.preview_profile(cx);
+            d.tunnel.begin(profile);
+            d.tunnel_progressed(
+                vec![
+                    step("SSH dana@bastion.example.com:22", jnana_db::SshStepState::Passed { detail: String::new(), ms: 240 }),
+                    step(
+                        "Tunnel to db.example.com:5432",
+                        jnana_db::SshStepState::Failed { detail: "Nothing listening".into(), help: String::new(), said: None, ms: 18 },
+                    ),
+                ],
+                cx,
+            );
+            d.tunnel.ended(false);
+            cx.notify();
+        })
+    });
+    assert_eq!(line(cx, window, "tunnel-title").as_deref(), Some("The tunnel doesn’t work"));
+    look(cx, window, |window, _| {
+        assert!(window.find("tunnel-answer").bounds().top() >= window.find("test-tunnel").bounds().bottom(), "under the switch and its button");
+    });
+    act(cx, window, |window, cx| window.click("hide-tunnel", cx));
+    look(cx, window, |window, _| assert!(window.try_find("tunnel-answer").is_none()));
+}
+
 fn copied(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
     act(cx, window, |window, cx| window.click("copy-details", cx));
     cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())).expect("copied")

@@ -22,6 +22,7 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex,
+    button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
@@ -476,6 +477,7 @@ impl ConnectionsPage {
         let mut subscriptions = vec![
             cx.subscribe(&ProfileStore::global(cx), |_, _, _: &jnana_connections::ProfileEvent, cx| cx.notify()),
             cx.observe(&ConnectionRegistry::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&jnana_connections::SshAsks::global(cx), |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.keep_selection_shown(cx);
@@ -1148,6 +1150,25 @@ impl ConnectionsPage {
             }))
         });
         let line = line.trailing(div().flex_none().w(rems(24. / 15.)).children(close));
+        // A question of its SSH tunnel: the row says it on a second line,
+        // with the way to answer, as the start page's rows do.
+        let waiting = jnana_connections::SshAsks::try_global(cx).and_then(|asks| asks.read(cx).of_profile(id).cloned());
+        let line = match &waiting {
+            Some(waiting) => {
+                let question = waiting.id;
+                line.summary(jnana_ui::system::Tone::Warning, jnana_connections::ssh_row_words(waiting)).trailing(
+                    Button::new(SharedString::from(format!("{element_id}-answer")))
+                        .outline()
+                        .xsmall()
+                        .label(jnana_connections::ssh_button_words(waiting))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            jnana_connections::answer_ssh_wait(question, window, cx);
+                        }),
+                )
+            }
+            None => line,
+        };
         // The row's drag, drops, clicks, tooltip and menu are on the box
         // around it. Its words (board "connections-rows") are the row's label.
         let row = div()
@@ -1156,7 +1177,8 @@ impl ConnectionsPage {
             .role(Role::Label)
             .aria_label(row_label)
             .w_full()
-            .h(ListRow::HEIGHT)
+            // One line's height, but for a row that waits for an answer.
+            .when(waiting.is_none(), |row| row.h(ListRow::HEIGHT))
             .rounded(theme.radius)
             .cursor_pointer()
             // Not while its menu is open: it would cover the first item.

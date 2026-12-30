@@ -1,6 +1,6 @@
 //! The steps of a connection (board `connection-form`): the last try's rows as
 //! a `StepLog`, the line above them, the footer's line while they are hidden,
-//! and how each reads in Copy details; the SSH tunnel test's steps too.
+//! and how each reads in Copy details.
 //!
 //! Not here: the component (`jnana_ui::system::StepLog`), running a connect
 //! (`super`), the words of a failure (`logic.rs`), or the fields they stand
@@ -25,7 +25,7 @@ use jnana_ui::system::{Caption, IconButton, LogStep, StatusDot, StepLog, Tone};
 use super::connection_page::Said;
 use super::style::cv;
 use super::{Attempt, ConnectionDialog, Kind, Row, RowState};
-use crate::core_api::{HopResult, Stage};
+use crate::core_api::Stage;
 
 /// From here on a step under way says when Jnana gives up on it.
 const SLOW: Duration = Duration::from_secs(5);
@@ -61,29 +61,6 @@ fn secure(rows: &[Row]) -> Option<&'static str> {
         Some(RowState::Done { detail, .. }) if !detail.is_empty() => Some("Encrypted"),
         _ => None,
     }
-}
-
-/// The steps of a tunnel test: every SSH host, then the forward.
-pub(super) fn tunnel_log(results: &[HopResult]) -> StepLog {
-    let mut log = StepLog::chain("route", "Steps of the tunnel");
-    for (ix, hop) in results.iter().enumerate() {
-        let label = if ix + 1 == results.len() { format!("Tunnel to {}", hop.label) } else { format!("SSH {}", hop.label) };
-        log = log.step(match &hop.error {
-            _ if hop.ok => {
-                let step = match &hop.new_host_key {
-                    Some(key) => LogStep::passed(label).detail(jnana_db::ssh::first_time_words(key)),
-                    None => LogStep::passed(label),
-                };
-                match hop.ms {
-                    Some(ms) => step.time(Duration::from_millis(ms.max(1))),
-                    None => step,
-                }
-            }
-            Some(why) => LogStep::failed(label).detail(jnana_db::ssh_reason(why)).help(why.clone()),
-            None => LogStep::waiting(label),
-        });
-    }
-    log
 }
 
 impl ConnectionDialog {
@@ -130,11 +107,13 @@ impl ConnectionDialog {
                         step = step.time(*took);
                     }
                     if let Some(copy) = &failure {
-                        step = step.help(copy.body.clone());
+                        // A changed key: what it means, and nothing to press.
+                        let refused = matches!(row.stage, Stage::Tunnel { .. }) && self.changed_key(cx).is_some();
+                        step = step.help(if refused { crate::ssh_asks::refusal::MEANS.to_string() } else { copy.body.clone() });
                         if let Some((who, message)) = &copy.said {
                             step = step.said(*who, message.clone());
                         }
-                        if let Some((fix, text)) = &copy.fix {
+                        if let Some((fix, text)) = copy.fix.as_ref().filter(|_| !refused) {
                             let fix = *fix;
                             step = step.fix(text.clone(), cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx)));
                         }
@@ -215,6 +194,8 @@ impl ConnectionDialog {
         // A good try of a new connection has saved nothing.
         let unsaved = (matches!(self.attempt, Attempt::Tested { .. }) && !matches!(self.kind, Kind::Edit { .. }))
             .then(|| div().pt(cv(6.)).child(Caption::new("log-unsaved", "Nothing is saved yet: Connect saves it.")));
+        let refused = matches!(self.attempt, Attempt::Failed { .. }).then(|| self.changed_key(cx)).flatten();
+        let refused = refused.map(|key| crate::ssh_asks::refusal::changed_key_facts(&key));
         v_flex()
             .id("connection-log")
             .test_support()
@@ -227,7 +208,7 @@ impl ConnectionDialog {
             .border_color(theme.border)
             .child(head)
             // Seven steps fit; a longer way through more SSH hosts scrolls.
-            .child(div().id("log-body").flex_1().min_h_0().overflow_y_scroll().px(cv(15.)).pt(cv(4.)).children(steps).children(unsaved))
+            .child(div().id("log-body").flex_1().min_h_0().overflow_y_scroll().px(cv(15.)).pt(cv(4.)).children(steps).children(refused).children(unsaved))
             .into_any_element()
     }
 

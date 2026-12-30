@@ -248,7 +248,11 @@ impl PaletteView {
     pub(super) fn render_conn(&self, ix: usize, item: &Item, hits: &[usize], selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(info) = item.conn.as_ref() else { return div().into_any_element() };
-        let status = conns::status_of(info);
+        // A question of its SSH tunnel stands for the status.
+        let status = match self.ssh_wait(item, cx) {
+            Some(waiting) => Some(Status { mark: "!", text: jnana_connections::ssh_button_words(&waiting).into(), tone: Tone::Warning }),
+            None => conns::status_of(info),
+        };
         let env = item.env.filter(|e| e.is_marked());
         h_flex()
             .id(Self::row_id(item))
@@ -313,6 +317,12 @@ impl PaletteView {
             .when(item.current, |this| this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("This tab")))
             .children(status.map(|s| status_el(&s, cx)))
             .into_any_element()
+    }
+
+    /// The question a connection's row waits on, its SSH tunnel's.
+    pub(super) fn ssh_wait(&self, item: &Item, cx: &App) -> Option<jnana_db::SshWaiting> {
+        let Target::Connection(id) = item.target else { return None };
+        jnana_connections::SshAsks::try_global(cx)?.read(cx).of_profile(id).cloned()
     }
 
     /// In Connections, what is typed may be a database's address: it comes

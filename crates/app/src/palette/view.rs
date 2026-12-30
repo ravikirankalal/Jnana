@@ -875,6 +875,14 @@ impl PaletteView {
             self.open_address(false, window, cx);
             return;
         }
+        // Its SSH tunnel asks something: ↵ is its Answer… or Look at it….
+        if action == RowAction::Primary
+            && let Some(waiting) = self.ssh_wait(&item, cx)
+        {
+            window.close_dialog(cx);
+            jnana_connections::answer_ssh_wait(waiting.id, window, cx);
+            return;
+        }
         // ↵ (or a click) runs the row's default: Enter password… for a
         // connection without a password that works.
         let action = if action == RowAction::Primary { actions::default_action(&item) } else { action };
@@ -1032,6 +1040,8 @@ impl PaletteView {
             Some("Connect".into())
         } else if empty_state || new_conn {
             self.selected_item().map(|i| SharedString::from(i.label.trim_end_matches('…').to_string()))
+        } else if let Some(waiting) = self.selected_item().and_then(|i| self.ssh_wait(i, cx)) {
+            Some(jnana_connections::ssh_button_words(&waiting).into())
         } else {
             entries.first().map(|e| e.short.map(SharedString::from).unwrap_or_else(|| e.label.clone()))
         };

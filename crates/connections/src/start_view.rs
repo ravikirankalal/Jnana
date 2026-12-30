@@ -142,6 +142,9 @@ impl StartView {
         if let Some(discovery) = Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
         }
+        if let Some(asks) = crate::ssh_asks::SshAsks::try_global(cx) {
+            subscriptions.push(cx.observe(&asks, |_, _, cx| cx.notify()));
+        }
         Self {
             find,
             paste,
@@ -316,6 +319,11 @@ impl StartView {
                 });
                 let asks = crate::password_prompt::needs_password(p.id, cx);
                 let state = State::of(tab.as_ref(), &reach, &sign_in, asks);
+                // A question of its SSH tunnel comes before all else said.
+                let state = match crate::ssh_asks::SshAsks::try_global(cx).and_then(|asks| asks.read(cx).of_profile(p.id).cloned()) {
+                    Some(w) => State::SshWaits(w.id, crate::ssh_asks::row_words(&w), crate::ssh_asks::button_words(&w)),
+                    None => state,
+                };
                 Row {
                     profile: p.clone(),
                     state,
@@ -405,6 +413,7 @@ impl StartView {
             }
             State::NoPassword | State::Refused => crate::password_prompt::enter_password(id, window, cx),
             State::NeedsYou(_) | State::Failed(_) => open_connection_dialog(Mode::Edit(id, None), window, cx),
+            State::SshWaits(question, ..) => crate::ssh_asks::act(*question, window, cx),
         }
     }
 

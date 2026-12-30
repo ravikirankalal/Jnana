@@ -217,6 +217,7 @@ impl QueryTab {
         let editor = v_flex()
             .size_full()
             .children(self.render_merge_note(cx))
+            .children(self.render_ssh_strip(cx))
             .children(self.render_session_notice(cx))
             .children(self.render_not_restored(cx))
             .children(self.render_agent_strip(cx))

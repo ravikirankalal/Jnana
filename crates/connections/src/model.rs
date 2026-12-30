@@ -261,6 +261,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
     let profiles = crate::profiles::install(cx, store);
     crate::log::install(cx, history);
     crate::discovery::install(cx, dir);
+    crate::ssh_asks::install(cx);
     let entity = cx.new(|cx: &mut Context<ConnectionRegistry>| {
         let mirrored = profiles.read(cx).profiles().to_vec();
         ConnectionRegistry {
@@ -884,13 +885,15 @@ impl ConnectionRegistry {
                     if asked == Asked::ByPerson {
                         jnana_db::send_again(&profile);
                     }
-                    on_tokio(cx, async move {
+                    let open = async move {
                         let conn = Connection::open(profile, log).await?;
                         // Every statement the user runs on this session is recorded.
                         conn.set_history(history);
                         anyhow::Ok(conn)
-                    })
-                    .await
+                    };
+                    // Pressed by a person: an SSH tunnel may ask them.
+                    // Otherwise its question waits and the connect fails.
+                    if asked == Asked::ByPerson { on_tokio(cx, jnana_db::by_person(open)).await } else { on_tokio(cx, open).await }
                 }
             };
             _ = this.update(cx, |this, cx| {
@@ -1106,7 +1109,8 @@ impl ConnectionRegistry {
         }
         let conn = conn.clone();
         let started_on = conn.clone();
-        let fut = on_tokio(cx, async move { conn.reconnect_lost().await.map_err(|e| format!("{e:#}")) });
+        let again = async move { conn.reconnect_lost().await.map_err(|e| format!("{e:#}")) };
+        let fut = if asked == Asked::ByPerson { futures::future::Either::Left(on_tokio(cx, jnana_db::by_person(again))) } else { futures::future::Either::Right(on_tokio(cx, again)) };
         cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
