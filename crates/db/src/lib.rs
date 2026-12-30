@@ -140,7 +140,7 @@ pub use run::{RunCancel, RunClock, RunDone, RunDropped, RunHandle, RunMarks};
 pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
-pub use user::{EditBy, EditFailure, EditFailureKind, SchemaOwed, UserSession};
+pub use user::{EditBy, EditFailure, EditFailureKind, SchemaOwed, SilentSession, UserSession};
 pub use bind::{Bind, BindError, BoundStatement};
 pub use engine::{
     BindStyle, Catalog, CatalogShape, ContainerLevel, DdlSource, Dialect, EngineCapabilities, LiteralStyle, ObjectChildren,

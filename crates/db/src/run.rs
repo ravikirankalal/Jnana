@@ -65,6 +65,9 @@ pub(crate) struct RunState {
     asked: Option<(RunId, Option<CancelledBy>)>,
     /// Jnana stopped `RunId` itself: its fetch loop sent no more.
     ended_here: Option<RunId>,
+    /// Who stopped the run while it waited for a silent server, before any
+    /// statement of it was registered.
+    stopped_waiting: Option<CancelledBy>,
 }
 
 impl RunState {
@@ -404,6 +407,11 @@ impl RunShared {
         self.state.lock().statement_ended();
     }
 
+    /// See [`RunState::stopped_waiting`].
+    pub(crate) fn stopped_waiting_by(&self) -> Option<CancelledBy> {
+        self.state.lock().stopped_waiting.clone()
+    }
+
     /// See [`RunState::end_here`].
     pub(crate) fn end_here(&self, run: RunId) {
         self.state.lock().end_here(run);
@@ -612,6 +620,9 @@ impl RunCancel {
         // there to cancel, and the stop above ends its wait.
         if session.read_unanswered() {
             let mut s = self.shared.state.lock();
+            if s.running.is_none() {
+                s.stopped_waiting = by.clone();
+            }
             s.cancel(true, by);
             return Ok(());
         }

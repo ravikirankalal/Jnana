@@ -39,6 +39,7 @@ mod transactions;
 use outstanding::Waited;
 
 pub use edit_txn::{EditBy, EditFailure, EditFailureKind};
+pub use link::SilentSession;
 pub use state::SchemaOwed;
 
 use std::ops::Range;
@@ -915,6 +916,7 @@ impl UserSession {
             let before = self.actor.snapshot().epoch;
             let waited = self.answered().await;
             if waited == Waited::Stopped {
+                said.cancelled_by = RUN.try_with(|r| r.stopped_waiting_by()).ok().flatten();
                 return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
             }
             if waited == Waited::Gone || !self.actor.usable() || self.actor.snapshot().epoch != before {
@@ -1273,10 +1275,15 @@ impl UserSession {
             && open != Some(true)
         {
             let commits_itself = matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
+            // The server couldn't be asked because it isn't answering: that
+            // proves nothing, and the transaction stays as it was. (One that
+            // commits by itself may have committed: that stays unknown.)
+            let silent = open.is_none() && self.read_unanswered();
             gone = match open {
                 Some(false) if commits_itself => Some(Gone::Committed),
                 Some(false) if sql::server_rolled_back(engine, e) => None,
                 Some(false) => Some(Gone::Unsure),
+                None if silent && !commits_itself => None,
                 _ => Some(Gone::Unanswered),
             };
             let said = match gone {
@@ -1359,7 +1366,9 @@ impl UserSession {
             Some(Gone::Unsure | Gone::Unanswered) => {
                 self.actor.apply(session::Input::CommitUnknown { statement: stmt.trim().to_string() });
                 // It may still hold them: the next COMMIT must not save them.
+                // Not while the server is silent: nothing is closed by time.
                 if gone == Some(Gone::Unanswered)
+                    && !self.read_unanswered()
                     && let StreamOutcome::Error(e) = &mut outcome
                 {
                     e.push('\n');

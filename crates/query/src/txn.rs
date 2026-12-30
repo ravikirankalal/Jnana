@@ -983,7 +983,7 @@ pub fn guard(
     // A server that isn't answering can't commit or roll back: Reconnect
     // only gives the transaction up, and says so. (Nothing of a Commit
     // waiting for it has been sent.)
-    let silent = ConnectionRegistry::global(cx).read(cx).user_session(connection).is_some_and(|s| s.server_silent().is_some());
+    let silent = ConnectionRegistry::global(cx).read(cx).silent_sessions(connection.connection).iter().any(|s| s.session == connection.session);
     if reason == GuardReason::Reconnect && silent {
         ask_to_go_on(connection, reason, guard_title(&name), SILENT_RECONNECT, window, cx, then);
         return;

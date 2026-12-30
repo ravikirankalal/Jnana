@@ -1075,32 +1075,35 @@ impl Connection {
     /// Reconnects every lost session, terminals' included (the status bar's
     /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
-        self.reconnect_where(false).await
+        self.reconnect_giving_up(&[]).await
     }
 
-    /// [`Connection::reconnect_lost`], and also the sessions the server has
-    /// stopped answering, giving up what is open on them. The person's
-    /// Reconnect alone, asked about first where a change is open.
-    pub async fn reconnect_lost_and_silent(&self) -> Result<(), ConnectError> {
-        self.reconnect_where(true).await
+    /// The sessions the server has stopped answering, as they are now.
+    pub fn silent_sessions(&self) -> Vec<SilentSession> {
+        self.everyone().iter().filter_map(|s| s.silent()).collect()
     }
 
-    /// The sessions the server has stopped answering.
-    pub fn silent_sessions(&self) -> Vec<SessionId> {
-        self.everyone().iter().filter(|s| s.server_silent().is_some()).map(|s| s.id).collect()
-    }
-
-    async fn reconnect_where(&self, silent_too: bool) -> Result<(), ConnectError> {
+    /// [`Connection::reconnect_lost`], and also the silent sessions of `seen`,
+    /// giving up what is open on them: the person's Reconnect alone, after
+    /// they were asked about each one in `seen` with a change open. A session
+    /// that isn't in `seen`, or has a change they weren't asked about, is
+    /// left alone.
+    pub async fn reconnect_giving_up(&self, seen: &[SilentSession]) -> Result<(), ConnectError> {
         let mut first_err = None;
         let all = self.everyone();
         // A tunnel that is gone and that a session on it hasn't noticed yet:
         // it is lost, so that Reconnect has what to do.
         all.iter().for_each(|s| s.lost_with_tunnel());
         for s in all {
-            if matches!(s.snapshot().link, Link::Lost) || (silent_too && s.server_silent().is_some()) {
-                if let Err(e) = s.reconnect_staged(|_, _| {}).await {
-                    first_err.get_or_insert(e);
-                }
+            let done = if matches!(s.snapshot().link, Link::Lost) {
+                s.reconnect_staged(|_, _| {}).await
+            } else if let Some(seen) = seen.iter().find(|seen| seen.session == s.id) {
+                s.give_up_silent(*seen).await
+            } else {
+                continue;
+            };
+            if let Err(e) = done {
+                first_err.get_or_insert(e);
             }
         }
         first_err.map_or(Ok(()), Err)

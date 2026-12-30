@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, SharedString, Task};
 use jnana_db::{
     Acquire, AcquireError, Borrower, Capabilities, Connection, ConnectionEvent, ConnectionProfile, Lease, Link, PoolSnapshot,
-    PooledConn, ServerInfo, SessionSnapshot, SshStep, SshStepState, Store, TxnInfo, UiConnection, UserSession,
+    PooledConn, ServerInfo, SessionSnapshot, SilentSession, SshStep, SshStepState, Store, TxnInfo, UiConnection, UserSession,
 };
 use futures::StreamExt as _;
 use jnana_ui::{AppPrefs, on_tokio};
@@ -275,6 +275,8 @@ pub struct ConnectionRegistry {
     #[cfg(any(test, feature = "test-support"))]
     silent_for_test: std::collections::HashSet<Uuid>,
     #[cfg(any(test, feature = "test-support"))]
+    silent_sessions_for_test: HashMap<Uuid, Vec<SilentSession>>,
+    #[cfg(any(test, feature = "test-support"))]
     closed_for_test: std::collections::HashSet<Uuid>,
     /// Each connect's failure from before it, so a cancelled connect puts
     /// it back ([`Self::cancel_connect`]).
@@ -321,6 +323,8 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             connect_steps: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             silent_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            silent_sessions_for_test: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             closed_for_test: Default::default(),
             pending_schema: HashMap::new(),
@@ -1379,22 +1383,36 @@ impl ConnectionRegistry {
     /// Reconnect), keeping the same connection object so open tabs keep
     /// working; connects one that has no connection.
     pub fn reconnect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
-        self.reconnect_with(id, asked, false, cx);
+        self.reconnect_with(id, asked, Vec::new(), cx);
     }
 
     /// The person's Reconnect when the server has stopped answering some of
-    /// `id`'s sessions: those are replaced too, and what is open on them is
-    /// given up. Asked about first where a change is open.
-    pub fn reconnect_giving_up_silent(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.reconnect_with(id, Asked::ByPerson, true, cx);
+    /// `id`'s sessions: the sessions of `seen` are replaced too, and what is
+    /// open on them is given up, after they were asked about each one with a
+    /// change open ([`jnana_db::Connection::reconnect_giving_up`]).
+    pub fn reconnect_giving_up_silent(&mut self, id: Uuid, seen: Vec<SilentSession>, cx: &mut Context<Self>) {
+        self.reconnect_with(id, Asked::ByPerson, seen, cx);
     }
 
-    /// The sessions of `id` the server has stopped answering.
-    pub fn silent_sessions(&self, id: Uuid) -> Vec<jnana_db::SessionId> {
+    /// The sessions of `id` the server has stopped answering, as they are now.
+    pub fn silent_sessions(&self, id: Uuid) -> Vec<SilentSession> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(silent) = self.silent_sessions_for_test.get(&id) {
+            return silent.clone();
+        }
         self.connection(id).map(|c| c.silent_sessions()).unwrap_or_default()
     }
 
-    fn reconnect_with(&mut self, id: Uuid, asked: Asked, silent_too: bool, cx: &mut Context<Self>) {
+    /// For headless tests: the server has stopped answering these of `id`'s
+    /// sessions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_silent_sessions_for_test(&mut self, id: Uuid, silent: Vec<SilentSession>, cx: &mut Context<Self>) {
+        self.silent_sessions_for_test.insert(id, silent);
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+    }
+
+    fn reconnect_with(&mut self, id: Uuid, asked: Asked, seen: Vec<SilentSession>, cx: &mut Context<Self>) {
         // A closed tunnel with nothing on it: there is no session to
         // reconnect, so this is a connect.
         self.drop_dead_tunnel(id, cx);
@@ -1419,7 +1437,7 @@ impl ConnectionRegistry {
             if by_person {
                 conn.close_silent_tunnel();
             }
-            let done = if silent_too { conn.reconnect_lost_and_silent().await } else { conn.reconnect_lost().await };
+            let done = conn.reconnect_giving_up(&seen).await;
             done.map_err(|e| (format!("{e:#}"), e.by))
         };
         let fut = if asked == Asked::ByPerson { futures::future::Either::Left(on_tokio(cx, jnana_db::by_person(again))) } else { futures::future::Either::Right(on_tokio(cx, again)) };

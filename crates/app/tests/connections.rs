@@ -672,6 +672,34 @@ fn a_silent_tunnel_is_said_on_the_panels_row(cx: &mut TestAppContext) {
     });
 }
 
+/// Reconnect over a change on a session the server has stopped answering:
+/// asked first, saying it gives the change up, and Cancel reconnects
+/// nothing.
+#[gpui_kit::test]
+fn reconnect_asks_before_giving_up_a_change_on_a_silent_session(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    let silent = jnana_db::SilentSession {
+        session: jnana_db::SessionId::FIRST,
+        epoch: jnana_db::Epoch::FIRST,
+        txn: None,
+        open: true,
+    };
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_silent_sessions_for_test(id, vec![silent], cx)));
+    let before = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx)));
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.contains("isn’t answering") && body.contains("Reconnect gives it up"), "{body}");
+    });
+    ui.click(cx, "tx-guard-cancel");
+    ui.look(cx, |window, _| assert!(!shown(window, "tx-guard-body")));
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), before);
+}
+
 /// Every button of the header, the tab's strip, the connect box and the
 /// panel's row that reaches back into the window or the registry, pressed as
 /// a person presses it: none may update the window from inside its own update.

@@ -79,20 +79,30 @@ impl Workspace {
         // A silent tunnel is closed by Reconnect, with what is open on it.
         // So are sessions the server has stopped answering, asked about too.
         let registry = ConnectionRegistry::global(cx).read(cx);
-        let replaces_all = self.apply_pending.contains(&id) || registry.connection(id).is_none() || registry.tunnel_silent(id);
-        let silent = if replaces_all { Vec::new() } else { registry.silent_sessions(id) };
-        let mut keys = if replaces_all || !silent.is_empty() { sessions_with_transaction(id, cx) } else { Vec::new() };
-        if !replaces_all {
-            keys.retain(|k| silent.contains(&k.session));
-        }
-        let give_up = !silent.is_empty();
+        let silent = registry.silent_sessions(id);
+        let replaces_all = self.apply_pending.contains(&id)
+            || (registry.connection(id).is_none() && silent.is_empty())
+            || registry.tunnel_silent(id);
+        let silent = if replaces_all { Vec::new() } else { silent };
+        // A silent session is asked about when the screen has a transaction
+        // there, or one can't be ruled out. What is given up is what is seen
+        // here: the database leaves any other alone.
+        let keys: Vec<SessionKey> = if replaces_all {
+            sessions_with_transaction(id, cx)
+        } else if silent.is_empty() {
+            Vec::new()
+        } else {
+            let shown = sessions_with_transaction(id, cx);
+            let asked = |s: &&jnana_db::SilentSession| s.open || shown.contains(&SessionKey::new(id, s.session));
+            silent.iter().filter(asked).map(|s| SessionKey::new(id, s.session)).collect()
+        };
         let go = move |this: &mut Self, cx: &mut Context<Self>| {
-            if give_up {
-                this.release_held(id, cx);
-                ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect_giving_up_silent(id, cx));
-                cx.notify();
-            } else {
+            if silent.is_empty() {
                 this.reconnect_now(id, cx);
+            } else {
+                this.release_held(id, cx);
+                ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect_giving_up_silent(id, silent, cx));
+                cx.notify();
             }
         };
         if keys.is_empty() {

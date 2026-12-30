@@ -30,6 +30,8 @@ struct Ice {
     frozen: AtomicBool,
     /// Freezes when the client sends a chunk holding this.
     on: Mutex<Option<&'static str>>,
+    /// Freezes once a chunk of the server's holding this has been passed on.
+    after: Mutex<Option<&'static str>>,
 }
 
 impl Ice {
@@ -58,6 +60,11 @@ async fn pass(mut from: tokio::net::tcp::OwnedReadHalf, mut to: tokio::net::tcp:
         }
         if to.write_all(&buf[..n]).await.is_err() {
             break;
+        }
+        let said = *ice.after.lock();
+        if !client && said.is_some_and(|w| buf[..n].windows(w.len()).any(|c| c == w.as_bytes())) {
+            *ice.after.lock() = None;
+            ice.freeze();
         }
     }
 }
@@ -409,9 +416,12 @@ async fn a_run_pressed_in_the_silence_reconnects(engine: Engine) {
 /// silent server: the Commit is never sent, also once the server answers.
 async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
     let (ice, p, direct) = silent_relay(engine).await;
-    let conn = open(p).await;
+    let log = ActivityLog::default();
+    let conn = within(30, "connect", Connection::open(p, log.clone())).await.expect("connects");
     let s1 = with_a_change(&conn).await;
     let txn = s1.snapshot().txn.expect("open").id;
+    // What Activity holds from here on is this Commit's.
+    let before = log.last_seq();
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(5)).await;
     let session = s1.clone();
@@ -419,9 +429,10 @@ async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!commit.is_finished(), "{engine:?}: it waits");
     if reconnect {
-        assert!(!conn.silent_sessions().is_empty());
+        let seen = conn.silent_sessions();
+        assert!(!seen.is_empty());
         let on = conn.clone();
-        let again = tokio::spawn(async move { on.reconnect_lost_and_silent().await });
+        let again = tokio::spawn(async move { on.reconnect_giving_up(&seen).await });
         tokio::time::sleep(Duration::from_secs(1)).await;
         ice.thaw();
         within(60, "Reconnect", again).await.expect("the task").expect("reconnects");
@@ -431,7 +442,9 @@ async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
         ice.thaw();
     }
     let told = within(30, "the Commit ends", commit).await.expect("the task");
-    assert!(told.is_err(), "{engine:?}: never committed: {told:?}");
+    assert!(matches!(&told, Err(TxnError::Failed(m)) if m.starts_with("Not sent")), "{engine:?}: {told:?}");
+    let sent: Vec<_> = log.since(before).into_iter().filter(|e| e.sql.trim().eq_ignore_ascii_case("COMMIT")).collect();
+    assert!(sent.is_empty(), "{engine:?}: no COMMIT was sent: {sent:?}");
     tokio::time::sleep(Duration::from_secs(2)).await;
     let other = open(direct).await;
     let o1 = other.sessions().remove(0);
@@ -442,6 +455,84 @@ async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
     if reconnect {
         within(30, "close", conn.close()).await;
     }
+}
+
+/// Reconnect gives up only what the person was asked about: a session whose
+/// change they weren't shown is left waiting, and commits once answered.
+async fn a_session_not_asked_about_is_left_alone(engine: Engine) {
+    let (ice, p, direct) = silent_relay(engine).await;
+    let conn = open(p).await;
+    let s1 = with_a_change(&conn).await;
+    let lease = within(30, "a second connection", conn.acquire(jnana_db::Borrower(7))).await.expect("acquired");
+    let s2: Arc<jnana_db::UserSession> = (*lease).clone();
+    assert!(!Arc::ptr_eq(&s1, &s2));
+    ran(&s2, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+    let second = s2.snapshot().txn.expect("open").id;
+    ice.freeze();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // As the person saw it: the first alone, as before the second went
+    // silent.
+    let seen: Vec<_> = conn.silent_sessions().into_iter().filter(|s| s.session == jnana_db::SessionId::FIRST).collect();
+    assert_eq!(seen.len(), 1);
+    let on = conn.clone();
+    let again = tokio::spawn(async move { on.reconnect_giving_up(&seen).await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ice.thaw();
+    within(60, "Reconnect", again).await.expect("the task").expect("reconnects");
+    assert!(s1.snapshot().txn.is_none(), "{engine:?}: given up");
+    assert_eq!(s2.snapshot().link, jnana_db::Link::Connected, "{engine:?}");
+    assert_eq!(s2.snapshot().txn.map(|t| t.id), Some(second), "{engine:?}: left alone");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    within(30, "commit", s2.commit(second)).await.expect("commits");
+    let other = open(direct).await;
+    let o1 = other.sessions().remove(0);
+    let counted = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    assert!(matches!(&counted[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("1")), "{engine:?}: {counted:?}");
+    ran(&o1, "DROP TABLE jnana_tt_silent").await;
+    drop(lease);
+    within(30, "close", other.close()).await;
+    within(30, "close", conn.close()).await;
+}
+
+#[test]
+fn reconnect_leaves_a_session_it_did_not_ask_about() {
+    run(async {
+        for engine in Engine::ALL {
+            a_session_not_asked_about_is_left_alone(engine).await;
+        }
+    });
+}
+
+/// MySQL says nothing of the transaction with an error, and is asked: a
+/// server silent by then proves nothing, and the change stays.
+#[test]
+fn a_failed_statement_then_silence_keeps_the_change_on_mysql() {
+    run(async {
+        let (ice, p, direct) = silent_relay(Engine::MySql).await;
+        let conn = open(p).await;
+        let s1 = conn.sessions().remove(0);
+        ran(&s1, "DROP TABLE jnana_tt_dup").await;
+        ran(&s1, "CREATE TABLE jnana_tt_dup (id int PRIMARY KEY)").await;
+        ran(&s1, "INSERT INTO jnana_tt_dup VALUES (1)").await;
+        let txn = s1.snapshot().txn.expect("open").id;
+        // Silent from right after the duplicate key's answer.
+        *ice.after.lock() = Some("Duplicate entry");
+        let (handle, done) = s1.start_script("INSERT INTO jnana_tt_dup VALUES (1)", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(22)).await;
+        ice.thaw();
+        let _ = within(30, "the run ends", done).await;
+        drop(handle);
+        assert_eq!(s1.snapshot().txn.map(|t| t.id), Some(txn), "the change is still open");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        within(30, "commit", s1.commit(txn)).await.expect("commits");
+        let other = open(direct).await;
+        let o1 = other.sessions().remove(0);
+        let counted = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_dup").await;
+        assert!(matches!(&counted[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("1")), "{counted:?}");
+        ran(&o1, "DROP TABLE jnana_tt_dup").await;
+        within(30, "close", other.close()).await;
+        within(30, "close", conn.close()).await;
+    });
 }
 
 #[test]

@@ -20,7 +20,53 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// A session the server has stopped answering, as the person was shown it
+/// before their Reconnect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SilentSession {
+    pub session: SessionId,
+    pub epoch: session::Epoch,
+    /// The transaction open on it then.
+    pub txn: Option<session::TxnId>,
+    /// A change was open, or couldn't be ruled out (a statement was on it):
+    /// the person is asked before it is given up.
+    pub open: bool,
+}
+
 impl UserSession {
+    /// This session as [`SilentSession`], while the server isn't answering.
+    pub(crate) fn silent(&self) -> Option<SilentSession> {
+        self.server_silent()?;
+        let snap = self.snapshot();
+        let txn = snap.txn.as_ref().map(|t| t.id);
+        Some(SilentSession { session: self.id, epoch: snap.epoch, txn, open: txn.is_some() || snap.running.is_some() })
+    }
+
+    /// Whether a change is open now, or can't be ruled out.
+    fn holds_open(&self) -> bool {
+        let snap = self.snapshot();
+        snap.txn.is_some() || snap.running.is_some()
+    }
+
+    /// Whether giving the session up now loses nothing the person wasn't
+    /// shown: the same session as then, and what is open on it was asked
+    /// about.
+    fn covered_by(&self, seen: &SilentSession) -> bool {
+        let snap = self.snapshot();
+        let txn = snap.txn.as_ref().map(|t| t.id);
+        seen.session == self.id && seen.epoch == snap.epoch && (!self.holds_open() || (seen.open && seen.txn == txn))
+    }
+
+    /// The person's Reconnect of a silent session, looked at again right
+    /// before it is given up: one with a change they weren't asked about is
+    /// left alone, still waiting.
+    pub(crate) async fn give_up_silent(&self, seen: SilentSession) -> Result<(), ConnectError> {
+        let work = crate::opening(crate::Opening::Again, self.replace_session_now(|_, _| {}, false, Some(seen)));
+        crate::contained("reconnecting", Box::pin(work))
+            .await
+            .unwrap_or_else(|said| Err(crate::connection::internal(self.profile().user.clone(), said)))
+    }
+
     // -----------------------------------------------------------------------
     // Cancel
     // -----------------------------------------------------------------------
@@ -252,13 +298,14 @@ impl UserSession {
     ) -> Result<(), ConnectError> {
         // Jnana's own rows say what each step was for (reconnect, settings
         // restored, server checked), not "read the catalog".
-        crate::opening(crate::Opening::Again, self.replace_session_now(progress, announce)).await
+        crate::opening(crate::Opening::Again, self.replace_session_now(progress, announce, None)).await
     }
 
     async fn replace_session_now(
         &self,
         progress: impl Fn(Stage, StageState) + Send + Sync,
         announce: bool,
+        give_up: Option<SilentSession>,
     ) -> Result<(), ConnectError> {
         use crate::OwnKind;
         // The one reconnecting may be asking a person, without a limit: a run
@@ -273,12 +320,25 @@ impl UserSession {
                 "",
             )
         })?;
+        // Looked at here, after the wait for other reconnects: it may have
+        // answered since, or opened what the person wasn't asked about.
+        if let Some(seen) = &give_up
+            && !(self.read_unanswered() && self.covered_by(seen))
+        {
+            return Ok(());
+        }
         // The person's reconnect doesn't wait behind an unanswered ping: the
         // old connection, and what was open on it, is given up now.
         if self.read_unanswered() {
+            // Nobody else's reconnect gives up a change on a silent session.
+            if give_up.is_none() && self.actor.usable() && self.holds_open() {
+                return Ok(());
+            }
             let (epoch, old) = self.actor.current(|| self.backend());
-            self.abort_outstanding();
+            // Lost before the wait ends: nothing starting in between goes to
+            // the old connection.
             self.actor.apply(session::Input::IdleLinkLost { epoch });
+            self.abort_outstanding();
             tokio::spawn(async move {
                 let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
             });
