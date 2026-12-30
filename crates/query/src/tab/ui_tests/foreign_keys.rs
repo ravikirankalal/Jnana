@@ -384,6 +384,35 @@ fn following_a_key_filters_the_table_and_selects_its_key_cell(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_follow_pressed_before_the_keys_are_read_is_done_when_they_are(cx: &mut TestAppContext) {
+    let mut t = orders(cx, shop(), shop_rows());
+    // The rows are in and the keys are not: the press is kept, not answered
+    // with "nothing to follow".
+    t.click("table-cell-0:2");
+    let sent = t.sent().len();
+    t.keys("alt-enter");
+    assert_eq!((t.sent().len(), t.notes()), (sent, 0));
+    t.fake.release();
+    let until = Instant::now() + Duration::from_secs(5);
+    while t.sent().len() == sent {
+        assert!(Instant::now() < until, "the follow was lost");
+        std::thread::sleep(Duration::from_millis(5));
+        frames(&mut t.vcx);
+    }
+    assert_eq!(t.sent().last().map(String::as_str), Some(CUSTOMER_SQL));
+    assert_eq!(t.title(), "orders › customers");
+    assert!(t.grid_has_keys(), "the keyboard is in the landing's grid, once drawn");
+    // Back and forward, each as soon as the one before is done.
+    t.tab.update_in(&mut t.vcx, |tab, window, cx| {
+        assert!(tab.step_back(window, cx));
+        assert!(tab.step_forward(window, cx));
+        assert!(tab.step_back(window, cx));
+    });
+    frames(&mut t.vcx);
+    assert_eq!(t.title(), "orders");
+}
+
+#[gpui_kit::test]
 fn the_command_follows_from_the_tab_s_focus_or_says_why_not(cx: &mut TestAppContext) {
     let mut t = orders(cx, shop(), shop_rows());
     t.keys_arrive();

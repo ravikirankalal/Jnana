@@ -456,6 +456,15 @@ impl Render for GridView {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             let width = Some(bounds.size.width);
+            // The grid is in this frame now: the keyboard may come to it.
+            let table = view.read(cx).table.clone();
+            if let Some(from) = table.update(cx, |t, _| t.delegate_mut().take_keys_from()) {
+                window.defer(cx, move |window, cx| {
+                    if from.is_focused(window) {
+                        table.focus_handle(cx).focus(window, cx);
+                    }
+                });
+            }
             let again = view.update(cx, |this, cx| {
                 let moved = std::mem::replace(&mut this.width, width) != width;
                 // Read after the table drew: a scroll it made itself (to a

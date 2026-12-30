@@ -185,6 +185,21 @@ impl ResultsGrid {
         cx.notify();
     }
 
+    /// Moves the keyboard here from `from` when this grid is next drawn, if
+    /// `from` still has it then.
+    pub(crate) fn take_keys_when_drawn(&mut self, from: gpui_kit::FocusHandle) {
+        self.keys_from = Some(from);
+    }
+
+    pub(crate) fn awaits_keys(&self) -> bool {
+        self.keys_from.is_some()
+    }
+
+    /// What [`Self::take_keys_when_drawn`] asked for, once.
+    pub(crate) fn take_keys_from(&mut self) -> Option<gpui_kit::FocusHandle> {
+        self.keys_from.take()
+    }
+
     /// [`Self::go_to`] by a button: what is being typed is kept before the
     /// cell is left.
     pub(crate) fn jump_to(table: &mut TableState<Self>, row: usize, col: Option<usize>, window: &mut Window, cx: &mut Context<TableState<Self>>) {

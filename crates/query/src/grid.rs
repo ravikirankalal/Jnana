@@ -226,6 +226,10 @@ pub struct ResultsGrid {
     fetch: Fetch,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
     cells: Arc<Vec<Option<Box<str>>>>,
+    /// The keyboard is to come here from this handle once the grid is drawn:
+    /// a key pressed on a focused grid that is in no frame yet reaches
+    /// nothing.
+    keys_from: Option<gpui_kit::FocusHandle>,
     /// View row → data row: the rows shown, in the order shown.
     order: Arc<Vec<usize>>,
     /// The local sort (regular tabs, or without a handler).
@@ -372,6 +376,7 @@ impl ResultsGrid {
             work: None,
             unsorted: false,
             behind: false,
+            keys_from: None,
             reordered_at: None,
             #[cfg(test)]
             sorts_done: 0,

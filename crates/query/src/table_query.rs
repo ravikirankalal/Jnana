@@ -279,6 +279,8 @@ pub struct ResultsControls {
     /// A landing's rows aren't in yet: its key cell is selected then, and
     /// the keyboard goes into the grid if the tab itself has it.
     arriving: bool,
+    /// A follow (in a new tab: `true`) pressed before it could be done.
+    follow_asked: Option<bool>,
     /// Followed to from another table of the trail.
     behind: bool,
     /// The table tab's own focus, to tell that the keyboard is there.
@@ -303,7 +305,7 @@ impl ResultsControls {
                     this.query_changed(window, cx);
                 }
             }),
-            cx.observe(&jnana_connections::ForeignKeys::global(cx), |this, _, cx| this.keys_arrived(cx)),
+            cx.observe_in(&jnana_connections::ForeignKeys::global(cx), window, |this, _, window, cx| this.keys_arrived(window, cx)),
         ];
         Self {
             tab,
@@ -344,6 +346,7 @@ impl ResultsControls {
             landing: None,
             landed: None,
             arriving: false,
+            follow_asked: None,
             behind: false,
             tab_focus: None,
             follow_menu: None,
@@ -402,6 +405,8 @@ impl ResultsControls {
     pub(crate) fn table_run_failed(&mut self, cx: &mut Context<Self>) {
         self.ran = false;
         self.load_failed = true;
+        // The tab says what the load ran into; there is nothing to follow.
+        self.follow_asked = None;
         cx.notify();
     }
 
@@ -511,6 +516,8 @@ impl ResultsControls {
         self.views_open = false;
         self.views_menu = None;
         self.column_menu = None;
+        // Leaving takes back a follow still waiting here.
+        self.follow_asked = None;
         // Its counts stop with it.
         self.follow_menu = None;
         self.stop_page(&jnana_db::CancelledBy::User, cx)

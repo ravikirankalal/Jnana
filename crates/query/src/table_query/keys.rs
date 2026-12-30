@@ -58,10 +58,21 @@ impl ResultsControls {
         ForeignKeys::global(cx).update(cx, |k, cx| k.want(connection, &schema, cx));
     }
 
+    /// Whether the keys of the table on show are being read.
+    pub(super) fn keys_reading(&self, cx: &App) -> bool {
+        let Some((connection, schema)) = self.keyed_rows(cx) else { return false };
+        let Some(table) = self.table.as_ref() else { return false };
+        matches!(ForeignKeys::global(cx).read(cx).out_of(connection, &schema, &table.target.name), Known::Reading)
+    }
+
     /// The keys held have changed. Forgotten ones are read again while rows
     /// are on show; a failed read waits for the next run.
-    pub(super) fn keys_arrived(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn keys_arrived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_keys(cx);
+        // A follow pressed while they were read (not one waiting for rows).
+        if !self.arriving {
+            self.run_asked_follow(window, cx);
+        }
         let Some((connection, schema)) = self.keyed_rows(cx) else { return };
         let Some(name) = self.table.as_ref().map(|t| t.target.name.clone()) else { return };
         if ForeignKeys::global(cx).read(cx).out_of(connection, &schema, &name) == Known::NotAsked {
