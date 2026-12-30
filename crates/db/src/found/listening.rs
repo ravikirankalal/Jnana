@@ -1,11 +1,21 @@
 //! Who listens on a port of this computer: nobody, a database server or a
 //! container, something that forwards elsewhere, a process this user can't
-//! see, or one Jnana doesn't know.
+//! see, or one Jnana doesn't know; and whether more than one holds it.
 //!
 //! Not here: what Jnana does with the answer (`by_itself`).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::Path;
+
+/// Whose a listening socket is, as far as it can be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Owner {
+    /// A process this user sees, by its number.
+    Process(u32),
+    /// A process not to be seen, by its account (Linux tells it).
+    User(u32),
+}
 
 /// What is known of the listener of one port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +62,9 @@ pub fn of_image(image: &str) -> Listener {
 #[derive(Debug, Default, Clone)]
 pub struct Listening {
     ports: HashMap<u16, Listener>,
+    /// The listening sockets by port and address; `None`: the owner can't be
+    /// told. Of several on one address, one is kept.
+    held: HashMap<(u16, IpAddr), Option<Owner>>,
     /// The system's table of listening ports was read: a port not in it has
     /// no listener.
     listed: bool,
@@ -75,6 +88,39 @@ impl Listening {
     pub fn noting(mut self, port: u16, what: Listener) -> Self {
         self.note(port, what);
         self
+    }
+
+    /// `self` with a socket of `by` listening on `address` and `port`.
+    pub fn holding(mut self, port: u16, address: IpAddr, by: Option<Owner>) -> Self {
+        self.hold(port, address, by);
+        self
+    }
+
+    fn hold(&mut self, port: u16, address: IpAddr, by: Option<Owner>) {
+        let kept = self.held.entry((port, address.to_canonical())).or_insert(by);
+        // A process over an account, either over nobody known; of two
+        // processes sharing a socket, the same one whichever came first.
+        if let Some(by) = by
+            && kept.is_none_or(|was| by < was)
+        {
+            *kept = Some(by);
+        }
+    }
+
+    /// Whether it isn't sure who answers at this computer's own address: a
+    /// loopback address of `port` has a listener, and another loopback
+    /// address or all addresses have another's (`ssh -L` on 127.0.0.1 beside
+    /// a container on every address). A network address doesn't count.
+    pub fn shared(&self, port: u16) -> bool {
+        let sockets: Vec<(IpAddr, Option<Owner>)> = self
+            .held
+            .iter()
+            .filter(|((p, a), _)| *p == port && (a.is_loopback() || a.is_unspecified()))
+            .map(|((_, a), by)| (*a, *by))
+            .collect();
+        sockets.iter().filter(|(a, _)| a.is_loopback()).any(|(near, mine)| {
+            sockets.iter().any(|(other, theirs)| other != near && (mine.is_none() || mine != theirs))
+        })
     }
 
     fn note(&mut self, port: u16, what: Listener) {
@@ -163,7 +209,17 @@ fn published(home: &Path, all: &mut Listening) {
 /// seen.
 #[cfg(target_os = "linux")]
 fn running(all: &mut Listening) {
+    // The table's address is its bytes as 32-bit words of this computer.
+    let address = |hex: &str| -> Option<IpAddr> {
+        let bytes: Vec<u8> = (0..hex.len() / 8)
+            .map(|i| u32::from_str_radix(hex.get(i * 8..i * 8 + 8)?, 16).ok().map(u32::to_ne_bytes))
+            .collect::<Option<Vec<_>>>()?
+            .concat();
+        <[u8; 4]>::try_from(bytes.as_slice()).map(IpAddr::from).or_else(|_| <[u8; 16]>::try_from(bytes.as_slice()).map(IpAddr::from)).ok()
+    };
     let mut sockets: Vec<(u16, u32, String)> = Vec::new();
+    // Each socket's address, and the lowest numbered process seen holding it.
+    let mut of: Vec<(Option<IpAddr>, Option<u32>)> = Vec::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let Ok(text) = std::fs::read_to_string(table) else { continue };
         all.listed = true;
@@ -173,6 +229,7 @@ fn running(all: &mut Listening) {
             let (Some(local), Some(&"0A"), Some(uid), Some(inode)) = (f.get(1), f.get(3), f.get(7), f.get(9)) else { continue };
             let Some(port) = local.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok()) else { continue };
             sockets.push((port, uid.parse().unwrap_or(0), format!("socket:[{inode}]")));
+            of.push((local.split_once(':').and_then(|(a, _)| address(a)), None));
         }
     }
     let users = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -198,12 +255,20 @@ fn running(all: &mut Listening) {
             continue;
         }
         let name = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
+        let pid = process.file_name().to_string_lossy().parse::<u32>().ok();
         for (port, socket) in held {
             seen.insert(socket);
+            of[socket].1 = match (of[socket].1, pid) {
+                (Some(was), Some(pid)) => Some(was.min(pid)),
+                (was, pid) => was.or(pid),
+            };
             all.note(port, of_process(name.trim()));
         }
     }
     for (i, (port, uid, _)) in sockets.iter().enumerate() {
+        if let (Some(at), pid) = of[i] {
+            all.hold(*port, at, Some(pid.map_or(Owner::User(*uid), Owner::Process)));
+        }
         if database_user(*uid) {
             all.note(*port, Listener::Server);
         } else if !seen.contains(&i) {
@@ -252,29 +317,53 @@ fn said(program: &str, args: &[&str]) -> Option<String> {
 fn running(all: &mut Listening) {
     let Some(table) = said("/usr/sbin/netstat", &["-an", "-p", "tcp"]) else { return };
     all.listed = true;
-    let listening: Vec<u16> = table
+    // `*` is all addresses, of the family the line says.
+    let address = |text: &str, six: bool| -> Option<IpAddr> {
+        match text.trim_matches(['[', ']']) {
+            "*" if six => Some(std::net::Ipv6Addr::UNSPECIFIED.into()),
+            "*" => Some(std::net::Ipv4Addr::UNSPECIFIED.into()),
+            a => a.split('%').next()?.parse().ok(),
+        }
+    };
+    let listening: Vec<(u16, Option<IpAddr>)> = table
         .lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split_whitespace().collect();
-            (f.last() == Some(&"LISTEN")).then(|| f.get(3)?.rsplit('.').next()?.parse().ok()).flatten()
+            if f.last() != Some(&"LISTEN") {
+                return None;
+            }
+            let (at, port) = f.get(3)?.rsplit_once('.')?;
+            Some((port.parse().ok()?, address(at, f.first() != Some(&"tcp4"))))
         })
         .collect();
-    let seen = said("/usr/sbin/lsof", &["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fcn"]);
-    let mut name = String::new();
+    let seen = said("/usr/sbin/lsof", &["+c", "0", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpctn"]);
+    let (mut name, mut pid, mut six) = (String::new(), None, false);
     for line in seen.as_deref().unwrap_or_default().lines() {
-        if let Some(command) = line.strip_prefix('c') {
+        if let Some(process) = line.strip_prefix('p') {
+            pid = process.parse().ok();
+        } else if let Some(command) = line.strip_prefix('c') {
             name = command.to_string();
-        } else if let Some(address) = line.strip_prefix('n')
-            && let Some(port) = address.rsplit(':').next().and_then(|p| p.parse().ok())
+        } else if let Some(family) = line.strip_prefix('t') {
+            six = family == "IPv6";
+        } else if let Some(local) = line.strip_prefix('n')
+            && let Some((at, port)) = local.rsplit_once(':')
+            && let Ok(port) = port.parse()
         {
             all.note(port, of_process(&name));
+            if let Some(at) = address(at, six) {
+                all.hold(port, at, pid.map(Owner::Process));
+            }
         }
     }
     // Without `lsof` a proxy of this user's would look unseen too.
     let other = if seen.is_some() { Listener::Hidden } else { Listener::Unknown };
-    for port in listening {
+    for (port, at) in listening {
         if !all.ports.contains_key(&port) {
             all.note(port, other);
+        }
+        // A socket `lsof` didn't show: its owner can't be told.
+        if let Some(at) = at {
+            all.hold(port, at, None);
         }
     }
 }
@@ -299,7 +388,11 @@ fn running(all: &mut Listening) {
         let (Some(&"TCP"), Some(local), Some(&("0.0.0.0:0" | "[::]:0")), Some(pid)) = (f.first(), f.get(1), f.get(2), f.last()) else {
             continue;
         };
-        let Some(port) = local.rsplit(':').next().and_then(|p| p.parse().ok()) else { continue };
+        let Some((at, port)) = local.rsplit_once(':') else { continue };
+        let Ok(port) = port.parse() else { continue };
+        if let Ok(at) = at.trim_matches(['[', ']']).parse() {
+            all.hold(port, at, pid.parse().ok().map(Owner::Process));
+        }
         all.note(port, names.get(pid).map_or(Listener::Hidden, |name| of_process(name)));
     }
 }

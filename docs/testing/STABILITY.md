@@ -135,6 +135,7 @@ Connections and the first page · New connection, TLS, SSH · Database panel and
    - A container published on a network address only is found at that address, and waits for a click (12).
    - A forwarder (`ssh -L`, `socat`, `kubectl port-forward`, `cloud-sql-proxy`, ...): neither checked nor signed in to. VS Code's and JetBrains' tunnels are processes Jnana doesn't know: the same.
    - A server run directly (`postgres`, `mysqld`, ... seen, or its socket owned by that database's account): signed in to.
+   - More than one listener on the port, one at a loopback address and another's on a loopback or on all addresses (`ssh -L` on 127.0.0.1 beside a container on 0.0.0.0): who answers isn't sure, so it waits for a click, whatever the above says. One process alone on several addresses (Colima's and Lima's `ssh`) doesn't count.
 14. When the Keychain refuses, new passwords are kept until Jnana quits, never in a file, with Try again.
 
 States below: "in code" means written and read, not yet run; "fixed" means a tester saw it work.

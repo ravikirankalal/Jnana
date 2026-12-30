@@ -36,7 +36,7 @@ pub(crate) fn local_listener(listener: Listener) -> bool {
 
 /// Whether Jnana may sign in to `p` without being asked. Never Production,
 /// never Oracle without a password, and only where the port is a local
-/// database server's or a database container's.
+/// database server's or a database container's, and nobody else's beside it.
 pub fn may_sign_in(p: &ConnectionProfile, listening: &Listening) -> bool {
     if !ends_here(p) || p.environment == Some(Environment::Production) {
         return false;
@@ -45,7 +45,7 @@ pub fn may_sign_in(p: &ConnectionProfile, listening: &Listening) -> bool {
         return false;
     }
     let Some((_, port)) = p.reach_target() else { return false };
-    matches!(listening.of(port), Listener::Server | Listener::Database)
+    matches!(listening.of(port), Listener::Server | Listener::Database) && !listening.shared(port)
 }
 
 /// [`may_sign_in`] with this computer's ports as they are now.

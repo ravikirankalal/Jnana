@@ -30,7 +30,7 @@ use crate::{ConnectionProfile, Engine, OracleConnectBy};
 
 pub(crate) use readers::util::read_text;
 pub use by_itself::{ends_here, is_local, listening_now, may_knock, may_sign_in, may_sign_in_now};
-pub use listening::{Listener, Listening, of_image, of_process};
+pub use listening::{Listener, Listening, Owner, of_image, of_process};
 pub use reach::{Reach, check, check_all, check_by_itself};
 pub use scan::scan;
 pub use signin::try_sign_in;

@@ -4,12 +4,12 @@
 //! Not here: that it happens once per server and user
 //! (`connections::discovery`).
 
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jnana_db::found::{Listener, Listening, Reach, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in, of_image, of_process};
+use jnana_db::found::{Listener, Listening, Owner, Reach, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in, of_image, of_process};
 use jnana_db::{ConnectionProfile, Engine, Environment, SshTunnel};
 
 /// A listener on this computer and how many connections it took.
@@ -185,6 +185,46 @@ fn a_listener_s_name_alone_signs_in_to_a_server_only() {
     // A port whose owner can't be told is knocked on, never signed in to.
     let hidden = Listening::default().noting(1, Listener::Hidden);
     assert!(may_knock(&local(1), &hidden) && !may_sign_in(&local(1), &hidden));
+}
+
+/// Two listeners on one port, one of them at a loopback address: who answers
+/// there isn't sure, whatever the engine lists.
+#[test]
+fn a_port_two_listen_on_waits_for_a_click() {
+    let v4: IpAddr = Ipv4Addr::LOCALHOST.into();
+    let v6: IpAddr = Ipv6Addr::LOCALHOST.into();
+    let all4: IpAddr = Ipv4Addr::UNSPECIFIED.into();
+    let all6: IpAddr = Ipv6Addr::UNSPECIFIED.into();
+    let (ssh, engine, other) = (Some(Owner::Process(7)), Some(Owner::Process(8)), Some(Owner::Process(9)));
+    let database = Listening::default().noting(1, Listener::Database);
+    let sure = [
+        // Colima, Lima: one `ssh` alone, on both loopbacks.
+        vec![(v4, ssh), (v6, ssh)],
+        // `docker-proxy`'s two, on all addresses, seen or not.
+        vec![(all4, engine), (all6, other)],
+        vec![(all4, None), (all6, None)],
+        // A server of another account on both loopbacks.
+        vec![(v4, Some(Owner::User(26))), (v6, Some(Owner::User(26)))],
+        // A forward on a network address takes nothing of `localhost`.
+        vec![(all4, engine), (IpAddr::from([192, 0, 2, 7]), ssh)],
+    ];
+    let unsure = [
+        // `ssh -L` beside a container.
+        vec![(v4, ssh), (all4, engine)],
+        vec![(v4, ssh), (all6, engine)],
+        vec![(v6, ssh), (all4, engine)],
+        vec![(v4, ssh), (v6, engine)],
+        // The other's owner can't be told.
+        vec![(v4, ssh), (all4, None)],
+        vec![(v4, None), (all6, None)],
+    ];
+    for (cases, sign_in) in [(sure.as_slice(), true), (unsure.as_slice(), false)] {
+        for sockets in cases {
+            let listening = sockets.iter().fold(database.clone(), |l, (at, by)| l.holding(1, *at, *by));
+            assert_eq!(may_sign_in(&local(1), &listening), sign_in, "{sockets:?}");
+            assert!(may_knock(&local(1), &listening), "still checked for an answer: {sockets:?}");
+        }
+    }
 }
 
 #[test]
