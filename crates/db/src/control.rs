@@ -121,6 +121,9 @@ pub enum CancelError {
     Refused { why: CancelUnavailable, costs: Closing },
     /// Nothing of this run is running.
     NotRunning,
+    /// The server was reached and would not take the cancel: the statement
+    /// runs on, its connection stays, and the cancel may be asked again.
+    NotTaken(String),
     Failed(String),
 }
 
@@ -148,6 +151,9 @@ impl CancelError {
     /// The words, with what is to be pressed again named as it is where they
     /// are shown ("Cancel", "Esc").
     pub fn naming(&self, press: &str) -> String {
+        if let CancelError::NotTaken(said) = self {
+            return format!("{said}. The statement is still running. Press {press} again to try again.");
+        }
         let CancelError::Refused { why, costs } = self else { return self.to_string() };
         let costs = match costs {
             Closing::Commit => " Whether the COMMIT went through is then unknown.",
@@ -165,7 +171,7 @@ impl std::fmt::Display for CancelError {
                 write!(f, "The server couldn’t be told to stop: {message}")
             }
             CancelError::Unavailable(u) => f.write_str(&cannot(u)),
-            CancelError::Refused { .. } => f.write_str(&self.naming("Cancel")),
+            CancelError::Refused { .. } | CancelError::NotTaken(_) => f.write_str(&self.naming("Cancel")),
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::Failed(e) => f.write_str(e),
         }
@@ -213,11 +219,16 @@ impl ControlConn {
                 .fetch_all(c)
                 .await
                 .map_err(|e| crate::engine::mysql::driver::describe_error(&e)),
-            ControlConn::Oracle(c) => c
-                .query(sql, &[])
-                .await
-                .map(|r| r.rows.iter().map(|row| row.get(0).filter(|v| !v.is_null()).map(|v| v.to_string())).collect())
-                .map_err(|e| crate::engine::oracle::driver::describe_error(&e)),
+            ControlConn::Oracle(c) => match c.query(sql, &[]).await {
+                Ok(r) => {
+                    // Rows past the first batch aren't asked for.
+                    if r.has_more_rows {
+                        c.release_cursor(r.cursor_id).await;
+                    }
+                    Ok(r.rows.iter().map(|row| row.get(0).filter(|v| !v.is_null()).map(|v| v.to_string())).collect())
+                }
+                Err(e) => Err(crate::engine::oracle::driver::describe_error(&e)),
+            },
         }
     }
 
@@ -520,10 +531,14 @@ impl ControlLane {
             }),
         );
         let r = r.map_err(|e| match target {
-            Target::OracleSidSerial(..) => crate::engine::oracle::cancel_refused(&e),
-            _ => e,
+            // Still refused after all the tries: the server is there.
+            Target::OracleSidSerial(..) if crate::engine::oracle::cancel_refused_for_now(&e) => {
+                CancelError::NotTaken(crate::engine::oracle::cancel_refused(&e))
+            }
+            Target::OracleSidSerial(..) => CancelError::Failed(crate::engine::oracle::cancel_refused(&e)),
+            _ => CancelError::Failed(e),
         });
-        if !r.map_err(CancelError::Failed)? {
+        if !r? {
             return Err(CancelError::NotRunning);
         }
         Ok(if reopened { Sent::ReopenedAndRequested } else { Sent::Requested })

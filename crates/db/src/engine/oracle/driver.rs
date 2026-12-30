@@ -555,7 +555,11 @@ FROM dual";
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>) -> Result<Exec> {
         let values: Vec<Value> = binds.iter().map(bind_value).collect();
         self.session.take_compile_warning();
-        self.session.take_implicit_results();
+        // Sets a failed statement returned before its error were never
+        // taken: their cursors are given up, not forgotten.
+        for unread in self.session.take_implicit_results() {
+            self.session.release_cursor(unread.cursor_id).await;
+        }
         let mut result = {
             let _running = Running::start(&self.running);
             match self.session.execute(stmt, &values).await {

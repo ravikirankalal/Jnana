@@ -276,6 +276,8 @@ impl RunShared {
                 }
             }
             Err(CancelError::Failed(_) | CancelError::Unavailable(_)) => self.stop_by(run, std::time::Instant::now()),
+            // Refused by a server that answers: the statement is waited for.
+            Err(CancelError::NotTaken(_)) => self.stop_not_needed(run),
             Err(_) => {}
         }
         r
@@ -602,7 +604,7 @@ impl RunCancel {
             }
         };
         let r = self.shared.deliver_cancel(&session, run).await;
-        if matches!(r, Err(CancelError::Failed(_) | CancelError::Unavailable(_))) {
+        if matches!(r, Err(CancelError::Failed(_) | CancelError::NotTaken(_) | CancelError::Unavailable(_))) {
             // Not delivered: a later Cancel may try again.
             self.shared.state.lock().cancel_not_delivered(run);
         }

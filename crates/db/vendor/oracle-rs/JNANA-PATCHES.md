@@ -429,3 +429,9 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     through ("cannot decrypt peer's message"). As python-oracledb's
     `renegotiate_tls`: the socket is taken back and a handshake made again with
     the same configuration and checks, then the connect request is resent.
+53. **Blocks' cursors are closed, and an ORA- answer to a ping is alive**
+    (`connection.rs`, `release_statement_cursor`, `ping`,
+    `session_is_over`). `execute_plsql` and `execute_batch` never closed their
+    cursor, so about 298 DBMS_OUTPUT reads later the session failed with
+    ORA-01000; the ping that follows a failed statement is a query, failed the
+    same way, and the connection was given up with its transaction.

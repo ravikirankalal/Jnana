@@ -626,12 +626,17 @@ END;",
         };
         let value = result.rows.first().and_then(|r| r.get(0)).cloned();
         let text = match value {
-            Some(Value::Lob(LobValue::Locator(loc))) => self.meta.read_clob(&loc).await.map_err(|e| anyhow!(describe_error(&e)))?,
-            Some(Value::Lob(LobValue::Inline(b))) => String::from_utf8_lossy(&b).into_owned(),
-            Some(Value::String(s)) => s,
-            Some(v) if !v.is_null() => v.to_string(),
-            _ => String::new(),
+            Some(Value::Lob(LobValue::Locator(loc))) => self.meta.read_clob(&loc).await.map_err(|e| anyhow!(describe_error(&e))),
+            Some(Value::Lob(LobValue::Inline(b))) => Ok(String::from_utf8_lossy(&b).into_owned()),
+            Some(Value::String(s)) => Ok(s),
+            Some(v) if !v.is_null() => Ok(v.to_string()),
+            _ => Ok(String::new()),
         };
+        // A LOB query's one row can come with its cursor still open.
+        if result.has_more_rows {
+            self.meta.release_cursor(result.cursor_id).await;
+        }
+        let text = text?;
         tracer.record(Origin::Internal, &traced, started, Ok("1 row".into()));
         Ok(text.trim().to_string())
     }

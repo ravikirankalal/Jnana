@@ -2062,6 +2062,7 @@ impl Connection {
         execute_msg.set_bind_metadata(bind_metadata);
 
         let mut inner = self.call().await;
+        self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -2072,7 +2073,20 @@ impl Connection {
         let response = inner.receive().await?;
         let caps = inner.capabilities.clone();
         let parsed = self.read_answer(&mut inner, response, |p| self.parse_plsql_response(p, &caps, params)).await;
-        inner.answered(parsed)
+        let result = inner.answered(parsed);
+        self.release_statement_cursor(&mut inner, &result);
+        result
+    }
+
+    /// jnana patch 53: queues the cursor of a block or an array DML that was
+    /// answered, the server's error included, for closing. It is the one the
+    /// call's error message named. Left open, `open_cursors` blocks later
+    /// (300 by default: the session's DBMS_OUTPUT reads) the session failed
+    /// with ORA-01000.
+    fn release_statement_cursor<T>(&self, inner: &mut ConnectionInner, result: &Result<T>) {
+        if matches!(result, Ok(_) | Err(Error::OracleError { .. })) {
+            inner.queue_cursor_close(self.last_cursor_id.swap(0, Ordering::Relaxed));
+        }
     }
 
     /// Execute a batch of DML statements with multiple rows of bind values
@@ -2120,6 +2134,7 @@ impl Connection {
         execute_msg.set_batch_bind_values(batch.rows.clone());
 
         let mut inner = self.call().await;
+        self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -2130,7 +2145,9 @@ impl Connection {
         let response = inner.receive().await?;
         let (rows, counts) = (batch.rows.len(), batch.options.array_dml_row_counts);
         let parsed = self.read_answer(&mut inner, response, |p| self.parse_batch_response(p, rows, counts)).await;
-        inner.answered(parsed)
+        let result = inner.answered(parsed);
+        self.release_statement_cursor(&mut inner, &result);
+        result
     }
 
     /// Parse batch execution response
@@ -4687,8 +4704,14 @@ impl Connection {
         self.ensure_ready().await?;
         // Use SELECT FROM DUAL instead of simple function
         // The simple function protocol triggers BREAK marker + connection close on Oracle Free 23ai
-        self.query("SELECT 1 FROM DUAL", &[]).await?;
-        Ok(())
+        match self.query("SELECT 1 FROM DUAL", &[]).await {
+            // jnana patch 53: the server's own error is an answer, so the
+            // connection is alive (ORA-01000, no cursor left to ask with, read
+            // as a lost connection and the open transaction went with it),
+            // unless the error says the session is over.
+            Err(Error::OracleError { code, .. }) if !session_is_over(code) => Ok(()),
+            answer => answer.map(|_| ()),
+        }
     }
 
     /// Clear the statement cache
@@ -5803,6 +5826,13 @@ fn skip_warning(buf: &mut ReadBuffer) -> Result<()> {
     Ok(())
 }
 
+/// jnana patch 53: the server's errors after which the session takes nothing
+/// more: killed, logged off, idle or connect time exceeded, shut down or
+/// shutting down, the channel to it gone.
+fn session_is_over(code: u32) -> bool {
+    matches!(code, 28 | 1012 | 1033 | 1034 | 1089 | 1092 | 2396 | 2399 | 3113 | 3114 | 3135 | 25408)
+}
+
 /// jnana patch 51: the data ran out before the response did.
 fn run_short() -> Error {
     Error::BufferUnderflow { needed: 1, available: 0 }
@@ -6280,6 +6310,62 @@ mod tests {
         m.push(text.len() as u8);
         m.extend_from_slice(text);
         m
+    }
+
+    /// An error message naming `cursor`, `code` 0 being success.
+    fn closing(code: u16, cursor: u8) -> Vec<u8> {
+        let mut m = vec![MessageType::Error as u8];
+        // Call status, sequence, row, error number, two array errors.
+        m.extend([0; 6]);
+        m.extend([1, cursor]);
+        m.extend([0; 1 + 6 + 5 + 5 + 4]);
+        match code {
+            0 => m.push(0),
+            _ => {
+                m.push(2);
+                m.extend(code.to_be_bytes());
+            }
+        }
+        m.push(0); // row count
+        if code != 0 {
+            m.extend([3, b'O', b'R', b'A']);
+        }
+        m
+    }
+
+    // jnana patch 53.
+    #[tokio::test]
+    async fn test_a_blocks_cursor_is_closed_with_the_next_request() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(0, 5))).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(942, 6))).await.unwrap();
+            server
+        });
+        conn.execute_plsql("BEGIN NULL; END;", &[]).await.unwrap();
+        assert_eq!(conn.inner.lock().await.cursors_to_close, [5]);
+        // Sent with this request; then the failed block's own waits.
+        assert!(conn.execute_plsql("BEGIN x; END;", &[]).await.is_err());
+        assert_eq!(conn.inner.lock().await.cursors_to_close, [6]);
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_ping_the_server_answers_with_its_error_is_alive() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(1000, 0))).await.unwrap();
+            read_request(&mut server).await;
+            server.write_all(&answer(&closing(28, 0))).await.unwrap();
+            server
+        });
+        conn.ping().await.unwrap();
+        assert!(!conn.is_closed());
+        assert!(matches!(conn.ping().await, Err(Error::OracleError { code: 28, .. })));
+        served.await.unwrap();
     }
 
     // jnana patch 50: what a shared server sends.
