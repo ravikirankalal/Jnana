@@ -219,7 +219,7 @@ fn a_failed_reconnect_offers_try_again(cx: &mut TestAppContext) {
         &ui,
         cx,
         id,
-        vec![lost(None, vec![], vec![]), SessionEvent::ReconnectFailed { message: "db.internal:5432 refused the connection".into() }],
+        vec![lost(None, vec![], vec![]), SessionEvent::ReconnectFailed { message: "db.internal:5432 refused the connection".into(), by: Default::default() }],
     );
     let strip = tab.read_with(cx, |t, _| t.lost_strip().cloned()).expect("the strip shows");
     assert_eq!(

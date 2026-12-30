@@ -719,7 +719,7 @@ impl TerminalTab {
         let theme = cx.theme();
         match state {
             ConnState::Lost => theme.danger,
-            ConnState::Failed(e) if jnana_ui::status::is_not_answering(e) => theme.warning,
+            s if s.is_not_answering() => theme.warning,
             ConnState::Failed(_) => theme.danger,
             ConnState::Idle => theme.muted_foreground,
             _ => theme.foreground,

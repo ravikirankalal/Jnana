@@ -35,6 +35,9 @@ pub enum ConnState {
     Connecting,
     /// A live session.
     Connected,
+    /// A live session whose SSH tunnel says nothing just now: nothing is
+    /// closed, and it is Connected again when the far end answers.
+    NotAnswering,
     /// Replacing a session that was lost (or applying changed settings).
     Reconnecting,
     /// The server or the network dropped the session; nothing retries it in
@@ -54,6 +57,7 @@ impl ConnState {
         match self {
             ConnState::Connecting => "Connecting…",
             ConnState::Connected => "Connected",
+            ConnState::NotAnswering => "Not answering",
             ConnState::Reconnecting => "Reconnecting…",
             ConnState::Lost => "Session lost",
             ConnState::Idle => "Not connected",
@@ -68,6 +72,7 @@ impl ConnState {
     pub fn is_not_answering(&self) -> bool {
         match self {
             ConnState::Failed(e) => is_not_answering(e),
+            ConnState::NotAnswering => true,
             _ => false,
         }
     }
@@ -87,6 +92,7 @@ impl ConnState {
             },
             ConnState::Connecting => "Connecting…".into(),
             ConnState::Reconnecting => "Reconnecting…".into(),
+            ConnState::NotAnswering => "Not answering: the SSH tunnel says nothing. Click to reconnect".into(),
             ConnState::Lost => "Session lost. Click to reconnect".into(),
             ConnState::Idle => "Not connected. Connects on first use".into(),
             ConnState::Failed(error) if is_not_answering(error) => format!("Not answering: {}. Click to try again", first_line(error)),
@@ -143,6 +149,7 @@ impl ConnState {
             ConnState::Connecting => ConnWord::Connecting,
             ConnState::Connected => ConnWord::Connected,
             ConnState::Reconnecting => ConnWord::Reconnecting,
+            ConnState::NotAnswering => ConnWord::NotAnswering { tried: None },
             ConnState::Lost => ConnWord::SessionLost { ago: None },
             ConnState::Idle => ConnWord::NotConnected { idle: None },
             ConnState::Failed(e) => ConnWord::failed(e),

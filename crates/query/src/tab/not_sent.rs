@@ -21,6 +21,7 @@
 
 use gpui_kit::{Context, SharedString};
 use jnana_connections::StatementLog;
+use jnana_db::Speaker;
 use jnana_ui::AppIcon;
 use jnana_ui::system::{NoteTone, TxnEnding};
 
@@ -343,18 +344,28 @@ impl QueryTab {
     }
 }
 
-/// A connect that failed: the driver's own text, said to be the driver's.
+/// `error` as a row quotes it, without its own full stop: named by who `by`
+/// says is speaking, never by what the words hold. Jnana's own sentences,
+/// its SSH tunnel's among them, are no one else's.
+fn quoted(error: &str, by: Speaker) -> String {
+    let e = error.trim_end_matches('.');
+    match by {
+        Speaker::Driver => format!("The driver said: {e}"),
+        Speaker::Server => format!("The server said: {e}"),
+        Speaker::Jnana | Speaker::Ssh => e.to_string(),
+    }
+}
+
+/// A connect that failed: its words, said to be whose they are (`by`, from
+/// where the error was made).
 ///
 /// It is quoted in sans, through the sentence, never through
-/// [`ActivityRunRow::server`]: by the time a connect error reaches a tab the
-/// server's words ("FATAL: password authentication failed") and the
-/// operating system's ("connection refused") are the same `String`, with
-/// nothing to tell them apart, so neither may be given the other's voice.
-/// "The driver said" is true whichever layer produced it.
-pub(crate) fn from_driver(title: &str, error: &str) -> NotSentRow {
+/// [`ActivityRunRow::server`]. "The driver said" covers the driver, the
+/// network and the operating system, which can't be told apart.
+pub(crate) fn from_driver(title: &str, by: Speaker, error: &str) -> NotSentRow {
     let sentence = match error.trim() {
         "" => "Nothing was sent.".to_string(),
-        e => format!("The driver said: {e}. Nothing was sent."),
+        e => format!("{}. Nothing was sent.", quoted(e, by)),
     };
     NotSentRow::new("connect", NoteTone::Error, title.to_string(), sentence).act(Act::ReconnectAndRun)
 }
@@ -367,12 +378,12 @@ pub(crate) fn jnana_problem(title: &str, sentence: Option<&str>) -> NotSentRow {
 }
 
 /// The last connect failed and Jnana is opening a session again; the run
-/// waits for it. Nothing has been sent, and the driver's last words say
+/// waits for it. Nothing has been sent, and the last failure's words say
 /// why it is trying.
-pub(crate) fn reconnecting(error: &str) -> NotSentRow {
+pub(crate) fn reconnecting(by: Speaker, error: &str) -> NotSentRow {
     let sentence = match error.trim() {
         "" => "Nothing has been sent yet.".to_string(),
-        e => format!("The driver said: {e}. Nothing has been sent yet."),
+        e => format!("{}. Nothing has been sent yet.", quoted(e, by)),
     };
     NotSentRow::new("connect", NoteTone::Info, "Reconnecting…", sentence)
 }
@@ -595,11 +606,11 @@ fn every_row() -> Vec<NotSentRow> {
     // stub would test the fixture rather than the sentence that ships.
     let txn = jnana_db::TxnId::for_test(7);
     let mut rows = vec![
-        from_driver("Couldn’t connect", "connection refused (os error 61)"),
-        from_driver("Couldn’t connect", ""),
+        from_driver("Couldn’t connect", Speaker::Driver, "connection refused (os error 61)"),
+        from_driver("Couldn’t connect", Speaker::Driver, ""),
         jnana_problem("Choose a connection first", Some("Pick one in the sidebar.")),
         jnana_problem("Choose a connection first", None),
-        reconnecting("the session went away"),
+        reconnecting(Speaker::Driver, "the session went away"),
         reconnected(),
         held_commit("Its COMMIT waits for you", "Nothing is committed yet.", "COMMIT"),
         commit_gone(),
@@ -829,15 +840,22 @@ mod tests {
 
     #[test]
     fn a_connect_failure_quotes_the_driver_not_the_server() {
-        let row = from_driver("Couldn’t connect", "connection refused (os error 61)");
+        let row = from_driver("Couldn’t connect", Speaker::Driver, "connection refused (os error 61)");
         assert_eq!(row.title, "Couldn’t connect");
-        // "The driver said" is true whichever layer produced the text; by
-        // the time it reaches a tab the server's words and the operating
-        // system's are the same String, so neither may claim the other's
-        // voice.
+        // "The driver said" covers the driver, the network and the operating
+        // system, which can't be told apart.
         assert_eq!(row.sentence, "The driver said: connection refused (os error 61). Nothing was sent.");
         assert_eq!(row.act, Some(Act::ReconnectAndRun));
         assert!(!row.not_run, "nothing was sent: Not sent, not Not run");
+        // Who speaks is told by the error, never read from its words: a
+        // server's own that says "tunnel" or "SSH" is still the server's,
+        // and Jnana's and its tunnel's end once, unquoted.
+        let row = from_driver("Couldn’t connect", Speaker::Server, "the SSH tunnel user is locked.");
+        assert_eq!(row.sentence, "The server said: the SSH tunnel user is locked. Nothing was sent.");
+        for by in [Speaker::Jnana, Speaker::Ssh] {
+            let row = from_driver("Couldn’t reconnect", by, "The host key of bastion changed: ask whoever runs it.");
+            assert_eq!(row.sentence, "The host key of bastion changed: ask whoever runs it. Nothing was sent.");
+        }
     }
 
     /// A transaction that ended is never "Not sent": its ending happened,
@@ -889,7 +907,7 @@ mod tests {
 
     #[test]
     fn a_connect_failure_without_a_reason_still_says_nothing_was_sent() {
-        assert_eq!(from_driver("Couldn’t connect", "  ").sentence, "Nothing was sent.");
+        assert_eq!(from_driver("Couldn’t connect", Speaker::Driver, "  ").sentence, "Nothing was sent.");
     }
 
     /// Jnana's own stop is said in Jnana's words, never attributed to a

@@ -78,6 +78,9 @@ pub(super) struct Typed {
     /// Passphrases typed for keys the SSH config names, kept for another
     /// connection of this attempt and never saved.
     pub unlocked: Vec<(PathBuf, SshSecret)>,
+    /// The server accepted the hop's own secret, as that secret, on this
+    /// connection: only then is a typed one worth saving.
+    pub accepted: bool,
     /// Held from before the typed secret is sent until its outcome is noted
     /// (or this attempt is dropped).
     pub turn: Option<Turn>,
@@ -313,6 +316,8 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
         };
         used.push(with);
         let mut tried = "";
+        // Whether the password went into one of this step's prompts.
+        let mut password_went = false;
         // Whether a saved password goes into this step's prompt.
         let answers_prompt = by_password && !used[..used.len() - 1].contains(&With::Password);
         let step: Step = match with {
@@ -338,7 +343,9 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
                 handle.authenticate_password(user.clone(), answer).await.map_err(|e| e.to_string())?.into()
             }
             // A saved password is sent once: not again as an answer.
-            With::Interactive => interactive(handle, &mut hop, answers_prompt, typed_here, watch, &mut answered).await?,
+            With::Interactive => {
+                interactive(handle, &mut hop, answers_prompt, typed_here, watch, &mut answered, &mut password_went).await?
+            }
             With::KeyFile => key_file(handle, watch, &mut hop, typed_here).await?,
             With::Keys => match keys_offered(handle, watch, &hop, waiting, typed_here).await? {
                 Ok((step, offered)) => {
@@ -364,6 +371,9 @@ pub(super) async fn sign_in<S: AsyncRead + Unpin>(
             With::KeyFile => "the key",
             With::Keys => tried,
         };
+        if matches!(step, Step::Done | Step::Partial(_)) && (matches!(with, With::Password | With::KeyFile) || password_went) {
+            typed_here.lock().accepted = true;
+        }
         match step {
             Step::Done => return Ok(()),
             Step::Partial(more) => {
@@ -465,6 +475,7 @@ async fn interactive<S: AsyncRead + Unpin>(
     typed_here: &Mutex<Typed>,
     watch: &Watch<S>,
     person_answered: &mut bool,
+    password_went: &mut bool,
 ) -> Result<Step, String> {
     let shown = &hop.shown.clone();
     let mut reply =
@@ -501,6 +512,7 @@ async fn interactive<S: AsyncRead + Unpin>(
                             own(hop, question, typed_here).await?;
                             may_send(handle, watch, hop, typed_here).await?;
                         }
+                        *password_went = true;
                         vec![hop.secret.clone()]
                     }
                     // The same question again: the answer was wrong.

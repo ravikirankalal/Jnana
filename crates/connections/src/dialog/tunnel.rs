@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use jnana_db::{ConnectionProfile, SshChangedKey, SshQuestion, SshStep, SshStepState};
 use jnana_ui::system::{Caption, IconButton, LogStep, StatusDot, StepLog, Tone};
-use jnana_ui::{AppIcon, on_tokio};
+use jnana_ui::AppIcon;
 
 use super::ConnectionDialog;
 use crate::ssh_asks::SshAsks;
@@ -175,7 +175,7 @@ impl ConnectionDialog {
                 futures::future::Either::Right(_) => None,
             }
         };
-        let fut = on_tokio(cx, test);
+        let fut = jnana_ui::on_tokio_stoppable(cx, test);
         self.tunnel.task = Some(cx.spawn(async move |this, cx| {
             // The channel ends with the test, so every step is in first.
             while let Some(steps) = rx.next().await {

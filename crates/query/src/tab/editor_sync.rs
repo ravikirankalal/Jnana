@@ -95,7 +95,8 @@ impl QueryTab {
                     RunKind::Script => self.statement_sql(0, cx),
                     RunKind::Statement | RunKind::Table => None,
                 };
-                self.show_driver_problem(&title, e, sql, cx);
+                let by = ConnectionRegistry::global(cx).read(cx).failed_by(*id);
+                self.show_driver_problem(&title, by, e, sql, cx);
             }
             // The user cancelled the connect: the run that waited for it is
             // not sent, now or when the connection is opened later.
@@ -121,9 +122,9 @@ impl QueryTab {
     /// driver's, with Reconnect and run again (phase 23). `sql`: the
     /// statement that never went, under the row as board `q23-not-sent`
     /// shows and as a refusal's row already does (QA 24).
-    pub(super) fn show_driver_problem(&mut self, title: &str, error: String, sql: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn show_driver_problem(&mut self, title: &str, by: jnana_db::Speaker, error: String, sql: Option<String>, cx: &mut Context<Self>) {
         self.messages = vec![Message::new(Tone::Error, title, Some(error.clone())).with_problem(messages::Problem::Connect)];
-        self.push_not_sent(not_sent::from_driver(title, &error).statement(sql), cx);
+        self.push_not_sent(not_sent::from_driver(title, by, &error).statement(sql), cx);
         cx.notify();
     }
 

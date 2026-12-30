@@ -108,7 +108,7 @@ pub use store::{
     SuggestPrefs,
     SidebarPrefs, SidebarSort, Store, ThemeMode, EDITOR_FONT_SIZE, ConnectionsTrouble, FileWhy,
 };
-pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState, connection_report, without_secrets};
+pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Speaker, Stage, StageState, connection_report, without_secrets};
 pub use safety::{CheckKind, StatementClass, check_kind};
 pub use commits::commits_implicitly;
 pub use session::{
@@ -125,7 +125,11 @@ pub use ssh::{
     SshStepState, SshWaiting, allowed_programs, answer_ssh, by_person, dismiss_ssh, forget_program, ssh_changed_key, ssh_waiting,
     ssh_waiting_changes, test_tunnel_live,
 };
-pub use ssh::{SshWorked, end_ssh_programs, keep_ssh_secret, ssh_program_said, take_ssh_worked, within_limit};
+pub use ssh::{SshWorked, end_ssh_programs, keep_ssh_secret, ssh_program_said, ssh_tunnel_changes, take_ssh_worked, within_limit};
+
+/// What is said of a connection whose SSH tunnel says nothing, to the person
+/// and to agents alike.
+pub const TUNNEL_SILENT: &str = "The SSH tunnel isn’t answering. Nothing was closed or sent again: it goes on by itself if the far end answers, and the user’s Reconnect closes it.";
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing};

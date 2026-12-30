@@ -152,6 +152,9 @@ impl QueryTab {
         #[cfg(not(any(test, feature = "test-support")))]
         let simulated = false;
         if !simulated && connections.read(cx).connection(id).is_none() {
+            // The person's own run connects as theirs; an agent's run and a
+            // table's read do not.
+            let asked = if self.run_by.is_none() && kind != RunKind::Table { jnana_connections::Asked::ByPerson } else { jnana_connections::Asked::ByItself };
             match connections.read(cx).status(id) {
                 ConnStatus::Connecting => self.pending = Some(kind),
                 ConnStatus::Failed(e) => {
@@ -159,15 +162,16 @@ impl QueryTab {
                     self.messages = vec![Message::new(Tone::Info, "Reconnecting…", Some(e.clone()))];
                     // One row for the connection's state: it becomes
                     // "Reconnected", or the driver's failure (phase 23).
-                    self.push_not_sent(not_sent::reconnecting(&e), cx);
-                    connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
+                    let by = connections.read(cx).failed_by(id);
+                    self.push_not_sent(not_sent::reconnecting(by, &e), cx);
+                    connections.update(cx, |c, cx| c.connect(id, asked, cx));
                 }
                 _ => {
                     if self.hold_run(kind, id, cx) {
                         return;
                     }
                     self.pending = Some(kind);
-                    connections.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByItself, cx));
+                    connections.update(cx, |c, cx| c.connect(id, asked, cx));
                 }
             }
             cx.notify();

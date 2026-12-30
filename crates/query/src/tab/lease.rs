@@ -134,7 +134,7 @@ impl QueryTab {
 
     fn acquire_failed(&mut self, e: AcquireError, cx: &mut Context<Self>) {
         match e {
-            AcquireError::Open(e) => self.show_driver_problem("Couldn’t open a connection", e, None, cx),
+            AcquireError::Open(e, by) => self.show_driver_problem("Couldn’t open a connection", by, e, None, cx),
             AcquireError::Closed => self.show_problem("Not connected", Some("Connect, then run again.".into()), cx),
         }
     }

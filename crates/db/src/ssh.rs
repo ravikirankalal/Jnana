@@ -67,6 +67,8 @@ pub(crate) struct Env {
     pub settings: Option<PathBuf>,
     /// Tests of other things: an unrecorded key is taken without a question.
     pub trusting: bool,
+    /// Tests: how often an open tunnel asks its last hop ([`ASK_EVERY`]).
+    pub ask_every: Option<Duration>,
     /// Where a running program's words are heard, for who watches the steps.
     pub heard: Arc<Mutex<Option<program::Heard>>>,
 }
@@ -80,6 +82,7 @@ impl Env {
             user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default(),
             settings: crate::Store::default_dir().ok(),
             trusting: false,
+            ask_every: None,
             heard: Arc::default(),
         }
     }
@@ -246,7 +249,77 @@ pub(crate) struct Tunnel {
     carried: Arc<AtomicUsize>,
     /// Dropped with the tunnel: every forwarded connection then closes, also
     /// one stuck on a hop that no longer answers.
-    open: tokio::sync::watch::Sender<()>,
+    open: Arc<tokio::sync::watch::Sender<()>>,
+    state: Arc<TunnelState>,
+    watching_last: tokio::task::JoinHandle<()>,
+}
+
+/// What watching an open tunnel's last hop has found.
+#[derive(Default)]
+struct TunnelState {
+    /// It has closed, or the person had it closed.
+    dead: AtomicBool,
+    /// It says nothing. Only shown: nothing is closed for it.
+    silent: AtomicBool,
+}
+
+/// How often an open tunnel's last hop is asked whether it is there, how long
+/// an answer may take, and after how many silences running it is said not to
+/// answer.
+const ASK_EVERY: Duration = Duration::from_secs(10);
+const MOST_UNANSWERED: u32 = 3;
+
+static TUNNELS: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> = std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+fn tunnels_changed() {
+    TUNNELS.send_modify(|n| *n += 1);
+}
+
+/// Fires whenever a tunnel stops answering, answers again or closes.
+pub fn ssh_tunnel_changes() -> tokio::sync::watch::Receiver<u64> {
+    TUNNELS.subscribe()
+}
+
+/// Watches the tunnel's last hop. A real close (the server's end, a reset, a
+/// disconnect) ends the tunnel: every connection through it closes, so that
+/// each session on it finds itself lost. Silence ends nothing, since a gap in
+/// the network, a VPN reconnecting or a sleeping computer is what TCP carries
+/// through: the tunnel is only said not to answer, until it does.
+async fn watch_last_hop(
+    last: Arc<Handle<Client>>,
+    every: Duration,
+    state: Arc<TunnelState>,
+    open: Arc<tokio::sync::watch::Sender<()>>,
+    forwarding: tokio::task::AbortHandle,
+) {
+    let look = (every / 10).max(Duration::from_millis(10));
+    let answer_within = PROBE_TIMEOUT.min(every);
+    let mut unanswered = 0;
+    loop {
+        let asked = Instant::now();
+        while asked.elapsed() < every && !last.is_closed() {
+            tokio::time::sleep(look).await;
+        }
+        if last.is_closed() {
+            break;
+        }
+        let answered = matches!(tokio::time::timeout(answer_within, last.send_ping()).await, Ok(Ok(())));
+        unanswered = if answered { 0 } else { unanswered + 1 };
+        let silent = unanswered >= MOST_UNANSWERED;
+        if state.silent.swap(silent, Ordering::SeqCst) != silent {
+            tunnels_changed();
+        }
+    }
+    close_tunnel(&state, &open, &forwarding);
+}
+
+/// Every connection through the tunnel closes, and no new one is carried.
+fn close_tunnel(state: &TunnelState, open: &tokio::sync::watch::Sender<()>, forwarding: &tokio::task::AbortHandle) {
+    state.dead.store(true, Ordering::SeqCst);
+    state.silent.store(false, Ordering::SeqCst);
+    forwarding.abort();
+    open.send_replace(());
+    tunnels_changed();
 }
 
 /// The tunnel's way to an address other than the one it forwards to: what an
@@ -330,7 +403,22 @@ impl Tunnel {
 
     /// False once the last hop's session closed.
     pub fn is_alive(&self) -> bool {
-        self.handles.last().is_some_and(|h| !h.is_closed()) && !self.task.is_finished()
+        !self.state.dead.load(Ordering::SeqCst) && self.handles.last().is_some_and(|h| !h.is_closed()) && !self.task.is_finished()
+    }
+
+    /// Whether the far end has said nothing for a while.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.state.silent.load(Ordering::SeqCst)
+    }
+
+    /// The person's Reconnect of a tunnel that says nothing: it is closed.
+    pub(crate) fn close(&self) {
+        close_tunnel(&self.state, &self.open, &self.task.abort_handle());
+        if let Some(last) = self.handles.last().cloned() {
+            crate::runtime().spawn(async move {
+                let _ = tokio::time::timeout(PROBE_TIMEOUT, last.disconnect(russh::Disconnect::ByApplication, "", "en")).await;
+            });
+        }
     }
 
     /// Whether the last hop answers a request of its own within
@@ -346,7 +434,7 @@ impl Tunnel {
     }
 
     /// Another tunnel takes the new sessions: this one stays for those on it,
-    /// until the last has left or its keep-alives have given it up.
+    /// until the last has left or it closes.
     pub(crate) fn retire(self) {
         tokio::spawn(async move {
             while self.carried.load(Ordering::SeqCst) > 0 && self.is_alive() {
@@ -359,6 +447,7 @@ impl Tunnel {
 impl Drop for Tunnel {
     fn drop(&mut self) {
         self.task.abort();
+        self.watching_last.abort();
     }
 }
 
@@ -388,10 +477,11 @@ fn config(preferred: russh::Preferred) -> Arc<client::Config> {
     Arc::new(client::Config {
         preferred,
         inactivity_timeout: None,
-        // A dead hop is noticed within ~30-40 s (3 unanswered keep-alives
-        // 10 s apart), as a direct link is by TCP keep-alive.
+        // Keep-alives hold the way open and let TCP find out, and none left
+        // unanswered ends the connection (as ssh by default): a silent hop is
+        // only said not to answer (`watch_last_hop`).
         keepalive_interval: Some(Duration::from_secs(10)),
-        keepalive_max: 3,
+        keepalive_max: 0,
         nodelay: true,
         ..Default::default()
     })
@@ -832,7 +922,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
     }
     // At most: agree to the key, sign in, and once more for a server that
     // stopped waiting while the person typed.
-    let (mut remembered, mut keep, mut again) = (false, false, false);
+    let (mut remembered, mut keep, mut again, mut accepted) = (false, false, false, false);
     for _ in 0..4 {
         let sent = sent_to(&hop).await;
         if let Some(words) = sent.refused_before() {
@@ -855,6 +945,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
             keep = typed.keep;
         }
         hop.unlocked.extend(typed.unlocked);
+        accepted |= typed.accepted;
         if typed.hung_up && !again && outcome.is_err() {
             again = true;
             continue;
@@ -865,6 +956,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
             None => {
                 if outcome.is_ok()
                     && keep
+                    && accepted
                     && let Some(worked) = worked_of(&hop)
                 {
                     ask::worked(worked);
@@ -1124,6 +1216,7 @@ async fn open_in(
     let (open, watching) = tokio::sync::watch::channel(());
     let carried: Arc<AtomicUsize> = Arc::default();
     let count = carried.clone();
+    let probed = last.clone();
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut socket, peer)) = listener.accept().await else { break };
@@ -1157,7 +1250,10 @@ async fn open_in(
             });
         }
     });
-    Ok(Tunnel { local, handles, task, from: ssh.host.clone(), carried, open })
+    let (open, state): (Arc<_>, Arc<TunnelState>) = (Arc::new(open), Arc::default());
+    let every = env.ask_every.unwrap_or(ASK_EVERY);
+    let watching_last = tokio::spawn(watch_last_hop(probed, every, state.clone(), open.clone(), task.abort_handle()));
+    Ok(Tunnel { local, handles, task, from: ssh.host.clone(), carried, open, state, watching_last })
 }
 
 /// Tries every hop of `ssh` in turn and reports each, stopping at the first

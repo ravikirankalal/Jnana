@@ -76,7 +76,9 @@ impl Workspace {
     pub fn request_reconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         // Only lost sessions are replaced (their transactions went with
         // them): a live transaction elsewhere is not in the way.
-        let replaces_all = self.apply_pending.contains(&id) || ConnectionRegistry::global(cx).read(cx).connection(id).is_none();
+        // A silent tunnel is closed by Reconnect, with what is open on it.
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let replaces_all = self.apply_pending.contains(&id) || registry.connection(id).is_none() || registry.tunnel_silent(id);
         if !replaces_all || !has_open_transaction(id, cx) {
             self.reconnect_now(id, cx);
             return;
@@ -114,7 +116,9 @@ impl Workspace {
     pub(super) fn reconnect_now(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.release_held(id, cx);
         let connections = ConnectionRegistry::global(cx);
-        let replaces_all = self.apply_pending.contains(&id) || connections.read(cx).connection(id).is_none();
+        let replaces_all = self.apply_pending.contains(&id)
+            || connections.read(cx).connection(id).is_none()
+            || connections.read(cx).tunnel_silent(id);
         if replaces_all {
             txn::forget_connection(id, cx);
         }
@@ -140,6 +144,18 @@ impl Workspace {
         self.held.contains(&id)
             && super::restore_ui::is_production(id, cx)
             && self.connection_state(id, cx) != jnana_ui::status::ConnState::Connected
+    }
+
+    /// The user's own press to open `id`: an idle one connects as theirs, so
+    /// that what an SSH tunnel asks comes up at once. Called before the tab
+    /// opens; not where a click or a password is still wanted first, nor for
+    /// an open they stopped.
+    pub(crate) fn pressed_to_open(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let wants_password = self.conns.get(id).is_none() && jnana_connections::password_prompt::needs_password(id, cx);
+        if wants_password || self.waits_for_click(id, cx) || self.terminals_of(id).iter().any(|t| t.read(cx).stopped_by_user()) {
+            return;
+        }
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect_pressed(id, cx));
     }
 
     /// Points the window at `id`. `switch_to` connects, except a connection

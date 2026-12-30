@@ -32,7 +32,11 @@ pub fn derive(status: &ConnStatus, link: Option<Link>) -> ConnState {
 /// (board CS), never the worst of its sessions; lost ones are counted
 /// apart ([`ConnectionRegistry::lost_sessions`]).
 pub fn state_of(connections: &ConnectionRegistry, id: Uuid) -> ConnState {
-    derive(&connections.status(id), connections.own_link(id))
+    match derive(&connections.status(id), connections.own_link(id)) {
+        // Open, and its tunnel says nothing: not green.
+        ConnState::Connected if connections.tunnel_silent(id) => ConnState::NotAnswering,
+        state => state,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +97,9 @@ mod tests {
         assert_eq!(derive(&ConnStatus::Connecting, Some(Link::Reconnecting)), ConnState::Reconnecting);
         assert_eq!(derive(&ConnStatus::Connected, Some(Link::Connected)), ConnState::Connected);
         assert_eq!(derive(&ConnStatus::Connected, Some(Link::Lost)), ConnState::Lost);
+        // A silent tunnel's state: not green, in words, warning's colour.
+        assert_eq!(ConnState::NotAnswering.words(), "Not answering");
+        assert!(ConnState::NotAnswering.is_not_answering() && !ConnState::NotAnswering.is_busy());
         assert_eq!(derive(&ConnStatus::Idle, None), ConnState::Idle);
         assert_eq!(derive(&ConnStatus::Failed("no".into()), None), ConnState::Failed("no".into()));
     }

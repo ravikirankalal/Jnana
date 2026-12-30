@@ -960,7 +960,7 @@ mod tests {
     }
 
     fn error(stage: Stage, kind: ConnectErrorKind, title: &str, hint: &str, fix: Option<Fix>) -> ConnectError {
-        ConnectError { stage, kind, title: title.into(), hint: hint.into(), message: "verbatim".into(), fix }
+        ConnectError { stage, kind, title: title.into(), hint: hint.into(), message: "verbatim".into(), fix, by: Default::default() }
     }
 
     #[test]

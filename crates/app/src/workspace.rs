@@ -547,7 +547,10 @@ impl Workspace {
                     self.open_script_at(connection, path, *line, window, cx);
                 }
             }
-            Intent::OpenConnection(id) => self.open_connection(*id, window, cx),
+            Intent::OpenConnection(id) => {
+                self.pressed_to_open(*id, cx);
+                self.open_connection(*id, window, cx);
+            }
             // Nothing is kept for the next tab either.
             Intent::ShowDetails { .. } if self.details_unavailable() => {}
             Intent::ShowDetails { connection, schema, name } => {
@@ -777,7 +780,10 @@ impl Workspace {
         jnana_connections::doors::set_open_connection(
             |id, window, cx| {
                 if let Some(workspace) = crate::import_dbeaver::workspace_of(window, cx).and_then(|w| w.upgrade()) {
-                    workspace.update(cx, |this, cx| this.open_connection(id, window, cx));
+                    workspace.update(cx, |this, cx| {
+                        this.pressed_to_open(id, cx);
+                        this.open_connection(id, window, cx);
+                    });
                 }
             },
             cx,
@@ -793,11 +799,15 @@ impl Workspace {
             use jnana_explorer::ConnectionsPageEvent as E;
             match event {
                 E::Open(id) => {
+                    this.pressed_to_open(*id, cx);
                     this.open_connection(*id, window, cx);
                     this.leave_connections_panel(*id, cx);
                 }
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
-                E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
+                E::NewTerminal(id) => {
+                    this.pressed_to_open(*id, cx);
+                    this.open_terminal(Some(*id), window, cx);
+                }
                 E::EndSession(id) => this.request_disconnect(*id, window, cx),
                 E::Close(id) => this.request_close_connection(*id, window, cx),
                 // Phase 15: Merge with {other}… and Undo merge on the row menu.
@@ -1129,6 +1139,7 @@ impl Workspace {
         self.arriving(window, cx, |this, window, cx| {
             if this.conns.activate(id) {
                 this.leave_start_page(cx);
+                this.pressed_to_open(id, cx);
                 this.bring_forward(id, cx);
                 this.sync_open_tables(cx);
                 this.focus_front(window, cx);
@@ -1187,6 +1198,7 @@ impl Workspace {
     pub fn reopen_closed_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.closed_note else { return };
         self.reopening = true;
+        self.pressed_to_open(id, cx);
         self.open_connection(id, window, cx);
     }
 
@@ -1797,7 +1809,12 @@ impl Workspace {
                 let open = self.palette_tabs();
                 crate::palette::open_palette_for_terminal(cx.entity().downgrade(), open, window, cx);
             }
-            ShellCommand::NewTerminal => self.open_terminal(None, window, cx),
+            ShellCommand::NewTerminal => {
+                if let Some(id) = self.conns.active_id() {
+                    self.pressed_to_open(id, cx);
+                }
+                self.open_terminal(None, window, cx);
+            }
             // Phase 21: the palette's Tables scope; a pick opens its table tab.
             ShellCommand::NewTableTab => {
                 // The "+ ▾" opens a tab on the connection in front: list

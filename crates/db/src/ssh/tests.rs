@@ -1177,6 +1177,88 @@ fn a_stopped_connect_does_not_hold_the_others() {
     });
 }
 
+/// A way that goes silent (a Wi-Fi gap, a VPN reconnecting, a closed lid):
+/// the tunnel says it isn't answering and closes nothing, so what was open
+/// through it goes on when the way is back. A real close ends it at once.
+/// The tunnel asks a hundred times as often as it does for a person, so the
+/// 45 s of such a gap take under half a second.
+#[test]
+fn a_silent_tunnel_is_said_to_be_and_nothing_through_it_is_closed() {
+    run(async {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let home = Home::new();
+        let env = Env { ask_every: Some(Duration::from_millis(100)), ..home.env() };
+        let server = ssh_server(TestServer::default()).await;
+        let database = echo_server().await;
+        // A way to the server that can be frozen: what is sent is held, as
+        // TCP does, and nothing is closed.
+        let frozen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let carrying = Arc::new(Mutex::new(Vec::new()));
+        let way = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = way.local_addr().unwrap().port();
+        let (stop, pumps) = (frozen.clone(), carrying.clone());
+        tokio::spawn(async move {
+            while let Ok((client, _)) = way.accept().await {
+                let to = tokio::net::TcpStream::connect(("127.0.0.1", server)).await.unwrap();
+                let (client_read, client_write) = client.into_split();
+                let (server_read, server_write) = to.into_split();
+                for (mut from, mut into) in [(client_read, server_write), (server_read, client_write)] {
+                    let stop = stop.clone();
+                    let pump = tokio::spawn(async move {
+                        let mut chunk = [0u8; 4096];
+                        while let Ok(n @ 1..) = from.read(&mut chunk).await {
+                            while stop.load(Ordering::SeqCst) {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                            if into.write_all(&chunk[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    pumps.lock().push(pump.abort_handle());
+                }
+            }
+        });
+        let ssh = tunnel(port, SshAuth::Password, "pw");
+        let opened = open_in(&ssh, &env, ("127.0.0.1", database), &mut |_, _| {}).await.expect("opens");
+        let mut through = tokio::net::TcpStream::connect(opened.local).await.unwrap();
+        through.write_all(b"ping").await.unwrap();
+        let mut back = [0u8; 4];
+        through.read_exact(&mut back).await.unwrap();
+        assert!(opened.is_alive() && !opened.is_silent());
+
+        frozen.store(true, Ordering::SeqCst);
+        through.write_all(b"comm").await.unwrap();
+        let said = async {
+            while !opened.is_silent() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), said).await.expect("said not to answer");
+        // Far longer than the silences it takes to be said.
+        assert!(tokio::time::timeout(Duration::from_secs(1), through.read(&mut back)).await.is_err(), "nothing closed");
+        assert!(opened.is_alive());
+
+        // The way is back: what was sent meanwhile arrives and is answered,
+        // and the tunnel says so by itself.
+        frozen.store(false, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(10), through.read_exact(&mut back)).await.expect("answered").unwrap();
+        assert_eq!(&back, b"comm");
+        let answering = async {
+            while opened.is_silent() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), answering).await.expect("answers again");
+
+        // A real close is another thing: everything through it closes.
+        carrying.lock().iter().for_each(tokio::task::AbortHandle::abort);
+        let closed = tokio::time::timeout(Duration::from_secs(10), through.read(&mut back)).await.expect("closed");
+        assert!(matches!(closed, Ok(0) | Err(_)));
+        assert!(!opened.is_alive());
+    });
+}
+
 /// Who nobody pressed for is told what a person is being asked, not kept
 /// waiting; the person's own connect waits its turn.
 #[test]

@@ -30,6 +30,7 @@ pub(crate) struct CodeCache {
 /// The error of a connect that a fault of Jnana's own ended.
 pub(crate) fn internal(user: String, said: String) -> ConnectError {
     ConnectError::new(connect::Stage::SignIn { user }, connect::ConnectErrorKind::Other, said, "Try again.", "")
+        .said_by(connect::Speaker::Jnana)
 }
 
 /// A dictionary row's column, empty when null.
@@ -578,6 +579,7 @@ fn not_answering(profile: &ConnectionProfile, what: &str, limit: Duration) -> Co
         format!("{what} took longer than {} s. Try again.", limit.as_secs()),
         "",
     )
+    .said_by(connect::Speaker::Jnana)
 }
 
 /// The session's link, for the status dot.
@@ -1011,11 +1013,32 @@ impl Connection {
         self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
     }
 
+    /// Whether the connection's SSH tunnel says nothing just now. Nothing is
+    /// closed for it ([`Self::close_silent_tunnel`] is the person's).
+    pub fn tunnel_silent(&self) -> bool {
+        self.shared.transport.read().tunnel.as_ref().is_some_and(|t| t.is_silent())
+    }
+
+    /// The person's Reconnect of a silent tunnel: it is closed, with what
+    /// went through it; [`Self::reconnect_lost`] then opens another.
+    pub fn close_silent_tunnel(&self) {
+        if let Some(tunnel) = self.shared.transport.read().tunnel.as_ref()
+            && tunnel.is_silent()
+        {
+            tunnel.close();
+        }
+    }
+
     /// Reconnects every lost session, terminals' included (the status bar's
     /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
         let mut first_err = None;
         let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
+        // A tunnel that is gone and that no session has noticed yet: they are
+        // all lost, so that Reconnect has what to do.
+        if !self.shared.transport_alive() {
+            all.iter().for_each(|s| s.lost_with_tunnel());
+        }
         for s in all {
             if matches!(s.snapshot().link, Link::Lost) {
                 if let Err(e) = s.reconnect_staged(|_, _| {}).await {

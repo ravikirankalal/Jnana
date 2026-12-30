@@ -204,10 +204,42 @@ pub struct ConnectError {
     pub hint: String,
     pub message: String,
     pub fix: Option<Fix>,
+    /// Whose words `message` (and a quoting row) carries, said where the
+    /// error is made.
+    pub by: Speaker,
+}
+
+/// Who speaks in an error's words. A row that quotes it names them by this,
+/// never by what the words hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Speaker {
+    /// Jnana's own sentence.
+    Jnana,
+    /// The SSH tunnel: its own words for what an SSH host did.
+    Ssh,
+    /// The database driver, the network or the operating system, where
+    /// which of them can't be told.
+    #[default]
+    Driver,
+    /// The database server answered and said no.
+    Server,
+}
+
+impl Speaker {
+    /// Who speaks in `e`: a connect's error says; anything else is the
+    /// driver's.
+    pub fn of(e: &anyhow::Error) -> Speaker {
+        ConnectError::from_anyhow(e).map_or(Speaker::Driver, |c| c.by)
+    }
 }
 
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Words that already begin with the title say it once.
+        let said = self.title.trim_end_matches('.');
+        if !said.is_empty() && self.message.starts_with(said) {
+            return write!(f, "{}\n{}", self.message, self.hint);
+        }
         write!(f, "{} {}", self.title, self.hint)?;
         // A closed connection's driver words are details, not news.
         if !self.message.is_empty() && !self.title.contains(&self.message) && self.title != crate::error::SERVER_CLOSED {
@@ -227,7 +259,22 @@ impl ConnectError {
             ConnectErrorKind::TunnelFailed { .. } => Some(Fix::EditSsh),
             _ => None,
         };
-        Self { stage, kind, title: title.into(), hint: hint.into(), message: plain_os_error(&message.into()), fix }
+        // A sign-in the server refused is its own words; a tunnel's are the
+        // SSH layer's; what only Jnana can find out is Jnana's.
+        let by = match &kind {
+            ConnectErrorKind::AuthFailed => Speaker::Server,
+            ConnectErrorKind::TunnelFailed { .. } => Speaker::Ssh,
+            ConnectErrorKind::WaitingForUser => Speaker::Jnana,
+            _ if matches!(stage, Stage::Tunnel { .. } | Stage::Program { .. }) => Speaker::Ssh,
+            _ => Speaker::Driver,
+        };
+        Self { stage, kind, title: title.into(), hint: hint.into(), message: plain_os_error(&message.into()), fix, by }
+    }
+
+    /// The same error in `by`'s words, where its kind doesn't say.
+    pub(crate) fn said_by(mut self, by: Speaker) -> Self {
+        self.by = by;
+        self
     }
 
     /// Whether the SSH tunnel failed (offer "Edit SSH…").
@@ -406,6 +453,7 @@ pub(crate) fn resolve(p: &ConnectionProfile) -> Result<ConnectionProfile, Connec
                 },
                 String::new(),
             )
+            .said_by(Speaker::Jnana)
         })?;
         r.host = found.host;
         r.port = found.port;
@@ -659,7 +707,7 @@ async fn transport(
             // A socket's path is not a host name: never dialled.
             if is_socket_path(&p.host) {
                 let words = socket_words(p.port);
-                let e = ConnectError::new(stage.clone(), ConnectErrorKind::Other, SOCKET_TITLE, format!("Try localhost:{}.", p.port), words);
+                let e = ConnectError::new(stage.clone(), ConnectErrorKind::Other, SOCKET_TITLE, format!("Try localhost:{}.", p.port), words).said_by(Speaker::Jnana);
                 fail(stage, t, &e);
                 skip_rest(true);
                 return Err(e);
@@ -774,8 +822,16 @@ async fn transport(
                     // Not a failure of the tunnel: it waits for a person.
                     if super::ssh::ssh_reason(&msg) == "Waits for you" {
                         let waits = super::ssh::ssh_waiting().into_iter().find(|w| w.profile == p.id);
-                        let title = waits.map_or_else(|| "It waits for your answer".to_string(), |w| w.words());
-                        return Err(ConnectError::new(failed, ConnectErrorKind::WaitingForUser, title, msg.clone(), ""));
+                        let what = waits.map_or_else(|| msg.clone(), |w| format!("{}.", w.words()));
+                        // One sentence, true for whoever reads it: the person
+                        // in the window, or an agent told why it didn't open.
+                        return Err(ConnectError::new(
+                            failed,
+                            ConnectErrorKind::WaitingForUser,
+                            what,
+                            "It waits for an answer in Jnana. Nothing ran.",
+                            "",
+                        ));
                     }
                     let (title, hint) = super::ssh::tunnel_trouble(&msg, &host, database.as_deref());
                     return Err(ConnectError::new(
@@ -911,7 +967,8 @@ async fn session(
                 "The server didn’t finish signing in.",
                 format!("Nothing came back within {} s. It may be overloaded.", SIGN_IN_TIMEOUT.as_secs()),
                 "",
-            );
+            )
+            .said_by(Speaker::Jnana);
             fail(sign_in_stage.clone(), t, &e);
             progress(open_stage.clone(), StageState::Skipped);
             return Err(e);
@@ -1092,6 +1149,22 @@ mod tests {
         for step in steps.iter().chain([&Stage::Tls]) {
             assert!(seen.iter().any(|(s, st)| s == step && *st == StageState::Skipped), "{step:?}: {seen:?}");
         }
+    }
+
+    #[test]
+    fn a_connect_error_says_its_sentence_once() {
+        let title = "The host key of bastion changed.";
+        let message = "The host key of bastion changed: it shows SHA256:a.";
+        let e = ConnectError::new(Stage::Tls, ConnectErrorKind::Other, title, "Make sure.", message);
+        assert_eq!(e.to_string(), format!("{message}\nMake sure."));
+        let waits = ConnectError::new(
+            Stage::Tls,
+            ConnectErrorKind::WaitingForUser,
+            "bastion asks for a password.",
+            "It waits for an answer in Jnana. Nothing ran.",
+            "",
+        );
+        assert_eq!(waits.to_string(), "bastion asks for a password. It waits for an answer in Jnana. Nothing ran.");
     }
 
     #[test]

@@ -1073,6 +1073,7 @@ fn switcher_menu(
             menu = menu.item(PopupMenuItem::new(name).icon(jnana_ui::engine_mark(mark)).on_click(move |_, window, cx| {
                 _ = ws.update(cx, |ws, cx| {
                     ws.close_switcher(cx);
+                    ws.pressed_to_open(id, cx);
                     ws.open_connection(id, window, cx);
                 });
             }));
@@ -1251,6 +1252,7 @@ fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Wo
     menu.item(PopupMenuItem::new("New terminal here").action(Box::new(jnana_terminal::OpenTerminal)).on_click(move |_, window, cx| {
         _ = terminal.update(cx, |ws, cx| {
             ws.close_switcher(cx);
+            ws.pressed_to_open(id, cx);
             ws.open_terminal(Some(id), window, cx);
         });
     }))

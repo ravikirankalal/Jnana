@@ -4720,7 +4720,7 @@ mod query_results {
 
         let (tab, mut vcx) = file_tab_with(cx, "select 1;\nselect 2;\nselect 3;\n");
         tab.update_in(&mut vcx, |t, _, cx| {
-            let row = from_driver("Couldn’t connect to shop", "connection refused (os error 61)").statement(t.statement_sql(0, cx));
+            let row = from_driver("Couldn’t connect to shop", Default::default(), "connection refused (os error 61)").statement(t.statement_sql(0, cx));
             t.push_not_sent(row, cx);
             // What the connect path must ask for: nothing ran, so the list
             // starts after statement 1 and covers the rest of the file.

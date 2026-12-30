@@ -49,7 +49,7 @@ pub enum SessionNotice {
     /// not run again.
     Reconnected { epoch: Epoch, not_restored: Vec<String> },
     /// Reconnecting after a loss failed; the session stays lost.
-    ReconnectFailed { message: String },
+    ReconnectFailed { message: String, by: jnana_db::Speaker },
 }
 
 /// How a transaction ended, as the session published it.
@@ -347,8 +347,8 @@ impl Projection {
                 }
                 changes.typed.push((session, Typed::Notice(SessionNotice::Reconnected { epoch, not_restored })));
             }
-            SessionEvent::ReconnectFailed { message } => {
-                changes.typed.push((session, Typed::Notice(SessionNotice::ReconnectFailed { message })));
+            SessionEvent::ReconnectFailed { message, by } => {
+                changes.typed.push((session, Typed::Notice(SessionNotice::ReconnectFailed { message, by })));
             }
         }
     }
@@ -488,7 +488,7 @@ mod tests {
                     temp_objects: vec![],
                 }),
                 ev(S1, SessionEvent::Reconnected { epoch: Epoch::for_test(2), not_restored: vec!["SET ROLE r".into()] }),
-                ev(S1, SessionEvent::ReconnectFailed { message: "refused".into() }),
+                ev(S1, SessionEvent::ReconnectFailed { message: "refused".into(), by: Default::default() }),
             ],
             true,
         );

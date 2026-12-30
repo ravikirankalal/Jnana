@@ -120,6 +120,7 @@ fn connection_word(connection: Uuid, cx: &App) -> (&'static str, Option<String>)
         return ("waiting_for_keychain", None);
     }
     match registry.status(connection) {
+        ConnStatus::Connected if registry.tunnel_silent(connection) => ("not_answering", Some(jnana_db::TUNNEL_SILENT.to_string())),
         ConnStatus::Connected => ("connected", None),
         ConnStatus::Connecting => ("connecting", None),
         ConnStatus::Idle => ("not_connected", None),
@@ -131,6 +132,9 @@ fn connection_word(connection: Uuid, cx: &App) -> (&'static str, Option<String>)
 fn terminal_word(tab: &TerminalTab, cx: &App) -> (&'static str, Option<String>) {
     let keychain = ConnectionRegistry::global(cx).read(cx).waits_for_keychain(tab.connection());
     match tab.link_state() {
+        LinkState::Open if ConnectionRegistry::global(cx).read(cx).tunnel_silent(tab.connection()) => {
+            ("not_answering", Some(jnana_db::TUNNEL_SILENT.to_string()))
+        }
         LinkState::Open => ("connected", None),
         LinkState::Lost => ("lost", None),
         LinkState::Connecting { .. } | LinkState::Closed if keychain => ("waiting_for_keychain", None),

@@ -231,7 +231,10 @@ fn perform_on_connection(action: RowAction, id: Uuid, ws: WeakEntity<Workspace>,
             }
         }
         RowAction::NewTerminal => {
-            _ = ws.update(cx, |ws, cx| ws.open_terminal(Some(id), window, cx));
+            _ = ws.update(cx, |ws, cx| {
+                ws.pressed_to_open(id, cx);
+                ws.open_terminal(Some(id), window, cx);
+            });
         }
         RowAction::Disconnect => {
             _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));

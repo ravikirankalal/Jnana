@@ -1555,6 +1555,14 @@ impl UserSession {
         self.backend().cut_why().map(|why| session::SessionEnd::SetAside(Some(why)))
     }
 
+    /// The connection's SSH tunnel is gone: an idle session on it is lost.
+    /// One running a statement hears from that statement.
+    pub(crate) fn lost_with_tunnel(&self) {
+        if self.actor.usable() && self.snapshot().running.is_none() {
+            self.set_aside(String::new(), session::SessionEnd::TunnelClosed);
+        }
+    }
+
     /// Marks the session lost when its driver gave the connection up (a call
     /// cut part-way). Every call that would send on it asks first, so it is
     /// told of the loss, and of its transaction, with nothing sent.

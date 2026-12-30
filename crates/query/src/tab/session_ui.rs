@@ -381,7 +381,7 @@ impl QueryTab {
                     self.note_reconnected(&name, cx);
                 }
             }
-            SessionNotice::ReconnectFailed { message } => {
+            SessionNotice::ReconnectFailed { message, by } => {
                 if during_run {
                     self.run_notice = Some(false);
                 }
@@ -392,7 +392,7 @@ impl QueryTab {
                 // The tab's own row says it too, in the driver's voice: a
                 // reconnect that failed on its own is news the user never
                 // asked for, so it must not be only in Messages (phase 23).
-                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", message), cx);
+                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", *by, message), cx);
                 self.messages.push(m);
                 self.keep_one_reconnect();
             }
@@ -801,7 +801,13 @@ impl QueryTab {
             return;
         }
         let connections = ConnectionRegistry::global(cx).read(cx);
-        match connections.status(id) {
+        // A Reconnect that failed while other sessions live on leaves the
+        // status as it was: its reason ends the wait.
+        let (status, by) = match connections.reconnect_error(id) {
+            Some((e, by)) => (ConnStatus::Failed(e.to_string()), by),
+            None => (connections.status(id), connections.failed_by(id)),
+        };
+        match status {
             ConnStatus::Connected if !connections.is_lost(id) => {
                 self.awaiting_reconnect = None;
                 for m in &mut self.messages {
@@ -826,7 +832,7 @@ impl QueryTab {
                 // The message's own Reconnect buttons stay for a manual retry.
                 message.session_lost = true;
                 self.messages.push(message);
-                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", &e), cx);
+                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", by, &e), cx);
                 self.keep_one_reconnect();
                 cx.notify();
             }

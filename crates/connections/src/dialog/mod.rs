@@ -47,7 +47,6 @@ use jnana_db::{
     Connection, ConnectionProfile, Engine, Environment, OracleConnectAs, OracleConnectBy, PasswordSource, SshAuth, SshHop,
     SshTunnel, TabColor, TlsMode,
 };
-use jnana_ui::on_tokio;
 use jnana_ui::system::{Answers, DialogWords, Question as _, YesOrNo};
 use uuid::Uuid;
 
@@ -1571,7 +1570,7 @@ impl ConnectionDialog {
         let started = std::time::Instant::now();
         // The user pressed Test or Connect: an SSH tunnel may ask them.
         crate::ssh_asks::pressed(profile.id, cx);
-        let fut = on_tokio(
+        let fut = jnana_ui::on_tokio_stoppable(
             cx,
             jnana_db::by_person(Connection::connect_staged(profile.clone(), log, move |stage, state| {
                 let _ = tx.unbounded_send((stage, state));
@@ -1962,7 +1961,10 @@ impl ConnectionDialog {
         if crate::password_prompt::needs_password(id, cx) {
             crate::password_prompt::enter_password(id, window, cx);
         } else {
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            ConnectionRegistry::global(cx).update(cx, |c, cx| {
+                c.connect_pressed(id, cx);
+                c.set_active(id, cx);
+            });
         }
     }
 
@@ -1988,6 +1990,7 @@ impl ConnectionDialog {
         });
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if connect {
+                c.connect_pressed(id, cx);
                 c.set_active(id, cx);
             } else {
                 c.activate_idle(id, cx);

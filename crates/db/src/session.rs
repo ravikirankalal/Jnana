@@ -117,7 +117,7 @@ pub enum Input {
     /// Reconnecting failed. `announce`: it was Jnana's own recovery after a
     /// loss, so it is published as [`SessionEvent::ReconnectFailed`] (the
     /// user's Reconnect gets the error itself).
-    ReconnectFailed { message: String, announce: bool },
+    ReconnectFailed { message: String, by: crate::connect::Speaker, announce: bool },
     /// The settings of `epoch`'s `not_restored` ran again.
     ReplayedSettings { epoch: Epoch },
     /// The user dismissed `epoch`'s `not_restored`.
@@ -446,12 +446,12 @@ impl SessionCore {
                     self.not_restored.clear();
                 }
             }
-            Input::ReconnectFailed { message, announce } => {
+            Input::ReconnectFailed { message, by, announce } => {
                 if self.link == Link::Reconnecting {
                     self.link = self.reconnect_from;
                 }
                 if announce {
-                    out.push(Output::Event(SessionEvent::ReconnectFailed { message }));
+                    out.push(Output::Event(SessionEvent::ReconnectFailed { message, by }));
                 }
             }
             Input::BeginImplicit => {
@@ -1933,8 +1933,9 @@ mod tests {
         let mut h = Harness::new();
         h.apply(Input::LinkLost { in_flight: None, epoch: Epoch::FIRST });
         h.apply(Input::ReconnectStarted);
-        let e = typed(h.apply(Input::ReconnectFailed { message: "refused".into(), announce: true }));
-        assert_eq!(e, [SessionEvent::ReconnectFailed { message: "refused".into() }]);
+        let by = crate::connect::Speaker::Driver;
+        let e = typed(h.apply(Input::ReconnectFailed { message: "refused".into(), by, announce: true }));
+        assert_eq!(e, [SessionEvent::ReconnectFailed { message: "refused".into(), by }]);
         assert_eq!(h.core.snapshot().link, Link::Lost);
         assert!(h.tick().is_empty(), "nothing pings a lost session");
     }
@@ -1947,7 +1948,7 @@ mod tests {
         h.apply(Input::ReconnectStarted);
         assert!(h.core.usable(), "the old session still runs statements");
         // A failure goes back to connected, the transaction intact.
-        assert!(typed(h.apply(Input::ReconnectFailed { message: "x".into(), announce: false })).is_empty());
+        assert!(typed(h.apply(Input::ReconnectFailed { message: "x".into(), by: Default::default(), announce: false })).is_empty());
         assert_eq!(h.core.snapshot().link, Link::Connected);
         assert_eq!(h.txn().id, id);
         // Success replaces the session: its transaction is gone, and the

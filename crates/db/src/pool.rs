@@ -139,8 +139,8 @@ pub struct UiConnection {
 /// Why [`crate::Connection::acquire`] gave no connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcquireError {
-    /// Opening a connection for the run failed; the server's message.
-    Open(String),
+    /// Opening a connection for the run failed; its words, and whose they are.
+    Open(String, crate::Speaker),
     /// The connection is closing or closed.
     Closed,
 }
@@ -148,7 +148,7 @@ pub enum AcquireError {
 impl std::fmt::Display for AcquireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AcquireError::Open(e) => f.write_str(e),
+            AcquireError::Open(e, _) => f.write_str(e),
             AcquireError::Closed => f.write_str("The connection was closed."),
         }
     }
@@ -710,7 +710,9 @@ impl crate::Shared {
             let opened = match &conn {
                 Some(c) => c.open_session().await.map_err(|e| match e {
                     crate::OpenSessionError::Closed => AcquireError::Closed,
-                    e => AcquireError::Open(e.to_string()),
+                    crate::OpenSessionError::Connect(e) => AcquireError::Open(e.to_string(), e.by),
+                    // The connection's own limit, in Jnana's words.
+                    e => AcquireError::Open(e.to_string(), crate::Speaker::Jnana),
                 }),
                 None => Err(AcquireError::Closed),
             };

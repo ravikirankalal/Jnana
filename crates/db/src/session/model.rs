@@ -436,7 +436,7 @@ pub enum SessionEvent {
     /// [`crate::Connection::replay_settings`]).
     Reconnected { epoch: Epoch, not_restored: Vec<String> },
     /// Reconnecting after a loss failed; the session stays lost.
-    ReconnectFailed { message: String },
+    ReconnectFailed { message: String, by: crate::connect::Speaker },
 }
 
 /// Why [`crate::Connection::commit`] / [`crate::Connection::rollback`] failed.

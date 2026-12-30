@@ -206,7 +206,7 @@ impl UserSession {
         let (backend, info, reach, output_on) = match opened {
             Ok(v) => v,
             Err(e) => {
-                self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), announce });
+                self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), by: e.by, announce });
                 return Err(e);
             }
         };
@@ -288,6 +288,7 @@ impl UserSession {
             format!("Reconnecting took longer than {secs} s. Check the server, then reconnect."),
             "",
         )
+        .said_by(crate::connect::Speaker::Jnana)
     }
 
     /// The session was lost before a statement was sent: reconnect once

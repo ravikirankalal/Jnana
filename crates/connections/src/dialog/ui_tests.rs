@@ -150,7 +150,7 @@ fn fail(cx: &mut TestAppContext, window: AnyWindowHandle, view: &Entity<Connecti
         view.update(cx, |d, cx| {
             let rows = crate::core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
             d.attempt = Attempt::Running { rows, test_only: false, started: Instant::now() };
-            let error = ConnectError { stage, kind, title: title.into(), hint: "What to do.".into(), message: "verbatim".into(), fix: None };
+            let error = ConnectError { stage, kind, title: title.into(), hint: "What to do.".into(), message: "verbatim".into(), fix: None, by: Default::default() };
             d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(5), cx);
         })
     });
@@ -431,6 +431,7 @@ fn a_fixs_retry_of_a_test_stays_a_test(cx: &mut TestAppContext) {
                 hint: "Another port answers.".into(),
                 message: "refused".into(),
                 fix: Some(Fix::UsePort(1)),
+                by: Default::default(),
             };
             d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(1), cx);
             d.apply_fix(LogFix::Core(Fix::UsePort(1)), window, cx);
@@ -529,7 +530,7 @@ fn failed_at(
     };
     let profile = under_way(cx, window, view, before);
     let stage = crate::core_api::stages(&profile)[at].clone();
-    let error = ConnectError { stage, kind, title: "It failed.".into(), hint: "What to do.".into(), message: message.into(), fix };
+    let error = ConnectError { stage, kind, title: "It failed.".into(), hint: "What to do.".into(), message: message.into(), fix, by: Default::default() };
     act(cx, window, |_, cx| view.update(cx, |d, cx| d.finish_connect(profile.clone(), Err(error), Duration::from_millis(52), cx)));
 }
 
