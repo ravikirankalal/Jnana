@@ -8,7 +8,7 @@
 //! clicked (the parent, `paging`).
 
 use super::*;
-use jnana_ui::system::QueryBar;
+use jnana_ui::system::{Edge, QueryBar, SideJumps};
 
 impl ResultsControls {
     /// The Edit toggle among the result's commands; `None` outside table
@@ -362,12 +362,32 @@ impl ResultsControls {
             BottomLine::new().count(count).hint(hint).short_hint(short_hint).paging(paging).end(end)
         });
         let note = self.render_note(cx);
-        // Edit mode's "Add row", under the rows.
-        let add = (self.editing && has_grid && !self.shows_diff()).then(|| {
-            h_flex().w_full().px_1().py_0p5().child(
-                jnana_ui::IconButton::labelled("edit-add-row", AppIcon::Add, "Add row")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_row_and_type(window, cx))),
-            )
+        // Edit mode's line under the rows: "Add row", and at its end the
+        // changed columns out of view to the sides.
+        let add = self.grid().filter(|_| self.editing && !self.shows_diff()).map(|grid| {
+            let sides = grid.read(cx).delegate().sides();
+            let jumps = SideJumps::new("edit-sides").left(sides.left).right(sides.right).narrow(sides.narrow).on_go(move |edge, window, cx| {
+                grid.update(cx, |t, cx| {
+                    // Where the grid's last frame put them.
+                    let sides = t.delegate().sides();
+                    let target = if edge == Edge::Left { sides.to_left } else { sides.to_right };
+                    if let Some((row, col)) = target {
+                        ResultsGrid::jump_to(t, row, col, window, cx);
+                    }
+                });
+            });
+            h_flex()
+                .w_full()
+                .px_1()
+                .py_0p5()
+                .gap_2()
+                .items_center()
+                .child(
+                    jnana_ui::IconButton::labelled("edit-add-row", AppIcon::Add, "Add row")
+                        .on_click(cx.listener(|this, _, window, cx| this.add_row_and_type(window, cx))),
+                )
+                .child(div().flex_1())
+                .child(jumps)
         });
         v_flex().flex_none().w_full().children(add).children(note).children(paging).into_any_element()
     }

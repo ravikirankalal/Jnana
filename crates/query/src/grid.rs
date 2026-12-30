@@ -111,7 +111,7 @@ pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers, widths as column_widths};
 pub(crate) use saved::SavedRowValues;
 use saved::SavedRows;
-pub(crate) use edits::{CellMark, RowMark, RowState};
+pub(crate) use edits::{CellMark, RowMark, RowState, Sides};
 use edits::GridEdits;
 use new_rows::NewRows;
 use columns::{Metrics, header_name_width, whole_pixels};

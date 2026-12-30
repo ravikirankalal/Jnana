@@ -2,8 +2,7 @@
 //! are out of view to its side. Today the small button floats over the rows
 //! and covers a cell's text at every width. On the line under the rows,
 //! beside "Add row", it covers nothing, has room for words, and stands next
-//! to the scrollbar that leads there. The two ends of the header row are
-//! drawn too, with the headers that lose by it.
+//! to the scrollbar that leads there.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: the changes' own warning tone, on the button alone.
@@ -15,14 +14,13 @@
 //! kept free at each side moves every cell when the first change is made; a
 //! button that shows only under the pointer is found by nobody.
 //!
-//! Not here: the buttons (`jnana_ui::system::SideJumps`, and `EdgeJumps` for
-//! the rows above and below, which stay), or the grid (the query crate's,
-//! drawn here).
+//! Not here: the buttons (`jnana_ui::system::SideJumps`; the rows above and
+//! below are board `edit-edges`), or the grid (the query crate's, drawn here).
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{ColumnHeader, EdgeJumps, EditLook, IconButton, SideJumps, SortMark};
+use jnana_ui::system::{ColumnHeader, EditLook, IconButton, SideJumps, SortMark};
 
 use crate::connection_form::part;
 use crate::{Board, EntryPoint};
@@ -31,7 +29,7 @@ pub const EDGE_SIDES: Board = Board {
     id: "edge-sides",
     phase: "40",
     title: "Changed columns out of view, on the line under the rows",
-    note: "First three: the proposal, with long headers, a pinned column and a filter. Last: the ends of the header row, where the buttons cover a sorted column's marks and the last column's name.",
+    note: "With long headers, a pinned column and a filter: both sides, one side, narrow.",
     entry_points: &[
         EntryPoint { place: "\"1 change to the left\", \"2 changes to the right\" beside \"Add row\", in edit mode", opens: "the nearest changed column that way, its cell selected and scrolled into view", new: true },
         EntryPoint { place: "the number on the grid's left or right edge", opens: "goes: the line under the rows says it", new: false },
@@ -64,8 +62,8 @@ fn at(id: &str, what: &str, n: usize) -> SharedString {
     format!("{id}-{what}-{n}").into()
 }
 
-/// The grid, its header, and `over` on the header of the columns that scroll.
-fn grid(id: &'static str, over: Option<EdgeJumps>, cx: &App) -> AnyElement {
+/// The grid and its header.
+fn grid(id: &'static str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let number = |shown: SharedString| h_flex().flex_none().w(rems(NUMBER)).pr(rems(0.6)).justify_end().text_color(theme.muted_foreground).child(shown);
     let pinned = || div().flex_none().w(rems(KEY)).h_full().border_r_1().border_color(theme.border);
@@ -84,7 +82,7 @@ fn grid(id: &'static str, over: Option<EdgeJumps>, cx: &App) -> AnyElement {
         .border_color(theme.border)
         .child(number("#".into()))
         .child(pinned().child(ColumnHeader::new(at(id, "head-key", 0), "id", "bigint").pin(true, |_, _| {})))
-        .child(div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(h_flex().h_full().children(headers)).children(over));
+        .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(h_flex().h_full().children(headers)));
     let rows = ROWS.iter().enumerate().map(|(row, values)| {
         let cells = COLUMNS.iter().enumerate().map(|(n, (_, _, width))| {
             // Changed: the status of rows 2 and 4; the rest is out of view.
@@ -121,7 +119,7 @@ fn grid(id: &'static str, over: Option<EdgeJumps>, cx: &App) -> AnyElement {
 }
 
 /// The line under the rows in edit mode.
-fn under(id: &'static str, sides: Option<SideJumps>) -> AnyElement {
+fn under(id: &'static str, sides: SideJumps) -> AnyElement {
     h_flex()
         .w_full()
         .px_1()
@@ -130,12 +128,12 @@ fn under(id: &'static str, sides: Option<SideJumps>) -> AnyElement {
         .items_center()
         .child(IconButton::labelled(at(id, "add", 0), AppIcon::Add, "Add row"))
         .child(div().flex_1())
-        .children(sides)
+        .child(sides)
         .into_any_element()
 }
 
-fn tab(id: &'static str, width: f32, over: Option<EdgeJumps>, sides: Option<SideJumps>, cx: &App) -> AnyElement {
-    v_flex().w(rems(width)).flex_none().overflow_hidden().border_1().border_color(cx.theme().border).child(grid(id, over, cx)).child(under(id, sides)).into_any_element()
+fn tab(id: &'static str, width: f32, sides: SideJumps, cx: &App) -> AnyElement {
+    v_flex().w(rems(width)).flex_none().overflow_hidden().border_1().border_color(cx.theme().border).child(grid(id, cx)).child(under(id, sides)).into_any_element()
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
@@ -143,7 +141,6 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
     let both = SideJumps::new("es-both-sides").left(1).right(2);
     let one = SideJumps::new("es-one-sides").right(1);
     let narrow = SideJumps::new("es-narrow-sides").left(1).right(2).narrow(true);
-    let ends = EdgeJumps::new("es-ends-jumps").left(1).right(2);
     v_flex()
         .id(EDGE_SIDES.root)
         .w_full()
@@ -152,10 +149,9 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .px(rems(1.))
         .py(rems(0.8))
         .gap(rems(1.2))
-        .child(part("es-h-both", "Changes past both sides", tab("es-both", 56., None, Some(both), cx)))
-        .child(part("es-h-one", "Only to the right", tab("es-one", 40., None, Some(one), cx)))
-        .child(part("es-h-narrow", "Narrow", tab("es-narrow", 24., None, Some(narrow), cx)))
-        .child(part("es-h-ends", "Compared: the ends of the header row", tab("es-ends", 40., Some(ends), None, cx)))
+        .child(part("es-h-both", "Changes past both sides", tab("es-both", 56., both, cx)))
+        .child(part("es-h-one", "Only to the right", tab("es-one", 40., one, cx)))
+        .child(part("es-h-narrow", "Narrow", tab("es-narrow", 24., narrow, cx)))
         .test_support()
         .into_any_element()
 }

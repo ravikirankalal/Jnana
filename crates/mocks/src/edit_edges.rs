@@ -1,6 +1,7 @@
 //! Board `edit-edges`: finding the changes of a scrolled grid: a button on
-//! each edge that has changes past it, ticks beside the scrollbar, and the
-//! strip for a column the user hid.
+//! the top or bottom edge that has changes past it, ticks beside the
+//! scrollbar, and the strip for a column the user hid. (The columns out of
+//! view to the sides are board `edge-sides`.)
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: the kinds' own; red when a delete is among them.
@@ -26,10 +27,9 @@ pub const EDIT_EDGES: Board = Board {
     id: "edit-edges",
     phase: "32",
     title: "Changes out of view, at the grid's edges",
-    note: "Up and down count changed rows not wholly in view; left and right count, for the rows in view, the changed columns out of view; so no change is counted twice. Only what is not committed.",
+    note: "Up and down count changed rows not wholly in view; the changed columns out of view to the sides are counted on the line under the rows (edge-sides). Only what is not committed.",
     entry_points: &[
         EntryPoint { place: "a button on the grid's top or bottom edge (\"2 edits · 1 delete\")", opens: "the nearest changed row that way, its cell selected and scrolled into view; again, the next", new: true },
-        EntryPoint { place: "a button on the grid's left or right edge (\"1\")", opens: "the nearest changed column that way, among the rows in view", new: true },
         EntryPoint { place: "⌥↓ and ⌥↑ (Alt off macOS) in edit mode, no cell being typed into; unbound in Jnana today", opens: "the next and previous change, row by row, then column by column; it wraps", new: true },
         EntryPoint { place: "the strip's \"1 in a hidden column\" (only then)", opens: "shows the column and goes to the change", new: true },
     ],
@@ -81,7 +81,7 @@ fn forty() -> EdgeJumps {
         };
         (440 + i * 37, kind)
     });
-    EdgeJumps::new("ee-forty-jumps").above(14, 0, 2).below(15, 4, 2).left(1).right(2).track(1200, above.chain(here).chain(below))
+    EdgeJumps::new("ee-forty-jumps").above(14, 0, 2).below(15, 4, 2).track(1200, above.chain(here).chain(below))
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
@@ -93,7 +93,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .border_1()
         .border_color(cx.theme().border)
         .child(edit_flow::strip("ee-narrow", State::Waiting, TABLE, true, cx))
-        .child(scrolled("ee-narrow-grid", MIDDLE, 411, 26., EdgeJumps::new("ee-narrow-jumps").below(1, 0, 1).right(2), cx));
+        .child(scrolled("ee-narrow-grid", MIDDLE, 411, 26., EdgeJumps::new("ee-narrow-jumps").below(1, 0, 1), cx));
     let column = v_flex()
         .w(px(900.))
         .flex_none()
@@ -107,7 +107,6 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             0,
             EdgeJumps::new("ee-below-jumps").below(2, 0, 1).track(60, [(31, DiffKind::Edit), (40, DiffKind::Delete), (52, DiffKind::Edit)]),
         ))
-        .child(beyond("ee-right", "Only to the right", State::Waiting, QUIET, 0, EdgeJumps::new("ee-right-jumps").right(1)))
         .child(beyond(
             "ee-end",
             "At the end of the table: nothing below",

@@ -185,6 +185,13 @@ impl ResultsGrid {
         cx.notify();
     }
 
+    /// [`Self::go_to`] by a button: what is being typed is kept before the
+    /// cell is left.
+    pub(crate) fn jump_to(table: &mut TableState<Self>, row: usize, col: Option<usize>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        table.delegate_mut().commit_edit(cx);
+        Self::go_to(table, row, col, window, cx);
+    }
+
     /// The next change after the selected cell (`forward` false: the one
     /// before), row by row, then column by column; it wraps.
     pub(crate) fn step_change(table: &mut TableState<Self>, forward: bool, window: &mut Window, cx: &mut Context<TableState<Self>>) {

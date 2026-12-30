@@ -1,13 +1,17 @@
-//! What waits past the edges of a grid being edited (board `edit-edges`): the
-//! library's `EdgeJumps` laid over the rows alone, clear of the header, the
-//! pinned columns and the scrollbars, counting the changes out of view as the
-//! grid is scrolled, and going to the nearest.
+//! What waits past the edges of a grid being edited (boards `edit-edges` and
+//! `edge-sides`): the library's `EdgeJumps` laid over the rows alone, clear of
+//! the header, the pinned columns and the scrollbars, counting the changed
+//! rows out of view as the grid is scrolled, and going to the nearest. The
+//! changed columns out of view to the sides are counted here too and left on
+//! the grid for the line under the rows.
 //!
 //! An element of its own so that it reads the table after the table has laid
-//! itself out in the same frame: the counts never trail a scroll.
+//! itself out in the same frame: the counts on the edges never trail a scroll
+//! (the line under the rows follows a frame later).
 //!
 //! Not here: where the changes stand (`crate::grid`'s places), the buttons
-//! and ticks (`jnana_ui::system`).
+//! and ticks (`jnana_ui::system`), the line under the rows
+//! (`crate::table_query`).
 
 use std::collections::BTreeMap;
 
@@ -19,25 +23,28 @@ use gpui_kit::{
 };
 use jnana_ui::system::{Edge, EdgeJumps};
 
-use crate::grid::{Kinds, Places, ResultsGrid, Spot, column_widths, fixed_width};
+use crate::grid::{Kinds, Places, ResultsGrid, Sides, Spot, column_widths, fixed_width};
 
 /// A data row, and the data column to select in it.
 type Target = Option<(usize, Option<usize>)>;
+
+/// Below this the line under the rows takes the short words (board
+/// `edge-sides`, "Narrow"): "Add row" and both buttons in words need it.
+const WORDS_WIDTH: f32 = 32.;
 
 /// What is out of view, and where each edge's button goes.
 struct Beyond {
     places: std::rc::Rc<Places>,
     above: Kinds,
     below: Kinds,
-    /// Changed columns, of the rows in view.
-    left: usize,
-    right: usize,
-    /// The targets above, below, left and right.
-    targets: [Target; 4],
+    sides: Sides,
+    /// The targets above and below.
+    targets: [Target; 2],
     /// Whether there are rows to scroll to, so a place to put ticks.
     scrolls: bool,
-    /// Where the buttons go, inside the grid's box: clear of what stays put.
-    over: Bounds<Pixels>,
+    /// Where the buttons go, inside the grid's box: clear of what stays put;
+    /// `None` where nothing is left of it.
+    over: Option<Bounds<Pixels>>,
 }
 
 impl Beyond {
@@ -88,12 +95,14 @@ impl Beyond {
             }
         }
         let row_target = |spot: &Spot| (spot.row, grid.first_shown(spot));
-        let targets = [
-            places.last_before(first).map(row_target),
-            places.first_from(end).map(row_target),
-            left.values().next_back().copied(),
-            right.values().next().copied(),
-        ];
+        let targets = [places.last_before(first).map(row_target), places.first_from(end).map(row_target)];
+        let sides = Sides {
+            left: left.len(),
+            right: right.len(),
+            to_left: left.values().next_back().copied(),
+            to_right: right.values().next().copied(),
+            narrow: bounds.size.width < rems(WORDS_WIDTH).to_pixels(window.rem_size()),
+        };
 
         // Over the rows alone.
         let scrolls = row_height * rows as f32 > body + slack;
@@ -104,11 +113,9 @@ impl Beyond {
         // than not at all.
         let start = if right_end - edge < rems(8.).to_pixels(window.rem_size()) { px(0.) } else { edge };
         let over = Bounds::new(point(start, header), size(right_end - start, bottom - header));
-        if over.size.width <= px(0.) || over.size.height <= px(0.) {
-            return None;
-        }
+        let over = (over.size.width > px(0.) && over.size.height > px(0.)).then_some(over);
         let (above, below) = (places.before(first), places.from(end));
-        Some(Self { places, above, below, left: left.len(), right: right.len(), targets, scrolls, over })
+        Some(Self { places, above, below, sides, targets, scrolls, over })
     }
 }
 
@@ -151,32 +158,35 @@ impl Element for Edges {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let beyond = Beyond::of(self.table.read(cx), self.header, bounds, window, cx)?;
+        let beyond = Beyond::of(self.table.read(cx), self.header, bounds, window, cx);
+        // For the line under the rows, which is drawn outside this grid: told
+        // of a change once the frame is done.
+        let sides = beyond.as_ref().map_or_else(Sides::default, |b| b.sides);
+        if self.table.read(cx).delegate().sides() != sides {
+            self.table.update(cx, |t, _| t.delegate_mut().set_sides(sides));
+            let table = self.table.clone();
+            cx.defer(move |cx| table.update(cx, |_, cx| cx.notify()));
+        }
+        let beyond = beyond?;
+        let over = beyond.over?;
         let (above, below, targets) = (beyond.above, beyond.below, beyond.targets);
         let table = self.table.clone();
         let mut jumps = EdgeJumps::new("edit-edges")
             .above(above.0, above.1, above.2)
             .below(below.0, below.1, below.2)
-            .left(beyond.left)
-            .right(beyond.right)
             .on_go(move |edge, window, cx| {
                 let target = match edge {
                     Edge::Above => targets[0],
                     Edge::Below => targets[1],
-                    Edge::Left => targets[2],
-                    Edge::Right => targets[3],
+                    // The sides are the line's under the rows.
+                    Edge::Left | Edge::Right => None,
                 };
                 let Some((row, col)) = target else { return };
-                table.update(cx, |t, cx| {
-                    // What is being typed is kept before the cell is left.
-                    t.delegate_mut().commit_edit(cx);
-                    ResultsGrid::go_to(t, row, col, window, cx);
-                });
+                table.update(cx, |t, cx| ResultsGrid::jump_to(t, row, col, window, cx));
             });
         if beyond.scrolls {
             jumps = jumps.track_of(beyond.places.track.clone());
         }
-        let over = beyond.over;
         let mut element = div().relative().w(over.size.width).h(over.size.height).child(jumps).into_any_element();
         element.layout_as_root(size(AvailableSpace::Definite(over.size.width), AvailableSpace::Definite(over.size.height)), window, cx);
         element.prepaint_at(bounds.origin + over.origin, window, cx);

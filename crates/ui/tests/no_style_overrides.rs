@@ -225,7 +225,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SavedMark::deleted", &[]),
     // Board "edit-flow".
     ("ChangeCounts::new", &["brief"]),
-    ("EdgeJumps::new", &["above", "below", "left", "right", "track", "track_of", "on_go"]),
+    ("EdgeJumps::new", &["above", "below", "track", "track_of", "on_go"]),
+    ("SideJumps::new", &["left", "right", "narrow", "on_go"]),
     ("EdgeTrack::new", &[]),
     ("WriteCard::new", &["changes", "reason", "blocked", "on_answer"]),
     // PHASE32: the edit strip and the line under it.
