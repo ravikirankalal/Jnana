@@ -367,8 +367,9 @@ fn server_silent(case: &mut Case) -> Step {
     case.server.freeze(true);
     let frozen = Instant::now();
     let silent = |t: &Value| t["state_words"].to_string().to_lowercase().contains("not answering");
-    case.wait_tab("\"Not answering\" within 40 s", Duration::from_secs(40), &terminal, silent)?;
-    while frozen.elapsed() < Duration::from_secs(50) {
+    // Three questions in a row unanswered, one every 10 s with 5 s to answer.
+    case.wait_tab("\"Not answering\" within 60 s", Duration::from_secs(60), &terminal, silent)?;
+    while frozen.elapsed() < Duration::from_secs(70) {
         let tab = case.tab(&terminal)?;
         expect(tab["link_state"] != "lost", "a silent server's sessions not closed", &tab)?;
         std::thread::sleep(Duration::from_secs(1));
@@ -401,9 +402,13 @@ fn restored_tabs(case: &mut Case) -> Step {
     let tabs = case.query_tabs()?;
     expect(tabs.len() >= 6, "the six tabs back", tabs.len())?;
     // All six ask for a session at once.
+    // Held, so that all six wait on the same connect: a run after a refusal
+    // is the person's own press and asks the server again.
+    case.server.freeze(true);
     for tab in tabs.iter().take(6) {
-        let _ = case.app()?.call("run", json!({ "query": tab, "wait_ms": 1 }), LIMIT);
+        case.call("run", json!({ "query": tab, "wait_ms": 1 }))?;
     }
+    case.server.freeze(false);
     std::thread::sleep(Duration::from_secs(5));
     expect(case.server.passwords() == 1, "one attempt at the server for all of them", case.server.passwords())?;
     case.well()

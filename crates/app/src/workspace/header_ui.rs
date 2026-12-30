@@ -32,7 +32,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, DismissEvent, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, Context, DismissEvent, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
     rems,
 };
@@ -760,7 +760,7 @@ impl Workspace {
                     .child(div().pr(rems(0.125)).child(StateMark::new(MarkKind::Uncommitted).tight()))
                     .child(bot("connection-header-txn-mark", &agent))
                     // The agent's name gives way before the time.
-                    .when_some(name, |b, name| b.child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(name)).child(div().px(rems(0.125)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                    .when_some(name, |b, name| b.child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(name)).child(div().px(rems(0.125)).text_color(theme.muted_foreground).child("\u{00B7}")))
                     .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
                 first = keyboard_button(button, activate).min_w_0().into_any_element();
             }
@@ -953,7 +953,7 @@ impl Workspace {
 /// `child` with the tooltip `tip`, for as long as it is in the state `key`:
 /// the box is named by it, so a change of state takes an open tooltip away
 /// rather than leave the old words over the new ones.
-pub(super) fn told_while(key: &str, tip: SharedString, child: impl IntoElement) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(super) fn told_while<C: IntoElement>(key: &str, tip: SharedString, child: C) -> impl IntoElement + gpui_kit::Styled + use<C> {
     div()
         .id(SharedString::from(format!("tip-{key}")))
         .test_support()

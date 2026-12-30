@@ -295,7 +295,10 @@ fn with_link(out: &mut Value, tab: &Entity<TerminalTab>, cx: &App) {
     out["connected"] = json!(link == jnana_terminal::LinkState::Open);
     out["link_state"] = json!(link_word(&link, &state));
     out["lost_since_ms"] = json!(t.lost_since().map(|s| s.elapsed().as_millis() as u64));
-    out["state_words"] = json!(t.state_words(cx));
+    // An open link through a tunnel that says nothing, as the agents' tools
+    // and the header tell it.
+    let silent = link == jnana_terminal::LinkState::Open && ConnectionRegistry::global(cx).read(cx).tunnel_silent(t.connection());
+    out["state_words"] = json!(if silent { "Not answering".to_string() } else { t.state_words(cx).to_string() });
     out["state_actions"] = json!(t.conn_actions(&state).iter().map(|a| a.label()).collect::<Vec<_>>());
     out["stopped_by_user"] = json!(t.stopped_by_user());
     // Run 12d: its registered name, as every surface shows it ("Qa32Bot"),
