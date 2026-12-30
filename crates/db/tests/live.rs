@@ -5179,7 +5179,7 @@ fn live_a_commit_answered_with_rollback_is_never_committed() {
                     let t = s.snapshot().txn.expect("open").id;
                     step("commit", s.commit(t)).await.expect_err("never committed").to_string()
                 }
-                Some(sql) => error(&one(&conn, sql, 0).await),
+                Some(sql) => error(&one(&conn, sql, 0).await).to_string(),
             };
             assert!(said.starts_with("Nothing was committed"), "{typed:?}: {said}");
             assert_eq!(committed_rows(&other, id).await, "0", "{typed:?}");
@@ -5263,7 +5263,7 @@ async fn a_procedure_that_ends_it_is_never_told_how(engine: Engine) {
     for name in ["jnana_rb", "jnana_cm", "jnana_no"] {
         script(&conn, "INSERT INTO jnana_inside VALUES (1)", 0).await;
         let open = conn.snapshot().txn.expect("the insert waits for Commit").id;
-        let mut events = conn.events();
+        let mut events = conn.sessions().remove(0).events();
         let got = script(&conn, &call(name), 10).await;
         let seen = typed(&drain(&mut events));
         assert!(
