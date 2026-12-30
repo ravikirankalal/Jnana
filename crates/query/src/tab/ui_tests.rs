@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use jnana_db::Engine;
 use jnana_scripts::{DiskChange, SaveNewMode, SaveState, Scripts};
 use uuid::Uuid;
