@@ -511,7 +511,7 @@ async fn watch_link(weak: Weak<crate::UserSession>) {
         if link != Link::Connected || user.actor.snapshot().running.is_some() {
             continue;
         }
-        let tunnel_gone = !user.shared.transport_alive();
+        let tunnel_gone = user.tunnel_closed();
         if tunnel_gone || user.backend().peer_closed() == Some(true) {
             let epoch = user.actor.snapshot().epoch;
             // Applied only if the session is still idle (checked under the

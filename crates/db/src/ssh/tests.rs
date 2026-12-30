@@ -2132,19 +2132,29 @@ struct Path {
     made: Arc<AtomicUsize>,
     /// Connections numbered below this carry nothing.
     stopped: Arc<AtomicUsize>,
+    /// What carries each connection, both ways, in their order.
+    carrying: Arc<parking_lot::Mutex<Vec<[tokio::task::AbortHandle; 2]>>>,
+}
+
+impl Path {
+    /// Closes connection `number`, at both ends.
+    fn cut(&self, number: usize) {
+        self.carrying.lock()[number].iter().for_each(|way| way.abort());
+    }
 }
 
 async fn path_to(server: u16) -> Path {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let path = Path { port: listener.local_addr().unwrap().port(), made: Arc::default(), stopped: Arc::default() };
-    let (made, stopped) = (path.made.clone(), path.stopped.clone());
+    let path = Path { port: listener.local_addr().unwrap().port(), made: Arc::default(), stopped: Arc::default(), carrying: Arc::default() };
+    let (made, stopped, carrying) = (path.made.clone(), path.stopped.clone(), path.carrying.clone());
     tokio::spawn(async move {
         while let Ok((near, _)) = listener.accept().await {
             let number = made.fetch_add(1, Ordering::SeqCst);
             let far = tokio::net::TcpStream::connect(("127.0.0.1", server)).await.unwrap();
             let ((from_near, to_near), (from_far, to_far)) = (near.into_split(), far.into_split());
-            tokio::spawn(carry(from_near, to_far, number, stopped.clone()));
-            tokio::spawn(carry(from_far, to_near, number, stopped.clone()));
+            let out = tokio::spawn(carry(from_near, to_far, number, stopped.clone()));
+            let back = tokio::spawn(carry(from_far, to_near, number, stopped.clone()));
+            carrying.lock().push([out.abort_handle(), back.abort_handle()]);
         }
     });
     path
@@ -2202,6 +2212,103 @@ fn a_tunnel_that_stops_answering_keeps_its_sessions_while_another_takes_the_new_
         assert!(tokio::time::timeout(Duration::from_millis(500), old.read(&mut byte)).await.is_err());
         path.stopped.store(0, Ordering::SeqCst);
         assert_eq!(echoed(&mut old).await, Some(b'x'));
+    });
+}
+
+/// Each session is lost with its own tunnel only. Against the local Postgres:
+/// `JNANA_LIVE_TESTS=1`.
+#[test]
+fn a_session_is_lost_with_the_tunnel_it_goes_by_and_no_other() {
+    if !std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1") {
+        eprintln!("skipped: set JNANA_LIVE_TESTS=1 to run live database tests");
+        return;
+    }
+    run(async {
+        let path = path_to(ssh_server(TestServer::default()).await).await;
+        let mut p = crate::ConnectionProfile::new(crate::Engine::Postgres);
+        (p.host, p.port, p.database) = ("127.0.0.1".into(), 5432, "shop".into());
+        (p.user, p.password) = ("postgres".into(), "jnana".into());
+        p.ssh = Some(tunnel(path.port, SshAuth::Password, "pw"));
+        let id = p.id;
+        let connecting = crate::Connection::connect_staged(p, crate::ActivityLog::default(), |_, _| {});
+        let conn = saying_once(id, connecting).await.ok().expect("connected");
+        let first = conn.sessions()[0].clone();
+        let (_run, done) = first.start_script("BEGIN", 10, crate::RunRequest::default());
+        let _ = done.await.expect("ran");
+        assert!(first.snapshot().txn.is_some());
+
+        // The first tunnel says nothing: a second one takes the new session.
+        path.stopped.store(path.made.load(Ordering::SeqCst), Ordering::SeqCst);
+        let second = conn.open_session().await.ok().expect("beside it");
+        path.stopped.store(0, Ordering::SeqCst);
+        let lost = async |session: &crate::UserSession| {
+            let wait = async {
+                while session.snapshot().link != crate::Link::Lost {
+                    conn.lose_with_tunnel();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait).await.expect("lost");
+        };
+
+        path.cut(1);
+        lost(&second).await;
+        assert_eq!(first.snapshot().link, crate::Link::Connected);
+        assert!(first.snapshot().txn.is_some(), "its change is still open");
+
+        path.cut(0);
+        lost(&first).await;
+        assert!(matches!(first.snapshot().ended, Some(crate::SessionEnd::TunnelClosed)));
+        conn.close().await;
+    });
+}
+
+/// A password typed to be kept when the connection opened is what it
+/// reconnects with after a real close. Against the local Postgres:
+/// `JNANA_LIVE_TESTS=1`.
+#[test]
+fn a_kept_password_reconnects_without_asking() {
+    if !std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1") {
+        eprintln!("skipped: set JNANA_LIVE_TESTS=1 to run live database tests");
+        return;
+    }
+    run(async {
+        let server = TestServer::default();
+        let sent = server.passwords.clone();
+        let path = path_to(ssh_server(server).await).await;
+        let mut p = crate::ConnectionProfile::new(crate::Engine::Postgres);
+        (p.host, p.port, p.database) = ("127.0.0.1".into(), 5432, "shop".into());
+        (p.user, p.password) = ("postgres".into(), "jnana".into());
+        p.ssh = Some(tunnel(path.port, SshAuth::Password, ""));
+        let id = p.id;
+        let connecting = by_person(crate::Connection::connect_staged(p, crate::ActivityLog::default(), |_, _| {}));
+        let answers = async {
+            loop {
+                answering(id, |question| match question {
+                    SshQuestion::NewServer { .. } => SshAnswer::Once,
+                    _ => SshAnswer::Keep(vec![SshSecret::new("pw")]),
+                })
+                .await;
+            }
+        };
+        let conn = tokio::select! {
+            conn = connecting => conn.ok().expect("connected"),
+            _ = answers => unreachable!(),
+        };
+        let session = conn.sessions()[0].clone();
+        path.cut(0);
+        let lost = async {
+            while session.snapshot().link != crate::Link::Lost {
+                conn.lose_with_tunnel();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), lost).await.expect("lost");
+        // Nobody to ask: a question would end it as waiting.
+        conn.reconnect_lost().await.expect("reconnected");
+        assert_eq!(session.snapshot().link, crate::Link::Connected);
+        assert_eq!(sent.load(Ordering::SeqCst), 2);
+        conn.close().await;
     });
 }
 

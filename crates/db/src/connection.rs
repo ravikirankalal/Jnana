@@ -274,10 +274,26 @@ impl Shared {
                 return Ok(());
             }
         }
-        let t = connect::establish_transport(&self.profile, progress)
+        // The profile is as it was when the connection opened: a secret kept
+        // since (typed at that sign-in, or a later one) goes into it.
+        let kept = self.transport.read().tunnel.as_ref().map(|t| t.kept.clone()).unwrap_or_default();
+        let mut profile = self.profile.clone();
+        if let Some(ssh) = profile.ssh.as_mut() {
+            kept.iter().for_each(|worked| {
+                crate::ssh::keep_ssh_secret(ssh, worked);
+            });
+        }
+        let mut t = connect::establish_transport(&profile, progress)
             .await
             .inspect_err(|e| *self.transport_failure.lock() = Some(e.to_string()))?;
         *self.transport_failure.lock() = None;
+        if let Some(tunnel) = t.tunnel.as_mut() {
+            for worked in kept {
+                if !tunnel.kept.iter().any(|newer| newer.hop == worked.hop) {
+                    tunnel.kept.push(worked);
+                }
+            }
+        }
         let old = std::mem::replace(&mut *self.transport.write(), t);
         // Nobody else's session is closed for a new one.
         if let Some(tunnel) = old.tunnel {
@@ -688,6 +704,7 @@ impl Connection {
             profile: profile.clone(),
         });
         let s1 = UserSession::new(SessionId::FIRST, shared.clone(), backend, info.clone(), Some(dial.reach));
+        s1.goes_by(dial.way.clone());
         let _ = owner.set(Arc::downgrade(&shared));
         shared.registry.write().push(Arc::downgrade(&s1));
         shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
@@ -968,6 +985,7 @@ impl Connection {
                 OpenSessionError::Connect(e)
             })?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
+        user.goes_by(dial.way.clone());
         // Bounded: this open holds the open lock.
         if let Err(e) = first_reads(&user).await {
             log::warn!("open session {id}: {}", e.hint);
@@ -1013,19 +1031,31 @@ impl Connection {
         self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
     }
 
-    /// Whether the connection's SSH tunnel says nothing just now. Nothing is
-    /// closed for it ([`Self::close_silent_tunnel`] is the person's).
+    /// Every session, the pool's and the terminals'.
+    fn everyone(&self) -> Vec<Arc<UserSession>> {
+        self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect()
+    }
+
+    /// The tunnels the connection goes by now: the newest, and any older one
+    /// that still carries a session.
+    fn ways(&self) -> Vec<crate::ssh::TunnelWay> {
+        let newest = self.shared.transport.read().tunnel.as_ref().map(|t| t.way());
+        newest.into_iter().chain(self.everyone().iter().filter_map(|s| s.way())).collect()
+    }
+
+    /// Whether an SSH tunnel of the connection says nothing just now. Nothing
+    /// is closed for it ([`Self::close_silent_tunnel`] is the person's).
     pub fn tunnel_silent(&self) -> bool {
-        self.shared.transport.read().tunnel.as_ref().is_some_and(|t| t.is_silent())
+        self.ways().iter().any(|w| w.is_silent())
     }
 
     /// The person's Reconnect of a silent tunnel: it is closed, with what
     /// went through it; [`Self::reconnect_lost`] then opens another.
     pub fn close_silent_tunnel(&self) {
-        if let Some(tunnel) = self.shared.transport.read().tunnel.as_ref()
-            && tunnel.is_silent()
-        {
-            tunnel.close();
+        for way in self.ways() {
+            if way.is_silent() {
+                way.close();
+            }
         }
     }
 
@@ -1034,28 +1064,22 @@ impl Connection {
         self.shared.transport.read().tunnel.as_ref().is_some_and(|t| !t.is_alive())
     }
 
-    /// Where the tunnel has closed, every idle session on it is lost: said
-    /// at once, not when one is next used.
+    /// Every idle session on a tunnel that has closed is lost: said at once,
+    /// not when one is next used. Those on another tunnel are left alone.
     pub fn lose_with_tunnel(&self) {
-        if !self.tunnel_closed() {
-            return;
-        }
         // Called from the window's thread.
         let _runtime = crate::runtime().enter();
-        let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
-        all.iter().for_each(|s| s.lost_with_tunnel());
+        self.everyone().iter().for_each(|s| s.lost_with_tunnel());
     }
 
     /// Reconnects every lost session, terminals' included (the status bar's
     /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
         let mut first_err = None;
-        let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
-        // A tunnel that is gone and that no session has noticed yet: they are
-        // all lost, so that Reconnect has what to do.
-        if !self.shared.transport_alive() {
-            all.iter().for_each(|s| s.lost_with_tunnel());
-        }
+        let all = self.everyone();
+        // A tunnel that is gone and that a session on it hasn't noticed yet:
+        // it is lost, so that Reconnect has what to do.
+        all.iter().for_each(|s| s.lost_with_tunnel());
         for s in all {
             if matches!(s.snapshot().link, Link::Lost) {
                 if let Err(e) = s.reconnect_staged(|_, _| {}).await {

@@ -108,6 +108,7 @@ impl Connection {
         // Bounded by its own sign-in timeout.
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new_for(id, self.shared.clone(), backend, info.clone(), Some(dial.reach), agent, display);
+        user.goes_by(dial.way.clone());
         stage("reading the current schema");
         // A session that doesn't answer its first query is not kept.
         let read = bounded("the current schema", STEP_WAIT, user.refresh_current_schema()).await;

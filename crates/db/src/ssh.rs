@@ -82,11 +82,14 @@ pub(crate) struct Reached {
     yes: AtomicBool,
     said: tokio::sync::Notify,
     pub(crate) queued: tokio::sync::watch::Sender<Option<String>>,
+    /// The secrets the person said to keep that signed in here.
+    kept: Mutex<Vec<SshWorked>>,
 }
 
 impl Default for Reached {
     fn default() -> Self {
-        Self { yes: Default::default(), said: Default::default(), queued: tokio::sync::watch::channel(None).0 }
+        let queued = tokio::sync::watch::channel(None).0;
+        Self { yes: Default::default(), said: Default::default(), queued, kept: Default::default() }
     }
 }
 
@@ -290,6 +293,9 @@ pub(crate) struct Tunnel {
     open: Arc<tokio::sync::watch::Sender<()>>,
     state: Arc<TunnelState>,
     watching_last: tokio::task::JoinHandle<()>,
+    /// What was typed to be kept and signed this tunnel in: the connection
+    /// reconnects with it, since the profile it was opened with has it not.
+    pub(crate) kept: Vec<SshWorked>,
 }
 
 /// What watching an open tunnel's last hop has found.
@@ -299,6 +305,39 @@ struct TunnelState {
     dead: AtomicBool,
     /// It says nothing. Only shown: nothing is closed for it.
     silent: AtomicBool,
+}
+
+/// The tunnel a session goes by: the newest of its connection, or an older
+/// one kept for those on it. It keeps nothing of the tunnel open.
+#[derive(Clone)]
+pub(crate) struct TunnelWay {
+    state: Arc<TunnelState>,
+    last: std::sync::Weak<Handle<Client>>,
+    open: std::sync::Weak<tokio::sync::watch::Sender<()>>,
+    forwarding: tokio::task::AbortHandle,
+}
+
+impl TunnelWay {
+    /// The tunnel has closed, or is gone.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.state.dead.load(Ordering::SeqCst) || self.last.upgrade().is_none_or(|h| h.is_closed())
+    }
+
+    /// Whether the far end has said nothing for a while.
+    pub(crate) fn is_silent(&self) -> bool {
+        !self.is_closed() && self.state.silent.load(Ordering::SeqCst)
+    }
+
+    /// The person's Reconnect of a tunnel that says nothing: it is closed.
+    pub(crate) fn close(&self) {
+        let Some(open) = self.open.upgrade() else { return };
+        close_tunnel(&self.state, &open, &self.forwarding);
+        if let Some(last) = self.last.upgrade() {
+            crate::runtime().spawn(async move {
+                let _ = tokio::time::timeout(PROBE_TIMEOUT, last.disconnect(russh::Disconnect::ByApplication, "", "en")).await;
+            });
+        }
+    }
 }
 
 /// How often an open tunnel's last hop is asked whether it is there, how long
@@ -456,17 +495,18 @@ impl Tunnel {
     }
 
     /// Whether the far end has said nothing for a while.
+    #[cfg(test)]
     pub(crate) fn is_silent(&self) -> bool {
         self.state.silent.load(Ordering::SeqCst)
     }
 
-    /// The person's Reconnect of a tunnel that says nothing: it is closed.
-    pub(crate) fn close(&self) {
-        close_tunnel(&self.state, &self.open, &self.task.abort_handle());
-        if let Some(last) = self.handles.last().cloned() {
-            crate::runtime().spawn(async move {
-                let _ = tokio::time::timeout(PROBE_TIMEOUT, last.disconnect(russh::Disconnect::ByApplication, "", "en")).await;
-            });
+    /// What a session opened through this tunnel holds of it.
+    pub(crate) fn way(&self) -> TunnelWay {
+        TunnelWay {
+            state: self.state.clone(),
+            last: self.handles.last().map(Arc::downgrade).unwrap_or_default(),
+            open: Arc::downgrade(&self.open),
+            forwarding: self.task.abort_handle(),
         }
     }
 
@@ -1037,6 +1077,7 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
                     && accepted
                     && let Some(worked) = worked_of(&hop)
                 {
+                    env.reached.kept.lock().push(worked.clone());
                     ask::worked(worked);
                 }
                 return outcome.map(|(handle, new, arrived)| (handle, new.or_else(|| remembered.then(String::new)), arrived));
@@ -1348,7 +1389,8 @@ async fn open_in(
     let (open, state): (Arc<_>, Arc<TunnelState>) = (Arc::new(open), Arc::default());
     let every = env.ask_every.unwrap_or(ASK_EVERY);
     let watching_last = tokio::spawn(watch_last_hop(probed, arrived, every, state.clone(), open.clone(), task.abort_handle()));
-    Ok(Tunnel { local, handles, task, from: ssh.host.clone(), carried, open, state, watching_last })
+    let kept = std::mem::take(&mut *env.reached.kept.lock());
+    Ok(Tunnel { local, handles, task, from: ssh.host.clone(), carried, open, state, watching_last, kept })
 }
 
 /// Tries every hop of `ssh` in turn and reports each, stopping at the first

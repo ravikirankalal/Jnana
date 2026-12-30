@@ -426,11 +426,14 @@ pub(crate) struct Dial {
     pub resolved: ConnectionProfile,
     pub endpoint: Endpoint,
     pub reach: Duration,
+    /// The tunnel what is opened here goes by.
+    pub way: Option<super::ssh::TunnelWay>,
 }
 
 impl Transport {
     pub(crate) fn dial(&self) -> Dial {
-        Dial { resolved: self.resolved.clone(), endpoint: self.endpoint.clone(), reach: self.reach }
+        let way = self.tunnel.as_ref().map(|t| t.way());
+        Dial { resolved: self.resolved.clone(), endpoint: self.endpoint.clone(), reach: self.reach, way }
     }
 
     /// Whether the transport still carries sessions (a direct connection

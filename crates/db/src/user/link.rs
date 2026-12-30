@@ -195,7 +195,7 @@ impl UserSession {
                 // user turned it off), before any statement runs on it.
                 output_on = crate::as_own(OwnKind::RestoreSettings, self.enable_tab_output_on(&backend)).await;
             }
-            Ok::<_, ConnectError>((backend, info, t.reach, output_on))
+            Ok::<_, ConnectError>((backend, info, (t.reach, t.way), output_on))
         })
         .await
         .unwrap_or_else(|_| {
@@ -203,7 +203,7 @@ impl UserSession {
             self.tracer.record(Origin::Internal, &label, started, Err(e.to_string()));
             Err(e)
         });
-        let (backend, info, reach, output_on) = match opened {
+        let (backend, info, (reach, way), output_on) = match opened {
             Ok(v) => v,
             Err(e) => {
                 self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), by: e.by, announce });
@@ -220,6 +220,7 @@ impl UserSession {
         // The swap and the new epoch go together (see `Session::apply_with`).
         self.actor.apply_with(session::Input::Reconnected { latency: Some(reach) }, || {
             old = Some(std::mem::replace(&mut *self.backend.write(), Arc::new(backend)));
+            self.goes_by(way);
         });
         let old = old.expect("swapped");
         // What the old session left unanswered says nothing of this one.

@@ -94,6 +94,8 @@ pub struct UserSession {
     pub(crate) shared: Arc<Shared>,
     pub(crate) actor: Arc<session::Session>,
     backend: parking_lot::RwLock<Arc<SessionBackend>>,
+    /// The SSH tunnel the backend goes through, if it goes through one.
+    way: parking_lot::RwLock<Option<crate::ssh::TunnelWay>>,
     /// Held for a whole run, and by commit, rollback, grid edits, schema
     /// switches, replays and the automatic ROLLBACK: nothing slips between a
     /// run's statements.
@@ -278,6 +280,7 @@ impl UserSession {
             shared,
             actor,
             backend: parking_lot::RwLock::new(Arc::new(backend)),
+            way: Default::default(),
             run_lock: tokio::sync::Mutex::new(()),
             edits: Default::default(),
             info: parking_lot::RwLock::new(info),
@@ -1407,7 +1410,7 @@ impl UserSession {
                 // Why, as far as it is known: said before the loss is.
                 let end = if gave_up {
                     if timer_fired.load(Ordering::SeqCst) { session::SessionEnd::TimeLimit } else { cancelled_end(stop.as_ref()) }
-                } else if !self.shared.transport_alive() {
+                } else if self.tunnel_closed() {
                     session::SessionEnd::TunnelClosed
                 } else {
                     self.driver_cut().unwrap_or_else(|| session::SessionEnd::told_by_server(engine, &e))
@@ -1577,10 +1580,25 @@ impl UserSession {
         self.backend().cut_why().map(|why| session::SessionEnd::SetAside(Some(why)))
     }
 
-    /// The connection's SSH tunnel is gone: an idle session on it is lost.
-    /// One running a statement hears from that statement.
+    /// Set where the backend is opened or replaced.
+    pub(crate) fn goes_by(&self, way: Option<crate::ssh::TunnelWay>) {
+        *self.way.write() = way;
+    }
+
+    pub(crate) fn way(&self) -> Option<crate::ssh::TunnelWay> {
+        self.way.read().clone()
+    }
+
+    /// Whether the tunnel this session goes by has closed. Another tunnel of
+    /// the connection closing says nothing of it.
+    pub(crate) fn tunnel_closed(&self) -> bool {
+        self.way.read().as_ref().is_some_and(|w| w.is_closed())
+    }
+
+    /// The session's SSH tunnel is gone: an idle session on it is lost. One
+    /// running a statement hears from that statement.
     pub(crate) fn lost_with_tunnel(&self) {
-        if self.actor.usable() && self.snapshot().running.is_none() {
+        if self.tunnel_closed() && self.actor.usable() && self.snapshot().running.is_none() {
             self.set_aside(String::new(), session::SessionEnd::TunnelClosed);
         }
     }
@@ -1590,7 +1608,7 @@ impl UserSession {
     /// told of the loss, and of its transaction, with nothing sent.
     fn notice_cut(&self) {
         if self.actor.usable() && self.backend().is_cut() {
-            let end = if !self.shared.transport_alive() {
+            let end = if self.tunnel_closed() {
                 session::SessionEnd::TunnelClosed
             } else {
                 self.driver_cut().unwrap_or(session::SessionEnd::Unknown)
