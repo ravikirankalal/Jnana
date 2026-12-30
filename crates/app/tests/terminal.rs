@@ -32,6 +32,7 @@ fn an_agent_never_presses_for_a_refused_tunnel(cx: &mut TestAppContext) {
     use gpui_kit::component::WindowExt as _;
     let ui = boot(cx);
     ui.settle_connection(cx);
+    cx.update(|cx| jnana::agents::hold_for_test("QaBot", profile().id, cx));
     let mut tunnelled = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
     tunnelled.name = "tunnelled".into();
     tunnelled.password_source = jnana_db::PasswordSource::AskEachTime;

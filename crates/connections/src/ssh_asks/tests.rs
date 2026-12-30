@@ -171,7 +171,10 @@ fn a_refused_tunnel_is_not_the_databases_password(cx: &mut TestAppContext) {
         cx.update(|cx| {
             crate::ConnectionRegistry::global(cx).update(cx, |c, cx| {
                 c.fail_for_test(id, error, std::time::SystemTime::now(), cx);
-                let by = if error.starts_with("bastion") { jnana_db::Speaker::Ssh } else { jnana_db::Speaker::Server };
+                // Without a tunnel only the database's server speaks, whatever
+                // its words are.
+                let tunnel = id == ids[0] && error.starts_with("bastion");
+                let by = if tunnel { jnana_db::Speaker::Ssh } else { jnana_db::Speaker::Server };
                 c.set_failed_by_for_test(id, by, cx);
             });
             crate::password_prompt::refused_by_tunnel(id, cx)

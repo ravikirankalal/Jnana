@@ -1331,7 +1331,8 @@ mod tests {
     /// A long name narrows before the type beside it is cut.
     #[gpui_kit::test]
     fn a_long_name_gives_way_to_the_type(cx: &mut TestAppContext) {
-        let window = harness::mount_sized(cx, 420., 300., |_, _| {
+        // Room for the name's least and the type in a wide fallback font too.
+        let window = harness::mount_sized(cx, 480., 300., |_, _| {
             let headings = vec![("Name", DraftWidth::Word), ("Type", DraftWidth::Word), ("Comment", DraftWidth::Rest)];
             let rows = vec![DraftRow::new(vec![
                 DraftCell::name("customer_reference_number_of_the_shipping_address"),
