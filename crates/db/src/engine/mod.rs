@@ -402,37 +402,58 @@ pub(crate) async fn open_control(
     ep: &crate::connect::Endpoint,
 ) -> anyhow::Result<crate::control::ControlConn> {
     use crate::control::ControlConn;
-    signed_in(p, async {
-        Ok(match engine {
+    let (p, ep) = (p.clone(), ep.clone());
+    signed_in(&p.clone(), Box::pin(async move {
+        let (p, ep) = (&p, &ep);
+        Ok::<_, anyhow::Error>(match engine {
             Engine::Postgres => ControlConn::Postgres(postgres::driver::PgSession::connect_plain(p, ep).await?),
             Engine::MySql => ControlConn::MySql(mysql::driver::MySession::connect_plain(p, ep).await?),
             Engine::Oracle => ControlConn::Oracle(oracle::driver::OraSession::open(p, ep).await?),
         })
-    })
+    }))
     .await
 }
 
 /// `open`, unless the server already refused this password: then its words
-/// again, with nothing sent ([`crate::refused`]).
-async fn signed_in<T>(p: &ConnectionProfile, open: impl std::future::Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+/// again, with nothing sent ([`crate::refused`]). `open` owns what it needs,
+/// so that it can outlive its caller and still be heard.
+async fn signed_in<T: Send + 'static>(p: &ConnectionProfile, open: BoxFuture<'static, anyhow::Result<T>>) -> anyhow::Result<T> {
     let ssh = p.ssh.as_ref().map(|s| s.host.as_str()).unwrap_or_default();
-    // By user and server: the account is what a server locks.
-    let to = format!("{:?} {}@{}:{} via {ssh}", p.engine, p.user, p.host, p.port);
+    // Where an account is one: an Oracle service has users of its own, the
+    // other engines' accounts serve the whole server.
+    let service = match p.engine {
+        Engine::Oracle => p.database.as_str(),
+        Engine::Postgres | Engine::MySql => "",
+    };
+    let to = format!("{:?} {}@{}:{}/{service} via {ssh}", p.engine, p.user, p.host, p.port);
     let sent = crate::refused::Sent::new(to, (), &p.password);
-    if let Some(words) = sent.refused_before() {
-        anyhow::bail!(words);
-    }
-    let opened = open.await;
-    match &opened {
-        Ok(_) => sent.accepted(),
-        Err(e) => {
-            let said = format!("{e:#}");
-            if crate::connect::classify(p, &said).kind == crate::ConnectErrorKind::AuthFailed {
-                sent.refused(&said);
+    let (engine, told) = (p.engine, sent.clone());
+    let attempt = Box::pin(async move {
+        let opened = open.await;
+        match &opened {
+            Ok(_) => told.accepted(),
+            Err(e) => {
+                let said = format!("{e:#}");
+                if wrong_password(engine, &said) {
+                    told.refused(&said);
+                }
             }
         }
+        opened
+    });
+    crate::refused::sign_in(&sent, attempt).await.unwrap_or_else(|held| Err(anyhow::anyhow!(held)))
+}
+
+/// Whether the server said the password (or the user) is wrong. A failure
+/// that says nothing about it (`pg_hba.conf`, a host that isn't allowed, a
+/// locked or expired account, a sign-in cut off with no reason) is not.
+fn wrong_password(engine: Engine, said: &str) -> bool {
+    match engine {
+        Engine::Postgres => said.contains("28P01"),
+        Engine::MySql => said.contains("ERROR 1045"),
+        // The driver's words for a MARKER with no error behind it.
+        Engine::Oracle => said.contains("ORA-01017") && !said.contains("MARKER"),
     }
-    opened
 }
 
 /// Opens one user session (sign in and the server's info; no setup).
@@ -442,13 +463,15 @@ pub(crate) async fn open_session(
     tracer: &crate::Tracer,
 ) -> anyhow::Result<(crate::SessionBackend, ServerInfo)> {
     use crate::SessionBackend;
-    signed_in(profile, async {
-        match profile.engine {
-            Engine::Postgres => postgres::driver::PgSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Postgres(b), i)),
-            Engine::MySql => mysql::driver::MySession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::MySql(b), i)),
-            Engine::Oracle => oracle::driver::OraSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Oracle(b), i)),
+    let (p, ep, tracer) = (profile.clone(), ep.clone(), tracer.clone());
+    signed_in(profile, Box::pin(async move {
+        let (p, ep, tracer) = (&p, &ep, &tracer);
+        match p.engine {
+            Engine::Postgres => postgres::driver::PgSession::connect(p, ep, tracer).await.map(|(b, i)| (SessionBackend::Postgres(b), i)),
+            Engine::MySql => mysql::driver::MySession::connect(p, ep, tracer).await.map(|(b, i)| (SessionBackend::MySql(b), i)),
+            Engine::Oracle => oracle::driver::OraSession::connect(p, ep, tracer).await.map(|(b, i)| (SessionBackend::Oracle(b), i)),
         }
-    })
+    }))
     .await
 }
 
@@ -459,8 +482,10 @@ pub(crate) async fn open_meta(
     info: &ServerInfo,
 ) -> anyhow::Result<crate::meta::MetaBackend> {
     use crate::meta::MetaBackend;
-    signed_in(p, async {
-        Ok(match p.engine {
+    let (p, ep, info) = (p.clone(), ep.clone(), info.clone());
+    signed_in(&p.clone(), Box::pin(async move {
+        let (p, ep) = (&p, &ep);
+        Ok::<_, anyhow::Error>(match p.engine {
             Engine::Postgres => MetaBackend::Postgres(postgres::catalog::PgMeta::new(postgres::driver::PgSession::connect_plain(p, ep).await?)),
             Engine::MySql => MetaBackend::MySql(mysql::catalog::MyMeta::new(mysql::driver::MySession::connect_plain(p, ep).await?)),
             Engine::Oracle => MetaBackend::Oracle(oracle::catalog::OraMeta::new(
@@ -469,7 +494,7 @@ pub(crate) async fn open_meta(
                 &info.version,
             )),
         })
-    })
+    }))
     .await
 }
 

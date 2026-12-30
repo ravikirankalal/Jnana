@@ -95,6 +95,30 @@ async fn offer_file(handle: &mut Handle<Client>, user: &str, path: &std::path::P
     Ok(handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, hash)).await?.into())
 }
 
+/// How long an agent has to list what it holds.
+#[cfg(unix)]
+const LISTING: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The fingerprints of the keys the hop's agents hold now.
+#[cfg(unix)]
+pub(super) async fn held(hop: &Hop) -> Vec<String> {
+    use russh::keys::agent::client::AgentClient;
+
+    let mut held = Vec::new();
+    for socket in &hop.agents {
+        let listed = async { AgentClient::connect_uds(socket).await.ok()?.request_identities().await.ok() };
+        if let Ok(Some(identities)) = tokio::time::timeout(LISTING, listed).await {
+            held.extend(identities.iter().map(|id| id.public_key().fingerprint(russh::keys::ssh_key::HashAlg::Sha256).to_string()));
+        }
+    }
+    held
+}
+
+#[cfg(not(unix))]
+pub(super) async fn held(_: &Hop) -> Vec<String> {
+    Vec::new()
+}
+
 /// With the outcome, what was offered ([`offered`]).
 #[cfg(unix)]
 pub(super) async fn offer(handle: &mut Handle<Client>, hop: &Hop, waiting: &AtomicBool) -> Result<(Step, &'static str), String> {

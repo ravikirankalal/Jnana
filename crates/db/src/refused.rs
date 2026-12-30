@@ -4,19 +4,31 @@
 //! secret is another one and goes at once; [`send_again`] is the person's own
 //! Try again. Only hashes of the secrets are kept, in memory.
 //!
-//! Not here: telling a refusal from another failure (`connect::classify`,
+//! A sign-in also lives through its caller's time limit, since servers that
+//! hold back a refusal would otherwise never be heard ([`sign_in`]).
+//!
+//! Not here: telling a wrong secret from another failure (`engine`,
 //! `ssh::reason`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::hash::{BuildHasher, Hash, RandomState};
+use std::pin::Pin;
 use std::sync::LazyLock;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
+use futures::future::BoxFuture;
 use parking_lot::Mutex;
+use tokio::sync::watch;
 
 use crate::ConnectionProfile;
 
 /// What is added to a refusal's words when it is given again without a try.
 const HELD: &str = "Jnana hasn’t sent it again: change it, or press Try again.";
+
+/// How long a sign-in its caller gave up on is still waited for.
+const FINISH: Duration = Duration::from_secs(60);
 
 struct Refusal {
     /// The secret's own hash, which [`send_again`] goes by.
@@ -24,36 +36,123 @@ struct Refusal {
     words: String,
 }
 
+/// Where it was sent and what was sent.
+type Key = (String, u64);
+
+#[derive(Default)]
+struct Memory {
+    refused: HashMap<Key, Refusal>,
+    /// Taken at least once since it was last refused.
+    proven: HashSet<Key>,
+    /// Being tried for the first time; closed when that try ends.
+    trying: HashMap<Key, watch::Receiver<()>>,
+}
+
 static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-/// By where it was sent and what was sent.
-static REFUSED: LazyLock<Mutex<HashMap<(String, u64), Refusal>>> = LazyLock::new(Default::default);
+static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(Default::default);
 
 /// One sign-in about to be sent.
+#[derive(Clone)]
 pub(crate) struct Sent {
-    to: String,
-    sent: u64,
+    key: Key,
     secret: u64,
 }
 
 impl Sent {
-    /// `how`: what goes besides the secret (the way of signing in, a key).
+    /// `how`: what goes besides the secret (the way of signing in, keys).
     pub(crate) fn new(to: String, how: impl Hash, secret: &str) -> Self {
-        Self { to, sent: HASHER.hash_one((how, secret)), secret: HASHER.hash_one(secret) }
+        Self { key: (to, HASHER.hash_one((how, secret))), secret: HASHER.hash_one(secret) }
     }
 
     /// The words it was refused with, when it was.
     pub(crate) fn refused_before(&self) -> Option<String> {
-        REFUSED.lock().get(&(self.to.clone(), self.sent)).map(|r| format!("{}\n{HELD}", r.words))
+        MEMORY.lock().refused.get(&self.key).map(|r| format!("{}\n{HELD}", r.words))
     }
 
     pub(crate) fn refused(&self, words: &str) {
-        REFUSED.lock().insert((self.to.clone(), self.sent), Refusal { secret: self.secret, words: words.to_string() });
+        let mut memory = MEMORY.lock();
+        memory.proven.remove(&self.key);
+        memory.refused.insert(self.key.clone(), Refusal { secret: self.secret, words: words.to_string() });
     }
 
-    /// Signed in there: what was refused before is history.
+    /// This one signs in there. What was refused of others stays refused.
     pub(crate) fn accepted(&self) {
-        REFUSED.lock().retain(|(to, _), _| *to != self.to);
+        let mut memory = MEMORY.lock();
+        memory.refused.remove(&self.key);
+        memory.proven.insert(self.key.clone());
     }
+}
+
+/// The one sign-in under way with a secret not yet proven.
+struct Turn {
+    key: Key,
+    _ends: watch::Sender<()>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        MEMORY.lock().trying.remove(&self.key);
+    }
+}
+
+/// A sign-in that goes on by itself when its caller stops waiting.
+struct Attempt<R: Send + 'static> {
+    under_way: Option<(BoxFuture<'static, R>, Option<Turn>)>,
+}
+
+impl<R: Send + 'static> Future for Attempt<R> {
+    type Output = R;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
+        let (attempt, _) = self.under_way.as_mut().expect("polled after it ended");
+        let answer = attempt.as_mut().poll(cx);
+        if answer.is_ready() {
+            self.under_way = None;
+        }
+        answer
+    }
+}
+
+impl<R: Send + 'static> Drop for Attempt<R> {
+    fn drop(&mut self) {
+        if let Some((attempt, turn)) = self.under_way.take() {
+            crate::runtime().spawn(async move {
+                let _turn = turn;
+                // What it signs in to is dropped with its answer.
+                let _ = tokio::time::timeout(FINISH, attempt).await;
+            });
+        }
+    }
+}
+
+/// Runs `attempt`, which notes what the server said ([`Sent::refused`],
+/// [`Sent::accepted`]), unless what it would send was refused: then those
+/// words, with nothing sent. A secret not yet proven is tried by one caller
+/// at a time, the others waiting for its answer. A caller that drops this
+/// leaves the sign-in running, so that a late refusal is still heard.
+pub(crate) async fn sign_in<R: Send + 'static>(sent: &Sent, attempt: BoxFuture<'static, R>) -> Result<R, String> {
+    let turn = loop {
+        if let Some(words) = sent.refused_before() {
+            return Err(words);
+        }
+        let mut under_way = {
+            let mut memory = MEMORY.lock();
+            if memory.proven.contains(&sent.key) {
+                break None;
+            }
+            match memory.trying.get(&sent.key) {
+                Some(other) => other.clone(),
+                None => {
+                    let (ends, ended) = watch::channel(());
+                    memory.trying.insert(sent.key.clone(), ended);
+                    break Some(Turn { key: sent.key.clone(), _ends: ends });
+                }
+            }
+        };
+        // Nothing is ever sent on it: it ends by closing.
+        let _ = under_way.changed().await;
+    };
+    Ok(Attempt { under_way: Some((attempt, turn)) }.await)
 }
 
 /// The person asked for `profile` again themselves: what was refused of its
@@ -62,5 +161,5 @@ pub fn send_again(profile: &ConnectionProfile) {
     let hops = profile.ssh.iter().flat_map(|ssh| ssh.hops());
     let secrets: Vec<u64> =
         std::iter::once(profile.password.clone()).chain(hops.map(|h| h.secret)).map(|s| HASHER.hash_one(s.as_str())).collect();
-    REFUSED.lock().retain(|_, r| !secrets.contains(&r.secret));
+    MEMORY.lock().refused.retain(|_, r| !secrets.contains(&r.secret));
 }

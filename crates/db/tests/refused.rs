@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use jnana_db::{ActivityLog, Connection, ConnectionProfile, Engine, TlsMode, send_again};
 
@@ -79,6 +80,90 @@ fn a_changed_password_goes_at_once_and_try_again_sends_once_more() {
     open(&p);
     open(&p);
     assert_eq!(asked.load(Ordering::SeqCst), 3, "once more, exactly once");
+}
+
+/// A server that answers every connection with `packet`: at once when it
+/// `speaks_first` (MySQL), else when asked, after `slow`. Counts the
+/// connections made, and those that said something.
+fn answering(packet: Vec<u8>, speaks_first: bool, slow: Duration) -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (made, said) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (connections, sayings) = (made.clone(), said.clone());
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            connections.fetch_add(1, Ordering::SeqCst);
+            let (packet, sayings) = (packet.clone(), sayings.clone());
+            std::thread::spawn(move || {
+                let mut heard = [0u8; 4096];
+                if !speaks_first {
+                    if !socket.read(&mut heard).is_ok_and(|n| n > 0) {
+                        return;
+                    }
+                    sayings.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(slow);
+                }
+                let _ = socket.write_all(&packet);
+            });
+        }
+    });
+    (port, made, said)
+}
+
+fn postgres_error(code: &str, message: &str) -> Vec<u8> {
+    let body = format!("SFATAL\0VFATAL\0C{code}\0M{message}\0\0");
+    let mut packet = vec![b'E'];
+    packet.extend((body.len() as u32 + 4).to_be_bytes());
+    packet.extend(body.bytes());
+    packet
+}
+
+/// A MySQL ERR packet sent in place of the greeting.
+fn mysql_error(number: u16, message: &str) -> Vec<u8> {
+    let mut body = vec![0xff];
+    body.extend(number.to_le_bytes());
+    body.extend(message.bytes());
+    let mut packet = (body.len() as u32).to_le_bytes()[..3].to_vec();
+    packet.push(0);
+    packet.extend(body);
+    packet
+}
+
+#[test]
+fn a_refusal_that_says_nothing_of_the_password_is_not_remembered() {
+    let rules = postgres_error("28000", "no pg_hba.conf entry for host");
+    let (port, _, said) = answering(rules, false, Duration::ZERO);
+    let p = profile(port, "ann", "right");
+    open(&p);
+    let again = open(&p);
+    assert!(!again.contains("hasn’t sent it again"), "{again}");
+    assert_eq!(said.load(Ordering::SeqCst), 2, "a VPN not up yet: tried again");
+
+    // MySQL: the reach check connects too, so a held try is one connection.
+    for (number, sent) in [(1130, 2), (1045, 1)] {
+        let (port, made, _) = answering(mysql_error(number, "refused"), true, Duration::ZERO);
+        let mut p = profile(port, "ann", "stale");
+        p.engine = Engine::MySql;
+        open(&p);
+        let before = made.load(Ordering::SeqCst);
+        open(&p);
+        assert_eq!(made.load(Ordering::SeqCst) - before, sent, "ERROR {number}");
+    }
+}
+
+#[test]
+fn a_refusal_slower_than_its_caller_is_still_heard() {
+    let wrong = postgres_error("28P01", "password authentication failed for user \"ann\"");
+    let (port, _, said) = answering(wrong, false, Duration::from_secs(2));
+    let p = profile(port, "ann", "stale");
+    let gave_up = jnana_db::runtime().block_on(async {
+        tokio::time::timeout(Duration::from_millis(500), Connection::open(p.clone(), ActivityLog::default())).await
+    });
+    assert!(gave_up.is_err(), "the caller stopped waiting first");
+    // Meanwhile the next try waits for that one's answer.
+    let again = open(&p);
+    assert!(again.contains("hasn’t sent it again"), "{again}");
+    assert_eq!(said.load(Ordering::SeqCst), 1);
 }
 
 #[test]

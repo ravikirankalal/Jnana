@@ -42,20 +42,11 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
     }
 }
 
-/// Whether a tunnel failed at signing in, so that trying again by itself
-/// would send the same wrong secret.
-pub(crate) fn refused_sign_in(message: &str) -> bool {
-    matches!(
-        ssh_reason(message),
-        "Password refused"
-            | "Password expired"
-            | "Key refused"
-            | "Wrong passphrase"
-            | "Sign-in not offered"
-            | "Too many keys tried"
-            | "Asks a question"
-            | "Needs another step"
-    )
+/// Whether the server itself answered that a password, key or code is wrong.
+/// Too many tries, no answer, a passphrase that doesn't open a key and a step
+/// Jnana can't take say nothing of the secret.
+pub(super) fn wrong_secret(message: &str) -> bool {
+    ["refused the password", "refused the key", "refused every key", "refused the answers"].iter().any(|words| message.contains(words))
 }
 
 /// A hop's failure in a few words.
@@ -87,7 +78,7 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "No shared algorithm"
     } else if has("doesn’t take") {
         "Sign-in not offered"
-    } else if has("refused the password") || has("didn’t answer the password") {
+    } else if has("refused the password") || has("refused that password") || has("didn’t answer the password") {
         "Password refused"
     } else if has("refused the key") || has("refused every key") {
         "Key refused"

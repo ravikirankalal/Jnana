@@ -35,8 +35,9 @@ use tokio::net::TcpListener;
 use super::{SshAuth, SshHop, SshTunnel};
 use known_hosts::{KnownHosts, Verdict};
 pub use reason::ssh_reason;
-pub(crate) use reason::{refused_sign_in, tunnel_trouble};
-use reason::COULD_NOT_REACH;
+pub(crate) use reason::tunnel_trouble;
+use crate::refused::Sent;
+use reason::{COULD_NOT_REACH, wrong_secret};
 use route::Hop;
 
 /// Limit for reaching and signing in to one hop.
@@ -536,13 +537,49 @@ const DIRECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// agent, or answer the server's question.
 const PERSON_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// What a sign-in to `hop` sends, for [`crate::refused`]: the secret, and the
+/// keys that go or could go, so that another key (`ssh-add`, a new file) is
+/// another try.
+async fn sent_to(hop: &Hop) -> Sent {
+    let named = match &hop.auth {
+        SshAuth::KeyFile(path) => std::slice::from_ref(path),
+        _ => hop.identity_files.as_slice(),
+    };
+    let files: Vec<Option<Vec<u8>>> = named.iter().map(|path| std::fs::read(path).ok()).collect();
+    let how = (std::mem::discriminant(&hop.auth), files, agent::held(hop).await);
+    Sent::new(format!("ssh {}@{}", hop.user, host_port(&hop.host, hop.port)), how, &hop.secret)
+}
+
+/// [`sign_in`] as one attempt: not made for what was refused, heard out even
+/// when this hop's limit passes first.
+async fn signed<S>(hop: &Hop, env: &Env, stream: S, waiting: &Arc<AtomicBool>, sent: &Sent) -> Result<(Handle<Client>, Option<String>), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (hop, env, waiting, told) = (hop.clone(), env.clone(), waiting.clone(), sent.clone());
+    let attempt = Box::pin(async move {
+        let signed = sign_in(&hop, &env, stream, &waiting).await;
+        match &signed {
+            Ok(_) => told.accepted(),
+            Err(e) if wrong_secret(e) => told.refused(e),
+            Err(_) => {}
+        }
+        signed
+    });
+    crate::refused::sign_in(sent, attempt).await.unwrap_or_else(Err)
+}
+
 /// Reaches `hop` (directly, or through `prev`) and signs in.
 async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>) -> Result<(Handle<Client>, Option<String>), String> {
     if let Some(why) = &hop.refused {
         return Err(why.clone());
     }
+    let sent = sent_to(hop).await;
+    if let Some(words) = sent.refused_before() {
+        return Err(words);
+    }
     let at = host_port(&hop.host, hop.port);
-    let waiting = AtomicBool::new(false);
+    let waiting = Arc::new(AtomicBool::new(false));
     let work = async {
         match prev {
             None => {
@@ -556,14 +593,14 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
                     connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?
                 };
                 let _ = tcp.set_nodelay(true);
-                sign_in(hop, env, tcp, &waiting).await
+                signed(hop, env, tcp, &waiting, &sent).await
             }
             Some((prev, from)) => {
                 let channel = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
                     .map_err(|e| forward_error(from, &at, e))?;
-                sign_in(hop, env, channel.into_stream(), &waiting).await
+                signed(hop, env, channel.into_stream(), &waiting, &sent).await
             }
         }
     };
@@ -639,25 +676,7 @@ async fn climb(
     let mut jumps: Vec<&str> = Vec::new();
     for (at, hop) in hops.iter().enumerate() {
         let prev = handles.last().map(|h| (h.as_ref(), hops[at - 1].shown.as_str()));
-        // Nothing this host refused is sent to it again by itself.
-        let sent = crate::refused::Sent::new(
-            format!("ssh {}@{}", hop.user, host_port(&hop.host, hop.port)),
-            (std::mem::discriminant(&hop.auth), match &hop.auth {
-                SshAuth::KeyFile(path) => std::fs::read(path).ok(),
-                _ => None,
-            }),
-            &hop.secret,
-        );
-        let connected = match sent.refused_before() {
-            Some(words) => Err(words),
-            None => connect_hop(hop, env, prev).await.inspect(|_| sent.accepted()).inspect_err(|e| {
-                // A passphrase that doesn't open the key sends nothing.
-                if refused_sign_in(e) && ssh_reason(e) != "Wrong passphrase" {
-                    sent.refused(e);
-                }
-            }),
-        };
-        match connected {
+        match connect_hop(hop, env, prev).await {
             Ok((handle, new_key)) => {
                 handles.push(Arc::new(handle));
                 new_keys.extend(new_key.map(|k| if hop.added { format!("{} {k}", hop.label) } else { k }));

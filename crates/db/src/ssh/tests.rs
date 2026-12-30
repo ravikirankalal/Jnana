@@ -123,6 +123,8 @@ struct TestServer {
     /// How many passwords, and signed keys, reached it.
     passwords: Arc<AtomicUsize>,
     keys: Arc<AtomicUsize>,
+    /// How long it sits on a password before it answers.
+    slow: Duration,
 }
 
 fn only(methods: &[MethodKind]) -> MethodSet {
@@ -134,6 +136,7 @@ impl russh::server::Handler for TestServer {
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
         self.passwords.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.slow).await;
         Ok(match password {
             "pw" if self.then_prompt => russh::server::Auth::Reject {
                 proceed_with_methods: Some(only(&[MethodKind::KeyboardInteractive])),
@@ -373,13 +376,34 @@ fn a_refused_ssh_password_reaches_the_server_once_until_it_changes_or_is_asked_f
         refused(&ssh, &env).await.expect("refused");
         assert_eq!(count(), 3);
 
-        // A changed one goes at once, and that it works clears the refusal.
+        // A changed one goes at once, and that it works leaves what was
+        // refused of another refused.
         ssh.secret = "pw".into();
         assert_eq!(refused(&ssh, &env).await, None);
         assert_eq!(count(), 4);
         ssh.secret = "stale".into();
-        refused(&ssh, &env).await.expect("refused");
-        assert_eq!(count(), 5, "tried again, not remembered");
+        let said = refused(&ssh, &env).await.expect("refused");
+        assert!(said.contains("hasn’t sent it again"), "{said}");
+        assert_eq!(count(), 4);
+    });
+}
+
+#[test]
+fn a_refusal_slower_than_its_caller_is_still_heard() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { slow: Duration::from_secs(2), ..TestServer::default() };
+        let asked = server.passwords.clone();
+        let port = ssh_server(server).await;
+        let ssh = tunnel(port, SshAuth::Password, "stale");
+
+        let gave_up = tokio::time::timeout(Duration::from_millis(500), refused(&ssh, &env)).await;
+        assert!(gave_up.is_err(), "the caller stopped waiting first");
+        // Meanwhile the next try waits for that one's answer.
+        let said = refused(&ssh, &env).await.expect("refused");
+        assert!(said.contains("refused the password") && said.contains("hasn’t sent it again"), "{said}");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     });
 }
 
@@ -1139,6 +1163,9 @@ mod agent {
             let strict = serve("127.0.0.1", config(), other).await;
             let said = refused(&tunnel(strict, SshAuth::Agent, ""), &env).await.expect("too many");
             assert_eq!(ssh_reason(&said), "Too many keys tried", "{said}");
+            // Too many tries say nothing of the right key: tried again.
+            let again = refused(&tunnel(strict, SshAuth::Agent, ""), &env).await.expect("too many");
+            assert!(!again.contains("hasn’t sent it again"), "{again}");
 
             let strict = serve("127.0.0.1", config(), server).await;
             let text = mine.to_openssh(LineEnding::LF).unwrap();
@@ -1146,6 +1173,29 @@ mod agent {
             home.write("mine.pub", &mine.public_key().to_openssh().unwrap());
             home.write(".ssh/config", "Host 127.0.0.1\n  IdentityFile ~/mine\n");
             assert_eq!(refused(&tunnel(strict, SshAuth::Agent, ""), &env).await, None);
+            let _ = std::fs::remove_file(socket);
+        });
+    }
+
+    #[test]
+    fn ssh_add_lifts_a_refusal_of_the_agents_keys() {
+        run(async {
+            let home = Home::new();
+            let (wrong, right) = (new_key(Algorithm::Ed25519), new_key(Algorithm::Ed25519));
+            let socket = agent_with(std::slice::from_ref(&wrong)).await;
+            let env = Env { auth_sock: Some(socket.clone()), ..home.env() };
+            let server = taking(right.public_key().clone());
+            let asked = server.keys.clone();
+            let ssh = tunnel(ssh_server(server).await, SshAuth::Agent, "");
+
+            let first = refused(&ssh, &env).await.expect("refused");
+            assert!(first.contains("refused every key"), "{first}");
+            let again = refused(&ssh, &env).await.expect("refused");
+            assert!(again.contains("hasn’t sent it again"), "{again}");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+            AgentClient::connect_uds(&socket).await.unwrap().add_identity(&right, &[]).await.unwrap();
+            assert_eq!(refused(&ssh, &env).await, None);
             let _ = std::fs::remove_file(socket);
         });
     }

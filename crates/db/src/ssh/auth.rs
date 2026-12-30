@@ -138,7 +138,9 @@ pub(super) async fn sign_in(handle: &mut Handle<Client>, hop: &Hop, env: &Env, w
             },
         };
         let what = match with {
-            With::Password | With::Asked => "the password",
+            With::Password => "the password",
+            // Typed for this sign-in: nothing saved is wrong.
+            With::Asked => "that password",
             With::Interactive if password.is_some() => "the password",
             With::Interactive => "the answers",
             With::KeyFile => "the key",

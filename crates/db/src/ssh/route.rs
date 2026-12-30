@@ -13,6 +13,7 @@ use super::{Env, SshAuth, SshHop, SshTunnel};
 const MAX_JUMPS: usize = 8;
 
 /// No `Debug`: it holds the saved secret.
+#[derive(Clone)]
 pub(super) struct Hop {
     /// As shown in the steps: the profile's label, or the jump the config adds.
     pub label: String,
