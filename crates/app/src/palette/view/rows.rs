@@ -110,7 +110,7 @@ impl PaletteView {
                         .xsmall()
                         .compact()
                         .tab_stop(false)
-                        .text_color(theme.primary)
+                        .text_color(theme.link)
                         .font_weight(FontWeight::MEDIUM)
                         .label(text)
                         .child(
@@ -128,7 +128,7 @@ impl PaletteView {
 
     /// The row's name, with the matched characters in the accent colour.
     pub(super) fn name_text(&self, label: &SharedString, hits: &[usize], cx: &App) -> StyledText {
-        let hit = HighlightStyle { color: Some(cx.theme().primary), ..Default::default() };
+        let hit = HighlightStyle { color: Some(cx.theme().link), ..Default::default() };
         StyledText::new(label.clone()).with_highlights(matcher::byte_ranges(label, hits).into_iter().map(|r| (r, hit)))
     }
 
@@ -380,7 +380,7 @@ impl PaletteView {
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.primary)
+                    .text_color(theme.link)
                     .child(prefix),
             )
             .child(div().flex_none().text_color(theme.foreground).child(scope.label()))

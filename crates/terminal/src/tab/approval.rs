@@ -197,7 +197,8 @@ fn key_hint(key: &'static str) -> gpui_kit::Div {
 /// disabled (live QA, 13 Dec): callers fill it solid while enabled.
 fn write_variant(color: gpui_kit::Hsla, cx: &App) -> ButtonCustomVariant {
     let theme = cx.theme();
-    let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
+    // The fill is the write's ochre, not the accent: its own white by day.
+    let ink = if theme.is_dark() { theme.background } else { theme.warning_foreground };
     ButtonCustomVariant::new(cx).color(color).foreground(ink).hover(color.opacity(0.9)).active(color.opacity(0.8))
 }
 

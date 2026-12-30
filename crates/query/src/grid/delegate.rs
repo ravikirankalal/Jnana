@@ -203,7 +203,7 @@ impl TableDelegate for ResultsGrid {
         let sort_icon = sorted.map(|desc| {
             div()
                 .flex_none()
-                .text_color(theme.primary)
+                .text_color(theme.link)
                 .child(Icon::new(if desc { IconName::ArrowDown } else { IconName::ArrowUp }).xsmall())
         });
         // Shown on a pinned column only: click to unpin (Pin column is in the
@@ -266,7 +266,7 @@ impl TableDelegate for ResultsGrid {
             .min_w_0()
             .text_size(rems(COMPACT_TEXT))
             .font_weight(FontWeight::SEMIBOLD)
-            .when(sorted.is_some(), |this| this.text_color(theme.primary))
+            .when(sorted.is_some(), |this| this.text_color(theme.link))
             .truncate()
             .child(SharedString::from(col.name.clone()));
         // The sort and pin marks sit on the name's inner side, so a

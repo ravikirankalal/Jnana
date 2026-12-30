@@ -113,9 +113,9 @@ impl Default for BottomLine {
     }
 }
 
-/// One of the line's links: a compact ghost button in the primary colour.
+/// One of the line's links: a compact ghost button in the link colour.
 fn link(id: &'static str, label: SharedString, on_click: OnClick, cx: &App) -> Button {
-    Button::new(id).ghost().compact().text_color(cx.theme().primary).xsmall().label(label).on_click(move |e, w, cx| on_click(e, w, cx))
+    Button::new(id).ghost().compact().text_color(cx.theme().link).xsmall().label(label).on_click(move |e, w, cx| on_click(e, w, cx))
 }
 
 impl RenderOnce for BottomLine {

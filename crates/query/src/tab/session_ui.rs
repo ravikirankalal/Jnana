@@ -1120,7 +1120,7 @@ impl QueryTab {
                 .child(
                     Icon::new(if info { AppIcon::Info } else { AppIcon::Error })
                         .small()
-                        .text_color(if info { theme.primary } else { theme.danger }),
+                        .text_color(if info { theme.info } else { theme.danger }),
                 )
                 .child(
                     div().flex_1().min_w_0().child(gpui_kit::StyledText::new(SharedString::from(format!("{bold} {text}"))).with_highlights([(
@@ -1259,7 +1259,7 @@ impl QueryTab {
                                 .gap_2()
                                 .child(match &panel.replay {
                                     Replay::Running => Spinner::new().small().primary().into_any_element(),
-                                    _ => Icon::new(AppIcon::Reconnect).small().text_color(theme.primary).into_any_element(),
+                                    _ => Icon::new(AppIcon::Reconnect).small().text_color(theme.link).into_any_element(),
                                 })
                                 .child(
                                     div()
@@ -1409,7 +1409,7 @@ impl QueryTab {
                         .flex_1()
                         .min_w_0()
                         .gap_2()
-                        .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.primary))
+                        .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.link))
                         .child(div().min_w_0().truncate().child(text)),
                 )
                 .child(

@@ -213,7 +213,7 @@ fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mu
     // Shown when active, when the header is revealed, or while focused.
     let active = mark.active;
     let shown = shown || active || focused;
-    let rest: Hsla = if active { theme.primary } else { theme.muted_foreground };
+    let rest: Hsla = if active { theme.link } else { theme.muted_foreground };
     let hover = if active { rest } else { theme.foreground };
     let (act, keyed) = (mark.act.clone(), mark.act);
     let name = mark.words.replace(" · ", ", ");
@@ -236,7 +236,7 @@ fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mu
         .text_color(rest)
         .cursor_pointer()
         .hover(move |s| s.text_color(hover))
-        .when(focused, |d| d.border_2().border_color(theme.primary))
+        .when(focused, |d| d.border_2().border_color(theme.ring))
         .child(Icon::new(mark.icon).with_size(dp(14.).to_pixels(window.rem_size())))
         // No tooltip while its menu is open: it would cover the menu.
         .when(!mark.quiet, |d| {
@@ -303,7 +303,7 @@ impl RenderOnce for ColumnHeader {
         let has_menu = self.menu.is_some() && (!self.plain || shown);
         let cells: Vec<AnyElement> = marks.into_iter().map(|m| cell(&self.id, m, shown, window, cx)).collect();
         let theme = cx.theme();
-        let name_color = if active { theme.primary } else { theme.foreground };
+        let name_color = if active { theme.link } else { theme.foreground };
         v_flex()
             .id(SharedString::from(format!("{}-header", self.id)))
             .relative()

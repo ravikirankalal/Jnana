@@ -3,7 +3,7 @@
     {
       "name": "Paper",
       "light": "#F7F7F4",
-      "dark": "#17191E",
+      "dark": "#191917",
       "role": "Background, main surface"
     },
     {
@@ -13,34 +13,46 @@
       "role": "Text, the mark's rows"
     },
     {
-      "name": "Lapis",
-      "light": "#2D56C8",
-      "dark": "#7D9BF0",
-      "role": "Brand accent, the found part, primary actions, focus"
+      "name": "Emerald",
+      "light": "#009E4F",
+      "dark": "#009E4F",
+      "role": "Brand accent: the found part, primary actions"
+    },
+    {
+      "name": "Emerald, lines",
+      "light": "#008342",
+      "dark": "#009E4F",
+      "role": "The accent as a line or icon: focus ring, borders, underlines"
+    },
+    {
+      "name": "Emerald, text",
+      "light": "#006B35",
+      "dark": "#00B85C",
+      "role": "The accent as text: links, labels"
     },
     {
       "name": "Wash",
       "light": "#ECECE7",
-      "dark": "#21242B",
+      "dark": "#252523",
       "role": "Secondary surfaces: sidebar, gutters"
     },
     {
       "name": "Muted ink",
       "light": "#5B616C",
-      "dark": "#9AA0AB",
+      "dark": "#A0A09E",
       "role": "Secondary text, captions"
     },
     {
       "name": "Rule",
       "light": "#DADAD2",
-      "dark": "#2C3039",
+      "dark": "#30302E",
       "role": "Borders and dividers"
     },
     {
       "name": "Verdigris",
-      "light": "#2E8070",
-      "dark": "#6CC3A9",
-      "role": "Strings, success"
+      "light": "#1B655D",
+      "dark": "#6AC8BB",
+      "role": "Success"
     },
     {
       "name": "Ochre",
@@ -55,9 +67,13 @@
       "role": "Danger, errors"
     }
   ],
-  "on_lapis": {
-    "light": "#FFFFFF",
-    "dark": "#10131A"
+  "app_background": {
+    "light": "#EDEDE8",
+    "dark": "#191917"
+  },
+  "on_emerald": {
+    "light": "#0B0B0C",
+    "dark": "#0B0B0C"
   },
   "contrast": [
     {
@@ -74,15 +90,27 @@
     },
     {
       "theme": "light",
-      "fg": "Lapis",
+      "fg": "Emerald",
       "bg": "Paper",
-      "ratio": 5.97
+      "ratio": 3.26
+    },
+    {
+      "theme": "light",
+      "fg": "Emerald, lines",
+      "bg": "Paper",
+      "ratio": 4.52
+    },
+    {
+      "theme": "light",
+      "fg": "Emerald, text",
+      "bg": "Paper",
+      "ratio": 6.2
     },
     {
       "theme": "light",
       "fg": "Verdigris",
       "bg": "Paper",
-      "ratio": 4.41
+      "ratio": 6.38
     },
     {
       "theme": "light",
@@ -98,9 +126,27 @@
     },
     {
       "theme": "light",
-      "fg": "On lapis",
-      "bg": "Lapis",
-      "ratio": 6.41
+      "fg": "Emerald",
+      "bg": "App background",
+      "ratio": 2.98
+    },
+    {
+      "theme": "light",
+      "fg": "Emerald, lines",
+      "bg": "App background",
+      "ratio": 4.13
+    },
+    {
+      "theme": "light",
+      "fg": "Emerald, text",
+      "bg": "App background",
+      "ratio": 5.67
+    },
+    {
+      "theme": "light",
+      "fg": "On emerald",
+      "bg": "Emerald",
+      "ratio": 5.62
     },
     {
       "theme": "light",
@@ -112,49 +158,79 @@
       "theme": "dark",
       "fg": "Ink",
       "bg": "Paper",
-      "ratio": 13.57
+      "ratio": 13.59
     },
     {
       "theme": "dark",
       "fg": "Muted ink",
       "bg": "Paper",
-      "ratio": 6.69
+      "ratio": 6.72
     },
     {
       "theme": "dark",
-      "fg": "Lapis",
+      "fg": "Emerald",
       "bg": "Paper",
-      "ratio": 6.55
+      "ratio": 5.03
+    },
+    {
+      "theme": "dark",
+      "fg": "Emerald, lines",
+      "bg": "Paper",
+      "ratio": 5.03
+    },
+    {
+      "theme": "dark",
+      "fg": "Emerald, text",
+      "bg": "Paper",
+      "ratio": 6.72
     },
     {
       "theme": "dark",
       "fg": "Verdigris",
       "bg": "Paper",
-      "ratio": 8.39
+      "ratio": 8.88
     },
     {
       "theme": "dark",
       "fg": "Ochre",
       "bg": "Paper",
-      "ratio": 8.69
+      "ratio": 8.7
     },
     {
       "theme": "dark",
       "fg": "Madder",
       "bg": "Paper",
-      "ratio": 6.56
+      "ratio": 6.57
     },
     {
       "theme": "dark",
-      "fg": "On lapis",
-      "bg": "Lapis",
-      "ratio": 6.92
+      "fg": "Emerald",
+      "bg": "App background",
+      "ratio": 5.03
+    },
+    {
+      "theme": "dark",
+      "fg": "Emerald, lines",
+      "bg": "App background",
+      "ratio": 5.03
+    },
+    {
+      "theme": "dark",
+      "fg": "Emerald, text",
+      "bg": "App background",
+      "ratio": 6.72
+    },
+    {
+      "theme": "dark",
+      "fg": "On emerald",
+      "bg": "Emerald",
+      "ratio": 5.62
     },
     {
       "theme": "dark",
       "fg": "Ink",
       "bg": "Wash",
-      "ratio": 11.99
+      "ratio": 11.85
     }
   ]
 }

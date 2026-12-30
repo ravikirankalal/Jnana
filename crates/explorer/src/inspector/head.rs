@@ -78,7 +78,7 @@ impl Inspector {
         } else {
             format!("From tab {}, the last table tab you used", self.from_tab.as_ref()?).into()
         };
-        let link = cx.theme().primary;
+        let link = cx.theme().link;
         let button = match self.chosen {
             true => Button::new("inspector-follow")
                 .label("Follow tabs")

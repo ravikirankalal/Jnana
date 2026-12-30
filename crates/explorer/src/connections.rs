@@ -1132,7 +1132,7 @@ impl ConnectionsPage {
                 .id(ElementId::Name(marker_id.into()))
                 .flex_none()
                 .text_sm()
-                .text_color(theme.primary)
+                .text_color(theme.link)
                 .child(crate::twins::TWIN_GLYPH)
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         });

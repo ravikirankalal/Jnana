@@ -165,7 +165,7 @@ impl PaletteView {
                                 .xsmall()
                                 .compact()
                                 .tab_stop(false)
-                                .text_color(theme.primary)
+                                .text_color(theme.link)
                                 .label("Where Jnana looks…")
                                 .on_click(cx.listener(|_, _, window, cx| open_where_jnana_looks(window, cx))),
                         )
@@ -288,7 +288,7 @@ impl PaletteView {
                 div()
                     .flex_none()
                     .text_sm()
-                    .text_color(if selected { theme.primary } else { theme.foreground })
+                    .text_color(if selected { theme.link } else { theme.foreground })
                     .child(self.name_text(&item.label, hits, cx)),
             )
             .when_some(env, |this, env| this.child(div().flex_none().text_sm().text_color(environment_color(env, &theme)).child(env.label())))
@@ -310,7 +310,7 @@ impl PaletteView {
                         .rounded(theme.radius * 0.5)
                         .bg(jnana_ui::tokens::primary_tint(cx))
                         .text_xs()
-                        .text_color(theme.primary)
+                        .text_color(theme.link)
                         .child("just found"),
                 )
             })
@@ -375,8 +375,8 @@ impl PaletteView {
             .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
             .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
             .on_click(self.on_row_click(ix, cx))
-            .child(Icon::new(AppIcon::Add).small().text_color(theme.primary))
-            .child(div().flex_none().text_color(theme.primary).child(index::ADDRESS_ROW))
+            .child(Icon::new(AppIcon::Add).small().text_color(theme.link))
+            .child(div().flex_none().text_color(theme.link).child(index::ADDRESS_ROW))
             .child(
                 div()
                     .flex_1()
@@ -406,11 +406,11 @@ impl PaletteView {
                     .gap(rems(0.5333))
                     .rounded(theme.radius)
                     .text_sm()
-                    .text_color(theme.primary)
+                    .text_color(theme.link)
                     .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
                     .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
                     .on_click(self.on_row_click(ix, cx))
-                    .child(Icon::new(AppIcon::Add).small().text_color(theme.primary))
+                    .child(Icon::new(AppIcon::Add).small().text_color(theme.link))
                     .child(div().flex_1().child(item.label.clone()))
                     .child(
                         div()

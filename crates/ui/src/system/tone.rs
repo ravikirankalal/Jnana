@@ -177,7 +177,8 @@ mod tests {
         assert_eq!(Tone::ALL.len(), 7);
     }
 
-    /// tokens.rs keeps its names for today's call sites; each is a tone now.
+    /// tokens.rs keeps its names for today's call sites; each is a tone now,
+    /// but the accent's wash, which is the accent at the tint strength.
     #[gpui_kit::test]
     fn the_old_tokens_are_tones(cx: &mut TestAppContext) {
         setup(cx);
@@ -186,7 +187,8 @@ mod tests {
             cx.update(|cx| {
                 assert_eq!(crate::tokens::warning_tint(cx), Tone::Warning.tint(cx));
                 assert_eq!(crate::tokens::danger_tint(cx), Tone::Danger.tint(cx));
-                assert_eq!(crate::tokens::primary_tint(cx), Tone::Info.tint(cx));
+                let strength = Strength::Tint.alpha(cx.theme());
+                assert_eq!(crate::tokens::primary_tint(cx), cx.theme().primary.opacity(strength));
                 assert_eq!(crate::tokens::agent_tint(cx), Tone::Agent.faint(cx));
                 assert_eq!(crate::tokens::agent_line(cx), Tone::Agent.line(cx));
             });

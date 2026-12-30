@@ -1242,7 +1242,7 @@ impl ResultsControls {
                         .flex_none()
                         .gap(rems(0.25))
                         .items_center()
-                        .text_color(theme.primary)
+                        .text_color(theme.link)
                         .font_weight(FontWeight::SEMIBOLD)
                         // The agent's mark opens its AgentDetails, as in Activity.
                         .child(jnana_ui::agent_details("table-agent-note-details", by, cx).trigger(jnana_ui::AgentTrigger::Mark))

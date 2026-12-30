@@ -13,10 +13,11 @@
 //! - Uncommitted and In transaction: the ochre ○.
 //! - Committed, Autocommitted and Read: one drawn tick (a path, not the
 //!   character; the ✓✓ pair is gone). Yellow for a write (Committed's
-//!   heavier, Autocommitted's light), blue for a read: the colour says what
+//!   heavier, Autocommitted's light), muted for a read: the colour says what
 //!   the statement was, the shape that it ended.
-//! - Completed (a code run's own end, a connection made): a green dot, never
-//!   a lone tick, which read as half of ✓✓. Alone in the Agent
+//! - Completed (a code run's own end, a connection made): the success icon
+//!   (a tick in a circle), so success is never told by colour alone, and its
+//!   circle keeps it from reading as half of ✓✓. Alone in the Agent
 //!   panel (its word opens on hover); `.with_word()` in the terminal's
 //!   margin, overlapping tighter so the word starts on the margin's line.
 //! - A statement that ran with nothing to report (the run head's strip): a
@@ -28,7 +29,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
-use crate::Accent;
+use crate::{Accent, AppIcon};
 
 /// Tabular figures, for a clock that ticks (its width never jitters).
 pub fn tabular_figures() -> gpui_kit::FontFeatures {
@@ -71,7 +72,7 @@ pub enum MarkKind {
     InTransaction,
     Committed,
     Autocommitted,
-    /// A read that ended: the same ✓✓ in blue (a write's is yellow).
+    /// A read that ended: the same ✓✓ in muted ink (a write's is yellow).
     Read,
     /// ✓ green: a code run's own end.
     Completed,
@@ -97,6 +98,8 @@ pub enum MarkShape {
     Ring(Hsla),
     Tick { color: Hsla, heavy: bool },
     Dot(Hsla),
+    /// The success icon ([`AppIcon::Success`]): completed.
+    Success(Hsla),
     /// ⊘, drawn: not run, refused.
     Slashed(Hsla),
     /// ◷, drawn: the filler of a row with no state.
@@ -116,13 +119,13 @@ impl MarkKind {
             MarkKind::Waiting => MarkShape::Bars(theme.warning),
             MarkKind::Uncommitted | MarkKind::InTransaction => MarkShape::Ring(theme.warning),
             // The same ✓✓ for every statement that ended, its colour saying
-            // what it was: yellow for a write (the counts' own yellow), blue
+            // what it was: yellow for a write (the counts' own yellow), muted
             // for a read; Committed's second tick is the heavier one.
             MarkKind::Committed => MarkShape::Tick { color: theme.warning, heavy: true },
             MarkKind::Autocommitted => MarkShape::Tick { color: theme.warning, heavy: false },
             MarkKind::Read => MarkShape::Tick { color: theme.info, heavy: false },
-            // A green dot, not a tick: a single ✓ read as half of ✓✓.
-            MarkKind::Completed => MarkShape::Dot(theme.success),
+            // The circled tick, not the bare one, which read as half of ✓✓.
+            MarkKind::Completed => MarkShape::Success(theme.success),
             MarkKind::Failed => MarkShape::Cross(theme.danger),
             MarkKind::NotRun => MarkShape::Slashed(theme.muted_foreground),
             MarkKind::Refused => MarkShape::Slashed(theme.warning),
@@ -221,6 +224,7 @@ impl RenderOnce for StateMark {
             // One drawn tick; the heavier one is Committed's.
             MarkShape::Tick { color, heavy } => boxed(drawn(if heavy { TICK_HEAVY } else { TICK }, color)),
             MarkShape::Dot(color) => boxed(drawn(DOT, color)),
+            MarkShape::Success(color) => boxed(Icon::new(AppIcon::Success).size(rems(MARK)).text_color(color).into_any_element()),
             MarkShape::Slashed(color) => boxed(drawn(SLASHED, color)),
             MarkShape::Clock(color) => boxed(drawn(CLOCK, color)),
             MarkShape::Cross(color) => boxed(drawn(CROSS, color)),
@@ -270,6 +274,9 @@ mod tests {
             assert_eq!(StateMark::new(MarkKind::Autocommitted).look(cx), MarkShape::Tick { color: theme.warning, heavy: false });
             assert_eq!(StateMark::new(MarkKind::Read).look(cx), MarkShape::Tick { color: theme.info, heavy: false });
             assert_eq!(StateMark::new(MarkKind::Failed).look(cx), MarkShape::Cross(theme.danger));
+            // Success is never a bare dot of colour; a plain run is.
+            assert_eq!(StateMark::new(MarkKind::Completed).look(cx), MarkShape::Success(theme.success));
+            assert_eq!(StateMark::new(MarkKind::Ran).look(cx), MarkShape::Dot(theme.muted_foreground));
         });
         let window = harness::mount(cx, |_, _| {
             gpui_kit::div()

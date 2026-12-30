@@ -475,7 +475,7 @@ impl QueryTab {
                         .min_w_0()
                         .items_start()
                         .gap_1p5()
-                        .child(div().id("name-note-star").test_support().flex_none().text_color(theme.primary).child("✦"))
+                        .child(div().id("name-note-star").test_support().flex_none().text_color(theme.link).child("✦"))
                         .child(div().id("name-note-headline").test_support().min_w_0().child(headline)),
                 )
                 .when_some(was, |this, was| {

@@ -374,7 +374,7 @@ impl TerminalTab {
                             Button::new("terminal-settings-defaults")
                                 .ghost()
                                 .xsmall()
-                                .text_color(theme.primary)
+                                .text_color(theme.link)
                                 .label("Defaults: Preferences › Terminal")
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::OpenTerminalPreferences))),
                         )

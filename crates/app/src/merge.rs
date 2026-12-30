@@ -521,7 +521,7 @@ impl MergeSheet {
                 .py_2()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(if on { theme.primary } else { theme.border })
+                .border_color(if on { theme.ring } else { theme.border })
                 .when(on, |c| c.bg(theme.primary.opacity(0.12)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.set(|m| m.environment = env, cx)))
@@ -555,7 +555,7 @@ impl MergeSheet {
                 .p_3()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(if on { theme.primary } else { theme.border })
+                .border_color(if on { theme.ring } else { theme.border })
                 .when(on, |c| c.bg(theme.background))
                 .child(
                     h_flex()
@@ -645,7 +645,7 @@ impl MergeSheet {
                         .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(lead))
                         .child(div().min_w_0().child(text)),
                 )
-                .when(tagged, |c| c.child(div().flex_none().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child("Stricter")))
+                .when(tagged, |c| c.child(div().flex_none().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.link).child("Stricter")))
         };
         // Last QA: both copies' safety is the same (the environment is the
         // question above): nothing to choose, so no radios; it says so.
@@ -682,7 +682,7 @@ impl MergeSheet {
                 .ghost()
                 .xsmall()
                 .label("Choose each setting…")
-                .text_color(theme.primary)
+                .text_color(theme.link)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set(
                         |m| {

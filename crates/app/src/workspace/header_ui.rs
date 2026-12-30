@@ -77,7 +77,7 @@ pub struct SwitcherRow {
     pub running: bool,
     /// Its place for ⌃⌘1–9 (the first nine).
     pub number: Option<usize>,
-    /// The agent holding it, by its shown name (the bare lapis bot).
+    /// The agent holding it, by its shown name (the bare violet bot).
     pub agent: Option<String>,
     /// QA Run 12: its state when it isn't connected ("Can’t connect",
     /// "Not connected"): such a row sits under "Not connected", never
@@ -454,7 +454,8 @@ impl Workspace {
             .h(jnana_ui::RAIL_BUTTON)
             // Board CS: the same words as the switcher's line 2.
             .accessibility_label(SharedString::from(format!("{name}, {}", self.switcher_state_line(id, &profile, true, cx).full)))
-            .tooltip(SharedString::from(name))
+            // The state's word too: the corner dot is never colour alone.
+            .tooltip(SharedString::from(format!("{name} · {}", state.words())))
             .on_click({
                 let ws = ws.clone();
                 move |event, _, cx| {
@@ -667,8 +668,8 @@ impl Workspace {
         let lead = self.line2_lead(id, &waits, cx);
         // Beside "1 other", a named wait drops the agent's name (LN7).
         let short = !others.is_empty();
-        let lapis = jnana_ui::Tone::Agent.fg(cx);
-        let name_el = |name: String| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(name);
+        let violet = jnana_ui::Tone::Agent.fg(cx);
+        let name_el = |name: String| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(name);
         let bot = |id: &'static str, agent: &str| AgentMark::new(id, agent.to_string()).small();
         let mut busy = true;
         // What leads the line is never cut.
@@ -912,7 +913,7 @@ impl Workspace {
                 .pl(if busy { rems(0.375) } else { rems(0.) })
                 .when(!busy, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
                 .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
-                .when(!narrow, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(agent)))
+                .when(!narrow, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)))
         });
         let others_button = others.first().copied().map(|to| {
             let ws = ws.clone();
@@ -1069,7 +1070,7 @@ fn switcher_menu(
                     // Not connected: its state, in the shared words and colour.
                     .children(row.down.as_ref().map(|w| div().flex_none().text_xs().text_color(w.color(cx)).child(w.label())))
                     .child(div().flex_1())
-                    // An agent holds it: the bare lapis bot (board EP).
+                    // An agent holds it: the bare violet bot (board EP).
                     .when(row.agent.is_some(), |d| {
                         d.child(Icon::new(AppIcon::Agent).size(jnana_ui::TAB_ICON).flex_none().text_color(jnana_ui::Tone::Agent.fg(cx)))
                     })

@@ -65,7 +65,7 @@ const SQL_TYPE_CAPTURES: [&str; 2] = ["@type.builtin", "@type.qualifier"];
 pub const SQL_TYPE_CAPTURE: &str = "variant";
 
 /// Captures the grammar uses for words the prototype draws as keywords
-/// (`renderVals`: `DESC` lapis at 500): `@attribute` (asc, desc, nulls,
+/// (`renderVals`: `DESC` as a keyword at 500): `@attribute` (asc, desc, nulls,
 /// first, last, default, collate…) would be ochre, and `@storageclass`
 /// (materialized, temporary, recursive…) and `@conditional` (case, when,
 /// then, else) aren't names the kit's theme knows, so they'd be plain.
@@ -201,19 +201,21 @@ mod tests {
                 for (name, other) in others {
                     let apart = (view.h - other.h).abs() * 360.;
                     let apart = apart.min(360. - apart);
-                    assert!(apart >= 25., "{mode:?}: a view is {apart}° from {name}");
+                    // Success takes 20°: the wheel is full there, and success always carries a tick, a dot beside its label, or a word.
+                    let least = if name == "success" { 20. } else { 25. };
+                    assert!(apart >= least, "{mode:?}: a view is {apart}° from {name}");
                 }
             }
         });
     }
 
     #[test]
-    fn table_names_are_the_accent_and_data_types_in_the_keyword_colour() {
-        // Phase 19 palette: table names (`type`) are the one accent,
-        // lime-olive at 600; data types (the type after `::`) in the
-        // keyword colour at normal weight; keywords sky at 600.
+    fn table_names_are_olive_and_keywords_and_data_types_the_accent() {
+        // Table names (`type`) are lime-olive at 600; keywords are the
+        // accent's text shade at 600, data types (the type after `::`) the
+        // same at normal weight.
         let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
-        for (name, table_c, keyword) in [("Jnana Light", "#4B570D", "#125583"), ("Jnana Dark", "#C3D17A", "#7CC4F2")] {
+        for (name, table_c, keyword) in [("Jnana Light", "#4B570D", "#006B35"), ("Jnana Dark", "#C3D17A", "#00B85C")] {
             let theme = set.themes.iter().find(|t| t.name == name).expect(name);
             let syntax = &theme.highlight.as_ref().expect("a syntax theme").syntax;
             let table = syntax.style("type").expect("type");
@@ -244,9 +246,131 @@ mod tests {
         }
     }
 
+    /// The accent (emerald), in both themes: its text reads at AA on every
+    /// surface, its lines and marks keep 3:1, its fills carry their ink at
+    /// AA, success stands 20° of hue or more from it, and no token of the
+    /// old blue accent is left.
+    #[gpui_kit::test]
+    fn the_accent_reads_in_both_themes(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            for mode in [KitThemeMode::Light, KitThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let surfaces = [theme.background, theme.sidebar, theme.table_even, theme.popover, theme.list_hover, theme.muted];
+                let worst = |colour| surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
+                for (name, text) in [("link", theme.link), ("link hover", theme.link_hover), ("link active", theme.link_active)] {
+                    assert!(worst(text) >= 4.5, "{mode:?} {name}: {}", worst(text));
+                }
+                let lines = [
+                    ("ring", theme.ring),
+                    ("drag border", theme.drag_border),
+                    ("list active border", theme.list_active_border),
+                    ("table active border", theme.table_active_border),
+                    ("progress bar", theme.progress_bar),
+                ];
+                for (name, line) in lines {
+                    assert!(worst(line) >= 3., "{mode:?} {name}: {}", worst(line));
+                }
+                for (name, fill) in [("primary", theme.primary), ("hover", theme.primary_hover), ("active", theme.primary_active)] {
+                    let ink = contrast(theme.primary_foreground, fill);
+                    assert!(ink >= 4.5, "{mode:?} {name}: {ink}");
+                }
+                let apart = (theme.success.h - theme.link.h).abs() * 360.;
+                let apart = apart.min(360. - apart);
+                // 20°, not 25: the wheel is full there, and success always carries a tick, a dot beside its label, or a word.
+                assert!(apart >= 20., "{mode:?}: success is {apart}° from the accent's text");
+            }
+        });
+
+        // `base.*` are colour names (a tab colour the user picks), not the accent.
+        let old = ["#2D56C8", "#2850BD", "#274BB0", "#213F96", "#7D9BF0", "#93ADF3", "#6A8AE6"];
+        let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        for theme in set["themes"].as_array().expect("themes") {
+            for section in ["colors", "highlight"] {
+                for (key, value) in theme[section].as_object().expect("a section") {
+                    if let Some(text) = value.as_str().filter(|_| !key.starts_with("base.")) {
+                        assert!(!old.iter().any(|o| text.to_ascii_uppercase().starts_with(o)), "{key}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every syntax colour reads at AA on the editor, on its active line and
+    /// on selected text, in both themes, and keywords are the accent's text
+    /// shade. One stands lower: the dark comment grey (#80807E: 4.45 on the
+    /// editor, 4.08 on the active line, 3.27 selected), as quiet as the grey
+    /// it replaced.
+    #[gpui_kit::test]
+    fn syntax_reads_on_the_editor_and_on_selected_text(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+            for (mode, name) in [(KitThemeMode::Light, "Jnana Light"), (KitThemeMode::Dark, "Jnana Dark")] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let style = &theme.highlight_theme.style;
+                let editor = style.editor_background.expect("the editor's ground");
+                let line = style.editor_active_line.expect("the active line");
+                let selected = editor.blend(theme.selection);
+                let keyword = style.syntax.style("keyword").and_then(|s| s.color);
+                assert_eq!(keyword, Some(theme.link), "{name}: keywords are the accent");
+                // The editor paints a selection over the cursor's line too.
+                let seen = contrast(theme.link, line.blend(theme.selection));
+                assert!(seen >= 4.49, "{name}: a selected keyword on the cursor's line: {seen}");
+
+                let ours = set["themes"].as_array().expect("themes").iter().find(|t| t["name"] == name).expect(name);
+                for (token, value) in ours["highlight"]["syntax"].as_object().expect("syntax") {
+                    let Some(colour) = value["color"].as_str() else { continue };
+                    let quiet = mode == KitThemeMode::Dark && token.starts_with("comment");
+                    for (ground, on, floor) in [(editor, "the editor", 4.4), (line, "the active line", 4.0), (selected, "selected text", 3.2)] {
+                        let least = if quiet { floor } else { 4.5 };
+                        let seen = contrast(hex(colour), ground);
+                        assert!(seen >= least, "{name} {token} {colour} on {on}: {seen}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// The dark theme's greys are neutral, with the faint warmth of the light
+    /// theme's paper: no surface, rule or quiet text has more blue than red,
+    /// so the blue-black tint can't come back.
+    #[test]
+    fn no_dark_grey_is_tinted_blue() {
+        fn walk(key: &str, value: &serde_json::Value, greys: &mut usize) {
+            if let Some(map) = value.as_object() {
+                for (key, value) in map {
+                    walk(key, value, greys);
+                }
+            // #0B0B0C is the ink on the accent's fill, not a surface.
+            } else if let Some(text) = value.as_str().filter(|t| t.starts_with('#') && *t != "#0B0B0C") {
+                let part = |at: usize| u8::from_str_radix(&text[at..at + 2], 16).expect("a hex colour");
+                let (r, g, b) = (part(1), part(3), part(5));
+                // A grey: its channels lie close; hues stand further apart.
+                if r.max(g).max(b) - r.min(g).min(b) <= 40 {
+                    *greys += 1;
+                    assert!(r >= b, "{key}: {text} leans blue");
+                }
+            }
+        }
+        let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        let dark = set["themes"].as_array().expect("themes").iter().find(|t| t["mode"] == "dark").expect("dark");
+        let mut greys = 0;
+        walk("dark", dark, &mut greys);
+        assert!(greys > 60, "the walk saw the greys: {greys}");
+    }
+
     /// The light theme (dimmed paper, phase 28): text, states, syntax and
-    /// the fixed accents read at AA on every surface they sit on; lapis as
-    /// a mark or a fill keeps 3:1, and engine icons too.
+    /// the fixed accents read at AA on every surface they sit on; the
+    /// accent's lines and marks keep 3:1, and engine icons too.
     #[gpui_kit::test]
     fn the_light_theme_reads_at_aa_on_every_surface(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::ActiveTheme as _;
@@ -276,7 +400,9 @@ mod tests {
             }
             use jnana_db::EngineMark as Mark;
             let marks = [Mark::Postgres, Mark::MySql, Mark::MariaDb, Mark::Oracle].map(|e| crate::engine_color(e, false));
-            for colour in marks.into_iter().chain([theme.primary]) {
+            // The accent's fill (`primary`) carries its own ink; alone, as a
+            // line or a mark, the accent is `ring`.
+            for colour in marks.into_iter().chain([theme.ring]) {
                 let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
                 assert!(worst >= 3., "{colour:?}: {worst}");
             }
@@ -339,15 +465,15 @@ mod tests {
             let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
             styles.iter().find(|(r, _)| r.contains(&at)).and_then(|(_, s)| s.color)
         };
-        // Phase 19's palette (light): sky keywords, sand literals, ink
+        // The light palette: keywords in the accent, sand literals, ink
         // functions, lime-olive table names.
-        let (keyword, literal, ink, table) = (hex("#125583"), hex("#665640"), hex("#1E222B"), hex("#4B570D"));
+        let (keyword, literal, ink, table) = (hex("#006B35"), hex("#665640"), hex("#1E222B"), hex("#4B570D"));
         assert_eq!(color_of("select"), Some(keyword));
         assert_eq!(color_of("desc"), Some(keyword), "DESC is a keyword");
         assert_eq!(color_of("100"), Some(literal), "integers are literals");
         assert_eq!(color_of("250.00"), Some(literal), "decimals too");
         assert_eq!(color_of("count"), Some(ink), "a function is ink");
-        assert_eq!(color_of("orders"), Some(table), "table names are the accent");
+        assert_eq!(color_of("orders"), Some(table), "table names are lime-olive");
         assert_ne!(color_of("o.id"), Some(table), "an alias qualifier isn't a table");
     }
 
@@ -366,11 +492,11 @@ mod tests {
             let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
             styles.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s)
         };
-        assert_eq!(style_of("date").and_then(|s| s.color), Some(hex("#7CC4F2")), "the type after :: in the keyword colour");
+        assert_eq!(style_of("date").and_then(|s| s.color), Some(hex("#00B85C")), "the type after :: in the keyword colour");
         assert_eq!(style_of("'2026").and_then(|s| s.color), Some(hex("#D8C4A2")), "strings are sand");
         assert_eq!(style_of("orders").and_then(|s| s.color), Some(hex("#C3D17A")), "the table name is lime-olive");
         let comment = style_of("-- when").expect("the comment is styled");
-        assert_eq!(comment.color, Some(hex("#7A808C")));
+        assert_eq!(comment.color, Some(hex("#80807E")));
         assert_eq!(comment.font_style, Some(gpui_kit::FontStyle::Italic), "comments are italic");
     }
 

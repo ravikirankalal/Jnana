@@ -379,8 +379,8 @@ impl ConnectionDialog {
         let theme = cx.theme().clone();
         let chosen = self.profile.color;
         let fill = chosen.map(|c| match c {
-            TabColor::Blue => theme.primary,
-            TabColor::Green => theme.success,
+            TabColor::Blue => theme.blue,
+            TabColor::Green => theme.green,
             TabColor::Amber => theme.warning,
             TabColor::Red => theme.danger,
         });
@@ -474,7 +474,7 @@ impl ConnectionDialog {
             .w_full()
             .gap_3()
             .items_center()
-            .child(div().flex_none().text_color(theme.primary).child("⧉"))
+            .child(div().flex_none().text_color(theme.link).child("⧉"))
             .child(
                 v_flex()
                     .flex_1()

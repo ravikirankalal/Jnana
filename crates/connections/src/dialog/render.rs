@@ -171,7 +171,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         Button::new(id)
             .ghost()
             .label(text)
-            .text_color(theme.primary)
+            .text_color(theme.link)
             .on_click(move |_, window, cx| v.update(cx, |this, cx| action(this, window, cx)))
     };
     let primary = |id: &'static str, text: String, action: fn(&mut ConnectionDialog, &mut Window, &mut Context<ConnectionDialog>)| {
@@ -619,7 +619,7 @@ impl ConnectionDialog {
                     Kind::Edit { original, .. } => logic::changes(original, &self.preview_profile(cx)),
                     _ => Vec::new(),
                 };
-                let was = |label: &str| logic::was(&changes, label).map(|w| hint(w, &theme).text_color(theme.primary));
+                let was = |label: &str| logic::was(&changes, label).map(|w| hint(w, &theme).text_color(theme.link));
                 // Board AC: one hairline group of setting rows (label, one
                 // hint, the control on the right; descriptions behind ⓘ).
                 // No agent settings and no Confirm commits: agents' grants
@@ -699,7 +699,7 @@ impl ConnectionDialog {
                                 h_flex()
                                     .gap_2()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(Icon::new(IconName::Info).small().text_color(theme.primary))
+                                    .child(Icon::new(IconName::Info).small().text_color(theme.info))
                                     .child(advice.title),
                             )
                             .child(advice.why)

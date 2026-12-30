@@ -79,7 +79,7 @@ impl RenderOnce for AddressLine {
         let theme = cx.theme();
         let empty = self.text.is_empty();
         let said: SharedString = if empty { self.placeholder } else { self.text.into() };
-        let style = HighlightStyle { color: Some(theme.primary), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+        let style = HighlightStyle { color: Some(theme.link), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let lit: Vec<(Range<usize>, HighlightStyle)> = if empty { Vec::new() } else { self.lit.into_iter().map(|range| (range, style)).collect() };
         let id = self.id;
         let on_copy = self.on_copy;

@@ -285,15 +285,15 @@ pub const ACTIVE_TAB_LINE_ID: &str = "active-tab-line";
 
 /// The line's colour for the front connection's environment (canvas 6.16
 /// v14), the same on the connection strip and the documents bar: red on
-/// Production, yellow on Staging, blue otherwise (Development is an open
-/// point, blue for now).
+/// Production, yellow on Staging, the accent otherwise (Development is an
+/// open point, the accent for now).
 pub fn tab_line_env_color(env: Option<jnana_db::Environment>, cx: &App) -> Hsla {
     use jnana_db::Environment;
     let theme = cx.theme();
     match env {
         Some(Environment::Production) => theme.danger,
         Some(Environment::Staging) => theme.warning,
-        Some(Environment::Development | Environment::Local) | None => theme.primary,
+        Some(Environment::Development | Environment::Local) | None => theme.ring,
     }
 }
 

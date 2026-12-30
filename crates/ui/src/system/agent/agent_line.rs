@@ -130,8 +130,8 @@ impl AgentLine {
         self
     }
 
-    /// What a file run holds: "3 reads, 2 writes", the reads in the read
-    /// blue and the writes in the write yellow, as the kind glyph is.
+    /// What a file run holds: "3 reads, 2 writes", the reads in the news
+    /// tone and the writes in the write yellow, as the kind glyph is.
     pub fn counts(mut self, reads: u32, writes: u32) -> Self {
         self.counts = Some((reads, writes));
         self

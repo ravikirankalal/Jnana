@@ -63,7 +63,7 @@ pub(super) fn strip_width(window: &Window) -> Pixels {
     rems(STRIP_REMS).to_pixels(window.rem_size())
 }
 
-/// The tint beside the cursor's statement: the selection's lapis, as faint
+/// The tint beside the cursor's statement: the selection's accent, as faint
 /// as the mockup's (16 % on dark, 12 % on light).
 pub(super) fn band_color(cx: &App) -> gpui_kit::Hsla {
     let theme = cx.theme();
@@ -206,7 +206,7 @@ impl QueryTab {
         let (accent, fill) = if kind.is_change() {
             (theme.warning, jnana_ui::tokens::warning_tint(cx))
         } else {
-            (theme.primary, theme.muted)
+            (theme.link, theme.muted)
         };
         let shortcut_action: Option<Box<dyn gpui_kit::Action>> = if current {
             Some(Box::new(RunStatement))

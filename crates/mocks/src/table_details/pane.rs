@@ -247,7 +247,7 @@ impl Pane {
             (false, Front::Query(from)) => format!("From tab {from}, the last table tab you used"),
             (false, Front::Table(_)) => return None,
         };
-        let button = Button::new(self.part("why-do")).ghost().xsmall().text_color(cx.theme().primary);
+        let button = Button::new(self.part("why-do")).ghost().xsmall().text_color(cx.theme().link);
         let button = if self.kept {
             button.label("Follow tabs").on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)))
         } else {

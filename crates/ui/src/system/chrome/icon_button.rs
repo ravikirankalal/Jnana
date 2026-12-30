@@ -497,8 +497,10 @@ impl IconButton {
             Some(kind) => {
                 let theme = cx.theme();
                 let fill = kind.color(cx);
-                // The dark theme's hues are light, so their ink is dark.
-                let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
+                // The dark theme's hues are light, so their ink is dark; by
+                // day it is the white of the other state fills (the fill is
+                // the kind's hue, not the accent).
+                let ink = if theme.is_dark() { theme.background } else { theme.danger_foreground };
                 let look = ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.9)).active(fill.opacity(0.8));
                 // The kit rests a custom look at a tint, which reads as off.
                 button.custom(look).when(enabled, |b| b.bg(fill))

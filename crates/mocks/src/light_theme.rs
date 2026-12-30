@@ -4,7 +4,7 @@
 //! Not here: the theme's colours (`jnana-ui`'s `themes/jnana.json`).
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: dimmed neutral paper (approved), ink and lapis.
+//! - Colour: dimmed neutral paper (approved), ink and the accent.
 //! - Type: Jnana's own, at the app's sizes.
 //! - Layout: the app's shell, unchanged.
 //! - Principles: the work is the lightest thing on screen. Editor and results
