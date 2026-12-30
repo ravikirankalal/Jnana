@@ -2121,9 +2121,15 @@ impl ConnectionDialog {
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             let (toggle, read) = (keep.clone(), keep.clone());
+            // Deleting closes it, and the server undoes what isn't committed.
+            let words = if ConnectionRegistry::global(cx).read(cx).any_txn(id) {
+                "It has changes that aren’t committed: deleting it undoes them. Jnana also forgets its settings and saved password."
+            } else {
+                "Jnana forgets its settings and saved password. The database itself isn’t touched."
+            };
             let body = gpui_kit::component::v_flex()
                 .gap_3()
-                .child(DialogWords::new("delete-connection-text", "Jnana forgets its settings and saved password. The database itself isn’t touched."))
+                .child(DialogWords::new("delete-connection-text", words))
                 .child(
                     gpui_kit::component::v_flex()
                         .gap_1()

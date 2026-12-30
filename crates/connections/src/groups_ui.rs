@@ -145,14 +145,16 @@ pub fn open_rename_group(path: String, window: &mut Window, cx: &mut App) {
 /// Delete group `path`, asking whether its connections go too or stay
 /// without a group.
 pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
-    let count = {
+    let inside: Vec<Uuid> = {
         let store = ProfileStore::global(cx);
         let s = store.read(cx);
         s.profiles()
             .iter()
             .filter(|p| p.group.as_deref().is_some_and(|g| g == path || g.starts_with(&format!("{path}/"))))
-            .count()
+            .map(|p| p.id)
+            .collect()
     };
+    let count = inside.len();
     let title: SharedString = format!("Delete group {}?", group_label(&path)).into();
     let delete_too = std::rc::Rc::new(std::cell::Cell::new(false));
     window.open_alert_dialog(cx, move |dialog, _, cx| {
@@ -162,6 +164,17 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
             0 => "It has no connections.".to_string(),
             1 => "Its connection stays in Jnana without a group unless you tick below.".to_string(),
             n => format!("Its {n} connections stay in Jnana without a group unless you tick below."),
+        };
+        // Deleting a connection closes it, and the server undoes what isn't
+        // committed.
+        let changes = {
+            let registry = crate::ConnectionRegistry::global(cx).read(cx);
+            inside.iter().any(|id| registry.any_txn(*id))
+        };
+        let note = if changes {
+            "Some have changes that aren’t committed: deleting them undoes those. Their scripts and History stay."
+        } else {
+            "Their scripts and History stay."
         };
         let path = path.clone();
         dialog
@@ -180,7 +193,7 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
                                     window.refresh();
                                 }),
                         )
-                        .child(div().text_xs().text_color(muted).child(DialogWords::new("delete-group-note", "Their scripts and History stay.")))
+                        .child(div().text_xs().text_color(muted).child(DialogWords::new("delete-group-note", note)))
                     }),
             )
             .question(YesOrNo::new("Delete group").dangerous().on_yes(move |_, _, cx| {

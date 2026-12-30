@@ -585,7 +585,7 @@ fn a_failed_alter_then_silence_is_settled_once_the_server_answers_on_mysql() {
         let ran_it = within(30, "the run ends", done).await.expect("the run ran");
         drop(handle);
         let Gated::Ran(results) = ran_it else { panic!("{ran_it:?}") };
-        assert!(matches!(&results[0].outcome, jnana_db::Outcome::Error(e) if e.contains("They may still be open here")), "{results:?}");
+        assert!(matches!(&results[0].outcome, jnana_db::Outcome::Error(e) if e.contains("Your earlier changes may still be open here")), "{results:?}");
         assert!(s1.snapshot().txn.is_some(), "still open here");
         ice.thaw();
         within(30, "asked again", async {

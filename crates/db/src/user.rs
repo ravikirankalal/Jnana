@@ -431,9 +431,9 @@ impl UserSession {
             return CommitVerdict::RolledBack;
         }
         // XAER_RMFAIL: an XA transaction refuses a plain COMMIT and stays.
-        // Likewise a COMMIT a read-only server (1290) or a global read lock
-        // (1223) refuses.
-        if engine == Engine::MySql && ["ERROR 1399 ", "ERROR 1290 ", "ERROR 1223 "].iter().any(|code| error.starts_with(code)) {
+        // Not so a COMMIT that a read-only server refuses (1290): the server
+        // rolls back first.
+        if engine == Engine::MySql && error.starts_with("ERROR 1399 ") {
             return CommitVerdict::StillOpen;
         }
         match self.server_txn().await {
@@ -1315,7 +1315,7 @@ impl UserSession {
                 Some(Gone::Unanswered) => Some("Whether the earlier changes were committed is unknown.".to_string()),
                 None if silent && commits_itself => {
                     self.ask_once_answered(stopped_statement(e));
-                    Some("They may still be open here: COMMIT would save them, ROLLBACK would undo them.".to_string())
+                    Some("Your earlier changes may still be open here: COMMIT would save them, ROLLBACK would undo them.".to_string())
                 }
                 None => None,
             };
