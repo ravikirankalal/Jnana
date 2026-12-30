@@ -250,7 +250,7 @@ fn the_first_edit_creates_query_n_and_autosave_follows(cx: &mut TestAppContext) 
     let path = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("the first edit made a file");
     let name = path.file_name().unwrap().to_string_lossy().to_string();
     assert!(name.starts_with("Query ") && name.ends_with(".sql"), "{name}");
-    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), name, "the tab is titled with the file name");
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), name.trim_end_matches(".sql"), "Jnana's own name, as before there was a file");
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
@@ -473,6 +473,41 @@ fn a_comment_names_a_tab_whose_file_jnana_named(cx: &mut TestAppContext) {
         assert!(t.needs_name(), "Jnana chose the file's name");
         assert_eq!(t.title().as_ref(), "monthly sales");
     });
+}
+
+/// Writes `text` into a new tab, then opens the file it made again, as a
+/// restart does: the tab's title before and after.
+fn titles_before_and_after_reopening(cx: &mut TestAppContext, text: &str) -> (String, String) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input(text);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let path = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("the first edit made a file");
+    let before = tab.read_with(cx, |t, _| t.title().to_string());
+    let again = cx.update(|window, cx| cx.new(|cx| QueryTab::open_file(path, conn, window, cx)));
+    cx.run_until_parked();
+    (before, again.read_with(cx, |t, _| t.title().to_string()))
+}
+
+#[gpui_kit::test]
+fn a_tab_with_no_name_is_called_the_same_after_reopening(cx: &mut TestAppContext) {
+    let (before, after) = titles_before_and_after_reopening(cx, "SELECT 1;");
+    assert!(before.starts_with("Query ") && !before.ends_with(".sql"), "{before}");
+    assert_eq!(after, before);
+}
+
+#[gpui_kit::test]
+fn a_tab_named_by_its_comment_is_called_the_same_after_reopening(cx: &mut TestAppContext) {
+    let (before, after) = titles_before_and_after_reopening(cx, "-- monthly sales\n\nSELECT 1;");
+    assert_eq!((before.as_str(), after.as_str()), ("monthly sales", "monthly sales"));
+}
+
+#[gpui_kit::test]
+fn a_script_led_by_a_named_query_is_called_by_the_name_alone(cx: &mut TestAppContext) {
+    let (before, after) = titles_before_and_after_reopening(cx, "-- jnana: Customers\nSELECT 1;\nSELECT 2;");
+    assert_eq!((before.as_str(), after.as_str()), ("Customers", "Customers"));
 }
 
 #[gpui_kit::test]

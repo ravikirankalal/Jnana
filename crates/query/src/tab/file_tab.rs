@@ -275,6 +275,8 @@ impl QueryTab {
             // Nothing is on disk until its first write lands.
             file.on_disk = None;
         }
+        // The title was made before it was known whose name the file has.
+        self.update_title(cx);
     }
 
     /// After an edit: the file saves once typing pauses; the first edit

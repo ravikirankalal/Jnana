@@ -37,7 +37,12 @@ fn leading_comment(sql: &str) -> Option<String> {
     } else {
         return None;
     };
-    let body = body.trim().trim_start_matches('-').trim();
+    let mut body = body.trim().trim_start_matches('-').trim();
+    // A name line that names no statement reads as its name, never with the
+    // marker.
+    if body.get(..6).is_some_and(|marker| marker.eq_ignore_ascii_case("jnana:")) {
+        body = body[6..].trim();
+    }
     (!body.is_empty()).then(|| body.to_string())
 }
 
