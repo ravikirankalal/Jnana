@@ -846,7 +846,7 @@ fn live_mysql_a_stopped_commit_is_never_said_to_be_rolled_back() {
 
 /// Oracle's private temporary tables are made, emptied and dropped without a
 /// commit: the open transaction goes on with its count of writes, and nothing
-/// says it was committed. CREATE … AS SELECT does commit.
+/// says it was committed. ON COMMIT PRESERVE DEFINITION AS SELECT does commit.
 #[test]
 fn live_oracle_a_private_temporary_table_commits_nothing() {
     if !enabled() || !oracle_up() {
@@ -872,7 +872,7 @@ fn live_oracle_a_private_temporary_table_commits_nothing() {
         }
         assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_ptt_kept", 10).await).cell(0, 0), Some("0"));
         commit_open(&other).await;
-        let r = one(&conn, "CREATE PRIVATE TEMPORARY TABLE ora$ptt_jnana AS SELECT a FROM jnana_ptt_kept", 10).await;
+        let r = one(&conn, "CREATE PRIVATE TEMPORARY TABLE ora$ptt_jnana ON COMMIT PRESERVE DEFINITION AS SELECT 1 a FROM dual", 10).await;
         assert!(r.note.as_deref().unwrap_or_default().contains("committed the open transaction"), "{r:?}");
         assert!(!conn.in_transaction());
         assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_ptt_kept", 10).await).cell(0, 0), Some("1"));
