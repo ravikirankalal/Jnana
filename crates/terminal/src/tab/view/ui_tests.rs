@@ -2531,7 +2531,7 @@ fn an_unknown_commit_outcome_marks_no_ending(cx: &mut TestAppContext) {
         (key, txn)
     });
     assert!(tab.read_with(cx, |t, _| t.txn_block.is_some()), "the terminal holds the open transaction");
-    let ending = jnana_connections::TxnEnding::Unknown { txn, statements: 1, rows_changed: 1, inside: false };
+    let ending = jnana_connections::TxnEnding::Unknown { txn, statements: 1, rows_changed: 1, inside: false, prepared: false };
     cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |_, cx| cx.emit(jnana_connections::RegistryEvent::TxnEnded(key, ending))));
     cx.run_until_parked();
     tab.read_with(cx, |t, cx| {

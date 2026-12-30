@@ -552,6 +552,17 @@ pub fn leading_keywords(stmt: &str, n: usize) -> Vec<String> {
     out
 }
 
+/// The name, quotes and all, a PostgreSQL `PREPARE TRANSACTION '…'` prepares
+/// the open transaction under; `None` for any other statement.
+pub(crate) fn prepared_as(stmt: &str) -> Option<String> {
+    let mut words = lex(stmt, &LexRules::STANDARD).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
+    let mut word = |want: &str| words.next().is_some_and(|t| stmt[t.start..t.end].eq_ignore_ascii_case(want));
+    if !(word("PREPARE") && word("TRANSACTION")) {
+        return None;
+    }
+    words.next().filter(|t| t.kind == TokenKind::String).map(|t| stmt[t.start..t.end].to_string())
+}
+
 /// How a successfully executed statement changes the session's transaction state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TxnEffect {

@@ -175,11 +175,15 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                 }
                 // The session ended with its COMMIT in flight: neither
                 // committed nor rolled back, and never noted as lost.
-                TxnEnding::Unknown { txn, statements, rows_changed, inside } => Ended {
+                TxnEnding::Unknown { txn, statements, rows_changed, inside, prepared } => Ended {
                     txn,
                     status: OUTCOME_UNKNOWN,
                     // A statement's own, where a procedure or block ended it.
-                    ended_by: if inside { "statement" } else { "jnana" },
+                    ended_by: match (prepared, inside) {
+                        (true, _) => "prepare",
+                        (_, true) => "statement",
+                        _ => "jnana",
+                    },
                     by: None,
                     writes: Some(statements),
                     rows_changed,
@@ -357,7 +361,12 @@ pub fn ended_json(e: &Ended) -> Value {
     }
     // Why Jnana rolled it back by itself (live Oracle retest: a file's
     // said only ended_by jnana).
-    if e.status == OUTCOME_UNKNOWN && e.ended_by == "statement" {
+    if e.status == OUTCOME_UNKNOWN && e.ended_by == "prepare" {
+        v["why"] = json!("PREPARE TRANSACTION prepared it");
+        v["message"] = json!(
+            "The transaction is prepared: it is neither committed nor rolled back until COMMIT PREPARED or ROLLBACK PREPARED, under the name its PREPARE TRANSACTION gave. Don't run its writes again."
+        );
+    } else if e.status == OUTCOME_UNKNOWN && e.ended_by == "statement" {
         v["why"] = json!("a statement ended the transaction itself (a procedure or block), and the server doesn't say how");
         v["message"] = json!(
             "A statement ended the open transaction itself and the server doesn't say how, so whether the earlier changes were committed is unknown. Don't run them again: check the data first (or ask the user)."

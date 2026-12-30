@@ -318,6 +318,9 @@ pub enum Ended {
     /// The same, where a statement ended it itself (a procedure or a block)
     /// and the server doesn't say how.
     EndedInside,
+    /// PostgreSQL's `PREPARE TRANSACTION` took it: it waits for `COMMIT
+    /// PREPARED` or `ROLLBACK PREPARED`.
+    Prepared,
 }
 
 /// What the projection noticed in one session event.
@@ -348,6 +351,8 @@ pub struct TxnHeld {
     pub writers: Vec<Option<String>>,
     /// A statement ended it itself ([`Ended::EndedInside`]).
     pub inside: bool,
+    /// It is prepared ([`Ended::Prepared`]).
+    pub prepared: bool,
 }
 
 /// Every connection's open transaction, built only from session events:
@@ -444,7 +449,8 @@ impl<T: TxnView> Book<T> {
             // Read here, while the transaction is still in hand: afterwards
             // it is out of the book and nothing could say what it held.
             let inside = matches!(how, Ended::EndedInside);
-            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec(), inside };
+            let prepared = matches!(how, Ended::Prepared);
+            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec(), inside, prepared };
             notes.push(Note::Ended { txn, how, tab: p.tab, held });
         }
         notes
@@ -735,6 +741,7 @@ impl Transactions {
                     TxnEnding::Committed(_) => Ended::Committed,
                     TxnEnding::RolledBack { cause, .. } => Ended::RolledBack(*cause),
                     // Neither, and deliberately not mapped to either.
+                    TxnEnding::Unknown { prepared: true, .. } => Ended::Prepared,
                     TxnEnding::Unknown { inside: false, .. } => Ended::Unknown,
                     TxnEnding::Unknown { inside: true, .. } => Ended::EndedInside,
                 };
@@ -811,7 +818,7 @@ impl Transactions {
                 // Nobody can say whether it committed, so it is published
                 // whoever asked — unlike a Commit the user made and watched
                 // succeed, this has no result to read off the statement.
-                Note::Ended { txn, how: Ended::Unknown | Ended::EndedInside, tab, held } => {
+                Note::Ended { txn, how: Ended::Unknown | Ended::EndedInside | Ended::Prepared, tab, held } => {
                     cx.emit(TxEvent::OutcomeUnknown { connection, txn, tab, held })
                 }
                 // The user's own COMMIT / ROLLBACK shows as that statement's
@@ -855,7 +862,7 @@ impl Transactions {
         let tab = open.and_then(|p| p.tab());
         let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
         // What it holds now, for the line that says what the end undid.
-        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false };
+        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false };
         // PostgreSQL answers COMMIT in a failed transaction with ROLLBACK:
         // asked for here, it is sent and told as the rollback it is, never
         // "Committed".
@@ -1624,7 +1631,7 @@ mod tests {
         assert_eq!(book.set(CONN, None, true), vec![Note::Changed]);
         assert!(book.open(CONN).is_none());
         let notes = book.end(CONN, 1, Ended::Committed);
-        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new(), inside: false };
+        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new(), inside: false, prepared: false };
         assert_eq!(notes, vec![Note::Ended { txn: 1, how: Ended::Committed, tab: None, held }], "what it held, read as it ended");
         assert!(book.end(CONN, 1, Ended::Committed).is_empty(), "never twice");
         // An end for a transaction it never saw says nothing.
@@ -1662,7 +1669,7 @@ mod tests {
             let notes = book.end(CONN, 4, Ended::RolledBack(cause));
             // What it held travels with the end: the line that says what was
             // undone cannot ask afterwards, since the book no longer has it.
-            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None], inside: false };
+            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None], inside: false, prepared: false };
             assert_eq!(
                 notes,
                 vec![Note::Changed, Note::Ended { txn: 4, how: Ended::RolledBack(cause), tab: Some(tab(10)), held }]

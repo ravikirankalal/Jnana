@@ -412,7 +412,9 @@ pub fn session_lost_message(name: &str) -> String {
 
 fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
     let message = match &reason {
-        RefuseReason::CopyProtocol => format!("{COPY_PROTOCOL} Use \\copy in a terminal instead: \\copy t from 'data.csv' csv header"),
+        RefuseReason::CopyProtocol => {
+            "COPY … FROM STDIN and TO STDOUT need psql's copy protocol, which Jnana doesn't use. Use \\copy in a terminal instead: \\copy t from 'data.csv' csv header".to_string()
+        }
         RefuseReason::ReadOnly => safety::read_only_message(name),
         RefuseReason::ReadOnlySwitch => read_only_switch_message(name),
         RefuseReason::AutocommitSwitch => autocommit_switch_message(name),
@@ -496,16 +498,28 @@ pub fn evaluate(
     if reasons.is_empty() { Verdict::Allow } else { Verdict::Confirm(reasons) }
 }
 
-/// Said of a `COPY` that would need psql's copy protocol.
+/// Said in a terminal of a `COPY` that would need psql's copy protocol.
 pub(crate) const COPY_PROTOCOL: &str = "COPY … FROM STDIN and TO STDOUT need psql's copy protocol, which this terminal doesn't use.";
 
-/// Whether `stmt` is a `COPY … FROM STDIN` or `COPY … TO STDOUT`.
+/// Whether `stmt` is a `COPY … FROM STDIN` or `COPY … TO STDOUT`, by the
+/// statement's own words: not those in brackets, quotes or comments.
 pub(crate) fn needs_copy_protocol(stmt: &str) -> bool {
-    if crate::sql::leading_keywords(stmt, 1).first().is_none_or(|w| w != "COPY") {
-        return false;
+    use crate::sql::TokenKind::{Function, Ident, Keyword, Operator, Punct, Type};
+    let rules = Engine::Postgres.dialect().lex_rules();
+    let mut depth = 0i32;
+    let mut words = Vec::new();
+    for t in crate::sql::lex(stmt, rules) {
+        let text = &stmt[t.start..t.end];
+        match t.kind {
+            Punct | Operator => {
+                depth += text.matches('(').count() as i32 - text.matches(')').count() as i32;
+            }
+            Keyword | Ident | Type | Function if depth == 0 => words.push(text.to_ascii_uppercase()),
+            _ => {}
+        }
     }
-    let text = stmt.to_ascii_uppercase().split_whitespace().collect::<Vec<_>>().join(" ");
-    [" FROM STDIN", " TO STDOUT"].iter().any(|words| text.contains(words))
+    words.first().is_some_and(|w| w == "COPY")
+        && words.windows(2).any(|w| matches!((w[0].as_str(), w[1].as_str()), ("FROM", "STDIN") | ("TO", "STDOUT")))
 }
 
 /// The refusal for one statement now, if any (also re-checked by `exec`
@@ -1315,10 +1329,26 @@ mod tests {
         }
         // COPY over psql's protocol never reaches the server, from a tab or
         // an agent; one to or from a file does.
-        for copy in ["COPY t FROM STDIN", "-- x\ncopy (select 1)  to   stdout"] {
-            assert!(matches!(eval(PLAIN, Postgres, Source::Typed, copy), Verdict::Refuse(r) if r.reason == RefuseReason::CopyProtocol), "{copy}");
+        for copy in [
+            "COPY t FROM STDIN",
+            "-- x\ncopy (select 1)  to   stdout",
+            "COPY (SELECT 1)TO STDOUT",
+            "COPY t (a, b) FROM /* c */ stdin WITH CSV",
+        ] {
+            assert!(
+                matches!(eval(PLAIN, Postgres, Source::Typed, copy), Verdict::Refuse(r) if r.reason == RefuseReason::CopyProtocol && r.message.contains("which Jnana doesn't use")),
+                "{copy}"
+            );
         }
-        assert!(!matches!(eval(PLAIN, Postgres, Source::Typed, "COPY t FROM '/tmp/t.csv'"), Verdict::Refuse(_)));
+        for file in [
+            "COPY t FROM '/tmp/t.csv'",
+            "COPY t (copied_from, stdin_log) FROM '/tmp/t.csv'",
+            "COPY (SELECT sent FROM stdin) TO '/tmp/t.csv'",
+            "COPY t FROM '/tmp/from stdin.csv' -- to stdout",
+            "COPY t TO '/tmp/t.csv' /* not from stdin */",
+        ] {
+            assert!(!matches!(eval(PLAIN, Postgres, Source::Typed, file), Verdict::Refuse(_)), "{file}");
+        }
         for not_typo in ["UPDATE t SET v = 1", "VACUUM t", "COPY t FROM STDIN", "REFRESH MATERIALIZED VIEW v", "FOO 1", "SET x = 1"] {
             assert_eq!(guard_class(not_typo, StatementClass::Write), StatementClass::Write, "{not_typo}");
         }

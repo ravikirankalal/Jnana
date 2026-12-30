@@ -612,6 +612,14 @@ impl SessionCore {
             }
             return;
         }
+        // PostgreSQL's PREPARE TRANSACTION: the block is over, and its
+        // changes wait, neither committed nor rolled back.
+        if crate::sql::prepared_as(&statement).is_some() && self.txn.is_some() {
+            if let Some(event) = self.take_ended_elsewhere() {
+                out.push(Output::Event(SessionEvent::TxnPrepared(event)));
+            }
+            return;
+        }
         let opened_by = match (class, origin) {
             (StatementClass::Transaction, Origin::Internal) => TxnOrigin::Confirming,
             (StatementClass::Transaction, Origin::User) => TxnOrigin::User,
@@ -840,14 +848,22 @@ impl SessionCore {
 
     /// Takes the open transaction out as ended no one can say how.
     fn end_unseen(&mut self, out: &mut Vec<Output>) {
-        let Some(t) = self.txn.take() else { return };
+        if let Some(t) = self.take_ended_elsewhere() {
+            out.push(Output::Event(SessionEvent::TxnEndedUnseen(t)));
+        }
+    }
+
+    /// Takes the open transaction out as ended neither by commit nor by
+    /// rollback, as far as Jnana can say.
+    fn take_ended_elsewhere(&mut self) -> Option<LostTxn> {
+        let t = self.txn.take()?;
         self.savepoints.clear();
         self.rewound_empty = None;
         if self.ending == Some(t.id) {
             self.ending = None;
         }
         self.pending_ddl.clear();
-        out.push(Output::Event(SessionEvent::TxnEndedUnseen(LostTxn::of(&t))));
+        Some(LostTxn::of(&t))
     }
 
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
@@ -1270,6 +1286,18 @@ mod tests {
         h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
         let e = h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None);
         assert!(matches!(e.as_slice(), [SessionEvent::TxnEndedUnseen(u)] if u.id == t.id), "{e:?}");
+        assert!(h.core.snapshot().txn.is_none());
+    }
+
+    #[test]
+    fn a_prepared_transaction_is_told_as_prepared() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.checked("BEGIN", engine, true, 0, ServerTxn::Open { wrote: false });
+        let t = h.txn();
+        h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
+        let e = h.checked("PREPARE TRANSACTION 'g1'", engine, true, 0, ServerTxn::None);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnPrepared(u)] if u.id == t.id), "never committed, rolled back or unknown: {e:?}");
         assert!(h.core.snapshot().txn.is_none());
     }
 

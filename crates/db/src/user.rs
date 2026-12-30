@@ -273,6 +273,7 @@ impl UserSession {
                     | session::SessionEvent::TxnRolledBack { .. }
                     | session::SessionEvent::TxnOutcomeUnknown { .. }
                     | session::SessionEvent::TxnEndedUnseen(_)
+                    | session::SessionEvent::TxnPrepared(_)
                     | session::SessionEvent::SessionLost { .. }
                     | session::SessionEvent::Reconnected { .. }
                     | session::SessionEvent::ReconnectFailed { .. }
@@ -1517,6 +1518,20 @@ impl UserSession {
             let note = match sink.take_note() {
                 Some(other) => format!("{other}\n{FAILED_SINCE}"),
                 None => FAILED_SINCE.to_string(),
+            };
+            sink.set_note(note);
+        }
+        if !failed
+            && engine == Engine::Postgres
+            && in_txn.is_some()
+            && let Some(name) = sql::prepared_as(stmt)
+        {
+            let words = format!(
+                "The open transaction is prepared as {name}: it is neither committed nor rolled back, to be finished by COMMIT PREPARED {name} or ROLLBACK PREPARED {name}."
+            );
+            let note = match sink.take_note() {
+                Some(other) => format!("{other}\n{words}"),
+                None => words,
             };
             sink.set_note(note);
         }

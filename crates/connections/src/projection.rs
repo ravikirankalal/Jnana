@@ -63,7 +63,9 @@ pub enum TxnEnding {
     /// `rows_changed` are what it held, of unknown fate, never "lost".
     /// `inside`: a statement ended it itself (a procedure or block), and the
     /// server doesn't say how (db's `TxnEndedUnseen`).
-    Unknown { txn: TxnId, statements: usize, rows_changed: u64, inside: bool },
+    /// `prepared`: PostgreSQL's `PREPARE TRANSACTION` took it (db's
+    /// `TxnPrepared`): it waits to be finished.
+    Unknown { txn: TxnId, statements: usize, rows_changed: u64, inside: bool, prepared: bool },
 }
 
 impl TxnEnding {
@@ -324,14 +326,21 @@ impl Projection {
                 changes.txn(session);
                 changes.typed.push((
                     session,
-                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed, inside: false }),
+                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed, inside: false, prepared: false }),
                 ));
             }
             SessionEvent::TxnEndedUnseen(txn) => {
                 changes.txn(session);
                 changes.typed.push((
                     session,
-                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed, inside: true }),
+                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed, inside: true, prepared: false }),
+                ));
+            }
+            SessionEvent::TxnPrepared(txn) => {
+                changes.txn(session);
+                changes.typed.push((
+                    session,
+                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed, inside: true, prepared: true }),
                 ));
             }
             SessionEvent::DdlExecuted { .. } => changes.typed.push((session, Typed::Ddl)),
