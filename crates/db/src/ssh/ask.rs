@@ -7,6 +7,7 @@
 //! Not here: what each answer does (`trust`, `program`, `auth`), or how it is
 //! drawn (the app).
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -305,6 +306,114 @@ fn server_key(question: &SshQuestion) -> Option<(&str, u16, &str)> {
 struct Desk {
     next: u64,
     waiting: Vec<Entry>,
+    /// What is kept for the connects of a connection only while some are
+    /// under way.
+    under_way: HashMap<Uuid, usize>,
+    /// Questions the person cancelled, and up to which connect.
+    cancelled: Vec<(Uuid, SshQuestion, u64)>,
+    /// Typed secrets that have worked, and those being tried, by connection
+    /// and what they are for. In memory, never saved from here.
+    worked: HashMap<(Uuid, String), SshSecret>,
+    trying: HashMap<(Uuid, String), usize>,
+}
+
+impl Desk {
+    /// Forgets what was kept for `profile`: nothing of it is under way.
+    fn forget(&mut self, profile: Uuid) {
+        self.cancelled.retain(|(p, _, _)| *p != profile);
+        self.worked.retain(|(p, _), _| *p != profile);
+    }
+}
+
+/// What a secret question is for: the server and user, or the server and key
+/// file. `None` for a question that asks for no secret of Jnana's.
+fn secret_for(question: &SshQuestion) -> Option<String> {
+    match question {
+        SshQuestion::Password { server, user, .. } => Some(format!("password {} {user}", server.named())),
+        SshQuestion::Passphrase { server, key_file, .. } => Some(format!("passphrase {} {}", server.named(), key_file.display())),
+        _ => None,
+    }
+}
+
+/// One connect under way for a connection.
+struct UnderWay(Uuid, u64);
+
+impl UnderWay {
+    fn new(profile: Uuid) -> Self {
+        let mut desk = DESK.lock();
+        desk.next += 1;
+        *desk.under_way.entry(profile).or_default() += 1;
+        Self(profile, desk.next)
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let mut desk = DESK.lock();
+        let left = desk.under_way.entry(self.0).or_default();
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            desk.under_way.remove(&self.0);
+            desk.forget(self.0);
+        }
+    }
+}
+
+/// A typed secret on its way to the server: who would ask for the same waits
+/// for it instead.
+pub(super) struct Trying(Uuid, String);
+
+impl Trying {
+    pub(super) fn of(question: &SshQuestion) -> Option<Self> {
+        let trying = Self(profile(), secret_for(question)?);
+        *DESK.lock().trying.entry((trying.0, trying.1.clone())).or_default() += 1;
+        Some(trying)
+    }
+
+    /// The server took it (or it opened its key): it serves those that wait.
+    pub(super) fn worked(&self, secret: &SshSecret) {
+        DESK.lock().worked.insert((self.0, self.1.clone()), secret.clone());
+        changed();
+    }
+}
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        {
+            let mut desk = DESK.lock();
+            let key = (self.0, self.1.clone());
+            let left = desk.trying.entry(key.clone()).or_default();
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                desk.trying.remove(&key);
+            }
+        }
+        changed();
+    }
+}
+
+/// The secret another connect of this connection was given for the same thing
+/// and that has worked, waiting while one is on its way. `None`: ask.
+pub(super) async fn typed_before(question: &SshQuestion) -> Option<SshSecret> {
+    let key = (profile(), secret_for(question)?);
+    if key.0.is_nil() || quiet() {
+        return None;
+    }
+    let mut changes = ssh_waiting_changes();
+    loop {
+        {
+            let desk = DESK.lock();
+            if let Some(secret) = desk.worked.get(&key) {
+                return Some(secret.clone());
+            }
+            if !desk.trying.contains_key(&key) || !by_person_here() {
+                return None;
+            }
+        }
+        if off_the_clock(changes.changed()).await.is_err() {
+            return None;
+        }
+    }
 }
 
 static DESK: LazyLock<Mutex<Desk>> = LazyLock::new(Default::default);
@@ -330,6 +439,12 @@ pub fn answer_ssh(id: u64, answer: SshAnswer) -> Result<SshAnswered, SshAnswerEr
         let mut desk = DESK.lock();
         let at = desk.waiting.iter().position(|e| e.info.id == id).ok_or(SshAnswerError::Gone)?;
         let entry = desk.waiting.remove(at);
+        // Cancel settles it for every connect under way, those still on their
+        // way to the question too.
+        if answer == SshAnswer::Cancel && !entry.replies.is_empty() && shared(&entry.info.question) {
+            let upto = desk.next;
+            desk.cancelled.push((entry.info.profile, entry.info.question.clone(), upto));
+        }
         // A key that is trusted is trusted for every connection that waits
         // to hear about it.
         let mut others = Vec::new();
@@ -392,6 +507,8 @@ struct Scope {
     profile: (Uuid, String),
     /// How many questions this attempt is waiting on a person for.
     asking: Arc<AtomicUsize>,
+    /// The connect's number among those under way ([`UnderWay`]).
+    started: u64,
 }
 
 tokio::task_local! {
@@ -399,7 +516,7 @@ tokio::task_local! {
 }
 
 fn scope() -> Scope {
-    SCOPE.try_with(Clone::clone).unwrap_or_else(|_| Scope { mode: Mode::Itself, profile: Default::default(), asking: Arc::default() })
+    SCOPE.try_with(Clone::clone).unwrap_or_else(|_| Scope { mode: Mode::Itself, profile: Default::default(), asking: Arc::default(), started: 0 })
 }
 
 /// Runs what a person pressed for (Connect, Reconnect, Try again, Test, Test
@@ -416,7 +533,8 @@ pub(crate) async fn quietly<F: Future>(f: F) -> F::Output {
 
 /// Names the connection that what `f` asks belongs to.
 pub(crate) async fn for_profile<F: Future>(id: Uuid, name: String, f: F) -> F::Output {
-    SCOPE.scope(Scope { profile: (id, name), ..scope() }, f).await
+    let under_way = UnderWay::new(id);
+    SCOPE.scope(Scope { profile: (id, name), started: under_way.1, ..scope() }, f).await
 }
 
 /// The connection what runs here belongs to; nil where none is named.
@@ -622,6 +740,14 @@ pub(super) async fn ask(question: SshQuestion, keep: Option<Keep>, hung_up: impl
             Reply::Waits
         }
         Mode::Person => {
+            let cancelled = DESK
+                .lock()
+                .cancelled
+                .iter()
+                .any(|(p, asked, upto)| *p == scope.profile.0 && !p.is_nil() && *asked == question && scope.started <= *upto);
+            if cancelled {
+                return Reply::Answered(SshAnswer::Cancel);
+            }
             let (send, answer) = oneshot::channel();
             let (id, waiter) = add(question, &scope, Some(send), keep);
             let _withdraw = Withdraw(id, waiter);

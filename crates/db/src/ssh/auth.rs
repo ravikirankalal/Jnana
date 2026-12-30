@@ -18,7 +18,7 @@ use tokio::io::AsyncRead;
 
 use super::route::Hop;
 use crate::refused::Turn;
-use super::ask::{self, SshAnswer, SshPrompt, SshQuestion, SshSecret};
+use super::ask::{self, SshAnswer, SshPrompt, SshQuestion, SshSecret, Trying};
 use super::watched::Watch;
 use super::{Client, SshAuth, agent, asked_of, keys, ssh_reason};
 
@@ -84,6 +84,9 @@ pub(super) struct Typed {
     /// Held from before the typed secret is sent until its outcome is noted
     /// (or this attempt is dropped).
     pub turn: Option<Turn>,
+    /// The typed secret while it is on its way: other connects that would ask
+    /// for the same wait for it.
+    pub trying: Option<(Trying, SshSecret)>,
 }
 
 /// Whether signing in may ask for a secret: a password or a passphrase that
@@ -105,8 +108,14 @@ fn locked(path: &Path) -> bool {
 
 /// Asks for one of Jnana's own secrets; `true` with it: save it once it has
 /// signed in. The question stays up though the server stops waiting: what is
-/// typed goes to the next connection ([`Typed::hung_up`]).
-async fn ask_own(question: SshQuestion) -> Result<(SshSecret, bool), String> {
+/// typed goes to the next connection ([`Typed::hung_up`]). One another
+/// connect of this connection was given, and that worked, is taken without
+/// asking.
+async fn ask_own(question: SshQuestion) -> Result<(SshSecret, bool, Option<Trying>), String> {
+    if let Some(secret) = ask::typed_before(&question).await {
+        return Ok((secret, false, None));
+    }
+    let asked = question.clone();
     let (told, host) = (question.told(), question.server().host.clone());
     let one = |texts: Vec<SshSecret>, keep| texts.into_iter().next().map(|text| (text, keep));
     let answer = match ask::ask(question, None, std::future::pending()).await {
@@ -115,14 +124,18 @@ async fn ask_own(question: SshQuestion) -> Result<(SshSecret, bool), String> {
         ask::Reply::Waits => return Err(told),
         _ => None,
     };
-    answer.ok_or_else(|| format!("Signing in to {host} was cancelled."))
+    let (secret, keep) = answer.ok_or_else(|| format!("Signing in to {host} was cancelled."))?;
+    Ok((secret, keep, Trying::of(&asked)))
 }
 
 /// [`ask_own`] for the hop's own password or passphrase, taken into it.
 async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Result<(), String> {
-    let (secret, keep) = ask_own(question).await?;
+    // One that didn't do is no longer on its way (nor to be waited for).
+    typed.lock().trying = None;
+    let (secret, keep, trying) = ask_own(question).await?;
     hop.secret = secret.expose().to_string();
     let mut typed = typed.lock();
+    typed.trying = trying.map(|trying| (trying, secret.clone()));
     (typed.secret, typed.keep) = (Some(secret), keep);
     Ok(())
 }
@@ -188,9 +201,13 @@ async fn unlock<S: AsyncRead + Unpin>(
     loop {
         // Nothing to save it in: the form has no field for this key.
         let question = SshQuestion::Passphrase { server: asked_of(hop), key_file: path.to_path_buf(), save_hop: None, again };
-        let (secret, _) = ask_own(question).await?;
+        let (secret, _, trying) = ask_own(question).await?;
         match keys::open(path, Some(secret.expose().to_string())).await {
             Ok(key) => {
+                // It opened the key: that proves it, for those that wait too.
+                if let Some(trying) = &trying {
+                    trying.worked(&secret);
+                }
                 typed.lock().unlocked.push((path.to_path_buf(), secret));
                 still_there(handle, watch, hop, typed)?;
                 return Ok(key);
@@ -435,6 +452,9 @@ async fn key_file<S: AsyncRead + Unpin>(
         }
     };
     if again {
+        if let Some((trying, secret)) = &typed.lock().trying {
+            trying.worked(secret);
+        }
         may_send(handle, watch, hop, typed).await?;
     }
     // As ssh: the certificate first, then the bare key.

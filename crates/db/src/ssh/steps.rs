@@ -3,7 +3,6 @@
 //! Not here: the tunnel itself ([`super`]), how the steps are drawn (the
 //! app).
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;

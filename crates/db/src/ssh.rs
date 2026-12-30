@@ -71,7 +71,55 @@ pub(crate) struct Env {
     pub ask_every: Option<Duration>,
     /// Where a running program's words are heard, for who watches the steps.
     pub heard: Arc<Mutex<Option<program::Heard>>>,
+    /// Told when the first host has taken the tunnel's connection.
+    pub reached: Arc<Reached>,
 }
+
+/// Whether a tunnel's first host has taken its connection, for the connect
+/// that shows it as a step of its own.
+#[derive(Default)]
+pub(crate) struct Reached {
+    yes: AtomicBool,
+    said: tokio::sync::Notify,
+}
+
+impl Reached {
+    fn mark(&self) {
+        if !self.yes.swap(true, Ordering::SeqCst) {
+            self.said.notify_one();
+        }
+    }
+
+    pub(crate) fn yet(&self) -> bool {
+        self.yes.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn wait(&self) {
+        self.said.notified().await;
+    }
+}
+
+/// How many sign-ins to one SSH server go on at a time: a server counts those
+/// that haven't signed in and drops the ones beyond its limit (sshd's
+/// MaxStartups, 10 by default). The rest queue.
+const AT_ONCE_PER_HOST: usize = 3;
+
+/// This connect's turn to sign in to `host:port`. The queue is not on the
+/// server's clock, nor on the caller's.
+async fn host_turn(host: &str, port: u16) -> tokio::sync::OwnedSemaphorePermit {
+    static HOSTS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, u16), Arc<tokio::sync::Semaphore>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let slots = HOSTS
+        .lock()
+        .entry((host.to_ascii_lowercase(), port))
+        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(AT_ONCE_PER_HOST)))
+        .clone();
+    ask::off_the_clock(slots.acquire_owned()).await.expect("never closed")
+}
+
+/// What a connection ended before the server's first words says: nothing was
+/// sent, so it is tried again.
+const CUT_OFF: &str = "was cut off before the server said anything";
 
 impl Env {
     pub(crate) fn of_this_computer() -> Self {
@@ -84,6 +132,7 @@ impl Env {
             trusting: false,
             ask_every: None,
             heard: Arc::default(),
+            reached: Arc::default(),
         }
     }
 }
@@ -559,7 +608,15 @@ where
     let (stream, watch) = watched::watch(stream);
     let mut handle = match client::connect_stream(config(preferred), stream, client).await {
         Ok(h) => h,
-        Err(e) => return Err(refused.lock().take().unwrap_or_else(|| handshake_error(&hop.shown, e))),
+        Err(e) => {
+            return Err(refused.lock().take().unwrap_or_else(|| {
+                if watch.heard() {
+                    handshake_error(&hop.shown, e)
+                } else {
+                    format!("The SSH handshake with {} failed: the connection {CUT_OFF}.", hop.shown)
+                }
+            }));
+        }
     };
     if let Err(e) = auth::sign_in(&mut handle, hop, waiting, typed, &watch).await {
         // A server that ends the connection says why, just after.
@@ -734,7 +791,7 @@ async fn turn_to_send(sent: &Sent) -> Result<Option<crate::refused::Turn>, Strin
     }
     ask::unless_person_asked(ask::profile(), waiting)
         .await
-        .unwrap_or_else(|words| Err(format!("{words}. Connect again once they have answered.")))
+        .unwrap_or_else(|words| Err(format!("{words}. Nothing ran. Connect again once they have answered.")))
 }
 
 /// [`sign_in`] as one attempt: not made for what was refused, heard out even
@@ -773,6 +830,15 @@ where
             // The password or what was asked besides it: not known which.
             Err(e) if password_went && ssh_reason(e) == "Password or code refused" => told.doubt(),
             Err(_) => {}
+        }
+        // A typed password the server took serves the connects that wait.
+        {
+            let typed = typed.lock();
+            if signed.is_ok() && typed.accepted {
+                if let Some((trying, secret)) = &typed.trying {
+                    trying.worked(secret);
+                }
+            }
         }
         if let Err(e) = &signed
             && verdict(e)
@@ -923,7 +989,8 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
     // At most: agree to the key, sign in, and once more for a server that
     // stopped waiting while the person typed.
     let (mut remembered, mut keep, mut again, mut accepted) = (false, false, false, false);
-    for _ in 0..4 {
+    let mut cuts = 0;
+    for _ in 0..6 {
         let sent = sent_to(&hop).await;
         if let Some(words) = sent.refused_before() {
             return Err(words);
@@ -948,6 +1015,13 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         accepted |= typed.accepted;
         if typed.hung_up && !again && outcome.is_err() {
             again = true;
+            continue;
+        }
+        // Dropped before the server said anything (a busy sshd does that):
+        // nothing was sent, so it goes once or twice more after a pause.
+        if cuts < 2 && outcome.as_ref().is_err_and(|e| e.contains(CUT_OFF)) {
+            cuts += 1;
+            tokio::time::sleep(Duration::from_millis(400) * cuts).await;
             continue;
         }
         let key = ask_about.lock().take();
@@ -980,10 +1054,22 @@ async fn try_hop(
 ) -> Result<(Handle<Client>, Option<String>), String> {
     let at = host_port(&hop.host, hop.port);
     let waiting = Arc::new(AtomicBool::new(false));
+    // Its turn at this server, held until it has signed in or given up. One
+    // nobody pressed for is told when a person is being asked instead.
+    let _turn = match command {
+        Some(_) => None,
+        None if ask::by_person_here() => Some(host_turn(&hop.host, hop.port).await),
+        None => Some(
+            ask::unless_person_asked(ask::profile(), host_turn(&hop.host, hop.port))
+                .await
+                .map_err(|words| format!("{words}. Nothing ran. Connect again once they have answered."))?,
+        ),
+    };
     let work = async {
         match (prev, command) {
             (None, Some(command)) => {
                 let (through, mut heard) = program::run(command)?;
+                env.reached.mark();
                 *env.heard.lock() = Some(heard.clone());
                 // Stopped, or failed: the program ends with this try.
                 let mut ends = program::EndOnDrop::new(heard.clone());
@@ -1009,6 +1095,7 @@ async fn try_hop(
                 let connect = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port));
                 let tcp = connect.await.map_err(|e| reach_error(&hop.host, &at, &e))?;
                 let _ = tcp.set_nodelay(true);
+                env.reached.mark();
                 signed(hop, env, tcp, &waiting, sent, ask_about, typed).await
             }
             (Some((prev, from)), _) => {
@@ -1149,10 +1236,12 @@ async fn check_forward(last: &Handle<Client>, from: &str, target: (&str, u16)) -
 pub(crate) async fn open(
     ssh: &SshTunnel,
     target: (&str, u16),
+    reached: Arc<Reached>,
     mut on_hop: impl FnMut(usize, &str, Result<(Duration, String), &str>),
 ) -> Result<Tunnel, (usize, String)> {
     let labels: Vec<String> = ssh.hops().iter().map(SshHop::label).collect();
-    let opened = open_in(ssh, &Env::of_this_computer(), target, &mut |i, r| {
+    let env = Env { reached, ..Env::of_this_computer() };
+    let opened = open_in(ssh, &env, target, &mut |i, r| {
         let label = labels.get(i).cloned().unwrap_or_else(|| host_port(target.0, target.1));
         on_hop(i, &label, r.map(|s| (s.took, s.detail())));
     })

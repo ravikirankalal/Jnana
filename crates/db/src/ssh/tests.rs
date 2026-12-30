@@ -127,6 +127,8 @@ struct TestServer {
     keys: Arc<AtomicUsize>,
     /// How long it sits on a password before it answers.
     slow: Duration,
+    /// Passwords it has in hand now, and the most it had at once.
+    at_once: Arc<(AtomicUsize, AtomicUsize)>,
 }
 
 fn only(methods: &[MethodKind]) -> MethodSet {
@@ -138,7 +140,10 @@ impl russh::server::Handler for TestServer {
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
         self.passwords.fetch_add(1, Ordering::SeqCst);
+        let in_hand = self.at_once.0.fetch_add(1, Ordering::SeqCst) + 1;
+        self.at_once.1.fetch_max(in_hand, Ordering::SeqCst);
         tokio::time::sleep(self.slow).await;
+        self.at_once.0.fetch_sub(1, Ordering::SeqCst);
         Ok(match password {
             "pw" if self.then_prompt => russh::server::Auth::Reject {
                 proceed_with_methods: Some(only(&[MethodKind::KeyboardInteractive])),
@@ -402,9 +407,12 @@ fn a_refusal_slower_than_its_caller_is_still_heard() {
 
         let gave_up = ask::within(Duration::from_millis(500), refused(&ssh, &env)).await;
         assert!(gave_up.is_err(), "the caller's limit passed first");
-        // Meanwhile the next try waits for that one's answer.
+        // Meanwhile the next try waits for that one's answer, and is told it.
         let said = refused(&ssh, &env).await.expect("refused");
-        assert!(said.contains("refused the password") && said.contains("hasn’t sent it again"), "{said}");
+        assert!(said.contains("refused the password"), "{said}");
+        // One that comes after is told why nothing is sent.
+        let said = refused(&ssh, &env).await.expect("refused");
+        assert!(said.contains("hasn’t sent it again"), "{said}");
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     });
 }
@@ -1071,6 +1079,100 @@ fn one_answer_settles_every_connect_that_waits_for_it() {
         let (first, second, third, ()) = tokio::time::timeout(Duration::from_secs(20), all).await.expect("none left waiting");
         assert_eq!((first, second, third), (None, None, None));
         assert!(waiting().is_empty());
+    });
+}
+
+/// Many connects of one connection, more than the server is given at once:
+/// one card for all of them, the queued ones too. What is typed serves each
+/// after it has signed in; Cancel ends each.
+#[test]
+fn one_card_serves_or_cancels_every_connect_that_waits() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        for cancel in [false, true] {
+            let server = TestServer { slow: Duration::from_millis(100), ..TestServer::default() };
+            let sent = server.passwords.clone();
+            let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "");
+            let id = Uuid::new_v4();
+            let connect = || ask::for_profile(id, "Shop".into(), by_person(refused(&ssh, &env)));
+            let answer = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                answering(id, |_| {
+                    if cancel { SshAnswer::Cancel } else { SshAnswer::Texts(vec![SshSecret::new("pw")]) }
+                })
+                .await;
+            };
+            let all = async { tokio::join!(connect(), connect(), connect(), connect(), connect(), answer) };
+            let (a, b, c, d, e, ()) = tokio::time::timeout(Duration::from_secs(30), all).await.expect("asked once");
+            for said in [a, b, c, d, e] {
+                match (cancel, said) {
+                    (false, said) => assert_eq!(said, None),
+                    (true, said) => assert_eq!(ssh_reason(&said.expect("cancelled")), "Cancelled"),
+                }
+            }
+            assert_eq!(sent.load(Ordering::SeqCst), if cancel { 0 } else { 5 });
+            assert!(ssh_waiting().iter().all(|w| w.profile != id), "no card left");
+        }
+    });
+}
+
+/// A server counts the sign-ins it has in hand (sshd's MaxStartups): it gets
+/// at most three from Jnana at a time.
+#[test]
+fn a_server_is_given_three_sign_ins_at_a_time() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        let server = TestServer { slow: Duration::from_millis(200), ..TestServer::default() };
+        let (sent, at_once) = (server.passwords.clone(), server.at_once.clone());
+        let ssh = tunnel(ssh_server(server).await, SshAuth::Password, "pw");
+        // The first proves the password; the rest then go together.
+        assert_eq!(refused(&ssh, &env).await, None);
+        let all = futures::future::join_all((0..12).map(|_| refused(&ssh, &env))).await;
+        assert!(all.iter().all(Option::is_none), "{all:?}");
+        assert_eq!(sent.load(Ordering::SeqCst), 13);
+        assert_eq!(at_once.1.load(Ordering::SeqCst), 3);
+    });
+}
+
+/// A connect to a new server is two connections to it (one that shows the key,
+/// one after the person trusted it): nothing is opened beside them to look.
+#[test]
+fn a_connect_opens_no_connection_just_to_look() {
+    run(async {
+        let way = closing_way(ssh_server(TestServer::default()).await, Arc::new(tokio::sync::Notify::new())).await;
+        oracle_through(way.0, 1).await;
+        assert_eq!(way.1.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// A connection dropped before the server said anything (a busy sshd) has
+/// sent nothing: it is tried again, twice at most.
+#[test]
+fn a_connection_cut_before_the_server_speaks_is_tried_again() {
+    run(async {
+        let home = Home::new();
+        let env = home.env();
+        for dropped in [2, 3] {
+            let server = ssh_server(TestServer::default()).await;
+            let way = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = way.local_addr().unwrap().port();
+            let came = Arc::new(AtomicUsize::new(0));
+            let count = came.clone();
+            tokio::spawn(async move {
+                while let Ok((mut client, _)) = way.accept().await {
+                    if count.fetch_add(1, Ordering::SeqCst) < dropped {
+                        continue;
+                    }
+                    let mut to = tokio::net::TcpStream::connect(("127.0.0.1", server)).await.unwrap();
+                    tokio::spawn(async move { tokio::io::copy_bidirectional(&mut client, &mut to).await });
+                }
+            });
+            let said = refused(&tunnel(port, SshAuth::Password, "pw"), &env).await;
+            assert_eq!(said.is_none(), dropped == 2, "{said:?}");
+            assert_eq!(came.load(Ordering::SeqCst), 3);
+        }
     });
 }
 

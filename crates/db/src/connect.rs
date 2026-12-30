@@ -3,6 +3,8 @@
 //! [`ConnectError`] with plain-language copy and a suggested fix.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
@@ -660,6 +662,11 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
     ConnectError::new(sign_in, ConnectErrorKind::Other, "Couldn’t connect.", "The server’s message is below.", msg)
 }
 
+/// Whether a tunnel's failure says its first host was never reached.
+fn never_reached(why: &str) -> bool {
+    matches!(super::ssh::ssh_reason(why), "No answer" | "Nothing listening" | "No such host" | "Not reachable")
+}
+
 /// Whether a tunnel's failure is its program's own: it didn't open the way,
 /// or it waits to be allowed.
 fn of_program(why: &str) -> bool {
@@ -737,50 +744,41 @@ async fn transport(
             let t = Instant::now();
             let steps = Stage::tunnel_steps(ssh, &p.host, p.port);
             let way = super::ssh::way_in(ssh);
-            let (host, port, proxied) = match &way {
-                Some(w) => (w.host.as_str(), w.port, w.proxied),
-                None => (first.host.as_str(), first.port, false),
-            };
-            let direct = reach(host, port, None).await;
-            // As the tunnel will: the config's jump when the host itself
-            // doesn't answer.
-            let found = match (direct, way.as_ref().and_then(|w| w.otherwise.as_ref())) {
-                (Err(_), Some((jump, at))) => reach(jump, *at, None).await,
-                (direct, _) => direct,
-            };
-            match found {
-                // The tunnel's own step says what a ProxyCommand means.
-                Err(_) if proxied => {
-                    reach_elapsed = t.elapsed();
-                    progress(stage, StageState::Skipped);
-                }
-                Ok((s, looked)) => {
-                    reach_elapsed = t.elapsed();
-                    drop(s);
-                    progress(stage, StageState::Done { elapsed: reach_elapsed, detail: looked_up(looked) });
-                }
-                Err((kind, title, _, msg)) => {
-                    let kind = match kind {
-                        ConnectErrorKind::PortClosed { .. } | ConnectErrorKind::Unreachable => ConnectErrorKind::TunnelFailed { hop: 0 },
-                        k => k,
-                    };
-                    let e = ConnectError::new(stage.clone(), kind, title, "Check the SSH host and port, and whether you’re on the VPN.", msg);
-                    fail(stage, t, &e);
-                    for step in steps {
-                        progress(step, StageState::Skipped);
+            // The Reach step ends once, when the first host has taken the
+            // tunnel's own connection: nothing is opened beside it just to
+            // look, since a server counts every connection that hasn't signed
+            // in (sshd's MaxStartups).
+            let reached: Arc<super::ssh::Reached> = Arc::default();
+            let shown = AtomicBool::new(false);
+            let took = std::sync::Mutex::new(Duration::ZERO);
+            let arrive = |state: StageState| {
+                if !shown.swap(true, Ordering::SeqCst) {
+                    *took.lock().unwrap() = t.elapsed();
+                    progress(stage.clone(), state);
+                    if let Some(first) = steps.first() {
+                        progress(first.clone(), StageState::Running);
                     }
-                    skip_rest(true);
-                    return Err(e);
                 }
-            }
-            if let Some(first) = steps.first() {
-                progress(first.clone(), StageState::Running);
+            };
+            let done = || arrive(StageState::Done { elapsed: t.elapsed(), detail: String::new() });
+            // A ProxyCommand opens the way: its own step says what happens.
+            if way.is_some_and(|w| w.proxied) {
+                arrive(StageState::Skipped);
             }
             let last_ok = std::sync::Mutex::new(Instant::now());
             // A program that opens the way is a step before the hop it leads to.
             let extra = usize::from(matches!(steps.first(), Some(Stage::Program { .. })));
             let at_step = |hop: usize, why: &str| if extra == 1 && hop == 0 && of_program(why) { 0 } else { hop + extra };
-            let tunnelled = super::ssh::open(ssh, (&p.host, p.port), |i, _, r| {
+            let tunnelled = super::ssh::open(ssh, (&p.host, p.port), reached.clone(), |i, _, r| {
+                if reached.yet() {
+                    done();
+                }
+                match &r {
+                    Ok(_) => done(),
+                    // Not reached: the Reach step's failure, told below.
+                    Err(why) if !shown.load(Ordering::SeqCst) && i == 0 && never_reached(why) => return,
+                    Err(_) => arrive(StageState::Skipped),
+                }
                 let mut since = last_ok.lock().unwrap();
                 match r {
                     Ok((d, detail)) => {
@@ -804,7 +802,30 @@ async fn transport(
                 *since = Instant::now();
             });
             // What the tunnel asks is asked of this connection.
-            let opened = super::ssh::ask::for_profile(p.id, p.display_name().to_string(), tunnelled).await;
+            let opening = super::ssh::ask::for_profile(p.id, p.display_name().to_string(), tunnelled);
+            tokio::pin!(opening);
+            let opened = tokio::select! {
+                biased;
+                opened = &mut opening => opened,
+                () = reached.wait() => {
+                    done();
+                    opening.await
+                }
+            };
+            reach_elapsed = *took.lock().unwrap();
+            if let Err((hop, msg)) = &opened
+                && !shown.load(Ordering::SeqCst)
+            {
+                let host = hops.get(*hop).map_or_else(|| ssh.host.clone(), |h| h.host.clone());
+                let (title, hint) = super::ssh::tunnel_trouble(msg, &host, None);
+                let e = ConnectError::new(stage.clone(), ConnectErrorKind::TunnelFailed { hop: 0 }, title, hint, msg.clone());
+                fail(stage.clone(), t, &e);
+                for step in &steps {
+                    progress(step.clone(), StageState::Skipped);
+                }
+                skip_rest(true);
+                return Err(e);
+            }
             match opened {
                 Ok(t) => {
                     endpoint = Endpoint { host: p.host.clone(), port: p.port, dial: Some(t.local), onward: t.onward() };
