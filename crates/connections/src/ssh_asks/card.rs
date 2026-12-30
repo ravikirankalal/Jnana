@@ -52,7 +52,9 @@ const HEEDS_AFTER: Duration = Duration::from_millis(500);
 /// Opens the card of question `id`, unless one is open.
 pub(super) fn open(id: u64, window: &mut Window, cx: &mut App) {
     let asks = SshAsks::global(cx);
-    if asks.read(cx).open.is_some() {
+    // With no dialog up there is no card up, whatever was noted: one closed
+    // by another's hand must not leave every later button dead.
+    if asks.read(cx).open.is_some() && window.has_active_dialog(cx) {
         return;
     }
     let Some(waiting) = asks.read(cx).get(id).cloned() else { return };

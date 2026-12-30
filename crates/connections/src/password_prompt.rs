@@ -156,7 +156,9 @@ fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<B
         // Connecting from here, so that `then` finds it under way and doesn't
         // come back to ask.
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByPerson, cx));
-        then(window, cx);
+        // Later: the press may come from inside the window shell's own
+        // update, which `then` goes back into.
+        window.defer(cx, then);
         return;
     }
     let title: SharedString = format!("Sign in to {}", p.display_name()).into();

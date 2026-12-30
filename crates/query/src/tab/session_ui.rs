@@ -43,6 +43,9 @@ const LOCK_ASK_EVERY: Duration = Duration::from_secs(5);
 /// passed with the statement left running.
 const LIMIT_LOOK_EVERY: Duration = Duration::from_millis(500);
 
+/// The end of a lost session's sentence while a reconnect is on its way.
+const RECONNECTING: &str = " Jnana is reconnecting.";
+
 /// What the strip under the output bar says after a lost session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LostStrip {
@@ -1088,9 +1091,20 @@ impl QueryTab {
     pub(super) fn render_lost_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let strip = self.lost_strip.as_ref()?;
         let theme = cx.theme().clone();
-        let (bold, text) = strip.text();
+        let (bold, mut text) = strip.text();
         let info = strip.is_info();
         let busy = self.awaiting_reconnect.is_some();
+        // "Jnana is reconnecting" only while it is; else the button is the
+        // way back.
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let under_way = busy
+            || self.connection(cx).is_some_and(|id| registry.link(id) == Some(jnana_db::Link::Reconnecting) || registry.status(id) == ConnStatus::Connecting);
+        let nobody = !under_way && text.ends_with(RECONNECTING);
+        if nobody {
+            text.truncate(text.len() - RECONNECTING.len());
+            text.push_str(" Reconnect to continue.");
+        }
+        let button = strip.action().or(nobody.then_some("Reconnect"));
         let has_txn = matches!(strip, LostStrip::Lost { txn: Some(_), .. });
         let dismissable = !matches!(strip.action(), Some(_));
         Some(
@@ -1131,7 +1145,7 @@ impl QueryTab {
                                     })),
                             )
                         })
-                        .children(strip.action().map(|label| {
+                        .children(button.map(|label| {
                             Button::new("lost-strip-reconnect")
                                 .primary()
                                 .small()

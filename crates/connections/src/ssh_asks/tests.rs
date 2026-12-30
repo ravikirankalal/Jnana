@@ -178,6 +178,41 @@ fn a_refused_tunnel_is_not_the_databases_password(cx: &mut TestAppContext) {
     assert!(!refused(cx, ids[1], "bastion.example.com refused the sign-in."), "no tunnel");
 }
 
+/// A stand-in for the window shell: what asks for a password from inside its
+/// own update, and is called back into.
+struct Shell(usize);
+
+/// "Enter password…" after a refused tunnel goes back to the one who asked
+/// only after their update has ended (it crashed the app).
+#[gpui_kit::test]
+fn a_refused_tunnels_password_button_calls_back_after_the_press(cx: &mut TestAppContext) {
+    let (window, _) = open(cx, Vec::new());
+    let mut tunnelled = ConnectionProfile::new(Engine::Postgres);
+    tunnelled.ssh = Some(SshTunnel::new("bastion.example.com", "app"));
+    let id = tunnelled.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(tunnelled, cx)));
+    cx.run_until_parked();
+    let shell = cx.new(|_| Shell(0));
+    cx.update(|cx| {
+        crate::ConnectionRegistry::global(cx).update(cx, |c, cx| c.fail_for_test(id, "bastion.example.com refused the sign-in.", std::time::SystemTime::now(), cx))
+    });
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |_, cx| {
+            let me = cx.entity().downgrade();
+            crate::password_prompt::ask_password(id, window, cx, move |_, cx| {
+                _ = me.update(cx, |shell, _| shell.0 += 1);
+            });
+        });
+        // The connect it started is dropped before it runs: no server is
+        // ever reached.
+        crate::ConnectionRegistry::global(cx).update(cx, |c, cx| c.cancel_connect(id, cx));
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| shell.read(cx).0), 1);
+    act(cx, window, |window, cx| assert!(!window.has_active_dialog(cx), "no database password asked"));
+}
+
 /// Only Esc and the buttons answer; a click beside the card leaves it. A
 /// field that hides nothing has no eye.
 #[gpui_kit::test]

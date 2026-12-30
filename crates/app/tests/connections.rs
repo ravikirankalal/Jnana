@@ -672,6 +672,95 @@ fn a_silent_tunnel_is_said_on_the_panels_row(cx: &mut TestAppContext) {
     });
 }
 
+/// Every button of the header, the tab's strip, the connect box and the
+/// panel's row that reaches back into the window or the registry, pressed as
+/// a person presses it: none may update the window from inside its own update.
+#[gpui_kit::test]
+fn every_connection_button_can_be_pressed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let refused = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| {
+            let why = "password authentication failed for user \"postgres\"";
+            ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, why, std::time::SystemTime::now(), cx));
+        });
+    };
+    // The header's Enter password… and Retry.
+    refused(&ui, cx);
+    ui.click(cx, "connection-header-connect");
+    ui.press(cx, "escape");
+    ui.click(cx, "connection-header-action-1");
+    ui.settle_connection(cx);
+    // Cancel beside "Connecting to …".
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(id, cx)));
+    ui.click(cx, "connection-header-cancel");
+
+    // The box over the tabs: Try again, Copy details, Hide steps, Stop.
+    let steps = |state: jnana_db::SshStepState| vec![jnana_db::SshStep { label: "SSH app@bastion.example.com:22".into(), state }];
+    let failed = || jnana_db::SshStepState::Failed { detail: "Password refused".into(), help: "Refused.".into(), said: None, ms: 4 };
+    refused(&ui, cx);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.set_connect_steps_for_test(id, steps(failed()), cx)));
+    ui.click(cx, "connect-box-steps-0-fix");
+    ui.settle_connection(cx);
+    refused(&ui, cx);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.set_connect_steps_for_test(id, steps(failed()), cx)));
+    ui.click(cx, "connect-box-copy");
+    ui.click(cx, "connect-box-hide");
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.connecting_for_test(id, cx);
+            r.set_connect_steps_for_test(id, steps(jnana_db::SshStepState::Running { said: None }), cx);
+        })
+    });
+    ui.click(cx, "connect-box-stop");
+
+    // The header's Retry of a tunnel that isn't answering.
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.simulate_session(id, cx);
+            r.set_tunnel_silent_for_test(id, true, cx);
+        })
+    });
+    ui.click(cx, "connection-header-connect");
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.set_tunnel_silent_for_test(id, false, cx)));
+
+    // Answer…, in the header, the strip and the panel's row.
+    let asks = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| {
+            let waiting = jnana_db::SshWaiting {
+                id: 41,
+                profile: id,
+                connection: PROFILE_NAME.into(),
+                question: jnana_db::SshQuestion::NewServer {
+                    server: jnana_db::SshServer { host: "bastion.example.com".into(), port: 22, reached: "directly".into(), hop: 0 },
+                    key_type: "ED25519".into(),
+                    fingerprint: "SHA256:made-up".into(),
+                    known_hosts: "/home/dana/.ssh/known_hosts".into(),
+                },
+                live: false,
+                stopped: false,
+            };
+            jnana_connections::SshAsks::global(cx).update(cx, |asks, cx| {
+                asks.stand_in(vec![waiting], std::rc::Rc::new(|_, _| Ok(jnana_db::SshAnswered::Sent)), std::rc::Rc::new(|_| {}), cx);
+            });
+        });
+    };
+    let row = gpui_kit::SharedString::from(format!("connections-page-open-{id}-answer"));
+    for button in [gpui_kit::SharedString::from("connection-header-answer"), "ssh-strip-answer".into(), row] {
+        asks(&ui, cx);
+        if button.starts_with("connections-page") {
+            ui.press(cx, "secondary-shift-o");
+        }
+        ui.click(cx, button.clone());
+        ui.look(cx, |w, _| assert!(shown(w, "ssh-card"), "{button} opens the card"));
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        ui.press(cx, "escape");
+        ui.look(cx, |w, _| assert!(!shown(w, "ssh-card"), "Esc closes it"));
+    }
+}
+
 /// With two buttons to offer, line 2's words keep a line of their own, and
 /// both stay inside the header.
 #[gpui_kit::test]
