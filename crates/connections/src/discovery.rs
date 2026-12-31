@@ -28,6 +28,7 @@ use jnana_db::found::{self, Candidate, PlaceGroup, ScanEvent, ScanOptions};
 use jnana_db::store::ConnectionsTrouble;
 use uuid::Uuid;
 
+use crate::copy_log::CopyLog;
 use crate::profiles::{ProfileEvent, ProfileStore, SaveOrder};
 
 pub use jnana_db::found::SignIn;
@@ -223,10 +224,13 @@ pub struct Discovery {
     brought: HashSet<String>,
     /// Connections whose scripts are being brought now (not yet noted).
     bringing: HashSet<Uuid>,
-    /// Scripts in for a connection whose bringing is not noted yet (kept).
-    copied: HashMap<Uuid, HashSet<String>>,
-    /// Scripts that did not come in this run.
+    /// Where the copiers note the scripts they copy, with those in for a
+    /// connection whose bringing is not noted yet (kept).
+    copy_log: CopyLog,
+    /// Scripts that did not come in, until an import brings them (kept).
     missed: usize,
+    /// Import from DBeaver windows open: nothing is brought by itself.
+    importing: usize,
     /// What found connections were before the user changed their target
     /// ([`Self::corrected`]).
     found_by: HashMap<Uuid, String>,
@@ -288,7 +292,9 @@ impl EventEmitter<DiscoveryEvent> for Discovery {}
 /// launch, starts scanning.
 pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
     let profiles = ProfileStore::global(cx);
-    let state = dir.as_ref().map(|d| load_state(d)).unwrap_or_default();
+    let mut state = dir.as_ref().map(|d| load_state(d)).unwrap_or_default();
+    let copied = std::mem::take(&mut state.copied);
+    let copy_log = CopyLog::new(dir.as_deref(), copied, |id| state.brought.contains(&id.to_string()));
     let entity = cx.new(|cx: &mut Context<Discovery>| {
         let mut this = Discovery {
             progress: Progress::default(),
@@ -308,8 +314,9 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             brought: state.brought.clone(),
             found_by: state.found_by.clone(),
             bringing: HashSet::new(),
-            copied: state.copied.clone(),
-            missed: 0,
+            copy_log: copy_log.clone(),
+            missed: state.missed,
+            importing: 0,
             shell_history: !state.no_shell_history,
             project_folders: !state.no_project_folders,
             dbeaver_unread: state.dbeaver_unread,
@@ -360,8 +367,11 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             this.progress.finished_at = state.finished_at;
         }
         this.show_dbeaver_workspace();
+        this.show_missed();
         // Quitting mid-scan loses nothing already found.
         cx.on_app_quit(|this, cx| {
+            // No further script, and the one being copied is noted.
+            this.copy_log.stop();
             ProfileStore::global(cx).update(cx, |s, _| s.save_waiting_now());
             if this.brought_unsaved {
                 this.save_state();
@@ -479,7 +489,7 @@ impl Discovery {
     /// and not while they are under way. [`Self::brought_done`] ends it.
     pub fn claim_bringing(&mut self, id: Uuid, cx: &App) -> bool {
         let store = ProfileStore::global(cx).read(cx);
-        if store.profile(id).is_none() {
+        if self.importing > 0 || store.profile(id).is_none() {
             return false;
         }
         let brought = |id: &Uuid| self.brought.contains(&id.to_string());
@@ -495,6 +505,18 @@ impl Discovery {
         self.bringing.insert(id);
     }
 
+    /// An Import from DBeaver window opened: the person chooses there what
+    /// comes, so nothing is brought by itself until
+    /// [`Self::release_bringing`]. A later scan brings what waited.
+    pub fn hold_bringing(&mut self) {
+        self.importing += 1;
+    }
+
+    /// The window closed.
+    pub fn release_bringing(&mut self) {
+        self.importing = self.importing.saturating_sub(1);
+    }
+
     /// The bringing for `id` ended. `tried`: it ran, and is noted whatever
     /// of it failed (trying again at every scan would bring back what the
     /// person deleted). Not tried (DBeaver couldn't be read), the next scan
@@ -503,7 +525,7 @@ impl Discovery {
     pub fn brought_done(&mut self, id: Uuid, tried: bool, cx: &mut Context<Self>) {
         self.bringing.remove(&id);
         if tried {
-            self.copied.remove(&id);
+            self.copy_log.forget(id);
             self.brought.insert(id.to_string());
             self.brought_unsaved = true;
             if self.bringing.is_empty() {
@@ -516,22 +538,19 @@ impl Discovery {
     }
 
     /// The scripts (by their path in DBeaver's folder) copied for `id` by a
-    /// bringing not yet noted as done: not to be copied again, edited or
-    /// deleted since.
+    /// bringing not noted as done: not to be copied again, edited or deleted
+    /// since.
     pub fn copied(&self, id: Uuid) -> HashSet<String> {
-        self.copied.get(&id).cloned().unwrap_or_default()
+        self.copy_log.copied(id)
     }
 
-    /// Notes that `scripts` are in for `id` ([`Self::copied`]). Scripts and
-    /// connections come by the hundred: their notes are written together,
-    /// about once a [`BATCH`], and at once when the last bringing ends.
-    pub fn note_copied(&mut self, id: Uuid, scripts: Vec<String>, cx: &mut Context<Self>) {
-        self.copied.entry(id).or_default().extend(scripts);
-        self.brought_unsaved = true;
-        self.write_notes_soon(cx);
+    /// Where a copier notes each script as it lands.
+    pub fn copy_log(&self) -> CopyLog {
+        self.copy_log.clone()
     }
 
     /// [`Self::write_notes`] in a [`BATCH`], unless a write is coming.
+    /// Connections end by the hundred: their notes are written together.
     fn write_notes_soon(&mut self, cx: &mut Context<Self>) {
         if self.notes.is_none() {
             self.notes = Some(cx.spawn(async move |this, cx| {
@@ -547,25 +566,49 @@ impl Discovery {
         self.notes = None;
         let Some((path, text)) = self.state_file() else { return };
         let (writes, ticket) = (self.writes.clone(), self.writes.ticket());
+        // With nothing under way, the state file holds all that the copiers'
+        // record does.
+        let record = self.bringing.is_empty().then(|| (self.copy_log.clone(), self.copy_log.lines()));
         cx.background_spawn(async move {
-            writes.write(ticket, || write_state(&path, &text));
+            writes.write(ticket, || {
+                if write_state(&path, &text)
+                    && let Some((record, lines)) = record
+                {
+                    record.clear(lines);
+                }
+            });
         })
         .detach();
     }
 
-    /// Says on DBeaver's place that `missed` of its scripts did not come in
-    /// this run, and what brings them.
+    /// How many of DBeaver's scripts did not come in and no import has
+    /// brought since.
+    pub fn scripts_missing(&self) -> usize {
+        self.missed
+    }
+
+    /// Says on DBeaver's place that `missed` more of its scripts did not
+    /// come in, and what brings them.
     pub fn bringing_missed(&mut self, missed: usize, cx: &mut Context<Self>) {
         self.missed += missed;
-        let missed = self.missed;
-        let scripts = if missed == 1 { "script" } else { "scripts" };
-        if let Some(place) = self.place_mut("dbeaver") {
-            place.note = Some(format!("{missed} {scripts} couldn’t be brought: Import from DBeaver… brings them"));
-        }
+        self.show_missed();
         self.brought_unsaved = true;
         self.write_notes_soon(cx);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
+    }
+
+    /// Puts the missing scripts on the DBeaver place, over what a scan says
+    /// there: they are not tried again by themselves.
+    fn show_missed(&mut self) {
+        let missed = self.missed;
+        if missed == 0 {
+            return;
+        }
+        let (scripts, them) = if missed == 1 { ("script", "it") } else { ("scripts", "them") };
+        if let Some(place) = self.place_mut("dbeaver") {
+            place.note = Some(format!("{missed} {scripts} missing: Import from DBeaver… brings {them}"));
+        }
     }
 
     /// The connections an older version's note of "brought" could be about,
@@ -667,7 +710,6 @@ impl Discovery {
         self.held.clear();
         self.touched.clear();
         self.arrived.clear();
-        self.missed = 0;
         self.scans += 1;
         let mut rx = {
             // The scanner spawns its readers on the database runtime.
@@ -1055,6 +1097,7 @@ impl Discovery {
                 }
                 if dbeaver {
                     self.show_dbeaver_workspace();
+                    self.show_missed();
                 }
                 self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
                 if self.progress.now.as_deref() == self.progress.places.iter().find(|p| p.id == place).map(|p| p.label) {
@@ -1539,6 +1582,13 @@ impl Discovery {
     pub fn note_dbeaver_workspace(&mut self, workspace: PathBuf, connections: usize, cx: &mut Context<Self>) {
         self.dbeaver_workspace = Some((workspace, connections));
         self.dbeaver_unread = false;
+        // An import is the answer to the scripts that were missing; what it
+        // misses itself it says next ([`Self::bringing_missed`]).
+        if std::mem::take(&mut self.missed) > 0
+            && let Some(place) = self.place_mut("dbeaver")
+        {
+            place.note = None;
+        }
         self.show_dbeaver_workspace();
         self.save_state();
         cx.emit(DiscoveryEvent::Changed);
@@ -1567,7 +1617,9 @@ impl Discovery {
     /// Writes the state file now, on this thread, after any write before it.
     fn save_state(&self) {
         let Some((path, text)) = self.state_file() else { return };
-        self.writes.write(self.writes.ticket(), || write_state(&path, &text));
+        self.writes.write(self.writes.ticket(), || {
+            write_state(&path, &text);
+        });
     }
 
     /// Where the state is kept and what it holds now; `None` with no store.
@@ -1600,6 +1652,9 @@ impl Discovery {
                 }
             }
         }
+        if self.missed > 0 {
+            text.push_str(&format!("missed {}\n", self.missed));
+        }
         let mut tried: Vec<(&String, &(Uuid, String))> = self.tried.iter().collect();
         tried.sort();
         for (account, (id, mark)) in tried {
@@ -1620,10 +1675,8 @@ impl Discovery {
         for id in hands {
             text.push_str(&format!("hand\t{id}\n"));
         }
-        let mut copied: Vec<(&Uuid, &String)> = self.copied.iter().flat_map(|(id, scripts)| scripts.iter().map(move |s| (id, s))).collect();
-        copied.sort();
-        for (id, script) in copied {
-            text.push_str(&format!("copied\t{id}\t{}\n", script.replace(['\n', '\r'], " ")));
+        for (id, script) in self.copy_log.all() {
+            text.push_str(&format!("copied\t{id}\t{script}\n"));
         }
         for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
             let mut keys: Vec<&String> = set.iter().collect();
@@ -1639,11 +1692,13 @@ impl Discovery {
     }
 }
 
-/// Replaces the state file whole.
-fn write_state(path: &std::path::Path, text: &str) {
-    if let Err(e) = jnana_db::files::save(path, state_whole, || jnana_db::files::replace(path, text.as_bytes())) {
+/// Replaces the state file whole; `false` when it couldn't be.
+fn write_state(path: &std::path::Path, text: &str) -> bool {
+    let saved = jnana_db::files::save(path, state_whole, || jnana_db::files::replace(path, text.as_bytes()));
+    if let Err(e) = &saved {
         log::warn!("discovery: couldn't save its state: {e:#}");
     }
+    saved.is_ok()
 }
 
 /// What earlier runs left, one item per line next to the connections
@@ -1664,6 +1719,8 @@ struct State {
     undecided: HashMap<Uuid, u64>,
     hands: HashSet<Uuid>,
     copied: HashMap<Uuid, HashSet<String>>,
+    /// Scripts still missing ([`Discovery::scripts_missing`]).
+    missed: usize,
     tried: HashMap<String, (Uuid, String)>,
     /// The places of the last run that were not read to their end.
     timed_out: HashSet<String>,
@@ -1675,7 +1732,7 @@ struct State {
 /// Whether every line of the state file is one this version reads.
 fn state_whole(bytes: &[u8]) -> bool {
     const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
-    const STARTS: [&str; 11] = ["copied\t", "forget ", "brought ", "found_by\t", "undecided\t", "hand\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
+    const STARTS: [&str; 12] = ["missed ", "copied\t", "forget ","brought ", "found_by\t", "undecided\t", "hand\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
     std::str::from_utf8(bytes).is_ok_and(|text| {
         text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
     })
@@ -1705,6 +1762,8 @@ fn load_state(dir: &std::path::Path) -> State {
                     {
                         state.tried.insert(account.to_string(), (id, mark.to_string()));
                     }
+                } else if let Some(n) = line.strip_prefix("missed ") {
+                    state.missed = n.parse().unwrap_or(0);
                 } else if let Some(id) = line.strip_prefix("timed_out ") {
                     state.timed_out.insert(id.to_string());
                 } else if let Some(key) = line.strip_prefix("forget ") {
@@ -2777,21 +2836,27 @@ mod tests {
         let id = p.id;
         cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
         let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
-        cx.update(|cx| {
+        let log = cx.update(|cx| {
             discovery.update(cx, |d, cx| {
                 d.under_way(id);
                 assert!(!d.claim_bringing(id, cx), "the import has it");
-                d.note_copied(id, vec!["reports/a.sql".into()], cx);
-                d.note_copied(id, vec!["reports/b.sql".into()], cx);
+                d.copy_log()
             })
         });
-        // Written together, a moment later.
-        cx.executor().advance_clock(BATCH);
-        cx.run_until_parked();
-        assert_eq!(load_state(&dir).copied.get(&id).map(|c| c.len()), Some(2), "kept for after a quit");
+        // The copier notes each as it lands, nothing else running; once
+        // Jnana is quitting none is started.
+        for name in ["reports/a.sql", "reports/b.sql"] {
+            assert_eq!(log.copy(id, name, || Ok::<_, ()>(())), Some(Ok(())));
+        }
+        log.stop();
+        assert_eq!(log.copy(id, "reports/c.sql", || Ok::<_, ()>(())), None);
+        // The next launch has them.
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
         let other = Uuid::new_v4();
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {
+                assert_eq!(d.copied(id).len(), 2, "not to be copied again");
+                d.under_way(id);
                 d.under_way(other);
                 d.brought_done(id, true, cx);
                 assert!(!d.claim_bringing(id, cx), "noted, not brought at every scan");
@@ -2807,6 +2872,43 @@ mod tests {
         let state = load_state(&dir);
         assert!(state.copied.is_empty());
         assert!([id, other].iter().all(|id| state.brought.contains(&id.to_string())));
+        // The copiers' record is gone with it: nothing comes back from it.
+        let again = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| assert!(again.read(cx).copied(id).is_empty()));
+    }
+
+    /// Scripts that didn't come in are said until an import brings them,
+    /// over restarts and later scans; an Import from DBeaver window holds
+    /// what is brought by itself.
+    #[gpui_kit::test]
+    fn missing_scripts_are_said_until_an_import(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let p = candidate("db.example.com").profile;
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| discovery.update(cx, |d, cx| d.bringing_missed(1, cx)));
+        cx.executor().advance_clock(BATCH);
+        cx.run_until_parked();
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        let note = |d: &Discovery| d.progress().places.iter().find(|p| p.id == "dbeaver").and_then(|p| p.note.clone());
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 4, note: None }, cx);
+                assert_eq!(d.scripts_missing(), 1);
+                assert_eq!(note(d).as_deref(), Some("1 script missing: Import from DBeaver… brings it"));
+                d.hold_bringing();
+                assert!(!d.claim_bringing(id, cx), "the window has the say");
+                d.release_bringing();
+                assert!(d.claim_bringing(id, cx));
+                d.note_dbeaver_workspace(dir.clone(), 4, cx);
+                assert_eq!((d.scripts_missing(), note(d)), (0, None));
+            })
+        });
     }
 
     /// The test's scripts folders, and how often one was asked for.

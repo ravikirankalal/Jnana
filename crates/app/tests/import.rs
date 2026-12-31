@@ -92,6 +92,15 @@ fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestA
     let plan = vec![row("Shop", "shop", None), row("ledger-dev", "ledger", Some(saved)), row("Ledger", "ledger", Some(saved)), row("Billing", "billing", None)];
     let view = ui.look(cx, |window, cx| jnana::import_dbeaver::open_plan_for_test(plan, window, cx));
     settle(&ui, cx);
+    // While the window is open a scan brings nothing by itself.
+    let claim = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let id = jnana_connections::ProfileStore::global(cx).read(cx).profiles().first().map(|p| p.id);
+            let discovery = jnana_connections::Discovery::try_global(cx);
+            id.zip(discovery).map(|(id, d)| d.update(cx, |d, cx| d.claim_bringing(id, cx)))
+        })
+    };
+    assert_eq!(claim(cx), Some(false));
     // The user's rule: every row ticked at first, the saved ones too.
     assert_eq!(label(&ui, cx, "import-go"), "Import 4 connections", "every row is ticked");
     assert_eq!(label(&ui, cx, "import-counts"), "4 selected · 2 already saved, their scripts come along · 2 passwords not saved · 0 need you");
@@ -126,4 +135,10 @@ fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestA
         assert!(w.find_all(("import-open", 3usize)).is_empty(), "nothing unticked is listed");
     });
     assert_eq!(label(&ui, cx, "import-done-heading"), "Imported 2 connections · scripts added to 1 already saved");
+
+    // Closed: the next scan brings as usual.
+    drop(view);
+    ui.act(cx, |window, cx| gpui_kit::component::WindowExt::close_dialog(window, cx));
+    settle(&ui, cx);
+    assert_eq!(claim(cx), Some(true));
 }

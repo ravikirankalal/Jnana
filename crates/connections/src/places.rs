@@ -274,6 +274,7 @@ impl Render for WhereJnanaLooks {
         let d = discovery.read(cx);
         let progress = d.progress().clone();
         let unread = d.dbeaver_unread();
+        let missing = d.scripts_missing() > 0;
         let count = |id: &str| progress.places.iter().find(|p| p.id == id).map(|p| p.found).unwrap_or(0);
         let dirs: Vec<String> = d.project_dirs().iter().filter(|p| p.is_dir()).map(|p| tilde(p)).collect();
         let dirs = if dirs.is_empty() { "none of the usual project folders is here".to_string() } else { dirs.join(", ") };
@@ -305,10 +306,11 @@ impl Render for WhereJnanaLooks {
             let paths: Vec<String> = place.paths.iter().map(|p| tilde(p)).collect();
             let full: SharedString = paths.join(", ").into();
             let said = spoken(place, progress.running, &full);
-            let found: AnyElement = if place.id == "dbeaver" && unread {
-                h_flex()
-                    .gap_2()
-                    .child(div().text_color(theme.muted_foreground).child(found_text(place, progress.running)))
+            let found: AnyElement = if place.id == "dbeaver" && (unread || missing) {
+                // The words about missing scripts are long: whole, with the
+                // button under them.
+                let row = if missing { v_flex().items_start().gap_1() } else { h_flex().gap_2() };
+                row.child(div().text_color(theme.muted_foreground).child(found_text(place, progress.running)))
                     .child(
                         Button::new("where-import-dbeaver")
                             .outline()

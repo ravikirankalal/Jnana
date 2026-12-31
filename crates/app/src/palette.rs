@@ -143,10 +143,14 @@ fn front_table_tab(workspace: &WeakEntity<Workspace>, cx: &App) -> bool {
     workspace.upgrade().and_then(|ws| ws.read(cx).front_query()).is_some_and(|tab| tab.read(cx).is_table_tab())
 }
 
-/// The last scan found DBeaver but couldn't read it: the palette offers
-/// Import from DBeaver… (the one place that asks).
-fn dbeaver_unread(cx: &App) -> bool {
-    jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).dbeaver_unread())
+/// The last scan found DBeaver but couldn't read it, or some of its scripts
+/// are missing: the palette offers Import from DBeaver… (the one place that
+/// asks).
+fn dbeaver_import_wanted(cx: &App) -> bool {
+    jnana_connections::Discovery::try_global(cx).is_some_and(|d| {
+        let d = d.read(cx);
+        d.dbeaver_unread() || d.scripts_missing() > 0
+    })
 }
 
 fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_terminal: bool, window: &mut Window, cx: &mut App) {
@@ -159,7 +163,7 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     // Phase 22: Open as query only while a table tab is in front.
     let table_tab = front_table_tab(&workspace, cx);
     let mut commands =
-        commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx), agent_activity, table_tab);
+        commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_import_wanted(cx), agent_activity, table_tab);
     // "Schema of orders", beside the table tab's other commands.
     if let Some(table) = workspace.upgrade().and_then(|ws| ws.read(cx).front_query()).and_then(|tab| tab.read(cx).table_target().map(|t| t.name().clone())) {
         let at = commands.iter().position(|c| c.id == "open-as-query").map_or(commands.len(), |ix| ix + 1);

@@ -99,9 +99,10 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 /// so the dock command names the other side; `dark` is the theme showing,
 /// so the theme command names the other one; `terminal` is the terminal in
 /// front, which the terminal settings commands act on.
-/// `dbeaver_unread`: the last scan found DBeaver but could not read it, so
-/// Import from DBeaver… is offered (phase 11d: the dialog is only the
-/// fallback when the scan's own import could not happen).
+/// `dbeaver_wanted`: the last scan found DBeaver but could not read it, or
+/// some of its scripts are missing, so Import from DBeaver… is offered (phase
+/// 11d: the dialog is only the fallback when the scan's own import could not
+/// happen).
 /// `agent_activity`: an agent is connected to the connection in front, so Show agent
 /// activity is offered (never a command that would do nothing).
 /// `table_tab`: the tab in front is a table tab, so Open as query is offered.
@@ -110,13 +111,13 @@ pub fn all(
     dock: OutputDock,
     dark: bool,
     terminal: Option<&FrontTerminal>,
-    dbeaver_unread: bool,
+    dbeaver_wanted: bool,
     agent_activity: bool,
     table_tab: bool,
 ) -> Vec<PaletteCommand> {
     let mut out = commands(connection, dark);
     out.extend(table_tab_commands(table_tab));
-    out.extend(import_commands(dbeaver_unread));
+    out.extend(import_commands(dbeaver_wanted));
     out.extend(terminal_commands(terminal));
     out.extend(pane_commands(dock, agent_activity));
     out
@@ -174,9 +175,10 @@ pub fn new_table_in(schema: &str) -> PaletteCommand {
     }
 }
 
-/// Import from DBeaver…, only while the last scan could not read DBeaver.
-pub fn import_commands(dbeaver_unread: bool) -> Vec<PaletteCommand> {
-    if !dbeaver_unread {
+/// Import from DBeaver…, only while the last scan could not read DBeaver or
+/// some of its scripts are missing.
+pub fn import_commands(dbeaver_wanted: bool) -> Vec<PaletteCommand> {
+    if !dbeaver_wanted {
         return Vec::new();
     }
     vec![PaletteCommand {

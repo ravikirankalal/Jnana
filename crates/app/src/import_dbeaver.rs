@@ -127,6 +127,7 @@ pub(crate) fn workspace_of(window: &Window, cx: &App) -> Option<WeakEntity<Works
 impl ImportDialog {
     fn new(workspace: Option<WeakEntity<Workspace>>, cx: &mut Context<Self>) -> Self {
         let mut this = Self::bare(workspace);
+        Self::hold_scans(cx);
         let task = cx.background_spawn(async move { dbeaver::locate::find(&crate::dbeaver::usual_places()) });
         this._task = Some(cx.spawn(async move |this, cx| {
             let (ws, looked) = task.await;
@@ -142,6 +143,14 @@ impl ImportDialog {
             });
         }));
         this
+    }
+
+    /// While the window is open what comes is chosen here: a scan ending
+    /// meanwhile brings no scripts by itself.
+    fn hold_scans(cx: &mut Context<Self>) {
+        let Some(discovery) = Discovery::try_global(cx) else { return };
+        discovery.update(cx, |d, _| d.hold_bringing());
+        cx.on_release(move |_, cx| discovery.update(cx, |d, _| d.release_bringing())).detach();
     }
 
     /// The dialog before it looks anywhere.
@@ -360,7 +369,7 @@ impl ImportDialog {
                 let outcome = task.await;
                 _ = cx.update(|cx| {
                     if let Some(d) = Discovery::try_global(cx) {
-                        d.update(cx, |d, cx| d.brought_done(id, true, cx));
+                        d.update(cx, |d, cx| d.brought_done(id, !outcome.cut_short, cx));
                     }
                 });
                 _ = said.send(outcome);
@@ -389,8 +398,10 @@ impl ImportDialog {
         }
         let history = StatementLog::global(cx).read(cx).history();
         self._task = Some(cx.spawn(async move |this, cx| {
+            let mut missed = 0;
             for (ix, brought) in tasks {
                 let brought = brought.await.unwrap_or_default();
+                missed += brought.missed;
                 record.files.extend(brought.files.iter().cloned());
                 record.roots.extend(brought.root.clone());
                 if let Some(row) = imported.get_mut(ix) {
@@ -420,7 +431,12 @@ impl ImportDialog {
             _ = this.update(cx, |this, cx| {
                 // DBeaver is in now: its doors go away.
                 if let Some(d) = Discovery::try_global(cx) {
-                    d.update(cx, |d, cx| d.note_dbeaver_workspace(workspace.0, workspace.1, cx));
+                    d.update(cx, |d, cx| {
+                        d.note_dbeaver_workspace(workspace.0, workspace.1, cx);
+                        if missed > 0 {
+                            d.bringing_missed(missed, cx);
+                        }
+                    });
                 }
                 this.undo = Some(crate::dbeaver::remember(record, cx));
                 // Phase 15e: the import ends with the automatic merge pass,
@@ -799,10 +815,10 @@ impl ImportDialog {
                 if warn {
                     vec![safety_line(s, p, row.environment)]
                 } else {
-                    vec![format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))]
+                    vec![format!("Already in Jnana as {name}: {}", adds_words(ticked, self.bring.scripts, row.scripts))]
                 }
             } else if existing {
-                vec![format!("Already in Jnana: adds {}", plural(row.scripts, "script"))]
+                vec![format!("Already in Jnana: {}", adds_words(ticked, self.bring.scripts, row.scripts))]
             } else if !row.imported.needs_you.is_empty() && p.password.is_empty() {
                 vec!["You’ll set a password".to_string()]
             } else {
@@ -1219,7 +1235,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App) -> Entity<ImportDialog> {
-    let view = cx.new(|_| {
+    let view = cx.new(|cx| {
+        ImportDialog::hold_scans(cx);
         let mut d = ImportDialog::bare(None);
         let mut plan = plan;
         sort_rows(&mut plan);
@@ -1296,6 +1313,12 @@ fn show(view: Entity<ImportDialog>, window: &mut Window, cx: &mut App) {
 /// new and saved; a saved one brings its scripts only while ticked.
 fn first_ticks(plan: &[PlanRow]) -> HashSet<usize> {
     (0..plan.len()).collect()
+}
+
+/// What a saved row's scripts add to it: nothing unless it is ticked and
+/// scripts are to be copied.
+fn adds_words(ticked: bool, scripts: bool, n: usize) -> String {
+    if ticked && scripts { format!("adds {}", plural(n, "script")) } else { "adds no scripts".to_string() }
 }
 
 /// Step 2's words for the saved rows: how many, and how many add their

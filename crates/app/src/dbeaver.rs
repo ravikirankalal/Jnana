@@ -11,9 +11,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{App, AppContext as _, Global, Task};
-use jnana_connections::{Discovery, DiscoveryEvent, ProfileStore, StatementLog};
+use jnana_connections::{CopyLog, Discovery, DiscoveryEvent, ProfileStore, StatementLog};
 use jnana_db::import::dbeaver::{self, Found, Script, Workspace};
 use jnana_db::{ConnectionProfile, Engine};
 use uuid::Uuid;
@@ -24,6 +23,9 @@ pub const FROM: &str = "DBeaver";
 /// What one connection's scripts brought.
 #[derive(Debug, Clone, Default)]
 pub struct Brought {
+    /// Jnana is quitting and the copying ended early: not to be noted as
+    /// brought.
+    pub cut_short: bool,
     /// Files written into the connection's folder.
     pub files: Vec<PathBuf>,
     /// That folder: Undo removes the folders it emptied, up to here.
@@ -203,25 +205,14 @@ fn bring_into(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, stat
     };
     let history = StatementLog::global(cx).read(cx).history();
     let history = history.filter(|_| statements);
-    // Each file is noted as it lands, so that a quit loses none of the notes.
-    let (landed, mut heard) = futures::channel::mpsc::unbounded::<String>();
+    // The copier notes each file as it lands, so that a quit loses none.
+    let log = Discovery::try_global(cx).map(|d| d.read(cx).copy_log()).unwrap_or_default();
     let task = cx.background_spawn(async move {
-        let mut brought = bring_now(conn, engine, &scripts, copy.then_some(into.as_path()), history, &there, &landed);
+        let mut brought = bring_now(conn, engine, &scripts, copy.then_some(into.as_path()), history, &there, &log);
         brought.root = copy.then_some(into);
         brought
     });
     cx.spawn(async move |cx| {
-        while let Some(first) = heard.next().await {
-            let mut scripts = vec![first];
-            while let Some(Some(more)) = heard.next().now_or_never() {
-                scripts.push(more);
-            }
-            _ = cx.update(|cx| {
-                if let Some(discovery) = Discovery::try_global(cx) {
-                    discovery.update(cx, |d, cx| d.note_copied(conn, scripts, cx));
-                }
-            });
-        }
         let brought = task.await;
         if !brought.files.is_empty() {
             _ = cx.update(|cx| {
@@ -246,7 +237,7 @@ fn bring_now(
     into: Option<&Path>,
     history: Option<Arc<jnana_db::History>>,
     there: &HashSet<String>,
-    landed: &futures::channel::mpsc::UnboundedSender<String>,
+    log: &CopyLog,
 ) -> Brought {
     let mut brought = Brought { scripts: scripts.len(), ..Brought::default() };
     let mut statements = Vec::new();
@@ -255,11 +246,13 @@ fn bring_now(
         if let Some(into) = into
             && !there.contains(&name)
         {
-            match jnana_scripts::import::copy_script(&script.path, &script.relative, into) {
-                Ok(path) => {
-                    brought.files.extend(path);
-                    let _ = landed.unbounded_send(name);
-                }
+            let copied = log.copy(conn, &name, || jnana_scripts::import::copy_script(&script.path, &script.relative, into));
+            let Some(copied) = copied else {
+                brought.cut_short = true;
+                return brought;
+            };
+            match copied {
+                Ok(path) => brought.files.extend(path),
                 Err(e) => {
                     brought.missed += 1;
                     log::warn!("import: couldn’t copy {}: {e}", script.path.display());
@@ -301,7 +294,7 @@ fn bring_now(
 struct ScannedWorkspace {
     found: Option<Arc<Found>>,
     reading: bool,
-    pending: Vec<(Uuid, String, Engine)>,
+    pending: Vec<ConnectionProfile>,
     /// Where each connection of `found` is, by its target.
     by_key: std::collections::HashMap<String, usize>,
 }
@@ -334,13 +327,12 @@ fn auto_bring(id: Uuid, cx: &mut App) {
     if !origin.sources.iter().any(|s| s.place == "dbeaver") {
         return;
     }
-    let key = origin.key.clone();
     let Some(discovery) = Discovery::try_global(cx) else { return };
     if !discovery.update(cx, |d, cx| d.claim_bringing(id, cx)) {
         return;
     }
     let state = cx.default_global::<ScannedWorkspace>();
-    state.pending.push((id, key, profile.engine));
+    state.pending.push(profile);
     if let Some(found) = state.found.clone() {
         bring_pending(&found, cx);
         return;
@@ -361,8 +353,8 @@ fn auto_bring(id: Uuid, cx: &mut App) {
                 }
                 // Not noted: the next scan brings them.
                 None => {
-                    for (id, ..) in std::mem::take(&mut state.pending) {
-                        brought_done(id, false, cx);
+                    for p in std::mem::take(&mut state.pending) {
+                        brought_done(p.id, false, cx);
                     }
                 }
             }
@@ -380,8 +372,9 @@ fn bring_pending(found: &Found, cx: &mut App) {
             state.by_key.entry(jnana_db::found::key(&c.profile)).or_insert(at);
         }
     }
-    for (id, key, engine) in pending {
-        let at = cx.default_global::<ScannedWorkspace>().by_key.get(&key).copied().or_else(|| the_one_alike(found, &key));
+    for p in pending {
+        let (id, engine) = (p.id, p.engine);
+        let at = its_own(&cx.default_global::<ScannedWorkspace>().by_key, found, &p);
         let Some(c) = at.and_then(|at| found.connections.get(at)) else {
             brought_done(id, false, cx);
             continue;
@@ -397,7 +390,7 @@ fn bring_pending(found: &Found, cx: &mut App) {
         cx.spawn(async move |cx| {
             let brought = task.await;
             _ = cx.update(|cx| {
-                brought_done(id, true, cx);
+                brought_done(id, !brought.cut_short, cx);
                 if brought.missed > 0
                     && let Some(discovery) = Discovery::try_global(cx)
                 {
@@ -416,13 +409,26 @@ fn brought_done(id: Uuid, tried: bool, cx: &mut App) {
     }
 }
 
-/// DBeaver's connection for `key` when none has it exactly: the only one that
-/// does but for jumps on the way (it was taken into the entry that has them).
-fn the_one_alike(found: &Found, key: &str) -> Option<usize> {
-    let remembered = |key: &str| jnana_db::found::remembered(key);
-    let mut alike = found.connections.iter().enumerate().filter(|(_, c)| remembered(&jnana_db::found::key(&c.profile)) == remembered(key));
-    let (at, _) = alike.next()?;
-    alike.next().is_none().then_some(at)
+/// DBeaver's connection for `p`, saved and found there: the one of its target
+/// as it is now or as it was found, else the only one that could be it but for
+/// the way there (it was taken into an entry with more of the way, or an older
+/// version, whose targets named none, joined it into an entry without SSH).
+fn its_own(by_key: &std::collections::HashMap<String, usize>, found: &Found, p: &ConnectionProfile) -> Option<usize> {
+    let origin = p.origin.as_ref()?;
+    let exact = by_key.get(&jnana_db::found::key(p)).or_else(|| by_key.get(&origin.key));
+    if let Some(at) = exact {
+        return Some(*at);
+    }
+    let places: Vec<_> = origin.sources.iter().filter(|s| s.place == "dbeaver").cloned().collect();
+    let mut alike = found
+        .connections
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| jnana_db::found::same_but_for_the_way(p, &c.profile, &places) == Some(true));
+    let (at, first) = alike.next()?;
+    // Two that end at different hosts are two servers: no guess between them.
+    let target = |c: &dbeaver::Imported| jnana_db::found::remembered(&jnana_db::found::key(&c.profile));
+    alike.all(|(_, c)| target(c) == target(first)).then_some(at)
 }
 
 /// The profile Jnana saves for a DBeaver connection; its origin says it
@@ -463,15 +469,15 @@ mod tests {
             bytes: 0,
         };
         let into = root.join("shop");
-        let (landed, _names) = futures::channel::mpsc::unbounded();
-        let first = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None, &HashSet::new(), &landed);
+        let log = CopyLog::default();
+        let first = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None, &HashSet::new(), &log);
         assert_eq!(first.files, vec![into.join("reports/refunds.sql")]);
         assert_eq!(first.scripts, 1);
         // Again: the same file is there, nothing new to undo.
-        let again = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None, &HashSet::new(), &landed);
+        let again = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None, &HashSet::new(), &log);
         assert!(again.files.is_empty());
         // Scripts off: nothing copied.
-        let none = bring_now(Uuid::new_v4(), Engine::Postgres, &[script], None, None, &HashSet::new(), &landed);
+        let none = bring_now(Uuid::new_v4(), Engine::Postgres, &[script], None, None, &HashSet::new(), &log);
         assert!(none.files.is_empty());
     }
 }
