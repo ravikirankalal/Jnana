@@ -16,7 +16,7 @@
 //!
 //! Not here: the page that shows what was found (`crate::start_view`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -129,6 +129,8 @@ pub enum DiscoveryEvent {
     Imported(Uuid),
     /// A reachability check started or ended ([`Discovery::reach`]).
     Reach,
+    /// A scan ended, read whole or not.
+    ScanEnded,
 }
 
 /// Where one place stands in the current (or last) run.
@@ -227,8 +229,9 @@ pub struct Discovery {
     /// Where the copiers note the scripts they copy, with those in for a
     /// connection whose bringing is not noted yet (kept).
     copy_log: CopyLog,
-    /// Scripts that did not come in, until an import brings them (kept).
-    missed: usize,
+    /// Scripts that did not come in, by connection, until they are there
+    /// ([`Self::scripts_in`]; kept).
+    missed: BTreeSet<(Uuid, String)>,
     /// Import from DBeaver windows open: nothing is brought by itself.
     importing: usize,
     /// What found connections were before the user changed their target
@@ -315,7 +318,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             found_by: state.found_by.clone(),
             bringing: HashSet::new(),
             copy_log: copy_log.clone(),
-            missed: state.missed,
+            missed: state.missed.clone(),
             importing: 0,
             shell_history: !state.no_shell_history,
             project_folders: !state.no_project_folders,
@@ -581,16 +584,44 @@ impl Discovery {
         .detach();
     }
 
-    /// How many of DBeaver's scripts did not come in and no import has
-    /// brought since.
+    /// How many of [`Self::missing_scripts`] there are.
     pub fn scripts_missing(&self) -> usize {
-        self.missed
+        self.missed.len()
     }
 
-    /// Says on DBeaver's place that `missed` more of its scripts did not
-    /// come in, and what brings them.
-    pub fn bringing_missed(&mut self, missed: usize, cx: &mut Context<Self>) {
-        self.missed += missed;
+    /// DBeaver's scripts that did not come in and are not there yet: the
+    /// connection and the script's path in DBeaver's folder (empty: the
+    /// statements of its scripts, for History).
+    pub fn missing_scripts(&self) -> Vec<(Uuid, String)> {
+        self.missed.iter().cloned().collect()
+    }
+
+    /// Says on DBeaver's place that the scripts `names` of connection `id`
+    /// did not come in, and what brings them.
+    pub fn bringing_missed(&mut self, id: Uuid, names: Vec<String>, cx: &mut Context<Self>) {
+        self.missed.extend(names.into_iter().map(|name| (id, name)));
+        self.note_missed(cx);
+    }
+
+    /// The scripts `names` of connection `id` need no saying any more: they
+    /// were brought, are there by hand, or DBeaver no longer has them.
+    pub fn scripts_in(&mut self, id: Uuid, names: &[String], cx: &mut Context<Self>) {
+        let before = self.missed.len();
+        for name in names {
+            self.missed.remove(&(id, name.clone()));
+        }
+        if self.missed.len() == before {
+            return;
+        }
+        if self.missed.is_empty()
+            && let Some(place) = self.place_mut("dbeaver")
+        {
+            place.note = None;
+        }
+        self.note_missed(cx);
+    }
+
+    fn note_missed(&mut self, cx: &mut Context<Self>) {
         self.show_missed();
         self.brought_unsaved = true;
         self.write_notes_soon(cx);
@@ -601,7 +632,7 @@ impl Discovery {
     /// Puts the missing scripts on the DBeaver place, over what a scan says
     /// there: they are not tried again by themselves.
     fn show_missed(&mut self) {
-        let missed = self.missed;
+        let missed = self.missed.len();
         if missed == 0 {
             return;
         }
@@ -1132,6 +1163,7 @@ impl Discovery {
         self.check_unchecked(cx);
         // Phase 15e: the found copies of one connection merge.
         cx.defer(Self::merge_pass);
+        cx.emit(DiscoveryEvent::ScanEnded);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
     }
@@ -1582,14 +1614,8 @@ impl Discovery {
     pub fn note_dbeaver_workspace(&mut self, workspace: PathBuf, connections: usize, cx: &mut Context<Self>) {
         self.dbeaver_workspace = Some((workspace, connections));
         self.dbeaver_unread = false;
-        // An import is the answer to the scripts that were missing; what it
-        // misses itself it says next ([`Self::bringing_missed`]).
-        if std::mem::take(&mut self.missed) > 0
-            && let Some(place) = self.place_mut("dbeaver")
-        {
-            place.note = None;
-        }
         self.show_dbeaver_workspace();
+        self.show_missed();
         self.save_state();
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
@@ -1652,8 +1678,8 @@ impl Discovery {
                 }
             }
         }
-        if self.missed > 0 {
-            text.push_str(&format!("missed {}\n", self.missed));
+        for (id, script) in &self.missed {
+            text.push_str(&format!("missed\t{id}\t{}\n", script.replace(['\n', '\r'], " ")));
         }
         let mut tried: Vec<(&String, &(Uuid, String))> = self.tried.iter().collect();
         tried.sort();
@@ -1719,8 +1745,8 @@ struct State {
     undecided: HashMap<Uuid, u64>,
     hands: HashSet<Uuid>,
     copied: HashMap<Uuid, HashSet<String>>,
-    /// Scripts still missing ([`Discovery::scripts_missing`]).
-    missed: usize,
+    /// Scripts still missing ([`Discovery::missing_scripts`]).
+    missed: BTreeSet<(Uuid, String)>,
     tried: HashMap<String, (Uuid, String)>,
     /// The places of the last run that were not read to their end.
     timed_out: HashSet<String>,
@@ -1732,7 +1758,7 @@ struct State {
 /// Whether every line of the state file is one this version reads.
 fn state_whole(bytes: &[u8]) -> bool {
     const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
-    const STARTS: [&str; 12] = ["missed ", "copied\t", "forget ","brought ", "found_by\t", "undecided\t", "hand\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
+    const STARTS: [&str; 12] = ["missed\t", "copied\t", "forget ", "brought ","found_by\t", "undecided\t", "hand\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
     std::str::from_utf8(bytes).is_ok_and(|text| {
         text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
     })
@@ -1762,8 +1788,12 @@ fn load_state(dir: &std::path::Path) -> State {
                     {
                         state.tried.insert(account.to_string(), (id, mark.to_string()));
                     }
-                } else if let Some(n) = line.strip_prefix("missed ") {
-                    state.missed = n.parse().unwrap_or(0);
+                } else if let Some(rest) = line.strip_prefix("missed\t") {
+                    if let Some((id, script)) = rest.split_once('\t')
+                        && let Ok(id) = Uuid::parse_str(id)
+                    {
+                        state.missed.insert((id, script.to_string()));
+                    }
                 } else if let Some(id) = line.strip_prefix("timed_out ") {
                     state.timed_out.insert(id.to_string());
                 } else if let Some(key) = line.strip_prefix("forget ") {
@@ -2890,7 +2920,8 @@ mod tests {
         let id = p.id;
         cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
         let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
-        cx.update(|cx| discovery.update(cx, |d, cx| d.bringing_missed(1, cx)));
+        let names = ["a.sql".to_string(), "b.sql".to_string()];
+        cx.update(|cx| discovery.update(cx, |d, cx| d.bringing_missed(id, names.to_vec(), cx)));
         cx.executor().advance_clock(BATCH);
         cx.run_until_parked();
         let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
@@ -2899,13 +2930,17 @@ mod tests {
             discovery.update(cx, |d, cx| {
                 d.begin_simulated(cx);
                 d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 4, note: None }, cx);
-                assert_eq!(d.scripts_missing(), 1);
+                assert_eq!(d.scripts_missing(), 2);
+                // An import clears what it really brought, nothing else.
+                d.note_dbeaver_workspace(dir.clone(), 4, cx);
+                d.scripts_in(id, &names[..1], cx);
+                assert_eq!(d.missing_scripts(), vec![(id, names[1].clone())]);
                 assert_eq!(note(d).as_deref(), Some("1 script missing: Import from DBeaver… brings it"));
                 d.hold_bringing();
                 assert!(!d.claim_bringing(id, cx), "the window has the say");
                 d.release_bringing();
                 assert!(d.claim_bringing(id, cx));
-                d.note_dbeaver_workspace(dir.clone(), 4, cx);
+                d.scripts_in(id, &names[1..], cx);
                 assert_eq!((d.scripts_missing(), note(d)), (0, None));
             })
         });

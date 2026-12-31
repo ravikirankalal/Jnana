@@ -34,8 +34,29 @@ pub struct Brought {
     pub scripts: usize,
     /// Statements History gained.
     pub statements: usize,
-    /// Scripts (or their statements) that didn't get there.
-    pub missed: usize,
+    /// Scripts that didn't get there, by their path in DBeaver's folder; an
+    /// empty one stands for the statements History didn't take.
+    pub missed: Vec<String>,
+    /// The ones that are there now, the same way.
+    pub there: Vec<String>,
+}
+
+/// A script's path in DBeaver's folder, as it is noted.
+fn name_of(script: &Script) -> String {
+    script.relative.to_string_lossy().replace(['\n', '\r'], " ")
+}
+
+/// Notes how the bringing for `id` went ([`Discovery::brought_done`]), and
+/// which of its scripts are there and which are missing.
+pub(crate) fn note_outcome(id: Uuid, brought: &Brought, cx: &mut App) {
+    let Some(discovery) = Discovery::try_global(cx) else { return };
+    discovery.update(cx, |d, cx| {
+        d.brought_done(id, !brought.cut_short, cx);
+        d.scripts_in(id, &brought.there, cx);
+        if !brought.missed.is_empty() {
+            d.bringing_missed(id, brought.missed.clone(), cx);
+        }
+    });
 }
 
 /// One import, as Undo import takes it back.
@@ -201,7 +222,7 @@ pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, 
 fn bring_into(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, statements: bool, there: HashSet<String>, cx: &mut App) -> Task<Brought> {
     let into = match jnana_scripts::Scripts::try_global(cx) {
         Some(s) => s.read(cx).jnana_folder(conn, cx),
-        None => return Task::ready(Brought { missed: scripts.len(), ..Brought::default() }),
+        None => return Task::ready(Brought { missed: scripts.iter().map(name_of).collect(), ..Brought::default() }),
     };
     let history = StatementLog::global(cx).read(cx).history();
     let history = history.filter(|_| statements);
@@ -242,7 +263,10 @@ fn bring_now(
     let mut brought = Brought { scripts: scripts.len(), ..Brought::default() };
     let mut statements = Vec::new();
     for script in scripts {
-        let name = script.relative.to_string_lossy().replace(['\n', '\r'], " ");
+        let name = name_of(script);
+        if into.is_some() && there.contains(&name) {
+            brought.there.push(name.clone());
+        }
         if let Some(into) = into
             && !there.contains(&name)
         {
@@ -252,9 +276,12 @@ fn bring_now(
                 return brought;
             };
             match copied {
-                Ok(path) => brought.files.extend(path),
+                Ok(path) => {
+                    brought.files.extend(path);
+                    brought.there.push(name);
+                }
                 Err(e) => {
-                    brought.missed += 1;
+                    brought.missed.push(name);
                     log::warn!("import: couldn’t copy {}: {e}", script.path.display());
                 }
             }
@@ -278,9 +305,12 @@ fn bring_now(
         && !statements.is_empty()
     {
         match history.import_statements(FROM, statements) {
-            Ok(n) => brought.statements = n,
+            Ok(n) => {
+                brought.statements = n;
+                brought.there.push(String::new());
+            }
             Err(e) => {
-                brought.missed += 1;
+                brought.missed.push(String::new());
                 log::warn!("import: History didn’t take the statements: {e:#}");
             }
         }
@@ -313,10 +343,52 @@ pub fn init(cx: &mut App) {
     let folder = |id, cx: &App| jnana_scripts::Scripts::try_global(cx).map(|s| s.read(cx).jnana_folder(id, cx));
     jnana_connections::doors::set_scripts_folder(folder, cx);
     let Some(discovery) = Discovery::try_global(cx) else { return };
-    cx.subscribe(&discovery, |_, event: &DiscoveryEvent, cx| {
-        if let DiscoveryEvent::Imported(id) = event {
-            auto_bring(*id, cx);
-        }
+    cx.subscribe(&discovery, |_, event: &DiscoveryEvent, cx| match event {
+        DiscoveryEvent::Imported(id) => auto_bring(*id, cx),
+        DiscoveryEvent::ScanEnded => drop_answered(cx),
+        _ => {}
+    })
+    .detach();
+}
+
+/// After a scan: a missing script that DBeaver no longer has, that lies in
+/// its connection's folder by now (copied by hand), or whose connection is
+/// gone, is no longer said.
+fn drop_answered(cx: &mut App) {
+    let Some(discovery) = Discovery::try_global(cx) else { return };
+    let missing = discovery.read(cx).missing_scripts();
+    if missing.is_empty() {
+        return;
+    }
+    let store = ProfileStore::global(cx);
+    let folders: Vec<(Uuid, String, Option<PathBuf>)> = missing
+        .into_iter()
+        .map(|(id, name)| {
+            let now = store.read(cx).resolve(id);
+            let scripts = store.read(cx).profile(now).and_then(|_| jnana_scripts::Scripts::try_global(cx));
+            (id, name, scripts.map(|s| s.read(cx).jnana_folder(now, cx)))
+        })
+        .collect();
+    let answered = cx.background_spawn(async move {
+        // Unread, DBeaver says nothing about what it still has.
+        let found = read_usual();
+        let has = |name: &str| found.as_ref().is_none_or(|f| f.scripts.iter().any(|s| name_of(s) == name));
+        folders
+            .into_iter()
+            .filter(|(_, name, folder)| match folder {
+                None => true,
+                Some(folder) => !name.is_empty() && (folder.join(name).is_file() || !has(name)),
+            })
+            .map(|(id, name, _)| (id, name))
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |cx| {
+        let answered = answered.await;
+        _ = cx.update(|cx| {
+            for (id, name) in answered {
+                discovery.update(cx, |d, cx| d.scripts_in(id, &[name], cx));
+            }
+        });
     })
     .detach();
 }
@@ -374,7 +446,7 @@ fn bring_pending(found: &Found, cx: &mut App) {
     }
     for p in pending {
         let (id, engine) = (p.id, p.engine);
-        let at = its_own(&cx.default_global::<ScannedWorkspace>().by_key, found, &p);
+        let at = its_own(&cx.global::<ScannedWorkspace>().by_key, found, &p, cx);
         let Some(c) = at.and_then(|at| found.connections.get(at)) else {
             brought_done(id, false, cx);
             continue;
@@ -389,14 +461,7 @@ fn bring_pending(found: &Found, cx: &mut App) {
         // scan goes on. What failed is said on DBeaver's place, once.
         cx.spawn(async move |cx| {
             let brought = task.await;
-            _ = cx.update(|cx| {
-                brought_done(id, !brought.cut_short, cx);
-                if brought.missed > 0
-                    && let Some(discovery) = Discovery::try_global(cx)
-                {
-                    discovery.update(cx, |d, cx| d.bringing_missed(brought.missed, cx));
-                }
-            });
+            _ = cx.update(|cx| note_outcome(id, &brought, cx));
         })
         .detach();
     }
@@ -410,13 +475,23 @@ fn brought_done(id: Uuid, tried: bool, cx: &mut App) {
 }
 
 /// DBeaver's connection for `p`, saved and found there: the one of its target
-/// as it is now or as it was found, else the only one that could be it but for
-/// the way there (it was taken into an entry with more of the way, or an older
+/// as it is now or as it was found, else the one that could be it but for the
+/// way there (it was taken into an entry with more of the way, or an older
 /// version, whose targets named none, joined it into an entry without SSH).
-fn its_own(by_key: &std::collections::HashMap<String, usize>, found: &Found, p: &ConnectionProfile) -> Option<usize> {
+/// Never one that is another saved connection's target, and no guess between
+/// two ways.
+fn its_own(by_key: &std::collections::HashMap<String, usize>, found: &Found, p: &ConnectionProfile, cx: &App) -> Option<usize> {
     let origin = p.origin.as_ref()?;
-    let exact = by_key.get(&jnana_db::found::key(p)).or_else(|| by_key.get(&origin.key));
-    if let Some(at) = exact {
+    if let Some(at) = by_key.get(&jnana_db::found::key(p)) {
+        return Some(*at);
+    }
+    let anothers = |key: &str| {
+        let saved = ProfileStore::global(cx).read(cx).profiles();
+        saved.iter().any(|other| other.id != p.id && jnana_db::found::key(other) == key)
+    };
+    if let Some(at) = by_key.get(&origin.key)
+        && !anothers(&origin.key)
+    {
         return Some(*at);
     }
     let places: Vec<_> = origin.sources.iter().filter(|s| s.place == "dbeaver").cloned().collect();
@@ -426,9 +501,8 @@ fn its_own(by_key: &std::collections::HashMap<String, usize>, found: &Found, p: 
         .enumerate()
         .filter(|(_, c)| jnana_db::found::same_but_for_the_way(p, &c.profile, &places) == Some(true));
     let (at, first) = alike.next()?;
-    // Two that end at different hosts are two servers: no guess between them.
-    let target = |c: &dbeaver::Imported| jnana_db::found::remembered(&jnana_db::found::key(&c.profile));
-    alike.all(|(_, c)| target(c) == target(first)).then_some(at)
+    let way = jnana_db::found::key(&first.profile);
+    (alike.all(|(_, c)| jnana_db::found::key(&c.profile) == way) && !anothers(&way)).then_some(at)
 }
 
 /// The profile Jnana saves for a DBeaver connection; its origin says it

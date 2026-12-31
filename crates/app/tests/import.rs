@@ -69,11 +69,33 @@ fn what_a_bringing_had_copied_is_not_copied_again(cx: &mut TestAppContext) {
         let said = missed.clone();
         cx.update(|cx| {
             let task = jnana::dbeaver::bring(id, Engine::Postgres, scripts, cx);
-            cx.spawn(async move |_| said.set(task.await.missed)).detach();
+            cx.spawn(async move |_| said.set(task.await.missed.len())).detach();
         });
         cx.run_until_parked();
         missed.get()
     };
+    // Said as missing: a scan drops what is in the folder by hand since, and
+    // what a connection that is gone misses.
+    let discovery = cx.update(|cx| jnana_connections::Discovery::global(cx));
+    let gone = Uuid::new_v4();
+    cx.update(|cx| {
+        discovery.update(cx, |d, cx| {
+            d.bringing_missed(id, vec!["by-hand.sql".into()], cx);
+            d.bringing_missed(gone, vec!["c.sql".into()], cx);
+        })
+    });
+    let into = cx.update(|cx| jnana_scripts::Scripts::global(cx).read(cx).jnana_folder(id, cx));
+    std::fs::create_dir_all(&into).expect("the folder");
+    std::fs::write(into.join("by-hand.sql"), "select 3;").expect("copied by hand");
+    cx.update(|cx| {
+        discovery.update(cx, |d, cx| {
+            d.begin_simulated(cx);
+            d.apply(jnana_db::found::ScanEvent::Finished, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(discovery.read(cx).scripts_missing(), 0));
+    std::fs::remove_file(into.join("by-hand.sql")).expect("removed again");
     assert_eq!(bring(cx, vec![script("gone.sql"), script("a.sql")]), 1);
     let folder = cx.update(|cx| jnana_scripts::Scripts::global(cx).read(cx).jnana_folder(id, cx));
     std::fs::write(folder.join("a.sql"), "select 'mine';").expect("edited");

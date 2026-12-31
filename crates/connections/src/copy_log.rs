@@ -6,7 +6,7 @@
 //! connections are brought (`crate::discovery`).
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, TryLockError};
@@ -99,8 +99,7 @@ impl CopyLog {
         let line = format!("{id}\t{name}\n");
         self.copied_map().entry(id).or_default().insert(name);
         let Some(path) = &self.0.path else { return };
-        let added = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut file| file.write_all(line.as_bytes()));
-        match added {
+        match add_line(path, &line) {
             Ok(()) => {
                 self.0.lines.fetch_add(1, Ordering::SeqCst);
             }
@@ -124,10 +123,16 @@ impl CopyLog {
     }
 
     /// Removes the record, once what it holds is kept elsewhere, unless a
-    /// line was added since `lines`.
+    /// line was added since `lines`. With a copy under way it stays, for the
+    /// next time: the caller holds the state file's turn, and a disk that
+    /// hangs must not hold it up.
     pub(crate) fn clear(&self, lines: u64) {
         let Some(path) = &self.0.path else { return };
-        let _all = self.0.gate.write().unwrap_or_else(|e| e.into_inner());
+        let _all = match self.0.gate.try_write() {
+            Ok(all) => all,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
         if self.lines() == lines
             && let Err(e) = std::fs::remove_file(path)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -135,4 +140,17 @@ impl CopyLog {
             log::warn!("discovery: couldn't clear the record of copied scripts: {e}");
         }
     }
+}
+
+/// Adds `line` to the end of the file, on a line of its own even after one
+/// that a kill or a full disk cut short.
+fn add_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let mut last = [b'\n'];
+    // Fails on an empty file, which needs no break.
+    if file.seek(SeekFrom::End(-1)).is_ok() {
+        file.read_exact(&mut last)?;
+    }
+    let line = if last == [b'\n'] { line.to_string() } else { format!("\n{line}") };
+    file.write_all(line.as_bytes())
 }

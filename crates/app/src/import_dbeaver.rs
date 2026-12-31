@@ -367,11 +367,7 @@ impl ImportDialog {
             let (said, brought) = futures::channel::oneshot::channel();
             cx.spawn(async move |_, cx| {
                 let outcome = task.await;
-                _ = cx.update(|cx| {
-                    if let Some(d) = Discovery::try_global(cx) {
-                        d.update(cx, |d, cx| d.brought_done(id, !outcome.cut_short, cx));
-                    }
-                });
+                _ = cx.update(|cx| crate::dbeaver::note_outcome(id, &outcome, cx));
                 _ = said.send(outcome);
             })
             .detach();
@@ -398,10 +394,8 @@ impl ImportDialog {
         }
         let history = StatementLog::global(cx).read(cx).history();
         self._task = Some(cx.spawn(async move |this, cx| {
-            let mut missed = 0;
             for (ix, brought) in tasks {
                 let brought = brought.await.unwrap_or_default();
-                missed += brought.missed;
                 record.files.extend(brought.files.iter().cloned());
                 record.roots.extend(brought.root.clone());
                 if let Some(row) = imported.get_mut(ix) {
@@ -431,12 +425,7 @@ impl ImportDialog {
             _ = this.update(cx, |this, cx| {
                 // DBeaver is in now: its doors go away.
                 if let Some(d) = Discovery::try_global(cx) {
-                    d.update(cx, |d, cx| {
-                        d.note_dbeaver_workspace(workspace.0, workspace.1, cx);
-                        if missed > 0 {
-                            d.bringing_missed(missed, cx);
-                        }
-                    });
+                    d.update(cx, |d, cx| d.note_dbeaver_workspace(workspace.0, workspace.1, cx));
                 }
                 this.undo = Some(crate::dbeaver::remember(record, cx));
                 // Phase 15e: the import ends with the automatic merge pass,
