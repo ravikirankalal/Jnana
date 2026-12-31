@@ -330,6 +330,150 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
     .expect("the test window is open");
 }
 
+/// A statement that commits by itself, with changes open: the card asks what
+/// the person's prompt asks, not only that it can't be rolled back.
+#[gpui_kit::test]
+fn the_card_says_a_committing_statement_saves_the_open_changes(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| {
+            t.engine = jnana_db::Engine::Oracle;
+            t.simulate_txn_open(true);
+            window.focus(&t.focus, cx);
+            t.ask_approval("create table t2 (id int);", "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("approval-commit-words").label(),
+            Some("Allow runs it. CREATE TABLE commits by itself: it would commit the open transaction (1 write) first.")
+        );
+    })
+    .expect("the test window is open");
+}
+
+/// A script whose first statement takes effect at once still has the card
+/// say that a later one commits; one of MariaDB's exceptions asks as the list
+/// does.
+#[gpui_kit::test]
+fn the_card_reads_past_a_statement_that_takes_effect_at_once(cx: &mut TestAppContext) {
+    let foot = "Allow runs it. It commits by itself and can’t be rolled back.";
+    let (window, tab) = open_tab(cx);
+    for (sql, verb) in [("purge binary logs before now(); drop table x;", "DROP TABLE"), ("cache index t in default; drop table x;", "CACHE INDEX")] {
+        for open in [false, true] {
+            cx.update_window(window, |_, window, cx| {
+                tab.update(cx, |t, cx| {
+                    t.engine = jnana_db::Engine::MySql;
+                    t.simulate_txn_open(open);
+                    window.focus(&t.focus, cx);
+                    t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+                });
+                window.render_frame(cx);
+                let found = window.find("approval-commit-words");
+                let said = found.label();
+                match open {
+                    true => assert_eq!(said, Some(format!("Allow runs it. {verb} commits by itself: it would commit the open transaction (1 write) first.").as_str())),
+                    false => assert_eq!(said, Some(foot)),
+                }
+                // The next card asks in its place.
+                tab.update(cx, |t, cx| t.answer_approval(false, cx));
+            })
+            .expect("the test window is open");
+            cx.run_until_parked();
+        }
+    }
+}
+
+/// A statement that takes effect at once, committing nothing, is never said
+/// to wait for COMMIT.
+#[gpui_kit::test]
+fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
+    use jnana_db::Engine::{MySql, Postgres};
+    let (window, tab) = open_tab(cx);
+    let at_once = |verb: &str| format!("Allow runs it. {verb} takes effect at once and can’t be rolled back.");
+    let stays = |verb: &str| format!("Allow runs it. {verb} takes effect at once and can’t be rolled back; the open transaction stays open.");
+    for (engine, sql, idle, open) in [
+        (MySql, "purge binary logs before now();", at_once("PURGE BINARY LOGS"), stays("PURGE BINARY LOGS")),
+        (MySql, "set global read_only = 1;", at_once("SET GLOBAL"), stays("SET GLOBAL")),
+        (Postgres, "vacuum t;", at_once("VACUUM"), "VACUUM can’t run inside a transaction, and one is open: Commit or Roll back first.".to_string()),
+        (MySql, "shutdown;", at_once("SHUTDOWN"), "Allow runs it. SHUTDOWN stops the server: the open transaction (1 write) is lost.".to_string()),
+        (
+            MySql,
+            "set persist max_connections = 200;",
+            "Allow runs it. SET PERSIST is saved at once and can’t be rolled back.".to_string(),
+            "Allow runs it. SET PERSIST is saved at once and can’t be rolled back; the open transaction stays open.".to_string(),
+        ),
+        // The transaction is followed through the script.
+        (
+            Postgres,
+            "commit; vacuum t;",
+            at_once("VACUUM"),
+            "Allow runs it. COMMIT saves the open transaction (1 write). VACUUM takes effect at once and can’t be rolled back.".to_string(),
+        ),
+        // Jnana's own BEGIN before a write is followed too.
+        (
+            Postgres,
+            "update t set a = 1; vacuum t;",
+            "VACUUM can’t run inside a transaction, and the statements before it open one. Put a COMMIT before it, or run it on its own.".to_string(),
+            "VACUUM can’t run inside a transaction, and one is open: Commit or Roll back first.".to_string(),
+        ),
+        // The one open now is committed first: what is in the way is new.
+        (
+            Postgres,
+            "commit; update t set a = 1; vacuum t;",
+            "VACUUM can’t run inside a transaction, and the statements before it open one. Put a COMMIT before it, or run it on its own.".to_string(),
+            "VACUUM can’t run inside a transaction, and the statements before it open one. Put a COMMIT before it, or run it on its own.".to_string(),
+        ),
+        (
+            Postgres,
+            "update t set a = 1; commit;",
+            "Allow runs it. COMMIT saves the open transaction (1 write).".to_string(),
+            "Allow runs it. COMMIT saves the open transaction (2 writes).".to_string(),
+        ),
+        (
+            MySql,
+            "begin; update t set a = 1;",
+            "Allow runs it. It commits when Qa21Bot sends COMMIT.".to_string(),
+            "Allow runs it. BEGIN commits by itself: it would commit the open transaction (1 write) first.".to_string(),
+        ),
+    ] {
+        for (is_open, expected) in [(false, idle), (true, open)] {
+            cx.update_window(window, |_, window, cx| {
+                tab.update(cx, |t, cx| {
+                    t.engine = engine;
+                    t.simulate_txn_open(is_open);
+                    window.focus(&t.focus, cx);
+                    t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+                });
+                window.render_frame(cx);
+                assert_eq!(window.find("approval-commit-words").label(), Some(expected.as_str()), "{sql} {is_open}");
+                // No Allow where Jnana would refuse the statement.
+                if expected.contains("can’t run inside a transaction") {
+                    tab.update(cx, |t, cx| t.answer_approval(true, cx));
+                    assert_eq!(tab.read(cx).approval_answer(), None, "{sql}: Allow is off");
+                }
+                tab.update(cx, |t, cx| t.answer_approval(false, cx));
+            })
+            .expect("the test window is open");
+            cx.run_until_parked();
+        }
+    }
+}
+
+/// What an agent's input is refused for before any card: the transaction
+/// it would run in.
+#[gpui_kit::test]
+fn what_would_be_refused_inside_a_transaction_is_known_before_the_card(cx: &mut TestAppContext) {
+    let (_window, tab) = open_tab(cx);
+    tab.update(cx, |t, cx| {
+        t.engine = jnana_db::Engine::Postgres;
+        assert_eq!(t.refused_inside_txn("vacuum t;", cx), None, "none open");
+        assert_eq!(t.refused_inside_txn("update t set a = 1; vacuum t;", cx), Some(("VACUUM".into(), false)));
+        t.simulate_txn_open(true);
+        assert_eq!(t.refused_inside_txn("vacuum t;", cx), Some(("VACUUM".into(), true)));
+        assert_eq!(t.refused_inside_txn("commit; vacuum t;", cx), None);
+    });
+}
+
 /// The card says allowing doesn't commit (no tick: every write waits for
 /// COMMIT); Always allow writes has no key, only its menu item.
 #[gpui_kit::test]
@@ -2371,6 +2515,24 @@ fn a_call_s_blocks_never_include_one_the_user_typed_meanwhile(cx: &mut TestAppCo
         let ids = |step| t.call_blocks_since(since, step).iter().map(|b| b.id).collect::<Vec<_>>();
         assert_eq!(ids(Some(5)), vec![3], "only its own block");
         assert_eq!(ids(None), vec![3], "never the user's, even without a step");
+    });
+}
+
+/// `COMMIT; VACUUM`: the COMMIT joins the write's block of an earlier call,
+/// and this call's answer still has it.
+#[gpui_kit::test]
+fn a_call_s_commit_folded_into_an_earlier_write_is_among_its_blocks(cx: &mut TestAppContext) {
+    let (_window, tab) = open_tab(cx);
+    tab.update(cx, |t, _| {
+        let mut write = agent_block(1, Some(4));
+        // Block 2 was this call's COMMIT.
+        write.folded.push(2);
+        t.blocks.push(write);
+        t.blocks.push(agent_block(3, Some(5)));
+        t.next_block = 4;
+        let ids = |since| t.call_blocks_since(since, Some(5)).iter().map(|b| b.id).collect::<Vec<_>>();
+        assert_eq!(ids(1), vec![1, 3], "the folded COMMIT's block and the VACUUM's");
+        assert_eq!(ids(2), vec![3], "a later call doesn't get it again");
     });
 }
 

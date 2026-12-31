@@ -1,6 +1,8 @@
 //! Integration tests against the local development servers (see CLAUDE.md).
 //! Run with `JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live`.
 
+#![recursion_limit = "256"]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -812,6 +814,179 @@ fn live_mysql_diagnostics_after_a_failed_read() {
     });
 }
 
+/// PostgreSQL rolls the transaction back when PREPARE TRANSACTION fails (as
+/// with prepared transactions off, the server's default): told as rolled
+/// back, never as unknown. A server with them on prepares it instead.
+#[test]
+fn live_a_failed_prepare_transaction_is_rolled_back() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Postgres).await;
+        script(&conn, "BEGIN", 0).await;
+        script(&conn, "CREATE TEMP TABLE jnana_prep (a int)", 0).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        let mut events = conn.sessions().remove(0).events();
+        let r = one(&conn, "PREPARE TRANSACTION 'jnana_prep'", 0).await;
+        if matches!(r.outcome, Outcome::Error(_)) {
+            let seen = typed(&drain(&mut events));
+            assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { txn, .. } if *txn == open)), "{seen:?}");
+            assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnEndedUnseen(_))), "{seen:?}");
+            assert!(!conn.in_transaction());
+        } else {
+            one(&conn, "ROLLBACK PREPARED 'jnana_prep'", 0).await;
+        }
+        step("close", conn.close()).await;
+    });
+}
+
+/// PURGE BINARY LOGS and MariaDB's CACHE INDEX commit nothing: the same
+/// transaction goes on with its write, unseen by a second session; DDL still
+/// commits. With autocommit off too (confirm commits).
+#[test]
+fn live_mysql_a_listed_statement_that_commits_nothing_keeps_the_transaction() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::MySql).await;
+        apply(&other, "DROP TABLE IF EXISTS jnana_kept, jnana_kept_ddl").await;
+        apply(&other, "CREATE TABLE jnana_kept (a int)").await;
+        for confirm in [false, true] {
+            let mut p = profile(Engine::MySql);
+            p.confirm_commits = confirm;
+            let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+            one(&conn, "START TRANSACTION", 10).await;
+            one(&conn, "INSERT INTO jnana_kept VALUES (1)", 10).await;
+            let open = conn.snapshot().txn.expect("open").id;
+            // PURGE commits on neither server (it may be refused here: no
+            // privilege, no binary log); CACHE INDEX not on MariaDB.
+            let mut kept = vec!["PURGE BINARY LOGS BEFORE '2000-01-01 00:00:00'"];
+            if conn.sessions().remove(0).server_info().version.contains("MariaDB") {
+                kept.push("CACHE INDEX jnana_kept IN default");
+            }
+            for sql in kept {
+                let r = one(&conn, sql, 10).await;
+                let t = conn.snapshot().txn.expect("still open");
+                assert_eq!((t.id, t.writes.len()), (open, 1), "{sql}: {r:?}");
+                assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{sql}: {r:?}");
+                assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_kept", 10).await).cell(0, 0), Some("0"), "{sql}");
+                commit_open(&other).await;
+            }
+            let r = one(&conn, "CREATE TABLE jnana_kept_ddl (a int)", 10).await;
+            assert!(!conn.in_transaction(), "{r:?}");
+            apply(&other, "DROP TABLE jnana_kept_ddl").await;
+            apply(&other, "DELETE FROM jnana_kept").await;
+            step("close", conn.close()).await;
+        }
+        apply(&other, "DROP TABLE jnana_kept").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// LOCK TABLES commits first, also with autocommit off, where a transaction
+/// may be open again afterwards: the next one. UNLOCK TABLES with nothing
+/// locked commits nothing.
+#[test]
+fn live_mysql_lock_tables_commits_and_unlock_without_a_lock_does_not() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::MySql).await;
+        apply(&other, "DROP TABLE IF EXISTS jnana_lock").await;
+        apply(&other, "CREATE TABLE jnana_lock (a int)").await;
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        one(&conn, "INSERT INTO jnana_lock VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("waits for Commit").id;
+        one(&conn, "UNLOCK TABLES", 10).await;
+        assert_eq!(conn.snapshot().txn.map(|t| (t.id, t.writes.len())), Some((open, 1)), "nothing was locked");
+        let mut events = conn.sessions().remove(0).events();
+        one(&conn, "LOCK TABLES jnana_lock READ", 10).await;
+        let seen = typed(&drain(&mut events));
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(t) if *t == open)), "{seen:?}");
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_lock", 10).await).cell(0, 0), Some("1"));
+        commit_open(&other).await;
+        one(&conn, "UNLOCK TABLES", 10).await;
+        if let Some(t) = conn.snapshot().txn {
+            assert!(t.id != open && t.writes.is_empty(), "{t:?}");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
+        let seen = typed(&drain(&mut events));
+        assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { txn, .. } if *txn == open)), "{seen:?}");
+        step("close", conn.close()).await;
+        apply(&other, "DROP TABLE jnana_lock").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// With Confirm commits and nothing open, a statement of the committing list
+/// leaves no transaction standing, so SET GLOBAL after it isn't refused
+/// (1192) for one.
+#[test]
+fn live_mysql_a_listed_statement_with_nothing_open_leaves_nothing_open() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_none").await;
+        apply(&conn, "CREATE TABLE jnana_none (a int)").await;
+        for sql in ["UNLOCK TABLES", "CACHE INDEX jnana_none IN default", "LOAD INDEX INTO CACHE jnana_none"] {
+            let r = one(&conn, sql, 10).await;
+            assert!(!conn.in_transaction(), "{sql}: {r:?}");
+        }
+        // Refused only for lack of the privilege, never for a transaction.
+        let r = one(&conn, "SET GLOBAL read_only = 0", 10).await;
+        if let Outcome::Error(said) = &r.outcome {
+            assert!(!said.contains("1192"), "{said}");
+        }
+        apply(&conn, "DROP TABLE jnana_none").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// SET PASSWORD (to the same one) and SET DEFAULT ROLE commit what is open,
+/// with Confirm commits and without, and say so.
+#[test]
+fn live_mysql_set_password_and_set_default_role_say_they_committed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::MySql).await;
+        apply(&other, "DROP TABLE IF EXISTS jnana_setp").await;
+        apply(&other, "CREATE TABLE jnana_setp (a int)").await;
+        let password = profile(Engine::MySql).password;
+        for confirm in [false, true] {
+            let mut p = profile(Engine::MySql);
+            p.confirm_commits = confirm;
+            let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+            let mariadb = conn.sessions().remove(0).server_info().version.contains("MariaDB");
+            let set_password = if mariadb { format!("SET PASSWORD = PASSWORD('{password}')") } else { format!("SET PASSWORD = '{password}'") };
+            let set_role = if mariadb { "SET DEFAULT ROLE NONE".to_string() } else { format!("SET DEFAULT ROLE NONE TO {}", profile(Engine::MySql).user) };
+            for (saved, sql) in [set_password, set_role].into_iter().enumerate() {
+                one(&conn, "START TRANSACTION", 10).await;
+                one(&conn, "INSERT INTO jnana_setp VALUES (1)", 10).await;
+                let r = one(&conn, &sql, 10).await;
+                assert_eq!(r.note.as_deref(), Some("This statement committed the open transaction (1 write)."), "{sql}: {r:?}");
+                assert!(!conn.in_transaction(), "{sql}");
+                let count = (usize::from(confirm) * 2 + saved + 1).to_string();
+                assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_setp", 10).await).cell(0, 0), Some(count.as_str()), "{sql}");
+                commit_open(&other).await;
+            }
+            step("close", conn.close()).await;
+        }
+        apply(&other, "DROP TABLE jnana_setp").await;
+        step("close", other.close()).await;
+    });
+}
+
 /// A Stop that lands on the COMMIT itself proves nothing on MySQL and
 /// MariaDB: whenever it isn't a success, it is told as unknown, never as
 /// rolled back. Swept over delays, so some cancels land inside the COMMIT.
@@ -926,6 +1101,75 @@ fn live_oracle_a_failed_ddl_is_told_as_the_server_left_it() {
         }
         step("close", conn.close()).await;
         done(&other, "DROP TABLE jnana_ddl_failed PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// A Stop that landed as a statement ended leaves its flag set: Jnana's own
+/// question about the transaction is still sent and answered, so a private
+/// temporary table made next is not said to have committed.
+#[cfg(feature = "test-support")]
+#[test]
+fn live_oracle_a_late_stop_keeps_no_question_of_jnanas_unsent() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_flag PURGE").await;
+        done(&other, "CREATE TABLE jnana_flag (a int)").await;
+        let conn = connected(Engine::Oracle).await;
+        one(&conn, "INSERT INTO jnana_flag VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        conn.sessions().remove(0).leave_a_late_stop_for_test();
+        let r = one(&conn, "CREATE PRIVATE TEMPORARY TABLE ora$ptt_flag (a int)", 10).await;
+        let note = r.note.as_deref().unwrap_or_default();
+        assert!(!note.contains("committed") && !note.contains("Jnana asks"), "{r:?}");
+        assert_eq!(conn.snapshot().txn.map(|t| t.id), Some(open));
+        step("roll back", conn.rollback(open)).await.expect("rollback");
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_flag", 10).await).cell(0, 0), Some("0"));
+        commit_open(&other).await;
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_flag PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// A Stop that reaches Oracle as a DDL finishes, then ROLLBACK at once: a
+/// rollback is claimed only where the earlier change really is gone. Swept
+/// over delays, so some breaks come late.
+#[test]
+fn live_oracle_a_rollback_after_a_late_stop_claims_only_what_happened() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_ls PURGE").await;
+        let _ = apply(&other, "DROP TABLE jnana_ls_ddl PURGE").await;
+        done(&other, "CREATE TABLE jnana_ls (id int)").await;
+        let conn = connected(Engine::Oracle).await;
+        for id in 0..200u64 {
+            one(&conn, &format!("INSERT INTO jnana_ls VALUES ({id})"), 10).await;
+            let ddl = "CREATE TABLE jnana_ls_ddl (a int)";
+            let Gated::NeedsConfirmation(asked) = gated(&conn, ddl).await else { panic!("the DDL asks first") };
+            let (handle, ran) = conn.s1().start_script(ddl, 10, RunRequest::with_token(Some(asked.token)));
+            tokio::time::sleep(Duration::from_millis(id % 40)).await;
+            let _ = step("cancel", handle.cancel()).await;
+            let _ = step("stopped", ran).await.expect("ran").ran();
+            let rolled = match conn.snapshot().txn {
+                Some(t) => step("rollback", conn.rollback(t.id)).await.is_ok(),
+                None => false,
+            };
+            if rolled {
+                let sql = format!("SELECT count(*) FROM jnana_ls WHERE id = {id}");
+                assert_eq!(rows(&one(&other, &sql, 10).await).cell(0, 0), Some("0"), "{id}: told rolled back");
+                commit_open(&other).await;
+            }
+            let _ = apply(&other, "DROP TABLE jnana_ls_ddl PURGE").await;
+        }
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_ls PURGE").await;
         step("close", other.close()).await;
     });
 }
@@ -2917,6 +3161,29 @@ async fn lanes_and_cancel(engine: Engine) {
     admin.close().await;
 }
 
+/// A Stop right behind the statement's start reaches the server before the
+/// statement does, is lost there, and goes again until the statement ends.
+#[test]
+fn live_a_stop_that_overtakes_its_statement_still_stops_it() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+            for micros in (0..40).map(|n| n * 75) {
+                let (handle, done) = conn.s1().start_script(&sleep_sql(engine, 20), 10, RunRequest::default());
+                tokio::time::sleep(Duration::from_micros(micros)).await;
+                step("cancel", handle.cancel()).await.expect("cancel");
+                let started = Instant::now();
+                let _ = step("it ends", done).await;
+                assert!(started.elapsed() < Duration::from_secs(8), "{engine:?} at {micros} us: {:?}", started.elapsed());
+            }
+            conn.close().await;
+        }
+    });
+}
+
 #[test]
 fn live_lanes_and_cancel() {
     if !enabled() {
@@ -4522,7 +4789,7 @@ impl IdsOrNote for jnana_db::BlockedBy {
     fn ids_or_note(&self, engine: Engine) -> Option<Vec<i64>> {
         match self {
             jnana_db::BlockedBy::Ids(ids) => Some(ids.clone()),
-            jnana_db::BlockedBy::NotBlocked => Some(Vec::new()),
+            jnana_db::BlockedBy::NotBlocked | jnana_db::BlockedBy::Waiting => Some(Vec::new()),
             jnana_db::BlockedBy::Unknown(why) => {
                 assert_ne!(engine, Engine::Postgres, "PostgreSQL always answers: {why}");
                 eprintln!("note: {} can't say who blocks ({why}); for MySQL/MariaDB run dev/seed_mysql_process.sql", engine.label());

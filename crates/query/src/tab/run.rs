@@ -152,9 +152,10 @@ impl QueryTab {
         #[cfg(not(any(test, feature = "test-support")))]
         let simulated = false;
         if !simulated && connections.read(cx).connection(id).is_none() {
-            // The person's own run connects as theirs; an agent's run and a
-            // table's read do not.
-            let asked = if self.run_by.is_none() && kind != RunKind::Table { jnana_connections::Asked::ByPerson } else { jnana_connections::Asked::ByItself };
+            // The person's own run connects as theirs (they may be asked),
+            // but is no press to send a refused secret again; an agent's run
+            // and a table's read connect by themselves.
+            let asked = if self.run_by.is_none() && kind != RunKind::Table { jnana_connections::Asked::ByRun } else { jnana_connections::Asked::ByItself };
             match connections.read(cx).status(id) {
                 ConnStatus::Connecting => self.pending = Some(kind),
                 ConnStatus::Failed(e) => {

@@ -912,6 +912,13 @@ impl Transactions {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Failed { connection, message });
                     }
+                    // Taken by the server: the session's event tells the
+                    // unknown outcome, and this says what was sent.
+                    Err(TxnError::Unknown(message)) => {
+                        this.book.end_failed(connection, txn);
+                        cx.emit(TxEvent::CommitNote { connection, note: message });
+                        this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
+                    }
                     Err(TxnError::Lost { txn, .. }) => {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Lost { connection, txn, commit, writes, tab });
@@ -966,8 +973,11 @@ impl Transactions {
 /// The pre-run question's title: "ALTER TABLE commits immediately on Oracle
 /// and can’t be rolled back."
 pub fn implicit_commit_title(verb: &str, engine: Engine) -> String {
-    if jnana_db::gate::leaves_transaction_open(verb) {
-        return format!("{verb} takes effect at once on {} and can’t be rolled back.", engine.label());
+    if jnana_db::gate::stops_server(verb) {
+        return format!("{verb} stops the {} server: an open transaction is lost.", engine.label());
+    }
+    if !jnana_db::gate::commits_when_run(verb, engine) {
+        return format!("{verb} {} on {} and can’t be rolled back.", jnana_db::gate::at_once_words(verb), engine.label());
     }
     format!("{verb} commits immediately on {} and can’t be rolled back.", engine.label())
 }
@@ -1364,7 +1374,16 @@ pub fn confirm_implicit_commit(
     cx: &mut App,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    confirm_implicit_commit_or_cancel(verb, engine, connection, window, cx, run, |_, _| {});
+    confirm_implicit_commit_or_cancel(verb, engine, connection, None, window, cx, run, |_, _| {});
+}
+
+/// The question's body: what it does to the open transaction of the session
+/// it runs on (`open`: its writes), then where it runs.
+pub fn implicit_commit_body(verb: &str, open: Option<(usize, bool)>, connection: &str) -> String {
+    match jnana_db::gate::implicit_commit_question(verb, open) {
+        Some(saves) => format!("{saves} Run it on {connection}?"),
+        None => format!("Run it on {connection}?"),
+    }
 }
 
 /// [`confirm_implicit_commit`], with `cancel` called on Cancel or Esc.
@@ -1372,6 +1391,7 @@ pub fn confirm_implicit_commit_or_cancel(
     verb: &str,
     engine: Engine,
     connection: &str,
+    open: Option<(usize, bool)>,
     window: &mut Window,
     cx: &mut App,
     run: impl Fn(&mut Window, &mut App) + 'static,
@@ -1379,7 +1399,7 @@ pub fn confirm_implicit_commit_or_cancel(
 ) {
     let cancel = Rc::new(cancel);
     let title: SharedString = implicit_commit_title(verb, engine).into();
-    let body: SharedString = format!("Run it on {connection}?").into();
+    let body: SharedString = implicit_commit_body(verb, open, connection).into();
     let run = Rc::new(run);
     let cancel_focus: FocusHandle = cx.focus_handle();
     let first = Cell::new(true);
@@ -1791,6 +1811,14 @@ mod tests {
             implicit_commit_title("ALTER TABLE", Engine::Oracle),
             "ALTER TABLE commits immediately on Oracle and can’t be rolled back."
         );
+        // PostgreSQL's VACUUM commits nothing: the card's words.
+        assert_eq!(implicit_commit_title("VACUUM", Engine::Postgres), "VACUUM takes effect at once on PostgreSQL and can’t be rolled back.");
+        // The open transaction is named.
+        assert_eq!(
+            implicit_commit_body("CREATE TABLE", Some((1, false)), "local"),
+            "CREATE TABLE commits by itself: it would commit the open transaction (1 write) first. Run it on local?"
+        );
+        assert_eq!(implicit_commit_body("CREATE TABLE", None, "local"), "Run it on local?");
     }
 
     #[test]

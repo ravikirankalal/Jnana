@@ -176,7 +176,11 @@ impl EditSchemaTab {
             }
         }
         if step.unbounded_wait {
-            drawn = drawn.warns(Tone::Warning, "Waits until other sessions are done with the table. Stop it any time.");
+            let stop = match self.server.cancel_unavailable(self.connection, cx) {
+                Some(_) => "",
+                None => " Stop it any time.",
+            };
+            drawn = drawn.warns(Tone::Warning, format!("Waits until other sessions are done with the table.{stop}"));
         }
         if let Some(privilege) = &step.lacks {
             drawn = drawn.warns(Tone::Danger, format!("You need the {privilege} privilege for this."));
@@ -201,7 +205,10 @@ impl EditSchemaTab {
             Some(StepState::Stopped) => drawn.state(MarkKind::NotRun),
             Some(StepState::Undone) => drawn.state(MarkKind::RolledBack),
             Some(StepState::Unknown) => {
-                drawn.unknown(format!("The connection dropped. It may or may not have run; {} is read again to see.", self.title()))
+                drawn.unknown(match self.reading.done {
+                    true => format!("It may or may not have run: check {} as it is now.", self.title()),
+                    false => format!("It may or may not have run; {} is read again to see.", self.title()),
+                })
             }
             Some(StepState::Failed { message, lock_timeout }) => {
                 let means = match (lock_timeout, found.first()) {
@@ -351,8 +358,8 @@ impl EditSchemaTab {
         if let Some(run) = &self.applying.run {
             let waiting = run.states.iter().any(|state| *state == StepState::WaitingForLock);
             let words = match run.phase {
-                _ if run.stopping => "Stopping…".to_string(),
-                _ if waiting => return Some((Tone::Warning, self.waiting_words())),
+                _ if run.stopping => return Some((Tone::Muted, "Stopping…".to_string())),
+                _ if waiting => self.waiting_words(),
                 Phase::Queued => format!("Waiting for a free connection to {}…", self.connection_name(cx)),
                 Phase::Connecting => format!("Connecting to {} first…", self.connection_name(cx)),
                 Phase::Checking => format!("Reading {} again…", self.title()),
@@ -361,7 +368,14 @@ impl EditSchemaTab {
                     format!("Running {at} of {}…", run.states.len())
                 }
             };
-            return Some((Tone::Muted, words));
+            if let Some(refused) = &run.refused {
+                return Some((Tone::Warning, format!("{words} {refused}")));
+            }
+            // Said from the start of the run, not only once Cancel is pressed.
+            if let Some((title, lines)) = self.server.cancel_unavailable(self.connection, cx) {
+                return Some((Tone::Warning, format!("{words} {title}. {}", lines.join(" "))));
+            }
+            return Some((if waiting { Tone::Warning } else { Tone::Muted }, words));
         }
         if self.applying.is_waiting_for_connection() {
             let words = match self.server.connected(self.connection, cx) {

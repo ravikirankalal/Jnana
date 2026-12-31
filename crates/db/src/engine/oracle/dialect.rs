@@ -88,6 +88,12 @@ impl Dialect for OraDialect {
         if self.classify(stmt) == StatementClass::Write { TxnStep::Opens } else { TxnStep::None }
     }
 
+    /// `ALTER SYSTEM` changes the server at once and commits nothing.
+    fn at_once_verb(&self, stmt: &str) -> Option<String> {
+        let w = sql::leading_keywords(stmt, 2);
+        (w.first().is_some_and(|w| w == "ALTER") && w.get(1).is_some_and(|w| w == "SYSTEM")).then(|| "ALTER SYSTEM".to_string())
+    }
+
     fn implicit_commit(&self, stmt: &str) -> bool {
         let w = sql::leading_keywords(stmt, 2);
         let word = |i: usize| w.get(i).map(String::as_str).unwrap_or("");

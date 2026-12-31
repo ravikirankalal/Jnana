@@ -121,6 +121,15 @@ impl SessionBackend {
         self.driver().execute(stmt, binds, sink, early_stop).await
     }
 
+    /// Runs one of Jnana's own statements: Oracle's Stop flag, set for the
+    /// person's statement, doesn't keep it unsent. Never for theirs.
+    pub(crate) async fn execute_own(&self, stmt: &str, sink: &mut stream::Sink<'_>) -> Result<Exec> {
+        match self {
+            SessionBackend::Oracle(o) => o.execute_own(stmt, sink).await,
+            _ => self.execute(stmt, &[], sink, None).await,
+        }
+    }
+
     pub(crate) async fn ping(&self) -> bool {
         self.driver().ping().await
     }

@@ -20,6 +20,8 @@
 //! Not here: how values travel (`crates/db/src`, `crates/query`); the other
 //! live tests (`live.rs`).
 
+#![recursion_limit = "256"]
+
 #[path = "types_live/catalog.rs"]
 mod catalog;
 #[path = "types_live/db.rs"]

@@ -8,6 +8,13 @@
 
 use super::*;
 
+/// How often a cancel goes again while its statement still runs, and how
+/// many times ([`UserSession::send_again_while_running`]).
+const CANCEL_AGAIN_EVERY: Duration = Duration::from_secs(1);
+const CANCEL_AGAIN_TIMES: u32 = 5;
+/// Said beside a statement that outlived every one of them.
+const STILL_RUNNING: &str = "The cancel was sent, and the statement is still running.";
+
 /// How long the upkeep waits for a ping while it holds the run lock.
 const PING_HAND_OVER: Duration = Duration::from_secs(1);
 
@@ -164,11 +171,76 @@ impl UserSession {
         let backend = self.backend();
         let between_calls = || matches!(&*backend, crate::SessionBackend::Oracle(o) if !o.is_running());
         let still = || self.actor.is_running(run) && !answered() && !between_calls();
+        // A watched DDL: the last look is up to a second old, and the lock
+        // may have been granted since.
+        if self.lock_at_cancel.lock().is_some()
+            && let Some(id) = self.server_session_id()
+        {
+            // Not answered: the watch's last look stands.
+            let waiting = self.shared.control.waits_for_metadata(id).await;
+            if let Some(seen) = self.lock_at_cancel.lock().as_mut() {
+                *seen = waiting;
+            }
+        }
         match self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await {
             // It ended on the way there: the fetch loop has been told.
             Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),
-            result => result,
+            result => {
+                if result.is_ok() && self.engine() != Engine::Oracle {
+                    self.send_again_while_running(run);
+                }
+                result
+            }
         }
+    }
+
+    /// PostgreSQL, MySQL: a cancel that reaches the server before the
+    /// statement does is lost, and the server says nothing of it. While the
+    /// same statement still runs it goes again every second
+    /// ([`Self::cancel_again`]), one loop to a run.
+    fn send_again_while_running(&self, run: session::RunId) {
+        if self.resending.lock().replace(run) == Some(run) {
+            return;
+        }
+        let Some(me) = self.shared.session(self.id) else { return };
+        crate::runtime().spawn(async move {
+            for _ in 0..CANCEL_AGAIN_TIMES {
+                tokio::time::sleep(CANCEL_AGAIN_EVERY).await;
+                // One that doesn't get through leaves the next to try.
+                if matches!(me.cancel_again(run).await, Err(CancelError::NotRunning)) {
+                    return;
+                }
+            }
+            tokio::time::sleep(CANCEL_AGAIN_EVERY).await;
+            if me.actor.is_running(run) && *me.answered_run.lock() != Some(run) {
+                *me.past_limit.lock() = Some((run, STILL_RUNNING.into(), false));
+            }
+        });
+    }
+
+    /// One of Jnana's own tries, under the same guard as the first cancel. On
+    /// PostgreSQL only where the server shows this session's statement under
+    /// the pid read at connect (behind a pooler in transaction mode that pid
+    /// may serve somebody else by now), else the try is skipped. MySQL's KILL
+    /// goes by the server's own ids, and its process list shows the innermost
+    /// statement, often not the one sent: no look.
+    async fn cancel_again(&self, run: session::RunId) -> Result<(), CancelError> {
+        let still = || self.actor.is_running(run) && *self.answered_run.lock() != Some(run);
+        if !still() {
+            return Err(CancelError::NotRunning);
+        }
+        if self.engine() == Engine::Postgres {
+            let (sent, _, at) = self.last_sent.lock().clone();
+            let shown = match self.server_session_id() {
+                Some(pid) => self.shared.control.running_statement(pid).await,
+                None => None,
+            };
+            if !shown.is_some_and(|(ran, text)| crate::shows_statement(&text, ran, &sent, at.elapsed())) {
+                return Ok(());
+            }
+        }
+        let target = self.address.read().clone();
+        self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await
     }
 
     /// Has `run`'s fetch loop, where it has one (Oracle: PostgreSQL's and
@@ -370,13 +442,32 @@ impl UserSession {
         if self.actor.snapshot().epoch != before && self.actor.usable() {
             return Ok(());
         }
+        // A Stop sent long ago that brought no answer (a session no server
+        // process answers): the person's Reconnect gives the run up, as a
+        // second Stop does, over only what they were asked about.
+        let mut gave_up = false;
+        if let Why::Asked(seen) = why
+            && seen.session == self.id
+            && seen.epoch == self.snapshot().epoch
+            && seen.txn == self.snapshot().txn.map(|t| t.id)
+            && let Some(run) = self.unanswered_stop()
+        {
+            run.give_up_unanswered_stop();
+            gave_up = true;
+            for _ in 0..40 {
+                if self.actor.snapshot().running.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
         // Decided here, after the wait for other reconnects. A session proved
         // gone is found so first.
         self.notice_cut();
         self.lost_with_tunnel();
         let asked = match why {
             // Answered since the person was asked: nothing to give up.
-            Why::Asked(_) if !self.read_unanswered() => return Ok(()),
+            Why::Asked(_) if !gave_up && !self.read_unanswered() => return Ok(()),
             Why::Asked(seen) if seen.open && seen.session == self.id => Some((seen.epoch, seen.txn)),
             _ => None,
         };

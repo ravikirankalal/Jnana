@@ -158,7 +158,10 @@ impl UserSession {
             };
             return Err(TxnError::Failed(why));
         }
-        self.settle_committed().await;
+        self.settle_before_end(matches!(end, session::TxnEnd::Commit)).await.map_err(|unsettled| match unsettled {
+            super::UnsettledEnd::NotSent(why) | super::UnsettledEnd::Unanswered(why) => TxnError::Failed(why),
+            super::UnsettledEnd::Taken(why) => TxnError::Unknown(why),
+        })?;
         self.ask_to_end(txn, end)?;
         self.send_end(txn, end, origin).await
     }

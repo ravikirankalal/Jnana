@@ -114,7 +114,7 @@ impl UserSession {
         let backend = self.backend();
         let started = Instant::now();
         let mut sink = crate::stream::Sink::collect(0);
-        let status = match backend.execute(sql, &[], &mut sink, None).await {
+        let status = match backend.execute_own(sql, &mut sink).await {
             Ok(crate::Exec::Error(e)) => Err(e),
             Ok(_) => {
                 self.server_read_only.store(want, Ordering::Relaxed);
@@ -165,6 +165,14 @@ impl UserSession {
             self.sync_server_read_only().await;
         }
         let mode = self.mode();
+        // "PostgreSQL 11.22": the major version is the first number.
+        let below_12 = self.engine() == Engine::Postgres
+            && self.server_info().version.split_whitespace().find_map(|word| word.split('.').next()?.parse::<u32>().ok()).is_some_and(|major| major < 12);
+        if below_12
+            && let Some(r) = gate::refused_below_postgres_12(mode, state, source, statements, &name)
+        {
+            return Err(self.refused(r));
+        }
         match gate::evaluate(mode, self.engine(), gate::prefs(), state, source, statements, &name) {
             // Where the session may only read, a read by its words has to be
             // one the server holds to.

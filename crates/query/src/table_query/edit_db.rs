@@ -125,7 +125,7 @@ impl EditDb for SessionDb {
         let session = self.0.clone();
         Box::pin(async move {
             Ok(match connection {
-                Some(connection) => matches!(connection.blocked_by(&session).await, BlockedBy::Ids(_)),
+                Some(connection) => matches!(connection.blocked_by(&session).await, BlockedBy::Ids(_) | BlockedBy::Waiting),
                 None => false,
             })
         })

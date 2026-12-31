@@ -316,6 +316,14 @@ pub(super) async fn approve(
             return Ok(Approval::NotNeeded);
         }
     }
+    // What the server refuses inside the agent's own transaction (or one
+    // its input opens) is refused at once, with the reason, as the person's
+    // terminal does: no card with its Allow off.
+    if !txn_open
+        && let Some((verb, sessions)) = cx.update(|cx| tab.read(cx).refused_inside_txn(sql, cx))
+    {
+        return Ok(Approval::Stopped(refused_answer(&verb, sessions, sql, engine)));
+    }
     // Live QA D3: one write waits on the user's transaction at a time. A
     // second one would replace the first on the Commit bar and race it, so
     // it is refused, saying why; reads still run.
@@ -492,6 +500,23 @@ fn held_write_withdrawn(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Approva
     set_state(tab, AgentState::Idle, cx);
     let why = take_cancelled(tab, cx).unwrap_or_else(|| HELD_WITHDRAWN.to_string());
     Approval::Stopped(cancelled_answer(&why))
+}
+
+/// The answer to an input the server would refuse for the transaction it
+/// would run in. `sessions`: that one is open now.
+fn refused_answer(verb: &str, sessions: bool, sql: &str, engine: jnana_db::Engine) -> Value {
+    let why = match sessions {
+        true => "and one is open here: COMMIT or ROLLBACK first.",
+        false => "and the statements before it open one. Put a COMMIT before it, or run it on its own.",
+    };
+    let message = format!("{verb} can't run inside a transaction, {why} Nothing ran.");
+    json!({
+        "status": "refused",
+        "message": message,
+        "error": { "code": super::errors::Code::TransactionOpen.word(), "message": message },
+        "blocks": [],
+        "not_run": jnana_db::sql::split_statements(sql, engine),
+    })
 }
 
 /// The refusal of a write while an earlier one of the agent's waits on the
