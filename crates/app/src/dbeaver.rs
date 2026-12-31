@@ -218,7 +218,7 @@ fn bring_into(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, stat
             }
             _ = cx.update(|cx| {
                 if let Some(discovery) = Discovery::try_global(cx) {
-                    discovery.update(cx, |d, _| d.note_copied(conn, scripts));
+                    discovery.update(cx, |d, cx| d.note_copied(conn, scripts, cx));
                 }
             });
         }
@@ -412,7 +412,7 @@ fn bring_pending(found: &Found, cx: &mut App) {
 /// What was claimed for connection `id` is over ([`Discovery::brought_done`]).
 fn brought_done(id: Uuid, tried: bool, cx: &mut App) {
     if let Some(discovery) = Discovery::try_global(cx) {
-        discovery.update(cx, |d, _| d.brought_done(id, tried));
+        discovery.update(cx, |d, cx| d.brought_done(id, tried, cx));
     }
 }
 

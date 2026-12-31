@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::{FutureExt as _, Stream, StreamExt as _};
@@ -27,7 +28,7 @@ use jnana_db::found::{self, Candidate, PlaceGroup, ScanEvent, ScanOptions};
 use jnana_db::store::ConnectionsTrouble;
 use uuid::Uuid;
 
-use crate::profiles::{ProfileEvent, ProfileStore};
+use crate::profiles::{ProfileEvent, ProfileStore, SaveOrder};
 
 pub use jnana_db::found::SignIn;
 pub use jnana_db::found::reach::Reach;
@@ -244,7 +245,13 @@ pub struct Discovery {
     scan: Option<Task<()>>,
     /// The timer of the finds not yet saved and announced ([`BATCH`]).
     batch: Option<Task<()>>,
+    /// The state file is behind what is in memory, until it is written on
+    /// this thread (with a scan's batch, or at quit).
     brought_unsaved: bool,
+    /// The timer of the notes of scripts not yet written ([`BATCH`]).
+    notes: Option<Task<()>>,
+    /// The state file's writes, on this thread and off it, in their order.
+    writes: Arc<SaveOrder>,
     queue: VecDeque<Uuid>,
     trying: HashMap<Uuid, Task<()>>,
     /// Tests: sign-in tries wait in the queue.
@@ -313,6 +320,8 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             trying: HashMap::new(),
             batch: None,
             brought_unsaved: false,
+            notes: None,
+            writes: Default::default(),
             hold: false,
             tried: state.tried.clone(),
             claimed: HashSet::new(),
@@ -491,12 +500,13 @@ impl Discovery {
     /// person deleted). Not tried (DBeaver couldn't be read), the next scan
     /// that finds the connection does it; so after a quit, which notes
     /// nothing.
-    pub fn brought_done(&mut self, id: Uuid, tried: bool) {
+    pub fn brought_done(&mut self, id: Uuid, tried: bool, cx: &mut Context<Self>) {
         self.bringing.remove(&id);
         if tried {
             self.copied.remove(&id);
             self.brought.insert(id.to_string());
-            self.note_brought();
+            self.brought_unsaved = true;
+            self.write_notes(cx);
         }
     }
 
@@ -507,10 +517,30 @@ impl Discovery {
         self.copied.get(&id).cloned().unwrap_or_default()
     }
 
-    /// Notes that `scripts` are in for `id` ([`Self::copied`]).
-    pub fn note_copied(&mut self, id: Uuid, scripts: Vec<String>) {
+    /// Notes that `scripts` are in for `id` ([`Self::copied`]). Scripts land
+    /// by the hundred: written together, about once a [`BATCH`], and when the
+    /// connection's bringing ends.
+    pub fn note_copied(&mut self, id: Uuid, scripts: Vec<String>, cx: &mut Context<Self>) {
         self.copied.entry(id).or_default().extend(scripts);
-        self.note_brought();
+        self.brought_unsaved = true;
+        if self.notes.is_none() {
+            self.notes = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BATCH).await;
+                _ = this.update(cx, |this, cx| this.write_notes(cx));
+            }));
+        }
+    }
+
+    /// Writes the state file with the notes so far, off this thread.
+    /// `brought_unsaved` stays: quitting before it lands writes it again.
+    fn write_notes(&mut self, cx: &mut Context<Self>) {
+        self.notes = None;
+        let Some((path, text)) = self.state_file() else { return };
+        let (writes, ticket) = (self.writes.clone(), self.writes.ticket());
+        cx.background_spawn(async move {
+            writes.write(ticket, || write_state(&path, &text));
+        })
+        .detach();
     }
 
     /// Says on DBeaver's place that `missed` of its scripts did not come in
@@ -522,7 +552,8 @@ impl Discovery {
         if let Some(place) = self.place_mut("dbeaver") {
             place.note = Some(format!("{missed} {scripts} couldn’t be brought: Import from DBeaver… brings them"));
         }
-        self.save_state();
+        self.brought_unsaved = true;
+        self.write_notes(cx);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
     }
@@ -1523,8 +1554,15 @@ impl Discovery {
         self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
     }
 
+    /// Writes the state file now, on this thread, after any write before it.
     fn save_state(&self) {
-        let Some(dir) = &self.dir else { return };
+        let Some((path, text)) = self.state_file() else { return };
+        self.writes.write(self.writes.ticket(), || write_state(&path, &text));
+    }
+
+    /// Where the state is kept and what it holds now; `None` with no store.
+    fn state_file(&self) -> Option<(PathBuf, String)> {
+        let dir = self.dir.as_ref()?;
         let mut text = String::new();
         if self.scanned_once {
             text.push_str("scanned_once\n");
@@ -1587,10 +1625,14 @@ impl Discovery {
                 text.push('\n');
             }
         }
-        let path = dir.join(STATE_FILE);
-        if let Err(e) = jnana_db::files::save(&path, state_whole, || jnana_db::files::replace(&path, text.as_bytes())) {
-            log::warn!("discovery: couldn't save its state: {e:#}");
-        }
+        Some((dir.join(STATE_FILE), text))
+    }
+}
+
+/// Replaces the state file whole.
+fn write_state(path: &std::path::Path, text: &str) {
+    if let Err(e) = jnana_db::files::save(path, state_whole, || jnana_db::files::replace(path, text.as_bytes())) {
+        log::warn!("discovery: couldn't save its state: {e:#}");
     }
 }
 
@@ -2601,9 +2643,9 @@ mod tests {
                 assert!(!d.claim_bringing(a.id, cx), "A's are not copied twice");
                 assert!(!d.claim_bringing(b.id, cx), "nor B's");
                 // Cut short (a quit, a failed copy): not noted, brought again.
-                d.brought_done(b.id, false);
+                d.brought_done(b.id, false, cx);
                 assert!(d.claim_bringing(b.id, cx), "B's come after all");
-                d.brought_done(b.id, true);
+                d.brought_done(b.id, true, cx);
                 assert!(!d.claim_bringing(b.id, cx), "once they are there, no more");
             })
         });
@@ -2729,17 +2771,25 @@ mod tests {
             discovery.update(cx, |d, cx| {
                 d.under_way(id);
                 assert!(!d.claim_bringing(id, cx), "the import has it");
-                d.note_copied(id, vec!["reports/a.sql".into()]);
+                d.note_copied(id, vec!["reports/a.sql".into()], cx);
+                d.note_copied(id, vec!["reports/b.sql".into()], cx);
             })
         });
-        assert_eq!(load_state(&dir).copied.get(&id).map(|c| c.len()), Some(1), "kept for after a quit");
+        // Written together, a moment later.
+        cx.executor().advance_clock(BATCH);
+        cx.run_until_parked();
+        assert_eq!(load_state(&dir).copied.get(&id).map(|c| c.len()), Some(2), "kept for after a quit");
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {
-                d.brought_done(id, true);
+                d.brought_done(id, true, cx);
                 assert!(!d.claim_bringing(id, cx), "noted, not brought at every scan");
                 assert!(d.copied(id).is_empty());
             })
         });
+        // And at once when the bringing ends.
+        cx.run_until_parked();
+        let state = load_state(&dir);
+        assert!(state.copied.is_empty() && state.brought.contains(&id.to_string()));
     }
 
     /// The test's scripts folders, and how often one was asked for.

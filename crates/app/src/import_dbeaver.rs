@@ -360,7 +360,7 @@ impl ImportDialog {
                 let outcome = task.await;
                 _ = cx.update(|cx| {
                     if let Some(d) = Discovery::try_global(cx) {
-                        d.update(cx, |d, _| d.brought_done(id, true));
+                        d.update(cx, |d, cx| d.brought_done(id, true, cx));
                     }
                 });
                 _ = said.send(outcome);

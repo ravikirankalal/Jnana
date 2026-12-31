@@ -165,19 +165,19 @@ struct Loading {
 /// whose number is below the last written is skipped (a newer save already
 /// wrote the whole list).
 #[derive(Default)]
-struct SaveOrder {
+pub(crate) struct SaveOrder {
     next: std::sync::atomic::AtomicU64,
     written: std::sync::Mutex<u64>,
 }
 
 impl SaveOrder {
-    fn ticket(&self) -> u64 {
+    pub(crate) fn ticket(&self) -> u64 {
         self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
     }
 
     /// Runs `save` for `ticket` unless a newer one was written; `None` when
     /// skipped.
-    fn write<T>(&self, ticket: u64, save: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn write<T>(&self, ticket: u64, save: impl FnOnce() -> T) -> Option<T> {
         let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         if *written > ticket {
             return None;
