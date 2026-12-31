@@ -160,8 +160,11 @@ impl RenderOnce for BottomLine {
             .id("paging")
             .test_support()
             .flex_none()
-            // 28 px, as the board's line.
-            .h(rems(1.8667))
+            // 28 px, as the board's line; taller only where the end's words
+            // need a second one, growing up into the results above.
+            .min_h(rems(1.8667))
+            .py(rems(0.1333))
+            .gap_2()
             .px_3()
             .justify_between()
             .items_center()
@@ -171,7 +174,9 @@ impl RenderOnce for BottomLine {
             .border_t_1()
             .border_color(theme.border)
             .child(left)
-            .child(h_flex().flex_none().items_center().children(self.end))
+            // The end keeps its width while the words can give way (they
+            // have none of their own); past that its own words wrap.
+            .child(h_flex().min_w_0().justify_end().items_center().children(self.end))
     }
 }
 

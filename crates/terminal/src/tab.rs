@@ -281,6 +281,9 @@ struct Running {
     /// The statement's time limit passed and it was left running: the words
     /// for that, as said in the block.
     past_limit: Option<Arc<str>>,
+    /// What a Stop of it was answered, when the server didn't take it: the
+    /// statement runs on.
+    stop_refused: Option<String>,
     _task: Task<()>,
     /// macOS: no App Nap while a statement runs, so the result is shown
     /// the moment it arrives, also with Jnana in the background.
@@ -568,6 +571,9 @@ pub struct TerminalTab {
     /// (a simulated run has no session to ask).
     #[cfg(any(test, feature = "test-support"))]
     simulated_txn_open: bool,
+    /// Headless tests: see [`Self::simulate_stop_refusal`].
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_stop_refusal: Option<String>,
     /// Headless tests: the time left before the automatic rollback.
     #[cfg(any(test, feature = "test-support"))]
     simulated_rollback_in: Option<Duration>,
@@ -781,6 +787,8 @@ impl TerminalTab {
             #[cfg(any(test, feature = "test-support"))]
             simulated_txn_open: false,
             #[cfg(any(test, feature = "test-support"))]
+            simulated_stop_refusal: None,
+            #[cfg(any(test, feature = "test-support"))]
             simulated_rollback_in: None,
             #[cfg(feature = "test-support")]
             forced_link: None,
@@ -866,6 +874,39 @@ impl TerminalTab {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// What the last Stop of the running statement was answered, when the
+    /// server didn't take it: it runs on.
+    pub fn stop_refused(&self) -> Option<&str> {
+        self.running.as_ref()?.stop_refused.as_deref()
+    }
+
+    /// Headless tests: every Stop from now on is answered `words` and stops
+    /// nothing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_stop_refusal(&mut self, words: &str) {
+        self.simulated_stop_refusal = Some(words.to_string());
+    }
+
+    /// Whether a statement of the person's (not an agent's) is under way
+    /// here: at the server, waiting for one that isn't answering, or still
+    /// to be sent behind the one running.
+    pub fn persons_run_under_way(&self) -> bool {
+        let Some(running) = &self.running else { return false };
+        self.blocks.iter().any(|b| b.id == running.block && b.run_by != block::RunBy::Agent)
+            || self.rest.iter().any(|p| p.run_by != block::RunBy::Agent)
+    }
+
+    /// Whether the open transaction holds a change the person made.
+    pub fn persons_change_open(&self) -> bool {
+        // A simulated terminal (headless tests) has no session to say: any
+        // block of the person's in its open transaction.
+        #[cfg(any(test, feature = "test-support"))]
+        if self.simulated.is_some() {
+            return self.simulated_txn_open && self.blocks.iter().any(|b| b.run_by != block::RunBy::Agent);
+        }
+        self.session().is_some_and(|s| s.persons_change_open())
     }
 
     /// What the running statement's block says since its time limit passed

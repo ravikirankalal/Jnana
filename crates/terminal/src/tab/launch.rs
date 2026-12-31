@@ -44,6 +44,7 @@ impl TerminalTab {
             // An agent's run takes the hold its call had (Run 9).
             held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
             past_limit: None,
+            stop_refused: None,
             _task: task,
             _awake: awake,
         });
@@ -290,6 +291,13 @@ impl TerminalTab {
         if !again {
             running.by_user = by == Some(CancelledBy::User);
         }
+        running.stop_refused = None;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(words) = &self.simulated_stop_refusal {
+            running.stop_refused = Some(words.clone());
+            cx.notify();
+            return;
+        }
         // The statement's answer is here, or being followed up: it ran, and
         // the run ends by itself saying so. A second stop ends it at once.
         let answered = !again && !running.watch && running.sent.is_some();
@@ -303,21 +311,31 @@ impl TerminalTab {
                 // Here, not when the request reaches the database thread:
                 // nothing of the run may be sent after this moment.
                 canceller.halt();
-                let request = jnana_ui::on_tokio(cx, async move {
+                // The key's state is taken here, at the press.
+                let press = jnana_db::StopPress::now();
+                let request = jnana_ui::on_tokio(cx, press.carried(async move {
                     match by {
                         Some(by) => canceller.cancel_by(by).await,
                         None => canceller.cancel().await,
                     }
-                });
+                }));
                 let block = running.block;
                 cx.spawn(async move |this, cx| {
                     // Where the server can't be told, the block says so: a
                     // second stop closes the connection. The block also says
                     // where the server would not take the cancel: the
                     // statement runs on and Esc asks again.
-                    if let Err(e @ (jnana_db::CancelError::Refused { .. } | jnana_db::CancelError::NotTaken(_) | jnana_db::CancelError::PersonOnly(_))) = request.await {
+                    if let Err(e @ (jnana_db::CancelError::Refused { .. } | jnana_db::CancelError::NotTaken(_) | jnana_db::CancelError::PersonOnly(_) | jnana_db::CancelError::Unreached { .. } | jnana_db::CancelError::TooSoon { first: true, .. })) = request.await {
                         // A block has no button: Esc (or ⌃C).
-                        _ = this.update(cx, |t, cx| t.push_lines(block, vec![Line::muted(e.naming("Esc"))], Mark::Ok, cx));
+                        _ = this.update(cx, |t, cx| {
+                            let words = e.naming("Esc");
+                            if let Some(r) = t.running.as_mut().filter(|r| r.block == block)
+                                && !matches!(e, jnana_db::CancelError::TooSoon { .. })
+                            {
+                                r.stop_refused = Some(words.clone());
+                            }
+                            t.push_lines(block, vec![Line::muted(words)], Mark::Ok, cx)
+                        });
                     }
                 })
                 .detach();

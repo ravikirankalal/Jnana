@@ -333,6 +333,18 @@ impl UserSession {
     /// (MySQL); on MySQL/MariaDB a failure turns the check off for this
     /// session (written to the log, never shown as the statement's output).
     pub(super) async fn server_txn(&self) -> Option<session::ServerTxn> {
+        self.asked_txn().await.map(|(txn, _)| txn)
+    }
+
+    /// Oracle: the id of the session's transaction, which stays the same for
+    /// as long as it is open. `Some(None)`: none is open; `None`: it could
+    /// not be asked.
+    pub(super) async fn local_txn_id(&self) -> Option<Option<String>> {
+        self.asked_txn().await.map(|(_, id)| id)
+    }
+
+    /// [`Self::server_txn`], with the answer's own cell.
+    async fn asked_txn(&self) -> Option<(session::ServerTxn, Option<String>)> {
         if self.txn_check_off.load(Ordering::Relaxed) || !self.actor.usable() {
             return None;
         }
@@ -350,7 +362,8 @@ impl UserSession {
         match answer {
             Ok(Exec::Rows) => {
                 let rs = sink.into_result_set();
-                Some(session::ServerTxn::read(engine, rs.cell(0, 0)))
+                let cell = rs.cell(0, 0).map(str::to_string);
+                Some((session::ServerTxn::read(engine, cell.as_deref()), cell))
             }
             // PostgreSQL in an aborted transaction block refuses it with
             // 25P02 ("commands ignored until end of transaction block"):
@@ -359,7 +372,7 @@ impl UserSession {
                 if engine == Engine::Postgres
                     && crate::DbError::parse(engine, &e).sqlstate.as_deref() == Some("25P02") =>
             {
-                Some(session::ServerTxn::Aborted)
+                Some((session::ServerTxn::Aborted, None))
             }
             other => {
                 // Unknown this time. On MySQL/MariaDB it is not asked again.

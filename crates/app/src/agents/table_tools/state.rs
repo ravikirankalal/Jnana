@@ -46,7 +46,7 @@ fn snapshot(tab: &Entity<QueryTab>, cx: &App) -> Snapshot {
         struck: controls.agent_committed_shown(cx).1,
         // Which server session the tab's connection slot is: another one in
         // the same slot is a reconnect.
-        server: tab.read(cx).session_key_or_primary(cx).and_then(|key| Some((format!("{key:?}"), jnana_query::txn::session_pid(key, cx)?))),
+        server: tab.read(cx).own_session_key(cx).and_then(|key| Some((format!("{key:?}"), jnana_query::txn::session_pid(key, cx)?))),
         grid: controls.agent_grid().map(|id| id.as_u64()),
         stop: tab.read(cx).stop_id(),
     }

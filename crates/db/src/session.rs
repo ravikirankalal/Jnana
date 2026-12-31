@@ -104,9 +104,16 @@ pub enum Input {
     /// The COMMIT just finished failed and nobody can say whether the server
     /// committed: the open transaction ends with its outcome unknown.
     CommitUnknown { statement: String },
+    /// After the statement just finished the server has no transaction open
+    /// and doesn't say how it ended.
+    EndedUnseen,
     /// The statement just finished commits by itself and failed after it had
     /// committed what was open (MySQL, MariaDB).
     CommittedBefore,
+    /// Whether `statement` committed the open transaction is not known yet
+    /// (`None`: it is open, after all): a session that ends meanwhile leaves
+    /// it unknown, never rolled back.
+    InDoubt { statement: Option<String> },
     /// The user asked to keep `txn` open: its countdown starts again and
     /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
     /// (it ended, a commit or rollback is on its way, it failed, or the
@@ -194,6 +201,9 @@ pub struct SessionCore {
     /// none: the server keeps its transaction id, which then says nothing
     /// about uncounted writes (phase 14n).
     rewound_empty: Option<TxnId>,
+    /// The statement that may have committed this transaction, until the
+    /// server says ([`Input::InDoubt`]).
+    doubt: Option<(TxnId, String)>,
     latency: Option<Duration>,
     /// A replacement was allowed and isn't over: nothing new starts.
     sealed: bool,
@@ -247,6 +257,7 @@ impl SessionCore {
             pending_ddl: Vec::new(),
             savepoints: Vec::new(),
             rewound_empty: None,
+            doubt: None,
             latency,
             sealed: false,
             ended: None,
@@ -508,6 +519,8 @@ impl SessionCore {
                     self.end_txn(end, &mut out);
                 }
             }
+            Input::EndedUnseen => self.end_unseen(&mut out),
+            Input::InDoubt { statement } => self.doubt = self.txn.as_ref().zip(statement).map(|(t, s)| (t.id, s)),
             Input::CommitUnknown { statement } => {
                 if self.txn.is_some() {
                     self.end_with_session(Some(statement), &SessionEnd::UnknownCommit, &mut out);
@@ -608,6 +621,14 @@ impl SessionCore {
             }
             return;
         }
+        // PostgreSQL's PREPARE TRANSACTION: the block is over, and its
+        // changes wait, neither committed nor rolled back.
+        if crate::sql::prepared_as(&statement).is_some() && self.txn.is_some() {
+            if let Some(event) = self.take_ended_elsewhere() {
+                out.push(Output::Event(SessionEvent::TxnPrepared(event)));
+            }
+            return;
+        }
         let opened_by = match (class, origin) {
             (StatementClass::Transaction, Origin::Internal) => TxnOrigin::Confirming,
             (StatementClass::Transaction, Origin::User) => TxnOrigin::User,
@@ -631,7 +652,7 @@ impl SessionCore {
                 self.end_txn(TxnEnd::Rollback(RollbackCause::User), out);
                 self.open_txn(opened_by, now, policy, out);
             }
-            TxnStep::Opens | TxnStep::None => self.touch(now, policy),
+            TxnStep::Opens | TxnStep::None | TxnStep::Kept => self.touch(now, policy),
         }
         if matches!(step, TxnStep::Opens | TxnStep::None)
             && matches!(class, StatementClass::Write | StatementClass::Ddl)
@@ -784,7 +805,9 @@ impl SessionCore {
                 }
                 let id = t.id;
                 if before == Some(id) {
-                    self.end_txn(TxnEnd::Commit, out);
+                    // Nothing Jnana read says it committed: a statement the
+                    // server commits by itself has ended it already.
+                    self.end_unseen(out);
                 } else {
                     out.retain(|o| !matches!(o, Output::Event(SessionEvent::TxnOpened(x)) if *x == id));
                     self.savepoints.clear();
@@ -830,6 +853,26 @@ impl SessionCore {
     /// ROLLBACK), rolled back by the server.
     fn commit_end(&self) -> TxnEnd {
         if self.txn.as_ref().is_some_and(|t| t.writes.aborted) { TxnEnd::Rollback(RollbackCause::Server) } else { TxnEnd::Commit }
+    }
+
+    /// Takes the open transaction out as ended no one can say how.
+    fn end_unseen(&mut self, out: &mut Vec<Output>) {
+        if let Some(t) = self.take_ended_elsewhere() {
+            out.push(Output::Event(SessionEvent::TxnEndedUnseen(t)));
+        }
+    }
+
+    /// Takes the open transaction out as ended neither by commit nor by
+    /// rollback, as far as Jnana can say.
+    fn take_ended_elsewhere(&mut self) -> Option<LostTxn> {
+        let t = self.txn.take()?;
+        self.savepoints.clear();
+        self.rewound_empty = None;
+        if self.ending == Some(t.id) {
+            self.ending = None;
+        }
+        self.pending_ddl.clear();
+        Some(LostTxn::of(&t))
     }
 
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
@@ -884,7 +927,11 @@ impl SessionCore {
         // The statement in flight as its own run found it; else (found lost
         // by a ping, the link check, a closed tunnel) the one this session
         // knows is committing its transaction, if any.
-        let in_flight = in_flight.or_else(|| self.committing().map(|statement| InFlight::Unknown { statement }));
+        // Or one that may already have committed it (`doubt`).
+        let in_flight = match self.doubted() {
+            Some(statement) => Some(InFlight::Unknown { statement }),
+            None => in_flight.or_else(|| self.committing().map(|statement| InFlight::Unknown { statement })),
+        };
         // The statement in flight was the one committing the open
         // transaction: it may or may not be committed. The transaction is
         // gone from this session either way, but it is not reported (or
@@ -915,7 +962,14 @@ impl SessionCore {
     /// on the current session.
     fn committing(&self) -> Option<String> {
         self.txn.as_ref()?;
-        self.in_flight.iter().rev().find(|(_, epoch, commits)| *epoch == self.epoch && commits.is_some())?.2.clone()
+        let running = self.in_flight.iter().rev().find(|(_, epoch, commits)| *epoch == self.epoch && commits.is_some());
+        running.and_then(|(_, _, commits)| commits.clone()).or_else(|| self.doubted())
+    }
+
+    /// The statement that may have committed the open transaction.
+    fn doubted(&self) -> Option<String> {
+        let open = self.txn.as_ref()?.id;
+        self.doubt.as_ref().filter(|(id, _)| *id == open).map(|(_, statement)| statement.clone())
     }
 
     /// The server session ended (lost, replaced or closed) with the open
@@ -1202,7 +1256,7 @@ mod tests {
         assert!(matches!(opened.as_slice(), [SessionEvent::TxnOpened(id)] if *id == t.id), "{opened:?}");
         assert_eq!((t.writes.len(), t.uncounted()), (1, false), "the block itself is counted");
         let e = h.checked("BEGIN COMMIT; END;", engine, true, 0, ServerTxn::None);
-        assert_eq!(e, [SessionEvent::TxnCommitted(t.id)]);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnEndedUnseen(u)] if u.id == t.id), "never told as committed: {e:?}");
         assert!(h.core.snapshot().txn.is_none(), "the server's closed wins over 2 counted writes");
     }
 
@@ -1240,17 +1294,80 @@ mod tests {
     }
 
     #[test]
-    fn a_real_server_side_commit_still_ends_a_begun_transaction() {
+    fn a_procedure_that_ends_a_begun_transaction_leaves_it_unknown() {
         // MySQL: Jnana's START TRANSACTION, a counted write, then a
-        // procedure that commits inside: the server has no transaction any
-        // more, and the 14n rule reports it committed.
+        // procedure that commits or rolls back inside: the server has no
+        // transaction any more and doesn't say how it ended.
         let engine = Engine::MySql;
         let mut h = Harness::new();
         h.checked_from(Origin::Internal, "START TRANSACTION", engine, true, 0, ServerTxn::None);
         let t = h.txn();
         assert_eq!(t.opened_by, TxnOrigin::Confirming);
         h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
-        assert_eq!(h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+        let e = h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnEndedUnseen(u)] if u.id == t.id), "{e:?}");
+        assert!(h.core.snapshot().txn.is_none());
+    }
+
+    #[test]
+    fn a_committing_statement_not_yet_confirmed_claims_nothing() {
+        // Oracle, a DDL the server couldn't be asked about: the transaction
+        // stays with its count until the server says it is gone.
+        let engine = Engine::Oracle;
+        let mut h = Harness::new();
+        h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        let run = RunId(100);
+        h.apply(Input::StatementStarted { run, commits: None });
+        let e = typed(h.apply(Input::StatementFinished {
+            run,
+            statement: "CREATE TABLE x (a int)".into(),
+            class: StatementClass::Ddl,
+            step: TxnStep::Kept,
+            origin: Origin::User,
+            purpose: Purpose::Statement,
+            ok: true,
+            rows_changed: 0,
+            server_rolled_back: false,
+            server: None,
+        }));
+        assert!(e.is_empty(), "{e:?}");
+        assert_eq!((h.txn().id, h.txn().writes.len()), (t.id, 1));
+        let e = typed(h.apply(Input::CommittedBefore));
+        assert_eq!(e.first(), Some(&SessionEvent::TxnCommitted(t.id)), "{e:?}");
+    }
+
+    #[test]
+    fn a_session_lost_while_a_commit_is_in_doubt_is_unknown() {
+        let engine = Engine::Oracle;
+        let mut h = Harness::new();
+        h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        h.apply(Input::InDoubt { statement: Some("CREATE TABLE x (a int)".into()) });
+        let epoch = h.core.epoch();
+        let e = typed(h.apply(Input::LinkLost { in_flight: None, epoch }));
+        assert!(matches!(&e[0], SessionEvent::TxnOutcomeUnknown { txn, .. } if txn.id == t.id), "{e:?}");
+        assert!(!e.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. })), "{e:?}");
+
+        // Settled as still open: a later loss is an ordinary one.
+        let mut h = Harness::new();
+        h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+        h.apply(Input::InDoubt { statement: Some("CREATE TABLE x (a int)".into()) });
+        h.apply(Input::InDoubt { statement: None });
+        let epoch = h.core.epoch();
+        let e = typed(h.apply(Input::LinkLost { in_flight: None, epoch }));
+        assert!(matches!(&e[0], SessionEvent::TxnRolledBack { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn a_prepared_transaction_is_told_as_prepared() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.checked("BEGIN", engine, true, 0, ServerTxn::Open { wrote: false });
+        let t = h.txn();
+        h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
+        let e = h.checked("PREPARE TRANSACTION 'g1'", engine, true, 0, ServerTxn::None);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnPrepared(u)] if u.id == t.id), "never committed, rolled back or unknown: {e:?}");
         assert!(h.core.snapshot().txn.is_none());
     }
 
@@ -1338,7 +1455,8 @@ mod tests {
         let t = h.txn();
         h.checked("SELECT log_visit()", engine, true, 0, ServerTxn::Open { wrote: true });
         assert!(h.txn().uncounted());
-        assert_eq!(h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+        let e = h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None);
+        assert!(matches!(e.as_slice(), [SessionEvent::TxnEndedUnseen(u)] if u.id == t.id), "{e:?}");
     }
 
     #[test]

@@ -2957,6 +2957,31 @@ mod query_results {
         assert_eq!(probe.cancels(), 1);
     }
 
+    /// What a Stop was answered is read whole in a narrow tab: it wraps, and
+    /// its button stays inside the window.
+    #[gpui_kit::test]
+    fn a_long_running_line_wraps_and_is_never_cut(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        const SAID: &str = "The server hasn’t taken the cancel. Press Stop again to close the connection. Changes not yet committed are undone, and whether the COMMIT went through is then unknown.";
+        vcx.simulate_resize(gpui_kit::size(gpui_kit::px(600.), gpui_kit::px(700.)));
+        tab.update(&mut vcx, |t, cx| {
+            t.simulate_running(handle, false, cx);
+            t.simulate_past_limit(SAID, cx);
+        });
+        for _ in 0..2 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        }
+        vcx.update(|window, _| {
+            let line = window.find("running-line");
+            assert_eq!(line.label(), Some(SAID), "whole, in the tree");
+            let (said, stop, width) = (line.bounds(), window.find("past-limit-stop").bounds(), window.bounds().size.width);
+            assert!(said.size.height > gpui_kit::px(30.), "more than one line: {said:?}");
+            assert!(said.right() <= stop.left() + gpui_kit::px(0.5) && stop.right() <= width, "{said:?} {stop:?} in {width:?}");
+        });
+    }
+
     /// While an agent's run goes on, the same line says whose it is.
     #[gpui_kit::test]
     fn run_pressed_during_an_agents_run_names_whose_it_is(cx: &mut TestAppContext) {

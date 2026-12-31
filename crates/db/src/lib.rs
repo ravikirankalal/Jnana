@@ -47,6 +47,7 @@ pub mod limits;
 pub mod parse;
 pub mod meta;
 pub mod names;
+mod outside;
 pub mod plan;
 pub mod pool;
 mod activity;
@@ -59,6 +60,7 @@ mod results;
 mod run;
 mod sessions;
 mod setup;
+mod stop_keys;
 mod user;
 pub mod sql;
 pub mod store;
@@ -132,11 +134,12 @@ pub use ssh::{SshWorked, end_ssh_programs, keep_ssh_secret, ssh_program_said, ss
 pub const TUNNEL_SILENT: &str = "The SSH tunnel isn’t answering. Nothing was closed or sent again: it goes on by itself if the far end answers, and the user’s Reconnect closes it.";
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
-pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing};
+pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing, PRESS_NOT_COUNTED};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::{FAKE_LOST, FakeMeta};
 pub use run::{RunCancel, RunClock, RunDone, RunDropped, RunHandle, RunMarks};
+pub use stop_keys::{StopPress, stop_key_down, stop_key_up, stop_keys_released};
 pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;

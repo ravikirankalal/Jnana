@@ -26,25 +26,51 @@ impl QueryTab {
         ConnectionRegistry::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
     }
 
-    /// How the session whose state the tab shows writes literals (MySQL: its
-    /// SQL mode); the server's default with no session.
+    /// How the tab's own session writes literals (MySQL: its SQL mode);
+    /// with none, as the server said at sign-in. Never another tab's.
     pub fn literal_style(&self, cx: &App) -> jnana_db::LiteralStyle {
-        self.session_key_or_primary(cx)
-            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
-            .map(|s| s.literal_style())
-            .unwrap_or_default()
+        let Some(id) = self.connection(cx) else { return Default::default() };
+        let own = self.own_session_key(cx);
+        ConnectionRegistry::global(cx).read(cx).literal_style(id, own)
     }
 
-    /// How the server reads this tab's text, where a session says.
+    /// How the server reads this tab's text, by the same rule.
     pub fn server_settings(&self, cx: &App) -> Option<jnana_db::sql::ServerSettings> {
-        self.session_key_or_primary(cx)
-            .and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k))
-            .and_then(|s| s.server_settings())
+        let id = self.connection(cx)?;
+        let own = self.own_session_key(cx);
+        ConnectionRegistry::global(cx).read(cx).server_settings(id, own)
     }
 
-    /// The query connection whose state the tab shows: the one it holds,
-    /// else the one its last run went to (while open), else its
-    /// connection's first open one.
+    /// The session that is this tab's own: the one it holds, else the one
+    /// its last run went to while no other tab holds it. The tab's bar, words,
+    /// marks, Commit and Roll back belong to this one and no other: without
+    /// it they offer nothing.
+    pub fn own_session_key(&self, cx: &App) -> Option<SessionKey> {
+        let id = self.connection(cx)?;
+        if let Some(key) = self.session_key(cx) {
+            return Some(key);
+        }
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        match self.last_session.filter(|k| k.connection == id) {
+            Some(key) => connections.holder_of(key).is_none_or(|h| h == self.me).then_some(key),
+            // A simulated connection (headless tests) has no pool to hold a
+            // session from: its one session is the tab's.
+            #[cfg(any(test, feature = "test-support"))]
+            None if connections.is_simulated(id) => connections.primary(id).filter(|k| connections.holder_of(*k).is_none_or(|h| h == self.me)),
+            None => None,
+        }
+    }
+
+    /// Headless tests: `key` is the session this tab's last run went to.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_own_session_for_test(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        self.last_session = Some(key);
+        cx.notify();
+    }
+
+    /// A query connection to read settings and names from (literal style,
+    /// schema): the tab's own, else its connection's first open one. Never
+    /// for anything about a transaction ([`Self::own_session_key`]).
     pub fn session_key_or_primary(&self, cx: &App) -> Option<SessionKey> {
         let id = self.connection(cx)?;
         let connections = ConnectionRegistry::global(cx).read(cx);
@@ -246,6 +272,14 @@ impl QueryTab {
         };
         let connection: Arc<UserSession> = (*lease).clone();
         self.last_session = Some(SessionKey::new(id, connection.id));
+        // A table's query is written again as this session reads it.
+        let script = match kind {
+            RunKind::Table => self.results_ui.update(cx, |c, cx| c.for_session(script, cx)),
+            _ => script,
+        };
+        if kind == RunKind::Table {
+            self.set_table_query_sql(script.clone(), cx);
+        }
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements_in(&script, connection.engine(), connection.server_settings()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };

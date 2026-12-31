@@ -411,6 +411,13 @@ pub enum SessionEvent {
     /// `SessionLost` when the session was lost. Nothing in `txn` should be
     /// shown as committed or as rolled back.
     TxnOutcomeUnknown { txn: LostTxn, statement: String, end: super::SessionEnd },
+    /// A statement ended `txn` itself (a procedure or block with a COMMIT or
+    /// ROLLBACK of its own) and the server doesn't say how: it may or may
+    /// not be committed. Never told as either.
+    TxnEndedUnseen(LostTxn),
+    /// PostgreSQL's `PREPARE TRANSACTION` took `txn`: neither committed nor
+    /// rolled back until `COMMIT PREPARED` or `ROLLBACK PREPARED`.
+    TxnPrepared(LostTxn),
     /// User DDL that succeeded, from its classification at execution.
     DdlExecuted { statement: String },
     /// A statement of this connection entered the `ActivityLog`.

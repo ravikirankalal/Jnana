@@ -21,6 +21,8 @@ pub(crate) enum Why {
     PasswordNotTaken,
     /// Refused with more than the password given: which one is not known.
     CodeRefused,
+    /// The connection ended before the server answered: nothing was refused.
+    Broke,
     PasswordExpired,
     TooManyKeys,
 }
@@ -41,17 +43,13 @@ impl Why {
 /// Where a sentence of Jnana's ends and a server's own words begin.
 const SERVER_SAID: &str = "The server said: “";
 
-/// A server's words after Jnana's sentence: cleaned, on one line, capped at
+/// A server's words after Jnana's sentence: `secrets` taken out of them as
+/// they came ([`crate::outside`]), then cleaned, on one line, capped at
 /// `most`, and named as the server's, for agents too. Nothing of it is read.
-pub(super) fn server_said(words: &str, most: usize) -> String {
-    let clean = super::ask::shown(words.trim().trim_end_matches('.'), most).replace(['\n', '\t'], " ");
+pub(super) fn server_said(words: &str, secrets: &[String], most: usize) -> String {
+    let masked = crate::outside::masked(words, secrets);
+    let clean = super::ask::shown(masked.trim().trim_end_matches('.'), most).replace(['\n', '\t'], " ");
     format!(" {SERVER_SAID}{clean}”.")
-}
-
-/// A server's words with `secrets` taken out: done to them as they came,
-/// before [`server_said`] cleans, trims or cuts anything.
-pub(super) fn masked(words: &str, secrets: &[String]) -> String {
-    secrets.iter().filter(|s| !s.is_empty()).fold(words.to_string(), |words, secret| words.replace(secret.as_str(), "••••"))
 }
 
 /// The title and the hint of a failed tunnel. `host`: the SSH host that
@@ -79,6 +77,7 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
         "Forwarding forbidden" => (format!("{host} doesn’t allow forwarding."), "Its administrator sets what it forwards to (sshd_config)."),
         "Host key not recorded" => (format!("The host key of {host} isn’t recorded."), "Connect once with ssh to record it."),
         "Password expired" => (format!("{host} refused the sign-in."), "The password has expired."),
+        "Connection broke" => (format!("The connection to {host} broke while signing in."), "Connect again."),
         "Password refused" | "Password or code refused" | "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Wrong passphrase" => {
             (format!("{host} refused the sign-in."), "Check the user and the key or password for this host.")
         }
@@ -117,6 +116,8 @@ pub fn ssh_reason(message: &str) -> &'static str {
         "Host key not recorded"
     } else if has("that known_hosts file") || has("RevokedHostKeys file") {
         "Known hosts unreadable"
+    } else if has("broke while signing in") {
+        "Connection broke"
     } else if has("MaxAuthTries") {
         "Too many keys tried"
     } else if has("password has expired") {

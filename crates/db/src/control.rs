@@ -112,6 +112,10 @@ pub(crate) enum Target {
     OracleSidSerial(String, Option<u64>),
 }
 
+/// How the words for a press that did nothing begin: added to what is shown
+/// already (what a second Stop costs), never put in its place.
+pub const PRESS_NOT_COUNTED: &str = "Nothing was closed: that press didn’t count.";
+
 /// Why a cancel did not reach the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelError {
@@ -127,6 +131,15 @@ pub enum CancelError {
     /// Only the person may stop it: an agent asked, where stopping means
     /// closing the connection with a change open. The words say so.
     PersonOnly(String),
+    /// A first Stop, with a change open, of a statement the cancel didn't
+    /// reach: nothing is closed yet, and `costs` is what the second Stop
+    /// would cost.
+    Unreached { costs: Closing },
+    /// A Stop that changes nothing: a held key, a double click, or a second
+    /// press too soon after the words about what it costs. The `first` one of
+    /// a statement is told ([`CancelError::naming`]), the rest are not; `key`
+    /// is the key pressed, when one was.
+    TooSoon { first: bool, key: Option<&'static str> },
     Failed(String),
 }
 
@@ -157,13 +170,21 @@ impl CancelError {
         if let CancelError::NotTaken(said) = self {
             return format!("{said}. The statement is still running. Press {press} again to try again.");
         }
-        let CancelError::Refused { why, costs } = self else { return self.to_string() };
+        if let CancelError::TooSoon { key, .. } = self {
+            let press = key.unwrap_or(press);
+            return format!("{PRESS_NOT_COUNTED} Wait a moment, then press {press} once more.");
+        }
+        let (said, costs) = match self {
+            CancelError::Refused { why, costs } => (cannot(why), costs),
+            CancelError::Unreached { costs } => ("The server hasn’t taken the cancel.".to_string(), costs),
+            _ => return self.to_string(),
+        };
         let costs = match costs {
             Closing::Commit => " Whether the COMMIT went through is then unknown.",
             Closing::Undoes => " Changes not yet committed are undone.",
             Closing::Nothing => "",
         };
-        format!("{} Press {press} again to close the connection.{costs}", cannot(why))
+        format!("{said} Press {press} again to close the connection.{costs}")
     }
 }
 
@@ -174,9 +195,10 @@ impl std::fmt::Display for CancelError {
                 write!(f, "The server couldn’t be told to stop: {message}")
             }
             CancelError::Unavailable(u) => f.write_str(&cannot(u)),
-            CancelError::Refused { .. } | CancelError::NotTaken(_) => f.write_str(&self.naming("Cancel")),
+            CancelError::Refused { .. } | CancelError::Unreached { .. } | CancelError::NotTaken(_) => f.write_str(&self.naming("Cancel")),
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::PersonOnly(words) => f.write_str(words),
+            CancelError::TooSoon { .. } => f.write_str(&self.naming("Cancel")),
             CancelError::Failed(e) => f.write_str(e),
         }
     }
@@ -415,6 +437,7 @@ impl ControlLane {
         to: &LaneTarget,
         tracer: &Tracer,
         still: &(dyn Fn() -> bool + Send + Sync),
+        sending: &tokio::sync::RwLock<()>,
     ) -> Result<Sent, CancelError> {
         let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let mut reopened = false;
@@ -491,7 +514,10 @@ impl ControlLane {
         let mut tries = 0u32;
         let (r, dead) = loop {
             // Asked before every try: a cancel names only its session, and
-            // would stop the next statement.
+            // would stop the next statement. Read-locked from the asking to
+            // the answer, and no longer: the statement's own answer waits for
+            // a request on its way, never for a connection being opened.
+            let _on_its_way = sending.read().await;
             if !still() {
                 if tries > 0 {
                     let ended = format!("the statement ended before the server took it ({tries} tries)");

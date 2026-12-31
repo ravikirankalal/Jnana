@@ -8,6 +8,8 @@
 - **Parameter status:** `PgConnection::parameter_status(name)` hands over what the server last reported (upstream keeps it private). Jnana reads `standard_conforming_strings` from it to read a statement as the server will.
 - **Time zone:** upstream sends `TimeZone=UTC` at startup; Jnana leaves it out (`src/connection/establish.rs`, `// jnana`), so a session has the zone the server gives it, as psql's does. Jnana decodes no time with sqlx's `chrono` types; code that did would have to mind the zone.
 - **Lints:** a path dependency gets no lint cap, so two upstream warnings with Jnana's feature set are allowed: `unused_imports` in `src/lib.rs`, `dead_code` on `PgNumeric::size_hint`.
+- **Command tags and transaction status:** `PgConnection::take_command_tags()` and `server_transaction_status()`. A COMMIT of a failed transaction is answered with the tag `ROLLBACK` and no error, which upstream drops; Jnana reads it, and the `ReadyForQuery` status, to say what became of a transaction. Re-apply on upgrade: without it a rolled-back COMMIT reads as committed.
+- **COPY in a query:** a `CopyInResponse` met by the executor is answered with `CopyFail` and read on (upstream ends the stream with a protocol error and leaves the server waiting for data); a `COPY … TO STDOUT`'s data is dropped. Jnana refuses both before sending; this is for one that gets past.
 - **Upgrading sqlx:** re-apply the patch to the new `sqlx-postgres`, or drop this copy once upstream offers a notice handler.
 
 ```diff

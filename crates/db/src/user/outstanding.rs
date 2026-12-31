@@ -121,6 +121,42 @@ impl UserSession {
         self.past_limit().or_else(|| self.server_silent())
     }
 
+    /// [`Self::answered`] with a COMMIT in hand: not sent while it waits
+    /// ([`Self::commit_unsent`]), and where its connection is given up,
+    /// Activity says it never went.
+    pub(super) async fn answered_to_commit(&self) -> Waited {
+        /// Cleared however the wait ends, also when it is cut off.
+        struct Unsent<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Unsent<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let unsent = Unsent(&self.commit_unsent);
+        if self.read_unanswered() {
+            unsent.0.store(true, Ordering::SeqCst);
+        }
+        let waited = self.answered().await;
+        drop(unsent);
+        if waited == Waited::Gone {
+            self.commit_not_sent();
+        }
+        waited
+    }
+
+    /// Writes the Activity line of a COMMIT that was never sent because its
+    /// connection was given up or closed, and gives its words.
+    pub(super) fn commit_not_sent(&self) -> String {
+        let why = gone_unsent(&self.profile().display_name());
+        self.trace(Origin::User, "COMMIT", Instant::now(), Err(why.clone()));
+        why
+    }
+
+    /// A COMMIT waits for a server that isn't answering: it hasn't been sent.
+    pub fn commit_unsent(&self) -> bool {
+        self.commit_unsent.load(Ordering::SeqCst)
+    }
+
     /// Waits, before anything is sent, for the outstanding answer.
     pub(crate) async fn answered(&self) -> Waited {
         let Some(mut waiting) = self.unanswered.lock().as_ref().map(|o| o.answered.clone()) else { return Waited::Ready };

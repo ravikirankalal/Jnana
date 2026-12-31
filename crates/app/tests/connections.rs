@@ -735,6 +735,83 @@ fn a_reconnect_on_a_silent_tunnel_asks_once_for_every_open_change(cx: &mut TestA
     assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).silent_sessions(id).len()), 2);
 }
 
+/// Closing over a Commit that waits for a silent server: it is said not to
+/// have been sent, never that its outcome will be unknown.
+#[gpui_kit::test]
+fn closing_over_a_waiting_commit_says_it_was_not_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_commit_unsent_for_test(SessionKey::first(id), cx)));
+    ui.press(cx, "secondary-w");
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.contains("It hasn’t been sent") && !body.contains("unknown"), "{body}");
+    });
+    ui.click(cx, "tx-guard-cancel");
+    assert!(ui.tabs(cx).contains(&tab));
+}
+
+/// Close connection over that Commit says the same.
+#[gpui_kit::test]
+fn closing_the_connection_over_a_waiting_commit_says_it_was_not_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_commit_unsent_for_test(SessionKey::first(id), cx)));
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.look(cx, |window, _| {
+        let line = window.find("close-line-0").value().unwrap_or_default().to_string();
+        assert!(line.starts_with("A commit is waiting") && line.contains("It hasn’t been sent") && !line.contains("unknown"), "{line}");
+    });
+}
+
+/// An open change takes the header's line, and a silent tunnel is still said:
+/// beside it where there's room, in its tooltip and name always.
+#[gpui_kit::test]
+fn the_header_says_not_answering_beside_an_open_change(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![1]);
+    let silent = |silent: bool, cx: &mut TestAppContext| {
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_tunnel_silent_for_test(id, silent, cx)));
+        cx.run_until_parked();
+    };
+    let header = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| {
+            let named = w.find("connection-header-txn").label().unwrap_or_default().contains("Not answering");
+            (named, w.try_find("connection-header-txn-silent").is_some())
+        })
+    };
+    assert_eq!(header(&ui, cx), (false, false));
+    silent(true, cx);
+    assert_eq!(header(&ui, cx), (true, true));
+    cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(200.))));
+    assert_eq!(header(&ui, cx), (true, false), "narrow: in its tooltip and name");
+    silent(false, cx);
+    assert_eq!(header(&ui, cx), (false, false));
+}
+
+/// A database saved while the connection is open (a change in it, say) isn't
+/// named above the editor until the connection is opened on it.
+#[gpui_kit::test]
+fn the_path_names_the_database_the_session_is_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![1]);
+    let named = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find("path-database").label().map(str::to_string));
+    assert_eq!(named(&ui, cx).as_deref(), Some("shop"));
+    ui.act(cx, |_, cx| {
+        let store = jnana_connections::ProfileStore::global(cx);
+        let mut p = store.read(cx).profile(id).cloned().expect("saved");
+        p.database = "reporting".into();
+        store.update(cx, |s, cx| s.save(p, cx));
+    });
+    assert_eq!(named(&ui, cx).as_deref(), Some("shop"), "the session is still on it");
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    assert_eq!(named(&ui, cx).as_deref(), Some("reporting"), "opened again");
+}
+
 /// Every button of the header, the tab's strip, the connect box and the
 /// panel's row that reaches back into the window or the registry, pressed as
 /// a person presses it: none may update the window from inside its own update.

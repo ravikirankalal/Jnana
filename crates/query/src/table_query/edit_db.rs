@@ -28,7 +28,7 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     /// `what` names what is undone, for Activity.
     fn undo(&self, txn: TxnId, savepoint: ActionId, what: String, by: EditBy) -> Call<()>;
     /// Cancels the edit statement running in `txn`; it then fails.
-    fn stop(&self, txn: TxnId) -> Call<()>;
+    fn stop(&self, txn: TxnId, agent: Option<Arc<str>>) -> Call<()>;
     /// The user's Stop of the COMMIT or ROLLBACK under way.
     fn stop_end(&self) -> Call<()>;
     /// Whether that cancel is Oracle's break.
@@ -82,11 +82,15 @@ impl EditDb for SessionDb {
         Box::pin(async move { session.undo_to(txn, savepoint, &what, by).await })
     }
 
-    fn stop(&self, txn: TxnId) -> Call<()> {
+    fn stop(&self, txn: TxnId, agent: Option<Arc<str>>) -> Call<()> {
         let session = self.0.clone();
         Box::pin(async move {
-            match session.stop_edits(txn).await {
-                Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
+            let by = match agent {
+                Some(name) => jnana_db::CancelledBy::Agent(name),
+                None => jnana_db::CancelledBy::User,
+            };
+            match session.stop_edits_by(txn, by).await {
+                Ok(()) | Err(jnana_db::CancelError::NotRunning | jnana_db::CancelError::TooSoon { first: false, .. }) => Ok(()),
                 // The band's button, which Esc presses too.
                 Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.naming("“Cancel and roll back”"), change: None, end: None }),
             }
@@ -98,7 +102,7 @@ impl EditDb for SessionDb {
         Box::pin(async move {
             match session.stop().await {
                 // Answered meanwhile: the answer says how it ended.
-                Ok(()) | Err(jnana_db::CancelError::NotRunning) => Ok(()),
+                Ok(()) | Err(jnana_db::CancelError::NotRunning | jnana_db::CancelError::TooSoon { first: false, .. }) => Ok(()),
                 // A COMMIT or ROLLBACK has no button: Esc.
                 Err(e) => Err(EditFailure { kind: EditFailureKind::NotRun, error: e.naming("Esc"), change: None, end: None }),
             }

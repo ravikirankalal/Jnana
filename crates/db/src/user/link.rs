@@ -11,6 +11,23 @@ use super::*;
 /// How long the upkeep waits for a ping while it holds the run lock.
 const PING_HAND_OVER: Duration = Duration::from_secs(1);
 
+/// A replacement the session core allowed and that has no new session yet:
+/// dropped like this (a fault of Jnana's, the future cut off), the session is
+/// as it was, free to start statements and to be reconnected.
+struct Replacing<'a> {
+    actor: &'a session::Session,
+    over: bool,
+}
+
+impl Drop for Replacing<'_> {
+    fn drop(&mut self) {
+        if !self.over {
+            let message = "The reconnect didn’t finish.".to_string();
+            self.actor.apply(session::Input::ReconnectFailed { message, by: crate::connect::Speaker::Jnana, announce: true });
+        }
+    }
+}
+
 /// A task aborted when whoever waits for it is.
 struct AbortOnDrop(tokio::task::JoinHandle<bool>);
 
@@ -122,10 +139,19 @@ impl UserSession {
         if let Some(u) = self.cancel_unavailable() {
             return Err(CancelError::Unavailable(u));
         }
-        if !self.actor.is_running(run) {
+        // Never once the statement's answer is in: what runs on the server
+        // then is not what was to be stopped.
+        let answered = || *self.answered_run.lock() == Some(run);
+        if !self.actor.is_running(run) || answered() {
             return Err(CancelError::NotRunning);
         }
         if self.shared.control.path() == CancelPath::Break {
+            // Held while it goes: the statement's answer waits for it before
+            // Jnana sends anything else.
+            let _on_its_way = self.cancels.read().await;
+            if answered() {
+                return Err(CancelError::NotRunning);
+            }
             let started = Instant::now();
             let r = control::interrupt(&self.backend()).map_err(|e| e.to_string());
             self.tracer.record(Origin::Internal, "-- cancel (break)", started, r.clone().map(|_| "cancel requested".into()));
@@ -137,7 +163,8 @@ impl UserSession {
         // Nor is it sent, or tried again, once the call it was for is over.
         let backend = self.backend();
         let between_calls = || matches!(&*backend, crate::SessionBackend::Oracle(o) if !o.is_running());
-        match self.shared.cancel_with(&target, &self.tracer, &|| self.actor.is_running(run) && !between_calls()).await {
+        let still = || self.actor.is_running(run) && !answered() && !between_calls();
+        match self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await {
             // It ended on the way there: the fetch loop has been told.
             Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),
             result => result,
@@ -326,6 +353,7 @@ impl UserSession {
         why: Why,
     ) -> Result<(), ConnectError> {
         use crate::OwnKind;
+        let before = self.actor.snapshot().epoch;
         // The one reconnecting may be asking a person, without a limit: a run
         // is told so, as an open is, and is not sent later.
         let waiting = crate::ssh::ask::unless_person_asked(self.shared.profile.id, self.shared.reconnecting.lock());
@@ -338,6 +366,10 @@ impl UserSession {
                 "",
             )
         })?;
+        // Another reconnect got there while this one waited: done.
+        if self.actor.snapshot().epoch != before && self.actor.usable() {
+            return Ok(());
+        }
         // Decided here, after the wait for other reconnects. A session proved
         // gone is found so first.
         self.notice_cut();
@@ -355,6 +387,8 @@ impl UserSession {
                 Why::IfLost | Why::Asked(_) => Ok(()),
             };
         }
+        // Lifted however this ends without a new session, a crash included.
+        let mut replacing = Replacing { actor: &self.actor, over: false };
         // A reconnect doesn't wait behind an unanswered ping: the old
         // connection is given up now.
         if self.read_unanswered() {
@@ -403,11 +437,16 @@ impl UserSession {
             Ok(v) => v,
             Err(e) => {
                 self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), by: e.by, announce });
+                replacing.over = true;
                 return Err(e);
             }
         };
         if self.closing.load(Ordering::SeqCst) {
-            // Closed meanwhile: the new session is not installed or announced.
+            // Closed meanwhile: the new session is not installed or announced,
+            // and nor is a reconnect that failed.
+            replacing.over = true;
+            let message = "The connection was closed.".to_string();
+            self.actor.apply(session::Input::ReconnectFailed { message, by: crate::connect::Speaker::Jnana, announce: false });
             let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
             return Ok(());
         }
@@ -418,6 +457,7 @@ impl UserSession {
             old = Some(std::mem::replace(&mut *self.backend.write(), Arc::new(backend)));
             self.goes_by(way);
         });
+        replacing.over = true;
         let old = old.expect("swapped");
         // What the old session left unanswered says nothing of this one.
         self.abort_outstanding();

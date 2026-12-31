@@ -661,6 +661,8 @@ impl TerminalTab {
             return ConnState::Idle;
         }
         match self.link_state() {
+            // Open, and its tunnel says nothing: never "Connected".
+            LinkState::Open if ConnectionRegistry::global(cx).read(cx).tunnel_silent(self.connection) => ConnState::NotAnswering,
             LinkState::Open => ConnState::Connected,
             LinkState::Lost => ConnState::Lost,
             // Row 7: its lost session being reconnected, an agent's

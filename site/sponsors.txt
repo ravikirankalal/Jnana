@@ -1,0 +1,7 @@
+# Who sponsors Jnana, thanked at the end of the page. One a line:
+#
+#   Name | https://their.page | logo.svg
+#
+# The logo is a file in site/sponsors/, and can be left out: then the name is
+# shown. The address can be left out too. As long as no line is here, nothing
+# about sponsors shows on the page. Only list who has given and agreed to it.

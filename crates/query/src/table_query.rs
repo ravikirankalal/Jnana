@@ -224,6 +224,8 @@ pub struct ResultsControls {
     /// The table query's SQL, kept until the query changes (the block is
     /// drawn with every frame of the tab).
     sql_shown: Option<(TableQuery, SharedString)>,
+    /// The query the SQL last handed to the tab to run was composed from.
+    composed: Option<(TableQuery, String)>,
     /// The edits, their transaction and what is in flight.
     edits: edit_driver::Driver,
     meta: TableMeta,
@@ -318,6 +320,7 @@ impl ResultsControls {
             load_failed: false,
             query_open: false,
             sql_shown: None,
+            composed: None,
             edits: Default::default(),
             meta: TableMeta::Unknown,
             shown: None,
@@ -454,18 +457,33 @@ impl ResultsControls {
         Some(sql)
     }
 
-    /// How the session this tab's SQL goes to writes literals. (Read from
-    /// the registry alone: the tab may be in the middle of an update.)
+    /// How the session this tab's SQL goes to writes literals: the one the
+    /// tab holds, else as the server said at sign-in, never another tab's.
+    /// (Read from the registry alone: the tab may be in the middle of an
+    /// update.)
     fn literal_style(&self, cx: &App) -> LiteralStyle {
         let Some(connection) = self.connection else { return LiteralStyle::default() };
         let registry = ConnectionRegistry::global(cx).read(cx);
-        registry
-            .session_of(self.tab.entity_id())
-            .filter(|k| k.connection == connection)
-            .or_else(|| registry.primary(connection))
-            .and_then(|k| registry.user_session(k))
-            .map(|s| s.literal_style())
-            .unwrap_or_default()
+        let held = registry.session_of(self.tab.entity_id()).filter(|k| k.connection == connection);
+        registry.literal_style(connection, held)
+    }
+
+    /// Notes that `sql` was composed from the bar's query now, so that it
+    /// can be written again once the tab has its session.
+    pub(crate) fn note_composed(&mut self, sql: &str) {
+        self.composed = Some((self.query.clone(), sql.to_string()));
+    }
+
+    /// `sql` as the session the tab now holds reads it. What is written so
+    /// is what was composed from then on: sent again, it is written again.
+    pub(crate) fn for_session(&mut self, sql: String, cx: &App) -> String {
+        let (Some((query, composed)), Some(t)) = (&self.composed, &self.table) else { return sql };
+        if *composed != sql {
+            return sql;
+        }
+        let (query, rewritten) = (query.clone(), jnana_db::sql::table_query(t.engine, &t.target, &self.written(query, cx)));
+        self.composed = Some((query, rewritten.clone()));
+        rewritten
     }
 
     /// `query` with its literals to be written as that session reads them.

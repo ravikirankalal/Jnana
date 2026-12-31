@@ -16,6 +16,8 @@ use super::journal::ActionId;
 #[derive(Default)]
 struct State {
     calls: Vec<String>,
+    /// How many of the "stop" calls were an agent's.
+    agents_stops: usize,
     held: bool,
     waiting: VecDeque<tokio::sync::oneshot::Sender<()>>,
     fail: Vec<(&'static str, EditFailureKind, String)>,
@@ -62,6 +64,11 @@ impl StandInEdits {
     /// "commit", "roll back", "stop".
     pub fn calls(&self) -> Vec<String> {
         self.state().calls.clone()
+    }
+
+    /// How many stops were an agent's own.
+    pub fn agents_stops(&self) -> usize {
+        self.state().agents_stops
     }
 
     /// The statements run, oldest first.
@@ -194,7 +201,10 @@ impl EditDb for StandInEdits {
         self.answer("undo", vec![said(&format!("undo to {savepoint}: {what}"), &by)], ())
     }
 
-    fn stop(&self, _: TxnId) -> Call<()> {
+    fn stop(&self, _: TxnId, agent: Option<std::sync::Arc<str>>) -> Call<()> {
+        if agent.is_some() {
+            self.state().agents_stops += 1;
+        }
         self.answer("stop", vec!["stop".into()], ())
     }
 

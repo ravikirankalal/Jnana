@@ -129,6 +129,11 @@ pub trait Dialect: Send + Sync + 'static {
         false
     }
     fn failed_commit_rolled_back(&self, message: &str) -> bool;
+    /// Whether the error of a statement that commits by itself leaves it
+    /// open whether what was open before it got committed.
+    fn commit_unproven(&self, _message: &str) -> bool {
+        false
+    }
     fn may_change_session_schema(&self, stmt: &str) -> bool;
 
     /// The statements `exec` sends before and after a statement for `guard`.

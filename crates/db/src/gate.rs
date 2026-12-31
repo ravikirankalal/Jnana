@@ -161,6 +161,9 @@ impl Reason {
 /// Why a run is refused (nothing of it is sent).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefuseReason {
+    /// PostgreSQL's `COPY … FROM STDIN` or `TO STDOUT`, which needs a
+    /// protocol Jnana doesn't speak: the server would wait for data.
+    CopyProtocol,
     /// A write or DDL on a read-only connection.
     ReadOnly,
     /// It would turn the server's read-only mode off (read-only connection).
@@ -409,6 +412,9 @@ pub fn session_lost_message(name: &str) -> String {
 
 fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
     let message = match &reason {
+        RefuseReason::CopyProtocol => {
+            "COPY … FROM STDIN and TO STDOUT need psql's copy protocol, which Jnana doesn't use. Use \\copy in a terminal instead: \\copy t from 'data.csv' csv header".to_string()
+        }
         RefuseReason::ReadOnly => safety::read_only_message(name),
         RefuseReason::ReadOnlySwitch => read_only_switch_message(name),
         RefuseReason::AutocommitSwitch => autocommit_switch_message(name),
@@ -492,6 +498,30 @@ pub fn evaluate(
     if reasons.is_empty() { Verdict::Allow } else { Verdict::Confirm(reasons) }
 }
 
+/// Said in a terminal of a `COPY` that would need psql's copy protocol.
+pub(crate) const COPY_PROTOCOL: &str = "COPY … FROM STDIN and TO STDOUT need psql's copy protocol, which this terminal doesn't use.";
+
+/// Whether `stmt` is a `COPY … FROM STDIN` or `COPY … TO STDOUT`, by the
+/// statement's own words: not those in brackets, quotes or comments.
+pub(crate) fn needs_copy_protocol(stmt: &str) -> bool {
+    use crate::sql::TokenKind::{Function, Ident, Keyword, Operator, Punct, Type};
+    let rules = Engine::Postgres.dialect().lex_rules();
+    let mut depth = 0i32;
+    let mut words = Vec::new();
+    for t in crate::sql::lex(stmt, rules) {
+        let text = &stmt[t.start..t.end];
+        match t.kind {
+            Punct | Operator => {
+                depth += text.matches('(').count() as i32 - text.matches(')').count() as i32;
+            }
+            Keyword | Ident | Type | Function if depth == 0 => words.push(text.to_ascii_uppercase()),
+            _ => {}
+        }
+    }
+    words.first().is_some_and(|w| w == "COPY")
+        && words.windows(2).any(|w| matches!((w[0].as_str(), w[1].as_str()), ("FROM", "STDIN") | ("TO", "STDOUT")))
+}
+
 /// The refusal for one statement now, if any (also re-checked by `exec`
 /// right before the statement is sent, as defence in depth).
 pub fn refusal_for(
@@ -506,6 +536,9 @@ pub fn refusal_for(
         return None;
     }
     let refuse = |reason| Some(refusal(reason, stmt, connection_name));
+    if engine == Engine::Postgres && needs_copy_protocol(stmt) {
+        return refuse(RefuseReason::CopyProtocol);
+    }
     let class = safety::classify(stmt, engine);
     if mode.read_only {
         let writes = match source {
@@ -572,7 +605,7 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine) -> bool {
     match TxnStep::of(stmt, engine) {
         TxnStep::Opens | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => true,
         TxnStep::Commits | TxnStep::RollsBack => false,
-        TxnStep::None => in_txn,
+        TxnStep::None | TxnStep::Kept => in_txn,
     }
 }
 
@@ -1293,6 +1326,28 @@ mod tests {
         // read-only transaction would stop a write), not with a BEGIN.
         for typo in ["SELEC 1", "selcet * from t", "UPDTE t SET v = 1", "DELTE FROM t", "INSRT INTO t VALUES (1)", "-- x\nSELECTT 1"] {
             assert_eq!(guard_class(typo, StatementClass::Write), StatementClass::Read, "{typo}");
+        }
+        // COPY over psql's protocol never reaches the server, from a tab or
+        // an agent; one to or from a file does.
+        for copy in [
+            "COPY t FROM STDIN",
+            "-- x\ncopy (select 1)  to   stdout",
+            "COPY (SELECT 1)TO STDOUT",
+            "COPY t (a, b) FROM /* c */ stdin WITH CSV",
+        ] {
+            assert!(
+                matches!(eval(PLAIN, Postgres, Source::Typed, copy), Verdict::Refuse(r) if r.reason == RefuseReason::CopyProtocol && r.message.contains("which Jnana doesn't use")),
+                "{copy}"
+            );
+        }
+        for file in [
+            "COPY t FROM '/tmp/t.csv'",
+            "COPY t (copied_from, stdin_log) FROM '/tmp/t.csv'",
+            "COPY (SELECT sent FROM stdin) TO '/tmp/t.csv'",
+            "COPY t FROM '/tmp/from stdin.csv' -- to stdout",
+            "COPY t TO '/tmp/t.csv' /* not from stdin */",
+        ] {
+            assert!(!matches!(eval(PLAIN, Postgres, Source::Typed, file), Verdict::Refuse(_)), "{file}");
         }
         for not_typo in ["UPDATE t SET v = 1", "VACUUM t", "COPY t FROM STDIN", "REFRESH MATERIALIZED VIEW v", "FOO 1", "SET x = 1"] {
             assert_eq!(guard_class(not_typo, StatementClass::Write), StatementClass::Write, "{not_typo}");

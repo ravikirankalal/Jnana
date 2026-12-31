@@ -42,7 +42,7 @@ use known_hosts::{KnownHosts, Verdict};
 pub use reason::ssh_reason;
 pub(crate) use reason::{Why, tunnel_trouble};
 use crate::refused::Sent;
-use reason::{COULD_NOT_REACH, masked, server_said};
+use reason::{COULD_NOT_REACH, server_said};
 use route::Hop;
 
 /// Limit for reaching and signing in to one hop.
@@ -614,7 +614,8 @@ fn handshake_error(shown: &str, e: russh::Error) -> String {
             let theirs: Vec<&str> =
                 theirs.iter().map(String::as_str).filter(|n| !n.starts_with("ext-info") && !n.starts_with("kex-strict")).collect();
             // The names are the server's: quoted, with nothing read from them.
-            format!("The SSH handshake failed: {shown} and Jnana share no {kind} algorithm. It offers:{}", server_said(&theirs.join(", "), 1000))
+            // Before anything secret went to it.
+            format!("The SSH handshake failed: {shown} and Jnana share no {kind} algorithm. It offers:{}", server_said(&theirs.join(", "), &[], 1000))
         }
         e => format!("The SSH handshake with {shown} failed: {e}"),
     }
@@ -733,11 +734,12 @@ where
             }
             // A server may repeat what it was just sent.
             let entered = typed.secret.iter().map(|s| s.expose().to_string());
-            let secrets: Vec<String> = [hop.secret.clone()].into_iter().chain(entered).chain(typed.mask.iter().cloned()).collect();
+            let secrets: Vec<String> =
+                [hop.secret.clone()].into_iter().chain(entered).chain(typed.mask.lock().iter().cloned()).collect();
             if typed.password_sent {
                 typed.hung_up = false;
             }
-            ended(&hop.shown, &masked(&said, &secrets), keys)
+            ended(&hop.shown, &said, &secrets, keys)
         }));
     }
     // Let in only to be told to change it: nothing would be forwarded.
@@ -780,14 +782,14 @@ pub(crate) fn identity(ssh: &SshTunnel, home: Option<&std::path::Path>) -> (Stri
 }
 
 /// The server ended the connection while signing in, saying `why`.
-fn ended(shown: &str, why: &str, keys_offered: bool) -> String {
+fn ended(shown: &str, why: &str, secrets: &[String], keys_offered: bool) -> String {
     // What Jnana knows of its own side; the server's words only follow it.
     let tries = if keys_offered {
         " It may allow only so many tries (MaxAuthTries): name the right key in ~/.ssh/config (IdentityFile), or choose a key file."
     } else {
         ""
     };
-    format!("{shown} ended the connection.{tries}{}", server_said(why, 300))
+    format!("{shown} ended the connection.{tries}{}", server_said(why, secrets, 300))
 }
 
 /// How long a tunnel's last hop has to answer before new sessions go another.
@@ -942,6 +944,11 @@ where
             // The password or what was asked besides it: not known which.
             Err(_) if password_went && why == Some(Why::CodeRefused) => {
                 told.doubt();
+                told.stands_no_more();
+            }
+            // No answer came: it may have been taken, or not.
+            Err(_) if password_went && why == Some(Why::Broke) && typed.lock().password_sent => {
+                told.unanswered();
                 told.stands_no_more();
             }
             // It went, and the server now asks what only a person answers.
@@ -1134,9 +1141,14 @@ async fn connect_hop(hop: &Hop, env: &Env, prev: Option<(&Handle<Client>, &str)>
         }
         // A password in doubt could lock the account: only the person's own
         // Connect or Try again sends it.
-        if matches!(hop.auth, SshAuth::Password) && !hop.secret.is_empty() && !ask::by_person_here() && sent.doubted() {
+        if matches!(hop.auth, SshAuth::Password)
+            && !hop.secret.is_empty()
+            && !ask::by_person_here()
+            && let Some(broke) = sent.doubted()
+        {
+            let last = if broke { "broke the connection while Jnana was signing in" } else { "didn’t accept the password or the code" };
             return Err(format!(
-                "{} didn’t accept the password or the code last time, so Jnana hasn’t sent the saved password by itself. Only the user’s own Connect sends it. Nothing ran. Connect again once they have answered.",
+                "{} {last} last time, so Jnana hasn’t sent the saved password by itself. Only the user’s own Connect sends it. Nothing ran. Connect again once they have answered.",
                 hop.shown
             ));
         }
@@ -1248,6 +1260,8 @@ async fn try_hop(
         match (prev, command) {
             (None, Some(command)) => {
                 let (through, mut heard) = program::run(command)?;
+                // Its words never give back the hop's secret, saved or typed.
+                heard.hide(typed.lock().mask.clone(), &hop.secret);
                 env.reached.mark();
                 *env.heard.lock() = Some(heard.clone());
                 // Stopped, or failed: the program ends with this try.
@@ -1257,9 +1271,7 @@ async fn try_hop(
                     // never a way; its words are kept apart.
                     Err(e) if e.starts_with("The SSH handshake") && ask_about.lock().is_none() => {
                         let failed = heard.failure(command).await;
-                        let said = heard.said();
-                        let said = said.map(|s| if hop.secret.chars().count() >= 3 { s.replace(&hop.secret, "••••") } else { s });
-                        program::note_said(ask::profile(), said);
+                        program::note_said(ask::profile(), heard.said());
                         Err(failed)
                     }
                     other => {

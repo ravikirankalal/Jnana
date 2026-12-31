@@ -43,7 +43,7 @@ use std::time::Duration;
 use jnana_db::Environment;
 use jnana_query::txn;
 use jnana_ui::actions::{NewConnection, ShowConnectionsView};
-use jnana_ui::status::{ConnAction, ConnWord, StatusMark};
+use jnana_ui::status::{ConnAction, ConnState, ConnWord, StatusMark};
 use jnana_ui::system::{IconButton, MarkColumn};
 
 use super::conn_line::{Extra, Facts, SHORT_PANEL, SwitcherLine, Target, switcher_line};
@@ -677,6 +677,10 @@ impl Workspace {
         // A named wait or the agent's transaction on the left: the right
         // end says just "1 other" (LN7).
         let named = matches!(lead, Some(Lead::Waits { .. } | Lead::AgentTxn { .. }));
+        // A tunnel that says nothing: a transaction on the line doesn't hide
+        // it. Said beside it where there's room, and always in its tooltip.
+        let silent = ConnectionRegistry::global(cx).read(cx).tunnel_silent(id);
+        let said_silent = |aria: String| if silent { format!("{aria} \u{00B7} {}", ConnState::NotAnswering.words()) } else { aria };
         match lead {
             Some(Lead::Waits { kind, agent }) => {
                 let (name, text, aria) = wait_words(kind, &agent, narrow, short);
@@ -704,6 +708,7 @@ impl Workspace {
             }
             Some(Lead::Yours { key, open, writes }) => {
                 let (text, aria) = own_txn_words(open, writes.as_deref(), narrow);
+                let aria = said_silent(aria);
                 let ws = ws.clone();
                 // LN2, LN5: your terminal at its prompt (or the query tab's
                 // Commit bar), as the status bar's "Transaction open" does.
@@ -738,13 +743,16 @@ impl Workspace {
                             .gap_x_1()
                             .text_color(theme.warning)
                             .child(part("connection-header-txn-time", kept))
-                            .children(rest.map(|rest| part("connection-header-txn-writes", rest))),
+                            .children(rest.map(|rest| part("connection-header-txn-writes", rest)))
+                            .children((silent && !narrow).then(|| part("connection-header-txn-silent", format!("\u{00B7} {}", ConnState::NotAnswering.words())))),
                     );
                 whole = true;
                 first = keyboard_button(button, activate).min_w_0().into_any_element();
             }
             Some(Lead::AgentTxn { tab, agent, open }) => {
                 let (name, text, aria) = agent_txn_words(&agent, open, narrow);
+                let aria = said_silent(aria);
+                let text = if silent && !narrow { format!("{text} \u{00B7} {}", ConnState::NotAnswering.words()) } else { text };
                 let ws = ws.clone();
                 // LN6: the agent's terminal, where the transaction is.
                 let activate: Activate = Rc::new(move |window, cx| {

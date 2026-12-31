@@ -34,6 +34,19 @@ pub(crate) static LEX: LexRules = LexRules {
 
 const CLASS: ClassRules = ClassRules { select_into_writes: false, begin_is_block: true };
 
+/// Whether a statement starting `first second` is DDL, before and after
+/// which Oracle commits: the list of its SQL Language Reference, "Types of
+/// SQL Statements". Not `ALTER SESSION` or `ALTER SYSTEM`, which the same
+/// page says don't commit.
+fn commits_by_rule(first: &str, second: &str) -> bool {
+    match first {
+        "ALTER" => !matches!(second, "SESSION" | "SYSTEM"),
+        "ANALYZE" | "ASSOCIATE" | "AUDIT" | "COMMENT" | "CREATE" | "DISASSOCIATE" | "DROP" | "FLASHBACK" | "GRANT" | "NOAUDIT" | "PURGE"
+        | "RENAME" | "REVOKE" | "TRUNCATE" => true,
+        _ => false,
+    }
+}
+
 impl Dialect for OraDialect {
     fn engine(&self) -> Engine {
         Engine::Oracle
@@ -44,7 +57,11 @@ impl Dialect for OraDialect {
     }
 
     fn classify(&self, stmt: &str) -> StatementClass {
-        classify_by(stmt, &LEX, CLASS)
+        match sql::leading_keywords(stmt, 1).first().map(String::as_str) {
+            // DDL to Oracle, unknown to the shared rules.
+            Some("ANALYZE" | "ASSOCIATE" | "DISASSOCIATE") => StatementClass::Ddl,
+            _ => classify_by(stmt, &LEX, CLASS),
+        }
     }
 
     /// Never autocommits: any DML opens a transaction; `COMMIT`, `ROLLBACK`
@@ -55,10 +72,8 @@ impl Dialect for OraDialect {
             return e;
         }
         match first.as_str() {
-            // ALTER SESSION changes session settings and commits nothing.
-            "ALTER" if second == "SESSION" => TxnEffect::None,
             "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "LOCK" => TxnEffect::Opens,
-            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "COMMENT" => TxnEffect::Closes,
+            _ if commits_by_rule(&first, &second) => TxnEffect::Closes,
             _ => TxnEffect::None,
         }
     }
@@ -74,12 +89,22 @@ impl Dialect for OraDialect {
     }
 
     fn implicit_commit(&self, stmt: &str) -> bool {
-        self.classify(stmt) == StatementClass::Ddl
+        let w = sql::leading_keywords(stmt, 2);
+        let word = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+        commits_by_rule(word(0), word(1))
     }
 
-    /// ORA-02091: the COMMIT rolled the transaction back.
+    /// ORA-02091 and ORA-02050: the COMMIT rolled the transaction back.
     fn failed_commit_rolled_back(&self, message: &str) -> bool {
-        message.contains("ORA-02091")
+        ["ORA-02091", "ORA-02050"].iter().any(|code| message.contains(code))
+    }
+
+    /// Deadlock (00060), the distributed commit's errors that don't say how
+    /// it ended, and a materialized view refreshing on commit (12008, 12048).
+    /// (ORA-02053 says committed; a stop, ORA-01013, rolls back no
+    /// transaction.)
+    fn commit_unproven(&self, message: &str) -> bool {
+        ["ORA-00060", "ORA-02049", "ORA-02051", "ORA-02052", "ORA-02054", "ORA-12008", "ORA-12048"].iter().any(|code| message.contains(code))
     }
 
     /// `ALTER SESSION SET CURRENT_SCHEMA`.
@@ -465,6 +490,33 @@ mod tests {
         assert_eq!(ph("2026-11-30 09:26:56 -05:00"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS TZH:TZM')");
         assert_eq!(ph("2026-11-30 09:26:56 Europe/Paris"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS TZR')");
         assert_eq!(ph("2026-11-30 09:26:56.5"), "TO_TIMESTAMP(:1, 'YYYY-MM-DD HH24:MI:SS.FF')");
+    }
+
+    #[test]
+    fn what_oracle_documents_as_ddl_commits_and_nothing_else_does() {
+        for ddl in [
+            "ALTER TABLE t ADD c int",
+            "ANALYZE TABLE t VALIDATE STRUCTURE",
+            "ASSOCIATE STATISTICS WITH COLUMNS t.c USING s",
+            "AUDIT SELECT ON t",
+            "COMMENT ON TABLE t IS 'x'",
+            "DISASSOCIATE STATISTICS FROM TYPES o",
+            "FLASHBACK TABLE t TO BEFORE DROP",
+            "FLASHBACK DATABASE TO SCN 1",
+            "NOAUDIT SELECT ON t",
+            "PURGE RECYCLEBIN",
+            "RENAME a TO b",
+            "REVOKE SELECT ON t FROM u",
+            "TRUNCATE TABLE t",
+        ] {
+            assert!(crate::safety::implicit_commit(ddl, Engine::Oracle), "{ddl}");
+            assert_eq!(crate::sql::txn_effect(ddl, Engine::Oracle), TxnEffect::Closes, "{ddl}");
+            assert_eq!(crate::safety::classify(ddl, Engine::Oracle), StatementClass::Ddl, "{ddl}");
+        }
+        for other in ["ALTER SESSION SET nls_date_format = 'x'", "ALTER SYSTEM FLUSH SHARED_POOL", "SET ROLE r", "UPDATE t SET a = 1", "SELECT 1 FROM dual"] {
+            assert!(!crate::safety::implicit_commit(other, Engine::Oracle), "{other}");
+            assert_ne!(crate::sql::txn_effect(other, Engine::Oracle), TxnEffect::Closes, "{other}");
+        }
     }
 
     #[test]

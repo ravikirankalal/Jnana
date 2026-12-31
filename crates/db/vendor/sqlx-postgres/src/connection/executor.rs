@@ -379,6 +379,10 @@ impl PgConnection {
                         let cc: CommandComplete = message.decode()?;
 
                         let rows_affected = cc.rows_affected();
+                        // jnana: kept for `take_command_tags`; bounded.
+                        if self.inner.command_tags.len() < 64 { // jnana
+                            self.inner.command_tags.push(cc.tag()); // jnana
+                        } // jnana
                         logger.increase_rows_affected(rows_affected);
                         r#yield!(Either::Left(PgQueryResult {
                             rows_affected,
@@ -388,6 +392,17 @@ impl PgConnection {
                     BackendMessageFormat::EmptyQueryResponse => {
                         // empty query string passed to an unprepared execute
                     }
+
+                    // jnana: a COPY FROM STDIN that got past the caller's
+                    // check: the server waits for data nobody will send.
+                    // Failed at once; its error and ReadyForQuery follow.
+                    BackendMessageFormat::CopyInResponse => { // jnana
+                        self.inner.stream.send(message::CopyFail::new("COPY FROM STDIN is not supported here")).await?; // jnana
+                    } // jnana
+                    // jnana: a COPY TO STDOUT's data is read and dropped.
+                    BackendMessageFormat::CopyOutResponse // jnana
+                    | BackendMessageFormat::CopyData // jnana
+                    | BackendMessageFormat::CopyDone => {} // jnana
 
                     // Message::ErrorResponse is handled in self.stream.recv()
 

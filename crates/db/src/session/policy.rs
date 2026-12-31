@@ -41,6 +41,10 @@ pub enum TxnStep {
     CommitsAndOpens,
     /// `ROLLBACK AND CHAIN`: rolls back and opens the next one.
     RollsBackAndOpens,
+    /// A statement that commits by its words, where the server says the same
+    /// transaction is still open (Oracle's private temporary tables): nothing
+    /// is committed, and it is no write of the transaction.
+    Kept,
 }
 
 impl TxnStep {

@@ -73,16 +73,16 @@ impl Workspace {
         }
         // A COMMIT under way can't be taken back: nothing is said to roll back.
         let committing = self.commits_under_way(Some(id), cx);
-        for (key, what) in &committing {
+        for (key, what, then) in &committing {
             let terminal = terminals.iter().find(|t| t.read(cx).session_key() == Some(*key)).cloned();
             let query = queries.iter().find(|q| q.read(cx).session_key(cx) == Some(*key)).cloned();
             let show = terminal.map(Review::Terminal).or_else(|| query.map(Review::Query));
-            let words = format!("{what}. {}", jnana_query::txn::COMMIT_UNDER_WAY.trim_end_matches('.'));
+            let words = format!("{what}. {}", then.trim_end_matches('.'));
             stakes.push(Stake { mark: Mark::State(MarkKind::Running), words: words.into(), show });
         }
         // Open transactions: they roll back.
         let mut keys = connection::sessions_with_transaction(id, cx);
-        keys.retain(|key| !committing.iter().any(|(k, _)| k == key));
+        keys.retain(|key| !committing.iter().any(|(k, _, _)| k == key));
         for key in &keys {
             let terminal = terminals.iter().find(|t| t.read(cx).session_key() == Some(*key)).cloned();
             let query = queries.iter().find(|q| q.read(cx).session_key(cx) == Some(*key)).cloned();

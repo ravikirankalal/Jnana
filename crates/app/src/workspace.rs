@@ -615,6 +615,20 @@ impl Workspace {
         let subscriptions = vec![
             // The Agent panel's filter: opened, folded or typed in.
             cx.observe(&agent_filter, |_, _, cx| cx.notify()),
+            // Another window has the keys now: no key-up comes here.
+            cx.observe_window_activation(window, |_, window, _| {
+                if !window.is_window_active() {
+                    jnana_db::stop_keys_released();
+                }
+            }),
+            // A key that stops a statement, going down (and repeating): a
+            // held one is never a second Stop. Its going up is heard on the
+            // root element.
+            cx.intercept_keystrokes(|e, _, _| {
+                if let Some(key) = stop_key(&e.keystroke) {
+                    jnana_db::stop_key_down(key);
+                }
+            }),
             // Any quit (the menu, ⌘Q, or the system asking, e.g. AppleScript's
             // quit, which skips the Quit action): write the session while its
             // transactions are still open, so the next launch says what the
@@ -1569,7 +1583,7 @@ impl Workspace {
             // Session notices go to the tab that last ran on its connection.
             if matches!(event, QueryTabEvent::RunningChanged)
                 && tab.read(cx).is_running()
-                && let Some(key) = tab.read(cx).session_key_or_primary(cx)
+                && let Some(key) = tab.read(cx).own_session_key(cx)
             {
                 this.last_ran.insert(key, tab.downgrade());
             }
@@ -2507,6 +2521,15 @@ impl Workspace {
 
 }
 
+/// The name of `key` when it is one that stops a statement.
+fn stop_key(key: &gpui_kit::Keystroke) -> Option<&'static str> {
+    match key.key.as_str() {
+        "escape" => Some("Esc"),
+        "c" if key.modifiers.control => Some("⌃C"),
+        _ => None,
+    }
+}
+
 /// A kit dialog or sheet is open in `window`: it holds the keyboard, and
 /// nothing behind it may take focus (no typing or running behind
 /// Preferences or a confirmation).
@@ -2634,6 +2657,14 @@ impl Render for Workspace {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .capture_key_up(|e: &gpui_kit::KeyUpEvent, _, _| {
+                // ⌃ may be let go before the C.
+                match e.keystroke.key.as_str() {
+                    "escape" => jnana_db::stop_key_up("Esc"),
+                    "c" => jnana_db::stop_key_up("⌃C"),
+                    _ => {}
+                }
+            })
             // Phase 12: Activity's Open / Run it.
             .on_action(cx.listener(|this, a: &jnana_activity::OpenActivityQuery, window, cx| {
                 this.open_query_where_it_lives(a.connection, &a.sql, a.name.as_deref(), a.run, window, cx)

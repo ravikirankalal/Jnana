@@ -68,7 +68,29 @@ pub(crate) struct RunState {
     /// Who stopped the run while it waited for a silent server, before any
     /// statement of it was registered.
     stopped_waiting: Option<CancelledBy>,
+    /// When the person last pressed Stop for `RunId`, by key or button.
+    pressed: Option<(RunId, std::time::Instant)>,
+    /// When they were told what a second Stop of `RunId` would cost.
+    told_at: Option<(RunId, std::time::Instant)>,
+    /// The run whose refused press has been told.
+    refused: Option<RunId>,
 }
+
+/// One press of Stop by the person.
+#[derive(Clone, Copy)]
+struct Press {
+    at: std::time::Instant,
+    /// Their press before this one, of the same statement.
+    previous: Option<std::time::Instant>,
+    /// The stop key down at the time, and since when ([`crate::stop_keys`]);
+    /// none for a button, menu or palette.
+    key: Option<(&'static str, std::time::Instant)>,
+}
+
+/// How long after the words about its cost a second Stop counts, and the
+/// longest gap between presses that is taken for a double click.
+const SECOND_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+const REPEATS_WITHIN: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl RunState {
     /// Whether the run may start (it was not dropped while waiting).
@@ -213,6 +235,11 @@ impl RunState {
         due
     }
 
+    /// When the break for `run` was sent.
+    fn broke_at(&self, run: RunId) -> Option<std::time::Instant> {
+        self.broke.filter(|(r, _)| *r == run).map(|(_, at)| at)
+    }
+
     pub(crate) fn broke(&self, run: RunId) -> bool {
         self.broke.is_some_and(|(r, _)| r == run)
     }
@@ -236,6 +263,7 @@ pub struct RunProbe {
     cancels: std::sync::atomic::AtomicUsize,
     dropped: std::sync::atomic::AtomicBool,
     cancelled_by: Mutex<Option<CancelledBy>>,
+    answers: Mutex<Option<CancelError>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -243,6 +271,16 @@ impl RunProbe {
     /// Who the last explicit cancel named (`None`: no one, or none yet).
     pub fn cancelled_by(&self) -> Option<CancelledBy> {
         self.cancelled_by.lock().clone()
+    }
+
+    /// Every explicit cancel from now on is answered `error`.
+    pub fn answers(&self, error: CancelError) {
+        *self.answers.lock() = Some(error);
+    }
+
+    /// Cancels go through again.
+    pub fn takes_cancels(&self) {
+        *self.answers.lock() = None;
     }
 
     /// Cancel requests the run got (explicit or from a drop).
@@ -407,6 +445,58 @@ impl RunShared {
         self.state.lock().statement_ended();
     }
 
+    /// Resolves once statement `run` is no longer the one running.
+    async fn ended(&self, run: RunId) {
+        while self.state.lock().running == Some(run) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Whether this press of the person's may be the one that closes: not
+    /// within [`SECOND_AFTER`] of the words, and see [`Self::single_press`].
+    /// A key must have gone down that long after them too: one pressed
+    /// sooner, and refused, never counts by being held on.
+    async fn second_press(&self, run: RunId, press: Press) -> Result<(), CancelError> {
+        let told = self.state.lock().told_at.filter(|(told, _)| *told == run).map(|(_, at)| at);
+        match told {
+            Some(told) if press.at.saturating_duration_since(told) >= SECOND_AFTER => self.single_press(run, press, told + SECOND_AFTER).await,
+            _ => Err(self.refused_press(run, press)),
+        }
+    }
+
+    /// Whether the person's press stands alone: not a key held since before
+    /// `from` (however slowly it repeats), not one of a double click, and
+    /// nothing follows it at once. A statement over by then is left alone.
+    async fn single_press(&self, run: RunId, press: Press, from: std::time::Instant) -> Result<(), CancelError> {
+        let held = press.key.is_some_and(|(_, since)| since < from);
+        if held || press.previous.is_some_and(|previous| press.at.saturating_duration_since(previous) < REPEATS_WITHIN) {
+            return Err(self.refused_press(run, press));
+        }
+        // A second click or a repeat right after it takes this one's place.
+        tokio::time::sleep(REPEATS_WITHIN).await;
+        {
+            let mut s = self.state.lock();
+            if s.running != Some(run) {
+                return Err(CancelError::TooSoon { first: false, key: None });
+            }
+            if s.pressed == Some((run, press.at)) {
+                // It counts: what follows it (the same key held on) is
+                // never told that nothing was closed.
+                s.refused = Some(run);
+                return Ok(());
+            }
+        }
+        Err(self.refused_press(run, press))
+    }
+
+    /// A press that does nothing: the first one of the run is told why.
+    fn refused_press(&self, run: RunId, press: Press) -> CancelError {
+        let mut s = self.state.lock();
+        let first = s.refused != Some(run);
+        s.refused = Some(run);
+        CancelError::TooSoon { first, key: press.key.map(|(key, _)| key) }
+    }
+
     /// See [`RunState::stopped_waiting`].
     pub(crate) fn stopped_waiting_by(&self) -> Option<CancelledBy> {
         self.state.lock().stopped_waiting.clone()
@@ -496,8 +586,15 @@ impl RunShared {
         }
         if let (Some(run), Some(session)) = (to_cancel, self.session.upgrade()) {
             let me = self.clone();
+            // An agent's close never gives up a connection that holds the
+            // person's change: the server is only asked.
+            let ask_only = matches!(self.state.lock().closed_by, Some(CancelledBy::Agent(_))) && session.persons_change_open();
             crate::runtime().spawn(async move {
-                let _ = me.deliver_cancel(&session, run).await;
+                if ask_only {
+                    let _ = session.cancel_running(run).await;
+                } else {
+                    let _ = me.deliver_cancel(&session, run).await;
+                }
             });
         }
     }
@@ -613,9 +710,20 @@ impl RunCancel {
         if let Some(p) = &self.shared.probe {
             p.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *p.cancelled_by.lock() = by;
-            return Ok(());
+            return p.answers.lock().clone().map_or(Ok(()), Err);
         }
         let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
+        // Only a person's press can give anything up; agents and Jnana only
+        // ask the server. Every press of the person's is noted, so that a
+        // held key is known for one.
+        let person = !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana));
+        let press = person.then(|| {
+            let crate::StopPress { at, key } = crate::StopPress::current();
+            let mut s = self.shared.state.lock();
+            let previous = s.pressed.filter(|(run, _)| s.running == Some(*run)).map(|(_, at)| at);
+            s.pressed = s.running.map(|run| (run, at));
+            Press { at, previous, key }
+        });
         // It waits behind an answer the server hasn't given: nothing of it is
         // there to cancel, and the stop above ends its wait.
         if session.read_unanswered() {
@@ -648,7 +756,7 @@ impl RunCancel {
             // before the statement that is the person's to decide, and an
             // agent's Stop neither does it nor counts as the person's first
             // one.
-            if matches!(by, Some(CancelledBy::Agent(_))) && session.change_was_open() {
+            if !person && session.change_was_open() {
                 let words = session.past_limit().map_or_else(
                     || "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
                     |w| w.to_string(),
@@ -672,41 +780,74 @@ impl RunCancel {
                 let mut s = self.shared.state.lock();
                 let Some(run) = s.running else { return Err(CancelError::NotRunning) };
                 let again = s.told_cannot == Some(run);
-                s.told_cannot = Some(run);
+                // An agent or Jnana hears it, and its Stop counts for
+                // nothing.
+                if person && !again {
+                    s.told_cannot = Some(run);
+                    s.told_at = Some((run, std::time::Instant::now()));
+                }
                 again.then_some(run)
             };
-            let Some(run) = again else {
+            let (Some(run), Some(press)) = (again, press) else {
                 return Err(CancelError::Refused { why: u, costs: session.closing_costs() });
             };
+            self.shared.second_press(run, press).await?;
             self.shared.state.lock().ended_by = by;
             self.shared.give_up(run, u);
             return Ok(());
         }
-        let run = {
+        // With a change open, a first Stop closes nothing: where the cancel
+        // doesn't arrive, it says what a second one would cost.
+        if let Some(run) = running
+            && session.change_was_open()
+        {
+            let told = self.shared.state.lock().told_cannot == Some(run);
+            let (Some(press), true) = (press, told) else {
+                return self.stop_keeping_change(&session, run, by).await;
+            };
+            self.shared.second_press(run, press).await?;
+        }
+        let asked = {
             let mut s = self.shared.state.lock();
             if s.running.is_none() {
                 // It may have been this cancel that ended it.
                 let ours = running.is_some() && s.ended_here == running;
                 return if ours { Ok(()) } else { Err(CancelError::NotRunning) };
             }
-            match s.cancel(true, by.clone()) {
-                Some(run) => run,
-                // Already requested for this statement. A second Stop ends
-                // the wait for a break nothing answered.
-                None => {
-                    let ended = s.second_stop(std::time::Instant::now());
-                    if ended {
-                        s.ended_by = by;
-                    }
-                    drop(s);
-                    if ended {
-                        self.shared.stop.notify_waiters();
-                    }
-                    return Ok(());
-                }
-            }
+            s.cancel(true, by.clone())
         };
-        let r = self.shared.deliver_cancel(&session, run).await;
+        let Some(run) = asked else {
+            // Already requested for this statement. A second Stop ends the
+            // wait for a break nothing answered, and gives the connection up:
+            // the person's own press only.
+            let (Some(press), Some(run)) = (press, running) else { return Ok(()) };
+            // Its words come once the break has had its time.
+            let words = self.shared.state.lock().broke_at(run).map(|at| at + crate::limits::BREAK_ANSWER.get());
+            let Some(words) = words.filter(|w| *w <= press.at) else { return Ok(()) };
+            self.shared.single_press(run, press, words).await?;
+            let ended = {
+                let mut s = self.shared.state.lock();
+                let ended = s.second_stop(std::time::Instant::now());
+                if ended {
+                    s.ended_by = by;
+                }
+                ended
+            };
+            if ended {
+                self.shared.stop.notify_waiters();
+            }
+            return Ok(());
+        };
+        // Returns once the statement has ended, also while the request (or
+        // what it tears down) is still going: that goes on behind.
+        let mut request = {
+            let (shared, on) = (self.shared.clone(), session.clone());
+            crate::runtime().spawn(async move { shared.deliver_cancel(&on, run).await })
+        };
+        let r = tokio::select! {
+            r = &mut request => r.unwrap_or_else(|e| Err(CancelError::Failed(e.to_string()))),
+            () = self.shared.ended(run) => return Ok(()),
+        };
         // Whatever became of the request (the statement over before the
         // server took it, or refused for now), Jnana's own stop may have
         // ended it: that is the answer then.
@@ -719,6 +860,59 @@ impl RunCancel {
             self.shared.state.lock().cancel_not_delivered(run);
         }
         r
+    }
+}
+
+impl RunCancel {
+    /// The first Stop of a statement with a change open: the cancel is sent,
+    /// and nothing is given up however it goes. One that didn't arrive is
+    /// told with what stopping again would cost (only the person may).
+    async fn stop_keeping_change(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>) -> Result<(), CancelError> {
+        let person = !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana));
+        let asked = {
+            let mut s = self.shared.state.lock();
+            // Asked before and unanswered: only Oracle's break, which says
+            // nothing of whether it arrived.
+            let again = s.cancel(true, by).is_none();
+            again.then(|| s.broke(run))
+        };
+        match asked {
+            // The request is still on its way.
+            Some(false) => return Ok(()),
+            Some(true) => {}
+            None => {
+                let on = session.clone();
+                // Not cut off where it takes long: the lane ends its own wait.
+                let mut request = crate::runtime().spawn(async move { on.cancel_running(run).await });
+                match tokio::time::timeout(CANCEL_DELIVERY, &mut request).await {
+                    Ok(Ok(Ok(()))) => {
+                        if session.cancels_by_break() {
+                            self.shared.state.lock().break_sent(run, std::time::Instant::now());
+                        }
+                        return Ok(());
+                    }
+                    // The server answered the request: the statement is waited for.
+                    Ok(Ok(Err(e @ (CancelError::NotRunning | CancelError::NotTaken(_))))) => {
+                        self.shared.state.lock().cancel_not_delivered(run);
+                        return Err(e);
+                    }
+                    _ => self.shared.state.lock().cancel_not_delivered(run),
+                }
+            }
+        }
+        if !person {
+            return Err(CancelError::PersonOnly(
+                "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
+            ));
+        }
+        {
+            let mut s = self.shared.state.lock();
+            if s.told_cannot != Some(run) {
+                s.told_cannot = Some(run);
+                s.told_at = Some((run, std::time::Instant::now()));
+            }
+        }
+        Err(CancelError::Unreached { costs: session.closing_costs() })
     }
 }
 

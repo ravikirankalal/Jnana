@@ -517,8 +517,13 @@ pub(crate) fn lost_commit(message: &crate::messages::Message) -> NotSentRow {
 /// server and came back an error. The transaction is still open and
 /// nothing in it is settled, which is what the sentence has to say.
 /// One that ended the transaction (`open` false) is said by the error's own
-/// words.
+/// words. So is a COMMIT that was sent and never answered (the wait given
+/// up, the link gone): the session may not have said yet that its
+/// transaction is over, and nothing here may say it is still open.
 pub(crate) fn ending_failed(title: &str, error: &str, open: bool) -> NotSentRow {
+    if jnana_db::commit_is_unknown(error.trim()) {
+        return NotSentRow::new("txn-failed", NoteTone::Warning, "Whether your COMMIT was saved is unknown.", error.trim().to_string());
+    }
     let said = match error.trim() {
         "" => String::new(),
         e => format!("The driver said: {e}. "),
@@ -560,6 +565,9 @@ pub(crate) fn transaction_ended(ending: TxnEnding, title: &str, held: &crate::tx
         // (board q23-transaction-unknown). The wording is the user's,
         // approved in phase 23: the title, this sentence naming the double
         // apply, "Its writes include …", and no action on the row.
+        (TxnEnding::Unknown, _) if held.prepared => {
+            "Finish it with COMMIT PREPARED or ROLLBACK PREPARED, under the name the statement gave. Don’t run its writes again.".to_string()
+        }
         (TxnEnding::Unknown, _) => {
             "It may or may not have committed. Check the data before you run any of it again: if it did commit, running it again applies it twice.".to_string()
         }
@@ -626,7 +634,7 @@ fn agents_line(writers: &[Option<String>]) -> String {
 #[cfg(test)]
 fn every_row() -> Vec<NotSentRow> {
     use crate::txn::TxnHeld;
-    let held = |writes, writers: &[&str]| TxnHeld { writes, writers: writers.iter().map(|n| Some(n.to_string())).collect() };
+    let held = |writes, writers: &[&str]| TxnHeld { writes, writers: writers.iter().map(|n| Some(n.to_string())).collect(), inside: false, prepared: false };
     // The real message, not a stub: `lost_commit` borrows its words, so a
     // stub would test the fixture rather than the sentence that ships.
     let txn = jnana_db::TxnId::for_test(7);
@@ -760,6 +768,19 @@ mod polarity {
         }
     }
 
+    /// A COMMIT given up while it ran may have committed: the row never says
+    /// the transaction is still open, whatever the session has published.
+    #[test]
+    fn a_commit_given_up_is_never_said_to_be_still_open() {
+        let words = "Outcome unknown. You stopped waiting while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
+        for open in [true, false] {
+            let row = ending_failed("Couldn’t finish the transaction", words, open);
+            assert_eq!(row.title.as_ref(), "Whether your COMMIT was saved is unknown.");
+            assert!(!row.sentence.contains("still open") && !row.sentence.contains("nothing in it"), "{}", row.sentence);
+            assert!(row.sentence.contains("may or may not be committed"), "{}", row.sentence);
+        }
+    }
+
     /// The summary row says nothing about what was or was not sent (QA 24).
     /// It is written when `wait_ms` runs out mid-part — and a part reaches
     /// the server as one script, so the statements behind the running one
@@ -789,7 +810,7 @@ mod polarity {
     fn an_uncounted_row_carries_no_digit_at_all() {
         use crate::txn::TxnHeld;
         for writers in [&[][..], &["LedgerBot"][..]] {
-            let held = TxnHeld { writes: None, writers: writers.iter().map(|n| Some(n.to_string())).collect() };
+            let held = TxnHeld { writes: None, writers: writers.iter().map(|n| Some(n.to_string())).collect(), inside: false, prepared: false };
             for ending in [TxnEnding::RolledBackByYou, TxnEnding::RolledBack] {
                 let row = transaction_ended(ending, "Rolled back.", &held);
                 assert!(!row.sentence.chars().any(|c| c.is_ascii_digit()), "{}", row.sentence);
@@ -888,14 +909,14 @@ mod tests {
     /// the agents whose writes went with it.
     #[test]
     fn a_rolled_back_transaction_counts_what_it_undid() {
-        let held = crate::txn::TxnHeld { writes: Some((3, 54)), writers: vec![Some("LedgerBot".into()), None, Some("LedgerBot".into())] };
+        let held = crate::txn::TxnHeld { writes: Some((3, 54)), writers: vec![Some("LedgerBot".into()), None, Some("LedgerBot".into())], inside: false, prepared: false };
         let row = transaction_ended(TxnEnding::RolledBack, "The server rolled back your open transaction.", &held);
         assert_eq!(row.kind, RowKind::Txn(TxnEnding::RolledBack));
         assert_eq!(row.sentence, "Its 3 writes (54 rows) are undone. LedgerBot’s writes in it were not committed.");
         assert!(!row.not_run, "the writes were sent, so none of this is Not run");
 
         // One write, one row: said in the singular, not "1 writes (1 rows)".
-        let one = crate::txn::TxnHeld { writes: Some((1, 1)), writers: Vec::new() };
+        let one = crate::txn::TxnHeld { writes: Some((1, 1)), writers: Vec::new(), inside: false, prepared: false };
         assert_eq!(transaction_ended(TxnEnding::RolledBackByYou, "Rolled back.", &one).sentence, "Its write (1 row) is undone.");
     }
 
@@ -904,7 +925,7 @@ mod tests {
     /// "nothing was lost" — the one thing Jnana does not know.
     #[test]
     fn an_uncounted_transaction_prints_no_number_at_all() {
-        let held = crate::txn::TxnHeld { writes: None, writers: vec![Some("LedgerBot".into())] };
+        let held = crate::txn::TxnHeld { writes: None, writers: vec![Some("LedgerBot".into())], inside: false, prepared: false };
         let row = transaction_ended(TxnEnding::RolledBack, "The server rolled back your open transaction.", &held);
         assert_eq!(
             row.sentence,
@@ -920,7 +941,7 @@ mod tests {
     /// opposite of what happened.
     #[test]
     fn a_commit_lists_nothing_as_undone_and_never_says_writes_were_not_committed() {
-        let held = crate::txn::TxnHeld { writes: Some((3, 54)), writers: vec![Some("LedgerBot".into())] };
+        let held = crate::txn::TxnHeld { writes: Some((3, 54)), writers: vec![Some("LedgerBot".into())], inside: false, prepared: false };
         let row = transaction_ended(TxnEnding::Committed, "Committed", &held);
         assert_eq!(row.sentence, "", "a commit has nothing to say past its title");
         assert!(!row.sentence.contains("not committed"), "and must never say the opposite of what it did");

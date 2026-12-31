@@ -74,6 +74,12 @@ pub(super) fn say_left(out: &mut Value, left: Left, all: &FileRun, had_txn: bool
             let number = ran.statement.map_or(1, |ix| ix + 1);
             let error = ran.error_text.as_deref().unwrap_or_default();
             match ran.body {
+                // A COMMIT stopped with its outcome unknown: never "cancelled".
+                "error" if jnana_db::commit_is_unknown(error) => {
+                    s["status"] = json!("unknown");
+                    s["message"] = json!(error);
+                    unknown.push(number);
+                }
                 "error" if ran.cancelled_here || cancelled(error) => {
                     s["status"] = json!("cancelled");
                     s["message"] = match ran.cancelled_here {

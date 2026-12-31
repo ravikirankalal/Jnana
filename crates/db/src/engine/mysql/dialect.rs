@@ -156,11 +156,21 @@ impl Dialect for MyDialect {
         message.starts_with("ERROR 1213 ")
     }
 
-    /// A COMMIT stopped midway (1317, KILL QUERY) or refused by group
-    /// replication (3100) is rolled back by the server. Any other failure
-    /// says nothing by itself: the server is asked, or the outcome is unknown.
+    /// A COMMIT refused by group replication (3100) is rolled back by the
+    /// server. Any other failure says nothing by itself: a COMMIT stopped
+    /// midway (1317, KILL QUERY) may have been saved all the same.
     fn failed_commit_rolled_back(&self, message: &str) -> bool {
-        message.starts_with("ERROR 1317 ") || message.starts_with("ERROR 3100 ")
+        message.starts_with("ERROR 3100 ")
+    }
+
+    /// An engine's error during COMMIT (1180), a lock wait that timed out
+    /// (1205), or a stop or time limit (1317, 3024, 1969): each can be the
+    /// implicit commit's own. A deadlock (1213) or a refusal (3100) mostly
+    /// comes after that commit (CREATE TABLE … SELECT), on Galera maybe not.
+    fn commit_unproven(&self, message: &str) -> bool {
+        ["ERROR 1180 ", "ERROR 1205 ", "ERROR 1213 ", "ERROR 1317 ", "ERROR 3024 ", "ERROR 3100 ", "ERROR 1969 "]
+            .iter()
+            .any(|code| message.starts_with(code))
     }
 
     /// `USE`, and `DROP DATABASE` / `DROP SCHEMA` (of the current one).

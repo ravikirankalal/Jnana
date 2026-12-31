@@ -15,6 +15,7 @@ use crate::{
     control::Canceller,
     Column, ConnectionProfile, Exec, Origin, ServerInfo, Tracer, ValueKind,
     returns_rows,
+    LastAnswer,
     stream::{Notice, Sink},
 };
 
@@ -34,6 +35,8 @@ pub struct PgSession {
     tracer: Tracer,
     /// How the server reads a statement's text, as it last reported.
     settings: parking_lot::Mutex<Option<ServerSettings>>,
+    /// What the server's answer to the last statement said besides its rows.
+    answer: parking_lot::Mutex<LastAnswer>,
 }
 
 /// The server's word on `standard_conforming_strings`.
@@ -244,7 +247,7 @@ impl PgSession {
         };
         tracer.record(Origin::Internal, &sql, started, status);
         let settings = parking_lot::Mutex::new(reported_settings(&session));
-        Ok((Self { session: Mutex::new(Some(session)), backend_pid, types, tracer: tracer.clone(), settings }, info))
+        Ok((Self { session: Mutex::new(Some(session)), backend_pid, types, tracer: tracer.clone(), settings, answer: Default::default() }, info))
     }
 
     /// The server process id, the control lane cancels (see `control`).
@@ -260,6 +263,11 @@ impl PgSession {
     /// (nothing stays behind on the server) with the values sent as text;
     /// without, as a simple-protocol query, exactly as typed.
     ///
+    /// What the server said with its answer to the last statement run here.
+    pub(crate) fn last_answer(&self) -> LastAnswer {
+        self.answer.lock().clone()
+    }
+
     /// What is known of how this session's server reads text.
     pub(crate) fn server_settings(&self) -> Option<ServerSettings> {
         *self.settings.lock()
@@ -273,7 +281,11 @@ impl PgSession {
         // Notices from before (a statement whose sink was not a user's) are
         // not this statement's.
         conn.take_notices();
+        conn.take_command_tags();
+        *self.answer.lock() = LastAnswer::default();
         let r = Self::execute_on(conn, stmt, binds, sink, early_stop, &self.types, &self.tracer).await;
+        let status = conn.server_transaction_status().await;
+        *self.answer.lock() = LastAnswer { status, tags: conn.take_command_tags() };
         *self.settings.lock() = reported_settings(conn);
         for n in conn.take_notices() {
             sink.push_notice(Notice {

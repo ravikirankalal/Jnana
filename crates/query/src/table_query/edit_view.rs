@@ -42,6 +42,7 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
             Some(n) if n > 1 => format!("Rolled back after {n} minutes without activity."),
             _ => "Rolled back: left open too long.".to_string(),
         },
+        StopCause::ConnectionLost if stop.end == Some(jnana_db::SessionEnd::Stop) => "Your Stop closed the connection, so the server rolls it back.".to_string(),
         StopCause::ConnectionLost => format!("{}, so the server rolls it back.", jnana_db::commit_cut_by(stop.end.as_ref())),
         StopCause::Deadlock => "The server ended a deadlock by rolling this back.".to_string(),
         StopCause::LockTimeout => "Rolled back: another session held the row for too long.".to_string(),

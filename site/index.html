@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jnana: a fast SQL client for PostgreSQL, MySQL and Oracle</title>
-<meta name="description" content="Jnana is a free, open source SQL client for PostgreSQL, MySQL, MariaDB and Oracle. Native, written in Rust, no drivers to install. It shows you every statement it sends.">
+<title>Jnana: an AI SQL client for PostgreSQL, MySQL and Oracle, over MCP</title>
+<meta name="description" content="Jnana is a free, open source AI SQL client. Claude Code or another agent works in it over MCP, next to you, and you see what it does. PostgreSQL, MySQL, MariaDB, Oracle.">
 <link rel="canonical" href="https://ravikirankalal.github.io/Jnana/">
 <script type="application/ld+json">
 {
@@ -20,12 +20,20 @@
       "@type": "SoftwareApplication",
       "name": "Jnana",
       "alternateName": ["Jnana SQL client", "Gnana SQL client"],
-      "description": "A free, open source SQL client for PostgreSQL, MySQL, MariaDB and Oracle, written in Rust.",
+      "description": "A free, open source AI SQL client and MCP database client for PostgreSQL, MySQL, MariaDB and Oracle. An agent such as Claude Code works in it over MCP, next to you, and you see what it does.",
       "url": "https://ravikirankalal.github.io/Jnana/",
       "image": "https://ravikirankalal.github.io/Jnana/brand/icon-512.png",
-      "screenshot": "https://ravikirankalal.github.io/Jnana/screenshots/hero-light.png",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS 11 or later (Apple Silicon)",
+      "softwareVersion": "{{RELEASE}}",
+      "fileSize": "{{DOWNLOAD_SIZE}}",
+      "featureList": [
+        "MCP server for PostgreSQL, MySQL, MariaDB and Oracle connections",
+        "Agents and people work in the same tabs",
+        "Writes by an agent wait for approval",
+        "Command palette",
+        "No database drivers to install"
+      ],
       "license": "https://www.apache.org/licenses/LICENSE-2.0",
       "downloadUrl": "https://github.com/ravikirankalal/Jnana/releases",
       "sameAs": "https://github.com/ravikirankalal/Jnana",
@@ -35,234 +43,343 @@
 }
 </script>
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F7F4">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#17191E">
-<meta property="og:title" content="Jnana">
-<meta property="og:description" content="A SQL client that shows you everything it does. PostgreSQL, MySQL / MariaDB, Oracle.">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ECECE7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161614">
+<meta property="og:title" content="Jnana: an AI SQL client for you and your agents">
+<meta property="og:description" content="Free and open source. PostgreSQL, MySQL, MariaDB and Oracle, over MCP.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://ravikirankalal.github.io/Jnana/">
-<meta property="og:image" content="https://ravikirankalal.github.io/Jnana/brand/social-preview-dark.png">
-<meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="brand/favicon.ico" sizes="32x32">
-<link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="brand/apple-touch-icon.png">
-<link rel="manifest" href="brand/site.webmanifest">
+<meta property="og:image" content="https://ravikirankalal.github.io/Jnana/brand/icon-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="icon" href="brand/icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="brand/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="brand/icon-256.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="fonts/Inter-Bold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
+<script src="page.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="top">
-  <nav class="wrap nav" aria-label="Main">
-    <a href="./" class="brand" aria-label="Jnana home">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="brand/jnana-lockup-horizontal-dark.svg">
-        <img src="brand/jnana-lockup-horizontal.svg" alt="Jnana" width="114" height="30">
-      </picture>
-    </a>
-    <div class="links">
-      <a href="#terminal">Terminal</a>
-      <a href="#history">History</a>
-      <a href="#edits">Edits</a>
-      <a href="#install">Install</a>
-      <a href="https://github.com/ravikirankalal/Jnana">GitHub</a>
-    </div>
-    <a class="btn primary" href="https://github.com/ravikirankalal/Jnana/releases/latest">Download</a>
+  <a href="./" class="brand">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="brand/jnana-lockup-horizontal-dark.svg">
+      <img src="brand/jnana-lockup-horizontal.svg" alt="Jnana" width="113" height="38">
+    </picture>
+  </a>
+  <nav class="links" aria-label="Main">
+    <a href="#agents">AI and MCP</a>
+    <a href="#developers">Developers</a>
+    <a href="#work">Daily work</a>
+    <a href="#open">Open source</a>
+    <a href="https://github.com/ravikirankalal/Jnana">GitHub</a>
   </nav>
+  <a class="btn small" href="download.html#start">Download</a>
+  <details class="menu">
+    <summary>Menu</summary>
+    <nav aria-label="Main, small screen">
+      <a href="#agents">AI and MCP</a>
+      <a href="#developers">Developers</a>
+      <a href="#work">Daily work</a>
+      <a href="#open">Open source</a>
+      <a href="https://github.com/ravikirankalal/Jnana">GitHub</a>
+    </nav>
+  </details>
 </header>
 
 <main id="main">
 
-  <section class="wrap hero">
-    <h1>A SQL client that shows you everything it does.</h1>
-    <div class="hero-side">
-      <p class="lede">For PostgreSQL, MySQL, MariaDB and Oracle. Written in Rust and drawn on the GPU, in one small binary with no client libraries to install. Every statement it sends is on the record, including its own.</p>
-      <div class="actions">
-        <a class="btn primary large" href="https://github.com/ravikirankalal/Jnana/releases/latest">Download for macOS</a>
-        <a class="btn large" href="#install">Other ways to install</a>
-      </div>
-      <p class="note">Alpha for Apple Silicon, macOS 11 or later. Free and open source under Apache-2.0.</p>
+<section class="hero">
+  <div class="rows" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="wrap">
+    <h1>An AI SQL client <span>for you and your agents</span></h1>
+    <p class="lede">Modern, lightweight, lightning fast. Claude Code, or another agent of yours, works on PostgreSQL, MySQL, MariaDB and Oracle in the same window as you.</p>
+    <div class="go">
+      <a class="btn large" href="download.html#start">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-4.5 5 5 5-5M5 20h14"/></svg>
+        <span id="get">Download for Mac</span>
+      </a>
+      <p>Free and open source. An alpha, {{DOWNLOAD_SIZE}}, for Macs with Apple Silicon.</p>
     </div>
-  </section>
-
-  <figure class="wrap shot-hero">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="screenshots/hero-dark.png">
-      <img class="shot" src="screenshots/hero-light.png" alt="Jnana on PostgreSQL: the schema tree, a query in the connection's scratch tab, and its results" width="2880" height="1800">
-    </picture>
-  </figure>
-
-  <!-- Each section opens with a real line from the session these screenshots come
-       from (its Activity log and terminal blocks): time, who sent it, the statement,
-       how long. The review line is the one statement that was not sent. -->
-
-  <section id="terminal" class="wrap chapter">
-    <p class="entry" aria-label="From the session log"><time>10:59:27</time><span class="who you">You</span><code>\d orders</code><span class="dur">232 ms</span></p>
-    <div class="lead">
-      <h2>A terminal that speaks your client’s language</h2>
-      <div class="body">
-        <p>Each connection can open terminal tabs that behave like psql, the mysql client or SQL*Plus: their meta-commands, terminators, prompts and output. <code>\d</code>, <code>\x</code> and <code>\timing</code> on PostgreSQL; <code>\G</code>, <code>use</code> and <code>source</code> on MySQL; <code>DESCRIBE</code>, <code>/</code> and <code>SET SERVEROUTPUT ON</code> on Oracle.</p>
-        <p>Run <code>.sql</code> files with <code>\i</code>, <code>source</code> or <code>@</code>, write output with <code>\o</code>, <code>tee</code> or <code>SPOOL</code>. The prompt shows the open transaction, and a terminal never starts a program: shell escapes are refused.</p>
+    <p class="own">You bring the agent. Jnana has no AI model or chat of its own, and sends nothing to one by itself.</p>
+    <figure class="stage">
+<!-- slot:hero 2400x1200 Jnana's window: the tables of a shop database on the left, a query in the middle with its rows under it, and a second tab where an agent works -->
+      <div class="window app" role="img" aria-label="A drawing of Jnana's window: the tables of a shop database on the left, a query in the middle with its rows under it, and a second tab where an agent works.">
+        <div class="bar">
+          <b class="lights"><i></i><i></i><i></i></b>
+          <span class="tab on"><em class="q"></em>Held orders</span>
+          <span class="tab"><em class="a"></em>HelperBot</span>
+          <span class="tab"><em class="t"></em>customers</span>
+        </div>
+        <div class="body">
+          <div class="side">
+            <p class="conn"><strong>Shop</strong><small>Staging</small></p>
+            <p class="head">Database</p>
+            <p>customers<small>3.2k</small></p>
+            <p>order_items<small>48k</small></p>
+            <p class="on">orders<small>12k</small></p>
+            <p>payments<small>11k</small></p>
+            <p>products<small>640</small></p>
+            <p>refunds<small>1.1k</small></p>
+          </div>
+          <div class="main">
+<pre class="sql"><i>1</i><b>select</b> o.id, c.name, o.status, o.total
+<i>2</i><b>from</b> orders o
+<i>3</i><b>join</b> customers c <b>on</b> c.id = o.customer_id
+<i>4</i><b>where</b> o.status = <u>'held'</u>
+<i>5</i><b>order by</b> o.total <b>desc</b>;</pre>
+            <div class="strip"><span>Activity</span><span class="on">Held orders</span></div>
+            <table>
+              <tr><th class="n"></th><th>id</th><th class="l">name</th><th class="l">status</th><th>total</th></tr>
+              <tr><td class="n">1</td><td>5418</td><td class="l">Chen Wei</td><td class="l">held</td><td>313.60</td></tr>
+              <tr class="on"><td class="n">2</td><td>5377</td><td class="l">Mia Ortiz</td><td class="l">held</td><td>230.00</td></tr>
+              <tr><td class="n">3</td><td>5402</td><td class="l">Omar Haddad</td><td class="l">held</td><td>115.00</td></tr>
+            </table>
+            <p class="count">3 rows</p>
+          </div>
+        </div>
       </div>
-    </div>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="screenshots/terminal-dark.png">
-      <img class="shot" src="screenshots/terminal-light.png" alt="A PostgreSQL terminal tab: \d orders, an UPDATE inside a transaction, a grouped SELECT, and a prompt showing txn 1" loading="lazy" width="2880" height="1800">
-    </picture>
-  </section>
+      <figcaption>Drawn after the app, with made-up data.</figcaption>
+<!-- end slot -->
+    </figure>
+  </div>
+</section>
 
-  <section id="history" class="wrap chapter">
-    <p class="entry" aria-label="From the session log"><time>10:59:49</time><span class="who you">You</span><code>SELECT status, count(*) AS orders, sum(total) AS revenue FROM orders GROUP BY status</code><span class="dur">27.2 ms</span></p>
-    <div class="lead">
-      <h2>Every run remembered, with what it returned</h2>
-      <div class="body">
-        <p>Run a query again and it joins the same history, whether it ran from a file, the scratch tab, a terminal or the palette. Small read results are kept, deduplicated and compressed, so you can open any past run and see exactly what came back.</p>
-        <p>Compare two runs and Jnana lines the rows up, counts what was added, removed and changed, and shows each changed value next to what it was. The history tab is read-only: it only shows the past.</p>
-      </div>
-    </div>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="screenshots/history-compare-dark.png">
-      <img class="shot" src="screenshots/history-compare-light.png" alt="Result history: four runs of one query on a timeline, two of them compared, with changed counts shown next to their earlier values" loading="lazy" width="2880" height="1800">
-    </picture>
-  </section>
-
-  <section id="edits" class="wrap chapter">
-    <p class="entry" aria-label="From the session log"><time>pending</time><span class="who you">You</span><code>UPDATE public.customers SET full_name = $1 WHERE id = $2</code><span class="dur">not committed until Commit</span></p>
-    <div class="lead">
-      <h2>Edit the grid, then Commit or Roll back</h2>
-      <div class="body">
-        <p>Change cells, add or delete rows: each change runs at once, in one transaction, with every value sent as a bind variable: <code>$1</code>, <code>?</code> or <code>:1</code>, as the engine expects.</p>
-        <p>Nothing is committed until you press Commit; Roll back puts the rows back. If any change fails, the whole transaction rolls back and what you typed is kept. Every statement is in Activity.</p>
-      </div>
-    </div>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="screenshots/review-dark.png">
-      <img class="shot" src="screenshots/review-light.png" alt="Review changes: two UPDATEs with bind variables, their values listed underneath, between BEGIN and COMMIT" loading="lazy" width="2880" height="1800">
-    </picture>
-  </section>
-
-  <section id="activity" class="wrap chapter">
-    <p class="entry" aria-label="From the session log"><time>11:02:04</time><span class="who jnana">Jnana</span><code>SELECT @@session.sql_mode</code><span class="dur">0.42 ms</span></p>
-    <div class="lead">
-      <h2>Nothing reaches your database unseen</h2>
-      <div class="body">
-        <p>The Activity log (⌘J) records every statement sent to the server, with its connection, session, duration and outcome. Statements you ran are marked You; the ones Jnana sends for itself, to read the catalog, set up a session or collect <code>DBMS_OUTPUT</code>, are marked Jnana.</p>
-        <p>Server errors appear verbatim, with their SQLSTATE or ORA code. When a row limit cuts a result short, Jnana says so.</p>
+<section id="agents" class="screen">
+  <div class="wrap feature">
+    <div class="words">
+      <h2>Work side by side with your agent</h2>
+      <p>Jnana is an MCP SQL client: an agent connects to it and works in the same terminals, query tabs and tables as you. You can stop it at any moment.</p>
+      <h3>Transparent agency</h3>
+      <p>Each step shows where it happens, with the SQL that was sent, who sent it and why. Nothing runs behind your back.</p>
+      <div class="connect">
+        <h3>Connect Claude Code</h3>
+        <ol>
+          <li>In Jnana’s Preferences, under Agents, turn on Let agents connect.</li>
+          <li>Run this once in the Terminal:
+            <span class="command"><code id="mcp" tabindex="0">claude mcp add jnana -- /Applications/Jnana.app/Contents/MacOS/jnana --mcp</code><button type="button" data-copy="mcp" hidden>Copy</button></span></li>
+          <li>Jnana asks whether to let the agent in. Allow it.</li>
+        </ol>
+        <p>Other MCP clients start the same program. The <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/AGENTS.md">guide for agents</a> has the rest.</p>
       </div>
     </div>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="screenshots/activity-dark.png">
-      <img class="shot" src="screenshots/activity-light.png" alt="The Activity log: your queries and Jnana's own connection and catalog statements on MariaDB and Oracle, with session ids and durations" loading="lazy" width="2880" height="1800">
-    </picture>
-  </section>
+    <figure>
+<!-- slot:together 1440x1280 One terminal tab used by a person and an agent in turn: each block has who ran it, the agent's reason, the SQL and what came back -->
+      <div class="window talk" role="img" aria-label="A drawing of one terminal tab that a person and an agent use in turn. You count the held orders. HelperBot, with the reason “Find out why they are held”, reads their payments. You look at one order.">
+        <div class="turn">
+          <p><strong>You</strong><span>10:42:07</span></p>
+<pre><b>select</b> count(*) <b>from</b> orders <b>where</b> status = <u>'held'</u>;</pre>
+          <p class="back">3</p>
+        </div>
+        <div class="turn bot">
+          <p><strong><em class="a"></em>HelperBot</strong><span>10:42:31</span></p>
+          <p class="why">Find out why they are held</p>
+<pre><b>select</b> o.id, p.state, p.paid_at
+<b>from</b> orders o
+<b>left join</b> payments p <b>on</b> p.order_id = o.id
+<b>where</b> o.status = <u>'held'</u>;</pre>
+          <table>
+            <tr><th>id</th><th class="l">state</th><th class="l">paid_at</th></tr>
+            <tr><td>5377</td><td class="l">waiting</td><td class="l nil">NULL</td></tr>
+            <tr class="on"><td>5418</td><td class="l">paid</td><td class="l">2026-12-29 09:14</td></tr>
+            <tr><td>5402</td><td class="l">waiting</td><td class="l nil">NULL</td></tr>
+          </table>
+        </div>
+        <div class="turn">
+          <p><strong>You</strong><span>10:43:15</span></p>
+<pre><b>select</b> * <b>from</b> orders <b>where</b> id = <u>5418</u>;</pre>
+        </div>
+      </div>
+      <figcaption>Drawn after the app, with made-up data.</figcaption>
+<!-- end slot -->
+    </figure>
+  </div>
+</section>
 
-  <section class="wrap chapter">
-    <p class="entry" aria-label="From the session log"><time>11:02:28</time><span class="who you">You</span><code>EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT c.country, count(*) …</code><span class="dur">119 ms</span></p>
-    <div class="pair">
+<section class="screen band">
+  <div class="wrap feature flip">
+    <div class="words">
+      <h2>Fast in code mode, safe with your data</h2>
+      <p>In code mode the agent writes one short script and Jnana runs it, instead of asking for each step in turn. Many steps then cost one round trip, and only the answer goes back to the model.</p>
+      <ul class="ticks">
+        <li>Each step is still shown, and follows the same rules.</li>
+        <li>Reads run at once. Each write waits for your Allow, on Production too, unless you let that agent always write.</li>
+        <li>On a read-only connection, writes are refused.</li>
+        <li>An agent never sees a password. It can’t trust a new server or enter a code for you.</li>
+        <li>Agents are off until you turn them on.</li>
+      </ul>
+      <p class="fine">What an agent reads goes to its own model. You choose which agent you let in.</p>
+    </div>
+    <figure>
+<!-- slot:codemode 1440x1280 An agent's code run: its steps, two done, and the third waiting on the card that asks to allow a write -->
+      <div class="window steps" role="img" aria-label="A drawing of an agent's code run. Two steps have read orders and payments. The third waits: HelperBot wants to write in Shop, with the UPDATE statement, the reason, and the buttons Deny and Allow.">
+        <div class="run"><strong><em class="a"></em>HelperBot</strong><span>Running code</span><small>Stop code run</small></div>
+        <div class="step"><p>Read the held orders<small>3 rows</small></p><pre><b>select</b> id <b>from</b> orders <b>where</b> status = <u>'held'</u></pre></div>
+        <div class="step"><p>Read their payments<small>3 rows</small></p><pre><b>select</b> order_id, state <b>from</b> payments <b>where</b> …</pre></div>
+        <div class="ask">
+          <p><mark>Write</mark><strong>HelperBot wants to write in Shop</strong></p>
+<pre><b>update</b> orders <b>set</b> status = <u>'paid'</u> <b>where</b> id = <u>5418</u>;</pre>
+          <p class="why">Its payment arrived yesterday.</p>
+          <p class="answers"><span>Deny</span><span class="yes">Allow</span></p>
+        </div>
+      </div>
+      <figcaption>Drawn after the app, with made-up data.</figcaption>
+<!-- end slot -->
+    </figure>
+  </div>
+</section>
+
+<section id="developers" class="screen">
+  <div class="wrap">
+    <div class="feature wide">
+      <div class="words">
+        <h2>Built for developers</h2>
+        <p>Press <kbd>⌘K</kbd> and type a few letters. The palette searches your tables, tabs, files, connections and past queries, and runs Jnana’s commands. Your hands stay on the keyboard.</p>
+        <p>It is where you open a table, switch the database, run the statement at the cursor or format it.</p>
+      </div>
       <figure>
-        <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/plan-dark.png"><img class="shot" src="screenshots/plan-light.png" alt="A PostgreSQL plan as a tree, with estimated and actual rows, cost and time for each step" loading="lazy" width="2304" height="1440"></picture>
-        <figcaption><h3>Plans you can read</h3><p>A tree with estimated against actual rows, cost and time, or the server’s raw output. PostgreSQL <code>EXPLAIN ANALYZE</code>, MySQL <code>EXPLAIN ANALYZE</code>, MariaDB <code>ANALYZE FORMAT=JSON</code> and Oracle <code>PLAN_TABLE</code>.</p></figcaption>
-      </figure>
-      <figure>
-        <img class="shot" src="screenshots/palette-dark.png" alt="The command palette in its Tables scope, with a preview of the customers table's columns" loading="lazy" width="1941" height="1212">
-        <figcaption><h3>Everything from the keyboard</h3><p>The palette (⌘K) finds tables, tabs, files, actions and recent queries, with a preview beside each. Prefixes narrow the search: <code>#</code> for tables, <code>!</code> for recent queries, <code>&gt;</code> for actions.</p></figcaption>
+<!-- slot:palette 1600x1000 The palette open with the letters "ord" typed: tables, a query and a file that match, and the columns of the first table beside them -->
+        <div class="window palette" role="img" aria-label="A drawing of the palette with “ord” typed. It lists the tables orders and order_items, a query named Held orders, and the file orders_by_month.sql.">
+          <p class="field">ord<i></i></p>
+          <p class="head">Tables</p>
+          <p class="hit"><em class="t"></em><span><b>ord</b>ers</span><small>Shop</small></p>
+          <p><em class="t"></em><span><b>ord</b>er_items</span><small>Shop</small></p>
+          <p class="head">Queries</p>
+          <p><em class="q"></em><span>Held <b>ord</b>ers</span><small>Shop</small></p>
+          <p class="head">Files</p>
+          <p><em class="q"></em><span><b>ord</b>ers_by_month.sql</span><small>reports</small></p>
+        </div>
+        <figcaption>Drawn after the app, with made-up data.</figcaption>
+<!-- end slot -->
       </figure>
     </div>
-  </section>
-
-  <section class="wrap chapter">
-    <p class="entry" aria-label="From the session log"><time>11:01:51</time><span class="who you">You</span><code>DESCRIBE customers</code><span class="dur">345 ms</span></p>
-    <div class="lead">
-      <h2>Three engines, no drivers to install</h2>
-      <div class="body">
-        <p>Pure-Rust drivers for PostgreSQL, MySQL, MariaDB and Oracle; Oracle works without Instant Client. Paste a URL, a JDBC string, a <code>psql</code> or <code>mysql</code> command line or an Oracle descriptor and Jnana fills in the form. It finds local databases, including Docker containers, reads <code>tnsnames.ora</code>, tunnels over SSH and verifies TLS. Passwords stay in the system keychain.</p>
+    <div class="trio">
+      <div>
+        <h3>Lightweight</h3>
+        <p>A {{DOWNLOAD_SIZE}} download, {{INSTALLED_SIZE}} once installed. One native app, with no browser inside.</p>
+      </div>
+      <div>
+        <h3>No drivers to install</h3>
+        <p>PostgreSQL, MySQL, MariaDB and Oracle work as they are. Oracle needs no Instant Client.</p>
+      </div>
+      <div>
+        <h3>Lightning fast</h3>
+        <p>It is written in Rust. Rows show up while the rest still arrive, and the window stays usable.</p>
       </div>
     </div>
-    <div class="pair">
-      <figure><img class="shot" src="screenshots/maria-light.png" alt="Jnana on MariaDB: a Staging connection, a grouped query and its results" loading="lazy" width="2880" height="1800"><figcaption><h3>MySQL and MariaDB</h3></figcaption></figure>
-      <figure><img class="shot" src="screenshots/oracle-term-dark.png" alt="A SQL*Plus-style terminal on Oracle Database 23ai: DESCRIBE, a grouped query and SPOOL" loading="lazy" width="2880" height="1800"><figcaption><h3>Oracle, without Instant Client</h3></figcaption></figure>
-    </div>
-  </section>
+  </div>
+</section>
 
-  <section class="band">
-    <div class="wrap guards-wrap">
-      <h2>Careful with production</h2>
-      <dl class="guards">
-        <div><dt>Environment tags</dt><dd>Production, Staging, Development or Local, on every connection tab.</dd></div>
-        <div><dt>Confirm commits</dt><dd>Writes wait in an open transaction until you Commit or Roll back, with a countdown that rolls back after 5 minutes.</dd></div>
-        <div><dt>A session per tab</dt><dd>Each query tab can get its own session, so a transaction in one tab never leaks into another. Terminals always have their own.</dd></div>
-        <div><dt>Read-only connections</dt><dd>Enforced by the server on PostgreSQL and MySQL, as well as by Jnana’s own check.</dd></div>
-        <div><dt>A second look</dt><dd>Before <code>UPDATE</code> or <code>DELETE</code> without <code>WHERE</code>, DDL that commits implicitly, and <code>EXPLAIN ANALYZE</code> of a write.</dd></div>
-        <div><dt>Honest recovery</dt><dd>If a connection drops: “Your last statement did not run”, or “Outcome unknown” when it can’t know. It never retries by itself.</dd></div>
+<section id="work" class="screen band">
+  <div class="wrap feature">
+    <div class="words">
+      <h2>For the work of every day</h2>
+      <dl class="points">
+        <div>
+          <dt>An editor that knows your database</dt>
+          <dd>SQL is coloured as you type. Completion offers tables, columns and the condition of a join, and the next words from queries you ran before.</dd>
+        </div>
+        <div>
+          <dt>Scripts that save themselves</dt>
+          <dd>They are plain .sql files in folders you choose, saved as you type.</dd>
+        </div>
+        <div>
+          <dt>Activity for you and your agents</dt>
+          <dd>What ran, who ran it, how long it took, and the server’s own words when it failed. An agent’s steps have a panel of their own.</dd>
+        </div>
+        <div>
+          <dt>Earlier results</dt>
+          <dd>While a tab is open, you can open the first rows of its earlier runs again. The queries themselves stay in the palette.</dd>
+        </div>
       </dl>
     </div>
-  </section>
-
-  <section id="install" class="wrap install">
-    <div class="stack">
-      <h2>Install on macOS</h2>
-      <p class="muted">Paste this into Terminal. It installs Jnana.app in Applications from the latest release, checks it against the published SHA-256, and opens it. Run it again to update.</p>
-      <div class="code">
-        <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash</code>
-        <button type="button" class="copy" data-copy="install-cmd">Copy</button>
+    <figure>
+<!-- slot:editor 1440x1280 A query tab: coloured SQL with the completion list open, and Activity under it with runs by the user and by an agent, one of them with its rows -->
+      <div class="window desk" role="img" aria-label="A drawing of a query tab. In the coloured SQL the completion list offers the join condition and two columns. Under it, Activity lists a run by HelperBot, one of yours that failed with the server's words, and one of yours with its rows.">
+<pre class="sql"><i>1</i><b>select</b> c.name, count(*) <b>as</b> orders
+<i>2</i><b>from</b> customers c
+<i>3</i><b>join</b> orders o <b>on</b> o.cus<s></s></pre>
+        <div class="offer">
+          <p class="on">o.customer_id = c.id<small>join</small></p>
+          <p>customer_id<small>bigint</small></p>
+          <p>customer_note<small>text</small></p>
+        </div>
+        <div class="strip"><span class="on">Activity</span><span>Held orders</span></div>
+        <div class="turn bot">
+          <p><strong><em class="a"></em>HelperBot</strong><span>10:42:31</span></p>
+<pre><b>select</b> id, state <b>from</b> payments <b>where</b> …</pre>
+        </div>
+        <div class="turn">
+          <p><strong>You</strong><span>10:44:02</span></p>
+<pre><b>select</b> totl <b>from</b> orders;</pre>
+          <p class="error">ERROR: column "totl" does not exist</p>
+        </div>
+        <div class="turn">
+          <p><strong>You</strong><span>10:44:20</span></p>
+<pre><b>select</b> total <b>from</b> orders <b>limit</b> <u>200</u>;</pre>
+          <p class="back">200 rows<small>Open</small></p>
+        </div>
       </div>
-      <p class="small muted">Or <a href="https://github.com/ravikirankalal/Jnana/releases/latest">download the .zip</a>. Jnana isn’t notarized yet, so the first time, right-click Jnana.app and choose Open.</p>
-    </div>
-    <div class="stack">
-      <h3>Linux, Windows and Intel Macs</h3>
-      <p class="muted">No release builds yet. Build it from source with Rust:</p>
-      <pre class="code block">git clone https://github.com/ravikirankalal/Jnana
-cd Jnana
-cargo run --release</pre>
-      <a class="small strong" href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DEVELOPING.md">Developer guide: platform libraries, tests and code layout</a>
-    </div>
-  </section>
-
-  <section id="compare" class="wrap compare">
-    <h2>How it compares</h2>
-    <div class="table">
-      <table>
-        <thead><tr><th scope="col"><span class="sr">Aspect</span></th><th scope="col" class="us">Jnana</th><th scope="col">DBeaver Community</th><th scope="col">DataGrip</th><th scope="col">TablePlus</th><th scope="col">pgAdmin</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Built with</th><td class="us">Rust, GPU-rendered</td><td>Java (Eclipse)</td><td>Java (IntelliJ)</td><td>Native (Swift / C#)</td><td>Python, web UI</td></tr>
-          <tr><th scope="row">License</th><td class="us">Apache-2.0</td><td>Apache-2.0</td><td>Proprietary</td><td>Proprietary</td><td>PostgreSQL</td></tr>
-          <tr><th scope="row">Price</th><td class="us">Free</td><td>Free</td><td>Free for non-commercial use, otherwise paid</td><td>Free tier limited to 2 tabs, otherwise paid</td><td>Free</td></tr>
-          <tr><th scope="row">PostgreSQL, MySQL and Oracle</th><td class="us">Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>PostgreSQL only</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="muted small measure">DBeaver and DataGrip support many more databases and do far more. Jnana covers three engines and aims to be quick, transparent and safe with them.</p>
-  </section>
+      <figcaption>Drawn after the app, with made-up data.</figcaption>
+<!-- end slot -->
+    </figure>
+  </div>
+</section>
 
 </main>
 
-<footer class="foot">
-  <div class="wrap foot-row">
-    <span>Jnana (<span lang="hi">ज्ञान</span>, “knowledge”), also written Gnana. Apache-2.0.</span>
-    <span class="grow"></span>
-    <a href="https://github.com/ravikirankalal/Jnana">GitHub</a>
-    <a href="https://github.com/ravikirankalal/Jnana/releases">Releases</a>
-    <a href="https://github.com/ravikirankalal/Jnana/issues">Report an issue</a>
-    <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DEVELOPING.md">Developer guide</a>
+<footer>
+  <div class="wrap">
+    <div id="open" class="source">
+      <h2>Open source, with every feature</h2>
+      <p>Jnana is free under the Apache 2.0 licence. There is no paid version, no account and no tracking. It checks GitHub for updates, which you can turn off, and sends a crash report only if you agree.</p>
+      <a href="https://github.com/ravikirankalal/Jnana">Read the source on GitHub</a>
+    </div>
+    <ul class="limits">
+      <li><strong>It is an alpha.</strong> Expect rough edges. Each release says what doesn’t work yet.</li>
+      <li><strong>Apple Silicon only,</strong> with macOS 11 or newer. There is no version for Intel Macs, Windows or Linux.</li>
+      <li><strong>Apple hasn’t checked it.</strong> macOS blocks the first start until you allow it.</li>
+    </ul>
+<!-- sponsors -->
+    <div class="name">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="brand/jnana-lockup-horizontal-dark.svg">
+        <img src="brand/jnana-lockup-horizontal.svg" alt="Jnana" width="310" height="104" loading="lazy">
+      </picture>
+      <p>The name is Sanskrit, <span lang="sa">ज्ञान</span>, and means knowledge. It is also written Gnana.</p>
+    </div>
+    <nav aria-label="Footer">
+      <div>
+        <h3>On this page</h3>
+        <a href="#agents">AI and MCP</a>
+        <a href="#developers">Developers</a>
+        <a href="#work">Daily work</a>
+        <a href="download.html#start">Download</a>
+      </div>
+      <div>
+        <h3>On GitHub</h3>
+        <a href="https://github.com/ravikirankalal/Jnana">Source</a>
+        <a href="https://github.com/ravikirankalal/Jnana/releases">Releases</a>
+        <a href="https://github.com/ravikirankalal/Jnana/issues">Report a problem</a>
+        <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/AGENTS.md">Guide for agents</a>
+        <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DEVELOPING.md">Developer guide</a>
+      </div>
+      <div>
+        <h3>Databases</h3>
+        <p>PostgreSQL</p>
+        <p>MySQL</p>
+        <p>MariaDB</p>
+        <p>Oracle</p>
+      </div>
+    </nav>
+    <div class="last">
+      <p>For you, Jnana is a SQL client and database viewer. For Claude Code and other agents, it is an MCP server for PostgreSQL, MySQL, MariaDB and Oracle. Together that makes an MCP database client that both of you can see into.</p>
+      <p>This page has no trackers and loads nothing from elsewhere.</p>
+    </div>
   </div>
 </footer>
 
-<script>
-{
-  // Copy buttons: copy the text of the element they name, and say so.
-  for (const button of document.querySelectorAll('button[data-copy]')) {
-    button.addEventListener('click', async () => {
-      const text = document.getElementById(button.dataset.copy)?.textContent ?? '';
-      try {
-        await navigator.clipboard.writeText(text);
-        button.textContent = 'Copied';
-      } catch {
-        button.textContent = 'Select and copy';
-      }
-      setTimeout(() => { button.textContent = 'Copy'; }, 2000);
-    });
-  }
-}
-</script>
 </body>
 </html>

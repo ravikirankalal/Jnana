@@ -8,7 +8,7 @@ version). It only reads; it needs `gh` and `jq`.
 | Place | What it fetches | Counted |
 |---|---|---|
 | README badges and "Download manually" | releases page, then a zip | zip |
-| Product page "Download" buttons | `/releases/latest`, which redirects to the releases list because every release is a pre-release | zip |
+| Product page "Download" buttons | its `download.html`, which starts the zip named in `site/site.env` | zip |
 | Install command (README, product page, release notes) | zip and `.zip.sha256` | both |
 | In-app updater (from alpha.18) | `.update`, `.update.sig`, zip (no `.sha256`) | all three |
 | Build from source | a clone | clones only |

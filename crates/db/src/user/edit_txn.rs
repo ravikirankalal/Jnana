@@ -97,6 +97,9 @@ pub(super) struct EditState {
     ran: Vec<(Option<u32>, sql::EditPlan)>,
     /// What an undo rolled back, each of which may run once more.
     undone: Vec<sql::EditPlan>,
+    /// The last edit transaction begun, and the epoch it began in: kept past
+    /// its end, to say why its session was lost.
+    began: Option<(TxnId, Epoch)>,
 }
 
 const FOREIGN_TXN: &str = "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own.";
@@ -195,7 +198,11 @@ impl UserSession {
                     } else {
                         self.actor.apply(session::Input::BeginImplicit);
                     }
-                    self.snapshot().txn.map(|t| t.id).ok_or_else(|| self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, SESSION_LOST)))
+                    let opened = self.snapshot().txn.map(|t| (t.id, t.epoch));
+                    if opened.is_some() {
+                        self.edits.lock().began = opened;
+                    }
+                    opened.map(|(id, _)| id).ok_or_else(|| self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, SESSION_LOST)))
                 })
                 .await
         };
@@ -321,12 +328,17 @@ impl UserSession {
                 self.undo_all(txn).await;
                 return Err(EditFailure::new(EditFailureKind::Refused, "A statement in the transaction had failed, so it was rolled back."));
             }
-            let waited = self.answered().await;
+            let waited = self.answered_to_commit().await;
             if waited == Waited::Stopped {
                 return Err(EditFailure::new(EditFailureKind::NotRun, STOPPED));
             }
             if waited == Waited::Gone || self.closing.load(Ordering::SeqCst) {
-                return Err(EditFailure::new(EditFailureKind::NotRun, outstanding::gone_unsent(&self.profile().display_name())));
+                // Gone has its Activity line already.
+                let why = match waited {
+                    Waited::Ready => self.commit_not_sent(),
+                    _ => outstanding::gone_unsent(&self.profile().display_name()),
+                };
+                return Err(EditFailure::new(EditFailureKind::NotRun, why));
             }
             match self.ask_to_end(txn, session::TxnEnd::Commit) {
                 Ok(()) => {}
@@ -369,6 +381,11 @@ impl UserSession {
     /// (or the next one asked for) rolls everything back and fails as
     /// [`EditFailureKind::Stopped`].
     pub async fn stop_edits(&self, txn: TxnId) -> Result<(), CancelError> {
+        self.stop_edits_by(txn, crate::CancelledBy::User).await
+    }
+
+    /// [`UserSession::stop_edits`], asked for by `by`.
+    pub async fn stop_edits_by(&self, txn: TxnId, by: crate::CancelledBy) -> Result<(), CancelError> {
         let running = {
             let mut edits = self.edits.lock();
             edits.stopped = Some(txn);
@@ -377,7 +394,7 @@ impl UserSession {
         // Only the edit's own statement: cancelling a read in the same
         // transaction would abort it on PostgreSQL.
         match running {
-            true => self.stop().await,
+            true => self.stop_by(by).await,
             false => Ok(()),
         }
     }
@@ -509,10 +526,31 @@ impl UserSession {
         }
     }
 
+    /// Why the session that edit transaction `txn` ran in was lost, still
+    /// known after a reconnect has replaced it.
+    pub fn edit_end(&self, txn: TxnId) -> Option<session::SessionEnd> {
+        let began = self.edits.lock().began.filter(|(id, _)| *id == txn);
+        match began {
+            Some((_, epoch)) => self.end_of(epoch),
+            None => self.snapshot().ended,
+        }
+    }
+
+    /// Why the server session of `epoch` was lost: as the statement that
+    /// found it so kept it, else as the session says while that epoch is
+    /// still its own (the loss noticed by no statement).
+    fn end_of(&self, epoch: Epoch) -> Option<session::SessionEnd> {
+        self.last_end(epoch).or_else(|| {
+            let now = self.snapshot();
+            (now.epoch == epoch).then_some(now.ended).flatten()
+        })
+    }
+
     /// `failure`, with why the session ended when its end is what it tells.
     fn told_end(&self, mut failure: EditFailure) -> EditFailure {
         if matches!(failure.kind, EditFailureKind::ConnectionLost | EditFailureKind::CommitUnknown) {
-            failure.end = self.snapshot().ended;
+            let began = self.edits.lock().began;
+            failure.end = self.snapshot().ended.or_else(|| began.and_then(|(_, epoch)| self.end_of(epoch)));
         }
         failure
     }

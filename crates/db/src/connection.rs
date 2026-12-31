@@ -122,9 +122,10 @@ impl Shared {
         target: &control::Target,
         tracer: &Tracer,
         still: &(dyn Fn() -> bool + Send + Sync),
+        sending: &tokio::sync::RwLock<()>,
     ) -> Result<(), control::CancelError> {
         let to = self.lane_target();
-        let r = self.control.cancel(target, &to, tracer, still).await;
+        let r = self.control.cancel(target, &to, tracer, still, sending).await;
         let path = self.control.path();
         let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.pool_limit() };
         self.set_capabilities(caps);
@@ -149,7 +150,8 @@ impl Shared {
     /// An early-stopped fetch's cancel (errors are logged by the lane).
     pub(crate) async fn cancel_target(&self, target: &control::Target, tracer: &Tracer) {
         // Awaited inside the fetch it stops: that statement is still the one.
-        let _ = self.cancel_with(target, tracer, &|| true).await;
+        // Sent while its statement is still being answered: nothing waits.
+        let _ = self.cancel_with(target, tracer, &|| true, &tokio::sync::RwLock::new(())).await;
     }
 
     /// Records a user statement's run in History (queued; written in the
@@ -549,6 +551,8 @@ pub struct Connection {
     pub profile: ConnectionProfile,
     /// S1's server details at connect.
     pub info: ServerInfo,
+    /// See [`Connection::signin_literal_style`].
+    signin: (crate::LiteralStyle, Option<crate::sql::ServerSettings>),
     pub tracer: Tracer,
     pub(crate) shared: Arc<Shared>,
     pub(crate) sessions: parking_lot::RwLock<Vec<Arc<UserSession>>>,
@@ -730,8 +734,12 @@ impl Connection {
         };
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
+        // As the server gave them at sign-in, before any statement of the
+        // user's: what a tab with no session of its own goes by.
+        let signin = (s1.literal_style(), s1.server_settings());
         let conn = Arc::new(Self {
             profile,
+            signin,
             info,
             tracer,
             shared,
@@ -813,6 +821,18 @@ impl Connection {
 
     pub fn engine(&self) -> Engine {
         self.profile.engine
+    }
+
+    /// How the server read literals at sign-in (MySQL: its SQL mode), for
+    /// SQL written where no session of its own is known yet: never taken from
+    /// a session in use, whose settings are its tab's.
+    pub fn signin_literal_style(&self) -> crate::LiteralStyle {
+        self.signin.0
+    }
+
+    /// How the server read text at sign-in, where it says.
+    pub fn signin_server_settings(&self) -> Option<crate::sql::ServerSettings> {
+        self.signin.1
     }
 
     /// What the connection can do (cancel path, session limit).

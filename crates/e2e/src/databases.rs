@@ -3,6 +3,7 @@
 //!
 //! Not here: what SQL each engine takes (`dialect.rs`).
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use jnana_db::{ActivityLog, Connection, ConnectionProfile, Engine, Gated, Outcome, RunRequest, SessionId};
@@ -69,7 +70,15 @@ pub fn parse(spec: &str) -> anyhow::Result<Database> {
 pub struct Side<'a> {
     runtime: &'a Runtime,
     engine: Engine,
-    connection: Arc<Connection>,
+    profile: ConnectionProfile,
+    /// Opened again when its session has been given up, idle too long.
+    connection: RefCell<Arc<Connection>>,
+}
+
+fn connect(runtime: &Runtime, profile: ConnectionProfile) -> anyhow::Result<Arc<Connection>> {
+    Ok(runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), Connection::open(profile, ActivityLog::default())).await
+    })??)
 }
 
 impl<'a> Side<'a> {
@@ -81,10 +90,8 @@ impl<'a> Side<'a> {
         profile.database = db.database.clone();
         profile.user = db.user.clone();
         profile.password = db.password.clone();
-        let connection = runtime.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(30), Connection::open(profile, ActivityLog::default())).await
-        })??;
-        Ok(Self { runtime, engine: db.engine, connection })
+        let connection = RefCell::new(connect(runtime, profile.clone())?);
+        Ok(Self { runtime, engine: db.engine, profile, connection })
     }
 
     /// The first value of the first row `sql` answers with.
@@ -101,7 +108,16 @@ impl<'a> Side<'a> {
     }
 
     fn one(&self, sql: &str) -> anyhow::Result<Option<String>> {
-        let session = self.connection.session(SessionId::FIRST).ok_or_else(|| anyhow::anyhow!("no session"))?;
+        let held = self.connection.borrow().session(SessionId::FIRST);
+        let session = match held {
+            Some(session) => session,
+            None => {
+                let connection = connect(self.runtime, self.profile.clone())?;
+                let session = connection.session(SessionId::FIRST);
+                *self.connection.borrow_mut() = connection;
+                session.ok_or_else(|| anyhow::anyhow!("no session"))?
+            }
+        };
         let run = |request: RunRequest| {
             self.runtime.block_on(async {
                 let (handle, done) = session.start_script(sql, 10, request);

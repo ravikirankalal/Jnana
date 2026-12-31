@@ -58,7 +58,9 @@ These tools tell a terminal's link as it is, the same way the app does (AGENTS.m
 - `agent_connected`: whether that agent is connected.
 - `rolled_back` (`terminal_read` and `terminal_send`): the terminal's own line about a transaction that was rolled back under it, such as with a lost session; null when it shows none.
 
-While an SSH question's card is up, `press`, `click`, `type_text`, `dispatch_action` and `menu_pick` are refused: only the person answers it. `jnana-e2e --group ssh` checks this and what is around it against an SSH server of its own.
+While an SSH question's card is up, `press`, `click`, `type_text`, `dispatch_action` and `menu_pick` are refused: only the person answers it. `jnana-e2e --group ssh` checks this and what is around it against an SSH server of its own; its `ssh-long-silence` keeps three open changes through 100 s of a silent server.
+
+`jnana-e2e --group hangs` (with `--freeze` and `--wake`) does each thing while the database server is frozen; its `hang-silence` keeps three open changes through 100 s of it.
 
 `agent_status` comes with `terminal_read` and on each connection in `app_state`'s `open[]`. It is the Agent page header as drawn: `title`, `tone` (`working`, `active`, `waiting`, `idle` or `left`; null when none), `ring` and `chip` (the strip's chip text, or null). A lost connection reads tone `idle`, chip "Not connected" and title "{agent} · not connected"; a dropped agent reads tone `left` and chip "Dropped · can resume until …".
 

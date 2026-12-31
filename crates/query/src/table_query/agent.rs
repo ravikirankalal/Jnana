@@ -836,6 +836,22 @@ impl ResultsControls {
     /// whole transaction rolled back when it holds only the agent's changes.
     /// False when it runs beside the user's changes, which Stop would cost.
     pub fn agent_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
+        // Its registered name, read before the stop takes its changes.
+        let name = self
+            .edits
+            .journal
+            .actions()
+            .iter()
+            .filter_map(|a| a.by.as_ref())
+            .find(|by| by.session == session)
+            .map_or_else(|| "the agent".into(), |by| std::sync::Arc::from(named(&by.note)));
+        let taken = self.stop_action(id, session, cx);
+        // The agent's own call: it never counts as a person's press.
+        self.edits.agents_press = Some(name);
+        taken
+    }
+
+    fn stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
         if self.agent_owns_all(session) {
             self.roll_back_edits(cx);
             self.edits.stopped_by_agent = true;
@@ -854,7 +870,7 @@ impl ResultsControls {
     /// false when it has run already (it stays, uncommitted), whatever is on
     /// its way now.
     pub fn agent_user_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
-        if self.agent_stop_action(id, session, cx) {
+        if self.stop_action(id, session, cx) {
             return true;
         }
         let running = self.edits.journal.actions().iter().any(|a| a.id == id && a.state == ActionState::Running);

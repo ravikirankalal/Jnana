@@ -364,6 +364,93 @@ fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
     assert!(pending(cx, k3), "S3 still waits for its own Commit");
 }
 
+/// A tab whose own session is gone, or that never had one, offers no other
+/// tab's change to commit.
+#[gpui_kit::test]
+fn a_tab_offers_commit_for_its_own_session_only(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 4);
+    let a = new_tab(&ui, cx);
+    let b = new_tab(&ui, cx);
+    let c = new_tab(&ui, cx);
+    let keys = pool(&ui, cx, id, 4, vec![(Some(&c), Some(Pin::Transaction))], vec![]);
+    open_txn(&ui, cx, keys[0], 2, &c);
+    // b's last run went to a session that has since closed.
+    let gone = SessionKey::new(id, SessionId::new(2));
+    ui.act(cx, |_, cx| b.update(cx, |t, cx| t.set_own_session_for_test(gone, cx)));
+    for tab in [&b, &a] {
+        front(&ui, cx, tab);
+        ui.look(cx, |window, _| assert!(window.try_find("commit-strip").is_none(), "another tab's change"));
+        assert!(!tab.update(cx, |t, cx| t.show_commit_bar(cx)));
+    }
+    front(&ui, cx, &c);
+    ui.look(cx, |window, _| assert!(window.try_find("commit-strip-commit").is_some()));
+    assert!(pending(cx, keys[0]));
+}
+
+/// What a Stop was answered stands in the running line, a second press
+/// reaches the database, and one that didn't count adds to the cost.
+#[gpui_kit::test]
+fn a_stops_cost_stands_in_the_running_line_and_every_press_is_heard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    simulated(&ui, cx, 1);
+    let tab = new_tab(&ui, cx);
+    let (handle, probe) = RunHandle::for_test(SessionId::FIRST);
+    tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
+    // The first press is on its way (nothing answered): the second still goes.
+    ui.click(cx, "cancel-statement");
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    assert_eq!(probe.cancels(), 2);
+    probe.answers(jnana_db::CancelError::Unreached { costs: jnana_db::Closing::Undoes });
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    let line = label_of(&ui, cx, "running-line".into()).unwrap_or_default();
+    assert!(line.contains("Press Cancel again to close the connection."), "{line}");
+    probe.answers(jnana_db::CancelError::TooSoon { first: true, key: None });
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    let line = label_of(&ui, cx, "running-line".into()).unwrap_or_default();
+    assert!(line.contains("close the connection.") && line.contains("that press didn’t count"), "{line}");
+    // One that goes through: the line stops asking for another.
+    probe.takes_cancels();
+    ui.click(cx, "cancel-statement");
+    cx.run_until_parked();
+    let line = label_of(&ui, cx, "running-line".into()).unwrap_or_default();
+    assert!(!line.contains("again"), "{line}");
+}
+
+/// A table tab with no session of its own writes its filter as the server
+/// reads it at sign-in, not as another tab's session does now.
+#[gpui_kit::test]
+fn a_filter_is_quoted_for_the_tabs_own_session_never_another_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    ui.act(cx, move |_, cx| {
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
+        p.engine = jnana_db::Engine::MySql;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    simulated(&ui, cx, 4);
+    let a = ui.open_table(cx, "public", "orders");
+    let b = ui.open_table(cx, "public", "users");
+    let keys = pool(&ui, cx, id, 4, vec![(Some(&a), Some(Pin::Transaction))], vec![]);
+    let plain = jnana_db::LiteralStyle { mysql_backslash_escapes: false };
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.set_literal_style_for_test(keys[0], plain)));
+    // The value a\b'c.
+    let state = jnana_query::TableState::from_line("limit=50\tany=0\tview=pills\tfilter=name|varchar|eq|a\\\\b'c|");
+    assert_eq!(state.filters.len(), 1, "{state:?}");
+    for tab in [&a, &b] {
+        let state = state.clone();
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.set_table_state(state, window, cx)));
+    }
+    let written = |tab: &Entity<QueryTab>, cx: &mut TestAppContext| tab.read_with(cx, |t, _| t.table_query_sql()).expect("a table query").to_string();
+    let (own, other) = (written(&a, cx), written(&b, cx));
+    assert!(own.contains("a\\b") && !own.contains("a\\\\b"), "its session takes a backslash as it is: {own}");
+    assert!(other.contains("a\\\\b"), "the server's default at sign-in: {other}");
+}
+
 #[gpui_kit::test]
 fn closing_a_tab_holding_a_transaction_asks_and_one_holding_nothing_does_not(cx: &mut TestAppContext) {
     let ui = boot(cx);

@@ -707,6 +707,7 @@ fn a_statement_waiting_for_a_lock_is_said_and_stop_keeps_the_values(cx: &mut Tes
     assert_eq!(label(&mut vcx, "edit-band-words"), "Waiting for a lock held by another session.");
     click(&mut vcx, "edit-band-act");
     assert!(db.calls().contains(&"stop".to_string()), "{:?}", db.calls());
+    assert_eq!(db.agents_stops(), 0, "the band's button is the person's own");
     db.release_all();
     vcx.run_until_parked();
     let words = label(&mut vcx, "edit-band-words");

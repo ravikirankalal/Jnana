@@ -64,7 +64,7 @@ fn offered(from_agent: bool, from_files: bool) -> &'static str {
 
 fn too_many(shown: &str, tried: usize) -> String {
     format!(
-        "{shown} ended the connection after {tried} keys: it allows only so many tries (MaxAuthTries). Name the right key in ~/.ssh/config (IdentityFile), or choose a key file."
+        "The connection to {shown} broke while signing in, after {tried} keys. If the server ended it, it may allow only so many tries (MaxAuthTries): name the right key in ~/.ssh/config (IdentityFile), or choose a key file."
     )
 }
 

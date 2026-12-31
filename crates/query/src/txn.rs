@@ -315,6 +315,12 @@ pub enum Ended {
     /// so nobody can fold it into one of them: "rolled back" here sends a
     /// user to run committed work a second time.
     Unknown,
+    /// The same, where a statement ended it itself (a procedure or a block)
+    /// and the server doesn't say how.
+    EndedInside,
+    /// PostgreSQL's `PREPARE TRANSACTION` took it: it waits for `COMMIT
+    /// PREPARED` or `ROLLBACK PREPARED`.
+    Prepared,
 }
 
 /// What the projection noticed in one session event.
@@ -343,6 +349,10 @@ pub struct TxnHeld {
     /// Who made them, in order of their first write; `None` is the user,
     /// `Some(name)` an agent.
     pub writers: Vec<Option<String>>,
+    /// A statement ended it itself ([`Ended::EndedInside`]).
+    pub inside: bool,
+    /// It is prepared ([`Ended::Prepared`]).
+    pub prepared: bool,
 }
 
 /// Every connection's open transaction, built only from session events:
@@ -438,7 +448,9 @@ impl<T: TxnView> Book<T> {
         {
             // Read here, while the transaction is still in hand: afterwards
             // it is out of the book and nothing could say what it held.
-            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec() };
+            let inside = matches!(how, Ended::EndedInside);
+            let prepared = matches!(how, Ended::Prepared);
+            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec(), inside, prepared };
             notes.push(Note::Ended { txn, how, tab: p.tab, held });
         }
         notes
@@ -558,6 +570,9 @@ struct Ending {
     esc: EscStops,
     /// A COMMIT, not a ROLLBACK.
     commit: bool,
+    /// What a Stop was last answered: what stopping again would cost, or
+    /// why the press didn't count.
+    told: Option<String>,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -630,6 +645,11 @@ impl Transactions {
     }
 
     /// Where `connection`'s Commit or Roll back stands for Esc.
+    /// What the last Stop of `connection`'s end was answered, if not sent.
+    pub(crate) fn esc_told(&self, connection: SessionKey) -> Option<String> {
+        self.busy.get(&connection).and_then(|e| e.told.clone())
+    }
+
     pub(crate) fn esc_stops(&self, connection: SessionKey) -> EscStops {
         self.busy.get(&connection).map(|e| e.esc).unwrap_or_default()
     }
@@ -645,12 +665,37 @@ impl Transactions {
         let session = ConnectionRegistry::global(cx).read(cx).user_session(connection)?;
         cx.emit(TxEvent::Changed(connection));
         cx.notify();
-        let request = jnana_ui::on_tokio(cx, async move { session.stop().await });
+        let press = jnana_db::StopPress::now();
+        let request = jnana_ui::on_tokio(cx, press.carried(async move { session.stop().await }));
         Some(cx.spawn(async move |this, cx| match request.await {
             // Already answered: its own line says how it ended.
-            Err(CancelError::NotRunning) => None,
-            Err(e) => Some(e),
+            // A held key or a second press too soon: told once.
+            Err(CancelError::NotRunning | CancelError::TooSoon { first: false, .. }) => None,
+            Err(e) => {
+                _ = this.update(cx, |this, cx| {
+                    if let Some(ending) = this.busy.get_mut(&connection) {
+                        // The break didn't go: the next Esc is heard again.
+                        if breaking {
+                            ending.esc.break_failed();
+                        }
+                        // Said on the bar too, where the person looks.
+                        ending.told = Some(crate::esc_stops::told(ending.told.as_deref(), e.naming("Esc")));
+                        cx.emit(TxEvent::Changed(connection));
+                        cx.notify();
+                    }
+                });
+                Some(e)
+            }
             Ok(()) => {
+                // It went through: the bar no longer asks for another press.
+                _ = this.update(cx, |this, cx| {
+                    if let Some(ending) = this.busy.get_mut(&connection)
+                        && ending.told.take().is_some()
+                    {
+                        cx.emit(TxEvent::Changed(connection));
+                        cx.notify();
+                    }
+                });
                 if breaking {
                     // Timed from when the break went.
                     _ = this.update(cx, |this, cx| {
@@ -696,7 +741,9 @@ impl Transactions {
                     TxnEnding::Committed(_) => Ended::Committed,
                     TxnEnding::RolledBack { cause, .. } => Ended::RolledBack(*cause),
                     // Neither, and deliberately not mapped to either.
-                    TxnEnding::Unknown { .. } => Ended::Unknown,
+                    TxnEnding::Unknown { prepared: true, .. } => Ended::Prepared,
+                    TxnEnding::Unknown { inside: false, .. } => Ended::Unknown,
+                    TxnEnding::Unknown { inside: true, .. } => Ended::EndedInside,
                 };
                 let notes = self.book.end(*id, ending.txn(), how);
                 self.publish(*id, notes, cx);
@@ -771,7 +818,7 @@ impl Transactions {
                 // Nobody can say whether it committed, so it is published
                 // whoever asked — unlike a Commit the user made and watched
                 // succeed, this has no result to read off the statement.
-                Note::Ended { txn, how: Ended::Unknown, tab, held } => {
+                Note::Ended { txn, how: Ended::Unknown | Ended::EndedInside | Ended::Prepared, tab, held } => {
                     cx.emit(TxEvent::OutcomeUnknown { connection, txn, tab, held })
                 }
                 // The user's own COMMIT / ROLLBACK shows as that statement's
@@ -815,7 +862,7 @@ impl Transactions {
         let tab = open.and_then(|p| p.tab());
         let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
         // What it holds now, for the line that says what the end undid.
-        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default() };
+        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false };
         // PostgreSQL answers COMMIT in a failed transaction with ROLLBACK:
         // asked for here, it is sent and told as the rollback it is, never
         // "Committed".
@@ -879,7 +926,7 @@ impl Transactions {
             });
         });
         let clock = Self::esc_after(connection, jnana_db::limits::STOP_END.get(), move |esc| esc.waited(breaks, informs), cx);
-        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default(), commit });
+        self.busy.insert(connection, Ending { _work: task, _clock: clock, esc: EscStops::default(), commit, told: None });
         cx.notify();
     }
 
@@ -986,6 +1033,11 @@ pub fn guard(
     let silent = ConnectionRegistry::global(cx).read(cx).silent_sessions(connection.connection).iter().any(|s| s.session == connection.session);
     if reason == GuardReason::Reconnect && silent {
         ask_to_go_on(connection, reason, guard_title(&name), SILENT_RECONNECT, window, cx, then);
+        return;
+    }
+    // A Commit that waits for a silent server was never sent: said so.
+    if ConnectionRegistry::global(cx).read(cx).commit_unsent(connection) {
+        ask_to_go_on(connection, reason, format!("A commit is waiting, in {name}"), COMMIT_NOT_SENT, window, cx, then);
         return;
     }
     // A COMMIT under way can't be taken back, so no Roll back is offered.
@@ -1128,8 +1180,21 @@ fn ask_to_go_on(
 pub const SILENT_RECONNECT: &str = "The server isn’t answering, so this can’t be committed or rolled back now. \
      Reconnect gives it up: what isn’t committed is lost. Cancel keeps this session, and it goes on waiting.";
 
+/// What is said of going on over a COMMIT that waits, unsent.
+pub const COMMIT_NOT_SENT: &str = "It hasn’t been sent: the server isn’t answering. Going on gives it up, and what isn’t committed is lost.";
+
 /// What is said of going on over a COMMIT under way.
 pub const COMMIT_UNDER_WAY: &str = "Whether it goes through will be unknown.";
+
+/// What closing or quitting over `connection`'s COMMIT says, `place` being
+/// where it is: one still waiting for a silent server was never sent, and
+/// isn't said to have an unknown outcome.
+pub fn commit_words(connection: SessionKey, place: &str, cx: &App) -> (String, &'static str) {
+    match ConnectionRegistry::global(cx).read(cx).commit_unsent(connection) {
+        true => (format!("A commit is waiting, in {place}"), COMMIT_NOT_SENT),
+        false => (format!("A commit is still under way, in {place}"), COMMIT_UNDER_WAY),
+    }
+}
 
 /// Whether a COMMIT of `key`'s is under way, from the bar, the grid, the
 /// editor or the terminal: it can't be taken back. The bar's counts from the
@@ -1566,7 +1631,7 @@ mod tests {
         assert_eq!(book.set(CONN, None, true), vec![Note::Changed]);
         assert!(book.open(CONN).is_none());
         let notes = book.end(CONN, 1, Ended::Committed);
-        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new() };
+        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new(), inside: false, prepared: false };
         assert_eq!(notes, vec![Note::Ended { txn: 1, how: Ended::Committed, tab: None, held }], "what it held, read as it ended");
         assert!(book.end(CONN, 1, Ended::Committed).is_empty(), "never twice");
         // An end for a transaction it never saw says nothing.
@@ -1604,7 +1669,7 @@ mod tests {
             let notes = book.end(CONN, 4, Ended::RolledBack(cause));
             // What it held travels with the end: the line that says what was
             // undone cannot ask afterwards, since the book no longer has it.
-            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None] };
+            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None], inside: false, prepared: false };
             assert_eq!(
                 notes,
                 vec![Note::Changed, Note::Ended { txn: 4, how: Ended::RolledBack(cause), tab: Some(tab(10)), held }]

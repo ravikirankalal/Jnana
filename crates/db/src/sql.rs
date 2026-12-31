@@ -552,6 +552,17 @@ pub fn leading_keywords(stmt: &str, n: usize) -> Vec<String> {
     out
 }
 
+/// The name, quotes and all, a PostgreSQL `PREPARE TRANSACTION '…'` prepares
+/// the open transaction under; `None` for any other statement.
+pub(crate) fn prepared_as(stmt: &str) -> Option<String> {
+    let mut words = lex(stmt, &LexRules::STANDARD).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
+    let mut word = |want: &str| words.next().is_some_and(|t| stmt[t.start..t.end].eq_ignore_ascii_case(want));
+    if !(word("PREPARE") && word("TRANSACTION")) {
+        return None;
+    }
+    words.next().filter(|t| t.kind == TokenKind::String).map(|t| stmt[t.start..t.end].to_string())
+}
+
 /// How a successfully executed statement changes the session's transaction state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TxnEffect {
@@ -573,6 +584,14 @@ pub fn server_rolled_back(engine: Engine, message: &str) -> bool {
 /// failure found at commit).
 pub fn failed_commit_rolled_back(engine: Engine, message: &str) -> bool {
     engine.dialect().failed_commit_rolled_back(message)
+}
+
+/// Whether the error `message` of a statement that commits by itself leaves
+/// it open whether the changes before it were committed: it may have come from
+/// that commit. Judged after [`server_rolled_back`] and
+/// [`failed_commit_rolled_back`].
+pub fn commit_unproven(engine: Engine, message: &str) -> bool {
+    engine.dialect().commit_unproven(message)
 }
 
 /// Classifies `stmt` for transaction tracking (see each engine's dialect).
@@ -1133,8 +1152,27 @@ mod tests {
         assert!(failed_commit_rolled_back(Engine::Oracle, "ORA-02091: transaction rolled back\nORA-02291: integrity constraint"));
         assert!(!failed_commit_rolled_back(Engine::Oracle, "ORA-01031: insufficient privileges"));
         assert!(!failed_commit_rolled_back(Engine::MySql, "ERROR 1180 (HY000): Got error 1 during COMMIT"));
-        // Stopped midway (KILL QUERY), MySQL and MariaDB roll it back.
-        assert!(failed_commit_rolled_back(Engine::MySql, "ERROR 1317 (70100): Query execution was interrupted"));
+        // Stopped midway (KILL QUERY), MySQL and MariaDB may have saved it.
+        assert!(!failed_commit_rolled_back(Engine::MySql, "ERROR 1317 (70100): Query execution was interrupted"));
+    }
+
+    #[test]
+    fn an_error_that_may_be_the_commit_own_proves_nothing() {
+        // 1213 and 3100 too: for a statement that commits by itself.
+        for code in ["1180", "1205", "1213", "1317", "3024", "3100", "1969"] {
+            assert!(commit_unproven(Engine::MySql, &format!("ERROR {code} (HY000): x")), "{code}");
+        }
+        for code in ["00060", "02049", "02051", "02052", "02054", "12008", "12048"] {
+            assert!(commit_unproven(Engine::Oracle, &format!("ORA-{code}: x")), "{code}");
+        }
+        // Said outright: rolled back (an ordinary statement, a COMMIT).
+        assert!(server_rolled_back(Engine::MySql, "ERROR 1213 (40001): x"));
+        assert!(failed_commit_rolled_back(Engine::MySql, "ERROR 3100 (HY000): x"));
+        assert!(failed_commit_rolled_back(Engine::Oracle, "ORA-02050: transaction 1.2.3 rolled back"));
+        // The statement's own errors prove the commit before it went through.
+        for (engine, own) in [(Engine::MySql, "ERROR 1050 (42S01): Table 't' already exists"), (Engine::Oracle, "ORA-00955: name is already used")] {
+            assert!(!commit_unproven(engine, own) && !failed_commit_rolled_back(engine, own) && !server_rolled_back(engine, own), "{own}");
+        }
     }
 
     #[test]

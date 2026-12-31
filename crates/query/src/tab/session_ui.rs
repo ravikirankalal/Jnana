@@ -410,7 +410,7 @@ impl QueryTab {
         let Some(id) = self.connection(cx) else { return false };
         let registry = ConnectionRegistry::global(cx).read(cx);
         let manual = registry.profile(id).is_some_and(|p| p.reconnect == ReconnectMode::Manual);
-        let lost = self.session_key_or_primary(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
+        let lost = self.own_session_key(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
         let live = registry.connection(id).is_some();
         #[cfg(any(test, feature = "test-support"))]
         let live = live || self.simulated.is_some();
@@ -419,7 +419,7 @@ impl QueryTab {
 
     /// Why the tab's session ended, when one of its server sessions did.
     pub(super) fn session_end(&self, cx: &Context<Self>) -> Option<jnana_db::SessionEnd> {
-        let key = self.session_key_or_primary(cx)?;
+        let key = self.own_session_key(cx)?;
         ConnectionRegistry::global(cx).read(cx).user_session(key)?.snapshot().ended
     }
 
@@ -557,7 +557,7 @@ impl QueryTab {
     /// Dismiss on the not-restored panel: the session forgets them too.
     pub fn dismiss_not_restored(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.not_restored.take() else { return };
-        if let Some(key) = self.session_key_or_primary(cx)
+        if let Some(key) = self.own_session_key(cx)
             && let Some(session) = ConnectionRegistry::global(cx).read(cx).user_session(key)
         {
             session.dismiss_not_restored(panel.epoch);
@@ -575,7 +575,7 @@ impl QueryTab {
         let epoch = panel.epoch;
         // The settings belong to the connection the tab's last run went to:
         // borrowed again (it is free, else held by this tab).
-        let key = self.session_key_or_primary(cx);
+        let key = self.own_session_key(cx);
         let Some(lease) = self.lease_for_replay(key, epoch, cx) else { return };
         let req = self.run_request(cx);
         self.start_replay(lease, epoch, req, window, cx);
@@ -756,7 +756,7 @@ impl QueryTab {
             run.statements.push(output.sql.clone());
             run.marks.extend(output.statement);
         }
-        let Some(key) = self.session_key_or_primary(cx) else { return };
+        let Some(key) = self.own_session_key(cx) else { return };
         // Jnana never commits for anyone: the user's commits follow the
         // Autocommit tick (Production always confirms), an agent commits
         // its own.
@@ -776,7 +776,7 @@ impl QueryTab {
             return None;
         }
         let others = self
-            .session_key_or_primary(cx)
+            .own_session_key(cx)
             .and_then(|key| Transactions::try_global(cx).and_then(|t| t.read(cx).pending(key).map(|p| p.writers().iter().any(|w| w.as_deref() != Some(agent)))))
             .unwrap_or(false);
         Some(others)
@@ -855,7 +855,7 @@ impl QueryTab {
             self.pending_marks = marks;
             cx.notify();
         }
-        let own = self.session_key_or_primary(cx);
+        let own = self.own_session_key(cx);
         let mine = |key: &SessionKey| own == Some(*key);
         // Outcomes go to the tab whose writes they were, else to every tab
         // of the connection.
@@ -884,7 +884,7 @@ impl QueryTab {
                 // listed as undone (phase 23). It does not open the panel —
                 // a commit is what the user asked for, not news that
                 // interrupts them.
-                let held = crate::txn::TxnHeld { writes: None, writers };
+                let held = crate::txn::TxnHeld { writes: None, writers, inside: false, prepared: false };
                 let row = super::not_sent::transaction_ended(TxnEnding::Committed, &line, &held);
                 self.add_not_sent(row, false, cx);
                 self.messages.push(Message::new(Tone::Success, line, None));
@@ -965,7 +965,11 @@ impl QueryTab {
                 self.mark_txn_ended(*txn, TxnEnding::Unknown, cx);
                 // A dropped connection, or a COMMIT the server failed without
                 // saying what became of it.
-                let title = "Whether your COMMIT was saved is unknown.";
+                let title = match (held.prepared, held.inside) {
+                    (true, _) => "Your changes are prepared: neither committed nor rolled back.",
+                    (_, true) => "Whether your changes were committed is unknown: a statement ended the transaction itself.",
+                    _ => "Whether your COMMIT was saved is unknown.",
+                };
                 self.push_not_sent(super::not_sent::transaction_ended(TxnEnding::Unknown, title, &held), cx);
                 // Rows read inside it may be true and may not: the bottom
                 // line says exactly that while they are on screen.
@@ -976,11 +980,11 @@ impl QueryTab {
                 if self.run_by.is_none() && !self.is_table_tab() {
                     self.front_activity(cx);
                 }
-                self.messages.push(Message::new(
-                    Tone::Unknown,
-                    title,
-                    Some("It may or may not have committed. Check the data before you run any of it again: if it did commit, running it again applies it twice.".into()),
-                ));
+                let next = match held.prepared {
+                    true => "Finish it with COMMIT PREPARED or ROLLBACK PREPARED, under the name the statement gave. Don't run its writes again.",
+                    false => "It may or may not have committed. Check the data before you run any of it again: if it did commit, running it again applies it twice.",
+                };
+                self.messages.push(Message::new(Tone::Unknown, title, Some(next.into())));
                 cx.notify();
             }
             TxEvent::Failed { connection, message } if mine(connection) => {
@@ -990,7 +994,12 @@ impl QueryTab {
                 // Still open unless the server ended it with its answer.
                 let open = ConnectionRegistry::global(cx).read(cx).user_session(*connection).is_none_or(|s| s.snapshot().txn.is_some());
                 self.push_not_sent(super::not_sent::ending_failed("Couldn’t finish the transaction", message, open), cx);
-                self.messages.push(Message::new(Tone::Error, "Couldn’t finish the transaction", Some(message.clone())));
+                let (tone, title) = if jnana_db::commit_is_unknown(message.trim()) {
+                    (Tone::Unknown, "Whether your COMMIT was saved is unknown.")
+                } else {
+                    (Tone::Error, "Couldn’t finish the transaction")
+                };
+                self.messages.push(Message::new(tone, title, Some(message.clone())));
                 cx.notify();
             }
             _ => {}
@@ -999,7 +1008,7 @@ impl QueryTab {
 
     /// The statements (0-based) this tab's gutter marks as waiting for Commit.
     pub fn pending_commit_marks(&self, cx: &Context<Self>) -> Vec<usize> {
-        let Some(id) = self.session_key_or_primary(cx) else { return Vec::new() };
+        let Some(id) = self.own_session_key(cx) else { return Vec::new() };
         let Some(transactions) = Transactions::try_global(cx) else { return Vec::new() };
         match transactions.read(cx).uncommitted(id) {
             Some(p) if p.tab() == Some(cx.entity_id()) => p.marks().to_vec(),
@@ -1011,7 +1020,7 @@ impl QueryTab {
     /// you can see this. UPDATE changed 42 rows in nfs-prod (Production)."
     /// with Roll back, Commit and "Undone in 4:32 unless you commit".
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = self.session_key_or_primary(cx)?;
+        let id = self.own_session_key(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
         let (txn_id, summary, remaining, limit, busy, empty, aborted) = {
             let t = transactions.read(cx);
@@ -1060,7 +1069,10 @@ impl QueryTab {
         let esc = transactions.read(cx).esc_stops(id);
         // A Commit or Roll back waiting behind a server that isn't answering.
         let silent = transactions.read(cx).is_busy(id).then(|| ConnectionRegistry::global(cx).read(cx).user_session(id).and_then(|s| s.server_silent())).flatten();
+        let told = transactions.read(cx).esc_told(id);
         let (head, body) = match esc.words() {
+            // What the Stop was answered, alone: it must be read.
+            _ if told.is_some() => (String::new(), told.clone().unwrap_or_default()),
             _ if silent.is_some() => {
                 let stop = esc.words().map(|w| format!(" {w}.")).unwrap_or_default();
                 (String::new(), format!("{}{stop}", silent.as_deref().unwrap_or_default()))

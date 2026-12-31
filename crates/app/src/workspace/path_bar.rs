@@ -34,15 +34,20 @@ impl Workspace {
         let target = tab.read(cx).table_target().map(|t| (t.schema().clone(), t.name().clone()));
         let shown_schema = target.as_ref().map(|(s, _)| s.clone()).or_else(|| current.clone());
         let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
-        let database_is_schema = shown_schema.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&profile.database));
-        if !profile.database.is_empty() && profile.database != profile.display_name() && !database_is_schema {
-            parts.push(profile.database.clone().into());
+        // The database the sessions are on: one saved since applies when the
+        // connection is opened again.
+        let database = connections.opened_database(id).unwrap_or(&profile.database);
+        let database_is_schema = shown_schema.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(database));
+        if !database.is_empty() && database != profile.display_name() && !database_is_schema {
+            parts.push(database.to_string().into());
         }
         let theme = cx.theme().clone();
         let show_schema = target.is_none() && connected && (current.is_some() || !choices.is_empty());
         let table: Option<SharedString> = target.as_ref().map(|(_, name)| name.clone());
         // Why the schema picked here isn't the one shown.
-        let schema_note = show_schema.then(|| ConnectionRegistry::global(cx).read(cx).schema_note(key)).flatten();
+        // Of the tab's own session alone, never another's.
+        let own = tab.read(cx).own_session_key(cx);
+        let schema_note = own.filter(|_| show_schema).and_then(|k| ConnectionRegistry::global(cx).read(cx).schema_note(k));
         let last = parts.len() - 1;
         let named = tab.read(cx).location_name().is_some();
         // Short of room the names are cut in turn: the connection first, then
@@ -80,6 +85,7 @@ impl Workspace {
             let label: SharedString = current.clone().unwrap_or_else(|| "Schema".into());
             let workspace = cx.entity().downgrade();
             let hover = self.schema_hover.clone();
+            let opened = tab.entity_id();
             path = path.child(slash()).child(
                 Button::new("session-schema")
                     .flex_none()
@@ -95,11 +101,10 @@ impl Workspace {
                         let ws = workspace.clone();
                         let pick = Rc::new(move |name: SharedString, window: &mut Window, cx: &mut App| {
                             let front = ws.upgrade().and_then(|ws| ws.read(cx).front_query());
-                            match front {
-                                Some(tab) if tab.read(cx).connection(cx) == Some(key.connection) => {
-                                    tab.update(cx, |tab, cx| tab.set_schema(name, window, cx));
-                                }
-                                _ => ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_current_schema(key, name, cx)),
+                            // Another tab came to the front while the menu
+                            // was open: nothing is switched.
+                            if let Some(tab) = front.filter(|t| t.entity_id() == opened && t.read(cx).connection(cx) == Some(key.connection)) {
+                                tab.update(cx, |tab, cx| tab.set_schema(name, window, cx));
                             }
                             _ = ws.update(cx, |_, cx| cx.notify());
                         });

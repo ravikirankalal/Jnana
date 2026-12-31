@@ -121,7 +121,7 @@ impl Workspace {
         lost.extend(self.running_now(cx));
         lost.extend(Self::exporting_now(cx));
         lost.extend(self.unapplied_edits(cx));
-        lost.extend(self.commits_under_way(None, cx).into_iter().map(|(_, what)| (what, jnana_query::txn::COMMIT_UNDER_WAY)));
+        lost.extend(self.commits_under_way(None, cx).into_iter().map(|(_, what, then)| (what, then)));
         if lost.is_empty() {
             self.leave(asking, window, cx);
             return;
@@ -289,12 +289,12 @@ impl Workspace {
         let connections = ConnectionRegistry::global(cx).read(cx);
         let ids = self.conns.tabs().iter().map(|c| c.id).filter(|id| only.is_none_or(|only| only == *id));
         let keys = ids.flat_map(|id| connections.sessions(id)).map(|view| view.key);
-        keys.filter(|key| jnana_query::txn::commit_under_way(*key, cx)).collect()
+        keys.filter(|key| jnana_query::txn::commit_under_way(*key, cx) || connections.commit_unsent(*key)).collect()
     }
 
     /// Where each of them is, for the question; not those a grid sends
     /// ([`Self::unapplied_edits`] says them) when `only` is none.
-    pub(super) fn commits_under_way(&self, only: Option<Uuid>, cx: &App) -> Vec<(SessionKey, String)> {
+    pub(super) fn commits_under_way(&self, only: Option<Uuid>, cx: &App) -> Vec<(SessionKey, String, &'static str)> {
         let tabs = self.every_query_tab();
         let mut found = Vec::new();
         for key in self.sessions_committing(only, cx) {
@@ -308,7 +308,8 @@ impl Workspace {
                 (None, Some(terminal)) => self.bar_title_of(terminal, cx).to_string(),
                 (None, None) => ConnectionRegistry::global(cx).read(cx).profile(key.connection).map(|p| p.display_name()).unwrap_or_default(),
             };
-            found.push((key, format!("A commit is still under way, in {place}")));
+            let (what, then) = jnana_query::txn::commit_words(key, &place, cx);
+            found.push((key, what, then));
         }
         found
     }
@@ -332,7 +333,10 @@ impl Workspace {
             }
             // Its COMMIT can't be taken back: nothing is said to roll back.
             if t.is_committing_edits(cx) {
-                ends.push((format!("A commit is still under way, in {}", t.title()), jnana_query::txn::COMMIT_UNDER_WAY));
+                ends.push(match t.own_session_key(cx) {
+                    Some(key) => jnana_query::txn::commit_words(key, &t.title(), cx),
+                    None => (format!("A commit is still under way, in {}", t.title()), jnana_query::txn::COMMIT_UNDER_WAY),
+                });
                 continue;
             }
             let (ran, kept) = t.uncommitted_changes(cx);

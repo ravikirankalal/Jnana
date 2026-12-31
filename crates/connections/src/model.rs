@@ -280,7 +280,15 @@ pub struct ConnectionRegistry {
     #[cfg(any(test, feature = "test-support"))]
     silent_sessions_for_test: HashMap<Uuid, Vec<SilentSession>>,
     #[cfg(any(test, feature = "test-support"))]
+    commit_unsent_for_test: std::collections::HashSet<SessionKey>,
+    #[cfg(any(test, feature = "test-support"))]
     closed_for_test: std::collections::HashSet<Uuid>,
+    /// What each simulated connection was "opened" on.
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_databases: HashMap<Uuid, String>,
+    /// See [`Self::set_literal_style_for_test`].
+    #[cfg(any(test, feature = "test-support"))]
+    test_styles: HashMap<SessionKey, jnana_db::LiteralStyle>,
     /// Each connect's failure from before it, so a cancelled connect puts
     /// it back ([`Self::cancel_connect`]).
     before_connect: HashMap<Uuid, String>,
@@ -329,7 +337,13 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             #[cfg(any(test, feature = "test-support"))]
             silent_sessions_for_test: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
+            commit_unsent_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
             closed_for_test: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_databases: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_styles: Default::default(),
             pending_schema: HashMap::new(),
             failed_at: HashMap::new(),
             before_connect: HashMap::new(),
@@ -499,6 +513,8 @@ impl ConnectionRegistry {
         self.bridges.remove(&id);
         self.projection.remove(id);
         self.sessions.insert(id, Session::Simulated);
+        let database = self.profile(id).map(|p| p.database.clone()).unwrap_or_default();
+        self.simulated_databases.insert(id, database);
         let limit = self.profile(id).map_or(1, |p| p.session_limit());
         let engine = self.profile(id).map_or(jnana_db::Engine::Postgres, |p| p.engine).capabilities();
         let caps = Capabilities { engine, cancel: jnana_db::CancelPath::ControlSession, session_limit: limit };
@@ -509,6 +525,12 @@ impl ConnectionRegistry {
         );
         cx.emit(RegistryEvent::StatusChanged(id));
         cx.notify();
+    }
+
+    /// Whether `id` is a [`Self::simulate_session`] one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_simulated(&self, id: Uuid) -> bool {
+        matches!(self.sessions.get(&id), Some(Session::Simulated))
     }
 
     /// Stop on an agent's reconnect (canvas terminal-offline): a connect
@@ -823,6 +845,41 @@ impl ConnectionRegistry {
         self.projection.connection(id).is_some_and(|c| c.sessions.values().any(|(s, _)| s.as_ref().is_some_and(|s| s.txn.is_some())))
     }
 
+    /// Whether any session of the connection is running a statement, with a
+    /// transaction or without one.
+    pub fn any_running(&self, id: Uuid) -> bool {
+        self.projection.connection(id).is_some_and(|c| c.sessions.values().any(|(s, _)| s.as_ref().is_some_and(|s| s.running.is_some())))
+    }
+
+    /// How SQL for connection `id` writes literals: as `own`, the asker's
+    /// own session, reads them, else as the server said at sign-in. Never as
+    /// a session that is another tab's.
+    pub fn literal_style(&self, id: Uuid, own: Option<SessionKey>) -> jnana_db::LiteralStyle {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(style) = own.and_then(|k| self.test_styles.get(&k)) {
+            return *style;
+        }
+        own.and_then(|k| self.user_session(k))
+            .map(|s| s.literal_style())
+            .or_else(|| self.connection(id).map(|c| c.signin_literal_style()))
+            .unwrap_or_default()
+    }
+
+    /// How the server reads typed text, by the same rule as
+    /// [`Self::literal_style`].
+    pub fn server_settings(&self, id: Uuid, own: Option<SessionKey>) -> Option<jnana_db::sql::ServerSettings> {
+        match own.and_then(|k| self.user_session(k)) {
+            Some(s) => s.server_settings(),
+            None => self.connection(id).and_then(|c| c.signin_server_settings()),
+        }
+    }
+
+    /// Headless tests: `key`'s session writes literals as `style`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_literal_style_for_test(&mut self, key: SessionKey, style: jnana_db::LiteralStyle) {
+        self.test_styles.insert(key, style);
+    }
+
     /// A session's server details (pid / thread / SID,serial), as opened.
     pub fn server_info(&self, key: SessionKey) -> Option<&ServerInfo> {
         self.projection.info(key)
@@ -958,6 +1015,17 @@ impl ConnectionRegistry {
                 announced.push(key.connection);
                 cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
             }
+        }
+    }
+
+    /// The database `id`'s open connection was opened on, which is where its
+    /// sessions are whatever has been saved since. `None`: not open.
+    pub fn opened_database(&self, id: Uuid) -> Option<&str> {
+        match self.sessions.get(&id) {
+            Some(Session::Connected(c)) => Some(&c.profile.database),
+            #[cfg(any(test, feature = "test-support"))]
+            Some(Session::Simulated) => self.simulated_databases.get(&id).map(String::as_str),
+            _ => None,
         }
     }
 
@@ -1387,6 +1455,24 @@ impl ConnectionRegistry {
     /// working; connects one that has no connection.
     pub fn reconnect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
         self.reconnect_with(id, asked, Vec::new(), cx);
+    }
+
+    /// Whether `key`'s COMMIT waits, unsent, for a server that isn't
+    /// answering.
+    pub fn commit_unsent(&self, key: SessionKey) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.commit_unsent_for_test.contains(&key) {
+            return true;
+        }
+        self.user_session(key).is_some_and(|s| s.commit_unsent())
+    }
+
+    /// For headless tests: `key`'s COMMIT waits for a silent server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_commit_unsent_for_test(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        self.commit_unsent_for_test.insert(key);
+        cx.emit(RegistryEvent::StatusChanged(key.connection));
+        cx.notify();
     }
 
     /// The person's Reconnect when the server has stopped answering some of

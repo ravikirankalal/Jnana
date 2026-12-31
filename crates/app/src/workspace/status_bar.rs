@@ -230,12 +230,8 @@ impl Workspace {
                 // The front tab's query connection (the one it holds, else
                 // its last, else the first open); its details as published,
                 // so a reconnect shows its new pid.
-                let key = self
-                    .active_tab()
-                    .and_then(|t| t.read(cx).session_key_or_primary(cx))
-                    .filter(|k| k.connection == id)
-                    .or_else(|| connections.primary(id))
-                    .unwrap_or(SessionKey::first(id));
+                let own = self.active_tab().and_then(|t| t.read(cx).own_session_key(cx)).filter(|k| k.connection == id);
+                let key = own.or_else(|| connections.primary(id)).unwrap_or(SessionKey::first(id));
                 // The pid names the connection the front tab holds (running
                 // on it, or pinned); a tab holding none names none.
                 let held = self.active_tab().and_then(|t| jnana_connections::pool_ui::front_connection(t.entity_id(), id, cx));
@@ -245,8 +241,15 @@ impl Workspace {
                     .or_else(|| conn.as_ref().map(|c| c.info.clone()))
                     .unwrap_or_default();
                 let engine = conn.as_ref().map(|c| c.engine()).or_else(|| connections.profile(id).map(|p| p.engine)).unwrap_or(jnana_db::Engine::DEFAULT);
-                // The front tab's session's link, not the connection's worst.
-                let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
+                // The front tab's session's link, not the connection's worst;
+                // a tab with no session says the connection's state alone,
+                // never another session's loss.
+                // With every session of the connection lost, that is its state.
+                let link = own
+                    .and_then(|k| connections.snapshot(k))
+                    .map(|s| s.link)
+                    .or_else(|| connections.own_link(id).filter(|l| *l == jnana_db::Link::Lost));
+                let state = crate::session::derive(&connections.status(id), link);
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
                 // Board CS: the status bar follows the front tab, terminals
@@ -358,7 +361,8 @@ impl Workspace {
                 let front_terminal = self.front_terminal().filter(|t| yours(t)).and_then(|t| t.read(cx).session_key());
                 let terminal_keys: Vec<SessionKey> =
                     self.terminals.iter().filter(|(c, t)| *c == id && yours(t)).filter_map(|(_, t)| t.read(cx).session_key()).collect();
-                let txn_key = status_txn_key(key, front_terminal, &terminal_keys, |k| connections.txn(k).is_some());
+                // The front tab's own session only, never another tab's.
+                let txn_key = status_txn_key(own, front_terminal, &terminal_keys, |k| connections.txn(k).is_some());
                 bar = if lost {
                     // A lost session (Manual profiles wait here): its
                     // Reconnect is already at the right end (board CS).
@@ -616,8 +620,8 @@ impl FitBar {
 /// front, else the front tab's session `front`, else any terminal of yours
 /// on the connection (`terminals`) that holds one. A terminal runs on a
 /// session of its own, so `front` alone never saw it.
-fn status_txn_key(front: SessionKey, front_terminal: Option<SessionKey>, terminals: &[SessionKey], open: impl Fn(SessionKey) -> bool) -> Option<SessionKey> {
-    front_terminal.into_iter().chain([front]).chain(terminals.iter().copied()).find(|k| open(*k))
+fn status_txn_key(front: Option<SessionKey>, front_terminal: Option<SessionKey>, terminals: &[SessionKey], open: impl Fn(SessionKey) -> bool) -> Option<SessionKey> {
+    front_terminal.into_iter().chain(front).chain(terminals.iter().copied()).find(|k| open(*k))
 }
 
 /// Whether a terminal's open transaction is the status bar's "Transaction
@@ -705,13 +709,15 @@ mod tests {
         let (query, term) = (SessionKey::first(id), SessionKey::new(id, jnana_db::SessionId::terminal(1)));
         assert_ne!(query, term);
         // Nothing open: no item.
-        assert_eq!(status_txn_key(query, None, &[term], |_| false), None);
+        assert_eq!(status_txn_key(Some(query), None, &[term], |_| false), None);
         // A terminal behind a query tab holds it: found.
-        assert_eq!(status_txn_key(query, None, &[term], |k| k == term), Some(term));
+        assert_eq!(status_txn_key(Some(query), None, &[term], |k| k == term), Some(term));
         // The query tab's own transaction comes first when no terminal is in front.
-        assert_eq!(status_txn_key(query, None, &[term], |_| true), Some(query));
+        assert_eq!(status_txn_key(Some(query), None, &[term], |_| true), Some(query));
         // The terminal in front: its own.
-        assert_eq!(status_txn_key(query, Some(term), &[term], |_| true), Some(term));
+        assert_eq!(status_txn_key(Some(query), Some(term), &[term], |_| true), Some(term));
+        // A tab with no session of its own names none.
+        assert_eq!(status_txn_key(None, None, &[], |_| true), None);
         // Which terminal transactions count: yours with writes, in any
         // terminal. Run 3's case: your own BEGIN and write typed in the
         // agent's "Qa19Bot · Terminal 9", no agent waiting: it shows.

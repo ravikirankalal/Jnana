@@ -812,10 +812,164 @@ fn live_mysql_diagnostics_after_a_failed_read() {
     });
 }
 
-/// An ALTER TABLE commits what was open before it begins: stopped, it is
-/// never told as rolled back.
+/// A Stop that lands on the COMMIT itself proves nothing on MySQL and
+/// MariaDB: whenever it isn't a success, it is told as unknown, never as
+/// rolled back. Swept over delays, so some cancels land inside the COMMIT.
 #[test]
-fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
+fn live_mysql_a_stopped_commit_is_never_said_to_be_rolled_back() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_stop_commit").await;
+        apply(&conn, "CREATE TABLE jnana_stop_commit (id int)").await;
+        for id in 0..1500u64 {
+            one(&conn, "START TRANSACTION", 10).await;
+            one(&conn, &format!("INSERT INTO jnana_stop_commit VALUES ({id})"), 10).await;
+            let commit = if id % 2 == 0 { "COMMIT" } else { "COMMIT AND CHAIN" };
+            let (handle, done) = conn.s1().start_script(commit, 10, RunRequest::default());
+            tokio::time::sleep(Duration::from_micros(id % 50 * 40)).await;
+            let _ = step("cancel", handle.cancel()).await;
+            let out = step("stopped", done).await.expect("ran").ran().expect("ran");
+            if let Outcome::Error(said) | Outcome::Unknown(said) = &out[0].outcome {
+                assert!(!said.contains("rolled the changes back"), "{commit} {id}: {said}");
+            }
+            if let Some(t) = conn.s1().snapshot().txn {
+                step("roll back", conn.s1().rollback(t.id)).await.ok();
+            }
+        }
+        apply(&conn, "DROP TABLE jnana_stop_commit").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// Oracle's private temporary tables are made, emptied and dropped without a
+/// commit: the open transaction goes on with its count of writes, and nothing
+/// says it was committed. ON COMMIT PRESERVE DEFINITION AS SELECT does commit.
+#[test]
+fn live_oracle_a_private_temporary_table_commits_nothing() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_ptt_kept PURGE").await;
+        done(&other, "CREATE TABLE jnana_ptt_kept (a int)").await;
+        let conn = connected(Engine::Oracle).await;
+        one(&conn, "INSERT INTO jnana_ptt_kept VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        for ddl in [
+            "CREATE PRIVATE TEMPORARY TABLE ora$ptt_jnana (a int)",
+            "TRUNCATE TABLE ora$ptt_jnana",
+            "DROP TABLE ora$ptt_jnana",
+        ] {
+            let r = one(&conn, ddl, 10).await;
+            assert!(!matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_)), "{ddl}: {r:?}");
+            assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{ddl}: {:?}", r.note);
+            let t = conn.snapshot().txn.expect("still open");
+            assert_eq!((t.id, t.writes.len()), (open, 1), "{ddl}");
+        }
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_ptt_kept", 10).await).cell(0, 0), Some("0"));
+        commit_open(&other).await;
+        let r = one(&conn, "CREATE PRIVATE TEMPORARY TABLE ora$ptt_jnana ON COMMIT PRESERVE DEFINITION AS SELECT 1 a FROM dual", 10).await;
+        assert!(r.note.as_deref().unwrap_or_default().contains("committed the open transaction"), "{r:?}");
+        assert!(!conn.in_transaction());
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_ptt_kept", 10).await).cell(0, 0), Some("1"));
+        commit_open(&other).await;
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_ptt_kept PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// Oracle commits before a DDL runs, also one that then fails: the words, the
+/// session's events and what a second session reads agree. A statement that
+/// doesn't parse commits nothing.
+#[test]
+fn live_oracle_a_failed_ddl_is_told_as_the_server_left_it() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        let _ = apply(&other, "DROP TABLE jnana_ddl_failed PURGE").await;
+        done(&other, "CREATE TABLE jnana_ddl_failed (a int)").await;
+        let conn = connected(Engine::Oracle).await;
+        // (statement, whether the server commits first; `None`: its choice.)
+        for (ddl, commits) in [
+            ("CREATE TABLE jnana_ddl_failed (a int)", Some(true)),
+            ("CREATE TABLE (", Some(false)),
+            ("DROP TABLE jnana_no_such_table", None),
+        ] {
+            done(&other, "DELETE FROM jnana_ddl_failed").await;
+            one(&conn, "INSERT INTO jnana_ddl_failed VALUES (1)", 10).await;
+            let open = conn.snapshot().txn.expect("open").id;
+            let mut events = conn.sessions().remove(0).events();
+            let r = one(&conn, ddl, 10).await;
+            let said = error(&r).to_string();
+            let saved = rows(&one(&other, "SELECT count(*) FROM jnana_ddl_failed", 10).await).cell(0, 0) == Some("1");
+            commit_open(&other).await;
+            if let Some(commits) = commits {
+                assert_eq!(saved, commits, "{ddl}: {said}");
+            }
+            let seen = typed(&drain(&mut events));
+            let told = "The earlier changes were committed when this statement began; the statement itself failed.";
+            assert_eq!(said.ends_with(told), saved, "{ddl}: {said}");
+            assert!(!said.contains("unknown") && !r.note.as_deref().unwrap_or_default().contains("committed"), "{ddl}: {said} {:?}", r.note);
+            assert_eq!(seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(t) if *t == open)), saved, "{ddl}: {seen:?}");
+            assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnEndedUnseen(_) | SessionEvent::TxnRolledBack { .. })), "{ddl}: {seen:?}");
+            assert_eq!(conn.snapshot().txn.map(|t| t.id), (!saved).then_some(open), "{ddl}");
+            if let Some(t) = conn.snapshot().txn {
+                step("roll back", conn.rollback(t.id)).await.expect("rollback");
+            }
+        }
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_ddl_failed PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// Oracle's commit before a DDL can be refused (a deferred constraint): that
+/// rolls the transaction back, and is told so, never as committed.
+#[test]
+fn live_oracle_a_refused_commit_before_a_ddl_is_told_rolled_back() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Oracle).await;
+        for sql in ["DROP TABLE jnana_dc_child PURGE", "DROP TABLE jnana_dc_parent PURGE", "DROP TABLE jnana_dc_new PURGE"] {
+            let _ = apply(&other, sql).await;
+        }
+        done(&other, "CREATE TABLE jnana_dc_parent (id int PRIMARY KEY)").await;
+        done(&other, "CREATE TABLE jnana_dc_child (id int REFERENCES jnana_dc_parent DEFERRABLE INITIALLY DEFERRED)").await;
+        let conn = connected(Engine::Oracle).await;
+        one(&conn, "INSERT INTO jnana_dc_child VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        let mut events = conn.sessions().remove(0).events();
+        let r = one(&conn, "CREATE TABLE jnana_dc_new (a int)", 10).await;
+        let said = error(&r).to_string();
+        assert!(said.contains("ORA-02091"), "{said}");
+        assert!(!said.contains("committed") && !said.contains("unknown"), "{said}");
+        assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{:?}", r.note);
+        let seen = typed(&drain(&mut events));
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { txn, .. } if *txn == open)), "{seen:?}");
+        assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(_) | SessionEvent::TxnEndedUnseen(_))), "{seen:?}");
+        assert!(!conn.in_transaction(), "nothing to commit");
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_dc_child", 10).await).cell(0, 0), Some("0"));
+        commit_open(&other).await;
+        step("close", conn.close()).await;
+        done(&other, "DROP TABLE jnana_dc_child PURGE").await;
+        done(&other, "DROP TABLE jnana_dc_parent PURGE").await;
+        step("close", other.close()).await;
+    });
+}
+
+/// A stop (1317) can be the implicit commit's own: with the transaction gone,
+/// neither "committed" nor "rolled back" is claimed.
+#[test]
+fn live_mysql_a_stopped_alter_claims_nothing_it_cannot_prove() {
     if !enabled() {
         return;
     }
@@ -838,8 +992,8 @@ fn live_mysql_a_stopped_alter_says_the_earlier_changes_were_committed() {
         step("cancel", handle.cancel()).await.expect("cancel");
         let r = step("stopped", done).await.expect("ran").ran().expect("ran");
         let said = error(&r[0]);
-        assert!(said.contains("The earlier changes were committed"), "{said}");
-        assert!(!said.contains("rolled"), "{said}");
+        assert!(said.contains("check what was saved"), "{said}");
+        assert!(!said.contains("were committed") && !said.contains("rolled"), "{said}");
         assert!(!conn.in_transaction());
         commit_open(&other).await;
         let r = one(&other, "SELECT count(*) FROM jnana_alter_a", 10).await;
@@ -4951,6 +5105,350 @@ fn live_mariadb_compound_statements_and_delimiter() {
         assert!(got.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{got:?}");
         assert!(got.iter().any(|r| matches!(&r.outcome, Outcome::Rows(rs) if rs.cell(0, 0) == Some("a;//b"))), "{got:?}");
         step("close", conn.close()).await;
+    });
+}
+
+/// What the person may have written is theirs to keep, also when no write
+/// was counted: a function behind a SELECT, and a CALL that fails part-way.
+#[test]
+fn live_a_hidden_or_half_done_write_of_the_persons_counts_as_their_change() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Postgres).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_theirs").await;
+        done(&conn, "CREATE TABLE jnana_theirs (id int)").await;
+        done(&conn, "CREATE OR REPLACE FUNCTION jnana_theirs_f() RETURNS int LANGUAGE sql AS 'INSERT INTO jnana_theirs VALUES (1) RETURNING 1'").await;
+        commit_open(&conn).await;
+        script(&conn, "BEGIN", 10).await;
+        assert!(!conn.sessions()[0].persons_change_open(), "nothing written yet");
+        script(&conn, "SELECT jnana_theirs_f()", 10).await;
+        assert!(conn.sessions()[0].persons_change_open(), "the function wrote");
+        let t = conn.snapshot().txn.expect("open").id;
+        step("roll back", conn.rollback(t)).await.expect("rollback");
+        done(&conn, "DROP FUNCTION jnana_theirs_f()").await;
+        done(&conn, "DROP TABLE jnana_theirs").await;
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_theirs_half").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_theirs").await;
+        done(&conn, "CREATE TABLE jnana_theirs (id int)").await;
+        done(&conn, "CREATE PROCEDURE jnana_theirs_half() BEGIN INSERT INTO jnana_theirs VALUES (1); SIGNAL SQLSTATE '45000'; END").await;
+        commit_open(&conn).await;
+        script(&conn, "START TRANSACTION", 10).await;
+        let got = script(&conn, "CALL jnana_theirs_half()", 10).await;
+        assert!(matches!(got[0].outcome, Outcome::Error(_)), "{got:?}");
+        assert!(conn.sessions()[0].persons_change_open(), "its insert is in the transaction");
+        let t = conn.snapshot().txn.expect("open").id;
+        step("roll back", conn.rollback(t)).await.expect("rollback");
+        done(&conn, "DROP PROCEDURE jnana_theirs_half").await;
+        done(&conn, "DROP TABLE jnana_theirs").await;
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// One statement in terminal `t`, run by `who`, confirmed where the gate
+/// asks. It may fail: the caller looks.
+async fn typed_by(t: &jnana_db::console::TerminalSession, who: jnana_db::Runner, sql: &str) -> Outcome {
+    t.set_runner(who);
+    let (handle, done) = t.start_console_typed(sql, None, 100, RunRequest::default());
+    let mut ran = step(sql, done).await.expect("the run ran");
+    drop(handle);
+    if let Gated::NeedsConfirmation(c) = ran {
+        let (handle, done) = t.start_console_typed(sql, None, 100, RunRequest::with_token(Some(c.token)));
+        ran = step(sql, done).await.expect("the run ran");
+        drop(handle);
+    }
+    match ran {
+        Gated::Ran(r) => r.outcome,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+async fn ok_by(t: &jnana_db::console::TerminalSession, who: jnana_db::Runner, sql: &str) {
+    let out = typed_by(t, who, sql).await;
+    assert!(!matches!(out, Outcome::Error(_) | Outcome::Unknown(_)), "{sql}: {out:?}");
+}
+
+async fn the_persons_change_is_never_missed(engine: Engine) {
+    use jnana_db::Runner::{Agent, User};
+    let what = engine.label();
+    let conn = connected(engine).await;
+    let drop_all = async |conn: &Connection| {
+        for sql in match engine {
+            Engine::Postgres => &["DROP FUNCTION IF EXISTS jnana_who_f()", "DROP TABLE IF EXISTS jnana_who"][..],
+            Engine::MySql => &["DROP FUNCTION IF EXISTS jnana_who_f", "DROP PROCEDURE IF EXISTS jnana_who_half", "DROP TABLE IF EXISTS jnana_who"][..],
+            Engine::Oracle => &["DROP TABLE jnana_who"][..],
+        } {
+            // Not there yet is fine.
+            apply(conn, sql).await;
+        }
+    };
+    drop_all(&conn).await;
+    done(&conn, "CREATE TABLE jnana_who (id int)").await;
+    let agent = jnana_db::AgentSession { name: "jnana live test".into(), read_only: false, ask_writes: false };
+    let defaults = jnana_db::console::ConsoleDefaults::native(engine);
+    let t = step("open", conn.open_terminal_for(Borrower(9401), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+    let begin = match engine {
+        Engine::Postgres => Some("BEGIN"),
+        Engine::MySql => Some("START TRANSACTION"),
+        Engine::Oracle => None,
+    };
+    let insert = "INSERT INTO jnana_who VALUES (1)";
+    let fresh = async || {
+        if let Some(open) = t.snapshot().txn {
+            step("roll back", t.rollback(open.id)).await.expect("rollback");
+        }
+        if let Some(sql) = begin {
+            ok_by(&t, Agent, sql).await;
+        }
+    };
+
+    // The person, then the agent; and the other way round.
+    fresh().await;
+    ok_by(&t, User, insert).await;
+    ok_by(&t, Agent, insert).await;
+    assert!(t.persons_change_open(), "{what}: the person's, then the agent's");
+    fresh().await;
+    ok_by(&t, Agent, insert).await;
+    assert!(!t.persons_change_open(), "{what}: the agent's own");
+    ok_by(&t, User, insert).await;
+    assert!(t.persons_change_open(), "{what}: the agent's, then the person's");
+
+    // Ended either way, the next is the agent's alone.
+    for commit in [true, false] {
+        fresh().await;
+        ok_by(&t, User, insert).await;
+        let open = t.snapshot().txn.expect("open").id;
+        match commit {
+            true => step("commit", t.commit(open)).await.expect("commit"),
+            false => step("rollback", t.rollback(open)).await.expect("rollback"),
+        }
+        fresh().await;
+        ok_by(&t, Agent, insert).await;
+        assert!(!t.persons_change_open(), "{what}: after commit {commit}");
+    }
+
+    // Back to a savepoint of the agent's: the person's stays.
+    fresh().await;
+    ok_by(&t, User, insert).await;
+    ok_by(&t, Agent, "SAVEPOINT a").await;
+    ok_by(&t, Agent, insert).await;
+    ok_by(&t, Agent, "ROLLBACK TO SAVEPOINT a").await;
+    assert!(t.persons_change_open(), "{what}: behind the savepoint");
+
+    // A program that writes.
+    let program = match engine {
+        Engine::Postgres => "DO $$ BEGIN INSERT INTO jnana_who VALUES (2); END $$",
+        Engine::MySql => "CALL jnana_who_half()",
+        Engine::Oracle => "BEGIN INSERT INTO jnana_who VALUES (2); END;",
+    };
+    if engine == Engine::MySql {
+        // Fails part-way: its insert stays in the transaction.
+        done(&conn, "CREATE PROCEDURE jnana_who_half() BEGIN INSERT INTO jnana_who VALUES (2); SIGNAL SQLSTATE '45000'; END").await;
+    }
+    fresh().await;
+    let out = typed_by(&t, User, program).await;
+    assert_eq!(matches!(out, Outcome::Error(_)), engine == Engine::MySql, "{what}: {out:?}");
+    assert!(t.persons_change_open(), "{what}: a program's write");
+
+    // A write behind a read.
+    match engine {
+        Engine::Postgres => {
+            done(&conn, "CREATE FUNCTION jnana_who_f() RETURNS int LANGUAGE sql AS 'INSERT INTO jnana_who VALUES (3) RETURNING 1'").await;
+            fresh().await;
+            ok_by(&t, User, "SELECT jnana_who_f()").await;
+            assert!(t.persons_change_open(), "{what}: a function in a SELECT");
+            fresh().await;
+            ok_by(&t, User, "WITH added AS (INSERT INTO jnana_who VALUES (4) RETURNING id) SELECT id FROM added").await;
+            assert!(t.persons_change_open(), "{what}: WITH … INSERT");
+        }
+        Engine::MySql => {
+            // A writing function may need log_bin_trust_function_creators.
+            let made = apply(&conn, "CREATE FUNCTION jnana_who_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_who VALUES (3); RETURN 1; END").await;
+            if matches!(made.outcome, Outcome::Error(_)) {
+                eprintln!("{what}: skipped the writing function: {made:?}");
+            } else {
+                fresh().await;
+                ok_by(&t, User, "SELECT jnana_who_f()").await;
+                assert!(t.persons_change_open(), "{what}: a function in a SELECT");
+            }
+        }
+        // Oracle refuses a write from a SELECT (ORA-14551).
+        Engine::Oracle => {}
+    }
+
+    if let Some(open) = t.snapshot().txn {
+        step("roll back", t.rollback(open.id)).await.expect("rollback");
+    }
+    drop(t);
+    drop_all(&conn).await;
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_the_persons_change_in_an_agents_terminal_is_never_missed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        the_persons_change_is_never_missed(Engine::Postgres).await;
+        the_persons_change_is_never_missed(Engine::MySql).await;
+        if oracle_up() {
+            the_persons_change_is_never_missed(Engine::Oracle).await;
+        }
+    });
+}
+
+/// How many rows of `jnana_commit` hold `id`, as another connection sees it.
+async fn committed_rows(other: &Connection, id: u32) -> String {
+    count(other, &format!("SELECT count(*) FROM jnana_commit WHERE id = {id}")).await
+}
+
+/// A transaction that failed without Jnana knowing: the server answers
+/// COMMIT with the tag ROLLBACK and no error, and that is never a commit,
+/// however the COMMIT goes out.
+#[cfg(feature = "test-support")]
+#[test]
+fn live_a_commit_answered_with_rollback_is_never_committed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Postgres).await;
+        done(&other, "DROP TABLE IF EXISTS jnana_commit").await;
+        done(&other, "CREATE TABLE jnana_commit (id int)").await;
+        let conn = connected(Engine::Postgres).await;
+        let s = conn.sessions().remove(0);
+        for (id, typed) in [(1, None), (2, Some("COMMIT")), (3, Some("END")), (4, Some("COMMIT AND CHAIN"))] {
+            script(&conn, "BEGIN", 0).await;
+            script(&conn, &format!("INSERT INTO jnana_commit VALUES ({id})"), 0).await;
+            s.run_behind_jnana_for_test("SELECT 1/0").await;
+            let said = match typed {
+                None => {
+                    let t = s.snapshot().txn.expect("open").id;
+                    step("commit", s.commit(t)).await.expect_err("never committed").to_string()
+                }
+                Some(sql) => error(&one(&conn, sql, 0).await).to_string(),
+            };
+            assert!(said.starts_with("Nothing was committed"), "{typed:?}: {said}");
+            assert_eq!(committed_rows(&other, id).await, "0", "{typed:?}");
+            // COMMIT AND CHAIN leaves the next one open.
+            if let Some(t) = s.snapshot().txn {
+                step("roll back", s.rollback(t.id)).await.expect("rollback");
+            }
+        }
+        // A terminal's own COMMIT.
+        let defaults = jnana_db::console::ConsoleDefaults::native(Engine::Postgres);
+        let t = step("open", conn.open_terminal(Borrower(9501), &defaults)).await.expect("open");
+        ok_by(&t, jnana_db::Runner::User, "BEGIN").await;
+        ok_by(&t, jnana_db::Runner::User, "INSERT INTO jnana_commit VALUES (5)").await;
+        t.run_behind_jnana_for_test("SELECT 1/0").await;
+        let out = typed_by(&t, jnana_db::Runner::User, "COMMIT").await;
+        assert!(matches!(&out, Outcome::Error(e) if e.starts_with("Nothing was committed")), "{out:?}");
+        assert_eq!(committed_rows(&other, 5).await, "0");
+        drop(t);
+        done(&other, "DROP TABLE jnana_commit").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
+/// Stop pressed about when a statement ends, many times over: a Commit that
+/// is told as done left the row there, and one that isn't, didn't.
+#[test]
+fn live_a_late_cancel_never_loses_a_commit_silently() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::Postgres).await;
+        done(&other, "DROP TABLE IF EXISTS jnana_commit").await;
+        done(&other, "CREATE TABLE jnana_commit (id int)").await;
+        let conn = connected(Engine::Postgres).await;
+        let s = conn.sessions().remove(0);
+        for id in 0..300u32 {
+            script(&conn, "BEGIN", 0).await;
+            script(&conn, &format!("INSERT INTO jnana_commit VALUES ({id})"), 0).await;
+            let (handle, ran) = s.start_script("SELECT pg_sleep(0.02)", 0, RunRequest::default());
+            // From well before the answer to well after it.
+            tokio::time::sleep(Duration::from_micros(15_000 + u64::from(id % 60) * 200)).await;
+            let _ = step("cancel", handle.cancel()).await;
+            let _ = step("the run", ran).await;
+            drop(handle);
+            let failed = s.snapshot().txn.is_some_and(|t| t.aborted());
+            let t = s.snapshot().txn.expect("still the person's to end").id;
+            let committed = step("commit", s.commit(t)).await;
+            let there = committed_rows(&other, id).await;
+            assert_eq!(committed.is_ok(), there == "1", "{id}: {committed:?}, {there} rows");
+            assert!(committed.is_ok() || failed, "{id}: a transaction lost unseen");
+        }
+        done(&other, "DROP TABLE jnana_commit").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
+/// A procedure that ends the transaction inside itself leaves it unknown:
+/// neither committed nor rolled back is ever said of it. One that does
+/// neither leaves it open.
+async fn a_procedure_that_ends_it_is_never_told_how(engine: Engine) {
+    let what = engine.label();
+    let conn = connected(engine).await;
+    let call = |name: &str| match engine {
+        Engine::Oracle => format!("BEGIN {name}; END;"),
+        _ => format!("CALL {name}()"),
+    };
+    for sql in ["DROP PROCEDURE jnana_rb", "DROP PROCEDURE jnana_cm", "DROP PROCEDURE jnana_no", "DROP TABLE jnana_inside"] {
+        apply(&conn, sql).await;
+    }
+    done(&conn, "CREATE TABLE jnana_inside (id int)").await;
+    for (name, body) in [("jnana_rb", "ROLLBACK"), ("jnana_cm", "COMMIT"), ("jnana_no", "NULL")] {
+        let sql = match engine {
+            Engine::Oracle => format!("CREATE PROCEDURE {name} IS BEGIN {body}; END;"),
+            _ => format!("CREATE PROCEDURE {name}() BEGIN {}; END", if body == "NULL" { "SELECT 1" } else { body }),
+        };
+        done(&conn, &sql).await;
+    }
+    for name in ["jnana_rb", "jnana_cm", "jnana_no"] {
+        script(&conn, "INSERT INTO jnana_inside VALUES (1)", 0).await;
+        let open = conn.snapshot().txn.expect("the insert waits for Commit").id;
+        let mut events = conn.sessions().remove(0).events();
+        let got = script(&conn, &call(name), 10).await;
+        let seen = typed(&drain(&mut events));
+        assert!(
+            !seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(_) | SessionEvent::TxnRolledBack { .. })),
+            "{what} {name}: {seen:?}"
+        );
+        if name == "jnana_no" {
+            assert_eq!(conn.snapshot().txn.map(|t| t.id), Some(open), "{what}: still open");
+            step("roll back", conn.rollback(open)).await.expect("rollback");
+            continue;
+        }
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnEndedUnseen(t) if t.id == open)), "{what} {name}: {seen:?}");
+        assert!(got.iter().any(|r| r.note.as_deref().is_some_and(|n| n.contains("unknown"))), "{what} {name}: {got:?}");
+        assert!(conn.snapshot().txn.is_none(), "{what} {name}");
+    }
+    for sql in ["DROP PROCEDURE jnana_rb", "DROP PROCEDURE jnana_cm", "DROP PROCEDURE jnana_no", "DROP TABLE jnana_inside"] {
+        done(&conn, sql).await;
+    }
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_a_transaction_a_procedure_ended_is_unknown() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        a_procedure_that_ends_it_is_never_told_how(Engine::MySql).await;
+        if oracle_up() {
+            a_procedure_that_ends_it_is_never_told_how(Engine::Oracle).await;
+        }
     });
 }
 

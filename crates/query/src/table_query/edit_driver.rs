@@ -54,6 +54,10 @@ pub(super) struct Driver {
     stop_asked: bool,
     /// The statement's stop was an agent's Stop, not the user's cancel.
     pub(super) stopped_by_agent: bool,
+    /// The agent, by its registered name, whose own call the stop on its way
+    /// is; `None`: a person's press (which alone may give the connection
+    /// up).
+    pub(super) agents_press: Option<std::sync::Arc<str>>,
     /// The changes of the statement plan in flight, in its order.
     sent: Vec<Sent>,
     /// "Row 5003, total": the statement the server refused.
@@ -278,6 +282,7 @@ impl ResultsControls {
         self.edits.busy = true;
         self.edits.step += 1;
         self.edits.stopped_by_agent = false;
+        self.edits.agents_press = None;
         let plan = match self.plan_for(&changes, cx) {
             Ok(plan) => plan,
             // A value that can't be bound: nothing is sent, and what had run
@@ -463,12 +468,16 @@ impl ResultsControls {
     /// Cancels the edit statement running on the server.
     fn stop_statement(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
+        // The key's state is taken here, at the press.
+        let press = jnana_db::StopPress::now();
         cx.spawn(async move |this, cx| {
+            // Who asked is settled once the caller is done.
+            let agent = this.update(cx, |this, _| this.edits.agents_press.clone()).ok().flatten();
             // A stop that can't go is said; the band keeps its Stop.
-            if let Err(failure) = call(&db, db.stop(open.id), cx).await {
+            if let Err(failure) = call(&db, Box::pin(press.carried(db.stop(open.id, agent))), cx).await {
                 _ = this.update(cx, |this, cx| {
                     if this.edits.busy {
-                        this.edits.stop_failed = Some(failure.error);
+                        this.edits.stop_failed = Some(crate::esc_stops::told(this.edits.stop_failed.as_deref(), failure.error));
                         cx.notify();
                         this.tab_changed(cx);
                     }
@@ -826,11 +835,13 @@ impl ResultsControls {
 
     /// Cancels the edit statement on its way, asking nothing else: the server
     /// rolls the transaction back and every value is kept. False when none is
-    /// (a COMMIT is never cancelled). Only for an agent's Stop.
+    /// (a COMMIT is never cancelled). For the Stop of an agent's action: the
+    /// person's own, unless the caller says it is the agent's.
     pub(super) fn stop_running_edit(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.edits.busy || self.edits.journal.is_committing() {
             return false;
         }
+        self.edits.agents_press = None;
         self.edits.stopped_by_agent = true;
         self.edits.stop_asked = true;
         self.stop_statement(cx);
@@ -887,8 +898,9 @@ impl ResultsControls {
             return true;
         }
         let step = self.edits.step;
+        let press = jnana_db::StopPress::now();
         cx.spawn(async move |this, cx| {
-            let sent = call(&db, db.stop_end(), cx).await;
+            let sent = call(&db, Box::pin(press.carried(db.stop_end())), cx).await;
             _ = this.update(cx, |this, cx| {
                 if this.edits.step != step || this.edits.ending.is_none() {
                     return;
@@ -898,7 +910,9 @@ impl ResultsControls {
                     Ok(()) if breaking => this.esc_after(jnana_db::limits::BREAK_ANSWER.get(), EscStops::break_unanswered, cx),
                     Ok(()) => {}
                     Err(failure) => {
-                        this.edits.stop_failed = Some(failure.error);
+                        // A break that didn't go: the next Esc is heard again.
+                        this.edits.esc.break_failed();
+                        this.edits.stop_failed = Some(crate::esc_stops::told(this.edits.stop_failed.as_deref(), failure.error));
                         cx.notify();
                         this.tab_changed(cx);
                     }
@@ -922,6 +936,7 @@ impl ResultsControls {
     pub(crate) fn stop_slow(&mut self, cx: &mut Context<Self>) {
         if self.can_stop_slow() {
             self.edits.stopped_by_agent = false;
+            self.edits.agents_press = None;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }
@@ -938,6 +953,7 @@ impl ResultsControls {
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
             self.edits.stopped_by_agent = false;
+            self.edits.agents_press = None;
             self.edits.stop_asked = true;
             self.stop_statement(cx);
         }
@@ -1022,7 +1038,7 @@ impl ResultsControls {
             TxEvent::RolledBack { connection, .. } | TxEvent::OutcomeUnknown { connection, .. } => Some(*connection),
             _ => None,
         };
-        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.snapshot().ended);
+        let end = session.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)).and_then(|s| s.edit_end(open.id));
         let stop = |cause| Stop { cause, words: String::new(), end: end.clone() };
         match event {
             TxEvent::Committed { connection, txn, .. } if ours(connection, txn) => {

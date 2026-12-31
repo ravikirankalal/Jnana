@@ -115,17 +115,19 @@ fn cancel_terminal_open(tab: &Entity<TerminalTab>, agent: &str, cx: &mut App) ->
 }
 
 /// After Stop on a connection: its connect in flight is dropped, or the
-/// connection it opened after Stop is closed. Whether it had opened.
+/// connection it opened after Stop is closed. `true`: it stays connected,
+/// being in use (a statement runs or a transaction is open on it: the person
+/// got there first).
 fn cancel_connection_open(id: Uuid, cx: &mut App) -> bool {
     ConnectionRegistry::global(cx).update(cx, |r, cx| {
-        if r.cancel_connect(id, cx) {
+        if r.cancel_connect(id, cx) || r.status(id) != ConnStatus::Connected {
             return false;
         }
-        let landed = r.status(id) == ConnStatus::Connected;
-        if landed {
+        let in_use = r.any_txn(id) || r.any_running(id);
+        if !in_use {
             r.disconnect(id, cx);
         }
-        landed
+        in_use
     })
 }
 
@@ -153,6 +155,9 @@ pub enum Outcome {
     /// `button`: the user's button left for it (board CS): Reconnect for
     /// a lost session, Retry for a failed or closed open.
     Stopped { attempts: u8, button: &'static str },
+    /// The user stopped it, but it had connected by then and is in use: it
+    /// stays connected.
+    StoppedInUse { attempts: u8 },
     /// Not run: the password was refused at `refused_at` and hasn't
     /// changed since.
     PasswordRefused { refused_at: SystemTime },
@@ -211,6 +216,10 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
         Outcome::Stopped { attempts, .. } => {
             let note = "The user stopped your reconnect. Nothing ran.";
             Err(err(Code::Declined, note).with(json!({ "status": "stopped", "by": "user", "attempts": attempts, "note": note })))
+        }
+        Outcome::StoppedInUse { attempts } => {
+            let note = format!("The user stopped your reconnect. {name} had connected by then and is in use, so it stayed connected. Nothing of yours ran.");
+            Err(err(Code::Declined, note.clone()).with(json!({ "status": "stopped", "by": "user", "attempts": attempts, "note": note })))
         }
         Outcome::PasswordRefused { refused_at } => {
             let note = "Not run: the password was refused and hasn't changed since. The user has to choose Enter password…; you can't enter or see it.";
@@ -582,7 +591,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             }
         }
     };
-    let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. });
+    let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. } | Outcome::StoppedInUse { .. });
     cx.update(|cx| {
         tab.update(cx, |t, cx| {
             t.set_agent_reconnect(None, cx);
@@ -597,7 +606,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
         // agent never brings the user's terminal back behind their back.
     });
     let (title, sub) = activity_words(agent, &what, &outcome);
-    let by_user = matches!(outcome, Outcome::Stopped { .. });
+    let by_user = matches!(outcome, Outcome::Stopped { .. } | Outcome::StoppedInUse { .. });
     record(agent, connection, Some(tab), &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);
     outcome
 }
@@ -682,8 +691,10 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
         };
         match result {
             None => {
-                cx.update(|cx| cancel_connection_open(id, cx));
-                break Outcome::Stopped { attempts: n, button: stopped_button(lost) };
+                break match cx.update(|cx| cancel_connection_open(id, cx)) {
+                    true => Outcome::StoppedInUse { attempts: n },
+                    false => Outcome::Stopped { attempts: n, button: stopped_button(lost) },
+                };
             }
             Some(Ok(pid)) => break Outcome::Connected { pid, attempts: n },
             Some(Err(e)) => match kind_of(&e) {
@@ -714,12 +725,12 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
             })
             .collect()
     });
-    let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. });
+    let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. } | Outcome::StoppedInUse { .. });
     let (title, mut sub) = activity_words(agent, &name, &outcome);
     if !revived.is_empty() {
         sub.push_str(&format!("{}{}", crate::agent_log::ALSO_BROUGHT_BACK, revived.join(", ")));
     }
-    let by_user = matches!(outcome, Outcome::Stopped { .. });
+    let by_user = matches!(outcome, Outcome::Stopped { .. } | Outcome::StoppedInUse { .. });
     record(agent, id, None, &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);
     outcome
 }
@@ -906,6 +917,7 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
             Some(format!("{agent}’s reconnect: not connected after {attempts} of {ATTEMPTS} attempts · nothing ran. It may try again after {}.", clock_s(*retry_after)))
         }
         Outcome::Stopped { attempts, button } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · nothing ran. {button} is yours.")),
+        Outcome::StoppedInUse { attempts } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · it had connected and is in use, so it stayed connected.")),
         Outcome::PasswordRefused { .. } => Some(format!("{agent}’s reconnect: the password was refused · nothing ran. Enter password… is yours.")),
         Outcome::WaitingForUser { .. } => Some(format!("{agent}’s reconnect: the SSH tunnel waits for your answer · nothing ran. Answer… is yours.")),
         _ => None,
@@ -973,6 +985,7 @@ pub fn activity_words(agent: &str, what: &str, outcome: &Outcome) -> (String, St
             format!("Attempt {attempts} of {ATTEMPTS} · {detail} · nothing ran"),
         ),
         Outcome::Stopped { attempts, button } => (format!("You stopped {agent}’s reconnect"), format!("After attempt {attempts} · {button} stayed yours")),
+        Outcome::StoppedInUse { attempts } => (format!("You stopped {agent}’s reconnect"), format!("After attempt {attempts} · it stayed connected: it is in use")),
         Outcome::PasswordRefused { refused_at } => (
             format!("{agent}’s reconnect: not run"),
             format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
@@ -989,7 +1002,7 @@ fn record(agent: &str, connection: Uuid, tab: Option<&Entity<TerminalTab>>, titl
         Ok(v) => v,
         Err(e) => e.to_json(),
     };
-    let by_user = matches!(outcome, Outcome::Stopped { .. });
+    let by_user = matches!(outcome, Outcome::Stopped { .. } | Outcome::StoppedInUse { .. });
     let title = title.to_string();
     let why = why.to_string();
     let agent = agent.to_string();
