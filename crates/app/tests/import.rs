@@ -80,8 +80,8 @@ fn what_a_bringing_had_copied_is_not_copied_again(cx: &mut TestAppContext) {
     let gone = Uuid::new_v4();
     cx.update(|cx| {
         discovery.update(cx, |d, cx| {
-            d.bringing_missed(id, vec!["by-hand.sql".into()], cx);
-            d.bringing_missed(gone, vec!["c.sql".into()], cx);
+            d.bringing_missed(id, vec![("by-hand.sql".into(), from.join("a.sql"))], cx);
+            d.bringing_missed(gone, vec![("c.sql".into(), from.join("a.sql"))], cx);
         })
     });
     let into = cx.update(|cx| jnana_scripts::Scripts::global(cx).read(cx).jnana_folder(id, cx));

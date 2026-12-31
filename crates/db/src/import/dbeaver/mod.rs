@@ -52,6 +52,9 @@ pub struct Found {
     /// Plain-words notes for the whole workspace ("Saved passwords are
     /// protected by a master password; Jnana will ask for each").
     pub notes: Vec<String>,
+    /// A project's connections or a folder of scripts couldn't be read: what
+    /// is not here may still be there.
+    pub incomplete: bool,
 }
 
 impl Found {
@@ -89,9 +92,14 @@ pub fn read(ws: &Workspace) -> Found {
                 found.connections.append(&mut ok);
                 found.unsupported.append(&mut no);
             }
-            Err(e) => found.notes.push(format!("{}: {e}", project.name)),
+            Err(e) => {
+                found.incomplete = true;
+                found.notes.push(format!("{}: {e}", project.name));
+            }
         }
-        found.scripts.extend(scripts::read_project(&project.dir));
+        let (scripts, unread) = scripts::read_project(&project.dir);
+        found.incomplete |= unread;
+        found.scripts.extend(scripts);
     }
     if any_creds && !found.passwords_readable {
         found.notes.push("Saved passwords are protected by DBeaver's master password, so Jnana asks for each one the first time you connect.".into());

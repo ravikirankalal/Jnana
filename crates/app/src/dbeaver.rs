@@ -34,9 +34,10 @@ pub struct Brought {
     pub scripts: usize,
     /// Statements History gained.
     pub statements: usize,
-    /// Scripts that didn't get there, by their path in DBeaver's folder; an
-    /// empty one stands for the statements History didn't take.
-    pub missed: Vec<String>,
+    /// Scripts that didn't get there, by their path under `Scripts` and
+    /// their file; an empty one stands for the statements History didn't
+    /// take.
+    pub missed: Vec<(String, PathBuf)>,
     /// The ones that are there now, the same way.
     pub there: Vec<String>,
 }
@@ -222,7 +223,7 @@ pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, 
 fn bring_into(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, statements: bool, there: HashSet<String>, cx: &mut App) -> Task<Brought> {
     let into = match jnana_scripts::Scripts::try_global(cx) {
         Some(s) => s.read(cx).jnana_folder(conn, cx),
-        None => return Task::ready(Brought { missed: scripts.iter().map(name_of).collect(), ..Brought::default() }),
+        None => return Task::ready(Brought { missed: scripts.iter().map(|s| (name_of(s), s.path.clone())).collect(), ..Brought::default() }),
     };
     let history = StatementLog::global(cx).read(cx).history();
     let history = history.filter(|_| statements);
@@ -281,7 +282,7 @@ fn bring_now(
                     brought.there.push(name);
                 }
                 Err(e) => {
-                    brought.missed.push(name);
+                    brought.missed.push((name, script.path.clone()));
                     log::warn!("import: couldn’t copy {}: {e}", script.path.display());
                 }
             }
@@ -310,7 +311,7 @@ fn bring_now(
                 brought.there.push(String::new());
             }
             Err(e) => {
-                brought.missed.push(String::new());
+                brought.missed.push(Default::default());
                 log::warn!("import: History didn’t take the statements: {e:#}");
             }
         }
@@ -351,9 +352,10 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// After a scan: a missing script that DBeaver no longer has, that lies in
-/// its connection's folder by now (copied by hand), or whose connection is
-/// gone, is no longer said.
+/// After a scan: a missing script whose file DBeaver no longer has, that lies
+/// in its connection's folder by now (copied by hand), or whose connection is
+/// gone, is no longer said; nor are refused statements once DBeaver has
+/// nothing of that connection. What a merge took stands under the one kept.
 fn drop_answered(cx: &mut App) {
     let Some(discovery) = Discovery::try_global(cx) else { return };
     let missing = discovery.read(cx).missing_scripts();
@@ -361,25 +363,33 @@ fn drop_answered(cx: &mut App) {
         return;
     }
     let store = ProfileStore::global(cx);
-    let folders: Vec<(Uuid, String, Option<PathBuf>)> = missing
-        .into_iter()
-        .map(|(id, name)| {
-            let now = store.read(cx).resolve(id);
-            let scripts = store.read(cx).profile(now).and_then(|_| jnana_scripts::Scripts::try_global(cx));
-            (id, name, scripts.map(|s| s.read(cx).jnana_folder(now, cx)))
-        })
-        .collect();
+    let mut entries = Vec::new();
+    for (id, name, file) in missing {
+        let now = store.read(cx).resolve(id);
+        let profile = store.read(cx).profile(now).cloned();
+        if now != id && profile.is_some() {
+            discovery.update(cx, |d, cx| {
+                d.scripts_in(id, std::slice::from_ref(&name), cx);
+                d.bringing_missed(now, vec![(name.clone(), file.clone())], cx);
+            });
+        }
+        let id = if profile.is_some() { now } else { id };
+        let folder = jnana_scripts::Scripts::try_global(cx).map(|s| s.read(cx).jnana_folder(id, cx));
+        entries.push((id, name, file, profile.zip(folder)));
+    }
     let answered = cx.background_spawn(async move {
-        // Unread, DBeaver says nothing about what it still has.
-        let found = read_usual();
-        let has = |name: &str| found.as_ref().is_none_or(|f| f.scripts.iter().any(|s| name_of(s) == name));
-        folders
+        // Read only where statements are asked about.
+        let found = entries.iter().any(|(_, name, ..)| name.is_empty()).then(read_usual).flatten();
+        entries
             .into_iter()
-            .filter(|(_, name, folder)| match folder {
+            .filter(|(_, name, file, saved)| match saved {
                 None => true,
-                Some(folder) => !name.is_empty() && (folder.join(name).is_file() || !has(name)),
+                Some((profile, _)) if name.is_empty() => found.as_ref().is_some_and(|f| !f.incomplete && !has_something_of(f, profile)),
+                Some((_, folder)) => {
+                    folder.join(name).is_file() || std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                }
             })
-            .map(|(id, name, _)| (id, name))
+            .map(|(id, name, ..)| (id, name))
             .collect::<Vec<_>>()
     });
     cx.spawn(async move |cx| {
@@ -391,6 +401,20 @@ fn drop_answered(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Whether DBeaver still has scripts for saved connection `p`: of a
+/// connection that could be it, or, where there is one, linked to none.
+fn has_something_of(found: &Found, p: &ConnectionProfile) -> bool {
+    let places: Vec<_> = p.origin.iter().flat_map(|o| o.sources.iter().filter(|s| s.place == "dbeaver").cloned()).collect();
+    let could_be = |c: &ConnectionProfile| {
+        let key = jnana_db::found::key(c);
+        key == jnana_db::found::key(p)
+            || p.origin.as_ref().is_some_and(|o| o.key == key)
+            || jnana_db::found::same_but_for_the_way(p, c, &places).is_some()
+    };
+    let mine: Vec<&str> = found.connections.iter().filter(|c| could_be(&c.profile)).map(|c| c.dbeaver_id.as_str()).collect();
+    !mine.is_empty() && found.scripts.iter().any(|s| s.connection.as_deref().is_none_or(|c| mine.contains(&c)))
 }
 
 fn auto_bring(id: Uuid, cx: &mut App) {
