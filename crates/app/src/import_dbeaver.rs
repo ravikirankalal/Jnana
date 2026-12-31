@@ -340,7 +340,7 @@ impl ImportDialog {
             record.connections.push(id);
             if let Some(d) = Discovery::try_global(cx) {
                 d.update(cx, |d, cx| {
-                    d.mark_brought(row.key.clone());
+                    d.mark_brought(id);
                     if !matches!(sign_in, SignIn::Untried | SignIn::Trying) && row.existing.is_none() {
                         d.signed_in(id, sign_in.clone(), cx);
                     }

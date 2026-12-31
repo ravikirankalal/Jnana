@@ -2,7 +2,7 @@
 //! copied into each connection's Jnana folder keeping DBeaver's own
 //! subfolders (phase 11f: no `DBeaver/` folder), and their statements,
 //! added to History (kept as imported, shown as "Not run yet"). Used by the scan's
-//! auto-import (once per connection key) and by Import from DBeaver….
+//! auto-import (once per connection) and by Import from DBeaver….
 //!
 //! What an import added is kept until Jnana quits, so Undo import can take
 //! it back: the profiles it made, the files it copied, the statements.
@@ -270,7 +270,7 @@ fn read_usual() -> Option<Found> {
 }
 
 /// The scan's auto-import brings a DBeaver connection's scripts and
-/// statements too, once per connection key. Registers the import door.
+/// statements too, once per connection. Registers the import door.
 pub fn init(cx: &mut App) {
     jnana_connections::doors::set_import_dbeaver(crate::dialogs::import_dbeaver, cx);
     let Some(discovery) = Discovery::try_global(cx) else { return };
@@ -290,10 +290,10 @@ fn auto_bring(id: Uuid, cx: &mut App) {
     }
     let key = origin.key.clone();
     let Some(discovery) = Discovery::try_global(cx) else { return };
-    if discovery.read(cx).was_brought(&profile) {
+    let with_scripts = if discovery.read(cx).noted_by_older(&profile) { with_scripts(cx) } else { Default::default() };
+    if !discovery.update(cx, |d, cx| d.claim_bringing(id, &with_scripts, cx)) {
         return;
     }
-    discovery.update(cx, |d, _| d.mark_brought(key.clone()));
     let state = cx.default_global::<ScannedWorkspace>();
     state.pending.push((id, key, profile.engine));
     if let Some(found) = state.found.clone() {
@@ -319,6 +319,13 @@ fn auto_bring(id: Uuid, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The connections whose Jnana folder holds something today.
+fn with_scripts(cx: &App) -> std::collections::HashSet<Uuid> {
+    let Some(scripts) = jnana_scripts::Scripts::try_global(cx) else { return Default::default() };
+    let holds = |id: &Uuid| std::fs::read_dir(scripts.read(cx).jnana_folder(*id, cx)).is_ok_and(|mut found| found.next().is_some());
+    ProfileStore::global(cx).read(cx).profiles().iter().map(|p| p.id).filter(holds).collect()
 }
 
 fn bring_pending(found: &Found, cx: &mut App) {

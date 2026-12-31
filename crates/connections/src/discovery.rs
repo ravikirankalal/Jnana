@@ -63,6 +63,21 @@ fn untouched(now: &ConnectionProfile, as_added: &ConnectionProfile, cx: &App) ->
     same == *as_added && crate::ConnectionRegistry::try_global(cx).is_none_or(|r| r.read(cx).status(now.id) == crate::ConnStatus::Idle)
 }
 
+/// The keys an older version may have noted `p`'s scripts under.
+fn older_notes(p: &ConnectionProfile) -> Vec<String> {
+    let mut notes = vec![found::remembered(&found::key(p))];
+    for note in found::older_keys(p) {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
+}
+
+fn is_from_dbeaver(p: &ConnectionProfile) -> bool {
+    p.origin.as_ref().is_some_and(|o| o.sources.iter().any(|s| s.place == "dbeaver"))
+}
+
 /// The server and user `p` signs in as, one spelling for this computer.
 fn account_of(p: &ConnectionProfile) -> String {
     let (host, port) = p.reach_target().unwrap_or_else(|| (p.host.clone(), p.port));
@@ -427,27 +442,60 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Whether `key`'s DBeaver scripts and statements were brought already.
-    pub fn is_brought(&self, key: &str) -> bool {
-        self.brought.contains(&found::remembered(key))
+    /// Whether an older version may have noted `p`'s scripts as brought: it
+    /// noted a key, which several connections can share now.
+    pub fn noted_by_older(&self, p: &ConnectionProfile) -> bool {
+        older_notes(p).iter().any(|note| self.brought.contains(note))
     }
 
-    /// [`Self::is_brought`] of `p`, by its key or the one an older version
-    /// noted: bringing again would copy scripts and statements twice.
-    pub fn was_brought(&self, p: &ConnectionProfile) -> bool {
-        p.origin.as_ref().is_some_and(|o| self.is_brought(&o.key)) || found::older_keys(p).iter().any(|key| self.is_brought(key))
-    }
-
-    /// Notes that `key`'s DBeaver scripts and statements came along (once
-    /// per key; kept across launches).
-    pub fn mark_brought(&mut self, key: String) {
-        if self.brought.insert(found::remembered(&key)) {
-            // A scan marks hundreds: written with its batch.
-            if self.progress.running && self.scan.is_some() {
-                self.brought_unsaved = true;
-            } else {
-                self.save_state();
+    /// Whether the DBeaver scripts and statements of connection `id` are to
+    /// be brought now, noting that they are: once for a connection (its id, or
+    /// one merged into it). `with_scripts`: the connections that have scripts
+    /// today, which says whose an older version's note was; needed only when
+    /// [`Self::noted_by_older`].
+    pub fn claim_bringing(&mut self, id: Uuid, with_scripts: &HashSet<Uuid>, cx: &App) -> bool {
+        let store = ProfileStore::global(cx).read(cx);
+        let Some(p) = store.profile(id) else { return false };
+        let brought = |id: &Uuid| self.brought.contains(&id.to_string());
+        if brought(&id) || store.links().merged_into().keys().any(|from| store.resolve(*from) == id && brought(from)) {
+            return false;
+        }
+        // An older version brought them for one connection of the key it
+        // noted: the one with scripts, else the one found first. The note
+        // becomes that one's, so another of the same key still gets its own.
+        for note in older_notes(p) {
+            if !self.brought.remove(&note) {
+                continue;
             }
+            let owner = store
+                .profiles()
+                .iter()
+                .filter(|q| is_from_dbeaver(q) && older_notes(q).contains(&note))
+                .min_by_key(|q| (!with_scripts.contains(&q.id), q.origin.as_ref().map(|o| o.imported_at)));
+            if let Some(owner) = owner {
+                self.brought.insert(owner.id.to_string());
+            }
+        }
+        let now = !self.brought.contains(&id.to_string());
+        self.brought.insert(id.to_string());
+        self.note_brought();
+        now
+    }
+
+    /// Notes that the DBeaver scripts and statements of connection `id` came
+    /// along (the import dialog brought them; kept across launches).
+    pub fn mark_brought(&mut self, id: Uuid) {
+        if self.brought.insert(id.to_string()) {
+            self.note_brought();
+        }
+    }
+
+    fn note_brought(&mut self) {
+        // A scan marks hundreds: written with its batch.
+        if self.progress.running && self.scan.is_some() {
+            self.brought_unsaved = true;
+        } else {
+            self.save_state();
         }
     }
 
@@ -751,8 +799,7 @@ impl Discovery {
     pub fn forget(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let store = ProfileStore::global(cx);
         let Some(profile) = store.read(cx).profile(id).cloned() else { return };
-        let key = profile.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| found::key(&profile));
-        self.forgotten.insert(found::remembered(&key));
+        self.forgotten.insert(found::deletion_note(&profile));
         self.save_state();
         self.queue.retain(|q| *q != id);
         self.later.retain(|q| *q != id);
@@ -765,10 +812,10 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Remembers the key of a connection the user deleted, so the next
-    /// scans skip it ([`ProfileStore::delete`] calls this).
-    pub fn remember_deleted(&mut self, key: String) {
-        if self.forgotten.insert(found::remembered(&key)) {
+    /// Remembers a connection the user deleted ([`found::deletion_note`]), so
+    /// the next scans skip it ([`ProfileStore::delete`] calls this).
+    pub fn remember_deleted(&mut self, note: String) {
+        if self.forgotten.insert(note) {
             self.save_state();
         }
     }
@@ -916,7 +963,7 @@ impl Discovery {
     /// matches). A profile the user made keeps its settings; the place, its
     /// scripts and history counts go to its `also_in`.
     fn import(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
-        if self.forgotten.contains(&found::remembered(&candidate.key)) {
+        if found::is_deleted(&self.forgotten, &candidate.profile, &candidate.key) {
             return;
         }
         let first = self.seen.insert(candidate.key.clone());
@@ -2303,7 +2350,7 @@ mod tests {
                 assert!(d.is_shell_history() && d.is_project_folders(), "both on by default");
                 assert!(!d.dbeaver_unread());
                 d.set_shell_history(false, cx);
-                d.mark_brought("postgres://a@localhost:5432/shop".into());
+                d.mark_brought(Uuid::from_u128(7));
                 d.begin_simulated(cx);
                 d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Couldn't read data-sources.json".into()) }, cx);
                 assert!(d.dbeaver_unread(), "no workspace: the import is the way in");
@@ -2312,25 +2359,62 @@ mod tests {
         });
         let state = load_state(&dir);
         assert!(state.no_shell_history && !state.no_project_folders && state.dbeaver_unread);
-        assert!(state.brought.contains("postgres://a@localhost:5432/shop"));
-        // Noted by a version whose key held no way there: still brought.
-        let mut tunnelled = candidate("10.0.0.5").profile;
-        tunnelled.ssh = Some(jnana_db::SshTunnel::new("bastion.example.net", "ops"));
-        let old = found::older_keys(&tunnelled)[1].clone();
-        assert!(!old.contains("?via=") && found::key(&tunnelled).contains("?via="), "{old}");
-        cx.update(|cx| {
-            discovery.update(cx, |d, _| {
-                assert!(!d.was_brought(&tunnelled));
-                d.mark_brought(old.clone());
-                assert!(d.was_brought(&tunnelled));
-            })
-        });
+        assert!(state.brought.contains(&Uuid::from_u128(7).to_string()));
         // Read the next time: the doors go away.
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {
                 d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 3, note: None }, cx);
                 assert!(!d.dbeaver_unread());
             })
+        });
+    }
+
+    /// An older version noted "brought" by a key two connections behind
+    /// different jumps share now: it is the one with scripts that had them,
+    /// and the other's still come.
+    #[gpui_kit::test]
+    fn an_older_note_of_brought_is_one_connections(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let twin = |jump: &str| {
+            let mut p = through(Some(jump), "", "dbeaver").profile;
+            p.origin = Some(found::Origin { key: found::key(&p), sources: vec![SourceRef { place: "dbeaver", label: "DBeaver".into(), detail: None, has_password: false }], imported_at: SystemTime::now(), last_sign_in: None, scripts: 1, history: 0 });
+            p
+        };
+        let (a, b) = (twin("jump-a.example.net"), twin("jump-b.example.net"));
+        std::fs::write(dir.join(STATE_FILE), format!("scanned_once\nbrought {}\n", found::older_keys(&a)[1])).expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        for p in [&a, &b] {
+            cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        }
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        let with_scripts = HashSet::from([a.id]);
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                assert!(d.noted_by_older(&b));
+                // B is asked first: the note is still A's.
+                assert!(d.claim_bringing(b.id, &with_scripts, cx), "B's come");
+                assert!(!d.claim_bringing(a.id, &with_scripts, cx), "A's are not copied twice");
+                assert!(!d.claim_bringing(b.id, &with_scripts, cx), "nor B's");
+                assert!(!d.noted_by_older(&a), "the old note is gone");
+            })
+        });
+    }
+
+    /// Deleting one of two connections behind different jumps leaves the other
+    /// to be found: its form names another jump.
+    #[gpui_kit::test]
+    fn the_other_jumps_server_is_still_offered(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let a = || through(Some("jump-a.example.net"), "", "dbeaver");
+        scan(cx, &discovery, vec![a()]);
+        let id = cx.update(|cx| store.read(cx).profiles()[0].id);
+        cx.update(|cx| discovery.update(cx, |d, cx| d.forget(id, cx)));
+        scan(cx, &discovery, vec![a(), through(Some("jump-b.example.net"), "", "dbeaver")]);
+        cx.update(|cx| {
+            let jumps: Vec<String> = store.read(cx).profiles().iter().filter_map(|p| Some(p.ssh.as_ref()?.jumps.first()?.host.clone())).collect();
+            assert_eq!(jumps, ["jump-b.example.net"]);
         });
     }
 

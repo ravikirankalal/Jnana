@@ -525,11 +525,11 @@ impl ProfileStore {
     /// Discovery forgets its key, so the next scan doesn't bring it back.
     pub fn delete(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(p) = self.profile(id) {
-            let key = p.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| jnana_db::found::key(p));
+            let note = jnana_db::found::deletion_note(p);
             // Later: `delete` may run inside Discovery's own update.
             cx.defer(move |cx| {
                 if let Some(d) = crate::Discovery::try_global(cx) {
-                    d.update(cx, |d, _| d.remember_deleted(key));
+                    d.update(cx, |d, _| d.remember_deleted(note));
                 }
             });
         }

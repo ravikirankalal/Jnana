@@ -404,6 +404,18 @@ fn a_tunnelled_connection_deleted_before_the_way_counted_stays_deleted() {
     jumped.profile.ssh.as_mut().expect("tunnelled").jumps.push(hop);
     assert!(m.add(jumped, false).is_none(), "a jump gained");
     assert!(m.add(hit("10.0.0.7", "b.example.net", 22), false).is_some(), "another bastion's server");
+    // Where both forms name jumps and they differ, it is another server too.
+    let through = |jump: Option<&str>| {
+        let mut h = hit("10.0.0.8", "a.example.net", 22);
+        let hop = |host: &str| crate::SshHop { host: host.into(), port: 22, port_given: None, user: "ops".into(), auth: SshAuth::Agent, secret: String::new() };
+        h.profile.ssh.as_mut().expect("tunnelled").jumps.extend(jump.map(hop));
+        h
+    };
+    let note = deletion_note(&through(Some("jump-a.example.net")).profile);
+    let mut m = Merge::new([note].into_iter().collect(), None);
+    assert!(m.add(through(Some("jump-a.example.net")), false).is_none());
+    assert!(m.add(through(None), false).is_none(), "no jump named: it could be the one deleted");
+    assert!(m.add(through(Some("jump-b.example.net")), false).is_some());
 }
 
 // ---------------------------------------------------------------------------

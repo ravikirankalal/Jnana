@@ -396,14 +396,43 @@ pub(crate) fn key_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> S
     key_with(p, home, true, true)
 }
 
-/// `key` as a target is remembered by (deleted, scripts brought): of the way
-/// only its last host, so a jump that `~/.ssh/config` gains or loses doesn't
-/// bring it back, and another bastion's server is still another.
+/// `key` as a deleted target is remembered by: of the way only its last host,
+/// so a jump that `~/.ssh/config` gains or loses doesn't bring it back, and
+/// another bastion's server is still another.
 pub fn remembered(key: &str) -> String {
     match key.split_once("?via=") {
         Some((target, way)) => format!("{target}?last={}", way.rsplit(',').next().unwrap_or(way)),
         None => key.to_string(),
     }
+}
+
+/// What is remembered of `p`, deleted: [`remembered`], and the jumps its own
+/// form names, which tell it from the same address behind other ones.
+pub fn deletion_note(p: &ConnectionProfile) -> String {
+    let note = remembered(&key(p));
+    match own_jumps(p) {
+        Some(jumps) => format!("{note}&jumps={jumps}"),
+        None => note,
+    }
+}
+
+/// Whether `p`, of the target `key`, is one of the `forgotten`
+/// ([`deletion_note`]s). Where the deleted one and this one both name jumps in
+/// their forms and the jumps differ, it is another server.
+pub fn is_deleted(forgotten: &std::collections::HashSet<String>, p: &ConnectionProfile, key: &str) -> bool {
+    let target = remembered(key);
+    let own = own_jumps(p);
+    forgotten.iter().any(|note| {
+        let (of, jumps) = note.split_once("&jumps=").map_or((note.as_str(), None), |(of, jumps)| (of, Some(jumps)));
+        of == target && jumps.zip(own.as_deref()).is_none_or(|(deleted, this)| deleted == this)
+    })
+}
+
+/// The jump hosts `p`'s form names, as written there.
+fn own_jumps(p: &ConnectionProfile) -> Option<String> {
+    let jumps = &p.ssh.as_ref()?.jumps;
+    let named: Vec<String> = jumps.iter().map(|j| format!("{}:{}", j.host.trim().to_ascii_lowercase(), j.port)).collect();
+    (!named.is_empty()).then(|| named.join(","))
 }
 
 /// Whether `found`, a connection a scan has with no saved one of its own

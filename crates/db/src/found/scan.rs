@@ -8,7 +8,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use super::readers::{self, Hit, Kind, Read, Reader};
-use super::{Candidate, Origin, ScanEvent, ScanOptions, key_in, older_keys_in, remembered};
+use super::{Candidate, Origin, ScanEvent, ScanOptions, key_in, is_deleted, older_keys_in, remembered};
 use crate::{Engine, Environment};
 
 /// Places read at the same time.
@@ -176,7 +176,7 @@ impl Merge {
         if weak && let Some(existing) = self.by_key.values().find(|c| same_server(c, p.engine, p.port)) {
             k = existing.key.clone();
         }
-        if self.forgotten.contains(&remembered(&k)) || before.iter().any(|k| self.forgotten.contains(k)) {
+        if is_deleted(&self.forgotten, &p, &k) || before.iter().any(|k| self.forgotten.contains(k)) {
             return None;
         }
         let c = self.by_key.entry(k.clone()).or_insert_with(|| Candidate {
