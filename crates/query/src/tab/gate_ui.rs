@@ -157,7 +157,7 @@ impl QueryTab {
                 let open = open.or_else(|| {
                     let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection(cx)?)?.confirms_commits();
                     let statements = jnana_db::sql::split_statements_in(self.last_script.as_deref()?, *engine, self.server_settings(cx));
-                    jnana_db::gate::open_when_asked(None, &statements, *engine, confirms)
+                    jnana_db::gate::open_when_asked(None, &statements, *engine, confirms, verb)
                 });
                 txn::confirm_implicit_commit_or_cancel(
                     verb,

@@ -413,8 +413,15 @@ fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
         (
             Postgres,
             "update t set a = 1; vacuum t;",
-            "VACUUM can’t run inside a transaction, and the statements before it open one: send it on its own.".to_string(),
+            "VACUUM can’t run inside a transaction, and the statements before it open one. Put a COMMIT before it, or run it on its own.".to_string(),
             "VACUUM can’t run inside a transaction, and one is open: Commit or Roll back first.".to_string(),
+        ),
+        // The one open now is committed first: what is in the way is new.
+        (
+            Postgres,
+            "commit; update t set a = 1; vacuum t;",
+            "VACUUM can’t run inside a transaction, and the statements before it open one. Put a COMMIT before it, or run it on its own.".to_string(),
+            "VACUUM can’t run inside a transaction, and the statements before it open one. Put a COMMIT before it, or run it on its own.".to_string(),
         ),
         (
             Postgres,

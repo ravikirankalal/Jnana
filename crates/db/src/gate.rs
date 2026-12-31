@@ -481,19 +481,22 @@ pub fn evaluate(
     }
     let adds_begin = mode.confirm_commits && !mode.read_only;
     let mut in_txn = state.txn.is_some();
+    // The open one is still the one that was open before the script.
+    let mut sessions = in_txn;
     for stmt in statements {
         if let Some(mut r) = refusal_for(mode, engine, source, in_txn, stmt, connection_name) {
-            // Nothing is open yet: the script itself would open it.
-            if state.txn.is_none()
+            // The script itself opens the one in the way.
+            if !sessions
                 && let RefuseReason::OutsideTransaction { verb } = &r.reason
             {
                 r.message = format!(
-                    "{verb} can’t run inside a transaction, and the statements before it open one on {connection_name}. Run it on its own."
+                    "{verb} can’t run inside a transaction, and the statements before it open one on {connection_name}. Put a COMMIT before it, or run it on its own."
                 );
             }
             return Verdict::Refuse(r);
         }
         in_txn = fold(in_txn, stmt, engine, adds_begin);
+        sessions = sessions && in_txn && !ends_txn(stmt, engine);
     }
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |r: Reason| {
@@ -524,6 +527,9 @@ pub fn evaluate(
         // that transaction's writes too).
         if (mode.confirm_commits || open_before)
             && matches!(source, Source::Typed | Source::Generated)
+            // Inside a transaction, what PostgreSQL lets run there
+            // ([`refused_in_txn`]) waits for its COMMIT like any write.
+            && !(open_before && safety::outside_transaction_verb(stmt, engine).is_some())
             && let Some(verb) = takes_effect_at_once(stmt, engine)
         {
             add(Reason::ImplicitCommit { verb, engine });
@@ -608,7 +614,7 @@ pub fn refusal_for(
     // is ([`guard`]).
     if in_txn
         && matches!(source, Source::Typed | Source::Generated)
-        && let Some(verb) = safety::outside_transaction_verb(stmt, engine)
+        && let Some(verb) = refused_in_txn(stmt, engine)
     {
         return refuse(RefuseReason::OutsideTransaction { verb });
     }
@@ -654,17 +660,40 @@ pub fn open_after(open: Option<(usize, bool)>, stmt: &str, engine: Engine, confi
     fold(open.is_some(), stmt, engine, confirm_commits).then(|| (writes + usize::from(wrote), uncounted))
 }
 
-/// The open transaction as it will be when the first statement of
-/// `statements` that takes effect at once runs: what its question is about.
-pub fn open_when_asked(open: Option<(usize, bool)>, statements: &[String], engine: Engine, confirm_commits: bool) -> Option<(usize, bool)> {
-    let before = statements.iter().take_while(|stmt| takes_effect_at_once(stmt, engine).is_none());
+/// The open transaction as it will be when the statement the question names
+/// (`verb`, of [`takes_effect_at_once`]) runs.
+pub fn open_when_asked(open: Option<(usize, bool)>, statements: &[String], engine: Engine, confirm_commits: bool, verb: &str) -> Option<(usize, bool)> {
+    let before = statements.iter().take_while(|stmt| takes_effect_at_once(stmt, engine).as_deref() != Some(verb));
     before.fold(open, |open, stmt| open_after(open, stmt, engine, confirm_commits))
+}
+
+/// The statement's verb where the server refuses it inside a transaction.
+/// `ALTER TYPE … ADD VALUE` is left to the server: from PostgreSQL 12 it
+/// runs there, and the version isn't known here.
+pub fn refused_in_txn(stmt: &str, engine: Engine) -> Option<String> {
+    safety::outside_transaction_verb(stmt, engine).filter(|verb| !verb.starts_with("ALTER TYPE"))
+}
+
+/// Whether `stmt` ends the transaction open before it, though it may open
+/// another.
+pub fn ends_txn(stmt: &str, engine: Engine) -> bool {
+    use crate::session::TxnStep;
+    matches!(TxnStep::of(stmt, engine), TxnStep::Commits | TxnStep::CommitsAndOpens | TxnStep::RollsBack | TxnStep::RollsBackAndOpens)
+        || prepares(stmt, engine)
+}
+
+/// PostgreSQL's `PREPARE TRANSACTION`: the open one is set aside.
+fn prepares(stmt: &str, engine: Engine) -> bool {
+    engine == Engine::Postgres && sql::prepared_as(stmt).is_some()
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
 /// `adds_begin`: Jnana begins one before a write ([`guard`]).
 fn fold(in_txn: bool, stmt: &str, engine: Engine, adds_begin: bool) -> bool {
     use crate::session::TxnStep;
+    if prepares(stmt, engine) {
+        return false;
+    }
     match TxnStep::of(stmt, engine) {
         TxnStep::Opens | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => true,
         TxnStep::Commits | TxnStep::RollsBack => false,
@@ -1616,11 +1645,28 @@ mod tests {
         // Opened by Jnana's own BEGIN before a write: nothing of it runs.
         let v = eval(CC, Postgres, Source::Typed, "UPDATE t SET a = 1 WHERE id = 1; VACUUM t");
         let Verdict::Refuse(r) = v else { panic!("{v:?}") };
-        assert_eq!(r.message, "VACUUM can’t run inside a transaction, and the statements before it open one on nfs-prod. Run it on its own.");
+        let new = "VACUUM can’t run inside a transaction, and the statements before it open one on nfs-prod. Put a COMMIT before it, or run it on its own.";
+        assert_eq!(r.message, new);
+        // Chosen by the one open at that statement: the open one is committed
+        // first, so committing it doesn't help.
+        let v = eval_in(CC, Postgres, in_txn(), Source::Typed, "COMMIT; UPDATE t SET a = 1 WHERE id = 1; VACUUM t");
+        let Verdict::Refuse(r) = v else { panic!("{v:?}") };
+        assert_eq!(r.message, new);
+        // PREPARE TRANSACTION leaves none open.
+        assert_eq!(open_after(Some((1, false)), "PREPARE TRANSACTION 'x'", Postgres, true), None);
+        assert!(refused(&eval_in(CC, Postgres, in_txn(), Source::Typed, "PREPARE TRANSACTION 'x'; VACUUM t")).is_none());
+        // ALTER TYPE … ADD VALUE is the server's to refuse: PostgreSQL 12
+        // runs it in a transaction, where it waits for COMMIT.
+        let added = "ALTER TYPE mood ADD VALUE 'ok'";
+        assert_eq!(eval_in(CC, Postgres, in_txn(), Source::Typed, added), Verdict::Allow);
+        assert_eq!(open_after(Some((1, false)), added, Postgres, true).map(|(writes, _)| writes), Some(2));
         assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, true), Some((1, false)));
         assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, false), None);
         let script = ["UPDATE t SET a = 1".to_string(), "CREATE TABLE u (a int)".to_string()];
-        assert_eq!(open_when_asked(None, &script, Engine::MySql, true), Some((1, false)));
+        assert_eq!(open_when_asked(None, &script, Engine::MySql, true, "CREATE TABLE"), Some((1, false)));
+        // Up to the statement the question names, past one asked about less.
+        let script = ["SET GLOBAL read_only = 0".to_string(), "UPDATE t SET a = 1".to_string(), "DROP TABLE x".to_string()];
+        assert_eq!(open_when_asked(None, &script, Engine::MySql, true, "DROP TABLE"), Some((1, false)));
     }
 
     #[test]

@@ -1163,7 +1163,9 @@ impl UserSession {
         };
         self.writing.store(class != StatementClass::Read, Ordering::Relaxed);
         self.open_before.store(in_txn.is_some(), Ordering::Relaxed);
-        let commits_itself = crate::commits_implicitly(stmt, engine);
+        // Not MariaDB's statements that commit nothing, nor what PostgreSQL
+        // runs inside the open transaction.
+        let commits_itself = crate::commits_implicitly(stmt, engine) && !kept_here && !(engine == Engine::Postgres && in_txn.is_some());
         self.commits_itself.store(commits_itself, Ordering::Relaxed);
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);

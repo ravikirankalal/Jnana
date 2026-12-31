@@ -61,7 +61,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
     // PostgreSQL statements that can't run inside a transaction: refused
     // while one is open; outside one they take effect at once (below).
     if (rules.gate.txn.is_some() || rules.gate.open.is_some())
-        && let Some(verb) = jnana_db::safety::outside_transaction_verb(sql, rules.engine)
+        && let Some(verb) = jnana_db::gate::refused_in_txn(sql, rules.engine)
     {
         return refuse(Code::TransactionOpen, format!("{verb} can't run inside a transaction, and one is open here: COMMIT or ROLLBACK first"));
     }
@@ -88,7 +88,11 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
         CheckKind::Write | CheckKind::Ddl => {
             // A statement that commits by itself or takes effect at once
             // can't be rolled back: say so.
-            let implicit = jnana_db::irreversible(sql, rules.engine).map(|what| {
+            // What PostgreSQL lets run inside the open transaction waits for
+            // its COMMIT like any write.
+            let in_txn = rules.gate.txn.is_some() || rules.gate.open.is_some();
+            let waits = |what: &jnana_db::Irreversible| in_txn && matches!(what, jnana_db::Irreversible::Outside(_));
+            let implicit = jnana_db::irreversible(sql, rules.engine).filter(|what| !waits(what)).map(|what| {
                 let on = engine_name(rules.mark);
                 match what {
                     jnana_db::Irreversible::Commits(verb) => match rules.gate.open {

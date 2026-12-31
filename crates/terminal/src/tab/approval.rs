@@ -355,7 +355,7 @@ impl TerminalTab {
     /// else one that takes effect at once; else it waits for `agent`'s COMMIT.
     fn allow_words(&self, sql: &str, agent: &str, cx: &App) -> (String, bool) {
         use jnana_db::Irreversible::{Alone, Commits, Outside};
-        use jnana_db::gate::{at_once_words, implicit_commit_question, open_after, stops_server};
+        use jnana_db::gate::{at_once_words, ends_txn, implicit_commit_question, open_after, refused_in_txn, stops_server};
         let settings = self.session().and_then(|s| s.server_settings());
         let mut open = match self.block_at(cx).txn {
             crate::prompt::TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
@@ -363,7 +363,10 @@ impl TerminalTab {
         };
         // Each statement with the transaction open before it, as the script
         // leaves it. A BEGIN with none open commits nothing.
-        let open_now = open.is_some();
+        // The open one is still the one open now; the first statement the
+        // server would refuse inside one, and whether it is that one.
+        let mut sessions = open.is_some();
+        let mut refused = None;
         let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_none_or(|p| p.confirms_commits());
         let mut found = Vec::new();
         // What a COMMIT of the script saves, said before all else.
@@ -380,33 +383,35 @@ impl TerminalTab {
                 }
                 saves = Some(words);
             }
+            if open.is_some() && refused.is_none() {
+                refused = refused_in_txn(&statement, self.engine).map(|verb| (verb, sessions));
+            }
             match jnana_db::irreversible(&statement, self.engine) {
                 Some(Commits(_)) if open.is_none() && !jnana_db::safety::implicit_commit(&statement, self.engine) => {}
+                // Inside a transaction it waits for COMMIT like any write.
+                Some(Outside(_)) if open.is_some() => {}
                 Some(what) => found.push((what, open)),
                 None => {}
             }
             open = open_after(open, &statement, self.engine, confirms);
+            sessions = sessions && open.is_some() && !ends_txn(&statement, self.engine);
         }
         // The gravest first: what commits or loses an open transaction, what
         // the server refuses inside one, what else takes effect at once.
         let graver = |(what, open): &(jnana_db::Irreversible, Option<(usize, bool)>)| match what {
             Commits(_) if open.is_some() => 0,
             Alone(verb) if open.is_some() && stops_server(verb) => 0,
-            Outside(_) if open.is_some() => 1,
             Commits(_) => 2,
             Alone(_) | Outside(_) => 3,
         };
         let at_once = |verb: &str| format!("Allow runs it. {verb} {} and can’t be rolled back.", at_once_words(verb));
         // Refused inside a transaction: Allow is off, so nothing it would
         // have done is said.
-        if let Some(verb) = found.iter().find_map(|f| match f {
-            (Outside(verb), Some(_)) => Some(verb),
-            _ => None,
-        }) {
-            let why = match open_now {
+        if let Some((verb, sessions)) = refused {
+            let why = match sessions {
                 true => "and one is open: Commit or Roll back first.",
                 // The script itself would open it.
-                false => "and the statements before it open one: send it on its own.",
+                false => "and the statements before it open one. Put a COMMIT before it, or run it on its own.",
             };
             return (format!("{verb} can’t run inside a transaction, {why}"), true);
         }
