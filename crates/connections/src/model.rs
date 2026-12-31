@@ -49,12 +49,16 @@ const PASSWORDS_POLL: Duration = Duration::from_millis(50);
 /// | `connect_pressed` | `Workspace::pressed_to_open`: start page, panel, switcher, tab, New terminal, Reopen |
 /// | `Workspace::reconnect_now` | Retry, Reconnect, Connect buttons; the Restore card's buttons |
 /// | `QueryTab::reconnect` (`lease.rs`) | Reconnect buttons of the strip and Activity, a table's Try again |
-/// | `run.rs` | the person's own run (`run_by` none, not a table read) |
 /// | schema tabs' `connect` | their Connect button |
 /// | explorer | its Try again and Reconnect buttons |
 /// | dialog | Save and connect |
 /// | `Discovery::try_again` (lifts the guard) | a found row's Try again |
 /// | debug automation `connect` | only with `as_person: true` |
+///
+/// The person's own run passes `ByRun` (`run.rs`: `run_by` none, not a table
+/// read): a tunnel may ask them, and a secret a server refused stays refused,
+/// however many runs wait or come after. One refusal is one send until the
+/// secret changes or they press Connect.
 ///
 /// Agents' paths (`open_terminal`, resume, their runs, their reconnect) pass
 /// `ByItself`, and open through `Workspace::open_connection_unasked`, which
@@ -62,7 +66,11 @@ const PASSWORDS_POLL: Duration = Duration::from_millis(50);
 pub enum Asked {
     /// The person's own Connect, Try again or Reconnect.
     ByPerson,
-    /// A run, an agent's call, a restore: anything Jnana does by itself.
+    /// The person's own run of a statement on a connection that isn't open:
+    /// theirs to be asked about, and no press to send a refused secret again.
+    ByRun,
+    /// An agent's call, a table's read, a restore: anything Jnana does by
+    /// itself.
     ByItself,
 }
 
@@ -1162,7 +1170,7 @@ impl ConnectionRegistry {
             }
         }
         self.sessions.insert(id, Session::Connecting);
-        if asked == Asked::ByPerson {
+        if asked != Asked::ByItself {
             crate::ssh_asks::pressed(id, cx);
         }
         // The tunnel's steps, listed from the start.
@@ -1226,7 +1234,7 @@ impl ConnectionRegistry {
                     // Otherwise its question waits and the connect fails.
                     // Cancel drops this task: the connect ends with it, and
                     // so does a program its tunnel runs.
-                    let opening = if asked == Asked::ByPerson {
+                    let opening = if asked != Asked::ByItself {
                         futures::future::Either::Left(jnana_ui::on_tokio_stoppable(cx, jnana_db::by_person(open)))
                     } else {
                         futures::future::Either::Right(jnana_ui::on_tokio_stoppable(cx, open))

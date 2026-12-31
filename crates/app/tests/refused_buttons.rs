@@ -57,6 +57,39 @@ fn settle(cx: &mut TestAppContext, id: Uuid) {
     }
 }
 
+/// The refusal is in before the runs come (a restored window's own connect
+/// ended first, as under load): six runs send nothing, Try again sends once.
+#[gpui_kit::test]
+fn runs_after_a_refusal_send_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (port, asked) = refusing();
+    let mut p = profile().clone();
+    p.id = Uuid::new_v4();
+    p.name = "Shop Restored".into();
+    p.port = port;
+    p.user = "ann".into();
+    p.password = "stale-restored".into();
+    p.tls_mode = jnana_db::TlsMode::Off;
+    let id = p.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    let count = || asked.load(Ordering::SeqCst);
+    let ws = ui.workspace.clone();
+    ui.act(cx, |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    settle(cx, id);
+    assert_eq!(count(), 1);
+
+    for run in 1..=6 {
+        ui.press(cx, "secondary-t");
+        ui.type_text(cx, "select 1");
+        ui.press(cx, "secondary-enter");
+        settle(cx, id);
+        assert_eq!(count(), 1, "run {run}");
+    }
+    ui.act(cx, |window, cx| ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx)));
+    settle(cx, id);
+    assert_eq!(count(), 2, "Try again");
+}
+
 #[gpui_kit::test]
 fn every_try_again_after_a_refusal_really_tries(cx: &mut TestAppContext) {
     let ui = boot(cx);
