@@ -176,16 +176,9 @@ impl UserSession {
             }
             gate::Verdict::Allow => Ok(state.epoch),
             gate::Verdict::Refuse(r) => Err(self.refused(r)),
-            gate::Verdict::Confirm(asked) => {
-                // No "commits by itself" for what this server commits nothing
-                // for (MariaDB).
-                let reasons = gate::reasons_on(asked.clone(), statements, &self.server_info().version);
-                if reasons.is_empty() {
-                    return Ok(state.epoch);
-                }
-                // A cover given before the server's kind was known holds too.
+            gate::Verdict::Confirm(reasons) => {
                 if let Some(covered) = covered
-                    && (reasons.iter().all(|r| covered.contains(r)) || asked.iter().all(|r| covered.contains(r)))
+                    && reasons.iter().all(|r| covered.contains(r))
                 {
                     let kinds: Vec<&str> = reasons.iter().map(Reason::kind).collect();
                     self.tracer.record(Origin::Internal, &format!("-- confirmed: {}", kinds.join(", ")), Instant::now(), Ok("confirmed".into()));

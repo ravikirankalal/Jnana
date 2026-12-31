@@ -36,7 +36,8 @@ pub fn commits_implicitly(sql: &str, engine: Engine) -> bool {
 
 /// Whether `sql`, one of MySQL's committing list, commits nothing on the
 /// server of `server_version` (MariaDB says so in it).
-pub fn commits_nothing_on(sql: &str, server_version: &str) -> bool {
+/// For what is told after it ran only: the question before it is the list's.
+pub(crate) fn commits_nothing_on(sql: &str, server_version: &str) -> bool {
     server_version.to_ascii_lowercase().contains("mariadb") && crate::engine::mysql::dialect::commits_nothing_on_mariadb(sql)
 }
 

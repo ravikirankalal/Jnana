@@ -380,18 +380,6 @@ pub(crate) fn commits_nothing_on_mariadb(stmt: &str) -> bool {
     matches!((at(0), at(1)), ("CHANGE", "MASTER") | ("START", "SLAVE" | "REPLICA") | ("CACHE" | "LOAD", "INDEX"))
 }
 
-/// The verb MariaDB's `CHANGE MASTER` and `START SLAVE` are asked with, as
-/// statements that take effect at once.
-pub(crate) fn mariadb_at_once_verb(stmt: &str) -> Option<&'static str> {
-    let w = words(stmt, Engine::MySql);
-    match (w.first().map(String::as_str), w.get(1).map(String::as_str)) {
-        (Some("CHANGE"), Some("MASTER")) => Some("CHANGE MASTER"),
-        (Some("START"), Some("SLAVE")) => Some("START SLAVE"),
-        (Some("START"), Some("REPLICA")) => Some("START REPLICA"),
-        _ => None,
-    }
-}
-
 /// The verb of a statement that changes the server at once, outside any
 /// transaction and without ending the open one: `SET GLOBAL`, `SET
 /// PERSIST`, `RESET PERSIST`, `KILL`, `SHUTDOWN`, `RESTART`.

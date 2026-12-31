@@ -670,7 +670,7 @@ mod left;
 mod unsent;
 use unsent::WAITING_OUTCOME;
 mod confirm;
-pub(super) use confirm::{first_confirm, server_kind};
+pub(super) use confirm::first_confirm;
 mod segments;
 mod answer;
 mod run_file;
@@ -1015,22 +1015,29 @@ mod tests {
     /// which an agent's run sends as answered.
     #[test]
     fn a_file_stops_at_the_first_statement_jnana_asks_about() {
-        assert!(super::possible_reasons("DROP TABLE x", Engine::MySql, "").iter().any(|r| matches!(r, jnana_db::Reason::ImplicitCommit { .. })));
-        assert!(super::possible_reasons("UPDATE t SET a = 1", Engine::Postgres, "").iter().any(|r| matches!(r, jnana_db::Reason::UnboundedWrite { .. })));
-        assert!(super::possible_reasons("UPDATE t SET a = 1 WHERE id = 2", Engine::Postgres, "").is_empty());
-        // MariaDB: CACHE INDEX asks nothing, START SLAVE takes effect at once.
-        assert!(super::possible_reasons("CACHE INDEX t IN default", Engine::MySql, "MariaDB").is_empty());
-        assert!(matches!(super::possible_reasons("START SLAVE", Engine::MySql, "MariaDB").as_slice(), [jnana_db::Reason::ImplicitCommit { verb, .. }] if verb == "START SLAVE"));
+        assert!(super::possible_reasons("DROP TABLE x", Engine::MySql).iter().any(|r| matches!(r, jnana_db::Reason::ImplicitCommit { .. })));
+        assert!(super::possible_reasons("UPDATE t SET a = 1", Engine::Postgres).iter().any(|r| matches!(r, jnana_db::Reason::UnboundedWrite { .. })));
+        assert!(super::possible_reasons("UPDATE t SET a = 1 WHERE id = 2", Engine::Postgres).is_empty());
         use jnana_db::gate::{GatePrefs, GateState, Mode};
         let mode = Mode { read_only: false, confirm_commits: true, production: false };
         let prefs = GatePrefs { confirm_unbounded_writes: true };
         let idle = GateState::idle(jnana_db::Epoch::FIRST);
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let file = s(&["SELECT 1", "UPDATE t SET a = 1 WHERE id = 2", "UPDATE t SET a = 1", "SELECT 2"]);
-        assert_eq!(super::first_confirm(&file, Engine::Postgres, "", mode, prefs, idle).map(|(i, _)| i), Some(2), "no WHERE");
+        assert_eq!(super::first_confirm(&file, Engine::Postgres, mode, prefs, idle).map(|(i, _)| i), Some(2), "no WHERE");
         let ddl = s(&["SELECT 1", "DROP TABLE x"]);
-        assert_eq!(super::first_confirm(&ddl, Engine::MySql, "", mode, prefs, idle).map(|(i, _)| i), Some(1), "commits by itself on a confirm-commits connection");
-        assert_eq!(super::first_confirm(&s(&["SELECT 1", "SELECT 2"]), Engine::Postgres, "", mode, prefs, idle).map(|(i, _)| i), None);
+        assert_eq!(super::first_confirm(&ddl, Engine::MySql, mode, prefs, idle).map(|(i, _)| i), Some(1), "commits by itself on a confirm-commits connection");
+        assert_eq!(super::first_confirm(&s(&["SELECT 1", "SELECT 2"]), Engine::Postgres, mode, prefs, idle).map(|(i, _)| i), None);
+        // What takes effect at once, or commits nothing on MariaDB, hides no
+        // later statement's question: each is asked about on its own.
+        let open = GateState { txn: Some(jnana_db::TxnId::for_test(1)), open: Some((1, false)), ..idle };
+        for first in ["PURGE BINARY LOGS BEFORE NOW()", "SET GLOBAL read_only = 1", "KILL 7", "CACHE INDEX t IN default"] {
+            for (second, state) in [("DROP TABLE x", idle), ("DROP TABLE x", open), ("DELETE FROM t", idle), ("DELETE FROM t", open)] {
+                assert_eq!(super::first_confirm(&s(&[first, second]), Engine::MySql, mode, prefs, state).map(|(i, _)| i), Some(0), "{first}; {second}");
+                assert!(!super::possible_reasons(first, Engine::MySql).is_empty(), "{first}");
+                assert!(!super::possible_reasons(second, Engine::MySql).is_empty(), "{second}");
+            }
+        }
     }
 
     /// Esc on the file's confirmation: that statement and the rest are
@@ -1200,7 +1207,7 @@ mod tests {
 
         /// [`start`] with its own wait_ms (run_once measures it in real time).
         fn start_waiting(tab: &Entity<QueryTab>, window: gpui_kit::AnyWindowHandle, vcx: &mut VisualTestContext, wait: Duration) -> Done {
-            let segments = plan_segments(None, &statements(), Engine::Postgres, "");
+            let segments = plan_segments(None, &statements(), Engine::Postgres);
             let file = tab.clone();
             let done: Done = Rc::default();
             let out = done.clone();
@@ -1237,17 +1244,17 @@ mod tests {
         /// go; a file with none runs as a script.
         #[test]
         fn the_plan_sends_the_asked_statement_answered_and_runs_to_the_end() {
-            let plan = plan_segments(None, &statements(), Engine::Postgres, "");
+            let plan = plan_segments(None, &statements(), Engine::Postgres);
             assert!(matches!(plan.as_slice(), [Which::Range(1, 2), Which::Answered(3, _), Which::Range(4, 5)]), "{plan:?}");
             let Which::Answered(_, reasons) = &plan[1] else { unreachable!() };
             assert!(reasons.contains(&unbounded()), "{reasons:?}");
             let reads = jnana_db::sql::split_statements("SELECT 1;\nSELECT 2;\n", Engine::Postgres);
-            assert!(matches!(plan_segments(None, &reads, Engine::Postgres, "").as_slice(), [Which::Script]));
-            assert!(matches!(plan_segments(Some(4), &statements(), Engine::Postgres, "").as_slice(), [Which::One(4)]));
-            assert!(matches!(plan_segments(Some(3), &statements(), Engine::Postgres, "").as_slice(), [Which::Answered(3, _)]));
+            assert!(matches!(plan_segments(None, &reads, Engine::Postgres).as_slice(), [Which::Script]));
+            assert!(matches!(plan_segments(Some(4), &statements(), Engine::Postgres).as_slice(), [Which::One(4)]));
+            assert!(matches!(plan_segments(Some(3), &statements(), Engine::Postgres).as_slice(), [Which::Answered(3, _)]));
             // First and last statements asked about: no empty ranges.
             let edges = jnana_db::sql::split_statements("DELETE FROM a;\nSELECT 1;\nUPDATE b SET c = 1;\n", Engine::Postgres);
-            assert!(matches!(plan_segments(None, &edges, Engine::Postgres, "").as_slice(), [Which::Answered(1, _), Which::One(2) | Which::Range(2, 2), Which::Answered(3, _)]));
+            assert!(matches!(plan_segments(None, &edges, Engine::Postgres).as_slice(), [Which::Answered(1, _), Which::One(2) | Which::Range(2, 2), Which::Answered(3, _)]));
         }
 
         /// An agent's file run: no question opens (Jnana's questions never
@@ -1280,7 +1287,7 @@ mod tests {
             let done: Done = Rc::default();
             let out = done.clone();
             vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
-                let segments = plan_segments(None, &statements(), Engine::Postgres, "");
+                let segments = plan_segments(None, &statements(), Engine::Postgres);
                 let all = run_segments(&file, segments, &statements(), None, "f1", "Fix the totals", Some(&card), Duration::from_secs(20), &|_| None, window, &mut cx)
                     .await
                     .expect("the window is open");

@@ -352,10 +352,7 @@ impl TerminalTab {
     /// on MySQL and Oracle), so it can't wait for COMMIT.
     fn commits_by_itself(&self, sql: &str) -> bool {
         let settings = self.session().and_then(|s| s.server_settings());
-        let version = self.session().map(|s| s.server_info().version.clone()).unwrap_or_default();
-        jnana_db::sql::split_statements_in(sql, self.engine, settings)
-            .iter()
-            .any(|s| jnana_db::commits_implicitly(s, self.engine) && !jnana_db::commits_nothing_on(s, &version))
+        jnana_db::sql::split_statements_in(sql, self.engine, settings).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
     }
 
     /// What the card says of the open transaction when a statement of `sql`
@@ -364,10 +361,7 @@ impl TerminalTab {
     fn saves_open_changes(&self, sql: &str, cx: &App) -> Option<String> {
         let crate::prompt::TxnShown::Open { writes, uncounted } = self.block_at(cx).txn else { return None };
         let settings = self.session().and_then(|s| s.server_settings());
-        let version = self.session().map(|s| s.server_info().version.clone()).unwrap_or_default();
-        let stmt = jnana_db::sql::split_statements_in(sql, self.engine, settings)
-            .into_iter()
-            .find(|s| jnana_db::commits_implicitly(s, self.engine) && !jnana_db::commits_nothing_on(s, &version))?;
+        let stmt = jnana_db::sql::split_statements_in(sql, self.engine, settings).into_iter().find(|s| jnana_db::commits_implicitly(s, self.engine))?;
         let verb = jnana_db::gate::takes_effect_at_once(&stmt, self.engine).unwrap_or_else(|| jnana_db::sql::first_keyword(&stmt));
         let mut words = jnana_db::gate::implicit_commit_question(&verb, Some((writes, uncounted)))?;
         if self.persons_change_open() {

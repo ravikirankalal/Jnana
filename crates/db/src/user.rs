@@ -1479,10 +1479,8 @@ impl UserSession {
         // MySQL, MariaDB: a statement of the committing list commits first.
         // Where its own answer (no round trip) still reports a transaction,
         // that is the next one. UNLOCK TABLES alone commits only if tables
-        // were locked: an open one is then the same.
-        if kept_here && step == session::TxnStep::Commits {
-            step = session::TxnStep::Kept;
-        }
+        // were locked: an open one is then the same. Nor do MariaDB's
+        // `kept_here` statements commit.
         if engine == Engine::MySql
             && !failed
             && !lost
@@ -1493,6 +1491,7 @@ impl UserSession {
             && self.server_flag(false).await == Some(true)
         {
             step = match sql::first_keyword(stmt).as_str() {
+                _ if kept_here => session::TxnStep::Kept,
                 "UNLOCK" => session::TxnStep::Kept,
                 _ => session::TxnStep::CommitsAndOpens,
             };

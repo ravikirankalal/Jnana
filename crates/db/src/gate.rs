@@ -466,8 +466,16 @@ pub fn evaluate(
     }
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |r: Reason| {
-        if !reasons.iter().any(|x| x.kind() == r.kind()) {
-            reasons.push(r);
+        let Some(held) = reasons.iter_mut().find(|x| x.kind() == r.kind()) else {
+            return reasons.push(r);
+        };
+        // One question a kind, of the most serious: a statement that commits
+        // is never hidden behind an earlier one that leaves the transaction
+        // open (SET GLOBAL, KILL).
+        if matches!(held, Reason::ImplicitCommit { verb, .. } if leaves_transaction_open(verb))
+            && matches!(&r, Reason::ImplicitCommit { verb, .. } if !leaves_transaction_open(verb))
+        {
+            *held = r;
         }
     };
     // Whether a transaction is open before each statement (folded through
@@ -596,31 +604,7 @@ pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
 /// transaction of its own and commits none: the words say "takes effect at
 /// once", not that it commits.
 pub fn leaves_transaction_open(verb: &str) -> bool {
-    // The last three are MariaDB's alone ([`reasons_on`]); MySQL's commit,
-    // and are asked as "CHANGE" and "START".
-    matches!(
-        verb,
-        "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART" | "PURGE BINARY LOGS" | "CHANGE MASTER" | "START SLAVE" | "START REPLICA"
-    )
-}
-
-/// `reasons`, asked of `statements`, as the server of `version` has them:
-/// MariaDB commits nothing for some of MySQL's committing list. `CHANGE
-/// MASTER` and `START SLAVE` there take effect at once; `CACHE INDEX` and
-/// `LOAD INDEX` ask nothing.
-pub fn reasons_on(reasons: Vec<Reason>, statements: &[String], version: &str) -> Vec<Reason> {
-    reasons
-        .into_iter()
-        .filter_map(|reason| {
-            let Reason::ImplicitCommit { verb, engine } = &reason else { return Some(reason) };
-            let asked: Vec<&String> = statements.iter().filter(|s| takes_effect_at_once(s, *engine).as_ref() == Some(verb)).collect();
-            if asked.is_empty() || !asked.iter().all(|s| crate::commits_nothing_on(s, version)) {
-                return Some(reason);
-            }
-            let verb = crate::engine::mysql::dialect::mariadb_at_once_verb(asked[0])?;
-            Some(Reason::ImplicitCommit { verb: verb.into(), engine: *engine })
-        })
-        .collect()
+    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART" | "PURGE BINARY LOGS")
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
@@ -1204,6 +1188,40 @@ mod tests {
         // MySQL executable comments.
         assert_eq!(refused(&eval(RO, MySql, Source::Typed, "/*!50000 DELETE FROM t */")), Some(RefuseReason::ReadOnly));
         assert_eq!(guard_of(CC, MySql, "/*!50000 DELETE FROM t */"), Guard::Begin);
+    }
+
+    #[test]
+    fn a_statement_that_takes_effect_at_once_hides_no_later_question() {
+        let asked = |mode, state, script: &[&str]| {
+            let script: Vec<String> = script.iter().map(|s| s.to_string()).collect();
+            match evaluate(mode, MySql, GatePrefs { confirm_unbounded_writes: true }, state, Source::Typed, &script, "local") {
+                Verdict::Confirm(reasons) => reasons,
+                _ => Vec::new(),
+            }
+        };
+        let commit = |reasons: &[Reason]| {
+            reasons.iter().find_map(|r| match r {
+                Reason::ImplicitCommit { verb, .. } => Some(verb.clone()),
+                _ => None,
+            })
+        };
+        let unbounded = |reasons: &[Reason]| reasons.iter().any(|r| matches!(r, Reason::UnboundedWrite { .. }));
+        for first in ["PURGE BINARY LOGS BEFORE NOW()", "SET GLOBAL read_only = 1", "KILL 7"] {
+            // With Confirm commits, or a change open.
+            for (mode, state) in [(CC, GateState::idle(Epoch::FIRST)), (PLAIN, in_txn())] {
+                assert_eq!(commit(&asked(mode, state, &[first, "DROP TABLE x"])).as_deref(), Some("DROP TABLE"), "{first}");
+                assert!(unbounded(&asked(mode, state, &[first, "DELETE FROM t"])), "{first}");
+            }
+            // Neither: no question of commits, the write without WHERE still asked.
+            let idle = GateState::idle(Epoch::FIRST);
+            assert_eq!(commit(&asked(PLAIN, idle, &[first, "DROP TABLE x"])), None, "{first}");
+            assert!(unbounded(&asked(PLAIN, idle, &[first, "DELETE FROM t"])), "{first}");
+        }
+        // The list's own, MariaDB's exceptions too, ask whatever the server.
+        for (mode, state) in [(CC, GateState::idle(Epoch::FIRST)), (PLAIN, in_txn())] {
+            assert!(commit(&asked(mode, state, &["CACHE INDEX t IN default", "DROP TABLE x"])).is_some());
+        }
+        assert!(asked(PLAIN, GateState::idle(Epoch::FIRST), &["CACHE INDEX t IN default", "SELECT 1"]).is_empty());
     }
 
     #[test]

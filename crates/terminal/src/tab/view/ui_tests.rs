@@ -351,6 +351,37 @@ fn the_card_says_a_committing_statement_saves_the_open_changes(cx: &mut TestAppC
     .expect("the test window is open");
 }
 
+/// A script whose first statement takes effect at once still has the card
+/// say that a later one commits; one of MariaDB's exceptions asks as the list
+/// does.
+#[gpui_kit::test]
+fn the_card_reads_past_a_statement_that_takes_effect_at_once(cx: &mut TestAppContext) {
+    let foot = "Allow runs it. It commits by itself and can’t be rolled back.";
+    let (window, tab) = open_tab(cx);
+    for (sql, verb) in [("purge binary logs before now(); drop table x;", "DROP TABLE"), ("cache index t in default; drop table x;", "CACHE INDEX")] {
+        for open in [false, true] {
+            cx.update_window(window, |_, window, cx| {
+                tab.update(cx, |t, cx| {
+                    t.engine = jnana_db::Engine::MySql;
+                    t.simulate_txn_open(open);
+                    window.focus(&t.focus, cx);
+                    t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+                });
+                window.render_frame(cx);
+                let said = window.find("approval-commit-words").label();
+                match open {
+                    true => assert_eq!(said, Some(format!("Allow runs it. {verb} commits by itself: it would commit the open transaction (1 write) first.").as_str())),
+                    false => assert_eq!(said, Some(foot)),
+                }
+                // The next card asks in its place.
+                tab.update(cx, |t, cx| t.answer_approval(false, cx));
+            })
+            .expect("the test window is open");
+            cx.run_until_parked();
+        }
+    }
+}
+
 /// The card says allowing doesn't commit (no tick: every write waits for
 /// COMMIT); Always allow writes has no key, only its menu item.
 #[gpui_kit::test]

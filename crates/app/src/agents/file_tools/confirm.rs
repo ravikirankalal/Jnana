@@ -146,18 +146,12 @@ pub(super) fn terminated_for(stmt: &str, engine: jnana_db::Engine) -> String {
     }
 }
 
-/// What [`jnana_db::gate::reasons_on`] needs to know of the server, from the
-/// profile's mark.
-pub(in crate::agents) fn server_kind(mark: Option<jnana_db::EngineMark>) -> &'static str {
-    if mark == Some(jnana_db::EngineMark::MariaDb) { "MariaDB" } else { "" }
-}
-
 /// The first of `statements` (index) that the tab's gate asks about before
 /// it runs (no WHERE, DROP or TRUNCATE, one that commits by itself), as the
 /// gate folds the transaction through them.
-pub(in crate::agents) fn first_confirm(statements: &[String], engine: jnana_db::Engine, version: &str, mode: jnana_db::gate::Mode, prefs: jnana_db::gate::GatePrefs, state: jnana_db::gate::GateState) -> Option<(usize, Vec<jnana_db::Reason>)> {
+pub(in crate::agents) fn first_confirm(statements: &[String], engine: jnana_db::Engine, mode: jnana_db::gate::Mode, prefs: jnana_db::gate::GatePrefs, state: jnana_db::gate::GateState) -> Option<(usize, Vec<jnana_db::Reason>)> {
     (0..statements.len()).find_map(|i| match jnana_db::gate::evaluate(mode, engine, prefs, state, jnana_db::gate::Source::Typed, &statements[..=i], "") {
-        jnana_db::gate::Verdict::Confirm(reasons) => Some((i, jnana_db::gate::reasons_on(reasons, &statements[..=i], version))).filter(|(_, r)| !r.is_empty()),
+        jnana_db::gate::Verdict::Confirm(reasons) => Some((i, reasons)),
         _ => None,
     })
 }
@@ -169,7 +163,7 @@ pub(super) const NOT_ASKED: &str = "Jnana's own questions (no WHERE, TRUNCATE, a
 /// Every reason the file tab's gate could ask about `stmt`, whatever the
 /// transaction and switches then: sent with the statement as already
 /// answered, so no question opens for an agent's statement.
-pub(super) fn possible_reasons(stmt: &str, engine: jnana_db::Engine, version: &str) -> Vec<jnana_db::Reason> {
+pub(super) fn possible_reasons(stmt: &str, engine: jnana_db::Engine) -> Vec<jnana_db::Reason> {
     let mut reasons = Vec::new();
     if let Some((verb, table)) = jnana_db::gate::unbounded_write_on(stmt, engine) {
         reasons.push(jnana_db::Reason::UnboundedWrite { verb, table });
@@ -177,7 +171,7 @@ pub(super) fn possible_reasons(stmt: &str, engine: jnana_db::Engine, version: &s
     if let Some(verb) = jnana_db::gate::takes_effect_at_once(stmt, engine) {
         reasons.push(jnana_db::Reason::ImplicitCommit { verb, engine });
     }
-    jnana_db::gate::reasons_on(reasons, &[stmt.to_string()], version)
+    reasons
 }
 
 /// How long a file run waits for the user's answer to the tab's

@@ -87,9 +87,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
         ),
         CheckKind::Write | CheckKind::Ddl => {
             // A statement that commits by itself can't be rolled back: say so.
-            let commits = kind == CheckKind::Ddl
-                && jnana_db::commits_implicitly(sql, rules.engine)
-                && !(rules.mark == jnana_db::EngineMark::MariaDb && jnana_db::commits_nothing_on(sql, "MariaDB"));
+            let commits = kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine);
             let implicit = commits.then(|| {
                 let verb = jnana_db::gate::takes_effect_at_once(sql, rules.engine).unwrap_or_else(|| jnana_db::gate::implicit_commit_verb(sql));
                 format!("{verb} commits by itself on {} and can't be rolled back", engine_name(rules.mark))
