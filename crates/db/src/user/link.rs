@@ -187,7 +187,7 @@ impl UserSession {
             Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),
             result => {
                 if result.is_ok() {
-                    *self.cancel_taken.lock() = Some((run, Instant::now()));
+                    self.note_cancel_taken(run);
                 }
                 if result.is_ok() && self.engine() != Engine::Oracle {
                     self.send_again_while_running(run);
@@ -245,15 +245,34 @@ impl UserSession {
         let target = self.address.read().clone();
         let result = self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await;
         if result.is_ok() {
-            *self.cancel_taken.lock() = Some((run, Instant::now()));
+            self.note_cancel_taken(run);
         }
         result
+    }
+
+    fn note_cancel_taken(&self, run: session::RunId) {
+        let now = Instant::now();
+        let mut taken = self.cancel_taken.lock();
+        let first = taken.filter(|(of, ..)| *of == run).map_or(now, |(_, first, _)| first);
+        *taken = Some((run, first, now));
+    }
+
+    /// Whether the server took a cancel of `run` [`limits::BREAK_ANSWER`] ago
+    /// or longer and the statement still hasn't answered: its own line may be
+    /// dead where the control session's isn't.
+    pub(crate) fn cancel_unanswered(&self, run: session::RunId) -> bool {
+        self.cancel_taken.lock().is_some_and(|(of, first, _)| of == run && first.elapsed() >= limits::BREAK_ANSWER.get())
+    }
+
+    /// The control session open before a cancel's time starts to count.
+    pub(crate) async fn open_lane(&self) -> bool {
+        self.shared.open_lane(&self.tracer).await
     }
 
     /// Whether the server took a cancel of `run` within `lately` before `at`,
     /// or since: it is there, however many more wait their turn.
     pub(crate) fn cancel_taken_lately(&self, run: session::RunId, at: Instant, lately: Duration) -> bool {
-        self.cancel_taken.lock().is_some_and(|(of, when)| of == run && when + lately >= at)
+        self.cancel_taken.lock().is_some_and(|(of, _, last)| of == run && last + lately >= at)
     }
 
     /// Has `run`'s fetch loop, where it has one (Oracle: PostgreSQL's and

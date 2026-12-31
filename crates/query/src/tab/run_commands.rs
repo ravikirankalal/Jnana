@@ -183,10 +183,7 @@ impl QueryTab {
             if let Some(e) = request.await {
                 _ = this.update(cx, |this, cx| {
                     // Nothing here has a button: Esc.
-                    this.messages.push(
-                        Message::new(Tone::Error, "Couldn’t cancel the statement", Some(e.naming("Esc")))
-                            .with_problem(messages::Problem::CancelFailed),
-                    );
+                    this.say_cancel_failed(e.naming("Esc"));
                     cx.notify();
                 });
             }
@@ -203,6 +200,15 @@ impl QueryTab {
         }
         self.results_ui.update(cx, |c, cx| c.stop_slow(cx));
         true
+    }
+
+    /// A Stop that failed, said once a cause: quick presses are answered
+    /// with the same words.
+    fn say_cancel_failed(&mut self, how: String) {
+        let failed = Message::new(Tone::Error, "Couldn’t cancel the statement", Some(how)).with_problem(messages::Problem::CancelFailed);
+        if !self.messages.iter().any(|said| said.title == failed.title && said.body == failed.body) {
+            self.messages.push(failed);
+        }
     }
 
     /// The user asks to stop the running statement: Esc, the stop button,
@@ -337,10 +343,7 @@ impl QueryTab {
                             // looks.
                             r.told = Some(how.clone());
                         }
-                        this.messages.push(
-                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(how))
-                                .with_problem(messages::Problem::CancelFailed),
-                        );
+                        this.say_cancel_failed(how);
                     }
                 }
                 cx.notify();

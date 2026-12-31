@@ -64,7 +64,7 @@ fn pressed(answer: Result<(), CancelError>) -> Pressed {
     use CancelError as E;
     match answer {
         Err(E::TooSoon { first: false, .. }) => Pressed::Ignored,
-        Err(refused @ (E::Refused { .. } | E::Unreached { .. } | E::NotTaken(_) | E::PersonOnly(_) | E::TooSoon { .. })) => {
+        Err(refused @ (E::Refused { .. } | E::Unreached { .. } | E::Unanswered { .. } | E::NotTaken(_) | E::PersonOnly(_) | E::TooSoon { .. })) => {
             Pressed::Said(refused.naming("Cancel"))
         }
         _ => Pressed::Stopping,

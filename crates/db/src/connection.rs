@@ -114,6 +114,21 @@ impl Shared {
         }
     }
 
+    /// Opens the control lane where it has no session ([`control::ControlLane::ensure_open`]),
+    /// publishing the capabilities that follow. `false`: it couldn't.
+    pub(crate) async fn open_lane(&self, tracer: &Tracer) -> bool {
+        let to = self.lane_target();
+        match self.control.ensure_open(&to, tracer).await {
+            Ok(false) => true,
+            opened => {
+                let cancel = self.control.path();
+                let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel, session_limit: self.pool_limit() };
+                self.set_capabilities(caps);
+                opened.is_ok()
+            }
+        }
+    }
+
     /// One cancel request for `target` through the control lane; a lane
     /// reopened on the way publishes the new capabilities.
     /// `still`: see [`control::ControlLane::cancel`].

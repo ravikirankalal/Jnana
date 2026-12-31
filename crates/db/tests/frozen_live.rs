@@ -35,6 +35,9 @@ struct Ice {
     /// Slow, not frozen: the control session's messages take a second, and a
     /// cancelled statement's answer ten.
     slow: AtomicBool,
+    /// The line of a statement with `pg_sleep` in it is dead: what the server
+    /// answers on it is held, while every other line goes on.
+    mute: AtomicBool,
 }
 
 impl Ice {
@@ -48,7 +51,14 @@ impl Ice {
     }
 }
 
-async fn pass(mut from: tokio::net::tcp::OwnedReadHalf, mut to: tokio::net::tcp::OwnedWriteHalf, ice: Arc<Ice>, client: bool) {
+async fn pass(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    ice: Arc<Ice>,
+    client: bool,
+    // Set once this connection has sent the statement [`Ice::mute`] is about.
+    muted: Arc<AtomicBool>,
+) {
     let mut buf = vec![0u8; 16 * 1024];
     // The control session, known from its first cancel: its later messages
     // carry no statement's text.
@@ -69,6 +79,12 @@ async fn pass(mut from: tokio::net::tcp::OwnedReadHalf, mut to: tokio::net::tcp:
         let needle = *ice.on.lock();
         if client && needle.is_some_and(|w| buf[..n].windows(w.len()).any(|c| c == w.as_bytes())) {
             ice.freeze();
+        }
+        if ice.mute.load(Ordering::SeqCst) && client && buf[..n].windows("pg_sleep".len()).any(|c| c == b"pg_sleep") {
+            muted.store(true, Ordering::SeqCst);
+        }
+        while !client && muted.load(Ordering::SeqCst) && ice.mute.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         while ice.frozen.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -95,8 +111,9 @@ async fn relay() -> (Arc<Ice>, ConnectionProfile) {
             let Ok(server) = TcpStream::connect("127.0.0.1:5432").await else { continue };
             let (cr, cw) = client.into_split();
             let (sr, sw) = server.into_split();
-            tokio::spawn(pass(cr, sw, shared.clone(), true));
-            tokio::spawn(pass(sr, cw, shared.clone(), false));
+            let muted = Arc::new(AtomicBool::new(false));
+            tokio::spawn(pass(cr, sw, shared.clone(), true, muted.clone()));
+            tokio::spawn(pass(sr, cw, shared.clone(), false, muted));
         }
     });
     let mut p = ConnectionProfile::new(Engine::Postgres);
@@ -291,8 +308,9 @@ async fn silent_relay(engine: Engine) -> (Arc<Ice>, ConnectionProfile, Connectio
             let Ok(server) = TcpStream::connect(("127.0.0.1", port)).await else { continue };
             let (cr, cw) = client.into_split();
             let (sr, sw) = server.into_split();
-            tokio::spawn(pass(cr, sw, shared.clone(), true));
-            tokio::spawn(pass(sr, cw, shared.clone(), false));
+            let muted = Arc::new(AtomicBool::new(false));
+            tokio::spawn(pass(cr, sw, shared.clone(), true, muted.clone()));
+            tokio::spawn(pass(sr, cw, shared.clone(), false, muted));
         }
     });
     (ice, relayed, direct)
@@ -754,6 +772,82 @@ fn further_stops_on_a_slow_server_close_nothing() {
             drop(handle);
             within(40, "close", conn.close()).await;
         }
+    });
+}
+
+/// The server took the cancel, and the statement's own line is dead: past the
+/// bound the person is told what closing costs, and the Stop after closes.
+/// An agent's never does.
+#[test]
+fn a_cancel_taken_long_ago_with_no_answer_has_a_way_out() {
+    run(async {
+        let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+        p.keep_alive = None;
+        let conn = open(p).await;
+        let s1 = with_a_change(&conn).await;
+        ice.mute.store(true, Ordering::SeqCst);
+        limits::BREAK_ANSWER.set(Duration::from_secs(3));
+        let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
+        within(10, "Stop", stop()).await.expect("the server takes it");
+        // Not before the bound.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        within(10, "an early Stop", stop()).await.expect("sent again");
+        assert!(change_is_open(&s1));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // A held key: its first press is told, its repeats do nothing.
+        jnana_db::stop_key_down("Esc");
+        let told = within(10, "a late Stop", stop()).await;
+        assert!(
+            matches!(&told, Err(jnana_db::CancelError::Unanswered { costs: jnana_db::Closing::Undoes })),
+            "{told:?}"
+        );
+        assert!(told.unwrap_err().naming("Esc").contains("may still be rolling back"));
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            jnana_db::stop_key_down("Esc");
+            let _ = within(10, "a repeat", stop()).await;
+        }
+        jnana_db::stop_key_up("Esc");
+        let agents = within(10, "an agent's", handle.cancel_by(jnana_db::CancelledBy::Agent("a".into()))).await;
+        assert!(agents.is_err(), "{agents:?}");
+        assert!(change_is_open(&s1), "nothing closed yet");
+        within(10, "the press that closes", stop()).await.expect("closes");
+        within(10, "the run ends", done).await.expect("ran");
+        assert!(!change_is_open(&s1));
+        limits::BREAK_ANSWER.set(Duration::from_secs(30));
+        ice.mute.store(false, Ordering::SeqCst);
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A held key's first repeat comes later than a double click would: it is
+/// still no further Stop, so one cancel goes out for the whole hold.
+#[test]
+fn a_held_escape_sends_one_cancel() {
+    run(async {
+        let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+        p.keep_alive = None;
+        let log = ActivityLog::default();
+        let conn = within(30, "connect", Connection::open(p, log.clone())).await.expect("connects");
+        let s1 = with_a_change(&conn).await;
+        ice.mute.store(true, Ordering::SeqCst);
+        let (handle, _done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for _ in 0..5 {
+            jnana_db::stop_key_down("Esc");
+            let _ = within(10, "Esc", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        jnana_db::stop_key_up("Esc");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let sent = log.since(0).iter().filter(|e| e.statement_line().contains("pg_cancel_backend")).count();
+        assert_eq!(sent, 1, "the key was pressed once");
+        ice.mute.store(false, Ordering::SeqCst);
+        drop(handle);
+        within(30, "close", conn.close()).await;
     });
 }
 

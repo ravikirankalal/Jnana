@@ -135,6 +135,9 @@ pub enum CancelError {
     /// reach: nothing is closed yet, and `costs` is what the second Stop
     /// would cost.
     Unreached { costs: Closing },
+    /// The server took a cancel long ago and the statement hasn't answered:
+    /// the person is told what closing the connection would cost.
+    Unanswered { costs: Closing },
     /// A Stop that changes nothing: a held key, a double click, or a second
     /// press too soon after the words about what it costs. The `first` one of
     /// a statement is told ([`CancelError::naming`]), the rest are not; `key`
@@ -214,6 +217,13 @@ impl CancelError {
         let (said, costs) = match self {
             CancelError::Refused { why, costs } => (cannot(why), costs),
             CancelError::Unreached { costs } => ("The server hasn’t taken the cancel.".to_string(), costs),
+            CancelError::Unanswered { costs } => (
+                format!(
+                    "The server took the cancel over {} s ago and the statement hasn’t answered; it may still be rolling back.",
+                    crate::limits::BREAK_ANSWER.get().as_secs()
+                ),
+                costs,
+            ),
             _ => return self.to_string(),
         };
         let costs = match costs {
@@ -234,7 +244,9 @@ impl std::fmt::Display for CancelError {
                 write!(f, "The server couldn’t be told to stop: {message}")
             }
             CancelError::Unavailable(u) => f.write_str(&cannot(u)),
-            CancelError::Refused { .. } | CancelError::Unreached { .. } | CancelError::NotTaken(_) => f.write_str(&self.naming("Cancel")),
+            CancelError::Refused { .. } | CancelError::Unreached { .. } | CancelError::Unanswered { .. } | CancelError::NotTaken(_) => {
+                f.write_str(&self.naming("Cancel"))
+            }
             CancelError::NotRunning => f.write_str("Nothing is running."),
             CancelError::PersonOnly(words) => f.write_str(words),
             CancelError::TooSoon { .. } => f.write_str(&self.naming("Cancel")),
@@ -448,6 +460,9 @@ pub(crate) struct LaneTarget {
 pub(crate) struct ControlLane {
     engine: Engine,
     conn: tokio::sync::Mutex<Option<ControlConn>>,
+    /// Held while the lane's session is opened anew: once, however many
+    /// wait for it.
+    opening: tokio::sync::Mutex<()>,
     path: parking_lot::RwLock<CancelPath>,
     /// The lane's server session id, for its Activity lines ("Cancel").
     pid: crate::PidCell,
@@ -467,6 +482,7 @@ impl ControlLane {
         Self {
             engine,
             conn: tokio::sync::Mutex::new(None),
+            opening: Default::default(),
             path: parking_lot::RwLock::new(CancelPath::Unavailable(CancelUnavailable::LaneFailed {
                 message: "not opened".into(),
             })),
@@ -508,6 +524,36 @@ impl ControlLane {
         *self.path.write() = path;
     }
 
+    /// Opens the lane's session anew where it has none: it failed, or its
+    /// ping or a cancel found it dead and emptied it. `true`: opened now. A
+    /// server cancelled by break, or not at all, needs none.
+    pub(crate) async fn ensure_open(&self, to: &LaneTarget, tracer: &Tracer) -> Result<bool, CancelUnavailable> {
+        let failed = match self.path() {
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => true,
+            CancelPath::ControlSession => false,
+            CancelPath::Break | CancelPath::Unavailable(_) => return Ok(false),
+        };
+        if !failed && self.conn.lock().await.is_some() {
+            return Ok(false);
+        }
+        let _one = self.opening.lock().await;
+        // Another that waited for it may have done it.
+        if matches!(self.path(), CancelPath::ControlSession) && self.conn.lock().await.is_some() {
+            return Ok(false);
+        }
+        match crate::opening(crate::Opening::Again, self.open(to, tracer)).await {
+            Ok(()) => {
+                self.set_path(CancelPath::ControlSession);
+                Ok(true)
+            }
+            Err(message) => {
+                let u = CancelUnavailable::LaneFailed { message };
+                self.set_path(CancelPath::Unavailable(u.clone()));
+                Err(u)
+            }
+        }
+    }
+
     /// Sends one cancel request for `target`, logged as Internal. A
     /// `LaneFailed` lane is reopened once first (`to`); on success the
     /// caller publishes the new capabilities.
@@ -525,24 +571,10 @@ impl ControlLane {
         sending: &tokio::sync::RwLock<()>,
     ) -> Result<Sent, CancelError> {
         let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
-        let mut reopened = false;
         match self.path() {
             CancelPath::Break => return Err(CancelError::Failed("the break is sent by the session".into())),
-            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => {
-                match crate::opening(crate::Opening::Again, self.open(to, tracer)).await {
-                    Ok(()) => {
-                        self.set_path(CancelPath::ControlSession);
-                        reopened = true;
-                    }
-                    Err(message) => {
-                        let u = CancelUnavailable::LaneFailed { message };
-                        self.set_path(CancelPath::Unavailable(u.clone()));
-                        return Err(CancelError::Unavailable(u));
-                    }
-                }
-            }
-            CancelPath::Unavailable(u) => return Err(CancelError::Unavailable(u)),
-            CancelPath::ControlSession => {}
+            CancelPath::Unavailable(u) if !matches!(u, CancelUnavailable::LaneFailed { .. }) => return Err(CancelError::Unavailable(u)),
+            CancelPath::Unavailable(_) | CancelPath::ControlSession => {}
         }
         let sql = match target {
             Target::Pid(pid) => format!("SELECT pg_cancel_backend({pid})"),
@@ -554,17 +586,7 @@ impl ControlLane {
             // Oracle 18c+; requires ALTER SYSTEM.
             Target::OracleSidSerial(s, _) => crate::engine::oracle::cancel_statement(s),
         };
-        // A lane found dead (by its ping or a cancel) was emptied: reopen.
-        if !reopened && self.conn.lock().await.is_none() {
-            match crate::opening(crate::Opening::Again, self.open(to, tracer)).await {
-                Ok(()) => reopened = true,
-                Err(message) => {
-                    let u = CancelUnavailable::LaneFailed { message };
-                    self.set_path(CancelPath::Unavailable(u.clone()));
-                    return Err(CancelError::Unavailable(u));
-                }
-            }
-        }
+        let reopened = self.ensure_open(to, tracer).await.map_err(CancelError::Unavailable)?;
         let mut sql = sql;
         let mut conn = self.conn.lock().await;
         // Oracle: the session's sid and serial as they are now (a shared

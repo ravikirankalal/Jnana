@@ -2982,6 +2982,23 @@ mod query_results {
         });
     }
 
+    /// Quick Stops answered with the same failure are said once.
+    #[gpui_kit::test]
+    fn the_same_failed_stop_is_said_once(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        probe.answers(jnana_db::CancelError::Failed("The control session did not open.".into()));
+        tab.update(&mut vcx, |t, cx| {
+            t.simulate_running(handle, false, cx);
+            t.cancel(cx);
+            t.cancel(cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(probe.cancels(), 2);
+        let said = tab.read_with(&vcx, |t, _| t.messages().iter().filter(|m| m.title == "Couldn’t cancel the statement").count());
+        assert_eq!(said, 1);
+    }
+
     /// While an agent's run goes on, the same line says whose it is.
     #[gpui_kit::test]
     fn run_pressed_during_an_agents_run_names_whose_it_is(cx: &mut TestAppContext) {
