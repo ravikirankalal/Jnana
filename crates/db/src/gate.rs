@@ -479,12 +479,21 @@ pub fn evaluate(
     if source == Source::Internal {
         return Verdict::Allow;
     }
+    let adds_begin = mode.confirm_commits && !mode.read_only;
     let mut in_txn = state.txn.is_some();
     for stmt in statements {
-        if let Some(r) = refusal_for(mode, engine, source, in_txn, stmt, connection_name) {
+        if let Some(mut r) = refusal_for(mode, engine, source, in_txn, stmt, connection_name) {
+            // Nothing is open yet: the script itself would open it.
+            if state.txn.is_none()
+                && let RefuseReason::OutsideTransaction { verb } = &r.reason
+            {
+                r.message = format!(
+                    "{verb} can’t run inside a transaction, and the statements before it open one on {connection_name}. Run it on its own."
+                );
+            }
             return Verdict::Refuse(r);
         }
-        in_txn = fold(in_txn, stmt, engine);
+        in_txn = fold(in_txn, stmt, engine, adds_begin);
     }
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |r: Reason| {
@@ -519,7 +528,7 @@ pub fn evaluate(
         {
             add(Reason::ImplicitCommit { verb, engine });
         }
-        open_before = fold(open_before, stmt, engine);
+        open_before = fold(open_before, stmt, engine, adds_begin);
         if source == (Source::Explain { analyze: true }) && !plan::is_read_only(stmt, engine) {
             add(Reason::AnalyzeRuns { verb: verb_of(stmt) });
         }
@@ -631,7 +640,9 @@ pub fn leaves_transaction_open(verb: &str) -> bool {
 
 /// The open transaction's writes (as [`GateState::open`]) after `stmt`, from
 /// before it: [`evaluate`]'s own fold, for words about a script.
-pub fn open_after(open: Option<(usize, bool)>, stmt: &str, engine: Engine) -> Option<(usize, bool)> {
+/// `confirm_commits`: the connection's ([`Mode::confirm_commits`]), with
+/// which Jnana's own BEGIN opens one before a write.
+pub fn open_after(open: Option<(usize, bool)>, stmt: &str, engine: Engine, confirm_commits: bool) -> Option<(usize, bool)> {
     use crate::session::TxnStep;
     let step = TxnStep::of(stmt, engine);
     let (writes, uncounted) = match step {
@@ -640,16 +651,27 @@ pub fn open_after(open: Option<(usize, bool)>, stmt: &str, engine: Engine) -> Op
     };
     // What takes effect at once is no write of the transaction's.
     let wrote = matches!(step, TxnStep::Opens | TxnStep::None) && safety::is_write(stmt, engine) && engine.dialect().at_once_verb(stmt).is_none();
-    fold(open.is_some(), stmt, engine).then(|| (writes + usize::from(wrote), uncounted))
+    fold(open.is_some(), stmt, engine, confirm_commits).then(|| (writes + usize::from(wrote), uncounted))
+}
+
+/// The open transaction as it will be when the first statement of
+/// `statements` that takes effect at once runs: what its question is about.
+pub fn open_when_asked(open: Option<(usize, bool)>, statements: &[String], engine: Engine, confirm_commits: bool) -> Option<(usize, bool)> {
+    let before = statements.iter().take_while(|stmt| takes_effect_at_once(stmt, engine).is_none());
+    before.fold(open, |open, stmt| open_after(open, stmt, engine, confirm_commits))
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
-fn fold(in_txn: bool, stmt: &str, engine: Engine) -> bool {
+/// `adds_begin`: Jnana begins one before a write ([`guard`]).
+fn fold(in_txn: bool, stmt: &str, engine: Engine, adds_begin: bool) -> bool {
     use crate::session::TxnStep;
     match TxnStep::of(stmt, engine) {
         TxnStep::Opens | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => true,
         TxnStep::Commits | TxnStep::RollsBack => false,
-        TxnStep::None | TxnStep::Kept => in_txn,
+        TxnStep::None | TxnStep::Kept => {
+            let mode = Mode { read_only: false, confirm_commits: adds_begin, production: false };
+            in_txn || matches!(guard(mode, engine, stmt, guard_class(stmt, safety::classify(stmt, engine)), false), Guard::Begin)
+        }
     }
 }
 
@@ -1539,9 +1561,9 @@ mod tests {
             assert_eq!(implicit_commit_question(verb, Some((2, false))).as_deref(), Some(said));
         }
         // What was open is followed through a script.
-        assert_eq!(open_after(Some((1, false)), "COMMIT", Postgres), None);
-        assert_eq!(open_after(None, "BEGIN", MySql), Some((0, false)));
-        assert_eq!(open_after(Some((2, false)), "UPDATE t SET a = 1", MySql), Some((3, false)));
+        assert_eq!(open_after(Some((1, false)), "COMMIT", Postgres, true), None);
+        assert_eq!(open_after(None, "BEGIN", MySql, true), Some((0, false)));
+        assert_eq!(open_after(Some((2, false)), "UPDATE t SET a = 1", MySql, true), Some((3, false)));
         assert_eq!(
             implicit_commit_question("ALTER TABLE", Some((2, false))).as_deref(),
             Some("ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first.")
@@ -1591,6 +1613,14 @@ mod tests {
         }
         // Opened earlier in the same script.
         assert!(refused(&eval(CC, Postgres, Source::Typed, "BEGIN; VACUUM t")).is_some());
+        // Opened by Jnana's own BEGIN before a write: nothing of it runs.
+        let v = eval(CC, Postgres, Source::Typed, "UPDATE t SET a = 1 WHERE id = 1; VACUUM t");
+        let Verdict::Refuse(r) = v else { panic!("{v:?}") };
+        assert_eq!(r.message, "VACUUM can’t run inside a transaction, and the statements before it open one on nfs-prod. Run it on its own.");
+        assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, true), Some((1, false)));
+        assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, false), None);
+        let script = ["UPDATE t SET a = 1".to_string(), "CREATE TABLE u (a int)".to_string()];
+        assert_eq!(open_when_asked(None, &script, Engine::MySql, true), Some((1, false)));
     }
 
     #[test]

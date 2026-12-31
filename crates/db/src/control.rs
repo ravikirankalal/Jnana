@@ -365,6 +365,14 @@ impl BlockedBy {
     }
 }
 
+/// How long the look right before a Stop may take, lane and query together:
+/// well inside the time the cancel has to be delivered.
+const LOOK_BEFORE_STOP: Duration = Duration::from_millis(500);
+
+fn state_of(blocked: i64) -> String {
+    format!("SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = {blocked}")
+}
+
 /// The processlist state of a session waiting for a table's metadata lock.
 const METADATA_WAIT: &str = "Waiting for table metadata lock";
 
@@ -645,15 +653,26 @@ impl ControlLane {
         // MySQL, MariaDB: a wait for a table's metadata lock (ALTER TABLE) is
         // no row lock. The session's own state says it, to its own user with
         // no rights; who holds it is read where performance_schema allows.
+        // A query that got no answer leaves the lane mid-answer, where the
+        // next KILL would queue behind it: the lane is dropped.
         let metadata = self.engine == Engine::MySql
-            && matches!(
-                tokio::time::timeout(BLOCKERS_IO, c.texts(&format!("SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = {blocked}"))).await,
-                Ok(Ok(rows)) if rows.iter().flatten().any(|state| state == METADATA_WAIT)
-            );
+            && match tokio::time::timeout(BLOCKERS_IO, c.texts(&state_of(blocked))).await {
+                Ok(rows) => rows.is_ok_and(|rows| rows.iter().flatten().any(|state| state == METADATA_WAIT)),
+                Err(_) => {
+                    conn.take();
+                    return BlockedBy::Unknown(format!("no answer within {} s", BLOCKERS_IO.as_secs()));
+                }
+            };
         if metadata {
-            return match tokio::time::timeout(BLOCKERS_IO, c.texts(&metadata_holders(blocked))).await.ok().and_then(Result::ok).map(BlockedBy::from_rows) {
-                Some(BlockedBy::Ids(ids)) => BlockedBy::Ids(ids),
-                _ => BlockedBy::Waiting,
+            return match tokio::time::timeout(BLOCKERS_IO, c.texts(&metadata_holders(blocked))).await {
+                Ok(rows) => match rows.ok().map(BlockedBy::from_rows) {
+                    Some(BlockedBy::Ids(ids)) => BlockedBy::Ids(ids),
+                    _ => BlockedBy::Waiting,
+                },
+                Err(_) => {
+                    conn.take();
+                    BlockedBy::Waiting
+                }
             };
         }
         for sql in blocker_queries(self.engine, blocked) {
@@ -668,6 +687,26 @@ impl ControlLane {
             }
         }
         BlockedBy::Unknown(errors.join(" · "))
+    }
+
+    /// MySQL, right before a Stop: whether `blocked` waits for a metadata
+    /// lock. The session's state alone, in [`LOOK_BEFORE_STOP`] at most, so
+    /// that the KILL behind it keeps its time; `None` where that doesn't
+    /// tell.
+    pub(crate) async fn waits_for_metadata(&self, blocked: i64) -> Option<bool> {
+        let by = tokio::time::Instant::now() + LOOK_BEFORE_STOP;
+        let mut conn = tokio::time::timeout_at(by, self.conn.lock()).await.ok()?;
+        let c = conn.as_mut()?;
+        match tokio::time::timeout_at(by, c.texts(&state_of(blocked))).await {
+            Ok(rows) => {
+                let rows = rows.ok().filter(|rows| !rows.is_empty())?;
+                Some(rows.iter().flatten().any(|state| state == METADATA_WAIT))
+            }
+            Err(_) => {
+                conn.take();
+                None
+            }
+        }
     }
 
     /// The lane's keep-alive (from the connection's upkeep). A dead lane is

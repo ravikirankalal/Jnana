@@ -17,6 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_db::console::{FileOp, Step};
+use jnana_connections::ConnectionRegistry;
 use jnana_db::StatementClass;
 
 use super::TerminalTab;
@@ -362,6 +363,8 @@ impl TerminalTab {
         };
         // Each statement with the transaction open before it, as the script
         // leaves it. A BEGIN with none open commits nothing.
+        let open_now = open.is_some();
+        let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_none_or(|p| p.confirms_commits());
         let mut found = Vec::new();
         // What a COMMIT of the script saves, said before all else.
         let mut saves = None;
@@ -382,7 +385,7 @@ impl TerminalTab {
                 Some(what) => found.push((what, open)),
                 None => {}
             }
-            open = open_after(open, &statement, self.engine);
+            open = open_after(open, &statement, self.engine, confirms);
         }
         // The gravest first: what commits or loses an open transaction, what
         // the server refuses inside one, what else takes effect at once.
@@ -400,7 +403,12 @@ impl TerminalTab {
             (Outside(verb), Some(_)) => Some(verb),
             _ => None,
         }) {
-            return (format!("{verb} can’t run inside a transaction, and one is open: Commit or Roll back first."), true);
+            let why = match open_now {
+                true => "and one is open: Commit or Roll back first.",
+                // The script itself would open it.
+                false => "and the statements before it open one: send it on its own.",
+            };
+            return (format!("{verb} can’t run inside a transaction, {why}"), true);
         }
         let Some((what, open)) = found.iter().min_by_key(|f| graver(f)) else {
             return (saves.map_or_else(|| foot_line(false, agent, false), |saves| format!("Allow runs it. {saves}")), false);

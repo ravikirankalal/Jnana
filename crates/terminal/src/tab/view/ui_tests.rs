@@ -409,6 +409,19 @@ fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
             at_once("VACUUM"),
             "Allow runs it. COMMIT saves the open transaction (1 write). VACUUM takes effect at once and can’t be rolled back.".to_string(),
         ),
+        // Jnana's own BEGIN before a write is followed too.
+        (
+            Postgres,
+            "update t set a = 1; vacuum t;",
+            "VACUUM can’t run inside a transaction, and the statements before it open one: send it on its own.".to_string(),
+            "VACUUM can’t run inside a transaction, and one is open: Commit or Roll back first.".to_string(),
+        ),
+        (
+            Postgres,
+            "update t set a = 1; commit;",
+            "Allow runs it. COMMIT saves the open transaction (1 write).".to_string(),
+            "Allow runs it. COMMIT saves the open transaction (2 writes).".to_string(),
+        ),
         (
             MySql,
             "begin; update t set a = 1;",

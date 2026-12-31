@@ -169,14 +169,8 @@ impl UserSession {
         if self.lock_at_cancel.lock().is_some()
             && let Some(id) = self.server_session_id()
         {
-            use crate::control::BlockedBy;
-            let waiting = match self.shared.control.blockers(id).await {
-                BlockedBy::Ids(ids) => Some(!ids.is_empty()),
-                BlockedBy::Waiting => Some(true),
-                BlockedBy::NotBlocked => Some(false),
-                // Not answered: the watch's last look stands.
-                BlockedBy::Unknown(_) => None,
-            };
+            // Not answered: the watch's last look stands.
+            let waiting = self.shared.control.waits_for_metadata(id).await;
             if let Some(seen) = self.lock_at_cancel.lock().as_mut() {
                 *seen = waiting;
             }

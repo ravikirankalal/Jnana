@@ -427,6 +427,16 @@ impl EditSchemaTab {
             })),
             _ => None,
         };
+        // A rename that may have taken effect: where the old name can't be
+        // read, the new one is looked for, or Apply stays off for good.
+        let renames = plan.steps.iter().flat_map(|step| &step.changes).any(|change| matches!(change, Change::RenameTable { .. }));
+        match &report.outcome {
+            ApplyOutcome::Unknown { .. } if renames && *self.name != *plan.table => self.reading.renamed_to = Some(plan.table.clone()),
+            ApplyOutcome::Applied => self.reading.renamed_to = None,
+            // This run didn't get to read the table either.
+            ApplyOutcome::NotStarted(NotStarted::Unread(_)) if self.reading.renamed_to.is_some() => read_again = true,
+            _ => {}
+        }
         if report.outcome != ApplyOutcome::Applied {
             cx.emit(EditSchemaEvent::ShowRuns);
         }

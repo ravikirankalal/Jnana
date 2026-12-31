@@ -216,7 +216,7 @@ pub fn check_sql(args: &Value, sql: &str, rules: Rules) -> Result<Vec<Value>, Ag
             let stmt = sql.get(r.clone()).unwrap_or_default().trim();
             let v = verdict(stmt, rules);
             let before = rules.gate.open.or(rules.gate.txn.map(|_| (0, false)));
-            rules.gate.open = jnana_db::gate::open_after(before, stmt, rules.engine);
+            rules.gate.open = jnana_db::gate::open_after(before, stmt, rules.engine, rules.confirms_commits);
             if rules.gate.open.is_none() {
                 rules.gate.txn = None;
             }
