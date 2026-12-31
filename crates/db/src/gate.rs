@@ -596,7 +596,31 @@ pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
 /// transaction of its own and commits none: the words say "takes effect at
 /// once", not that it commits.
 pub fn leaves_transaction_open(verb: &str) -> bool {
-    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART")
+    // The last three are MariaDB's alone ([`reasons_on`]); MySQL's commit,
+    // and are asked as "CHANGE" and "START".
+    matches!(
+        verb,
+        "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART" | "PURGE BINARY LOGS" | "CHANGE MASTER" | "START SLAVE" | "START REPLICA"
+    )
+}
+
+/// `reasons`, asked of `statements`, as the server of `version` has them:
+/// MariaDB commits nothing for some of MySQL's committing list. `CHANGE
+/// MASTER` and `START SLAVE` there take effect at once; `CACHE INDEX` and
+/// `LOAD INDEX` ask nothing.
+pub fn reasons_on(reasons: Vec<Reason>, statements: &[String], version: &str) -> Vec<Reason> {
+    reasons
+        .into_iter()
+        .filter_map(|reason| {
+            let Reason::ImplicitCommit { verb, engine } = &reason else { return Some(reason) };
+            let asked: Vec<&String> = statements.iter().filter(|s| takes_effect_at_once(s, *engine).as_ref() == Some(verb)).collect();
+            if asked.is_empty() || !asked.iter().all(|s| crate::commits_nothing_on(s, version)) {
+                return Some(reason);
+            }
+            let verb = crate::engine::mysql::dialect::mariadb_at_once_verb(asked[0])?;
+            Some(Reason::ImplicitCommit { verb: verb.into(), engine: *engine })
+        })
+        .collect()
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
@@ -1192,6 +1216,8 @@ mod tests {
         assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
         assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
         assert_eq!(guard_of(CC, Postgres, "VACUUM t"), Guard::None, "can't run in a transaction");
+        assert_eq!(takes_effect_at_once("PURGE BINARY LOGS BEFORE NOW()", MySql).as_deref(), Some("PURGE BINARY LOGS"));
+        assert!(leaves_transaction_open("PURGE BINARY LOGS"), "no \"commits\" in its question");
         for sql in ["SET GLOBAL read_only = 1", "SET PERSIST max_connections = 200", "KILL 7", "XA START 'x1'", "xa begin 'x1'"] {
             assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}: no transaction holds it");
         }

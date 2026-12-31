@@ -276,8 +276,8 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
 /// file: each statement the gate could ask about alone, sent as already
 /// answered (no question for an agent's statement), and the statements
 /// between them in one go; a file with none runs as a script.
-pub(super) fn plan_segments(statement: Option<usize>, statements: &[String], engine: jnana_db::Engine) -> Vec<Which> {
-    let reasons = |n: usize| statements.get(n.wrapping_sub(1)).map(|s| possible_reasons(s, engine)).unwrap_or_default();
+pub(super) fn plan_segments(statement: Option<usize>, statements: &[String], engine: jnana_db::Engine, version: &str) -> Vec<Which> {
+    let reasons = |n: usize| statements.get(n.wrapping_sub(1)).map(|s| possible_reasons(s, engine, version)).unwrap_or_default();
     let at = |n: usize| {
         let r = reasons(n);
         if r.is_empty() { Which::One(n) } else { Which::Answered(n, r) }

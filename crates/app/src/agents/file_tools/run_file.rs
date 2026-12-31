@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::answer::{file_transaction, run_file_answer};
 use super::left::{closed_before_the_run, say_left, tab_closed};
-use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
+use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, server_kind, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
 use super::segments::{CARD_CHANGED, plan_segments, run_segments};
 use super::settle::settle_when_ended;
@@ -325,7 +325,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // the rest run in one go between them, and the file runs to its end.
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
     let statements = jnana_db::sql::split_statements_in(&named_text, engine, settings);
-    let segments = plan_segments(statement, &statements, engine);
+    let version = cx.update(|cx| {
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        server_kind(file.read(cx).connection(cx).and_then(|id| registry.profile(id)).map(|p| p.mark()))
+    });
+    let segments = plan_segments(statement, &statements, engine, version);
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     // Where Activity's log stood before this run: its step's last word is
     // read from what the run logged after it (settle_when_ended).

@@ -380,6 +380,18 @@ pub(crate) fn commits_nothing_on_mariadb(stmt: &str) -> bool {
     matches!((at(0), at(1)), ("CHANGE", "MASTER") | ("START", "SLAVE" | "REPLICA") | ("CACHE" | "LOAD", "INDEX"))
 }
 
+/// The verb MariaDB's `CHANGE MASTER` and `START SLAVE` are asked with, as
+/// statements that take effect at once.
+pub(crate) fn mariadb_at_once_verb(stmt: &str) -> Option<&'static str> {
+    let w = words(stmt, Engine::MySql);
+    match (w.first().map(String::as_str), w.get(1).map(String::as_str)) {
+        (Some("CHANGE"), Some("MASTER")) => Some("CHANGE MASTER"),
+        (Some("START"), Some("SLAVE")) => Some("START SLAVE"),
+        (Some("START"), Some("REPLICA")) => Some("START REPLICA"),
+        _ => None,
+    }
+}
+
 /// The verb of a statement that changes the server at once, outside any
 /// transaction and without ending the open one: `SET GLOBAL`, `SET
 /// PERSIST`, `RESET PERSIST`, `KILL`, `SHUTDOWN`, `RESTART`.
@@ -391,6 +403,8 @@ fn at_once_without_commit(stmt: &str) -> Option<&'static str> {
         "SHUTDOWN" => Some("SHUTDOWN"),
         "RESTART" => Some("RESTART"),
         "RESET" if text(1) == "PERSIST" => Some("RESET PERSIST"),
+        // Commits nothing, and no rollback brings the logs back.
+        "PURGE" if matches!(text(1), "BINARY" | "MASTER") => Some("PURGE BINARY LOGS"),
         "SET" => match server_wide_set(&all) {
             Some("PERSIST" | "PERSIST_ONLY") => Some("SET PERSIST"),
             Some("GLOBAL") => Some("SET GLOBAL"),

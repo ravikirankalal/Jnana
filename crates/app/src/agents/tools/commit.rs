@@ -282,7 +282,8 @@ pub(in crate::agents) fn terminal_question(tab: &Entity<TerminalTab>, sql: &str,
     // Judged as the run will judge it.
     state.settings = registry.server_settings(t.connection(), t.session_key());
     let statements = jnana_db::sql::split_statements_in(sql, engine, state.settings);
-    crate::agents::file_tools::first_confirm(&statements, engine, mode, jnana_db::gate::prefs(), state).map(|(_, r)| r)
+    let version = crate::agents::file_tools::server_kind(registry.profile(t.connection()).map(|p| p.mark()));
+    crate::agents::file_tools::first_confirm(&statements, engine, version, mode, jnana_db::gate::prefs(), state).map(|(_, r)| r)
 }
 
 /// Whether the agent's COMMIT waits for the user: only when it would end

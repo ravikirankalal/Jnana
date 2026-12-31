@@ -1476,10 +1476,10 @@ impl UserSession {
                 Err(_) => {}
             }
         }
-        // MySQL, MariaDB: a statement of the committing list that succeeded,
-        // whose own answer still reports a transaction, committed nothing:
-        // the flag the last answer carried, with no round trip. Not BEGIN and
-        // its like, which open the next one.
+        // MySQL, MariaDB: a statement of the committing list commits first.
+        // Where its own answer (no round trip) still reports a transaction,
+        // that is the next one. UNLOCK TABLES alone commits only if tables
+        // were locked: an open one is then the same.
         if kept_here && step == session::TxnStep::Commits {
             step = session::TxnStep::Kept;
         }
@@ -1492,17 +1492,10 @@ impl UserSession {
             && step == session::TxnStep::Commits
             && self.server_flag(false).await == Some(true)
         {
-            step = session::TxnStep::Kept;
-            // With autocommit off LOCK TABLES commits and its table locks
-            // open a transaction again: the flag can't tell them apart.
-            if autocommit_off && matches!(sql::leading_keywords(stmt, 2).as_slice(), [a, b] if a == "LOCK" && b.starts_with("TABLE")) {
-                let words = "Your earlier changes may already be saved: LOCK TABLES commits, and the server reports a transaction open again.";
-                let note = match sink.take_note() {
-                    Some(other) => format!("{other}\n{words}"),
-                    None => words.to_string(),
-                };
-                sink.set_note(note);
-            }
+            step = match sql::first_keyword(stmt).as_str() {
+                "UNLOCK" => session::TxnStep::Kept,
+                _ => session::TxnStep::CommitsAndOpens,
+            };
         }
         // MySQL: the sql_mode may be another now, and with it how the
         // server reads the next statement (the user's or an agent's SET, or

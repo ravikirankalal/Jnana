@@ -883,6 +883,44 @@ fn live_mysql_a_listed_statement_that_commits_nothing_keeps_the_transaction() {
     });
 }
 
+/// LOCK TABLES commits first, also with autocommit off, where a transaction
+/// may be open again afterwards: the next one. UNLOCK TABLES with nothing
+/// locked commits nothing.
+#[test]
+fn live_mysql_lock_tables_commits_and_unlock_without_a_lock_does_not() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::MySql).await;
+        apply(&other, "DROP TABLE IF EXISTS jnana_lock").await;
+        apply(&other, "CREATE TABLE jnana_lock (a int)").await;
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        one(&conn, "INSERT INTO jnana_lock VALUES (1)", 10).await;
+        let open = conn.snapshot().txn.expect("waits for Commit").id;
+        one(&conn, "UNLOCK TABLES", 10).await;
+        assert_eq!(conn.snapshot().txn.map(|t| (t.id, t.writes.len())), Some((open, 1)), "nothing was locked");
+        let mut events = conn.sessions().remove(0).events();
+        one(&conn, "LOCK TABLES jnana_lock READ", 10).await;
+        let seen = typed(&drain(&mut events));
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnCommitted(t) if *t == open)), "{seen:?}");
+        assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_lock", 10).await).cell(0, 0), Some("1"));
+        commit_open(&other).await;
+        one(&conn, "UNLOCK TABLES", 10).await;
+        if let Some(t) = conn.snapshot().txn {
+            assert!(t.id != open && t.writes.is_empty(), "{t:?}");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
+        let seen = typed(&drain(&mut events));
+        assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { txn, .. } if *txn == open)), "{seen:?}");
+        step("close", conn.close()).await;
+        apply(&other, "DROP TABLE jnana_lock").await;
+        step("close", other.close()).await;
+    });
+}
+
 /// A Stop that lands on the COMMIT itself proves nothing on MySQL and
 /// MariaDB: whenever it isn't a success, it is told as unknown, never as
 /// rolled back. Swept over delays, so some cancels land inside the COMMIT.
