@@ -231,7 +231,7 @@ fn lead_way(hop: &SshHop, config: &SshConfig, depth: usize, out: &mut Vec<String
                 // The program's name and the host alone: the rest may hold a
                 // secret, and even a digest of one could be guessed from the
                 // disk.
-                let program = format!("{} {}", program_name(line), address.host.to_ascii_lowercase());
+                let program = format!("{} {} {}", program_name(line), address.host.to_ascii_lowercase(), ssh_destination(line));
                 let digest = program.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
                 out.push(format!("program-{digest:016x}"));
             }
@@ -244,8 +244,32 @@ fn lead_way(hop: &SshHop, config: &SshConfig, depth: usize, out: &mut Vec<String
 /// variables set for it.
 fn program_name(line: &str) -> &str {
     let word = line.split_whitespace().find(|w| *w != "exec" && !w.contains('=')).unwrap_or_default();
+    file_name(word)
+}
+
+fn file_name(word: &str) -> &str {
     let word = word.trim_matches(['"', '\'']);
     word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+/// The host an `ssh` in the command line goes to (`ssh -W %h:%p bastion`),
+/// without its user: the bastion, where the line has one.
+fn ssh_destination(line: &str) -> String {
+    let mut words = line.split_whitespace().skip_while(|w| file_name(w) != "ssh").skip(1);
+    while let Some(word) = words.next() {
+        match word.strip_prefix('-') {
+            // The options that take the next word.
+            Some("B" | "b" | "c" | "D" | "E" | "e" | "F" | "I" | "i" | "J" | "L" | "l" | "m" | "O" | "o" | "p" | "Q" | "R" | "S" | "W" | "w") => {
+                words.next();
+            }
+            Some(_) => {}
+            None => {
+                let word = word.trim_matches(['"', '\'']);
+                return word.rsplit('@').next().unwrap_or(word).to_ascii_lowercase();
+            }
+        }
+    }
+    String::new()
 }
 
 fn stop(hop: &SshHop, config: &SshConfig) -> (String, Address, HostConfig) {

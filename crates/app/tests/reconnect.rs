@@ -68,6 +68,23 @@ fn last_told(cx: &mut TestAppContext, id: Uuid) -> (String, String) {
     })
 }
 
+/// A refused SSH key is told as one: nothing about a password, and nothing
+/// is sent.
+#[gpui_kit::test]
+fn a_refused_ssh_key_is_not_called_a_password(cx: &mut TestAppContext) {
+    let _ui = boot(cx);
+    let id = own(cx, "Shop Keyed", |_| {});
+    let error = "bastion refused the sign-in. Check the user and the key or password for this host.\nbastion refused the key for ops.";
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, error, SystemTime::now(), cx)));
+
+    let v = json_of(&start(cx, id, "check the orders count again"));
+    assert_eq!((v["status"].as_str(), v["reason"].as_str(), v["detail"].as_str()), (Some("not_run"), Some("ssh_sign_in_refused"), Some("Key refused")), "{v}");
+    let note = v["note"].as_str().unwrap();
+    assert!(note.contains("SSH settings") && !note.contains("password"), "{note}");
+    assert!(matches!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), ConnStatus::Failed(ref e) if e == error), "nothing was sent");
+    forget(cx, id);
+}
+
 #[gpui_kit::test]
 fn a_refused_password_is_not_tried_again_until_the_user_changes_it(cx: &mut TestAppContext) {
     let _ui = boot(cx);

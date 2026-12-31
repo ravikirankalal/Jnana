@@ -396,25 +396,42 @@ pub(crate) fn key_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> S
     key_with(p, home, true, true)
 }
 
-/// `key` without the way there. What is remembered of a target (deleted,
-/// scripts brought) goes by this: an edit of `~/.ssh/config`, a new ProxyJump,
-/// must not bring it back.
-pub fn without_way(key: &str) -> &str {
-    key.split("?via=").next().unwrap_or(key)
+/// `key` as a target is remembered by (deleted, scripts brought): of the way
+/// only its last host, so a jump that `~/.ssh/config` gains or loses doesn't
+/// bring it back, and another bastion's server is still another.
+pub fn remembered(key: &str) -> String {
+    match key.split_once("?via=") {
+        Some((target, way)) => format!("{target}?last={}", way.rsplit(',').next().unwrap_or(way)),
+        None => key.to_string(),
+    }
 }
 
-/// Whether `a` and `b` are one target but for the way to the same last host:
-/// what an older version's key called one.
-pub fn same_but_for_the_way(a: &ConnectionProfile, b: &ConnectionProfile) -> bool {
+/// Whether `found`, a connection a scan has with no saved one of its own
+/// target, is `saved` all the same; `places`, where it was found. One an older
+/// version's key called the same, and then:
+/// - both tunnelled: the same last host, and one way names no jump (an alias
+///   brings the config's, the full name doesn't). Jumps that differ are two
+///   servers.
+/// - saved through a tunnel, found with no way at all: yes.
+/// - saved without one, found through a tunnel: only where `saved` already
+///   lists that place, having been joined before.
+pub fn same_but_for_the_way(saved: &ConnectionProfile, found: &ConnectionProfile, places: &[SourceRef]) -> bool {
     let home = dirs::home_dir();
     let old = |p: &ConnectionProfile| key_with(p, home.as_deref(), true, false);
-    let last = |ssh: &crate::SshTunnel| {
-        let (host, port) = crate::ssh::identity(ssh, home.as_deref());
-        (host.to_ascii_lowercase(), port)
-    };
-    match (&a.ssh, &b.ssh) {
-        (Some(x), Some(y)) => last(x) == last(y) && old(a) == old(b),
-        _ => false,
+    if old(saved) != old(found) {
+        return false;
+    }
+    match (&saved.ssh, &found.ssh) {
+        (Some(x), Some(y)) => {
+            let (x, y) = (crate::ssh::way(x, home.as_deref()), crate::ssh::way(y, home.as_deref()));
+            x.rsplit(',').next() == y.rsplit(',').next() && (!x.contains(',') || !y.contains(','))
+        }
+        (Some(_), None) => true,
+        (None, Some(_)) => {
+            let listed = saved.also_in.iter().flat_map(|a| &a.sources).chain(saved.origin.iter().flat_map(|o| &o.sources));
+            listed.into_iter().any(|s| places.iter().any(|p| p.place == s.place && p.label == s.label))
+        }
+        (None, None) => false,
     }
 }
 

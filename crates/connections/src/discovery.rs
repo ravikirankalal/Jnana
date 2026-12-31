@@ -390,7 +390,7 @@ impl Discovery {
 
     /// Whether `key`'s DBeaver scripts and statements were brought already.
     pub fn is_brought(&self, key: &str) -> bool {
-        self.brought.contains(found::without_way(key))
+        self.brought.contains(&found::remembered(key))
     }
 
     /// [`Self::is_brought`] of `p`, by its key or the one an older version
@@ -402,7 +402,7 @@ impl Discovery {
     /// Notes that `key`'s DBeaver scripts and statements came along (once
     /// per key; kept across launches).
     pub fn mark_brought(&mut self, key: String) {
-        if self.brought.insert(found::without_way(&key).to_string()) {
+        if self.brought.insert(found::remembered(&key)) {
             // A scan marks hundreds: written with its batch.
             if self.progress.running && self.scan.is_some() {
                 self.brought_unsaved = true;
@@ -710,7 +710,7 @@ impl Discovery {
         let store = ProfileStore::global(cx);
         let Some(profile) = store.read(cx).profile(id).cloned() else { return };
         let key = profile.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| found::key(&profile));
-        self.forgotten.insert(found::without_way(&key).to_string());
+        self.forgotten.insert(found::remembered(&key));
         self.save_state();
         self.queue.retain(|q| *q != id);
         self.later.retain(|q| *q != id);
@@ -726,7 +726,7 @@ impl Discovery {
     /// Remembers the key of a connection the user deleted, so the next
     /// scans skip it ([`ProfileStore::delete`] calls this).
     pub fn remember_deleted(&mut self, key: String) {
-        if self.forgotten.insert(found::without_way(&key).to_string()) {
+        if self.forgotten.insert(found::remembered(&key)) {
             self.save_state();
         }
     }
@@ -854,7 +854,7 @@ impl Discovery {
     /// matches). A profile the user made keeps its settings; the place, its
     /// scripts and history counts go to its `also_in`.
     fn import(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
-        if self.forgotten.contains(found::without_way(&candidate.key)) {
+        if self.forgotten.contains(&found::remembered(&candidate.key)) {
             return;
         }
         let first = self.seen.insert(candidate.key.clone());
@@ -862,12 +862,11 @@ impl Discovery {
             self.progress.found += 1;
         }
         let store = ProfileStore::global(cx);
-        // With none of this target: the one saved connection an older version
-        // would have called the same, ending at the same host, is it (saved
-        // with a jump more or less than this place says).
+        // With none of this target: the one saved connection it is all the
+        // same, but for the way there, if there is exactly one.
         let existing = store.read(cx).first_with_target(&candidate.profile).cloned().or_else(|| {
             let saved = store.read(cx).profiles().iter();
-            let mut alike = saved.filter(|p| found::same_but_for_the_way(p, &candidate.profile));
+            let mut alike = saved.filter(|p| found::same_but_for_the_way(p, &candidate.profile, &candidate.sources));
             let one = alike.next()?.clone();
             alike.next().is_none().then_some(one)
         });
@@ -895,8 +894,10 @@ impl Discovery {
                     || origin.history != candidate.history;
                 origin.scripts = origin.scripts.max(candidate.scripts);
                 origin.history = origin.history.max(candidate.history);
-                // A password where the profile had none (never over one).
-                let password = p.password.is_empty() && !candidate.profile.password.is_empty();
+                // A password where the profile had none (never over one), and
+                // only where the way is exactly the same: joined otherwise, it
+                // could go to another server.
+                let password = p.password.is_empty() && !candidate.profile.password.is_empty() && found::same_target(&p, &candidate.profile);
                 if password {
                     p.password = candidate.profile.password.clone();
                 }
@@ -1562,6 +1563,7 @@ mod tests {
             one("two-hops", &["jump.example.net"], Some("gate.example.net"), "ops"),
             one("alias", &[], Some("gate.example.net"), "ops"),
             one("user", &[], Some("gate.example.net"), "ann"),
+            one("no-way", &[], Some("gate.example.net"), "ops"),
         ];
         cx.update(|cx| {
             for c in &saved {
@@ -1576,6 +1578,8 @@ mod tests {
             // An alias brings the config's jump; a full name doesn't.
             one("alias", &["jump.example.net"], Some("gate.example.net"), "ops"),
             one("user", &[], Some("gate.example.net"), "ubuntu"),
+            // A place that names no way at all.
+            one("no-way", &[], None, ""),
         ];
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {
@@ -1588,6 +1592,62 @@ mod tests {
         let elsewhere = one("one-hop", &[], Some("other-gate.example.net"), "ops");
         cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(elsewhere), cx)));
         assert_eq!(count(cx), saved.len() + 1, "two bastions stay two");
+        // Saved without SSH and found through a tunnel: another server, unless
+        // that place had been joined to it before.
+        let plain = one("plain", &[], None, "");
+        let mut listed = one("listed", &[], None, "");
+        listed.profile.also_in = Some(jnana_db::found::AlsoIn { sources: listed.sources.clone(), ..Default::default() });
+        cx.update(|cx| {
+            for c in [&plain, &listed] {
+                store.update(cx, |s, cx| s.save(c.profile.clone(), cx));
+            }
+        });
+        let before = count(cx);
+        for (database, more) in [("plain", 1), ("listed", 1)] {
+            let tunnelled = one(database, &[], Some("gate.example.net"), "ops");
+            cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(tunnelled), cx)));
+            assert_eq!(count(cx), before + more, "{database}");
+        }
+    }
+
+    /// Two servers behind two jumps, found in one first scan, stay two, each
+    /// with its own password; a password found by another way is not given.
+    #[gpui_kit::test]
+    fn two_jumps_are_two_servers_and_keep_their_passwords(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let found = |database: &str, jump: Option<&str>, password: &str| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            c.profile.password = password.into();
+            let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+            ssh.jumps.extend(jump.map(|host| jnana_db::SshHop {
+                host: host.into(),
+                port: 22,
+                port_given: None,
+                user: "ops".into(),
+                auth: jnana_db::SshAuth::Agent,
+                secret: String::new(),
+            }));
+            c.profile.ssh = Some(ssh);
+            c.key = found::key(&c.profile);
+            c
+        };
+        let apply = |cx: &mut TestAppContext, c: Candidate| {
+            cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(c), cx)));
+        };
+        apply(cx, found("shop", Some("jump-a.example.net"), "of a"));
+        apply(cx, found("shop", Some("jump-b.example.net"), "of b"));
+        let passwords = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| {
+                let of = store.read(cx).profiles().iter().filter(|p| p.database == database);
+                of.map(|p| p.password.clone()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(passwords(cx, "shop"), ["of a", "of b"]);
+        apply(cx, found("join", None, ""));
+        apply(cx, found("join", Some("jump-a.example.net"), "of the jumped one"));
+        assert_eq!(passwords(cx, "join"), [""], "joined, and given no password");
     }
 
     struct Blank;

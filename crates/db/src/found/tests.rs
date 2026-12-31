@@ -182,6 +182,9 @@ fn a_programs_arguments_are_no_part_of_the_way() {
     assert_eq!(one, way("sshpass -p second ssh -W %h:%p hop", "gate.example.net"));
     assert_ne!(one, way("sshpass -p first ssh -W %h:%p hop", "other.example.net"));
     assert_ne!(one, way("connect-proxy %h %p", "gate.example.net"));
+    // The bastion of `ssh -W` is: another one is another way.
+    assert_ne!(one, way("sshpass -p first ssh -W %h:%p other-hop", "gate.example.net"));
+    assert_eq!(one, way("sshpass -p first ssh -p 2200 -W %h:%p ann@HOP", "gate.example.net"));
 }
 
 #[test]
@@ -393,7 +396,11 @@ fn a_tunnelled_connection_deleted_before_the_way_counted_stays_deleted() {
     assert!(gone.contains("?via="), "{gone}");
     let mut m = Merge::new([gone].into_iter().collect(), None);
     assert!(m.add(hit("10.0.0.7", "a.example.net", 22), false).is_none());
-    assert!(m.add(hit("10.0.0.7", "b.example.net", 22), false).is_none());
+    let mut jumped = hit("10.0.0.7", "a.example.net", 22);
+    let hop = crate::SshHop { host: "jump.example.net".into(), port: 22, port_given: None, user: "ops".into(), auth: SshAuth::Agent, secret: String::new() };
+    jumped.profile.ssh.as_mut().expect("tunnelled").jumps.push(hop);
+    assert!(m.add(jumped, false).is_none(), "a jump gained");
+    assert!(m.add(hit("10.0.0.7", "b.example.net", 22), false).is_some(), "another bastion's server");
 }
 
 // ---------------------------------------------------------------------------
