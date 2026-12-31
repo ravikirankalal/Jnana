@@ -443,3 +443,12 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     is `Error::UnboundBind` (was a made-up `ORA-01008`); a sign-in refused
     with no error behind it is `Error::SignInRefused` (was an
     `AuthenticationFailed` that Jnana told as `ORA-01017`).
+56. **One break a call, and a second BREAK answered** (`connection.rs`
+    `BreakHandle::send_break`, `drop_late_break`, `answer_second_break`).
+    Sending the urgent byte and the INTERRUPT marker together had the server
+    break twice; a BREAK after our RESET was skipped, and both sides waited
+    (a stopped DDL behind a dispatcher). Now the urgent byte goes alone where
+    the server takes it, the marker follows after 1 s only if the call is
+    still under way (urgent data is lost through SSH) or, as python-oracledb
+    does, before the leftover of a break is read; a second BREAK gets a second
+    RESET.
