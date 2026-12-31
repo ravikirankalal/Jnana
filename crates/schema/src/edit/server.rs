@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gpui_kit::{App, EntityId, SharedString};
 use jnana_connections::{ConnectionRegistry, ForeignKeys};
 use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, CheckAnswer, DraftCheck, KeyTarget, NotStarted, StepState, TableSchema};
-use jnana_db::{CancelError, CancelPath, CancelUnavailable, CancelledBy, Closing, Connection, MetaError, MetaRequest, RunCancel, RunRequest, RunSource};
+use jnana_db::{CancelError, CancelPath, CancelUnavailable, CancelledBy, Connection, MetaError, MetaRequest, RunCancel, RunRequest, RunSource};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use uuid::Uuid;
 
@@ -50,20 +50,10 @@ pub(super) trait Server {
     fn apply(&self, connection: Uuid, plan: AlterPlan, tab: EntityId, title: SharedString, cx: &mut App) -> Running;
 }
 
-/// The words of a Cancel that stopped nothing yet. `commits_itself`: each
-/// statement commits as it runs, so closing the connection undoes nothing
-/// and may not even end it.
-pub(super) fn stop_words(refused: CancelError, commits_itself: bool) -> Option<String> {
+/// The words of a Cancel that stopped nothing yet.
+fn stop_words(refused: CancelError) -> Option<String> {
     use CancelError as E;
     match refused {
-        E::Refused { why, .. } if commits_itself => {
-            let said = E::Refused { why, costs: Closing::Nothing }.naming("Cancel");
-            Some(format!("{said} The statement may still run on the server after that."))
-        }
-        E::Unreached { .. } if commits_itself => {
-            let said = E::Unreached { costs: Closing::Nothing }.naming("Cancel");
-            Some(format!("{said} The statement may still run on the server after that."))
-        }
         refused @ (E::Refused { .. } | E::Unreached { .. } | E::NotTaken(_) | E::PersonOnly(_) | E::TooSoon { first: true, .. }) => {
             Some(refused.naming("Cancel"))
         }
@@ -129,7 +119,6 @@ impl Server for Live {
         let registry = ConnectionRegistry::global(cx);
         let acquire = registry.update(cx, |registry, _| registry.acquire(tab, connection, title.clone()));
         let pool = registry.read(cx).connection(connection);
-        let commits_itself = !plan.all_or_nothing;
         let steps = plan.steps.len();
         // The keys the other tabs hold are of the table as it was.
         let keys = ForeignKeys::global(cx);
@@ -157,7 +146,7 @@ impl Server for Live {
             let cancel = stop_cancel.borrow().clone()?;
             let press = jnana_db::StopPress::now();
             let request = jnana_ui::on_tokio(cx, press.carried(async move { cancel.cancel_by(CancelledBy::User).await }));
-            let said: Answer<Option<String>> = Box::pin(async move { request.await.err().and_then(|refused| stop_words(refused, commits_itself)) });
+            let said: Answer<Option<String>> = Box::pin(async move { request.await.err().and_then(stop_words) });
             Some(said)
         });
         keys.update(cx, |keys, cx| keys.forget(connection, cx));

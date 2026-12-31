@@ -150,6 +150,9 @@ pub enum Closing {
     Commit,
     /// A transaction is open, or the statement can change data.
     Undoes,
+    /// The statement commits as it runs (DDL on MySQL and Oracle): the
+    /// server may go on with it after the connection has closed.
+    RunsOn,
     Nothing,
 }
 
@@ -214,6 +217,7 @@ impl CancelError {
         let costs = match costs {
             Closing::Commit => " Whether the COMMIT went through is then unknown.",
             Closing::Undoes => " Changes not yet committed are undone.",
+            Closing::RunsOn => " It may still run, and it commits by itself: check before you run it again.",
             Closing::Nothing => "",
         };
         format!("{said} Press {press} again to close the connection.{costs}")
@@ -727,6 +731,22 @@ mod tests {
 
     fn ora(serial: bool, alter: Option<bool>, brk: bool, version: &str) -> CancelPath {
         cancel_path(Engine::Oracle, version, serial, alter, brk, Ok(()), "SCOTT")
+    }
+
+    /// A DDL that commits by itself is never said to be undone by closing.
+    #[test]
+    fn closing_over_a_self_committing_statement_says_it_may_still_run() {
+        let why = CancelUnavailable::NoPrivilege { privilege: "ALTER SYSTEM", user: "APP".into() };
+        for (refused, said) in [
+            (CancelError::Refused { why, costs: Closing::RunsOn }, "APP may not cancel on this server."),
+            (CancelError::Unreached { costs: Closing::RunsOn }, "The server hasn’t taken the cancel."),
+        ] {
+            let words = refused.naming("Esc");
+            assert_eq!(
+                words,
+                format!("{said} Press Esc again to close the connection. It may still run, and it commits by itself: check before you run it again.")
+            );
+        }
     }
 
     #[test]

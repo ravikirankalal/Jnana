@@ -182,6 +182,8 @@ pub struct UserSession {
     commit_note: parking_lot::Mutex<Option<String>>,
     /// The statement last sent is one that can change data.
     writing: AtomicBool,
+    /// The statement running now commits as it runs.
+    commits_itself: AtomicBool,
     /// MySQL: autocommit is off on the session as Jnana set it up for
     /// Confirm commits (at connect, or since [`Self::follow_confirm_commits`]).
     confirm_applied: AtomicBool,
@@ -346,6 +348,7 @@ impl UserSession {
             autocommit_on: parking_lot::Mutex::new(None),
             commit_note: parking_lot::Mutex::new(None),
             writing: AtomicBool::new(false),
+            commits_itself: AtomicBool::new(false),
             confirm_applied: AtomicBool::new(shared_confirm_off),
             manual_commit: AtomicBool::new(false),
             output_enabled: AtomicBool::new(false),
@@ -413,6 +416,8 @@ impl UserSession {
     pub(crate) fn closing_costs(&self) -> control::Closing {
         if self.is_committing() {
             control::Closing::Commit
+        } else if self.commits_itself.load(Ordering::Relaxed) {
+            control::Closing::RunsOn
         } else if self.snapshot().txn.is_some() || self.writing.load(Ordering::Relaxed) {
             control::Closing::Undoes
         } else {
@@ -436,7 +441,7 @@ impl UserSession {
         if !self.actor.is_running(run) || said.as_ref().is_some_and(|(held, _, was_kept)| *held == run && (*was_kept || !kept)) {
             return;
         }
-        let words = how.words(limit);
+        let words = how.words(limit, self.commits_itself.load(Ordering::Relaxed));
         self.tracer.record(Origin::Internal, "-- statement time limit passed: still running", Instant::now(), Err(words.clone()));
         *said = Some((run, words.into(), kept));
     }
@@ -445,6 +450,12 @@ impl UserSession {
     /// its connection would undo more than the statement's own work.
     pub(crate) fn change_was_open(&self) -> bool {
         self.open_before.load(Ordering::Relaxed)
+    }
+
+    /// What is said where only closing the connection would stop the
+    /// statement and that is not Jnana's or an agent's to do.
+    pub(crate) fn only_closing_stops(&self) -> String {
+        only_closing_stops(self.commits_itself.load(Ordering::Relaxed))
     }
 
     /// Live tests: leaves what a Stop that lands as a statement ends leaves
@@ -1152,6 +1163,8 @@ impl UserSession {
         };
         self.writing.store(class != StatementClass::Read, Ordering::Relaxed);
         self.open_before.store(in_txn.is_some(), Ordering::Relaxed);
+        let commits_itself = crate::commits_implicitly(stmt, engine);
+        self.commits_itself.store(commits_itself, Ordering::Relaxed);
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
         let closing_guard = closes_guard(purpose, stmt);
@@ -1309,17 +1322,16 @@ impl UserSession {
             // Nothing could tell the server to stop.
             None if stop.as_ref().is_some_and(|r| r.given_up(run).is_some()) => {
                 let why = stop.as_ref().and_then(|r| r.given_up(run));
-                let commits_itself = crate::commits_implicitly(stmt, engine);
                 StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, commits_itself, in_txn.is_some(), class != StatementClass::Read))
             }
             // Oracle's break went out and nothing answered it.
             None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
-                let lost = if in_txn.is_some() && !commits_sent { CHANGES_GONE } else { "" };
-                StreamOutcome::Error(format!("{}{lost}", cancel_unanswered_message(&self.profile().display_name())))
+                let name = self.profile().display_name();
+                StreamOutcome::Error(closed_over(cancel_unanswered_message(&name), commits_itself, in_txn.is_some() && !commits_sent))
             }
             None => {
-                let lost = if in_txn.is_some() && !commits_sent { CHANGES_GONE } else { "" };
-                StreamOutcome::Error(format!("{}{lost}", cancel_unreached_message(&self.profile().display_name())))
+                let name = self.profile().display_name();
+                StreamOutcome::Error(closed_over(cancel_unreached_message(&name), commits_itself, in_txn.is_some() && !commits_sent))
             }
         };
         // PostgreSQL answers the COMMIT of a failed transaction with the tag
@@ -2511,6 +2523,30 @@ pub(crate) fn cancel_unreached_message(name: &str) -> String {
 /// Added where the wait for a statement is given up with a change open.
 const CHANGES_GONE: &str = " Uncommitted changes are gone.";
 
+/// Said of a statement that commits by itself, whose connection closes.
+const MAY_STILL_RUN: &str = "It may still run, and it commits by itself: check before you run it again.";
+
+/// What the end of a given-up wait says: `message`, with what became of an
+/// open change. A statement that commits by itself has committed that
+/// already, and may still be running: that is said in place of "may or may
+/// not have run".
+fn closed_over(message: String, commits_itself: bool, open: bool) -> String {
+    match (commits_itself, message.split_once(" The statement may or may not")) {
+        (true, Some((closed, _))) => format!("{closed} {MAY_STILL_RUN}"),
+        _ if open => format!("{message}{CHANGES_GONE}"),
+        _ => message,
+    }
+}
+
+/// Why neither Jnana nor an agent stops a statement only closing would stop.
+fn only_closing_stops(commits_itself: bool) -> String {
+    let why = "Jnana can’t stop this statement without closing the connection";
+    match commits_itself {
+        true => format!("{why}. {MAY_STILL_RUN}"),
+        false => format!("{why}, which would undo your open change."),
+    }
+}
+
 /// What a statement still running past its time limit is said to be.
 enum PastLimit<'a> {
     /// Left running: closing its connection would undo a change that was
@@ -2523,15 +2559,19 @@ enum PastLimit<'a> {
 }
 
 impl PastLimit<'_> {
-    fn words(&self, limit: Duration) -> String {
+    /// `runs_on`: the statement commits by itself.
+    fn words(&self, limit: Duration, runs_on: bool) -> String {
         let t = if limit.subsec_millis() == 0 { format!("{} s", limit.as_secs()) } else { format!("{:.1} s", limit.as_secs_f64()) };
         let then = match self {
-            PastLimit::Kept => "Jnana can’t stop this statement without closing the connection, which would undo your open change.".to_string(),
+            PastLimit::Kept => only_closing_stops(runs_on),
             // A Stop can't reach the server either: it closes at once.
-            PastLimit::Retrying(why) => format!(
-                "Jnana couldn’t stop this statement yet and is trying again ({}). Stopping it now closes the connection.",
-                why.trim_end_matches('.')
-            ),
+            PastLimit::Retrying(why) => {
+                let after = if runs_on { format!(" {MAY_STILL_RUN}") } else { String::new() };
+                format!(
+                    "Jnana couldn’t stop this statement yet and is trying again ({}). Stopping it now closes the connection.{after}",
+                    why.trim_end_matches('.')
+                )
+            }
             PastLimit::Asked => "Jnana asked the server to stop this statement, and it is still running.".to_string(),
         };
         format!("The time limit of {t} has passed. {then}")
@@ -2547,7 +2587,7 @@ fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, commits_i
     let closed = if commits {
         "The connection was closed. Whether the COMMIT went through is unknown."
     } else if commits_itself {
-        "The connection was closed. The statement may still run on the server and take effect."
+        "The connection was closed. It may still run, and it commits by itself: check before you run it again."
     } else if open {
         "The connection was closed. Changes not yet committed are undone."
     } else if writes {
