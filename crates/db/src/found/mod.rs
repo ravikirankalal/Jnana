@@ -407,32 +407,37 @@ pub fn remembered(key: &str) -> String {
 }
 
 /// Whether `found`, a connection a scan has with no saved one of its own
-/// target, is `saved` all the same; `places`, where it was found. One an older
-/// version's key called the same, and then:
+/// target, could be `saved` all the same; `places`, where it was found. `None`:
+/// no. `Some`: its way is one of those to count for `saved`, and whether it may
+/// join it when it is the only one. An older version's key called them the
+/// same, and then:
 /// - both tunnelled: the same last host, and one way names no jump (an alias
 ///   brings the config's, the full name doesn't). Jumps that differ are two
-///   servers.
-/// - saved through a tunnel, found with no way at all: yes.
-/// - saved without one, found through a tunnel: only where `saved` already
-///   lists that place, having been joined before.
-pub fn same_but_for_the_way(saved: &ConnectionProfile, found: &ConnectionProfile, places: &[SourceRef]) -> bool {
+///   servers. It may join.
+/// - saved through a tunnel, found with no way at all: it may join.
+/// - saved without one, found through a tunnel: it may join only where `saved`
+///   already lists that place, having been joined before.
+pub fn same_but_for_the_way(saved: &ConnectionProfile, found: &ConnectionProfile, places: &[SourceRef]) -> Option<bool> {
     let home = dirs::home_dir();
     let old = |p: &ConnectionProfile| key_with(p, home.as_deref(), true, false);
     if old(saved) != old(found) {
-        return false;
+        return None;
     }
     match (&saved.ssh, &found.ssh) {
         (Some(x), Some(y)) => {
             let (x, y) = (crate::ssh::way(x, home.as_deref()), crate::ssh::way(y, home.as_deref()));
-            x.rsplit(',').next() == y.rsplit(',').next() && (!x.contains(',') || !y.contains(','))
+            (x.rsplit(',').next() == y.rsplit(',').next() && (!x.contains(',') || !y.contains(','))).then_some(true)
         }
-        (Some(_), None) => true,
-        (None, Some(_)) => {
-            let listed = saved.also_in.iter().flat_map(|a| &a.sources).chain(saved.origin.iter().flat_map(|o| &o.sources));
-            listed.into_iter().any(|s| places.iter().any(|p| p.place == s.place && p.label == s.label))
-        }
-        (None, None) => false,
+        (Some(_), None) => Some(true),
+        (None, Some(_)) => Some(lists(saved, places)),
+        (None, None) => None,
     }
+}
+
+/// Whether `saved` already lists one of `places` as where it is found.
+pub fn lists(saved: &ConnectionProfile, places: &[SourceRef]) -> bool {
+    let listed = saved.also_in.iter().flat_map(|a| &a.sources).chain(saved.origin.iter().flat_map(|o| &o.sources));
+    listed.into_iter().any(|s| places.iter().any(|p| p.place == s.place && p.label == s.label))
 }
 
 /// The forms older versions gave [`key`]: what was remembered by one of them

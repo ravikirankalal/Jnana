@@ -258,11 +258,13 @@ fn ssh_destination(line: &str) -> String {
     let mut words = line.split_whitespace().skip_while(|w| file_name(w) != "ssh").skip(1);
     while let Some(word) = words.next() {
         match word.strip_prefix('-') {
-            // The options that take the next word.
-            Some("B" | "b" | "c" | "D" | "E" | "e" | "F" | "I" | "i" | "J" | "L" | "l" | "m" | "O" | "o" | "p" | "Q" | "R" | "S" | "W" | "w") => {
-                words.next();
+            // Options may stand together (`-qW`): the first that takes a value
+            // takes the rest of the word, or the next one (`-p 22`, `-p22`).
+            Some(options) => {
+                if options.find(|c: char| "BbcDEeFIiJLlmOopQRSWw".contains(c)).is_some_and(|at| at + 1 == options.len()) {
+                    words.next();
+                }
             }
-            Some(_) => {}
             None => {
                 let word = word.trim_matches(['"', '\'']);
                 return word.rsplit('@').next().unwrap_or(word).to_ascii_lowercase();

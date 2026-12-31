@@ -185,6 +185,9 @@ fn a_programs_arguments_are_no_part_of_the_way() {
     // The bastion of `ssh -W` is: another one is another way.
     assert_ne!(one, way("sshpass -p first ssh -W %h:%p other-hop", "gate.example.net"));
     assert_eq!(one, way("sshpass -p first ssh -p 2200 -W %h:%p ann@HOP", "gate.example.net"));
+    // Options standing together, or with their value on them.
+    assert_eq!(one, way("sshpass -p first ssh -qW %h:%p hop", "gate.example.net"));
+    assert_eq!(one, way("sshpass -p first ssh -p2200 -W%h:%p -q hop", "gate.example.net"));
 }
 
 #[test]

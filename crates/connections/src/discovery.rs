@@ -34,6 +34,13 @@ pub use jnana_db::found::reach::Reach;
 
 pub use jnana_db::found::{ends_here, is_local};
 
+/// The saved connections `candidate`, of no saved target, could be but for the
+/// way there, and whether it may join each (`found::same_but_for_the_way`).
+fn alike_saved(store: &ProfileStore, candidate: &Candidate) -> Vec<(Uuid, bool)> {
+    let saved = store.profiles().iter();
+    saved.filter_map(|p| found::same_but_for_the_way(p, &candidate.profile, &candidate.sources).map(|joins| (p.id, joins))).collect()
+}
+
 /// The server and user `p` signs in as, one spelling for this computer.
 fn account_of(p: &ConnectionProfile) -> String {
     let (host, port) = p.reach_target().unwrap_or_else(|| (p.host.clone(), p.port));
@@ -149,6 +156,8 @@ pub struct Discovery {
     this_run: HashSet<Uuid>,
     /// Keys seen in this run (counts each connection once).
     seen: HashSet<String>,
+    /// Found in this run and waiting for its end ([`Self::join_held`]).
+    held: Vec<Candidate>,
     /// Saved for the first time by this run (or the last one since launch).
     arrived: HashSet<Uuid>,
     /// Nothing had ever been scanned when Jnana started.
@@ -220,6 +229,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             fresh: HashSet::new(),
             this_run: HashSet::new(),
             seen: HashSet::new(),
+            held: Vec::new(),
             arrived: HashSet::new(),
             first_run: !state.scanned_once,
             scans: 0,
@@ -445,6 +455,7 @@ impl Discovery {
         };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
+        self.held.clear();
         self.arrived.clear();
         self.scans += 1;
         let mut rx = {
@@ -753,6 +764,7 @@ impl Discovery {
         self.progress = Progress { running: true, places: places_now(&opts).into_iter().map(waiting).collect(), ..Progress::default() };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
+        self.held.clear();
         self.arrived.clear();
         self.claimed.clear();
         self.scans += 1;
@@ -832,6 +844,7 @@ impl Discovery {
         self.progress.now = None;
         self.progress.finished_at = Some(SystemTime::now());
         self.scanned_once = true;
+        self.join_held(cx);
         self.write_batch(cx);
         self.save_state();
         for id in std::mem::take(&mut self.later) {
@@ -862,14 +875,54 @@ impl Discovery {
             self.progress.found += 1;
         }
         let store = ProfileStore::global(cx);
-        // With none of this target: the one saved connection it is all the
-        // same, but for the way there, if there is exactly one.
-        let existing = store.read(cx).first_with_target(&candidate.profile).cloned().or_else(|| {
-            let saved = store.read(cx).profiles().iter();
-            let mut alike = saved.filter(|p| found::same_but_for_the_way(p, &candidate.profile, &candidate.sources));
-            let one = alike.next()?.clone();
-            alike.next().is_none().then_some(one)
-        });
+        let existing = store.read(cx).first_with_target(&candidate.profile).cloned();
+        self.held.retain(|held| held.key != candidate.key);
+        // With none of this target, one that could be a saved connection but
+        // for the way waits until every way found is known.
+        if existing.is_none() && !alike_saved(store.read(cx), &candidate).is_empty() {
+            self.held.push(candidate);
+            return;
+        }
+        self.take(candidate, existing, first, cx);
+    }
+
+    /// Decides about those held back, now that the scan has said every way:
+    /// one joins the saved connection it could be when its way is the only one
+    /// found for that connection; with two or more, none does and all are
+    /// added. Places naming the same way are one candidate. A place with no
+    /// SSH (a .pgpass line) says nothing of a way: it is not counted, goes with
+    /// the one that joins, stays where it was joined before, and joins none
+    /// where there are two ways to guess between.
+    fn join_held(&mut self, cx: &mut Context<Self>) {
+        let held = std::mem::take(&mut self.held);
+        let store = ProfileStore::global(cx);
+        // Worked out before any of them is added.
+        let alike: Vec<Vec<(Uuid, bool)>> = held.iter().map(|c| alike_saved(store.read(cx), c)).collect();
+        let mut ways: HashMap<Uuid, usize> = HashMap::new();
+        for (candidate, alike) in held.iter().zip(&alike) {
+            if candidate.profile.ssh.is_some() {
+                for (id, _) in alike {
+                    *ways.entry(*id).or_default() += 1;
+                }
+            }
+        }
+        for (candidate, alike) in held.into_iter().zip(alike) {
+            let saved = store.read(cx);
+            let before = (candidate.profile.ssh.is_none())
+                .then(|| alike.iter().filter_map(|(id, _)| saved.profile(*id)).find(|p| found::lists(p, &candidate.sources)))
+                .flatten();
+            let joined = before.cloned().or_else(|| match alike.as_slice() {
+                [(id, true)] if ways.get(id).is_none_or(|n| *n == 1) => saved.profile(*id).cloned(),
+                _ => None,
+            });
+            self.take(candidate, joined, true, cx);
+        }
+    }
+
+    /// [`Self::import`], once it is known which saved connection, if any,
+    /// `candidate` is.
+    fn take(&mut self, candidate: Candidate, existing: Option<ConnectionProfile>, first: bool, cx: &mut Context<Self>) {
+        let store = ProfileStore::global(cx);
         let id = match existing {
             // The user's own: "Already saved · also in SQL Developer".
             Some(mut p) if p.origin.is_none() => {
@@ -1586,12 +1639,13 @@ mod tests {
                 for c in found {
                     d.apply(ScanEvent::Found(c), cx);
                 }
+                d.apply(ScanEvent::Finished, cx);
             })
         });
         assert_eq!(count(cx), saved.len());
         let elsewhere = one("one-hop", &[], Some("other-gate.example.net"), "ops");
         cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(elsewhere), cx)));
-        assert_eq!(count(cx), saved.len() + 1, "two bastions stay two");
+        assert_eq!(count(cx), saved.len() + 1, "two bastions stay two, without waiting");
         // Saved without SSH and found through a tunnel: another server, unless
         // that place had been joined to it before.
         let plain = one("plain", &[], None, "");
@@ -1605,9 +1659,136 @@ mod tests {
         let before = count(cx);
         for (database, more) in [("plain", 1), ("listed", 1)] {
             let tunnelled = one(database, &[], Some("gate.example.net"), "ops");
-            cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(tunnelled), cx)));
+            cx.update(|cx| {
+                discovery.update(cx, |d, cx| {
+                    d.apply(ScanEvent::Found(tunnelled), cx);
+                    d.apply(ScanEvent::Finished, cx);
+                })
+            });
             assert_eq!(count(cx), before + more, "{database}");
         }
+    }
+
+    /// A connection saved with no jump takes in one found through a jump only
+    /// while that is the one way a scan finds: with two, both are added, in one
+    /// scan or a later one, in either order.
+    #[gpui_kit::test]
+    fn a_second_jump_makes_both_their_own(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let found = |database: &str, jump: Option<&str>| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            c.profile.password = jump.unwrap_or_default().into();
+            let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+            ssh.jumps.extend(jump.map(|host| jnana_db::SshHop {
+                host: host.into(),
+                port: 22,
+                port_given: None,
+                user: "ops".into(),
+                auth: jnana_db::SshAuth::Agent,
+                secret: String::new(),
+            }));
+            c.profile.ssh = Some(ssh);
+            c.key = found::key(&c.profile);
+            c
+        };
+        let (a, b) = ("jump-a.example.net", "jump-b.example.net");
+        let scan = |cx: &mut TestAppContext, database: &str, jumps: &[&str]| {
+            let all: Vec<Candidate> = jumps.iter().map(|j| found(database, Some(j))).collect();
+            cx.update(|cx| {
+                discovery.update(cx, |d, cx| {
+                    for c in all {
+                        d.apply(ScanEvent::Found(c), cx);
+                    }
+                    d.apply(ScanEvent::Finished, cx);
+                })
+            });
+        };
+        let passwords = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| {
+                let of = store.read(cx).profiles().iter().filter(|p| p.database == database);
+                let mut all = of.map(|p| p.password.clone()).collect::<Vec<_>>();
+                all.sort();
+                all
+            })
+        };
+        for (database, scans) in [
+            ("one-ab", vec![vec![a, b]]),
+            ("one-ba", vec![vec![b, a]]),
+            ("two-ab", vec![vec![a], vec![a, b]]),
+            ("two-ba", vec![vec![b], vec![a, b]]),
+        ] {
+            cx.update(|cx| store.update(cx, |s, cx| s.save(found(database, None).profile, cx)));
+            for (at, jumps) in scans.iter().enumerate() {
+                scan(cx, database, jumps);
+                if at + 1 < scans.len() {
+                    assert_eq!(passwords(cx, database), [""], "{database}: joined, given no password");
+                }
+            }
+            assert_eq!(passwords(cx, database), ["", a, b], "{database}: both added, the saved one as it was");
+        }
+    }
+
+    /// The ordinary set, a saved full name, the alias with its jump from
+    /// ~/.ssh/config and a .pgpass line, is one connection. Two jumps are
+    /// added, and the line without SSH stays where it was, or is added once.
+    #[gpui_kit::test]
+    fn a_pgpass_line_says_nothing_of_the_way(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        // `None`: the .pgpass line, with no SSH. `Some("")`: the full name.
+        let found = |database: &str, jump: Option<&str>| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            if let Some(jump) = jump {
+                let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+                ssh.jumps.extend((!jump.is_empty()).then(|| jnana_db::SshHop {
+                    host: jump.into(),
+                    port: 22,
+                    port_given: None,
+                    user: "ops".into(),
+                    auth: jnana_db::SshAuth::Agent,
+                    secret: String::new(),
+                }));
+                c.profile.ssh = Some(ssh);
+                c.sources = vec![SourceRef { place: "dbeaver", label: "DBeaver".into(), detail: None, has_password: false }];
+            }
+            c.key = found::key(&c.profile);
+            c
+        };
+        let (a, b, line) = (Some("jump-a.example.net"), Some("jump-b.example.net"), None);
+        let save = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| store.update(cx, |s, cx| s.save(found(database, Some("")).profile, cx)));
+        };
+        let scan = |cx: &mut TestAppContext, database: &str, all: &[Option<&str>]| {
+            let all: Vec<Candidate> = all.iter().map(|jump| found(database, *jump)).collect();
+            cx.update(|cx| {
+                discovery.update(cx, |d, cx| {
+                    for c in all {
+                        d.apply(ScanEvent::Found(c), cx);
+                    }
+                    d.apply(ScanEvent::Finished, cx);
+                })
+            });
+        };
+        let count = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| store.read(cx).profiles().iter().filter(|p| p.database == database).count())
+        };
+        for (database, order) in [("first", [a, line]), ("second", [line, a])] {
+            save(cx, database);
+            scan(cx, database, &order);
+            assert_eq!(count(cx, database), 1, "{database}: one entry");
+        }
+        // The line was joined: two jumps later, it stays there.
+        scan(cx, "first", &[line, a, b]);
+        assert_eq!(count(cx, "first"), 3);
+        // Never joined, with two ways at once: added once, and once only.
+        save(cx, "both");
+        scan(cx, "both", &[a, line, b]);
+        assert_eq!(count(cx, "both"), 4);
+        scan(cx, "both", &[a, line, b]);
+        assert_eq!(count(cx, "both"), 4);
     }
 
     /// Two servers behind two jumps, found in one first scan, stay two, each
@@ -1647,6 +1828,7 @@ mod tests {
         assert_eq!(passwords(cx, "shop"), ["of a", "of b"]);
         apply(cx, found("join", None, ""));
         apply(cx, found("join", Some("jump-a.example.net"), "of the jumped one"));
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
         assert_eq!(passwords(cx, "join"), [""], "joined, and given no password");
     }
 
