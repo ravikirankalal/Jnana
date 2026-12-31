@@ -322,15 +322,20 @@ impl QueryTab {
                             );
                         }
                     }
+                    // Nothing was on the server: the press has stopped what
+                    // was left of the run, or it had ended. No failure.
+                    Err(jnana_db::CancelError::NotRunning) => {
+                        if let Some(r) = this.running.as_mut() {
+                            r.cancelling = false;
+                        }
+                    }
                     Err(e) => {
                         let how = e.naming(if this.past_limit.is_some() { "Stop" } else { "Cancel" });
                         if let Some(r) = this.running.as_mut() {
                             r.cancelling = false;
                             // Said in the running line too, where the person
                             // looks.
-                            if !matches!(e, jnana_db::CancelError::NotRunning) {
-                                r.told = Some(how.clone());
-                            }
+                            r.told = Some(how.clone());
                         }
                         this.messages.push(
                             Message::new(Tone::Error, "Couldn’t cancel the statement", Some(how))
