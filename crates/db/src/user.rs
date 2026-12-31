@@ -2347,6 +2347,11 @@ impl UserSession {
     // Closing
     // -----------------------------------------------------------------------
 
+    /// Whether this session is on its way out ([`Self::close`]).
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
     /// Marks every unfinished run dropped and cancels it; queued runs never
     /// start.
     pub(crate) fn abandon_runs(&self) {

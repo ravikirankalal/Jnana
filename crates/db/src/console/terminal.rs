@@ -146,6 +146,7 @@ impl Connection {
             Vec::new()
         });
         session::start_upkeep(&user);
+        user.open_lane_again();
         // From here the handle closes the session if this open is dropped
         // (the tab reopened meanwhile) or fails.
         let terminal = TerminalSession { session: user, conn: Arc::downgrade(self) };

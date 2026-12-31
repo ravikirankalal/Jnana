@@ -628,13 +628,14 @@ impl UserSession {
         Ok(())
     }
 
-    /// After a reconnect the control session is opened again at once, in the
-    /// background, as on the first connect: the one a silent server let die
-    /// was dropped, and a Stop on the new session shouldn't be what opens it.
+    /// Wherever a session comes back (a reconnect, a new one the pool or a
+    /// terminal opens), the control session is opened again where it has
+    /// none, in the background, as on the first connect: the one a silent
+    /// server let die was dropped, and a Stop shouldn't be what opens it.
     ///
     /// Once for all the sessions coming back together, after the last of
     /// them: it mustn't take the server's last free place from one of them.
-    fn open_lane_again(&self) {
+    pub(crate) fn open_lane_again(&self) {
         let (shared, tracer) = (self.shared.clone(), self.tracer.clone());
         let round = shared.control.next_round();
         crate::runtime().spawn(async move {

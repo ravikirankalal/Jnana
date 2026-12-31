@@ -96,9 +96,14 @@ impl Shared {
         self.registry.read().iter().filter_map(std::sync::Weak::upgrade).find(|s| s.id == id)
     }
 
-    /// Whether a session of this connection is lost and not yet back.
+    /// Whether a session of this connection is lost and not yet back. One
+    /// being closed (the pool lets a lost one go) is not coming back.
     pub(crate) fn any_lost(&self) -> bool {
-        self.registry.read().iter().filter_map(std::sync::Weak::upgrade).any(|s| s.snapshot().link != Link::Connected)
+        self.registry
+            .read()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|s| !s.is_closing() && s.snapshot().link != Link::Connected)
     }
 
     pub(crate) fn lane_target(&self) -> control::LaneTarget {
@@ -1045,6 +1050,8 @@ impl Connection {
             self.shared.registry.write().push(Arc::downgrade(&user));
         }
         session::start_upkeep(&user);
+        // A session opened in a lost one's place is a session come back.
+        user.open_lane_again();
         Ok(user)
     }
 

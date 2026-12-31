@@ -981,6 +981,73 @@ fn a_reconnect_opens_the_control_session_again() {
     });
 }
 
+/// A silence long enough that the reconnect fails: however the session comes
+/// back after it (a statement on it, or a new one from the pool in its place),
+/// the control session is back before the next silence.
+#[test]
+fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() {
+    run(async {
+        for (engine, sleep, word) in [(Engine::Postgres, "SELECT pg_sleep(60)", "pg_sleep"), (Engine::MySql, "SELECT SLEEP(60)", "SLEEP")] {
+            for from_pool in [false, true] {
+                let (ice, p, _) = silent_relay(engine).await;
+                let conn = open(p).await;
+                // The tab's lease, as the app holds it: let go, a lost session is closed.
+                let lease = conn.acquire(jnana_db::Borrower(1)).await.expect("the tab's session");
+                let mut s1 = (*lease).clone();
+                ran(&s1, "DROP TABLE jnana_tt_silent").await;
+                ran(&s1, "CREATE TABLE jnana_tt_silent (id int)").await;
+                if let Some(t) = s1.snapshot().txn {
+                    within(30, "commit the table", s1.commit(t.id)).await.expect("commits");
+                }
+                ran(&s1, "INSERT INTO jnana_tt_silent VALUES (1)").await;
+                limits::RECONNECT.set(Duration::from_secs(4));
+                *ice.on.lock() = Some(word);
+                let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                within(10, "the second Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("closes");
+                let _ = within(10, "the run ends", done).await;
+                drop(handle);
+                // Still silent: Jnana's own reconnect fails.
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                limits::RECONNECT.set(Duration::ZERO);
+                assert_ne!(s1.snapshot().link, jnana_db::Link::Connected, "{engine:?}: still lost");
+                ice.thaw();
+                let lease = if from_pool {
+                    drop(lease);
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let lease = conn.acquire(jnana_db::Borrower(1)).await.expect("a session in its place");
+                    assert_ne!(lease.id, s1.id, "{engine:?}");
+                    s1 = (*lease).clone();
+                    lease
+                } else {
+                    // Brings the session back and is not run.
+                    let (handle, done) = s1.start_script("SELECT 1", 0, RunRequest::default());
+                    let _ = within(30, "the statement that reconnects", done).await;
+                    drop(handle);
+                    lease
+                };
+                ran(&s1, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+                assert!(s1.snapshot().txn.is_some(), "{engine:?}: a change is open again");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                // Silent again.
+                *ice.on.lock() = Some(word);
+                let (handle, _done) = s1.start_script(sleep, 0, RunRequest::default());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let pressed = Instant::now();
+                let told = within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+                assert!(matches!(&told, Err(jnana_db::CancelError::Unreached { .. })), "{engine:?}, {from_pool}: {told:?}");
+                assert!(pressed.elapsed() < Duration::from_millis(4500), "{engine:?}, {from_pool}: {:?}", pressed.elapsed());
+                ice.thaw();
+                drop(handle);
+                drop(lease);
+                within(30, "close", conn.close()).await;
+            }
+        }
+    });
+}
+
 /// A Disconnect right after a reconnect, before the control session is opened
 /// again or while it signs in: nothing of Jnana's stays on the server, and a
 /// connection opened again can Stop.
