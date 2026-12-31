@@ -62,7 +62,7 @@ impl ConnState {
             ConnState::Lost => "Session lost",
             ConnState::Idle => "Not connected",
             ConnState::Failed(e) if is_not_answering(e) => "Not answering",
-            ConnState::Failed(e) if is_refused_sign_in(e) => "Password refused",
+            ConnState::Failed(e) if is_refused_sign_in(e) && !no_password_mends(e) => "Password refused",
             ConnState::Failed(_) => "Can’t connect",
         }
     }
@@ -431,6 +431,10 @@ mod tests {
             assert!(is_refused_sign_in(said), "{said}");
         }
         assert!(!is_refused_sign_in("The tunnel couldn’t reach bastion."));
+        // A key is no password: no surface calls it one.
+        let key = "bastion refused the sign-in. Check the user and the key or password for this host.\nbastion refused every key file for ops.";
+        assert_eq!(ConnState::Failed(key.into()).words(), "Can’t connect");
+        assert_eq!(ConnWord::failed(key).label(), "Can’t connect");
     }
 
     #[test]

@@ -144,6 +144,32 @@ fn same_target_ssh_tns_and_what_does_not_count() {
     assert!(!same_target(&direct, &my));
 }
 
+/// A private address behind one jump host is another server behind another:
+/// every hop's host, port and user is part of the target.
+#[test]
+fn the_way_there_is_part_of_the_target() {
+    let through = |jump: &str, port: u16, user: &str, last: &str| {
+        let mut p = at(Engine::Postgres, "10.0.0.5", "jnana", "shop");
+        let mut tunnel = SshTunnel::new("gate.internal.example", last);
+        let hop = crate::SshHop { host: jump.into(), port, port_given: None, user: user.into(), auth: SshAuth::Agent, secret: String::new() };
+        tunnel.jumps.push(hop);
+        p.ssh = Some(tunnel);
+        p
+    };
+    let one = through("jump-a.example.net", 22, "ann", "ops");
+    assert!(same_target(&one, &through("JUMP-A.example.net", 22, "ann", "ops")));
+    for other in [
+        through("jump-b.example.net", 22, "ann", "ops"),
+        through("jump-a.example.net", 2222, "ann", "ops"),
+        through("jump-a.example.net", 22, "bob", "ops"),
+        through("jump-a.example.net", 22, "ann", "root"),
+    ] {
+        assert!(!same_target(&one, &other), "{}", key(&other));
+    }
+    let direct = at(Engine::Postgres, "10.0.0.5", "jnana", "shop");
+    assert!(!same_target(&one, &direct), "through a jump host isn't directly");
+}
+
 #[test]
 fn tls_is_not_identity_but_differs() {
     let pg = Engine::Postgres;

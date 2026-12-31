@@ -16,7 +16,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::{SshAnswer, SshAnswerError, SshAnswered, SshQuestion, SshSecret, SshWaiting};
+use jnana_db::{SshAnswer, SshAnswerError, SshAnswered, SshAuth, SshQuestion, SshSecret, SshWaiting};
 use jnana_ui::system::{ActionCard, Caption, CopyLine, ExactText, FactList, FormField, ServerAsk};
 
 use super::SshAsks;
@@ -319,7 +319,7 @@ impl SshCard {
                     ask = ask.question(prompt.text.clone(), self.input(at, &prompt.text));
                 }
                 ask = ask.note("Never type your computer’s password here.");
-                dialog(format!("Sign in to {}", server.host)).line(WHOSE).field(ask).quiet("Cancel").primary("Sign in")
+                dialog(format!("Sign in to {}", server.named())).line(WHOSE).field(ask).quiet("Cancel").primary("Sign in")
             }
             SshQuestion::Passphrase { key_file, save_hop, again, .. } => {
                 let mut card = dialog("Unlock your SSH key".into())
@@ -330,7 +330,19 @@ impl SshCard {
                 card.field(self.own_field("Passphrase".into(), save_hop.is_some(), cx)).quiet("Cancel").primary("Unlock")
             }
             SshQuestion::Password { server, user, save_hop, again } => {
-                let mut card = dialog(format!("Sign in to {}", server.host)).line(format!("Jnana has no SSH password saved for {user} on this server."));
+                // Asked over a saved one: that one was left out, having
+                // failed ("Enter password…").
+                let saved = ProfileStore::global(cx).read(cx).profile(self.waiting.profile).and_then(|p| p.ssh.as_ref()).is_some_and(|ssh| {
+                    ssh.hops().get(server.hop).is_some_and(|hop| {
+                        hop.host == server.host && hop.port == server.port && matches!(hop.auth, SshAuth::Password) && !hop.secret.is_empty()
+                    })
+                });
+                let why = if saved {
+                    format!("The SSH password saved for {user} on this server didn’t sign in.")
+                } else {
+                    format!("Jnana has no SSH password saved for {user} on this server.")
+                };
+                let mut card = dialog(format!("Sign in to {}", server.named())).line(why);
                 if *again {
                     card = card.line("The server didn’t take that password.");
                 }

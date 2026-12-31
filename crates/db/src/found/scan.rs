@@ -170,12 +170,12 @@ impl Merge {
             p.name = p.suggested_name();
         }
         let mut k = key_in(&p, self.home.as_deref());
-        // Deleted when the key had no tunnel port: still deleted.
-        let before = key_with(&p, self.home.as_deref(), false);
+        // Deleted when the key had no way, or no tunnel port: still deleted.
+        let before = [false, true].map(|tunnel_port| key_with(&p, self.home.as_deref(), tunnel_port, false));
         if weak && let Some(existing) = self.by_key.values().find(|c| same_server(c, p.engine, p.port)) {
             k = existing.key.clone();
         }
-        if self.forgotten.contains(&k) || self.forgotten.contains(&before) {
+        if self.forgotten.contains(&k) || before.iter().any(|k| self.forgotten.contains(k)) {
             return None;
         }
         let c = self.by_key.entry(k.clone()).or_insert_with(|| Candidate {

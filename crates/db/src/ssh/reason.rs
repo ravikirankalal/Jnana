@@ -92,9 +92,14 @@ pub(crate) fn tunnel_trouble(message: &str, host: &str, database: Option<&str>) 
     }
 }
 
+/// `message` without what a server said: only this is read.
+pub fn ssh_own_words(message: &str) -> &str {
+    message.split(SERVER_SAID).next().unwrap_or_default()
+}
+
 /// A hop's failure in a few words, from Jnana's own sentence.
 pub fn ssh_reason(message: &str) -> &'static str {
-    let message = message.split(SERVER_SAID).next().unwrap_or_default();
+    let message = ssh_own_words(message);
     let has = |words: &str| message.contains(words);
     if has("Connect again once they have answered") {
         "Waits for you"

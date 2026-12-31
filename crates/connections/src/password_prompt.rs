@@ -74,6 +74,9 @@ enum SshWay {
     Settings,
     /// Nothing saved was the refused one: connecting asks what it needs.
     Connect,
+    /// Which hop refused isn't known: connect with nothing left out and no
+    /// refusal lifted, so nothing refused is sent.
+    Unknown,
 }
 
 fn ssh_way(id: Uuid, cx: &App) -> SshWay {
@@ -84,11 +87,11 @@ fn ssh_way(id: Uuid, cx: &App) -> SshWay {
     }
     let Some(ssh) = ProfileStore::global(cx).read(cx).profile(id).and_then(|p| p.ssh.clone()) else { return SshWay::Connect };
     // A server the SSH config adds on the way has no secret saved here.
-    if error.contains("Through ") {
-        return SshWay::Connect;
+    if jnana_db::ssh_own_words(&error).contains("Through ") {
+        return SshWay::Unknown;
     }
-    let hop = registry.failed_hop(id).unwrap_or(ssh.jumps.len());
-    let Some(auth) = ssh.hops().get(hop).map(|h| h.auth.clone()) else { return SshWay::Connect };
+    let Some(hop) = registry.failed_hop(id) else { return SshWay::Unknown };
+    let Some(auth) = ssh.hops().get(hop).map(|h| h.auth.clone()) else { return SshWay::Unknown };
     let refused = match (jnana_db::ssh_reason(&error), auth) {
         ("Password refused" | "Password or code refused" | "Password expired", SshAuth::Password) => true,
         ("Wrong passphrase", SshAuth::KeyFile(_)) => true,
@@ -208,6 +211,7 @@ fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<B
             // doesn't come back to ask.
             SshWay::Ask(hop) => ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect_asking(id, hop, cx)),
             SshWay::Connect => ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByPerson, cx)),
+            SshWay::Unknown => ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByRun, cx)),
         }
         // Later: the press may come from inside the window shell's own
         // update, which `then` goes back into.

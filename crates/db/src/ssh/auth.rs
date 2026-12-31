@@ -169,8 +169,10 @@ async fn ask_own(question: SshQuestion, typed: &Mutex<Typed>) -> Result<(SshSecr
 async fn own(hop: &mut Hop, question: SshQuestion, typed: &Mutex<Typed>) -> Result<(), String> {
     // One that didn't do is no longer on its way (nor to be waited for).
     typed.lock().trying = None;
+    let since = crate::refused::mark();
     let (secret, keep, trying) = ask_own(question, typed).await?;
     hop.secret = secret.expose().to_string();
+    super::sent_to(hop).await.typed_anew(since);
     let mut typed = typed.lock();
     typed.mask.lock().push(secret.expose().to_string());
     typed.trying = trying.map(|trying| (trying, secret.clone()));

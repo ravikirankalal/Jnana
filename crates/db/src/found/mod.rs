@@ -384,18 +384,22 @@ pub struct AlsoIn {
 ///
 /// The tunnel host is what `~/.ssh/config` makes of it, so that an alias and
 /// the full name are one; its port is part of it when it isn't 22.
+/// - Behind a tunnel, the whole way is part of it (every hop's user, host and
+///   port, `?via=…`): a private address behind one jump host is another server
+///   behind another.
 pub fn key(p: &ConnectionProfile) -> String {
     key_in(p, dirs::home_dir().as_deref())
 }
 
 /// [`key`] with the SSH config of the home a scan reads.
 pub(crate) fn key_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> String {
-    key_with(p, home, true)
+    key_with(p, home, true, true)
 }
 
-/// [`key_with`] without the tunnel's port: the form of a key stored before
-/// the port was part of it (a deleted found connection is remembered by it).
-pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tunnel_port: bool) -> String {
+/// [`key_in`] as older versions formed it, without the way (`way`) or also
+/// without the tunnel's port (`tunnel_port`): a found connection deleted then
+/// is remembered by that.
+pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tunnel_port: bool, way: bool) -> String {
     KEYS_BUILT.with(|n| n.set(n.get() + 1));
     let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal") || h.starts_with("127.");
     let host = p.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
@@ -427,7 +431,11 @@ pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tu
         }
         Engine::Postgres | Engine::MySql => (p.user.trim().to_string(), p.database.trim().to_string()),
     };
-    format!("{engine}://{user}@{host}:{}/{database}", p.port)
+    let via = match &p.ssh {
+        Some(ssh) if way => format!("?via={}", crate::ssh::way(ssh, home).replace(['\t', '\n', '\r'], " ")),
+        _ => String::new(),
+    };
+    format!("{engine}://{user}@{host}:{}/{database}{via}", p.port)
 }
 
 /// Oracle's case rule for a name: lower-cased outside double quotes, kept

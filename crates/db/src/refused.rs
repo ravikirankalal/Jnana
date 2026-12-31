@@ -42,6 +42,8 @@ struct Refusal {
     /// The secret's own hash, which [`send_again`] goes by.
     secret: u64,
     words: String,
+    /// Its place among the refusals ([`mark`]).
+    at: u64,
 }
 
 /// Where it was sent and what was sent.
@@ -50,6 +52,8 @@ type Key = (String, u64);
 #[derive(Default)]
 struct Memory {
     refused: HashMap<Key, Refusal>,
+    /// How many refusals there have been.
+    refusals: u64,
     /// Taken at least once since it was last refused.
     proven: HashSet<Key>,
     /// Secrets in doubt: where, and the secret's own hash, however it goes.
@@ -64,6 +68,11 @@ struct Memory {
 
 static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(Default::default);
+
+/// Where the refusals stand now ([`Sent::typed_anew`]).
+pub(crate) fn mark() -> u64 {
+    MEMORY.lock().refusals
+}
 
 /// One sign-in about to be sent.
 #[derive(Clone)]
@@ -87,7 +96,20 @@ impl Sent {
         let mut memory = MEMORY.lock();
         memory.proven.remove(&self.key);
         memory.standing.retain(|(key, _), _| *key != self.key);
-        memory.refused.insert(self.key.clone(), Refusal { secret: self.secret, words: words.to_string() });
+        memory.refusals += 1;
+        let at = memory.refusals;
+        memory.refused.insert(self.key.clone(), Refusal { secret: self.secret, words: words.to_string(), at });
+    }
+
+    /// The person typed this one when asked, the question put at `since`: a
+    /// refusal from before that no longer holds it back (the account may have
+    /// been unlocked). One made since does, so of those one card answered,
+    /// it is still sent once.
+    pub(crate) fn typed_anew(&self, since: u64) {
+        let mut memory = MEMORY.lock();
+        if memory.refused.get(&self.key).is_some_and(|r| r.at <= since) {
+            memory.refused.remove(&self.key);
+        }
     }
 
     /// This one signs in there. What was refused of others stays refused.

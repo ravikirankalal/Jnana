@@ -122,7 +122,7 @@ pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal,
 #[cfg(any(test, feature = "test-support"))]
 pub use session::ManualClock;
 pub use refused::{send_again, was_refused};
-pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
+pub use ssh::{HopResult, ssh_own_words, ssh_reason, test_tunnel, test_tunnel_to};
 #[cfg(any(test, feature = "test-support"))]
 pub use ssh::fake_ssh;
 pub use ssh::{

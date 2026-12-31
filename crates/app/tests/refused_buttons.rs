@@ -15,7 +15,7 @@ use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::component::WindowExt as _;
 use jnana::dialogs::{EditSection, edit_connection};
-use jnana_connections::{Asked, ConnStatus, ConnectionRegistry, ProfileStore, password_prompt};
+use jnana_connections::{Asked, ConnStatus, ConnectionRegistry, ProfileStore, SshAsks, password_prompt};
 use jnana_db::{SshAuth, SshTunnel};
 use jnana_ui::status::ConnAction;
 use uuid::Uuid;
@@ -175,11 +175,23 @@ fn card(ui: &Ui, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// Types `password` into the SSH card that "Enter password…" opens, and lets
+/// the sign-in end.
+fn enter(ui: &Ui, cx: &mut TestAppContext, id: Uuid, password: &str) {
+    ui.click(cx, "explorer-enter-password");
+    card(ui, cx);
+    ui.type_text(cx, password);
+    ui.click(cx, "ssh-card-primary");
+    settle(cx, id);
+}
+
 /// A refused SSH password: Enter password… asks for it, and only what is
-/// typed reaches the SSH host.
+/// typed reaches the SSH host, the same again included.
 #[gpui_kit::test]
 fn enter_password_after_a_refused_ssh_password_asks_for_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    // Headless tests follow no desk of their own accord: no card would open.
+    cx.update(SshAsks::follow_desk_for_test);
     let (port, tried) = jnana_db::fake_ssh("right");
     let mut p = profile().clone();
     p.id = Uuid::new_v4();
@@ -204,10 +216,33 @@ fn enter_password_after_a_refused_ssh_password_asks_for_it(cx: &mut TestAppConte
     ui.click(cx, "explorer-enter-password");
     card(&ui, cx);
     assert_eq!(passwords(), ["old"], "nothing goes before it is typed");
-    ui.type_text(cx, "right");
+    ui.look(cx, |w, _| {
+        let value = |id: &'static str| w.find(id).value().unwrap_or_default().to_string();
+        assert_eq!(value("ssh-card-title"), format!("Sign in to 127.0.0.1:{port}"));
+        assert_eq!(value("ssh-card-line-0"), "The SSH password saved for ann on this server didn’t sign in.");
+    });
+    ui.type_text(cx, "nope");
     ui.click(cx, "ssh-card-primary");
     settle(cx, id);
-    assert_eq!(passwords(), ["old", "right"]);
+    assert_eq!(passwords(), ["old", "nope"]);
+    enter(&ui, cx, id, "nope");
+    assert_eq!(passwords(), ["old", "nope", "nope"], "typed anew, sent once more");
+
+    let failed = |cx: &mut TestAppContext, said: &str| {
+        let error = format!("127.0.0.1 refused the sign-in. Check the user and the key or password for this host.\n{said}");
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, &error, std::time::SystemTime::now(), cx)));
+        cx.run_until_parked();
+    };
+    // Which hop refused isn't known: nothing is left out and nothing lifted.
+    failed(cx, "Through gate.example.com: gate.example.com refused the password for ann.");
+    ui.click(cx, "explorer-enter-password");
+    settle(cx, id);
+    assert_eq!(passwords(), ["old", "nope", "nope"], "the saved one stays held");
+
+    // A server's own words say nothing of which hop it was.
+    failed(cx, "127.0.0.1 refused the password for ann. The server said: “Through the gate”.");
+    enter(&ui, cx, id, "right");
+    assert_eq!(passwords(), ["old", "nope", "nope", "right"]);
 }
 
 /// A refused SSH key: no surface offers a password, and what still calls for
