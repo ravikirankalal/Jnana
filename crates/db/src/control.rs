@@ -547,10 +547,11 @@ impl ControlLane {
         *self.path.write() = path;
     }
 
-    /// Whether the lane has a session, without waiting for it: `None` while
-    /// a request that hasn't answered holds it.
-    pub(crate) fn has_session(&self) -> Option<bool> {
-        self.conn.try_lock().ok().map(|conn| conn.is_some())
+    /// Whether the lane has a session; `None` where something else still
+    /// holds it after [`LOOK_BEFORE_STOP`]: a request the server doesn't
+    /// answer, not a healthy server's look or resend, over in a moment.
+    pub(crate) async fn has_session(&self) -> Option<bool> {
+        tokio::time::timeout(LOOK_BEFORE_STOP, self.conn.lock()).await.ok().map(|conn| conn.is_some())
     }
 
     /// Opens the lane's session anew where it has none: it failed, or its

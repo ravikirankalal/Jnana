@@ -274,8 +274,8 @@ impl UserSession {
 
     /// Whether the control session is there (see [`control::ControlLane`]);
     /// `None`: busy with a request.
-    pub(crate) fn lane_has_session(&self) -> Option<bool> {
-        self.shared.control.has_session()
+    pub(crate) async fn lane_has_session(&self) -> Option<bool> {
+        self.shared.control.has_session().await
     }
 
     /// Whether the server took a cancel of `run` within `lately` before `at`,

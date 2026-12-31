@@ -246,14 +246,14 @@ impl RunState {
         self.broke = Some((run, at));
     }
 
-    /// A second Stop at `now`: a break for the statement on the server has
-    /// gone unanswered long enough to stop waiting.
     /// Whether what `run`'s person was last told about closing still stands
     /// ([`crate::limits::TOLD_STANDS`]).
     fn told_stands(&self, run: RunId) -> bool {
         self.told_at.is_some_and(|(told, at)| told == run && at.elapsed() < crate::limits::TOLD_STANDS.get())
     }
 
+    /// A second Stop at `now`: a break for the statement on the server has
+    /// gone unanswered long enough to stop waiting.
     pub(crate) fn second_stop(&mut self, now: std::time::Instant) -> bool {
         let Some((run, at)) = self.broke.filter(|(r, _)| self.running == Some(*r)) else { return false };
         let due = now >= at + crate::limits::BREAK_ANSWER.get();
@@ -383,7 +383,7 @@ impl RunShared {
     /// so no control session is waited for to open.
     async fn deliver_cancel(self: &Arc<Self>, session: &UserSession, run: RunId, confirmed: bool) -> Result<(), CancelError> {
         // Gone, or busy with a request nothing has answered: silent either way.
-        if confirmed && !session.cancels_by_break() && session.lane_has_session() != Some(true) {
+        if confirmed && !session.cancels_by_break() && session.lane_has_session().await != Some(true) {
             // The wait ends now, as for a cancel that didn't arrive.
             self.stop_by(run, std::time::Instant::now());
             return Ok(());
@@ -393,7 +393,7 @@ impl RunShared {
         let mut r = session.cancel_running(run).await;
         // The control session itself had died, unnoticed until now: that
         // says nothing of the server. It is opened anew and asked once more.
-        if matches!(r, Err(CancelError::Failed(_))) && session.engine() != crate::Engine::Oracle && session.lane_has_session() == Some(false) {
+        if matches!(r, Err(CancelError::Failed(_))) && session.engine() != crate::Engine::Oracle && session.lane_has_session().await == Some(false) {
             self.stop_not_needed(run);
             if lane_open(session).await {
                 self.stop_by(run, std::time::Instant::now() + CANCEL_DELIVERY);
@@ -1097,7 +1097,7 @@ impl RunCancel {
                 // asked once more.
                 if matches!(answered, Some(Ok(Err(CancelError::Failed(_)))))
                     && session.engine() != crate::Engine::Oracle
-                    && session.lane_has_session() == Some(false)
+                    && session.lane_has_session().await == Some(false)
                     && lane_open(session).await
                 {
                     let on = session.clone();
