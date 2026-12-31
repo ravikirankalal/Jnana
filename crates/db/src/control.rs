@@ -12,6 +12,7 @@
 //! Which path a connection has is decided once at connect ([`cancel_path`],
 //! pure) and published as [`Capabilities`].
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use sqlx::{AssertSqlSafe, Row as _};

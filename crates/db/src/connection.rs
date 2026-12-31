@@ -96,6 +96,11 @@ impl Shared {
         self.registry.read().iter().filter_map(std::sync::Weak::upgrade).find(|s| s.id == id)
     }
 
+    /// Whether a session of this connection is lost and not yet back.
+    pub(crate) fn any_lost(&self) -> bool {
+        self.registry.read().iter().filter_map(std::sync::Weak::upgrade).any(|s| s.snapshot().link != Link::Connected)
+    }
+
     pub(crate) fn lane_target(&self) -> control::LaneTarget {
         let t = self.transport.read();
         control::LaneTarget { profile: t.resolved.clone(), endpoint: t.endpoint.clone() }

@@ -651,6 +651,11 @@ impl UserSession {
                     break;
                 }
             }
+            // One still lost comes first, however late the person reconnects
+            // it: its reconnect asks again.
+            if shared.any_lost() {
+                return;
+            }
             shared.control.let_go().await;
             shared.open_lane(&tracer).await;
         });
