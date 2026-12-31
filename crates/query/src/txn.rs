@@ -912,6 +912,13 @@ impl Transactions {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Failed { connection, message });
                     }
+                    // Taken by the server: the session's event tells the
+                    // unknown outcome, and this says what was sent.
+                    Err(TxnError::Unknown(message)) => {
+                        this.book.end_failed(connection, txn);
+                        cx.emit(TxEvent::CommitNote { connection, note: message });
+                        this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
+                    }
                     Err(TxnError::Lost { txn, .. }) => {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Lost { connection, txn, commit, writes, tab });

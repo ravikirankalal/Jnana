@@ -176,7 +176,20 @@ impl UserSession {
             }
             gate::Verdict::Allow => Ok(state.epoch),
             gate::Verdict::Refuse(r) => Err(self.refused(r)),
-            gate::Verdict::Confirm(reasons) => {
+            gate::Verdict::Confirm(mut reasons) => {
+                // No "commits by itself" for what this server commits nothing
+                // for (MariaDB).
+                let version = self.server_info().version.clone();
+                reasons.retain(|reason| {
+                    let Reason::ImplicitCommit { verb, engine } = reason else { return true };
+                    !statements
+                        .iter()
+                        .filter(|s| gate::takes_effect_at_once(s, *engine).as_ref() == Some(verb))
+                        .all(|s| crate::commits_nothing_on(s, &version))
+                });
+                if reasons.is_empty() {
+                    return Ok(state.epoch);
+                }
                 if let Some(covered) = covered
                     && reasons.iter().all(|r| covered.contains(r))
                 {

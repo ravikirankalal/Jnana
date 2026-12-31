@@ -839,9 +839,9 @@ fn live_a_failed_prepare_transaction_is_rolled_back() {
     });
 }
 
-/// A statement of the committing list that commits nothing (MariaDB's CACHE
-/// INDEX): the same transaction goes on with its write; DDL still commits.
-/// With autocommit off too (confirm commits).
+/// PURGE BINARY LOGS and MariaDB's CACHE INDEX commit nothing: the same
+/// transaction goes on with its write, unseen by a second session; DDL still
+/// commits. With autocommit off too (confirm commits).
 #[test]
 fn live_mysql_a_listed_statement_that_commits_nothing_keeps_the_transaction() {
     if !enabled() {
@@ -858,18 +858,24 @@ fn live_mysql_a_listed_statement_that_commits_nothing_keeps_the_transaction() {
             one(&conn, "START TRANSACTION", 10).await;
             one(&conn, "INSERT INTO jnana_kept VALUES (1)", 10).await;
             let open = conn.snapshot().txn.expect("open").id;
-            let r = one(&conn, "CACHE INDEX jnana_kept IN default", 10).await;
-            // Where the server does commit for it (MySQL), it is told so.
-            if let Some(t) = conn.snapshot().txn {
-                assert_eq!((t.id, t.writes.len()), (open, 1), "{r:?}");
-                assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{r:?}");
-                step("roll back", conn.rollback(open)).await.expect("rollback");
-                one(&conn, "START TRANSACTION", 10).await;
-                one(&conn, "INSERT INTO jnana_kept VALUES (1)", 10).await;
+            // PURGE commits on neither server (it may be refused here: no
+            // privilege, no binary log); CACHE INDEX not on MariaDB.
+            let mut kept = vec!["PURGE BINARY LOGS BEFORE '2000-01-01 00:00:00'"];
+            if conn.sessions().remove(0).server_info().version.contains("MariaDB") {
+                kept.push("CACHE INDEX jnana_kept IN default");
+            }
+            for sql in kept {
+                let r = one(&conn, sql, 10).await;
+                let t = conn.snapshot().txn.expect("still open");
+                assert_eq!((t.id, t.writes.len()), (open, 1), "{sql}: {r:?}");
+                assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{sql}: {r:?}");
+                assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_kept", 10).await).cell(0, 0), Some("0"), "{sql}");
+                commit_open(&other).await;
             }
             let r = one(&conn, "CREATE TABLE jnana_kept_ddl (a int)", 10).await;
             assert!(!conn.in_transaction(), "{r:?}");
             apply(&other, "DROP TABLE jnana_kept_ddl").await;
+            apply(&other, "DELETE FROM jnana_kept").await;
             step("close", conn.close()).await;
         }
         apply(&other, "DROP TABLE jnana_kept").await;

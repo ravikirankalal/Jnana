@@ -112,7 +112,7 @@ pub use store::{
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Speaker, Stage, StageState, connection_report, without_secrets};
 pub use safety::{CheckKind, StatementClass, check_kind};
-pub use commits::commits_implicitly;
+pub use commits::{commits_implicitly, commits_nothing_on};
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes,

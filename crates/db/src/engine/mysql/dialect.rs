@@ -131,6 +131,8 @@ impl Dialect for MyDialect {
             "START" | "STOP" => matches!(at(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
             "CHANGE" => matches!(at(1), "MASTER" | "REPLICATION"),
             "RESET" => at(1) != "PERSIST",
+            // PURGE BINARY LOGS commits on neither MySQL nor MariaDB.
+            "PURGE" => false,
             "CACHE" | "LOAD" => at(1) == "INDEX",
             "SET" => at(1) == "PASSWORD" || (at(1) == "DEFAULT" && at(2) == "ROLE"),
             _ => self.classify(stmt) == StatementClass::Ddl,
@@ -368,6 +370,14 @@ pub(crate) fn run_by(stmt: &str) -> Option<&str> {
             Some(body) => run = body?,
         }
     }
+}
+
+/// Whether `stmt`, one of MySQL's committing list, commits nothing on
+/// MariaDB: `CHANGE MASTER`, `START SLAVE`, `CACHE INDEX`, `LOAD INDEX`.
+pub(crate) fn commits_nothing_on_mariadb(stmt: &str) -> bool {
+    let w = words(stmt, Engine::MySql);
+    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+    matches!((at(0), at(1)), ("CHANGE", "MASTER") | ("START", "SLAVE" | "REPLICA") | ("CACHE" | "LOAD", "INDEX"))
 }
 
 /// The verb of a statement that changes the server at once, outside any

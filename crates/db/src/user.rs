@@ -565,8 +565,8 @@ impl UserSession {
     /// what is still open, so where the statement itself could only have
     /// committed, "committed" is true and the normal path tells it (`Ok`).
     /// Otherwise it is sent here and the earlier changes end unknown (`Err`,
-    /// its words, and whether it was sent). The caller holds the run lock.
-    pub(super) async fn settle_before_end(&self, commit: bool) -> Result<(), (String, bool)> {
+    /// with what became of the statement). The caller holds the run lock.
+    pub(super) async fn settle_before_end(&self, commit: bool) -> Result<(), UnsettledEnd> {
         for _ in 0..3 {
             self.settle_committed().await;
             if self.to_settle.lock().is_none() {
@@ -576,7 +576,7 @@ impl UserSession {
         }
         // Nothing is sent behind a question the server hasn't answered.
         if self.read_unanswered() {
-            return Err(("Nothing was sent: whether your earlier changes were committed isn't known until the server answers.".into(), false));
+            return Err(UnsettledEnd::NotSent("Nothing was sent: whether your earlier changes were committed isn't known until the server answers.".into()));
         }
         let Some((txn, said, _)) = self.to_settle.lock().clone() else { return Ok(()) };
         if self.snapshot().txn.is_none_or(|t| t.id != txn) || (commit && said.is_some()) {
@@ -585,20 +585,25 @@ impl UserSession {
             return Ok(());
         }
         let stmt = if commit { "COMMIT" } else { "ROLLBACK" };
+        // Once it may have gone, a later answer proves no commit: it is
+        // never told as saved.
+        if let Some(open) = self.to_settle.lock().as_mut() {
+            open.1 = None;
+        }
         let started = Instant::now();
         match self.own_exec(stmt, 0).await {
             Some((Ok(Exec::Error(e)), _)) => {
                 self.tracer.record(Origin::User, stmt, started, Err(e.clone()));
-                Err((format!("The server refused the {stmt}: {e} Whether your earlier changes were committed isn't known yet."), false))
+                Err(UnsettledEnd::NotSent(format!("The server refused the {stmt}: {e} Whether your earlier changes were committed isn't known yet.")))
             }
             Some((Ok(_), _)) => {
                 *self.to_settle.lock() = None;
                 self.tracer.record(Origin::User, stmt, started, Ok("sent".into()));
                 self.actor.apply(session::Input::EndedUnseen);
-                Err((format!("The {stmt} was sent. Whether your earlier changes were committed before it is unknown: check what was saved."), true))
+                Err(UnsettledEnd::Taken(format!("The {stmt} was sent. Whether your earlier changes were committed before it is unknown: check what was saved.")))
             }
             // Unanswered or cut: the session's own handling tells the rest.
-            _ => Err((format!("The {stmt} was sent and not answered: whether your earlier changes were committed is unknown."), true)),
+            _ => Err(UnsettledEnd::Unanswered(format!("The {stmt} was sent and not answered: whether your earlier changes were committed is unknown."))),
         }
     }
 
@@ -1094,10 +1099,10 @@ impl UserSession {
         let ends = is_commit_of(stmt, purpose)
             || matches!(session::TxnStep::with(stmt, engine, false), session::TxnStep::RollsBack | session::TxnStep::RollsBackAndOpens);
         if ends && purpose != session::Purpose::Guard {
-            if let Err((why, sent)) = self.settle_before_end(is_commit_of(stmt, purpose)).await {
-                return match sent {
-                    true => (StreamOutcome::Unknown(why), Some(ErrorKind::Server)),
-                    false => (StreamOutcome::Error(why), Some(ErrorKind::Refused)),
+            if let Err(unsettled) = self.settle_before_end(is_commit_of(stmt, purpose)).await {
+                return match unsettled {
+                    UnsettledEnd::NotSent(why) => (StreamOutcome::Error(why), Some(ErrorKind::Refused)),
+                    UnsettledEnd::Taken(why) | UnsettledEnd::Unanswered(why) => (StreamOutcome::Unknown(why), Some(ErrorKind::Server)),
                 };
             }
         } else {
@@ -1126,20 +1131,13 @@ impl UserSession {
         } else {
             None
         };
-        // MySQL, MariaDB: not all of that list commits (PURGE BINARY LOGS;
-        // MariaDB's replication and index statements). A savepoint set now is
-        // there afterwards only in this very transaction: an implicit commit
-        // takes it, and a transaction opened since never had it.
-        let marked = engine == Engine::MySql
-            && in_txn.is_some()
-            && purpose == session::Purpose::Statement
-            && !is_commit_of(stmt, purpose)
-            && session::TxnStep::with(stmt, engine, self.autocommit_off()) == session::TxnStep::Commits
-            && matches!(self.own_exec(SAVE_SAME, 1).await, Some((Ok(done), _)) if !matches!(done, Exec::Error(_)));
+        // MariaDB commits nothing for some of MySQL's committing list.
+        let kept_here = crate::commits_nothing_on(stmt, &self.server_info().version);
         // Whether it commits the open transaction, known before it is sent:
         // a session that ends under it (lost, closed) then reports the
         // transaction's outcome unknown, never rolled back.
         let commits = (in_txn.is_some()
+            && !kept_here
             && purpose != session::Purpose::Guard
             && crate::statement_commits(session::TxnStep::with(stmt, engine, self.autocommit_off()), purpose))
         .then(|| stmt.trim().to_string());
@@ -1478,15 +1476,32 @@ impl UserSession {
                 Err(_) => {}
             }
         }
-        // It succeeded, the server still reports a transaction and the mark
-        // is in it: nothing was committed, and the transaction goes on.
-        if marked && !failed && !lost && self.server_flag(false).await == Some(true) {
-            // The RELEASE empties what the server lists of the statement.
-            if origin == Origin::User {
-                self.keep_diagnostics(&outcome, sink.warnings()).await;
-            }
-            if matches!(self.own_exec(RELEASE_SAME, 1).await, Some((Ok(done), _)) if !matches!(done, Exec::Error(_))) {
-                step = session::TxnStep::Kept;
+        // MySQL, MariaDB: a statement of the committing list that succeeded,
+        // whose own answer still reports a transaction, committed nothing:
+        // the flag the last answer carried, with no round trip. Not BEGIN and
+        // its like, which open the next one.
+        if kept_here && step == session::TxnStep::Commits {
+            step = session::TxnStep::Kept;
+        }
+        if engine == Engine::MySql
+            && !failed
+            && !lost
+            && purpose == session::Purpose::Statement
+            && in_txn.is_some()
+            && !is_commit_of(stmt, purpose)
+            && step == session::TxnStep::Commits
+            && self.server_flag(false).await == Some(true)
+        {
+            step = session::TxnStep::Kept;
+            // With autocommit off LOCK TABLES commits and its table locks
+            // open a transaction again: the flag can't tell them apart.
+            if autocommit_off && matches!(sql::leading_keywords(stmt, 2).as_slice(), [a, b] if a == "LOCK" && b.starts_with("TABLE")) {
+                let words = "Your earlier changes may already be saved: LOCK TABLES commits, and the server reports a transaction open again.";
+                let note = match sink.take_note() {
+                    Some(other) => format!("{other}\n{words}"),
+                    None => words.to_string(),
+                };
+                sink.set_note(note);
             }
         }
         // MySQL: the sql_mode may be another now, and with it how the
@@ -2452,6 +2467,15 @@ enum Gone {
     Unanswered,
 }
 
+/// A COMMIT or ROLLBACK while what an earlier statement committed isn't known
+/// ([`UserSession::settle_before_end`]), in words.
+pub(super) enum UnsettledEnd {
+    NotSent(String),
+    /// Sent and accepted: it did what was asked, not to be told as failed.
+    Taken(String),
+    Unanswered(String),
+}
+
 /// Between the askings of [`UserSession::settle_before_end`].
 const SETTLE_AGAIN: Duration = Duration::from_millis(200);
 
@@ -2560,10 +2584,6 @@ fn step_ends_nothing(step: session::TxnStep) -> bool {
 
 /// The savepoint a read in the grid's edit transaction runs behind.
 const SET_READ_POINT: &str = "SAVEPOINT jnana_read";
-/// The savepoint that tells whether a statement left the same transaction
-/// open (MySQL, MariaDB).
-const SAVE_SAME: &str = "SAVEPOINT jnana_same";
-const RELEASE_SAME: &str = "RELEASE SAVEPOINT jnana_same";
 const UNDO_READ: &str = "ROLLBACK TO SAVEPOINT jnana_read";
 const KEEP_READ: &str = "RELEASE SAVEPOINT jnana_read";
 

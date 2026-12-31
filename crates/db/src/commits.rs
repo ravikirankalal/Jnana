@@ -34,9 +34,25 @@ pub fn commits_implicitly(sql: &str, engine: Engine) -> bool {
     }
 }
 
+/// Whether `sql`, one of MySQL's committing list, commits nothing on the
+/// server of `server_version` (MariaDB says so in it).
+pub fn commits_nothing_on(sql: &str, server_version: &str) -> bool {
+    server_version.to_ascii_lowercase().contains("mariadb") && crate::engine::mysql::dialect::commits_nothing_on_mariadb(sql)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_is_each_servers_own() {
+        assert!(!commits_implicitly("PURGE BINARY LOGS BEFORE NOW()", Engine::MySql));
+        for sql in ["CHANGE MASTER TO master_host = 'x'", "START SLAVE", "CACHE INDEX t IN default", "LOAD INDEX INTO CACHE t"] {
+            assert!(commits_nothing_on(sql, "MariaDB 11.4.2-MariaDB"), "{sql}");
+            assert!(!commits_nothing_on(sql, "MySQL 8.4.0"), "{sql}");
+        }
+        assert!(!commits_nothing_on("CREATE TABLE t (a int)", "MariaDB 11.4.2"));
+    }
 
     #[test]
     fn postgres_ddl_is_transactional() {
