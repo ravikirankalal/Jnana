@@ -432,33 +432,6 @@ impl ProfileStore {
         cx.notify();
     }
 
-    /// The store, for reading a connection's saved secrets again off the
-    /// main thread.
-    pub(crate) fn secrets_reader(&self) -> Option<Store> {
-        self.store.clone()
-    }
-
-    /// Puts the secrets `fresh` was read with from the keychain on `profile`
-    /// and on the saved one: nothing is written, and a password typed for
-    /// this run stays (what the keychain holds for it is an older one).
-    pub fn take_secrets(&mut self, profile: &mut ConnectionProfile, fresh: &ConnectionProfile, cx: &mut Context<Self>) {
-        let typed = self.session_passwords.contains(&fresh.id);
-        let take = |p: &mut ConnectionProfile| {
-            if !typed {
-                p.password.clone_from(&fresh.password);
-            }
-            if let (Some(ssh), Some(from)) = (&mut p.ssh, &fresh.ssh) {
-                ssh.take_secrets(from);
-            }
-        };
-        take(profile);
-        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == fresh.id) {
-            take(p);
-            cx.emit(ProfileEvent::Changed);
-            cx.notify();
-        }
-    }
-
     /// When the user last changed `id`'s password this run.
     pub fn password_changed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
         self.password_changed.get(&id).copied()
@@ -1005,28 +978,6 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         cx.update(|cx| store.update(cx, |s, cx| s.use_password_this_session(id, "typed".into(), cx)));
         assert!(cx.update(|cx| store.read(cx).password_changed_at(id)).is_some_and(|t| t > saved), "typed for this run");
-    }
-
-    /// What the keychain still holds for a password typed for this run is an
-    /// older one: it is neither taken nor sent.
-    #[gpui_kit::test]
-    fn a_password_typed_for_this_run_outlives_a_read_of_the_keychain(cx: &mut TestAppContext) {
-        let store = cx.update(|cx| install(cx, None));
-        let mut p = ConnectionProfile::new(Engine::Postgres);
-        p.password = "saved".into();
-        let id = p.id;
-        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
-        for (typed, expected) in [(false, "read"), (true, "typed")] {
-            if typed {
-                cx.update(|cx| store.update(cx, |s, cx| s.use_password_this_session(id, "typed".into(), cx)));
-            }
-            let mut connecting = cx.update(|cx| store.read(cx).profile(id).cloned()).expect("saved");
-            let mut fresh = connecting.clone();
-            fresh.password = "read".into();
-            cx.update(|cx| store.update(cx, |s, cx| s.take_secrets(&mut connecting, &fresh, cx)));
-            assert_eq!(connecting.password, expected);
-            assert_eq!(cx.update(|cx| store.read(cx).profile(id).map(|p| p.password.clone())).as_deref(), Some(expected));
-        }
     }
 
     /// `insert_for_test` adds or replaces in memory only, and announces it.

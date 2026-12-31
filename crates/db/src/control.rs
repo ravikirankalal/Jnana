@@ -150,44 +150,7 @@ pub enum Closing {
     Commit,
     /// A transaction is open, or the statement can change data.
     Undoes,
-    /// The statement commits as it runs (DDL on MySQL and Oracle): the
-    /// server may go on with it after the connection has closed.
-    RunsOn,
-    /// The same, with a transaction open that it commits.
-    RunsOnSaving,
     Nothing,
-}
-
-impl CancelUnavailable {
-    /// What is said of a connection `name` that can't stop statements
-    /// (approved `CancelUnavailable`, C1): its title, then its lines.
-    pub fn copy(&self, name: &str) -> (String, Vec<String>) {
-        use CancelUnavailable as U;
-        let title = format!("Cancel isn’t available on {name}");
-        // The tooltip of the toolbar's Cancel.
-        let runs_on = "Press Cancel twice to close the connection instead.".to_string();
-        let lines = match self {
-            U::NoPrivilege { privilege, user } => vec![
-                format!("Stopping a statement on this server needs the {privilege} privilege, and {user} doesn’t have it."),
-                runs_on,
-                "Ask your DBA for the privilege.".to_string(),
-            ],
-            U::SessionIdUnknown { user } => vec![
-                format!(
-                    "Stopping a statement on this server needs the session’s serial number, and {user} can’t read it (DBMS_DEBUG_JDWP isn’t available)."
-                ),
-                runs_on,
-            ],
-            U::ServerTooOld { version } => {
-                vec![format!("Stopping a statement needs Oracle 18c or later; this server is {version}."), runs_on]
-            }
-            U::LaneFailed { message } => vec![
-                "Jnana couldn’t open the extra connection it uses to stop statements. It tries again on the next Cancel.".to_string(),
-                message.clone(),
-            ],
-        };
-        (title, lines)
-    }
 }
 
 /// Why this user's Stop can't reach the server.
@@ -219,8 +182,6 @@ impl CancelError {
         let costs = match costs {
             Closing::Commit => " Whether the COMMIT went through is then unknown.",
             Closing::Undoes => " Changes not yet committed are undone.",
-            Closing::RunsOn => " It may still run, and it commits by itself: check before you run it again.",
-            Closing::RunsOnSaving => " It may still run, and it commits by itself, your open changes with it: check before you run it again.",
             Closing::Nothing => "",
         };
         format!("{said} Press {press} again to close the connection.{costs}")
@@ -347,9 +308,6 @@ const BLOCKERS_IO: Duration = Duration::from_secs(2);
 pub enum BlockedBy {
     /// It waits on these sessions (sorted, no repeats).
     Ids(Vec<i64>),
-    /// It waits for a lock whose holder can't be named (MySQL, MariaDB: a
-    /// metadata lock, without performance_schema).
-    Waiting,
     /// No lock wait found: it isn't waiting on another session's lock (or
     /// waits on something the server doesn't report as one).
     NotBlocked,
@@ -366,49 +324,6 @@ impl BlockedBy {
         ids.dedup();
         if ids.is_empty() { BlockedBy::NotBlocked } else { BlockedBy::Ids(ids) }
     }
-}
-
-/// What the server keeps of a statement's text is never less than this
-/// (PostgreSQL's smallest `track_activity_query_size`, less a character cut
-/// in two).
-const SHOWN_AT_LEAST: usize = 96;
-
-/// How much longer the server may have had a statement than Jnana has had it
-/// sent. Shorter is any time: it may have been late there.
-const OLDER_BY_AT_MOST: Duration = Duration::from_secs(2);
-
-/// Whether the statement PostgreSQL shows for a session is the one `sent` on
-/// it `age` ago: the same text (or its beginning, where the server cut it),
-/// running no longer than that. Behind a pooler the session's pid may serve
-/// somebody else by now, also with the same SELECT.
-pub fn shows_statement(shown: &str, shown_age: Duration, sent: &str, age: Duration) -> bool {
-    let trimmed = |s: &str| s.trim().trim_end_matches(';').trim_end().to_string();
-    let (shown, sent) = (trimmed(shown), trimmed(sent));
-    let same_text = !shown.is_empty() && (shown == sent || shown.len() >= SHOWN_AT_LEAST && sent.starts_with(&shown));
-    same_text && shown_age <= age + OLDER_BY_AT_MOST
-}
-
-/// How long the look right before a Stop may take, lane and query together:
-/// well inside the time the cancel has to be delivered.
-const LOOK_BEFORE_STOP: Duration = Duration::from_millis(500);
-
-fn state_of(blocked: i64) -> String {
-    format!("SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = {blocked}")
-}
-
-/// The processlist state of a session waiting for a table's metadata lock.
-const METADATA_WAIT: &str = "Waiting for table metadata lock";
-
-/// Who holds a metadata lock session `blocked` waits for.
-fn metadata_holders(blocked: i64) -> String {
-    format!(
-        "SELECT DISTINCT CAST(holder.PROCESSLIST_ID AS CHAR) FROM performance_schema.metadata_locks p \
-         JOIN performance_schema.metadata_locks h ON h.OBJECT_TYPE = p.OBJECT_TYPE AND h.OBJECT_SCHEMA <=> p.OBJECT_SCHEMA \
-         AND h.OBJECT_NAME <=> p.OBJECT_NAME AND h.LOCK_STATUS = 'GRANTED' \
-         JOIN performance_schema.threads waiter ON waiter.THREAD_ID = p.OWNER_THREAD_ID \
-         JOIN performance_schema.threads holder ON holder.THREAD_ID = h.OWNER_THREAD_ID \
-         WHERE p.LOCK_STATUS = 'PENDING' AND waiter.PROCESSLIST_ID = {blocked} AND holder.PROCESSLIST_ID <> {blocked}"
-    )
 }
 
 /// The questions that name `blocked`'s blockers, tried in order until one
@@ -673,31 +588,6 @@ impl ControlLane {
             return BlockedBy::Unknown("the control session is not open".into());
         };
         let mut errors = Vec::new();
-        // MySQL, MariaDB: a wait for a table's metadata lock (ALTER TABLE) is
-        // no row lock. The session's own state says it, to its own user with
-        // no rights; who holds it is read where performance_schema allows.
-        // A query that got no answer leaves the lane mid-answer, where the
-        // next KILL would queue behind it: the lane is dropped.
-        let metadata = self.engine == Engine::MySql
-            && match tokio::time::timeout(BLOCKERS_IO, c.texts(&state_of(blocked))).await {
-                Ok(rows) => rows.is_ok_and(|rows| rows.iter().flatten().any(|state| state == METADATA_WAIT)),
-                Err(_) => {
-                    conn.take();
-                    return BlockedBy::Unknown(format!("no answer within {} s", BLOCKERS_IO.as_secs()));
-                }
-            };
-        if metadata {
-            return match tokio::time::timeout(BLOCKERS_IO, c.texts(&metadata_holders(blocked))).await {
-                Ok(rows) => match rows.ok().map(BlockedBy::from_rows) {
-                    Some(BlockedBy::Ids(ids)) => BlockedBy::Ids(ids),
-                    _ => BlockedBy::Waiting,
-                },
-                Err(_) => {
-                    conn.take();
-                    BlockedBy::Waiting
-                }
-            };
-        }
         for sql in blocker_queries(self.engine, blocked) {
             match tokio::time::timeout(BLOCKERS_IO, c.texts(&sql)).await {
                 Ok(Ok(rows)) => return BlockedBy::from_rows(rows),
@@ -710,50 +600,6 @@ impl ControlLane {
             }
         }
         BlockedBy::Unknown(errors.join(" · "))
-    }
-
-    /// MySQL, right before a Stop: whether `blocked` waits for a metadata
-    /// lock. The session's state alone, in [`LOOK_BEFORE_STOP`] at most, so
-    /// that the KILL behind it keeps its time; `None` where that doesn't
-    /// tell.
-    pub(crate) async fn waits_for_metadata(&self, blocked: i64) -> Option<bool> {
-        let by = tokio::time::Instant::now() + LOOK_BEFORE_STOP;
-        let mut conn = tokio::time::timeout_at(by, self.conn.lock()).await.ok()?;
-        let c = conn.as_mut()?;
-        match tokio::time::timeout_at(by, c.texts(&state_of(blocked))).await {
-            Ok(rows) => {
-                let rows = rows.ok().filter(|rows| !rows.is_empty())?;
-                Some(rows.iter().flatten().any(|state| state == METADATA_WAIT))
-            }
-            Err(_) => {
-                conn.take();
-                None
-            }
-        }
-    }
-
-    /// PostgreSQL: how long the statement the server shows running under
-    /// `pid` has run, and its text; `None` where it shows none or doesn't
-    /// answer in [`LOOK_BEFORE_STOP`].
-    pub(crate) async fn running_statement(&self, pid: i64) -> Option<(Duration, String)> {
-        let sql = format!(
-            "SELECT (extract(epoch FROM now() - query_start) * 1000)::bigint::text || ' ' || query \
-             FROM pg_stat_activity WHERE pid = {pid} AND state = 'active'"
-        );
-        let by = tokio::time::Instant::now() + LOOK_BEFORE_STOP;
-        let mut conn = tokio::time::timeout_at(by, self.conn.lock()).await.ok()?;
-        let c = conn.as_mut()?;
-        match tokio::time::timeout_at(by, c.texts(&sql)).await {
-            Ok(rows) => {
-                let row = rows.ok()?.into_iter().next().flatten()?;
-                let (age, text) = row.split_once(' ')?;
-                Some((Duration::from_millis(age.parse::<i64>().ok()?.max(0) as u64), text.to_string()))
-            }
-            Err(_) => {
-                conn.take();
-                None
-            }
-        }
     }
 
     /// The lane's keep-alive (from the connection's upkeep). A dead lane is
@@ -817,50 +663,6 @@ mod tests {
 
     fn ora(serial: bool, alter: Option<bool>, brk: bool, version: &str) -> CancelPath {
         cancel_path(Engine::Oracle, version, serial, alter, brk, Ok(()), "SCOTT")
-    }
-
-    /// A DDL that commits by itself is never said to be undone by closing.
-    #[test]
-    fn closing_over_a_self_committing_statement_says_it_may_still_run() {
-        let why = CancelUnavailable::NoPrivilege { privilege: "ALTER SYSTEM", user: "APP".into() };
-        for (refused, said) in [
-            (CancelError::Refused { why, costs: Closing::RunsOn }, "APP may not cancel on this server."),
-            (CancelError::Unreached { costs: Closing::RunsOn }, "The server hasn’t taken the cancel."),
-        ] {
-            let words = refused.naming("Esc");
-            assert_eq!(
-                words,
-                format!("{said} Press Esc again to close the connection. It may still run, and it commits by itself: check before you run it again.")
-            );
-        }
-    }
-
-    /// With a change open, it says that the statement saves it too, and
-    /// never that a COMMIT nobody typed is unknown.
-    #[test]
-    fn closing_over_it_with_a_change_open_says_it_saves_that_too() {
-        let words = CancelError::Unreached { costs: Closing::RunsOnSaving }.naming("Cancel");
-        assert!(words.ends_with("It may still run, and it commits by itself, your open changes with it: check before you run it again."), "{words}");
-        assert!(!words.contains("COMMIT"), "{words}");
-    }
-
-    /// A pid that shows another query gets no resent cancel.
-    #[test]
-    fn only_the_statement_that_was_sent_is_recognised() {
-        let ours = "SELECT pg_sleep(60);";
-        let age = Duration::from_secs(10);
-        let same = |shown: &str, sent: &str| shows_statement(shown, age, sent, age);
-        assert!(same("SELECT pg_sleep(60)", ours));
-        assert!(!same("SELECT pg_sleep(61)", ours), "somebody else's");
-        assert!(!same("SELECT", ours), "a short beginning could be anyone's");
-        assert!(!same("", ours));
-        let long = format!("UPDATE orders SET note = '{}' WHERE id = 1", "x".repeat(2000));
-        assert!(same(&long[..1023], &long), "cut by the server");
-        assert!(!same(&long, &long[..1023]));
-        // The same words by somebody who started them before ours went.
-        assert!(shows_statement(ours, age + Duration::from_secs(2), ours, age));
-        assert!(!shows_statement(ours, Duration::from_secs(90), ours, age), "started long before");
-        assert!(shows_statement(ours, Duration::from_secs(1), ours, age), "ours was late there");
     }
 
     #[test]

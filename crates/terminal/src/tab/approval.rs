@@ -17,7 +17,6 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_db::console::{FileOp, Step};
-use jnana_connections::ConnectionRegistry;
 use jnana_db::StatementClass;
 
 use super::TerminalTab;
@@ -349,115 +348,11 @@ impl TerminalTab {
         Ok(())
     }
 
-    /// What Allow does with `sql`, as far as no rollback takes it back: a
-    /// statement that commits by itself (with a transaction open, the
-    /// question the person's own prompt asks, and whose changes are in it),
-    /// else one that takes effect at once; else it waits for `agent`'s COMMIT.
-    fn allow_words(&self, sql: &str, agent: &str, cx: &App) -> (String, bool) {
-        use jnana_db::Irreversible::{Alone, Commits, Outside};
-        use jnana_db::gate::{at_once_words, implicit_commit_question, open_after, stops_server};
+    /// Whether a statement of `sql` commits by itself on this engine (DDL
+    /// on MySQL and Oracle), so it can't wait for COMMIT.
+    fn commits_by_itself(&self, sql: &str) -> bool {
         let settings = self.session().and_then(|s| s.server_settings());
-        let mut open = match self.block_at(cx).txn {
-            crate::prompt::TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
-            _ => None,
-        };
-        // Each statement with the transaction open before it, as the script
-        // leaves it. A BEGIN with none open commits nothing.
-        let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_none_or(|p| p.confirms_commits());
-        let mut found = Vec::new();
-        // What a COMMIT of the script saves, said before all else.
-        let mut saves = None;
-        for statement in jnana_db::sql::split_statements_in(sql, self.engine, settings) {
-            let verb = jnana_db::sql::first_keyword(&statement);
-            if let Some((writes, uncounted)) = open
-                && saves.is_none()
-                && (verb == "COMMIT" || verb == "END" && self.engine == jnana_db::Engine::Postgres)
-            {
-                let mut words = format!("{verb} saves the open transaction ({}).", jnana_db::gate::writes_words(writes, uncounted));
-                if self.persons_change_open() {
-                    words.push_str(" Your own changes are in it.");
-                }
-                saves = Some(words);
-            }
-            match jnana_db::irreversible(&statement, self.engine) {
-                Some(Commits(_)) if open.is_none() && !jnana_db::safety::implicit_commit(&statement, self.engine) => {}
-                // Inside a transaction it waits for COMMIT like any write.
-                Some(Outside(_)) if open.is_some() => {}
-                Some(what) => found.push((what, open)),
-                None => {}
-            }
-            open = open_after(open, &statement, self.engine, confirms);
-        }
-        // The gravest first: what commits or loses an open transaction, what
-        // the server refuses inside one, what else takes effect at once.
-        let graver = |(what, open): &(jnana_db::Irreversible, Option<(usize, bool)>)| match what {
-            Commits(_) if open.is_some() => 0,
-            Alone(verb) if open.is_some() && stops_server(verb) => 0,
-            Commits(_) => 2,
-            Alone(_) | Outside(_) => 3,
-        };
-        let at_once = |verb: &str| format!("Allow runs it. {verb} {} and can’t be rolled back.", at_once_words(verb));
-        // Refused inside a transaction: Allow is off, so nothing it would
-        // have done is said.
-        if let Some((verb, sessions)) = self.refused_inside_txn(sql, cx) {
-            let why = match sessions {
-                true => "and one is open: Commit or Roll back first.",
-                // The script itself would open it.
-                false => "and the statements before it open one. Put a COMMIT before it, or run it on its own.",
-            };
-            return (format!("{verb} can’t run inside a transaction, {why}"), true);
-        }
-        let Some((what, open)) = found.iter().min_by_key(|f| graver(f)) else {
-            return (saves.map_or_else(|| foot_line(false, agent, false), |saves| format!("Allow runs it. {saves}")), false);
-        };
-        let words = match what {
-            Commits(verb) | Alone(verb) => match implicit_commit_question(verb, *open) {
-                Some(mut words) => {
-                    let touches = matches!(what, Commits(_)) || stops_server(verb);
-                    if touches && self.persons_change_open() {
-                        words.push_str(" Your own changes are in it.");
-                    }
-                    format!("Allow runs it. {words}")
-                }
-                None if matches!(what, Commits(_)) => foot_line(false, agent, true),
-                None => at_once(verb),
-            },
-            Outside(verb) => at_once(verb),
-        };
-        let words = match saves {
-            Some(saves) => format!("Allow runs it. {saves} {}", words.strip_prefix("Allow runs it. ").unwrap_or(&words)),
-            None => words,
-        };
-        (words, false)
-    }
-
-    /// The first statement of `sql` the server refuses because a
-    /// transaction is open when it runs, following the script: its verb, and
-    /// whether that transaction is the one open now (else the script's own
-    /// statements open it).
-    pub fn refused_inside_txn(&self, sql: &str, cx: &App) -> Option<(String, bool)> {
-        use jnana_db::gate::{ends_txn, open_after, refused_in_txn};
-        // Only PostgreSQL refuses any.
-        if self.engine != jnana_db::Engine::Postgres {
-            return None;
-        }
-        let settings = self.session().and_then(|s| s.server_settings());
-        let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_none_or(|p| p.confirms_commits());
-        let mut open = match self.block_at(cx).txn {
-            crate::prompt::TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
-            _ => None,
-        };
-        let mut sessions = open.is_some();
-        for statement in jnana_db::sql::split_statements_in(sql, self.engine, settings) {
-            if open.is_some()
-                && let Some(verb) = refused_in_txn(&statement, self.engine)
-            {
-                return Some((verb, sessions));
-            }
-            open = open_after(open, &statement, self.engine, confirms);
-            sessions = sessions && open.is_some() && !ends_txn(&statement, self.engine);
-        }
-        None
+        jnana_db::sql::split_statements_in(sql, self.engine, settings).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
     }
 
     /// The answers the prompt waiting here offers, in its buttons' words.
@@ -663,8 +558,6 @@ impl TerminalTab {
             return false;
         }
         match self.collab.approval.as_ref() {
-            // Jnana would refuse it with the transaction open.
-            Some(a) if self.allow_words(&a.sql, "", cx).1 => false,
             Some(a) => match (&a.confirm_name, &a.typed) {
                 (Some(name), Some(typed)) => typed.read(cx).value().trim() == name.as_str(),
                 _ => true,
@@ -911,12 +804,10 @@ impl TerminalTab {
         let header = card_header(tag, title, theme);
         let mut rows: Vec<AnyElement> = Vec::new();
         // The card says what allowing does: it doesn't save, unless the
-        // statement commits by itself or takes effect at once.
+        // statement commits by itself.
         if !held {
-            let (words, _) = self.allow_words(&a.sql, &name, cx);
-            // With a role, so that a screen reader hears what Allow does.
-            let line = div().id("approval-commit-words").role(gpui_kit::Role::Label).aria_label(words.clone());
-            rows.push(line.text_color(theme.muted_foreground).child(words).test_support().into_any_element());
+            let words = foot_line(false, &name, self.commits_by_itself(&a.sql));
+            rows.push(div().id("approval-commit-words").text_color(theme.muted_foreground).child(words.clone()).aria_label(words).test_support().into_any_element());
         }
         if let (Some(typed), Some(want)) = (a.typed.clone(), a.confirm_name.clone()) {
             rows.push(

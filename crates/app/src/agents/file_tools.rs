@@ -1028,16 +1028,6 @@ mod tests {
         let ddl = s(&["SELECT 1", "DROP TABLE x"]);
         assert_eq!(super::first_confirm(&ddl, Engine::MySql, mode, prefs, idle).map(|(i, _)| i), Some(1), "commits by itself on a confirm-commits connection");
         assert_eq!(super::first_confirm(&s(&["SELECT 1", "SELECT 2"]), Engine::Postgres, mode, prefs, idle).map(|(i, _)| i), None);
-        // What takes effect at once, or commits nothing on MariaDB, hides no
-        // later statement's question: each is asked about on its own.
-        let open = GateState { txn: Some(jnana_db::TxnId::for_test(1)), open: Some((1, false)), ..idle };
-        for first in ["PURGE BINARY LOGS BEFORE NOW()", "SET GLOBAL read_only = 1", "KILL 7", "CACHE INDEX t IN default"] {
-            for (second, state) in [("DROP TABLE x", idle), ("DROP TABLE x", open), ("DELETE FROM t", idle), ("DELETE FROM t", open)] {
-                assert_eq!(super::first_confirm(&s(&[first, second]), Engine::MySql, mode, prefs, state).map(|(i, _)| i), Some(0), "{first}; {second}");
-                assert!(!super::possible_reasons(first, Engine::MySql).is_empty(), "{first}");
-                assert!(!super::possible_reasons(second, Engine::MySql).is_empty(), "{second}");
-            }
-        }
     }
 
     /// Esc on the file's confirmation: that statement and the rest are

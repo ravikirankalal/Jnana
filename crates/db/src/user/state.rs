@@ -130,7 +130,7 @@ impl UserSession {
         const SQL: &str = "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;";
         let started = Instant::now();
         let mut sink = stream::Sink::collect(0);
-        let status = match backend.execute_own(SQL, &mut sink).await {
+        let status = match backend.execute(SQL, &[], &mut sink, None).await {
             Ok(crate::Exec::Error(e)) => Err(e),
             Ok(_) => Ok("enabled".to_string()),
             Err(e) => Err(format!("{e:#}")),

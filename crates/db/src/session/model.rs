@@ -457,9 +457,6 @@ pub enum TxnError {
     Lost { txn: TxnId, epoch: Epoch },
     /// The server refused the COMMIT / ROLLBACK.
     Failed(String),
-    /// The server took the COMMIT / ROLLBACK, and what became of the changes
-    /// before it is unknown: neither a failure nor the outcome asked for.
-    Unknown(String),
 }
 
 impl fmt::Display for TxnError {
@@ -470,7 +467,7 @@ impl fmt::Display for TxnError {
             TxnError::Lost { .. } => f.write_str(
                 "This transaction was lost with its session, and the server rolls it back. Nothing was committed.",
             ),
-            TxnError::Failed(e) | TxnError::Unknown(e) => f.write_str(e),
+            TxnError::Failed(e) => f.write_str(e),
         }
     }
 }

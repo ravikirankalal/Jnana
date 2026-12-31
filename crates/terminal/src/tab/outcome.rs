@@ -470,7 +470,7 @@ impl TerminalTab {
                     LineKind::Note,
                     match r {
                         jnana_db::Reason::UnboundedWrite { verb, table } => unbounded_text(verb, table.as_deref(), engine),
-                        jnana_db::Reason::ImplicitCommit { verb, .. } => implicit_commit_text(verb, engine, &name, open),
+                        jnana_db::Reason::ImplicitCommit { verb, .. } => implicit_commit_text(verb, &name, open),
                         jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
                     },
                 )

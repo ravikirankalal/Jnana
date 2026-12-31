@@ -26,7 +26,7 @@
 //! }
 //! ```
 
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -319,15 +319,6 @@ impl OracleStream {
         }
     }
 
-    /// One read, which loses nothing when it is given up (jnana patch 57):
-    /// plain TCP and TLS both keep what hasn't been handed over.
-    async fn read_some(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            OracleStream::Plain(stream) => AsyncReadExt::read(stream, buf).await,
-            OracleStream::Tls(stream) => AsyncReadExt::read(stream, buf).await,
-        }
-    }
-
     async fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
         match self {
             OracleStream::Plain(stream) => stream.write_all(buf).await,
@@ -373,18 +364,8 @@ struct ConnectionInner {
     oob: bool,
     oob_check: bool,
     /// The server's BREAK marker was met and reset since the last call began
-    /// (jnana patch 46), shared with the break's timer (patch 56).
-    break_seen: Arc<AtomicBool>,
-    /// The break's timer sent the INTERRUPT marker (jnana patch 56).
-    interrupted: Arc<AtomicBool>,
-    /// A break went out since this call began: the connection's `break_sent`
-    /// (jnana patch 56).
-    broke: Arc<AtomicBool>,
-    /// The leftover of the last call's break is being read.
-    draining: bool,
-    /// The first byte of the next packet, read while waiting to see whether
-    /// one comes (jnana patch 57).
-    early: Option<u8>,
+    /// (jnana patch 46).
+    break_seen: bool,
     /// On TLS: what the handshake was made with and the host it named, for
     /// the second one a server may ask (jnana patch 52).
     tls: Option<(TlsConfig, String)>,
@@ -400,7 +381,6 @@ struct Call<'a> {
     inner: tokio::sync::MutexGuard<'a, ConnectionInner>,
     closed: &'a AtomicBool,
     unreadable: &'a AtomicBool,
-    calls: &'a AtomicU64,
 }
 
 impl std::ops::Deref for Call<'_> {
@@ -433,8 +413,6 @@ impl Call<'_> {
 
 impl Drop for Call<'_> {
     fn drop(&mut self) {
-        // jnana patch 56: a break's marker is never sent for a call that ended.
-        self.calls.fetch_add(1, Ordering::SeqCst);
         if self.inner.unanswered {
             self.closed.store(true, Ordering::Relaxed);
             self.inner.cut();
@@ -540,11 +518,7 @@ impl ConnectionInner {
             oob: false,
             oob_check: false,
             redirect_data: None,
-            break_seen: Default::default(),
-            interrupted: Default::default(),
-            broke: Default::default(),
-            draining: false,
-            early: None,
+            break_seen: false,
             tls: None,
         }
     }
@@ -574,15 +548,8 @@ impl ConnectionInner {
     /// server still had to send, for the caller to read whole (jnana patch
     /// 51). `Err`: the exchange was left part-read.
     async fn drop_late_break(&mut self) -> Result<Option<Bytes>> {
-        // jnana patch 56: after the urgent byte the server waits for the
-        // INTERRUPT marker when the call answered without meeting it
-        // (python-oracledb `_process_message`).
-        let met = self.break_seen.load(Ordering::SeqCst);
-        if self.oob && !met && !self.interrupted.load(Ordering::SeqCst) && matches!(self.stream, Some(OracleStream::Plain(_))) {
-            self.send_marker(3).await?;
-        }
         let Some(OracleStream::Plain(tcp)) = &self.stream else { return Ok(None) };
-        let wait = if met { LEFTOVER_AFTER_RESET } else { LEFTOVER_WAIT };
+        let wait = if self.break_seen { LEFTOVER_AFTER_RESET } else { LEFTOVER_WAIT };
         // Peeked, so that giving up takes no byte from the stream.
         let mut byte = [0u8; 1];
         match tokio::time::timeout(wait, tcp.peek(&mut byte)).await {
@@ -624,7 +591,6 @@ impl ConnectionInner {
         self.unanswered = false;
         self.cursors_to_close.clear();
         self.last_rows.clear();
-        self.early = None;
         if let Some(OracleStream::Plain(tcp)) = self.stream.take() {
             let _ = socket2::SockRef::from(&tcp).shutdown(std::net::Shutdown::Both);
         }
@@ -732,18 +698,11 @@ impl ConnectionInner {
     }
 
     async fn receive(&mut self) -> Result<bytes::Bytes> {
-        let early = self.early.take();
         if let Some(stream) = &mut self.stream {
             // Read packet header first (always 8 bytes)
             // large_sdu only affects how the length field is interpreted, not header size
             let mut header_buf = vec![0u8; PACKET_HEADER_SIZE];
-            match early {
-                Some(first) => {
-                    header_buf[0] = first;
-                    stream.read_exact(&mut header_buf[1..]).await?;
-                }
-                None => stream.read_exact(&mut header_buf).await?,
-            }
+            stream.read_exact(&mut header_buf).await?;
 
             // Parse header to get payload length
             // In large_sdu mode, first 4 bytes are length; otherwise first 2 bytes
@@ -820,7 +779,7 @@ impl ConnectionInner {
     async fn exchange_reset(&mut self, trigger: &[u8]) -> Result<Option<bytes::Bytes>> {
         const MARKER_TYPE_RESET: u8 = 2;
 
-        self.break_seen.store(true, Ordering::SeqCst);
+        self.break_seen = true;
 
         // Send reset marker
         self.send_marker(MARKER_TYPE_RESET).await?;
@@ -842,7 +801,6 @@ impl ConnectionInner {
                     if marker_type == MARKER_TYPE_RESET {
                         break;
                     }
-                    self.answer_second_break(&packet).await?;
                 }
             } else {
                 // Non-marker packet received unexpectedly during reset wait
@@ -850,42 +808,6 @@ impl ConnectionInner {
             }
         }
         Ok(None)
-    }
-
-    /// jnana patch 56: a BREAK that comes after our RESET (a cancel crossing
-    /// an error's own break) is answered with another: the server waits for
-    /// it, and skipping it left both sides waiting.
-    async fn answer_second_break(&mut self, marker: &[u8]) -> Result<()> {
-        const MARKER_TYPE_BREAK: u8 = 1;
-        // Only where a break went out: an ordinary error's markers are read
-        // as before.
-        let ours = self.draining || self.broke.load(Ordering::SeqCst);
-        if ours && marker.len() >= PACKET_HEADER_SIZE + 3 && marker[PACKET_HEADER_SIZE + 2] == MARKER_TYPE_BREAK {
-            self.send_marker(2).await?;
-        }
-        Ok(())
-    }
-
-    /// jnana patch 57: a further RESET followed by silence. The server broke
-    /// the call twice (for its error and for the cancel) and withholds the
-    /// error until it has a RESET for each. Where data follows within the
-    /// wait, it wants none, and is not answered.
-    async fn answer_further_reset(&mut self, marker: &[u8]) -> Result<()> {
-        const MARKER_TYPE_RESET: u8 = 2;
-        if marker.len() < PACKET_HEADER_SIZE + 3 || marker[PACKET_HEADER_SIZE + 2] != MARKER_TYPE_RESET {
-            return Ok(());
-        }
-        let Some(stream) = &mut self.stream else { return Ok(()) };
-        let mut byte = [0u8; 1];
-        match tokio::time::timeout(FURTHER_RESET_AFTER, stream.read_some(&mut byte)).await {
-            Err(_) => self.send_marker(MARKER_TYPE_RESET).await,
-            Ok(Ok(0)) => Ok(()), // closed: the next read says so
-            Ok(Ok(_)) => {
-                self.early = Some(byte[0]);
-                Ok(())
-            }
-            Ok(Err(e)) => Err(e.into()),
-        }
     }
 
     /// The server's error after the RESET.
@@ -903,8 +825,6 @@ impl ConnectionInner {
                         return Ok(packet);
                     }
                     // Skip additional marker packets
-                    self.answer_second_break(&packet).await?;
-                    self.answer_further_reset(&packet).await?;
                 }
                 Err(_) => {
                     // Connection closed after reset - Oracle Free and some versions
@@ -975,9 +895,6 @@ pub struct Connection {
     break_handle: std::sync::OnceLock<BreakHandle>,
     /// A break went out since the last call began (jnana patch 46).
     break_sent: Arc<AtomicBool>,
-    /// +1 as each call takes the connection and as it gives it up (jnana
-    /// patch 56).
-    calls: Arc<AtomicU64>,
     /// A break went out since the last statement began, so that its further
     /// fetches don't run on (jnana patch 46).
     stopped: Arc<AtomicBool>,
@@ -1004,9 +921,6 @@ pub struct Connection {
 /// call's answer, and how long when that call already met its marker.
 const LEFTOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const LEFTOVER_AFTER_RESET: std::time::Duration = std::time::Duration::from_millis(200);
-/// How long after a further RESET of the server's before it is answered
-/// (jnana patch 57); where data follows it, it follows within 40 ms.
-const FURTHER_RESET_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// How long the first exchange after the urgent-data check may take before
 /// the connection is made again without out-of-band breaks.
@@ -1041,44 +955,6 @@ pub struct BreakHandle {
     oob: bool,
     sent: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
-    calls: Arc<AtomicU64>,
-    met: Arc<AtomicBool>,
-    interrupted: Arc<AtomicBool>,
-}
-
-/// How long a call may go on after the urgent byte before the INTERRUPT
-/// marker follows it (jnana patch 56): urgent data is lost on some ways (an
-/// SSH tunnel).
-const INTERRUPT_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Writes the INTERRUPT marker on `socket`.
-fn write_interrupt(socket: &socket2::Socket, large_sdu: bool) -> std::io::Result<()> {
-    use std::io::Write as _;
-    const MARKER_TYPE_INTERRUPT: u8 = 3;
-    let len = PACKET_HEADER_SIZE + 3;
-    let mut packet = Vec::with_capacity(len);
-    if large_sdu {
-        packet.extend_from_slice(&(len as u32).to_be_bytes());
-    } else {
-        packet.extend_from_slice(&(len as u16).to_be_bytes());
-        packet.extend_from_slice(&[0, 0]);
-    }
-    packet.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, MARKER_TYPE_INTERRUPT]);
-    // The socket is in non-blocking mode (shared with tokio); the packet is
-    // tiny, so retry briefly on WouldBlock.
-    let mut socket = socket;
-    let (mut written, mut spins) = (0, 0);
-    while written < packet.len() {
-        match socket.write(&packet[written..]) {
-            Ok(n) => written += n,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && spins < 100 => {
-                spins += 1;
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
 }
 
 impl BreakHandle {
@@ -1093,33 +969,38 @@ impl BreakHandle {
     /// the server then answers the next call with ORA-01013, so only send it
     /// while a call is in flight.
     pub fn send_break(&self) -> std::io::Result<()> {
-        // Before anything goes: the next call looks for what is left of it.
-        self.stopped.store(true, Ordering::SeqCst);
-        // jnana patch 56: one break a call, the urgent byte or the marker,
-        // never both at once: the server answers each with a BREAK.
-        if self.sent.swap(true, Ordering::SeqCst) {
-            return Ok(());
+        use std::io::Write as _;
+        const MARKER_TYPE_INTERRUPT: u8 = 3;
+        let len = PACKET_HEADER_SIZE + 3;
+        let mut packet = Vec::with_capacity(len);
+        if self.large_sdu {
+            packet.extend_from_slice(&(len as u32).to_be_bytes());
+        } else {
+            packet.extend_from_slice(&(len as u16).to_be_bytes());
+            packet.extend_from_slice(&[0, 0]);
         }
-        // Read before anything goes: the call it is for. Odd: one is on.
-        let call = self.calls.load(Ordering::SeqCst);
-        let sent = if self.oob { send_urgent(&self.socket) } else { write_interrupt(&self.socket, self.large_sdu) };
-        if sent.is_err() {
-            self.sent.store(false, Ordering::SeqCst);
-        } else if self.oob && call % 2 == 1 {
-            if let Ok(socket) = self.socket.try_clone() {
-                let (calls, large_sdu) = (self.calls.clone(), self.large_sdu);
-                let (met, interrupted) = (self.met.clone(), self.interrupted.clone());
-                std::thread::spawn(move || {
-                    std::thread::sleep(INTERRUPT_AFTER);
-                    // Not once the call ended or the break was met.
-                    if calls.load(Ordering::SeqCst) == call && !met.load(Ordering::SeqCst) {
-                        interrupted.store(true, Ordering::SeqCst);
-                        let _ = write_interrupt(&socket, large_sdu);
-                    }
-                });
+        packet.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, MARKER_TYPE_INTERRUPT]);
+        // Before anything goes: the next call looks for what is left of it.
+        self.sent.store(true, Ordering::SeqCst);
+        self.stopped.store(true, Ordering::SeqCst);
+        if self.oob {
+            send_urgent(&self.socket)?;
+        }
+        // The socket is in non-blocking mode (shared with tokio); the packet is
+        // tiny, so retry briefly on WouldBlock.
+        let mut written = 0;
+        let mut spins = 0;
+        while written < packet.len() {
+            match (&self.socket).write(&packet[written..]) {
+                Ok(n) => written += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && spins < 100 => {
+                    spins += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(e) => return Err(e),
             }
         }
-        sent
+        Ok(())
     }
 
     /// Shuts the socket down both ways (jnana patch): a close that cannot
@@ -1341,7 +1222,6 @@ impl Connection {
         inner.tls = tls;
         inner.stream = Some(stream);
         inner.state = ConnectionState::Connected;
-        let break_sent = inner.broke.clone();
 
         let conn = Connection {
             inner: Arc::new(Mutex::new(inner)),
@@ -1349,9 +1229,8 @@ impl Connection {
             closed: AtomicBool::new(false),
             id,
             break_handle: std::sync::OnceLock::new(),
-            break_sent,
+            break_sent: Default::default(),
             stopped: Default::default(),
-            calls: Default::default(),
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
@@ -1369,9 +1248,7 @@ impl Connection {
                 if let Ok(socket) = socket2::SockRef::from(tcp).try_clone() {
                     let sent = conn.break_sent.clone();
                     let stopped = conn.stopped.clone();
-                    let calls = conn.calls.clone();
-                    let (met, interrupted) = (inner.break_seen.clone(), inner.interrupted.clone());
-                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent, stopped, calls, met, interrupted });
+                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent, stopped });
                 }
             }
         }
@@ -1429,14 +1306,12 @@ impl Connection {
     /// 30): every call that sends a request holds it this way.
     async fn call(&self) -> Call<'_> {
         let inner = self.inner.lock().await;
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let mut call = Call { inner, closed: &self.closed, unreadable: &self.unreadable, calls: &self.calls };
+        let mut call = Call { inner, closed: &self.closed, unreadable: &self.unreadable };
         call.unanswered = false;
         // jnana patch 46: what is left of a break for the call before.
         if self.break_sent.swap(false, Ordering::SeqCst) {
             // Let go part-way, the connection is cut as any call's is.
             call.unanswered = true;
-            call.draining = true;
             let in_step = match call.drop_late_break().await {
                 Ok(None) => true,
                 Ok(Some(packet)) => {
@@ -1452,9 +1327,7 @@ impl Connection {
                 self.closed.store(true, Ordering::Relaxed);
             }
         }
-        call.draining = false;
-        call.break_seen.store(false, Ordering::SeqCst);
-        call.interrupted.store(false, Ordering::SeqCst);
+        call.break_seen = false;
         call
     }
 
@@ -3142,7 +3015,6 @@ impl Connection {
             // skipped it when the server's marker was already a RESET, and
             // the server then waited for it forever (a cancel hung the run).
             // A RESET already received skips waiting for the server's.
-            inner.break_seen.store(true, Ordering::SeqCst);
             self.send_marker(&mut inner, 2).await?;
             let mut got_reset = marker_type == 2;
             if !got_reset {
@@ -3173,7 +3045,6 @@ impl Connection {
                                             "Server rejected operation (multiple BREAK markers)".to_string()
                                         ));
                                     }
-                                    inner.answer_second_break(&pkt).await?;
                                     continue;
                                 }
                             } else if pkt_type == PacketType::Data as u8 {
@@ -3212,8 +3083,6 @@ impl Connection {
                             let pkt_type = pkt[4];
                             if pkt_type == PacketType::Marker as u8 {
                                 // More markers, keep reading
-                                inner.answer_second_break(&pkt).await?;
-                                inner.answer_further_reset(&pkt).await?;
                                 continue;
                             } else if pkt_type == PacketType::Data as u8 {
                                 // Got DATA packet, use this as the response
@@ -4835,9 +4704,7 @@ impl Connection {
             // connection is alive (ORA-01000, no cursor left to ask with, read
             // as a lost connection and the open transaction went with it),
             // unless the error says the session is over.
-            // jnana patch 58: code 0 is the driver's own, for a connection
-            // closed with no error sent: not an answer.
-            Err(Error::OracleError { code, .. }) if code != 0 && !session_is_over(code) => Ok(()),
+            Err(Error::OracleError { code, .. }) if !session_is_over(code) => Ok(()),
             answer => answer.map(|_| ()),
         }
     }
@@ -5731,7 +5598,6 @@ impl Connection {
                     // We MUST complete the reset handshake or the connection will be in a bad state
 
                     // Send RESET marker to server
-                    inner.break_seen.store(true, Ordering::SeqCst);
                     if let Err(e) = self.send_marker(inner, 2).await {
                         inner.state = ConnectionState::Closed;
                         return Err(e);
@@ -5782,8 +5648,6 @@ impl Connection {
 
                                 if current_packet_type == PacketType::Marker as u8 {
                                     // Another marker, continue reading
-                                    inner.answer_second_break(&pkt).await?;
-                                    inner.answer_further_reset(&pkt).await?;
                                     continue;
                                 }
 
@@ -5809,15 +5673,29 @@ impl Connection {
                                 // Exit after processing non-marker packet
                                 break;
                             }
-                            Err(e) => {
-                                // Some servers close right after the
-                                // handshake. jnana patch 58: only a logoff
-                                // wanted that; anything else wasn't answered.
-                                inner.state = ConnectionState::Closed;
-                                if function_code == FunctionCode::Logoff {
+                            Err(_) => {
+                                // Error reading - connection might be closed
+                                // Python comment says "some quit immediately" - meaning some
+                                // servers close the connection after BREAK/RESET handshake.
+                                // For commit/rollback/logoff, treat this as success since
+                                // the operation was processed before the close.
+                                if matches!(function_code,
+                                    FunctionCode::Logoff |
+                                    FunctionCode::Commit |
+                                    FunctionCode::Rollback
+                                ) {
+                                    // The operation succeeded, but the server closed the connection
+                                    // Mark connection as closed for future operations
+                                    inner.state = ConnectionState::Closed;
                                     return Ok(());
                                 }
-                                return Err(e);
+                                // For other functions, this means connection is broken
+                                inner.state = ConnectionState::Closed;
+                                // Don't return error for Ping - treat as success
+                                if function_code == FunctionCode::Ping {
+                                    return Ok(());
+                                }
+                                return Ok(()); // Conservative approach - treat as success
                             }
                         }
                     }
@@ -5825,13 +5703,8 @@ impl Connection {
                     return Ok(());
                 }
             }
-            // jnana patch 58: any other marker is no answer to the call, and
-            // the connection isn't known to be alive.
-            inner.state = ConnectionState::Closed;
-            if function_code == FunctionCode::Logoff {
-                return Ok(());
-            }
-            return Err(Error::Protocol("The server answered the call with a marker and nothing else".to_string()));
+            // For non-BREAK markers, just return success
+            return Ok(());
         }
 
         // DATA packet (type 6)
@@ -6326,16 +6199,14 @@ mod tests {
         inner.state = ConnectionState::Ready;
         inner.large_sdu = true;
         inner.capabilities.ttc_field_version = 12;
-        let break_sent = inner.broke.clone();
         let conn = Connection {
             inner: Arc::new(Mutex::new(inner)),
             config: Config::new("127.0.0.1", port, "SVC", "user", "pass"),
             closed: AtomicBool::new(false),
             id: 0,
             break_handle: std::sync::OnceLock::new(),
-            break_sent,
+            break_sent: Default::default(),
             stopped: Default::default(),
-            calls: Default::default(),
             ttc_field_version: AtomicU8::new(12),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
@@ -6557,99 +6428,6 @@ mod tests {
         let mut p = (PACKET_HEADER_SIZE as u32 + 3).to_be_bytes().to_vec();
         p.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, kind]);
         p
-    }
-
-    // jnana patch 58: a ping (a SELECT from DUAL) answered by markers and a
-    // closed connection is not alive, whichever marker comes first.
-    #[tokio::test]
-    async fn test_a_ping_broken_off_and_closed_is_not_alive() {
-        for first in [1, 2, 3] {
-            for reset in [false, true] {
-                let (conn, mut server) = stand_in().await;
-                let served = tokio::spawn(async move {
-                    read_request(&mut server).await;
-                    server.write_all(&marker(first)).await.unwrap();
-                    // The client's RESET, answered or not; then closed.
-                    read_request(&mut server).await;
-                    if reset {
-                        server.write_all(&marker(2)).await.unwrap();
-                    }
-                });
-                let limit = std::time::Duration::from_secs(10);
-                let pinged = tokio::time::timeout(limit, conn.ping()).await.expect("an end");
-                assert!(pinged.is_err(), "first={first} reset={reset}");
-                served.await.unwrap();
-            }
-        }
-    }
-
-    // jnana patch 57: ALTER SYSTEM CANCEL SQL crossing an error's break
-    // (no break of ours went out). Hung without the answer to the second
-    // RESET; unanswered where the error follows it.
-    #[tokio::test]
-    async fn test_a_further_reset_is_answered_only_when_nothing_follows_it() {
-        for answered in [true, false] {
-            let (conn, mut server) = stand_in().await;
-            let served = tokio::spawn(async move {
-                read_request(&mut server).await;
-                server.write_all(&marker(1)).await.unwrap();
-                // The client's RESET.
-                read_request(&mut server).await;
-                server.write_all(&marker(2)).await.unwrap();
-                server.write_all(&marker(2)).await.unwrap();
-                if answered {
-                    // Nothing more until the further RESET is answered.
-                    read_request(&mut server).await;
-                } else {
-                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                }
-                server.write_all(&answer(&missing_table())).await.unwrap();
-                // Next comes the next statement, no marker: a DATA packet.
-                let mut header = [0u8; PACKET_HEADER_SIZE];
-                server.read_exact(&mut header).await.unwrap();
-                assert_eq!(header[4], PacketType::Data as u8, "answered={answered}");
-                let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-                server.read_exact(&mut vec![0u8; len - PACKET_HEADER_SIZE]).await.unwrap();
-                server.write_all(&answer(&DONE)).await.unwrap();
-                server
-            });
-            let limit = std::time::Duration::from_secs(5);
-            let first = tokio::time::timeout(limit, conn.execute("CREATE TABLE t (a int)", &[])).await.expect("never both waiting");
-            assert!(matches!(first, Err(Error::OracleError { code: 942, .. })), "{first:?}");
-            conn.execute("UPDATE t SET a = 2", &[]).await.unwrap();
-            assert!(!conn.is_closed());
-            served.await.unwrap();
-        }
-    }
-
-    // jnana patch 56: a cancel's break crossing an error's own.
-    #[tokio::test]
-    async fn test_a_break_after_our_reset_is_answered_with_another() {
-        let (conn, mut server) = stand_in().await;
-        let cancelled = conn.break_sent.clone();
-        let served = tokio::spawn(async move {
-            read_request(&mut server).await;
-            // A cancel goes out while the statement runs.
-            cancelled.store(true, Ordering::SeqCst);
-            // The error's BREAK, our RESET, then the cancel's BREAK: the
-            // server sends nothing more until a second RESET.
-            server.write_all(&marker(1)).await.unwrap();
-            read_request(&mut server).await;
-            server.write_all(&marker(1)).await.unwrap();
-            read_request(&mut server).await;
-            server.write_all(&marker(2)).await.unwrap();
-            server.write_all(&answer(&missing_table())).await.unwrap();
-            // The next statement is answered as its own.
-            read_request(&mut server).await;
-            server.write_all(&answer(&DONE)).await.unwrap();
-            server
-        });
-        let limit = std::time::Duration::from_secs(5);
-        let first = tokio::time::timeout(limit, conn.execute("UPDATE nothing SET a = 1", &[])).await.expect("never both waiting");
-        assert!(matches!(first, Err(Error::OracleError { code: 942, .. })), "{first:?}");
-        conn.execute("UPDATE t SET a = 2", &[]).await.unwrap();
-        assert!(!conn.is_closed());
-        served.await.unwrap();
     }
 
     // jnana patch 46: a break the server handled after the answer.

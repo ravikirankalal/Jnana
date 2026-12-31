@@ -29,7 +29,7 @@ use jnana_db::{ConnectionProfile, Engine, Environment, MetaError};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::server::{Answer, Pressed, Read, Running, Server};
+use super::server::{Answer, Read, Running, Server};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 
 const SECONDARY: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
@@ -47,11 +47,6 @@ struct Shop {
     targets: RefCell<Vec<KeyTarget>>,
     /// What every check answers; nothing in the way, unless set.
     found: RefCell<Option<CheckAnswer>>,
-    /// Cancels asked of the run, and what each is answered.
-    stops: Rc<Cell<usize>>,
-    refusal: RefCell<Option<String>>,
-    /// The name the table has on the server now, where it was renamed.
-    renamed: RefCell<Option<String>>,
 }
 
 fn ready<T: 'static>(value: T) -> Option<Read<T>> {
@@ -63,12 +58,8 @@ impl Server for Shop {
         true
     }
 
-    fn table(&self, _: Uuid, _: &str, name: &str, _: &App) -> Option<Read<TableSchema>> {
+    fn table(&self, _: Uuid, _: &str, _: &str, _: &App) -> Option<Read<TableSchema>> {
         self.reads.set(self.reads.get() + 1);
-        if self.renamed.borrow().as_deref().is_some_and(|new| new != name) {
-            let gone: Result<Arc<TableSchema>, MetaError> = Err(MetaError::Failed(format!("{name} isn’t there")));
-            return Some(Box::pin(std::future::ready(gone)));
-        }
         ready(self.table.borrow().clone()?)
     }
 
@@ -80,9 +71,8 @@ impl Server for Shop {
         ready(self.targets.borrow().clone())
     }
 
-    fn name_taken(&self, _: Uuid, _: &str, name: &str, _: &App) -> Option<Answer<Result<bool, MetaError>>> {
-        let taken = self.renamed.borrow().as_deref().map_or(self.taken.get(), |new| new == name);
-        Some(Box::pin(std::future::ready(Ok(taken))))
+    fn name_taken(&self, _: Uuid, _: &str, _: &str, _: &App) -> Option<Answer<Result<bool, MetaError>>> {
+        Some(Box::pin(std::future::ready(Ok(self.taken.get()))))
     }
 
     fn check(&self, _: Uuid, _: &DraftCheck, _: &App) -> Option<Read<CheckAnswer>> {
@@ -100,23 +90,7 @@ impl Server for Shop {
         let report = Box::pin(async move {
             report.await.unwrap_or(ApplyReport { outcome: ApplyOutcome::Stopped, steps: vec![StepState::NotRun; steps], left_over: None })
         });
-        let (stops, refusal) = (self.stops.clone(), self.refusal.borrow().clone());
-        let stop = Rc::new(move |_: &mut App| {
-            stops.set(stops.get() + 1);
-            // The first press is told why; those on its heels are ignored.
-            let pressed = match (&refusal, stops.get()) {
-                (Some(words), 1) => Pressed::Said(words.clone()),
-                (Some(_), _) => Pressed::Ignored,
-                (None, _) => Pressed::Stopping,
-            };
-            let answer: Answer<Pressed> = Box::pin(std::future::ready(pressed));
-            Some(answer)
-        });
-        Running { events, report, stop }
-    }
-
-    fn cancel_unavailable(&self, _: Uuid, _: &App) -> Option<(String, Vec<String>)> {
-        None
+        Running { events, report, stop: Rc::new(|_| true) }
     }
 }
 
@@ -196,68 +170,6 @@ fn setup(cx: &mut TestAppContext) {
 /// public.orders' Edit schema tab, drawn and read.
 fn page(cx: &mut TestAppContext, table: TableSchema, environment: Option<Environment>) -> Page {
     page_of(cx, "orders", table, environment)
-}
-
-/// Esc is the Cancel button, and a Cancel that stopped nothing says so.
-#[gpui_kit::test]
-fn esc_cancels_a_running_change_and_a_refusal_is_said(cx: &mut TestAppContext) {
-    let mut p = page(cx, orders(Rights::Allowed), None);
-    *p.shop.refusal.borrow_mut() = Some("app may not cancel on this server. Press Cancel again to close the connection.".into());
-    p.rename(2, "customer_note");
-    p.click("edit-schema-bar-apply");
-    assert_eq!(p.shop.stops.get(), 0);
-    p.press("escape");
-    assert_eq!(p.shop.stops.get(), 1);
-    assert!(p.said("edit-schema-bar-says").contains("may not cancel on this server"), "{:?}", p.said("edit-schema-bar-says"));
-    // More presses at once change nothing.
-    let told = p.said("edit-schema-bar-says");
-    p.press("escape");
-    p.press("escape");
-    assert_eq!(p.said("edit-schema-bar-says"), told);
-}
-
-/// "Not known until the table is read" goes once it has been read; a
-/// statement the server may still be running stays said.
-#[gpui_kit::test]
-fn what_is_unknown_is_cleared_by_the_read(cx: &mut TestAppContext) {
-    for (message, after) in [
-        ("The connection was lost.", None),
-        ("The connection was closed. The statement may still run on the server.", Some("The statement may still run on the server")),
-    ] {
-        let mut p = page(cx, orders(Rights::Allowed), None);
-        p.rename(2, "customer_note");
-        p.click("edit-schema-bar-apply");
-        let answer = p.shop.answer.borrow_mut().take().expect("running");
-        let outcome = ApplyOutcome::Unknown { message: message.into() };
-        assert!(answer.send(ApplyReport { outcome, steps: vec![StepState::Unknown], left_over: None }).is_ok());
-        p.frames();
-        let said = if p.there("edit-schema-bar-says") { p.said("edit-schema-bar-says") } else { String::new() };
-        assert!(!said.contains("is not known until"), "{said:?}");
-        let step = p.said("edit-schema-plan-step-0");
-        assert!(!step.contains("is read again to see"), "read by now: {step:?}");
-        assert!(after.is_none_or(|words| said.contains(words)), "{said:?}");
-    }
-}
-
-/// A rename whose outcome isn't known took effect: the old name can't be
-/// read, and the tab goes on with the new one.
-#[gpui_kit::test]
-fn a_rename_that_took_effect_unanswered_is_found_by_its_new_name(cx: &mut TestAppContext) {
-    let mut p = page(cx, orders(Rights::Allowed), None);
-    p.double_click("edit-schema-title-0");
-    p.input("order_lines");
-    p.press("tab");
-    p.press("escape");
-    p.press("escape");
-    p.click("edit-schema-bar-apply");
-    *p.shop.table.borrow_mut() = Some(TableSchema { name: "order_lines".into(), ..orders(Rights::Allowed) });
-    *p.shop.renamed.borrow_mut() = Some("order_lines".into());
-    let answer = p.shop.answer.borrow_mut().take().expect("running");
-    let outcome = ApplyOutcome::Unknown { message: "The connection was lost.".into() };
-    assert!(answer.send(ApplyReport { outcome, steps: vec![StepState::Unknown], left_over: None }).is_ok());
-    p.frames();
-    assert_eq!(p.tab.read_with(&p.vcx, |tab, _| tab.title()), "order_lines");
-    assert!(!p.there("edit-schema-failed"), "read by its new name");
 }
 
 /// The tab called `name`; an empty name is a new table.

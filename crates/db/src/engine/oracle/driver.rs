@@ -566,17 +566,6 @@ FROM dual";
     /// settings cannot change them), everything else as strings that the
     /// placeholder's wrapper converts (`TO_DATE(:1, …)`, `HEXTORAW(:1)`).
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>) -> Result<Exec> {
-        self.run(stmt, binds, sink, true).await
-    }
-
-    /// One of Jnana's own statements: sent whatever a Stop of the person's
-    /// statement has asked, and leaving that Stop as it is.
-    pub(crate) async fn execute_own(&self, stmt: &str, sink: &mut Sink<'_>) -> Result<Exec> {
-        self.run(stmt, &[], sink, false).await
-    }
-
-    /// `stoppable`: a Stop asked keeps it, and its further fetches, unsent.
-    async fn run(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>, stoppable: bool) -> Result<Exec> {
         let values: Vec<Value> = binds.iter().map(bind_value).collect();
         self.session.take_compile_warning();
         // Sets a failed statement returned before its error were never
@@ -587,7 +576,7 @@ FROM dual";
         let mut result = {
             let _running = Running::start(&self.running);
             // Cancelled before anything went: nothing is sent.
-            if stoppable && self.stop_asked() {
+            if self.stop_asked() {
                 sink.set_cancelled();
                 return Ok(Exec::Error("Cancelled before it was sent: nothing ran.".to_string()));
             }
@@ -669,7 +658,7 @@ FROM dual";
                 let _running = Running::start(&self.running);
                 // Cancelled while the rows before were on their way to their
                 // reader: the next batch isn't asked for.
-                if stoppable && self.stop_asked() {
+                if self.stop_asked() {
                     stopped = true;
                     break 'fetch;
                 }

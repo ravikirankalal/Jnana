@@ -83,32 +83,6 @@ impl Store {
         Ok(profiles)
     }
 
-    /// Puts `profile`'s saved secrets on it as the keychain has them now:
-    /// another program may have changed them since they were read. Blocks,
-    /// and the keychain may ask the person: never on the main thread.
-    /// Secrets kept for this run only, typed ones and "ask each time" stay.
-    pub fn read_secrets_again(&self, profile: &mut ConnectionProfile) {
-        if self.password_storage() != PasswordStorage::Keychain {
-            return;
-        }
-        self.vault.read_again();
-        let held = self.held.lock();
-        let id = profile.id;
-        let saved = |key: String| if held.contains_key(&key) { None } else { self.vault.get(&key) };
-        if profile.password_source != PasswordSource::AskEachTime
-            && let Some(password) = saved(id.to_string())
-        {
-            profile.password = password;
-        }
-        if let Some(ssh) = &mut profile.ssh {
-            for (hop, secret) in ssh.secrets_mut() {
-                if let Some(saved) = saved(ssh_key(id, &hop)) {
-                    *secret = saved;
-                }
-            }
-        }
-    }
-
     /// Writes all profiles. With the keychain, the passwords and SSH secrets go
     /// into the one keychain item (written only when something changed) and
     /// the file gets them empty; if the keychain refuses, they stay in the

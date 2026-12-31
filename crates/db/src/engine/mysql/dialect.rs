@@ -124,17 +124,12 @@ impl Dialect for MyDialect {
             "DROP" if at(1) == "PREPARE" => false,
             "LOCK" | "UNLOCK" => matches!(at(1), "TABLES" | "TABLE"),
             "ANALYZE" | "CHECK" => at(1) == "TABLE" || (matches!(at(1), "NO_WRITE_TO_BINLOG" | "LOCAL") && at(2) == "TABLE"),
-            "FLUSH" | "INSTALL" | "UNINSTALL" | "CLONE" => true,
-            "IMPORT" => at(1) == "TABLE",
-            // MariaDB's BACKUP STAGE and BACKUP LOCK.
-            "BACKUP" => matches!(at(1), "STAGE" | "LOCK" | "UNLOCK"),
+            "FLUSH" | "INSTALL" | "UNINSTALL" => true,
             "START" | "STOP" => matches!(at(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
             "CHANGE" => matches!(at(1), "MASTER" | "REPLICATION"),
             "RESET" => at(1) != "PERSIST",
-            // PURGE BINARY LOGS commits on neither MySQL nor MariaDB.
-            "PURGE" => false,
             "CACHE" | "LOAD" => at(1) == "INDEX",
-            "SET" => at(1) == "PASSWORD" || (at(1) == "DEFAULT" && at(2) == "ROLE"),
+            "SET" => at(1) == "PASSWORD",
             _ => self.classify(stmt) == StatementClass::Ddl,
         }
     }
@@ -372,14 +367,6 @@ pub(crate) fn run_by(stmt: &str) -> Option<&str> {
     }
 }
 
-/// Whether `stmt`, one of MySQL's committing list, commits nothing on
-/// MariaDB: `CHANGE MASTER`, `START SLAVE`, `CACHE INDEX`, `LOAD INDEX`.
-pub(crate) fn commits_nothing_on_mariadb(stmt: &str) -> bool {
-    let w = words(stmt, Engine::MySql);
-    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
-    matches!((at(0), at(1)), ("CHANGE", "MASTER") | ("START", "SLAVE" | "REPLICA") | ("CACHE" | "LOAD", "INDEX"))
-}
-
 /// The verb of a statement that changes the server at once, outside any
 /// transaction and without ending the open one: `SET GLOBAL`, `SET
 /// PERSIST`, `RESET PERSIST`, `KILL`, `SHUTDOWN`, `RESTART`.
@@ -391,8 +378,6 @@ fn at_once_without_commit(stmt: &str) -> Option<&'static str> {
         "SHUTDOWN" => Some("SHUTDOWN"),
         "RESTART" => Some("RESTART"),
         "RESET" if text(1) == "PERSIST" => Some("RESET PERSIST"),
-        // Commits nothing, and no rollback brings the logs back.
-        "PURGE" if matches!(text(1), "BINARY" | "MASTER") => Some("PURGE BINARY LOGS"),
         "SET" => match server_wide_set(&all) {
             Some("PERSIST" | "PERSIST_ONLY") => Some("SET PERSIST"),
             Some("GLOBAL") => Some("SET GLOBAL"),
@@ -440,9 +425,7 @@ fn changes_the_server(stmt: &str) -> bool {
     match text(0) {
         "RESET" => matches!(text(1), "MASTER" | "REPLICA" | "SLAVE" | "BINARY"),
         "START" | "STOP" => matches!(text(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
-        // An account's default roles: no setting of this session, so never
-        // replayed after a reconnect, and a write.
-        "SET" => server_wide_set(&all).is_some() || (text(1) == "DEFAULT" && text(2) == "ROLE"),
+        "SET" => server_wide_set(&all).is_some(),
         _ => false,
     }
 }

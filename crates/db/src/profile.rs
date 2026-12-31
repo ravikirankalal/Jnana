@@ -427,17 +427,6 @@ impl SshTunnel {
         hops
     }
 
-    /// Takes the secrets of the hops `from` also has, and nothing else of it.
-    pub fn take_secrets(&mut self, from: &SshTunnel) {
-        let mut from = from.clone();
-        let theirs: Vec<(String, String)> = from.secrets_mut().into_iter().map(|(hop, secret)| (hop, secret.clone())).collect();
-        for (hop, secret) in self.secrets_mut() {
-            if let Some((_, taken)) = theirs.iter().find(|(key, _)| *key == hop) {
-                secret.clone_from(taken);
-            }
-        }
-    }
-
     /// The secrets of every hop, mutably, with a stable key per hop
     /// (`user@host:port`), for moving them to and from the keychain.
     pub(crate) fn secrets_mut(&mut self) -> Vec<(String, &mut String)> {

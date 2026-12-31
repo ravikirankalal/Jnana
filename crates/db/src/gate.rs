@@ -111,37 +111,15 @@ impl GateState {
 /// open (the client's own copy then: "commits at once on X").
 pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Option<String> {
     let (writes, uncounted) = open?;
-    let what = writes_words(writes, uncounted);
-    if stops_server(verb) {
-        return Some(format!("{verb} stops the server: the open transaction ({what}) is lost."));
-    }
     if leaves_transaction_open(verb) {
-        let unless = if verb == "KILL" { ", unless this kills your own connection" } else { "" };
-        return Some(format!("{verb} {} and can’t be rolled back; the open transaction stays open{unless}.", at_once_words(verb)));
+        return Some(format!("{verb} takes effect at once and can’t be rolled back; the open transaction stays open."));
     }
+    let what = if uncounted {
+        "writes not counted".to_string()
+    } else {
+        format!("{writes} write{}", if writes == 1 { "" } else { "s" })
+    };
     Some(format!("{verb} commits by itself: it would commit the open transaction ({what}) first."))
-}
-
-/// Whether `verb` (of [`takes_effect_at_once`]) commits as it runs. Nothing
-/// of PostgreSQL's does: its `VACUUM` and the like run outside a transaction.
-pub fn commits_when_run(verb: &str, engine: Engine) -> bool {
-    engine != Engine::Postgres && !leaves_transaction_open(verb)
-}
-
-/// The open transaction's writes, in words.
-pub fn writes_words(writes: usize, uncounted: bool) -> String {
-    if uncounted { "writes not counted".to_string() } else { format!("{writes} write{}", if writes == 1 { "" } else { "s" }) }
-}
-
-/// Whether `verb` stops the server, and an open transaction with it.
-pub fn stops_server(verb: &str) -> bool {
-    matches!(verb, "SHUTDOWN" | "RESTART")
-}
-
-/// What is said `verb`, one that leaves the transaction open, does: a
-/// setting kept for a restart may not take effect now.
-pub fn at_once_words(verb: &str) -> &'static str {
-    if verb == "ALTER SYSTEM" || verb.ends_with("PERSIST") { "is saved at once" } else { "takes effect at once" }
 }
 
 // ---------------------------------------------------------------------------
@@ -479,47 +457,23 @@ pub fn evaluate(
     if source == Source::Internal {
         return Verdict::Allow;
     }
-    let adds_begin = mode.confirm_commits && !mode.read_only;
     let mut in_txn = state.txn.is_some();
-    // The open one is still the one that was open before the script.
-    let mut sessions = in_txn;
-    for (i, stmt) in statements.iter().enumerate() {
-        if let Some(mut r) = refusal_for(mode, engine, source, in_txn, stmt, connection_name) {
-            // The script itself opens the one in the way.
-            if !sessions
-                && let RefuseReason::OutsideTransaction { verb } = &r.reason
-            {
-                r.message = format!(
-                    "{verb} can’t run inside a transaction, and the statements before it open one on {connection_name}. Put a COMMIT before it, or run it on its own."
-                );
-            }
+    for stmt in statements {
+        if let Some(r) = refusal_for(mode, engine, source, in_txn, stmt, connection_name) {
             return Verdict::Refuse(r);
         }
-        // Nothing follows the last one to be judged by it: a single
-        // statement is not parsed again for that.
-        if i + 1 < statements.len() {
-            in_txn = fold(in_txn, stmt, engine, adds_begin);
-            sessions = sessions && in_txn && !ends_txn(stmt, engine);
-        }
+        in_txn = fold(in_txn, stmt, engine);
     }
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |r: Reason| {
-        let Some(held) = reasons.iter_mut().find(|x| x.kind() == r.kind()) else {
-            return reasons.push(r);
-        };
-        // One question a kind, of the most serious: a statement that commits
-        // is never hidden behind an earlier one that leaves the transaction
-        // open (SET GLOBAL, KILL), and nor is one that stops the server.
-        if matches!(held, Reason::ImplicitCommit { verb, .. } if leaves_transaction_open(verb) && !stops_server(verb))
-            && matches!(&r, Reason::ImplicitCommit { verb, .. } if !leaves_transaction_open(verb) || stops_server(verb))
-        {
-            *held = r;
+        if !reasons.iter().any(|x| x.kind() == r.kind()) {
+            reasons.push(r);
         }
     };
     // Whether a transaction is open before each statement (folded through
     // the script, as for the refusals).
     let mut open_before = state.txn.is_some();
-    for (i, stmt) in statements.iter().enumerate() {
+    for stmt in statements {
         if source == Source::Typed
             && prefs.confirm_unbounded_writes
             && let Some((verb, table)) = unbounded_write_in(stmt, engine, state.settings)
@@ -531,16 +485,11 @@ pub fn evaluate(
         // that transaction's writes too).
         if (mode.confirm_commits || open_before)
             && matches!(source, Source::Typed | Source::Generated)
-            // Inside a transaction, what PostgreSQL lets run there
-            // ([`refused_in_txn`]) waits for its COMMIT like any write.
-            && !(open_before && safety::outside_transaction_verb(stmt, engine).is_some())
             && let Some(verb) = takes_effect_at_once(stmt, engine)
         {
             add(Reason::ImplicitCommit { verb, engine });
         }
-        if i + 1 < statements.len() {
-            open_before = fold(open_before, stmt, engine, adds_begin);
-        }
+        open_before = fold(open_before, stmt, engine);
         if source == (Source::Explain { analyze: true }) && !plan::is_read_only(stmt, engine) {
             add(Reason::AnalyzeRuns { verb: verb_of(stmt) });
         }
@@ -571,26 +520,6 @@ pub(crate) fn needs_copy_protocol(stmt: &str) -> bool {
     }
     words.first().is_some_and(|w| w == "COPY")
         && words.windows(2).any(|w| matches!((w[0].as_str(), w[1].as_str()), ("FROM", "STDIN") | ("TO", "STDOUT")))
-}
-
-/// Below PostgreSQL 12 `ALTER TYPE … ADD VALUE` is refused inside a
-/// transaction, one the script opens included ([`evaluate`] leaves it to the
-/// server, not knowing its version).
-pub fn refused_below_postgres_12(mode: Mode, state: GateState, source: Source, statements: &[String], connection_name: &str) -> Option<Refusal> {
-    if !matches!(source, Source::Typed | Source::Generated) {
-        return None;
-    }
-    let adds_begin = mode.confirm_commits && !mode.read_only;
-    let mut in_txn = state.txn.is_some();
-    for stmt in statements {
-        if in_txn
-            && let Some(verb) = safety::outside_transaction_verb(stmt, Engine::Postgres).filter(|verb| verb.starts_with("ALTER TYPE"))
-        {
-            return Some(refusal(RefuseReason::OutsideTransaction { verb }, stmt, connection_name));
-        }
-        in_txn = fold(in_txn, stmt, Engine::Postgres, adds_begin);
-    }
-    None
 }
 
 /// The refusal for one statement now, if any (also re-checked by `exec`
@@ -640,7 +569,7 @@ pub fn refusal_for(
     // is ([`guard`]).
     if in_txn
         && matches!(source, Source::Typed | Source::Generated)
-        && let Some(verb) = refused_in_txn(stmt, engine)
+        && let Some(verb) = safety::outside_transaction_verb(stmt, engine)
     {
         return refuse(RefuseReason::OutsideTransaction { verb });
     }
@@ -667,66 +596,16 @@ pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
 /// transaction of its own and commits none: the words say "takes effect at
 /// once", not that it commits.
 pub fn leaves_transaction_open(verb: &str) -> bool {
-    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART" | "PURGE BINARY LOGS" | "ALTER SYSTEM")
-}
-
-/// The open transaction's writes (as [`GateState::open`]) after `stmt`, from
-/// before it: [`evaluate`]'s own fold, for words about a script.
-/// `confirm_commits`: the connection's ([`Mode::confirm_commits`]), with
-/// which Jnana's own BEGIN opens one before a write.
-pub fn open_after(open: Option<(usize, bool)>, stmt: &str, engine: Engine, confirm_commits: bool) -> Option<(usize, bool)> {
-    use crate::session::TxnStep;
-    let step = TxnStep::of(stmt, engine);
-    let (writes, uncounted) = match step {
-        TxnStep::Commits | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => (0, false),
-        _ => open.unwrap_or((0, false)),
-    };
-    // What takes effect at once is no write of the transaction's.
-    let wrote = matches!(step, TxnStep::Opens | TxnStep::None) && safety::is_write(stmt, engine) && engine.dialect().at_once_verb(stmt).is_none();
-    fold(open.is_some(), stmt, engine, confirm_commits).then(|| (writes + usize::from(wrote), uncounted))
-}
-
-/// The open transaction as it will be when the statement the question names
-/// (`verb`, of [`takes_effect_at_once`]) runs.
-pub fn open_when_asked(open: Option<(usize, bool)>, statements: &[String], engine: Engine, confirm_commits: bool, verb: &str) -> Option<(usize, bool)> {
-    let before = statements.iter().take_while(|stmt| takes_effect_at_once(stmt, engine).as_deref() != Some(verb));
-    before.fold(open, |open, stmt| open_after(open, stmt, engine, confirm_commits))
-}
-
-/// The statement's verb where the server refuses it inside a transaction.
-/// `ALTER TYPE … ADD VALUE` is left to the server: from PostgreSQL 12 it
-/// runs there, and the version isn't known here.
-pub fn refused_in_txn(stmt: &str, engine: Engine) -> Option<String> {
-    safety::outside_transaction_verb(stmt, engine).filter(|verb| !verb.starts_with("ALTER TYPE"))
-}
-
-/// Whether `stmt` ends the transaction open before it, though it may open
-/// another.
-pub fn ends_txn(stmt: &str, engine: Engine) -> bool {
-    use crate::session::TxnStep;
-    matches!(TxnStep::of(stmt, engine), TxnStep::Commits | TxnStep::CommitsAndOpens | TxnStep::RollsBack | TxnStep::RollsBackAndOpens)
-        || prepares(stmt, engine)
-}
-
-/// PostgreSQL's `PREPARE TRANSACTION`: the open one is set aside.
-fn prepares(stmt: &str, engine: Engine) -> bool {
-    engine == Engine::Postgres && sql::prepared_as(stmt).is_some()
+    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART")
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
-/// `adds_begin`: Jnana begins one before a write ([`guard`]).
-fn fold(in_txn: bool, stmt: &str, engine: Engine, adds_begin: bool) -> bool {
+fn fold(in_txn: bool, stmt: &str, engine: Engine) -> bool {
     use crate::session::TxnStep;
-    if prepares(stmt, engine) {
-        return false;
-    }
     match TxnStep::of(stmt, engine) {
         TxnStep::Opens | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => true,
         TxnStep::Commits | TxnStep::RollsBack => false,
-        TxnStep::None | TxnStep::Kept => {
-            let mode = Mode { read_only: false, confirm_commits: adds_begin, production: false };
-            in_txn || matches!(guard(mode, engine, stmt, guard_class(stmt, safety::classify(stmt, engine)), false), Guard::Begin)
-        }
+        TxnStep::None | TxnStep::Kept => in_txn,
     }
 }
 
@@ -756,21 +635,6 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
         return Guard::None;
     }
     if safety::outside_transaction_verb(stmt, engine).is_some() {
-        return Guard::None;
-    }
-    // MySQL's SET GLOBAL and PERSIST, KILL and the like: no transaction
-    // holds them, and the server refuses some inside one (read_only, 1192).
-    if engine.dialect().at_once_verb(stmt).is_some() {
-        return Guard::None;
-    }
-    // MySQL, MariaDB: none before a statement of the committing list. It
-    // commits it anyway, and where it commits nothing (UNLOCK TABLES with
-    // none locked, MariaDB's CACHE INDEX) it would be left standing.
-    if engine == Engine::MySql && safety::implicit_commit(stmt, engine) {
-        return Guard::None;
-    }
-    // XA START is the transaction: a BEGIN before it is refused (XAER_OUTSIDE).
-    if engine == Engine::MySql && matches!(sql::leading_keywords(stmt, 2).as_slice(), [xa, verb] if xa == "XA" && (verb == "START" || verb == "BEGIN")) {
         return Guard::None;
     }
     // Neither a BEGIN before it nor a ROLLBACK after it: both empty what it
@@ -1310,40 +1174,6 @@ mod tests {
     }
 
     #[test]
-    fn a_statement_that_takes_effect_at_once_hides_no_later_question() {
-        let asked = |mode, state, script: &[&str]| {
-            let script: Vec<String> = script.iter().map(|s| s.to_string()).collect();
-            match evaluate(mode, MySql, GatePrefs { confirm_unbounded_writes: true }, state, Source::Typed, &script, "local") {
-                Verdict::Confirm(reasons) => reasons,
-                _ => Vec::new(),
-            }
-        };
-        let commit = |reasons: &[Reason]| {
-            reasons.iter().find_map(|r| match r {
-                Reason::ImplicitCommit { verb, .. } => Some(verb.clone()),
-                _ => None,
-            })
-        };
-        let unbounded = |reasons: &[Reason]| reasons.iter().any(|r| matches!(r, Reason::UnboundedWrite { .. }));
-        for first in ["PURGE BINARY LOGS BEFORE NOW()", "SET GLOBAL read_only = 1", "KILL 7"] {
-            // With Confirm commits, or a change open.
-            for (mode, state) in [(CC, GateState::idle(Epoch::FIRST)), (PLAIN, in_txn())] {
-                assert_eq!(commit(&asked(mode, state, &[first, "DROP TABLE x"])).as_deref(), Some("DROP TABLE"), "{first}");
-                assert!(unbounded(&asked(mode, state, &[first, "DELETE FROM t"])), "{first}");
-            }
-            // Neither: no question of commits, the write without WHERE still asked.
-            let idle = GateState::idle(Epoch::FIRST);
-            assert_eq!(commit(&asked(PLAIN, idle, &[first, "DROP TABLE x"])), None, "{first}");
-            assert!(unbounded(&asked(PLAIN, idle, &[first, "DELETE FROM t"])), "{first}");
-        }
-        // The list's own, MariaDB's exceptions too, ask whatever the server.
-        for (mode, state) in [(CC, GateState::idle(Epoch::FIRST)), (PLAIN, in_txn())] {
-            assert!(commit(&asked(mode, state, &["CACHE INDEX t IN default", "DROP TABLE x"])).is_some());
-        }
-        assert!(asked(PLAIN, GateState::idle(Epoch::FIRST), &["CACHE INDEX t IN default", "SELECT 1"]).is_empty());
-    }
-
-    #[test]
     fn guards() {
         assert_eq!(guard_of(PLAIN, Postgres, "UPDATE t SET a = 1"), Guard::None);
         assert_eq!(guard_of(CC, Postgres, "SET search_path TO x"), Guard::None);
@@ -1353,27 +1183,6 @@ mod tests {
         assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
         assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
         assert_eq!(guard_of(CC, Postgres, "VACUUM t"), Guard::None, "can't run in a transaction");
-        assert_eq!(takes_effect_at_once("PURGE BINARY LOGS BEFORE NOW()", MySql).as_deref(), Some("PURGE BINARY LOGS"));
-        assert!(leaves_transaction_open("PURGE BINARY LOGS"), "no \"commits\" in its question");
-        for sql in ["SET GLOBAL read_only = 1", "SET PERSIST max_connections = 200", "KILL 7", "XA START 'x1'", "xa begin 'x1'"] {
-            assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}: no transaction holds it");
-        }
-        // Nor before the committing list, on both servers.
-        for sql in [
-            "UNLOCK TABLES",
-            "LOCK TABLES t WRITE",
-            "CACHE INDEX t IN default",
-            "LOAD INDEX INTO CACHE t",
-            "CHANGE MASTER TO master_host = 'x'",
-            "FLUSH TABLES",
-            "SET PASSWORD = 'x'",
-            "SET DEFAULT ROLE r TO u",
-        ] {
-            assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}");
-        }
-        for sql in ["SET PASSWORD = 'x'", "SET PASSWORD FOR u = 'x'", "SET DEFAULT ROLE r", "SET DEFAULT ROLE r FOR u"] {
-            assert!(safety::implicit_commit(sql, MySql) && takes_effect_at_once(sql, MySql).is_some(), "{sql}: on the list");
-        }
         // What reads the server's diagnostics gets no BEGIN and no ROLLBACK,
         // which would empty them.
         for sql in ["SHOW WARNINGS", "show errors limit 3;", "SHOW COUNT(*) ERRORS", "SELECT @@error_count, @@session.warning_count", "GET DIAGNOSTICS @n = NUMBER"] {
@@ -1606,19 +1415,6 @@ mod tests {
         // PostgreSQL's DDL is transactional: nothing to ask.
         assert_eq!(eval_in(PLAIN, Postgres, in_txn(), Source::Typed, "ALTER TABLE t ADD c int"), Verdict::Allow);
         // The question.
-        for (verb, said) in [
-            ("SHUTDOWN", "SHUTDOWN stops the server: the open transaction (2 writes) is lost."),
-            ("RESTART", "RESTART stops the server: the open transaction (2 writes) is lost."),
-            ("KILL", "KILL takes effect at once and can’t be rolled back; the open transaction stays open, unless this kills your own connection."),
-            ("SET PERSIST", "SET PERSIST is saved at once and can’t be rolled back; the open transaction stays open."),
-            ("ALTER SYSTEM", "ALTER SYSTEM is saved at once and can’t be rolled back; the open transaction stays open."),
-        ] {
-            assert_eq!(implicit_commit_question(verb, Some((2, false))).as_deref(), Some(said));
-        }
-        // What was open is followed through a script.
-        assert_eq!(open_after(Some((1, false)), "COMMIT", Postgres, true), None);
-        assert_eq!(open_after(None, "BEGIN", MySql, true), Some((0, false)));
-        assert_eq!(open_after(Some((2, false)), "UPDATE t SET a = 1", MySql, true), Some((3, false)));
         assert_eq!(
             implicit_commit_question("ALTER TABLE", Some((2, false))).as_deref(),
             Some("ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first.")
@@ -1668,36 +1464,6 @@ mod tests {
         }
         // Opened earlier in the same script.
         assert!(refused(&eval(CC, Postgres, Source::Typed, "BEGIN; VACUUM t")).is_some());
-        // Opened by Jnana's own BEGIN before a write: nothing of it runs.
-        let v = eval(CC, Postgres, Source::Typed, "UPDATE t SET a = 1 WHERE id = 1; VACUUM t");
-        let Verdict::Refuse(r) = v else { panic!("{v:?}") };
-        let new = "VACUUM can’t run inside a transaction, and the statements before it open one on nfs-prod. Put a COMMIT before it, or run it on its own.";
-        assert_eq!(r.message, new);
-        // Chosen by the one open at that statement: the open one is committed
-        // first, so committing it doesn't help.
-        let v = eval_in(CC, Postgres, in_txn(), Source::Typed, "COMMIT; UPDATE t SET a = 1 WHERE id = 1; VACUUM t");
-        let Verdict::Refuse(r) = v else { panic!("{v:?}") };
-        assert_eq!(r.message, new);
-        // PREPARE TRANSACTION leaves none open.
-        assert_eq!(open_after(Some((1, false)), "PREPARE TRANSACTION 'x'", Postgres, true), None);
-        assert!(refused(&eval_in(CC, Postgres, in_txn(), Source::Typed, "PREPARE TRANSACTION 'x'; VACUUM t")).is_none());
-        // ALTER TYPE … ADD VALUE is the server's to refuse: PostgreSQL 12
-        // runs it in a transaction, where it waits for COMMIT.
-        let added = "ALTER TYPE mood ADD VALUE 'ok'";
-        assert_eq!(eval_in(CC, Postgres, in_txn(), Source::Typed, added), Verdict::Allow);
-        // Below PostgreSQL 12 it is refused there, and outside one it isn't.
-        let script = ["UPDATE t SET a = 1".to_string(), added.to_string()];
-        let r = refused_below_postgres_12(CC, idle(), Source::Typed, &script, NAME).expect("refused");
-        assert!(matches!(r.reason, RefuseReason::OutsideTransaction { .. }) && r.statement == added, "{r:?}");
-        assert!(refused_below_postgres_12(CC, idle(), Source::Typed, &script[1..], NAME).is_none());
-        assert_eq!(open_after(Some((1, false)), added, Postgres, true).map(|(writes, _)| writes), Some(2));
-        assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, true), Some((1, false)));
-        assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, false), None);
-        let script = ["UPDATE t SET a = 1".to_string(), "CREATE TABLE u (a int)".to_string()];
-        assert_eq!(open_when_asked(None, &script, Engine::MySql, true, "CREATE TABLE"), Some((1, false)));
-        // Up to the statement the question names, past one asked about less.
-        let script = ["SET GLOBAL read_only = 0".to_string(), "UPDATE t SET a = 1".to_string(), "DROP TABLE x".to_string()];
-        assert_eq!(open_when_asked(None, &script, Engine::MySql, true, "DROP TABLE"), Some((1, false)));
     }
 
     #[test]

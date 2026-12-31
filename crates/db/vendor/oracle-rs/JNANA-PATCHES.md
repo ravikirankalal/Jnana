@@ -443,30 +443,3 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     is `Error::UnboundBind` (was a made-up `ORA-01008`); a sign-in refused
     with no error behind it is `Error::SignInRefused` (was an
     `AuthenticationFailed` that Jnana told as `ORA-01017`).
-56. **One break a call, and a second BREAK answered** (`connection.rs`
-    `BreakHandle::send_break`, `drop_late_break`, `answer_second_break`).
-    Sending the urgent byte and the INTERRUPT marker together had the server
-    break twice; a BREAK after our RESET was skipped, and both sides waited
-    (a stopped DDL behind a dispatcher). Now the urgent byte goes alone where
-    the server takes it, the marker follows after 1 s only if the call is
-    still under way (urgent data is lost through SSH) or, as python-oracledb
-    does, before the leftover of a break is read; a second BREAK gets a second
-    RESET. The timer is armed only for a call in flight, sends nothing once
-    the break was met, and its marker is not sent twice; a second RESET only
-    where a break went out, so an ordinary error reads as before.
-57. **A further RESET followed by silence is answered** (`connection.rs`
-    `answer_further_reset`, `FURTHER_RESET_AFTER`, `ConnectionInner::early`).
-    `ALTER SYSTEM CANCEL SQL` crossing an error makes the server break the
-    call twice and withhold the error until it has a RESET for each; skipping
-    the second left both sides waiting (30 hung sessions in 9,459 rounds, none
-    in 23,910 with this). Answered only after 300 ms with no byte: in the
-    harmless order the error follows within 40 ms and nothing may be sent.
-    Plain and TLS alike: one `read`, which loses nothing when given up, and
-    its byte is handed to the next packet. Not asked of where a break went
-    out, since `CANCEL SQL` sends none. At a dispatcher the server's INTERRUPT
-    marker (3) stays unanswered: the RESET after it is, once.
-58. **A connection that closed is not alive** (`connection.rs` `ping`,
-    `send_simple_function_inner`). A ping whose call was broken off and then
-    closed came back as the driver's own error of code 0, which read as the
-    server's answer. On the simple-function path a first marker that isn't a
-    BREAK, or a close during the reset, counts as done for a logoff only.

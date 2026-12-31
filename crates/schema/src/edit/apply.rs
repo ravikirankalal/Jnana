@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Context, SharedString, Task};
 use jnana_connections::{ConnStatus, ConnectionRegistry};
-use jnana_db::{Environment, PRESS_NOT_COUNTED};
+use jnana_db::Environment;
 use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, Change, Effect, NotStarted, StepState};
 use jnana_ui::system::{CommitGuard, Tone};
 
 use super::grid::{self, Sheet};
-use super::server::{Pressed, Running, StopRun};
+use super::server::Running;
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
 
@@ -31,9 +31,7 @@ pub(super) struct Run {
     pub states: Vec<StepState>,
     pub phase: Phase,
     pub stopping: bool,
-    /// What the last Cancel was answered, when it stopped nothing.
-    pub refused: Option<SharedString>,
-    stop: StopRun,
+    stop: Rc<dyn Fn(&mut App) -> bool>,
     _task: Task<()>,
 }
 
@@ -44,9 +42,6 @@ pub(super) struct Applying {
     pub last: Option<(AlterPlan, ApplyReport)>,
     /// What is said at the bar after a run or instead of one.
     pub said: Option<(Tone, SharedString)>,
-    /// `said` is that the outcome isn't known until the table is read: what
-    /// it says once it has been, if anything.
-    pub once_read: Option<Option<SharedString>>,
     /// What the server said about each statement of the last run.
     pub heard: Vec<(usize, String)>,
     /// What the server made otherwise than asked.
@@ -74,7 +69,7 @@ impl Applying {
     /// The draft moved on.
     pub(super) fn forget(&mut self) {
         self.last = None;
-        (self.said, self.once_read) = (None, None);
+        self.said = None;
         self.heard.clear();
         self.differs.clear();
         self.guard_open = false;
@@ -287,7 +282,7 @@ impl EditSchemaTab {
             }
         });
         let states = vec![StepState::NotRun; plan.steps.len()];
-        self.applying.run = Some(Run { plan, states, phase: Phase::Queued, stopping: false, refused: None, stop, _task: task });
+        self.applying.run = Some(Run { plan, states, phase: Phase::Queued, stopping: false, stop, _task: task });
         cx.notify();
     }
 
@@ -316,39 +311,13 @@ impl EditSchemaTab {
             return cx.notify();
         }
         let Some(run) = &mut self.applying.run else { return };
-        // A press after an explanation changes nothing until it is known to
-        // have counted.
-        if run.refused.is_none() {
-            run.stopping = true;
-        }
+        run.stopping = true;
         let stop = run.stop.clone();
-        let Some(answer) = stop(cx) else {
+        if !stop(cx) {
             // Nothing was sent yet: there is no answer to wait for.
             let steps = vec![StepState::NotRun; run.plan.steps.len()];
             self.finish(ApplyReport { outcome: ApplyOutcome::NotStarted(NotStarted::Stopped), steps, left_over: None }, cx);
-            return cx.notify();
-        };
-        // A Cancel that stopped nothing says so, never "Stopping…" for good.
-        cx.spawn(async move |this, cx| {
-            let pressed = answer.await;
-            _ = this.update(cx, |this, cx| {
-                let Some(run) = &mut this.applying.run else { return };
-                match pressed {
-                    Pressed::Ignored => return,
-                    Pressed::Stopping => (run.stopping, run.refused) = (true, None),
-                    Pressed::Said(words) => {
-                        // A press that didn't count is added to the cost told.
-                        let words = match &run.refused {
-                            Some(cost) if words.starts_with(PRESS_NOT_COUNTED) && !cost.contains(PRESS_NOT_COUNTED) => format!("{cost} {words}"),
-                            _ => words,
-                        };
-                        (run.stopping, run.refused) = (false, Some(words.into()));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        }
         cx.notify();
     }
 
@@ -432,24 +401,6 @@ impl EditSchemaTab {
             self.unfinished = true;
         }
         self.applying.said = Some((said.0, said.1.into()));
-        // Once the table has been read, "not known until it is read" goes;
-        // a statement the server may still be running stays said.
-        self.applying.once_read = match &report.outcome {
-            ApplyOutcome::Unknown { message } => Some(message.contains("may still run").then(|| {
-                format!("{} was read again. The statement may still run on the server: check before you apply again.", self.title()).into()
-            })),
-            _ => None,
-        };
-        // A rename that may have taken effect: where the old name can't be
-        // read, the new one is looked for, or Apply stays off for good.
-        let renames = plan.steps.iter().flat_map(|step| &step.changes).any(|change| matches!(change, Change::RenameTable { .. }));
-        match &report.outcome {
-            ApplyOutcome::Unknown { .. } if renames && *self.name != *plan.table => self.reading.renamed_to = Some(plan.table.clone()),
-            ApplyOutcome::Applied => self.reading.renamed_to = None,
-            // This run didn't get to read the table either.
-            ApplyOutcome::NotStarted(NotStarted::Unread(_)) if self.reading.renamed_to.is_some() => read_again = true,
-            _ => {}
-        }
         if report.outcome != ApplyOutcome::Applied {
             cx.emit(EditSchemaEvent::ShowRuns);
         }

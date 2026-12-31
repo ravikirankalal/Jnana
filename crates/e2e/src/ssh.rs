@@ -427,8 +427,8 @@ fn restored_tabs(case: &mut Case) -> Step {
     let tabs = case.query_tabs()?;
     expect(tabs.len() >= 6, "the six tabs back", tabs.len())?;
     // All six ask for a session at once.
-    // Held, so that runs can wait on a connect still under way; one that
-    // ended before them leaves the refusal in place for them too.
+    // Held, so that all six wait on the same connect: a run after a refusal
+    // is the person's own press and asks the server again.
     case.server.freeze(true);
     for tab in tabs.iter().take(6) {
         case.call("run", json!({ "query": tab, "wait_ms": 1 }))?;

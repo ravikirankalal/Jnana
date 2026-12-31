@@ -79,9 +79,9 @@ impl TxnStep {
             crate::sql::TxnEffect::Opens => TxnStep::Opens,
             crate::sql::TxnEffect::None => TxnStep::None,
             crate::sql::TxnEffect::Closes => match crate::sql::first_keyword(stmt).as_str() {
-                "ROLLBACK" | "ABORT" if chains && chained() => TxnStep::RollsBackAndOpens,
+                "ROLLBACK" if chains && chained() => TxnStep::RollsBackAndOpens,
                 "ROLLBACK" | "ABORT" => TxnStep::RollsBack,
-                "COMMIT" | "END" if chains && chained() => TxnStep::CommitsAndOpens,
+                "COMMIT" if chains && chained() => TxnStep::CommitsAndOpens,
                 _ => TxnStep::Commits,
             },
         }

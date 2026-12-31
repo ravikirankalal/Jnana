@@ -88,7 +88,6 @@ pub(in crate::agents) fn record_unrun_write(args: &Value, tab: &Entity<TerminalT
     let outcome = match reply["status"].as_str() {
         Some("declined") => Some("declined"),
         Some("no_answer") => Some("not run: no answer"),
-        Some("refused") => Some("not run: a transaction is open"),
         _ => None,
     };
     let Some(outcome) = outcome else { return reply };

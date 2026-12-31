@@ -21,9 +21,6 @@ impl EditSchemaTab {
             self.open_find(window, cx);
             return cx.stop_propagation();
         }
-        if self.esc_cancels(event, cx) {
-            return;
-        }
         // The find field's own typing.
         if !self.focus.is_focused(window) {
             return;
@@ -75,19 +72,6 @@ impl EditSchemaTab {
         }
         cx.stop_propagation();
         cx.notify();
-    }
-
-    /// Esc while a change runs (or waits for its session): the Cancel
-    /// button. Held down it is one press.
-    pub(super) fn esc_cancels(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() || !self.is_applying() {
-            return false;
-        }
-        cx.stop_propagation();
-        if !event.is_held {
-            self.stop(cx);
-        }
-        true
     }
 
     /// Up and down, from one sheet into the next.

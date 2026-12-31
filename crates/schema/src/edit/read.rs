@@ -11,7 +11,6 @@ use gpui_kit::{Context, SharedString, Task};
 use jnana_connections::{ForeignKeys, Known};
 use jnana_db::{ForeignKey, MetaError};
 use jnana_db::alter::{Draft, KeyTarget, Offer, RebaseNote, TableSchema};
-use jnana_ui::system::Tone;
 
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
@@ -21,10 +20,6 @@ pub(super) struct Reading {
     task: Option<Task<()>>,
     targets_task: Option<Task<()>>,
     name_task: Option<Task<()>>,
-    renamed_task: Option<Task<()>>,
-    /// The name a run whose outcome isn't known gave the table: looked for
-    /// where the old name is gone.
-    pub renamed_to: Option<String>,
     /// Why the last read failed, in the server's words.
     pub error: Option<SharedString>,
     /// The draft has been put on an answer of this session.
@@ -60,10 +55,7 @@ impl EditSchemaTab {
                 match answer {
                     Ok(now) => this.took((*now).clone(), cx),
                     Err(MetaError::Superseded) => {}
-                    Err(MetaError::Failed(why)) => {
-                        this.reading.error = Some(why.into());
-                        this.look_for_the_renamed(cx);
-                    }
+                    Err(MetaError::Failed(why)) => this.reading.error = Some(why.into()),
                 }
                 cx.notify();
             });
@@ -134,9 +126,6 @@ impl EditSchemaTab {
         if !self.is_new_table() {
             self.unfinished = false;
         }
-        if let Some(after) = self.applying.once_read.take() {
-            self.applying.said = after.map(|words| (Tone::Warning, words));
-        }
         cx.emit(EditSchemaEvent::DraftChanged);
         self.run_waiting(changed, cx);
     }
@@ -158,28 +147,6 @@ impl EditSchemaTab {
                     this.taken = taken.then_some(name);
                     cx.notify();
                 }
-            });
-        }));
-    }
-
-    /// The table couldn't be read after a rename that may have taken effect:
-    /// where the old name is gone and the new one is there, the tab is that
-    /// table's.
-    fn look_for_the_renamed(&mut self, cx: &mut Context<Self>) {
-        let Some(new) = self.reading.renamed_to.clone() else { return };
-        let old = self.name.clone();
-        let asked = self.server.name_taken(self.connection, &self.schema, &old, cx).zip(self.server.name_taken(self.connection, &self.schema, &new, cx));
-        let Some((old_taken, new_taken)) = asked else { return };
-        self.reading.renamed_task = Some(cx.spawn(async move |this, cx| {
-            // Unanswered, the next read that fails asks again.
-            if !matches!((old_taken.await, new_taken.await), (Ok(false), Ok(true))) {
-                return;
-            }
-            _ = this.update(cx, |this, cx| {
-                this.reading.renamed_to = None;
-                this.name = new.into();
-                this.read(cx);
-                cx.emit(EditSchemaEvent::TableChanged { was: old });
             });
         }));
     }

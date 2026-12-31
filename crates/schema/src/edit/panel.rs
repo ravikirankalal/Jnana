@@ -18,12 +18,8 @@ impl RunsPanel {
         Self { tab: tab.downgrade(), _subscription: cx.observe(tab, |_, _, cx| cx.notify()) }
     }
 
-    /// ⌘↵ and Esc with the keyboard in the panel mean the same as in the
-    /// table.
+    /// ⌘↵ with the keyboard in the panel means the same as in the table.
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tab.update(cx, |tab, cx| tab.esc_cancels(event, cx)).unwrap_or(false) {
-            return;
-        }
         let stroke = &event.keystroke;
         if stroke.key == "enter" && stroke.modifiers.secondary(cx) && !event.is_held {
             cx.stop_propagation();

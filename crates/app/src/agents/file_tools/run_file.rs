@@ -545,20 +545,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         out["transaction"] = file_transaction(txn, id);
         // A statement that commits by itself (DDL) left nothing open.
         let implicit = out["statements"].as_array().is_some_and(|ss| {
-            ss.iter().any(|s| {
-                s["status"] == "done"
-                    && s["sql"].as_str().is_some_and(|q| matches!(jnana_db::irreversible(q, engine), Some(jnana_db::Irreversible::Commits(_))))
-            })
+            ss.iter().any(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| jnana_db::commits_implicitly(q, engine)))
         });
         crate::agents::tools::say_committed(&mut out, implicit);
-        let ran: Vec<String> = out["statements"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["status"] == "done")
-            .filter_map(|s| s["sql"].as_str().map(str::to_string))
-            .collect();
-        crate::agents::tools::say_at_once(&mut out, engine, ran.iter().map(String::as_str));
         // A ROLLBACK that ran says what it undid, not its "0 rows".
         if let Some((writes, rows)) = open_before
             && let Some(ss) = out["statements"].as_array_mut()
