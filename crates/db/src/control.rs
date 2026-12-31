@@ -373,19 +373,19 @@ impl BlockedBy {
 /// in two).
 const SHOWN_AT_LEAST: usize = 96;
 
-/// How far apart the two ages of one statement may be: the way there, and the
-/// look itself.
-const SAME_AGE_WITHIN: Duration = Duration::from_secs(2);
+/// How much longer the server may have had a statement than Jnana has had it
+/// sent. Shorter is any time: it may have been late there.
+const OLDER_BY_AT_MOST: Duration = Duration::from_secs(2);
 
 /// Whether the statement PostgreSQL shows for a session is the one `sent` on
 /// it `age` ago: the same text (or its beginning, where the server cut it),
-/// running as long. Behind a pooler the session's pid may serve somebody
-/// else by now, also with the same SELECT.
+/// running no longer than that. Behind a pooler the session's pid may serve
+/// somebody else by now, also with the same SELECT.
 pub fn shows_statement(shown: &str, shown_age: Duration, sent: &str, age: Duration) -> bool {
     let trimmed = |s: &str| s.trim().trim_end_matches(';').trim_end().to_string();
     let (shown, sent) = (trimmed(shown), trimmed(sent));
     let same_text = !shown.is_empty() && (shown == sent || shown.len() >= SHOWN_AT_LEAST && sent.starts_with(&shown));
-    same_text && shown_age.abs_diff(age) <= SAME_AGE_WITHIN
+    same_text && shown_age <= age + OLDER_BY_AT_MOST
 }
 
 /// How long the look right before a Stop may take, lane and query together:
@@ -857,10 +857,10 @@ mod tests {
         let long = format!("UPDATE orders SET note = '{}' WHERE id = 1", "x".repeat(2000));
         assert!(same(&long[..1023], &long), "cut by the server");
         assert!(!same(&long, &long[..1023]));
-        // The same words by somebody who started them at another time.
+        // The same words by somebody who started them before ours went.
         assert!(shows_statement(ours, age + Duration::from_secs(2), ours, age));
-        assert!(!shows_statement(ours, Duration::from_secs(1), ours, age), "started after ours");
         assert!(!shows_statement(ours, Duration::from_secs(90), ours, age), "started long before");
+        assert!(shows_statement(ours, Duration::from_secs(1), ours, age), "ours was late there");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::*;
 const CANCEL_AGAIN_EVERY: Duration = Duration::from_secs(1);
 const CANCEL_AGAIN_TIMES: u32 = 5;
 /// Said beside a statement that outlived every one of them.
-const STILL_RUNNING: &str = "Jnana asked the server to stop this statement, and it is still running.";
+const STILL_RUNNING: &str = "The cancel was sent, and the statement is still running.";
 
 /// How long the upkeep waits for a ping while it holds the run lock.
 const PING_HAND_OVER: Duration = Duration::from_secs(1);
@@ -218,13 +218,13 @@ impl UserSession {
         });
     }
 
-    /// The cancel once more, under the same guard as the first. On
+    /// One of Jnana's own tries, under the same guard as the first cancel. On
     /// PostgreSQL only where the server shows this session's statement under
-    /// the pid read at connect: behind a pooler in transaction mode that pid
-    /// may serve somebody else by now. `false`: it doesn't, and nothing was
-    /// sent. MySQL's KILL goes by the server's own ids, and its process list
-    /// shows the innermost statement, often not the one sent: no look.
-    pub(crate) async fn cancel_again(&self, run: session::RunId) -> Result<bool, CancelError> {
+    /// the pid read at connect (behind a pooler in transaction mode that pid
+    /// may serve somebody else by now), else the try is skipped. MySQL's KILL
+    /// goes by the server's own ids, and its process list shows the innermost
+    /// statement, often not the one sent: no look.
+    async fn cancel_again(&self, run: session::RunId) -> Result<(), CancelError> {
         let still = || self.actor.is_running(run) && *self.answered_run.lock() != Some(run);
         if !still() {
             return Err(CancelError::NotRunning);
@@ -236,11 +236,11 @@ impl UserSession {
                 None => None,
             };
             if !shown.is_some_and(|(ran, text)| crate::shows_statement(&text, ran, &sent, at.elapsed())) {
-                return Ok(false);
+                return Ok(());
             }
         }
         let target = self.address.read().clone();
-        self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await.map(|()| true)
+        self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await
     }
 
     /// Has `run`'s fetch loop, where it has one (Oracle: PostgreSQL's and

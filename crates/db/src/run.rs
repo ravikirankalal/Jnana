@@ -845,7 +845,7 @@ impl RunCancel {
         {
             let told = self.shared.state.lock().told_cannot == Some(run);
             let (Some(press), true) = (press, told) else {
-                return self.stop_keeping_change(&session, run, by, press).await;
+                return self.stop_keeping_change(&session, run, by, press.is_some_and(Press::repeats)).await;
             };
             self.shared.second_press(run, press).await?;
         }
@@ -870,7 +870,7 @@ impl RunCancel {
             if let Some(run) = running
                 && session.engine() != crate::Engine::Oracle
             {
-                return self.send_again(&session, run, by, press).await;
+                return self.send_again(&session, run, person, press.is_some_and(Press::repeats)).await;
             }
             let (Some(press), Some(run)) = (press, running) else { return Ok(()) };
             // Its words come once the break has had its time.
@@ -918,19 +918,14 @@ impl RunCancel {
 impl RunCancel {
     /// A further Stop of a statement still running: the cancel goes again.
     /// A key held down or a double click is no further Stop. An agent is not
-    /// told `Ok` while nothing has stopped. Where the server doesn't show the
-    /// statement as this session's, nothing can be sent: the person is told
-    /// as for a cancel that didn't arrive, and the Stop after that closes
-    /// the connection.
-    async fn send_again(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>, press: Option<Press>) -> Result<(), CancelError> {
-        let person = !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana));
-        if press.is_some_and(Press::repeats) {
+    /// told `Ok` while nothing has stopped.
+    async fn send_again(&self, session: &Arc<UserSession>, run: RunId, person: bool, repeats: bool) -> Result<(), CancelError> {
+        if repeats {
             return Ok(());
         }
-        match session.cancel_again(run).await {
-            Ok(true) if !person => {}
-            Ok(true) | Err(CancelError::NotRunning) => return Ok(()),
-            Ok(false) => return self.not_ours(session, run, by, press).await,
+        match session.cancel_running(run).await {
+            Ok(()) if !person => {}
+            Ok(()) | Err(CancelError::NotRunning) => return Ok(()),
             Err(e) => return Err(e),
         }
         tokio::select! {
@@ -941,42 +936,16 @@ impl RunCancel {
         }
     }
 
-    /// [`Self::send_again`] where the cancel can't be addressed.
-    async fn not_ours(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>, press: Option<Press>) -> Result<(), CancelError> {
-        let (Some(press), true) = (press, !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana))) else {
-            return Err(CancelError::PersonOnly(session.only_closing_stops()));
-        };
-        let told = {
-            let mut s = self.shared.state.lock();
-            let told = s.told_cannot == Some(run);
-            if !told {
-                s.told_cannot = Some(run);
-                s.told_at = Some((run, std::time::Instant::now()));
-            }
-            told
-        };
-        if !told {
-            return Err(CancelError::Unreached { costs: session.closing_costs() });
-        }
-        // With a change open the caller has counted this press already.
-        if !session.change_was_open() {
-            self.shared.second_press(run, press).await?;
-        }
-        self.shared.state.lock().ended_by = by;
-        self.shared.stop_by(run, std::time::Instant::now());
-        Ok(())
-    }
-
     /// The first Stop of a statement with a change open: the cancel is sent,
     /// and nothing is given up however it goes. One that didn't arrive is
     /// told with what stopping again would cost (only the person may).
-    async fn stop_keeping_change(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>, press: Option<Press>) -> Result<(), CancelError> {
+    async fn stop_keeping_change(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>, repeats: bool) -> Result<(), CancelError> {
         let person = !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana));
         let asked = {
             let mut s = self.shared.state.lock();
             // Asked before and unanswered: only Oracle's break, which says
             // nothing of whether it arrived.
-            let again = s.cancel(true, by.clone()).is_none();
+            let again = s.cancel(true, by).is_none();
             // A cancel the server took may take long to be answered: only
             // past the bound is it unanswered.
             let now = std::time::Instant::now();
@@ -986,7 +955,7 @@ impl RunCancel {
             // The request is on its way, or was taken before the statement
             // got there.
             Some(false) if session.engine() == crate::Engine::Oracle => return Ok(()),
-            Some(false) => return self.send_again(session, run, by, press).await,
+            Some(false) => return self.send_again(session, run, person, repeats).await,
             Some(true) => {}
             None => {
                 let on = session.clone();

@@ -1275,7 +1275,10 @@ impl UserSession {
                 gone_meanwhile.store(true, Ordering::SeqCst);
                 return None;
             }
-            let _ = went.set(Instant::now());
+            let now = Instant::now();
+            let _ = went.set(now);
+            // What a resent cancel compares the server's age with.
+            self.last_sent.lock().2 = now;
             Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await)
         };
         let exec = match &stop {
