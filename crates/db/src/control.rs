@@ -484,7 +484,7 @@ pub(crate) struct LaneTarget {
 /// The control lane of one connection.
 pub(crate) struct ControlLane {
     engine: Engine,
-    conn: tokio::sync::Mutex<Option<ControlConn>>,
+    conn: std::sync::Arc<tokio::sync::Mutex<Option<ControlConn>>>,
     /// Held while the lane's session is opened anew: once, however many
     /// wait for it.
     opening: tokio::sync::Mutex<()>,
@@ -511,7 +511,7 @@ impl ControlLane {
     pub(crate) fn new(engine: Engine) -> Self {
         Self {
             engine,
-            conn: tokio::sync::Mutex::new(None),
+            conn: Default::default(),
             opening: Default::default(),
             closed: Default::default(),
             round: Default::default(),
@@ -857,13 +857,17 @@ impl ControlLane {
     }
 
     /// Drops the session of a transport that has been replaced (a tunnel built
-    /// anew): it would only be found dead by the next Stop. Closed behind.
-    pub(crate) async fn drop_session(&self) {
-        if let Some(c) = self.conn.lock().await.take() {
-            crate::runtime().spawn(async move {
+    /// anew): it would only be found dead by the next Stop. In the background,
+    /// so the reconnect doesn't wait behind a request on the dead tunnel.
+    pub(crate) fn drop_session(&self) {
+        let conn = self.conn.clone();
+        // Takes the old one only: the lock is first come, first served, and this asks before a new sign-in ends.
+        crate::runtime().spawn(async move {
+            let old = conn.lock().await.take();
+            if let Some(c) = old {
                 let _ = tokio::time::timeout(Duration::from_secs(2), c.close()).await;
-            });
-        }
+            }
+        });
     }
 
     pub(crate) async fn close(&self) {

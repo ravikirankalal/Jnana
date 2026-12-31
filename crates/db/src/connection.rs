@@ -316,7 +316,7 @@ impl Shared {
         if let Some(tunnel) = old.tunnel {
             tunnel.retire();
             // The control session went through it.
-            self.control.drop_session().await;
+            self.control.drop_session();
         }
         Ok(())
     }
