@@ -379,7 +379,7 @@ fn drop_answered(cx: &mut App) {
         let folders: Vec<PathBuf> = jnana_scripts::Scripts::try_global(cx)
             .map(|s| {
                 let s = s.read(cx);
-                let listed = s.folders(now).into_iter().map(|f| f.path);
+                let listed = s.folders(now).into_iter().map(|f| f.path().to_path_buf());
                 [s.jnana_folder(id, cx), s.jnana_folder(now, cx)].into_iter().chain(listed).collect()
             })
             .unwrap_or_default();
