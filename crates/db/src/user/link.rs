@@ -218,22 +218,26 @@ impl UserSession {
         });
     }
 
-    /// The cancel once more, under the same guard as the first and only
-    /// where the server shows this session's statement under the id read at
-    /// connect: behind a pooler in transaction mode that id may serve
-    /// somebody else by now. `false`: it doesn't, and nothing was sent.
+    /// The cancel once more, under the same guard as the first. On
+    /// PostgreSQL only where the server shows this session's statement under
+    /// the pid read at connect: behind a pooler in transaction mode that pid
+    /// may serve somebody else by now. `false`: it doesn't, and nothing was
+    /// sent. MySQL's KILL goes by the server's own ids, and its process list
+    /// shows the innermost statement, often not the one sent: no look.
     pub(crate) async fn cancel_again(&self, run: session::RunId) -> Result<bool, CancelError> {
         let still = || self.actor.is_running(run) && *self.answered_run.lock() != Some(run);
         if !still() {
             return Err(CancelError::NotRunning);
         }
-        let sent = self.last_sent.lock().0.clone();
-        let shown = match self.server_session_id() {
-            Some(id) => self.shared.control.running_statement(id).await,
-            None => None,
-        };
-        if !shown.is_some_and(|shown| crate::shows_statement(&shown, &sent)) {
-            return Ok(false);
+        if self.engine() == Engine::Postgres {
+            let (sent, _, at) = self.last_sent.lock().clone();
+            let shown = match self.server_session_id() {
+                Some(pid) => self.shared.control.running_statement(pid).await,
+                None => None,
+            };
+            if !shown.is_some_and(|(ran, text)| crate::shows_statement(&text, ran, &sent, at.elapsed())) {
+                return Ok(false);
+            }
         }
         let target = self.address.read().clone();
         self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await.map(|()| true)

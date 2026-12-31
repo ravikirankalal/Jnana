@@ -182,9 +182,9 @@ pub struct UserSession {
     commit_note: parking_lot::Mutex<Option<String>>,
     /// The statement last sent is one that can change data.
     writing: AtomicBool,
-    /// The statement running now and whether a change was open before it:
-    /// what [`Self::commits_itself`] reads, only where a Stop asks.
-    last_sent: parking_lot::Mutex<(Arc<str>, bool)>,
+    /// The statement running now, whether a change was open before it and
+    /// when it went: read only where a Stop asks.
+    last_sent: parking_lot::Mutex<(Arc<str>, bool, Instant)>,
     /// The run whose cancel is being sent again.
     resending: parking_lot::Mutex<Option<session::RunId>>,
     /// MySQL: autocommit is off on the session as Jnana set it up for
@@ -351,7 +351,7 @@ impl UserSession {
             autocommit_on: parking_lot::Mutex::new(None),
             commit_note: parking_lot::Mutex::new(None),
             writing: AtomicBool::new(false),
-            last_sent: parking_lot::Mutex::new(("".into(), false)),
+            last_sent: parking_lot::Mutex::new(("".into(), false, Instant::now())),
             resending: Default::default(),
             confirm_applied: AtomicBool::new(shared_confirm_off),
             manual_commit: AtomicBool::new(false),
@@ -469,7 +469,7 @@ impl UserSession {
     /// nothing, nor what PostgreSQL runs inside the open transaction. Worked
     /// out when asked, never on a statement's own way.
     fn commits_itself(&self) -> bool {
-        let (stmt, in_txn) = self.last_sent.lock().clone();
+        let (stmt, in_txn, _) = self.last_sent.lock().clone();
         let engine = self.engine();
         crate::commits_implicitly(&stmt, engine)
             && !(engine == Engine::MySql && crate::commits_nothing_on(&stmt, &self.server_info().version))
@@ -1186,7 +1186,7 @@ impl UserSession {
         };
         self.writing.store(class != StatementClass::Read, Ordering::Relaxed);
         self.open_before.store(in_txn.is_some(), Ordering::Relaxed);
-        *self.last_sent.lock() = (stmt.into(), in_txn.is_some());
+        *self.last_sent.lock() = (stmt.into(), in_txn.is_some(), Instant::now());
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
         let closing_guard = closes_guard(purpose, stmt);

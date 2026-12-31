@@ -1224,14 +1224,14 @@ impl ConnectionRegistry {
                             && let Some(store) = cx.update(|cx| ProfileStore::global(cx).read(cx).secrets_reader())
                         {
                             let mut fresh = profile.clone();
-                            profile = cx
+                            let fresh = cx
                                 .background_executor()
                                 .spawn(async move {
                                     store.read_secrets_again(&mut fresh);
                                     fresh
                                 })
                                 .await;
-                            cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.take_secrets(&profile, cx)));
+                            cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.take_secrets(&mut profile, &fresh, cx)));
                         }
                         jnana_db::send_again(&profile);
                     }

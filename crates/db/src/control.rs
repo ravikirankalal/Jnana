@@ -373,13 +373,19 @@ impl BlockedBy {
 /// in two).
 const SHOWN_AT_LEAST: usize = 96;
 
-/// Whether the statement a server shows for a session is the one `sent` on
-/// it: the same text, or its beginning where the server cut it. Behind a
-/// pooler the session's id may serve somebody else by now.
-pub fn shows_statement(shown: &str, sent: &str) -> bool {
+/// How far apart the two ages of one statement may be: the way there, and the
+/// look itself.
+const SAME_AGE_WITHIN: Duration = Duration::from_secs(2);
+
+/// Whether the statement PostgreSQL shows for a session is the one `sent` on
+/// it `age` ago: the same text (or its beginning, where the server cut it),
+/// running as long. Behind a pooler the session's pid may serve somebody
+/// else by now, also with the same SELECT.
+pub fn shows_statement(shown: &str, shown_age: Duration, sent: &str, age: Duration) -> bool {
     let trimmed = |s: &str| s.trim().trim_end_matches(';').trim_end().to_string();
     let (shown, sent) = (trimmed(shown), trimmed(sent));
-    !shown.is_empty() && (shown == sent || shown.len() >= SHOWN_AT_LEAST && sent.starts_with(&shown))
+    let same_text = !shown.is_empty() && (shown == sent || shown.len() >= SHOWN_AT_LEAST && sent.starts_with(&shown));
+    same_text && shown_age.abs_diff(age) <= SAME_AGE_WITHIN
 }
 
 /// How long the look right before a Stop may take, lane and query together:
@@ -726,19 +732,23 @@ impl ControlLane {
         }
     }
 
-    /// PostgreSQL, MySQL: the text the server shows running under `id`;
-    /// `None` where it shows none or doesn't answer in [`LOOK_BEFORE_STOP`].
-    pub(crate) async fn running_statement(&self, id: i64) -> Option<String> {
-        let sql = match self.engine {
-            Engine::Postgres => format!("SELECT query FROM pg_stat_activity WHERE pid = {id} AND state = 'active'"),
-            Engine::MySql => format!("SELECT INFO FROM information_schema.PROCESSLIST WHERE ID = {id}"),
-            Engine::Oracle => return None,
-        };
+    /// PostgreSQL: how long the statement the server shows running under
+    /// `pid` has run, and its text; `None` where it shows none or doesn't
+    /// answer in [`LOOK_BEFORE_STOP`].
+    pub(crate) async fn running_statement(&self, pid: i64) -> Option<(Duration, String)> {
+        let sql = format!(
+            "SELECT (extract(epoch FROM now() - query_start) * 1000)::bigint::text || ' ' || query \
+             FROM pg_stat_activity WHERE pid = {pid} AND state = 'active'"
+        );
         let by = tokio::time::Instant::now() + LOOK_BEFORE_STOP;
         let mut conn = tokio::time::timeout_at(by, self.conn.lock()).await.ok()?;
         let c = conn.as_mut()?;
         match tokio::time::timeout_at(by, c.texts(&sql)).await {
-            Ok(rows) => rows.ok()?.into_iter().next().flatten(),
+            Ok(rows) => {
+                let row = rows.ok()?.into_iter().next().flatten()?;
+                let (age, text) = row.split_once(' ')?;
+                Some((Duration::from_millis(age.parse::<i64>().ok()?.max(0) as u64), text.to_string()))
+            }
             Err(_) => {
                 conn.take();
                 None
@@ -838,13 +848,19 @@ mod tests {
     #[test]
     fn only_the_statement_that_was_sent_is_recognised() {
         let ours = "SELECT pg_sleep(60);";
-        assert!(shows_statement("SELECT pg_sleep(60)", ours));
-        assert!(!shows_statement("SELECT pg_sleep(61)", ours), "somebody else's");
-        assert!(!shows_statement("SELECT", ours), "a short beginning could be anyone's");
-        assert!(!shows_statement("", ours));
+        let age = Duration::from_secs(10);
+        let same = |shown: &str, sent: &str| shows_statement(shown, age, sent, age);
+        assert!(same("SELECT pg_sleep(60)", ours));
+        assert!(!same("SELECT pg_sleep(61)", ours), "somebody else's");
+        assert!(!same("SELECT", ours), "a short beginning could be anyone's");
+        assert!(!same("", ours));
         let long = format!("UPDATE orders SET note = '{}' WHERE id = 1", "x".repeat(2000));
-        assert!(shows_statement(&long[..1023], &long), "cut by the server");
-        assert!(!shows_statement(&long, &long[..1023]));
+        assert!(same(&long[..1023], &long), "cut by the server");
+        assert!(!same(&long, &long[..1023]));
+        // The same words by somebody who started them at another time.
+        assert!(shows_statement(ours, age + Duration::from_secs(2), ours, age));
+        assert!(!shows_statement(ours, Duration::from_secs(1), ours, age), "started after ours");
+        assert!(!shows_statement(ours, Duration::from_secs(90), ours, age), "started long before");
     }
 
     #[test]

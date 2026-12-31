@@ -385,10 +385,17 @@ pub mod vault {
         /// read that fails or can't be parsed leaves what is held.
         pub fn read_again(&self) {
             self.load();
-            let mut state = self.state.lock();
-            let State::Loaded { secrets, .. } = &mut *state else { return };
-            if let Ok(Some(json)) = self.store.get(VAULT_ACCOUNT)
-                && let Ok(contents) = serde_json::from_str::<Contents>(&json)
+            let before = match &*self.state.lock() {
+                State::Loaded { secrets, .. } => secrets.clone(),
+                _ => return,
+            };
+            // Read with nothing held: the keychain may be asking the person,
+            // and other reads of the cache don't wait for that.
+            let Ok(Some(json)) = self.store.get(VAULT_ACCOUNT) else { return };
+            let Ok(contents) = serde_json::from_str::<Contents>(&json) else { return };
+            // Not over a save made meanwhile.
+            if let State::Loaded { secrets, .. } = &mut *self.state.lock()
+                && *secrets == before
             {
                 *secrets = contents.secrets;
             }
