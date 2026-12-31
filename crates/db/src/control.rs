@@ -33,6 +33,8 @@ pub fn oracle_break_trusted() -> bool {
 /// How long one control-lane exchange (a cancel, a ping) may take before
 /// the lane's session is given up.
 const LANE_IO: Duration = Duration::from_secs(5);
+/// Why a lane opens nothing more ([`ControlLane::close`]).
+const CLOSED: &str = "The connection was disconnected.";
 
 /// How a connection stops a running statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -486,6 +488,11 @@ pub(crate) struct ControlLane {
     /// Held while the lane's session is opened anew: once, however many
     /// wait for it.
     opening: tokio::sync::Mutex<()>,
+    /// The connection was disconnected: no session is opened or kept from
+    /// here. (Connecting again makes a lane of its own.)
+    closed: std::sync::atomic::AtomicBool,
+    /// Counts the reconnects that asked for the lane to be opened again.
+    round: std::sync::atomic::AtomicU64,
     path: parking_lot::RwLock<CancelPath>,
     /// The lane's server session id, for its Activity lines ("Cancel").
     pid: crate::PidCell,
@@ -506,6 +513,8 @@ impl ControlLane {
             engine,
             conn: tokio::sync::Mutex::new(None),
             opening: Default::default(),
+            closed: Default::default(),
+            round: Default::default(),
             path: parking_lot::RwLock::new(CancelPath::Unavailable(CancelUnavailable::LaneFailed {
                 message: "not opened".into(),
             })),
@@ -526,8 +535,19 @@ impl ControlLane {
         match opened {
             Ok(mut c) => {
                 *self.pid.write() = tokio::time::timeout(LANE_IO, c.session_id()).await.ok().flatten();
-                crate::as_own_now(crate::OwnKind::Reconnect, || tracer.record(Origin::Internal, &label, started, Ok("opened".into())));
-                if let Some(old) = self.conn.lock().await.replace(c) {
+                // Looked at with the lane held, which [`Self::close`] takes
+                // after its mark: a sign-in under way at a Disconnect ends
+                // here, never kept.
+                let mut conn = self.conn.lock().await;
+                let closed = self.closed.load(Ordering::SeqCst);
+                let said = if closed { "opened, and closed at once: the connection was disconnected" } else { "opened" };
+                crate::as_own_now(crate::OwnKind::Reconnect, || tracer.record(Origin::Internal, &label, started, Ok(said.into())));
+                if closed {
+                    drop(conn);
+                    let _ = tokio::time::timeout(Duration::from_secs(2), c.close()).await;
+                    return Err(CLOSED.into());
+                }
+                if let Some(old) = conn.replace(c) {
                     old.close().await;
                 }
                 Ok(())
@@ -554,6 +574,16 @@ impl ControlLane {
         tokio::time::timeout(LOOK_BEFORE_STOP, self.conn.lock()).await.ok().map(|conn| conn.is_some())
     }
 
+    /// A reconnect asks for the lane to be opened again: its number, which
+    /// only the latest one still holds ([`Self::is_round`]).
+    pub(crate) fn next_round(&self) -> u64 {
+        self.round.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub(crate) fn is_round(&self, round: u64) -> bool {
+        self.round.load(Ordering::SeqCst) == round
+    }
+
     /// Once whatever holds the lane has let it go: a request to a server
     /// that says nothing ends by dropping it.
     pub(crate) async fn let_go(&self) {
@@ -562,8 +592,12 @@ impl ControlLane {
 
     /// Opens the lane's session anew where it has none: it failed, or its
     /// ping or a cancel found it dead and emptied it. `true`: opened now. A
-    /// server cancelled by break, or not at all, needs none.
+    /// server cancelled by break, or not at all, needs none. None is opened
+    /// after [`Self::close`].
     pub(crate) async fn ensure_open(&self, to: &LaneTarget, tracer: &Tracer) -> Result<bool, CancelUnavailable> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(CancelUnavailable::LaneFailed { message: CLOSED.into() });
+        }
         let failed = match self.path() {
             CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => true,
             CancelPath::ControlSession => false,
@@ -574,6 +608,10 @@ impl ControlLane {
             return Ok(false);
         }
         let _one = self.opening.lock().await;
+        // Disconnected while it waited: no sign-in is started.
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(CancelUnavailable::LaneFailed { message: CLOSED.into() });
+        }
         // Another that waited for it may have done it.
         if matches!(self.path(), CancelPath::ControlSession) && self.conn.lock().await.is_some() {
             return Ok(false);
@@ -818,7 +856,18 @@ impl ControlLane {
         }
     }
 
+    /// Drops the session of a transport that has been replaced (a tunnel built
+    /// anew): it would only be found dead by the next Stop. Closed behind.
+    pub(crate) async fn drop_session(&self) {
+        if let Some(c) = self.conn.lock().await.take() {
+            crate::runtime().spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), c.close()).await;
+            });
+        }
+    }
+
     pub(crate) async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         if let Some(c) = self.conn.lock().await.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), c.close()).await;
         }

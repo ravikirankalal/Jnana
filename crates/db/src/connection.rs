@@ -315,6 +315,8 @@ impl Shared {
         // Nobody else's session is closed for a new one.
         if let Some(tunnel) = old.tunnel {
             tunnel.retire();
+            // The control session went through it.
+            self.control.drop_session().await;
         }
         Ok(())
     }

@@ -41,6 +41,8 @@ struct Ice {
     /// The connection the next cancel comes on is cut before it gets through:
     /// a control session that had died unnoticed.
     cut_lane: AtomicBool,
+    /// How many connections through [`silent_relay`] the client still holds.
+    lines: std::sync::atomic::AtomicUsize,
 }
 
 impl Ice {
@@ -315,7 +317,12 @@ async fn silent_relay(engine: Engine) -> (Arc<Ice>, ConnectionProfile, Connectio
             let (cr, cw) = client.into_split();
             let (sr, sw) = server.into_split();
             let muted = Arc::new(AtomicBool::new(false));
-            tokio::spawn(pass(cr, sw, shared.clone(), true, muted.clone()));
+            shared.lines.fetch_add(1, Ordering::SeqCst);
+            let (of, asked) = (shared.clone(), muted.clone());
+            tokio::spawn(async move {
+                pass(cr, sw, of.clone(), true, asked).await;
+                of.lines.fetch_sub(1, Ordering::SeqCst);
+            });
             tokio::spawn(pass(sr, cw, shared.clone(), false, muted));
         }
     });
@@ -970,6 +977,45 @@ fn a_reconnect_opens_the_control_session_again() {
             ice.thaw();
             drop(handle);
             within(30, "close", conn.close()).await;
+        }
+    });
+}
+
+/// A Disconnect right after a reconnect, before the control session is opened
+/// again or while it signs in: nothing of Jnana's stays on the server, and a
+/// connection opened again can Stop.
+#[test]
+fn a_disconnect_right_after_a_reconnect_leaves_no_control_session() {
+    run(async {
+        for (engine, sleep) in [(Engine::Postgres, "SELECT pg_sleep(60)"), (Engine::MySql, "SELECT SLEEP(60)")] {
+            // At once; while the opening waits its round; while it signs in.
+            for after in [0, 100, 260] {
+                let (ice, p, _) = silent_relay(engine).await;
+                let conn = open(p.clone()).await;
+                let s1 = held(&conn).await;
+                // Silent long enough for the control session's ping to give it
+                // up: there is one to open again after the reconnect.
+                let before = ice.lines.load(Ordering::SeqCst);
+                ice.freeze();
+                tokio::time::sleep(Duration::from_secs(9)).await;
+                ice.thaw();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(ice.lines.load(Ordering::SeqCst) < before, "{engine:?}: a session was given up");
+                within(30, "reconnect", s1.reconnect_staged(|_, _| {})).await.expect("reconnects");
+                tokio::time::sleep(Duration::from_millis(after)).await;
+                within(30, "disconnect", conn.close()).await;
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                assert_eq!(ice.lines.load(Ordering::SeqCst), 0, "{engine:?}, {after} ms: a connection is left");
+
+                let conn = open(p).await;
+                let s1 = held(&conn).await;
+                let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("taken");
+                let _ = within(15, "the run ends", done).await;
+                drop(handle);
+                within(30, "close", conn.close()).await;
+            }
         }
     });
 }

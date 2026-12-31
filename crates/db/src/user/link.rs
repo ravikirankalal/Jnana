@@ -15,6 +15,10 @@ const CANCEL_AGAIN_TIMES: u32 = 5;
 /// Said beside a statement that outlived every one of them.
 const STILL_RUNNING: &str = "The cancel was sent, and the statement is still running.";
 
+/// How long after a reconnect another is given to ask for its turn, before the
+/// control session is opened for them all ([`UserSession::open_lane_again`]).
+const LANE_ROUND: Duration = Duration::from_millis(250);
+
 /// How long the upkeep waits for a ping while it holds the run lock.
 const PING_HAND_OVER: Duration = Duration::from_secs(1);
 
@@ -627,9 +631,26 @@ impl UserSession {
     /// After a reconnect the control session is opened again at once, in the
     /// background, as on the first connect: the one a silent server let die
     /// was dropped, and a Stop on the new session shouldn't be what opens it.
+    ///
+    /// Once for all the sessions coming back together, after the last of
+    /// them: it mustn't take the server's last free place from one of them.
     fn open_lane_again(&self) {
         let (shared, tracer) = (self.shared.clone(), self.tracer.clone());
+        let round = shared.control.next_round();
         crate::runtime().spawn(async move {
+            loop {
+                // Behind every reconnect already waiting its turn.
+                drop(shared.reconnecting.lock().await);
+                // One about to ask for its turn (lost at the same moment).
+                tokio::time::sleep(LANE_ROUND).await;
+                if !shared.control.is_round(round) {
+                    // A later session is back: its round opens it.
+                    return;
+                }
+                if shared.reconnecting.try_lock().is_ok() {
+                    break;
+                }
+            }
             shared.control.let_go().await;
             shared.open_lane(&tracer).await;
         });
