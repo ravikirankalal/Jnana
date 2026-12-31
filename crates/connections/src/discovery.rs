@@ -41,6 +41,27 @@ fn alike_saved(store: &ProfileStore, candidate: &Candidate) -> Vec<(Uuid, bool)>
     saved.filter_map(|p| found::same_but_for_the_way(p, &candidate.profile, &candidate.sources).map(|joins| (p.id, joins))).collect()
 }
 
+/// `p`, a found connection, as a scan would find it again.
+fn candidate_of(p: &ConnectionProfile) -> Option<Candidate> {
+    let origin = p.origin.as_ref()?;
+    Some(Candidate {
+        key: origin.key.clone(),
+        profile: p.clone(),
+        sources: origin.sources.clone(),
+        needs_you: Vec::new(),
+        scripts: origin.scripts,
+        history: origin.history,
+    })
+}
+
+/// Whether the person has left `now`, added `as_added`, alone: not edited,
+/// opened or connected. (What a sign-in noted on it is not theirs.)
+fn untouched(now: &ConnectionProfile, as_added: &ConnectionProfile, cx: &App) -> bool {
+    let mut same = now.clone();
+    same.origin = as_added.origin.clone();
+    same == *as_added && crate::ConnectionRegistry::try_global(cx).is_none_or(|r| r.read(cx).status(now.id) == crate::ConnStatus::Idle)
+}
+
 /// The server and user `p` signs in as, one spelling for this computer.
 fn account_of(p: &ConnectionProfile) -> String {
     let (host, port) = p.reach_target().unwrap_or_else(|| (p.host.clone(), p.port));
@@ -80,8 +101,9 @@ const BATCH: Duration = Duration::from_secs(1);
 pub enum DiscoveryEvent {
     /// Progress, a sign-in result, freshness or the found list changed.
     Changed,
-    /// A connection found on this computer was saved as a new profile (the
-    /// shell brings a DBeaver one's scripts and statements along).
+    /// A found profile a scan added or joined into, said once the scan has
+    /// ended and what it added is final (the shell brings a DBeaver one's
+    /// scripts and statements along, once).
     Imported(Uuid),
     /// A reachability check started or ended ([`Discovery::reach`]).
     Reach,
@@ -158,6 +180,10 @@ pub struct Discovery {
     seen: HashSet<String>,
     /// Found in this run and waiting for its end ([`Self::join_held`]).
     held: Vec<Candidate>,
+    /// What this run added whose way names no jump, as it was added.
+    added: HashMap<Uuid, ConnectionProfile>,
+    /// The connections this run's places went into ([`Self::announce`]).
+    touched: HashSet<Uuid>,
     /// Saved for the first time by this run (or the last one since launch).
     arrived: HashSet<Uuid>,
     /// Nothing had ever been scanned when Jnana started.
@@ -230,6 +256,8 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             this_run: HashSet::new(),
             seen: HashSet::new(),
             held: Vec::new(),
+            added: HashMap::new(),
+            touched: HashSet::new(),
             arrived: HashSet::new(),
             first_run: !state.scanned_once,
             scans: 0,
@@ -456,6 +484,8 @@ impl Discovery {
         self.progress.total = self.progress.places.len();
         self.seen.clear();
         self.held.clear();
+        self.added.clear();
+        self.touched.clear();
         self.arrived.clear();
         self.scans += 1;
         let mut rx = {
@@ -765,6 +795,8 @@ impl Discovery {
         self.progress.total = self.progress.places.len();
         self.seen.clear();
         self.held.clear();
+        self.added.clear();
+        self.touched.clear();
         self.arrived.clear();
         self.claimed.clear();
         self.scans += 1;
@@ -845,6 +877,7 @@ impl Discovery {
         self.progress.finished_at = Some(SystemTime::now());
         self.scanned_once = true;
         self.join_held(cx);
+        self.announce(cx);
         self.write_batch(cx);
         self.save_state();
         for id in std::mem::take(&mut self.later) {
@@ -858,6 +891,21 @@ impl Discovery {
         cx.defer(Self::merge_pass);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
+    }
+
+    /// Says what the run found as it is now that it has ended: the count, and
+    /// each found connection. Not before: an entry may still be taken into
+    /// another, and what is brought along for one ([`DiscoveryEvent::Imported`])
+    /// would stay behind it.
+    fn announce(&mut self, cx: &mut Context<Self>) {
+        let touched = std::mem::take(&mut self.touched);
+        self.progress.found = touched.len();
+        let store = ProfileStore::global(cx);
+        for id in touched {
+            if store.read(cx).profile(id).is_some_and(|p| p.origin.is_some()) {
+                cx.emit(DiscoveryEvent::Imported(id));
+            }
+        }
     }
 
     /// Puts `candidate` in the profile store (written with its batch,
@@ -888,35 +936,75 @@ impl Discovery {
 
     /// Decides about those held back, now that the scan has said every way:
     /// one joins the saved connection it could be when its way is the only one
-    /// found for that connection; with two or more, none does and all are
-    /// added. Places naming the same way are one candidate. A place with no
-    /// SSH (a .pgpass line) says nothing of a way: it is not counted, goes with
-    /// the one that joins, stays where it was joined before, and joins none
-    /// where there are two ways to guess between.
+    /// for that connection, found now or saved already; with two or more, none
+    /// does and all are added. Places naming the same way are one candidate. A
+    /// place with no SSH (a .pgpass line) says nothing of a way: it is not
+    /// counted, goes with the one that joins, stays where it was joined
+    /// before, and joins none where there are two ways to guess between.
+    ///
+    /// The strongest way is decided first (jumps, a tunnel without, no SSH),
+    /// and a weaker entry this scan itself added, untouched since, is decided
+    /// with them: it moves into the one it could be. So the order in which the
+    /// places are read decides nothing.
     fn join_held(&mut self, cx: &mut Context<Self>) {
         let held = std::mem::take(&mut self.held);
         let store = ProfileStore::global(cx);
-        // Worked out before any of them is added.
-        let alike: Vec<Vec<(Uuid, bool)>> = held.iter().map(|c| alike_saved(store.read(cx), c)).collect();
-        let mut ways: HashMap<Uuid, usize> = HashMap::new();
-        for (candidate, alike) in held.iter().zip(&alike) {
-            if candidate.profile.ssh.is_some() {
-                for (id, _) in alike {
-                    *ways.entry(*id).or_default() += 1;
+        let jumped: Vec<Candidate> = held.iter().filter(|c| found::way_rank(&c.profile) == 2).cloned().collect();
+        let added = std::mem::take(&mut self.added);
+        let provisional: Vec<(Uuid, u8)> = added
+            .iter()
+            .filter(|(id, as_added)| store.read(cx).profile(**id).is_some_and(|now| untouched(now, as_added, cx)))
+            .map(|(id, as_added)| (*id, found::way_rank(as_added)))
+            .collect();
+        for rank in [2, 1, 0] {
+            for candidate in held.iter().filter(|c| found::way_rank(&c.profile) == rank) {
+                let joined = self.joins(candidate, rank, &provisional, &jumped, cx);
+                self.take(candidate.clone(), joined, true, cx);
+            }
+            for (id, _) in provisional.iter().filter(|(_, r)| *r == rank) {
+                let Some(entry) = store.read(cx).profile(*id).and_then(candidate_of) else { continue };
+                if let Some(into) = self.joins(&entry, rank, &provisional, &jumped, cx) {
+                    self.absorb(*id, entry, into, cx);
                 }
             }
         }
-        for (candidate, alike) in held.into_iter().zip(alike) {
-            let saved = store.read(cx);
-            let before = (candidate.profile.ssh.is_none())
-                .then(|| alike.iter().filter_map(|(id, _)| saved.profile(*id)).find(|p| found::lists(p, &candidate.sources)))
-                .flatten();
-            let joined = before.cloned().or_else(|| match alike.as_slice() {
-                [(id, true)] if ways.get(id).is_none_or(|n| *n == 1) => saved.profile(*id).cloned(),
-                _ => None,
-            });
-            self.take(candidate, joined, true, cx);
+        // What the above added is decided.
+        self.added.clear();
+    }
+
+    /// The saved connection `candidate`, of `rank`, joins, if it is one:
+    /// `provisional` entries weaker than it are no target, and `jumped` are the
+    /// ways this scan held that count against a target.
+    fn joins(&self, candidate: &Candidate, rank: u8, provisional: &[(Uuid, u8)], jumped: &[Candidate], cx: &App) -> Option<ConnectionProfile> {
+        let store = ProfileStore::global(cx).read(cx);
+        let weaker = |id: Uuid| provisional.iter().any(|(p, r)| *p == id && *r < rank);
+        let itself = |id: Uuid| candidate.profile.id == id;
+        let alike: Vec<(Uuid, bool)> = alike_saved(store, candidate).into_iter().filter(|(id, _)| !weaker(*id) && !itself(*id)).collect();
+        if candidate.profile.ssh.is_none() {
+            let listed = alike.iter().filter_map(|(id, _)| store.profile(*id)).find(|p| found::lists(p, &candidate.sources));
+            if let Some(before) = listed {
+                return Some(before.clone());
+            }
         }
+        let [(id, true)] = alike.as_slice() else { return None };
+        let target = store.profile(*id)?;
+        let others = store.profiles().iter().filter(|p| p.id != target.id && !itself(p.id));
+        let ways: HashSet<String> = others.chain(jumped.iter().map(|c| &c.profile)).filter_map(|p| found::jumped_way_for(p, target)).collect();
+        (ways.len() <= 1).then(|| target.clone())
+    }
+
+    /// Moves `entry`, the found connection this scan added as `id`, into
+    /// `into`: its places go along, no password does.
+    fn absorb(&mut self, id: Uuid, mut entry: Candidate, into: ConnectionProfile, cx: &mut Context<Self>) {
+        entry.profile.password.clear();
+        ProfileStore::global(cx).update(cx, |s, cx| s.take_back(id, cx));
+        self.arrived.remove(&id);
+        self.touched.remove(&id);
+        self.fresh.remove(&id);
+        self.sign_ins.remove(&id);
+        self.queue.retain(|q| *q != id);
+        self.later.retain(|q| *q != id);
+        self.take(entry, Some(into), false, cx);
     }
 
     /// [`Self::import`], once it is known which saved connection, if any,
@@ -929,12 +1017,14 @@ impl Discovery {
                 if first {
                     self.progress.already_saved += 1;
                 }
+                self.touched.insert(p.id);
                 if add_also_in(&mut p, &candidate) {
                     store.update(cx, |s, cx| s.save(p, cx));
                 }
                 return;
             }
             Some(mut p) => {
+                self.touched.insert(p.id);
                 let origin = p.origin.as_mut().expect("a found profile");
                 let before = origin.sources.len();
                 for s in candidate.sources {
@@ -957,6 +1047,10 @@ impl Discovery {
                 let id = p.id;
                 if more || password {
                     store.update(cx, |s, cx| s.save(p, cx));
+                    // The scan's own change, not the person's.
+                    if let (Some(as_added), Some(now)) = (self.added.get_mut(&id), store.read(cx).profile(id)) {
+                        *as_added = now.clone();
+                    }
                 }
                 if !password && self.sign_ins.contains_key(&id) && !self.fresh.contains(&id) {
                     return;
@@ -975,8 +1069,12 @@ impl Discovery {
                 });
                 let id = p.id;
                 self.arrived.insert(id);
+                self.touched.insert(id);
                 store.update(cx, |s, cx| s.save(p, cx));
-                cx.emit(DiscoveryEvent::Imported(id));
+                // Kept as added: a way through jumps may still take it in.
+                if let Some(now) = store.read(cx).profile(id).filter(|p| found::way_rank(p) < 2) {
+                    self.added.insert(id, now.clone());
+                }
                 id
             }
         };
@@ -1730,6 +1828,83 @@ mod tests {
         }
     }
 
+    /// A saved connection's own jump is a way too: with the full name and one
+    /// jump saved, another jump found is a second way, and is added.
+    #[gpui_kit::test]
+    fn a_saved_jump_counts_as_a_way(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        for jump in ["", "jump-a.example.net"] {
+            let p = through(Some(jump), "", "pgpass").profile;
+            cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
+        }
+        scan(cx, &discovery, vec![through(Some("jump-b.example.net"), "of b", "pgpass")]);
+        cx.update(|cx| assert_eq!(store.read(cx).profiles().len(), 3));
+    }
+
+    /// A first scan with nothing saved: a line without SSH and the same
+    /// database through a tunnel are one entry, the tunnelled one, in either
+    /// order and without the line's password; one the person opened stays.
+    #[gpui_kit::test]
+    fn a_line_and_a_tunnel_are_one_in_either_order(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let kept = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let all = store.read(cx).profiles().to_vec();
+                let of = |p: &ConnectionProfile| {
+                    let places = &p.origin.as_ref().expect("found").sources;
+                    let mut places: Vec<&str> = places.iter().map(|s| s.place).collect();
+                    places.sort();
+                    (p.ssh.is_some(), p.password.clone(), places.join(","))
+                };
+                let mut all: Vec<_> = all.iter().map(of).collect();
+                all.sort();
+                all
+            })
+        };
+        let line = || through(None, "of the line", "pgpass");
+        let tunnel = || through(Some("jump-a.example.net"), "", "dbeaver");
+        // What is brought along for a found connection goes by `Imported`: it
+        // says only what is there when the scan has ended.
+        let announced: std::rc::Rc<std::cell::RefCell<Vec<Uuid>>> = Default::default();
+        let heard = announced.clone();
+        cx.update(|cx| {
+            cx.subscribe(&discovery, move |_, event: &DiscoveryEvent, _| {
+                if let DiscoveryEvent::Imported(id) = event {
+                    heard.borrow_mut().push(*id);
+                }
+            })
+            .detach();
+        });
+        for order in [vec![line(), tunnel()], vec![tunnel(), line()]] {
+            for c in &order {
+                cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(c.clone()), cx)));
+            }
+            assert!(announced.borrow().is_empty(), "nothing before the end");
+            cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
+            assert_eq!(kept(cx), [(true, String::new(), "dbeaver,pgpass".to_string())]);
+            let there: Vec<Uuid> = cx.update(|cx| store.read(cx).profiles().iter().map(|p| p.id).collect());
+            assert_eq!(announced.take(), there, "the one taken away is never announced");
+            cx.update(|cx| assert_eq!(discovery.read(cx).progress().found, 1));
+            cx.update(|cx| {
+                let ids: Vec<Uuid> = store.read(cx).profiles().iter().map(|p| p.id).collect();
+                ids.into_iter().for_each(|id| store.update(cx, |s, cx| s.take_back(id, cx)));
+            });
+        }
+        // Opened while the scan ran: it is the person's, and stays.
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(line()), cx)));
+        cx.update(|cx| {
+            let id = store.read(cx).profiles()[0].id;
+            store.update(cx, |s, cx| s.touch(id, cx));
+        });
+        scan(cx, &discovery, vec![tunnel()]);
+        assert_eq!(
+            kept(cx),
+            [(false, "of the line".to_string(), "pgpass".to_string()), (true, String::new(), "dbeaver".to_string())]
+        );
+    }
+
     /// The ordinary set, a saved full name, the alias with its jump from
     /// ~/.ssh/config and a .pgpass line, is one connection. Two jumps are
     /// added, and the line without SSH stays where it was, or is added once.
@@ -1827,9 +2002,44 @@ mod tests {
         };
         assert_eq!(passwords(cx, "shop"), ["of a", "of b"]);
         apply(cx, found("join", None, ""));
+        // Its scan ends: what a later one finds joins it as a saved one.
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
         apply(cx, found("join", Some("jump-a.example.net"), "of the jumped one"));
         cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
         assert_eq!(passwords(cx, "join"), [""], "joined, and given no password");
+    }
+
+    /// A private address through `gate`: `None`, no SSH; `Some("")`, no jump.
+    fn through(jump: Option<&str>, password: &str, place: &'static str) -> Candidate {
+        let mut c = candidate("10.0.0.5");
+        c.profile.password = password.into();
+        c.profile.ssh = jump.map(|jump| {
+            let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+            ssh.jumps.extend((!jump.is_empty()).then(|| jnana_db::SshHop {
+                host: jump.into(),
+                port: 22,
+                port_given: None,
+                user: "ops".into(),
+                auth: jnana_db::SshAuth::Agent,
+                secret: String::new(),
+            }));
+            ssh
+        });
+        c.sources = vec![SourceRef { place, label: place.into(), detail: None, has_password: false }];
+        c.key = found::key(&c.profile);
+        c
+    }
+
+    /// One scan that found `all`, in that order, and ended.
+    fn scan(cx: &mut TestAppContext, discovery: &Entity<Discovery>, all: Vec<Candidate>) {
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                for c in all {
+                    d.apply(ScanEvent::Found(c), cx);
+                }
+                d.apply(ScanEvent::Finished, cx);
+            })
+        });
     }
 
     struct Blank;

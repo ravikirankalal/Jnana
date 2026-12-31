@@ -434,6 +434,23 @@ pub fn same_but_for_the_way(saved: &ConnectionProfile, found: &ConnectionProfile
     }
 }
 
+/// How much `p` says of the way there: 0 no SSH, 1 a tunnel that names no
+/// jump, 2 through jump hosts.
+pub fn way_rank(p: &ConnectionProfile) -> u8 {
+    p.ssh.as_ref().map_or(0, |ssh| 1 + u8::from(crate::ssh::way(ssh, dirs::home_dir().as_deref()).contains(',')))
+}
+
+/// The way of `other` through jump hosts, when it is one to count against
+/// `saved`: an older version's key called them the same and, where `saved`
+/// tunnels too, both end at the same host.
+pub fn jumped_way_for(other: &ConnectionProfile, saved: &ConnectionProfile) -> Option<String> {
+    let home = dirs::home_dir();
+    let way = crate::ssh::way(other.ssh.as_ref()?, home.as_deref());
+    let old = |p: &ConnectionProfile| key_with(p, home.as_deref(), true, false);
+    let ends_there = saved.ssh.as_ref().is_none_or(|ssh| crate::ssh::way(ssh, home.as_deref()).rsplit(',').next() == way.rsplit(',').next());
+    (way.contains(',') && ends_there && old(other) == old(saved)).then_some(way)
+}
+
 /// Whether `saved` already lists one of `places` as where it is found.
 pub fn lists(saved: &ConnectionProfile, places: &[SourceRef]) -> bool {
     let listed = saved.also_in.iter().flat_map(|a| &a.sources).chain(saved.origin.iter().flat_map(|o| &o.sources));

@@ -331,13 +331,23 @@ fn bring_pending(found: &Found, cx: &mut App) {
         }
     }
     for (id, key, engine) in pending {
-        if let Some(c) = cx.default_global::<ScannedWorkspace>().by_key.get(&key).and_then(|at| found.connections.get(*at)) {
+        let at = cx.default_global::<ScannedWorkspace>().by_key.get(&key).copied().or_else(|| the_one_alike(found, &key));
+        if let Some(c) = at.and_then(|at| found.connections.get(at)) {
             let scripts = scripts_of(found, &c.dbeaver_id);
             if !scripts.is_empty() {
                 bring(id, engine, scripts, cx).detach();
             }
         }
     }
+}
+
+/// DBeaver's connection for `key` when none has it exactly: the only one that
+/// does but for jumps on the way (it was taken into the entry that has them).
+fn the_one_alike(found: &Found, key: &str) -> Option<usize> {
+    let remembered = |key: &str| jnana_db::found::remembered(key);
+    let mut alike = found.connections.iter().enumerate().filter(|(_, c)| remembered(&jnana_db::found::key(&c.profile)) == remembered(key));
+    let (at, _) = alike.next()?;
+    alike.next().is_none().then_some(at)
 }
 
 /// The profile Jnana saves for a DBeaver connection; its origin says it
