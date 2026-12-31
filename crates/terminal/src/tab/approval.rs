@@ -354,32 +354,46 @@ impl TerminalTab {
     /// else one that takes effect at once; else it waits for `agent`'s COMMIT.
     fn allow_words(&self, sql: &str, agent: &str, cx: &App) -> String {
         use jnana_db::Irreversible::{Alone, Commits, Outside};
+        use jnana_db::gate::{at_once_words, implicit_commit_question, open_after, stops_server};
         let settings = self.session().and_then(|s| s.server_settings());
-        let found: Vec<jnana_db::Irreversible> = jnana_db::sql::split_statements_in(sql, self.engine, settings)
-            .iter()
-            .filter_map(|s| jnana_db::irreversible(s, self.engine))
-            .collect();
-        let open = match self.block_at(cx).txn {
+        let mut open = match self.block_at(cx).txn {
             crate::prompt::TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
             _ => None,
         };
-        // A commit is the graver of the two.
-        let Some(first) = found.iter().find(|f| matches!(f, Commits(_))).or_else(|| found.first()) else {
-            return foot_line(false, agent, false);
+        // Each statement with the transaction open before it, as the script
+        // leaves it. A BEGIN with none open commits nothing.
+        let mut found = Vec::new();
+        for statement in jnana_db::sql::split_statements_in(sql, self.engine, settings) {
+            match jnana_db::irreversible(&statement, self.engine) {
+                Some(Commits(_)) if open.is_none() && !jnana_db::safety::implicit_commit(&statement, self.engine) => {}
+                Some(what) => found.push((what, open)),
+                None => {}
+            }
+            open = open_after(open, &statement, self.engine);
+        }
+        // The gravest first: what commits or loses an open transaction, what
+        // the server refuses inside one, what else takes effect at once.
+        let graver = |(what, open): &(jnana_db::Irreversible, Option<(usize, bool)>)| match what {
+            Commits(_) if open.is_some() => 0,
+            Alone(verb) if open.is_some() && stops_server(verb) => 0,
+            Outside(_) if open.is_some() => 1,
+            Alone(_) => 2,
+            Commits(_) | Outside(_) => 3,
         };
-        let at_once = |verb: &str| format!("Allow runs it. {verb} takes effect at once and can’t be rolled back.");
-        let asked = |verb: &str| jnana_db::gate::implicit_commit_question(verb, open);
-        match first {
-            Commits(verb) => match asked(verb) {
+        let Some((what, open)) = found.iter().min_by_key(|f| graver(f)) else { return foot_line(false, agent, false) };
+        let at_once = |verb: &str| format!("Allow runs it. {verb} {} and can’t be rolled back.", at_once_words(verb));
+        match what {
+            Commits(verb) | Alone(verb) => match implicit_commit_question(verb, *open) {
                 Some(mut words) => {
-                    if self.persons_change_open() {
+                    let touches = matches!(what, Commits(_)) || stops_server(verb);
+                    if touches && self.persons_change_open() {
                         words.push_str(" Your own changes are in it.");
                     }
                     format!("Allow runs it. {words}")
                 }
-                None => foot_line(false, agent, true),
+                None if matches!(what, Commits(_)) => foot_line(false, agent, true),
+                None => at_once(verb),
             },
-            Alone(verb) => asked(verb).map_or_else(|| at_once(verb), |words| format!("Allow runs it. {words}")),
             Outside(verb) if open.is_some() => format!("{verb} can’t run inside a transaction, and one is open: Commit or Roll back first."),
             Outside(verb) => at_once(verb),
         }

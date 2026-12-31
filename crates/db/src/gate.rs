@@ -111,15 +111,30 @@ impl GateState {
 /// open (the client's own copy then: "commits at once on X").
 pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Option<String> {
     let (writes, uncounted) = open?;
-    if leaves_transaction_open(verb) {
-        return Some(format!("{verb} takes effect at once and can’t be rolled back; the open transaction stays open."));
-    }
     let what = if uncounted {
         "writes not counted".to_string()
     } else {
         format!("{writes} write{}", if writes == 1 { "" } else { "s" })
     };
+    if stops_server(verb) {
+        return Some(format!("{verb} stops the server: the open transaction ({what}) is lost."));
+    }
+    if leaves_transaction_open(verb) {
+        let unless = if verb == "KILL" { ", unless this kills your own connection" } else { "" };
+        return Some(format!("{verb} {} and can’t be rolled back; the open transaction stays open{unless}.", at_once_words(verb)));
+    }
     Some(format!("{verb} commits by itself: it would commit the open transaction ({what}) first."))
+}
+
+/// Whether `verb` stops the server, and an open transaction with it.
+pub fn stops_server(verb: &str) -> bool {
+    matches!(verb, "SHUTDOWN" | "RESTART")
+}
+
+/// What is said `verb`, one that leaves the transaction open, does: a
+/// setting kept for a restart may not take effect now.
+pub fn at_once_words(verb: &str) -> &'static str {
+    if verb == "ALTER SYSTEM" || verb.ends_with("PERSIST") { "is saved at once" } else { "takes effect at once" }
 }
 
 // ---------------------------------------------------------------------------
@@ -471,9 +486,9 @@ pub fn evaluate(
         };
         // One question a kind, of the most serious: a statement that commits
         // is never hidden behind an earlier one that leaves the transaction
-        // open (SET GLOBAL, KILL).
-        if matches!(held, Reason::ImplicitCommit { verb, .. } if leaves_transaction_open(verb))
-            && matches!(&r, Reason::ImplicitCommit { verb, .. } if !leaves_transaction_open(verb))
+        // open (SET GLOBAL, KILL), and nor is one that stops the server.
+        if matches!(held, Reason::ImplicitCommit { verb, .. } if leaves_transaction_open(verb) && !stops_server(verb))
+            && matches!(&r, Reason::ImplicitCommit { verb, .. } if !leaves_transaction_open(verb) || stops_server(verb))
         {
             *held = r;
         }
@@ -605,6 +620,20 @@ pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
 /// once", not that it commits.
 pub fn leaves_transaction_open(verb: &str) -> bool {
     matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART" | "PURGE BINARY LOGS" | "ALTER SYSTEM")
+}
+
+/// The open transaction's writes (as [`GateState::open`]) after `stmt`, from
+/// before it: [`evaluate`]'s own fold, for words about a script.
+pub fn open_after(open: Option<(usize, bool)>, stmt: &str, engine: Engine) -> Option<(usize, bool)> {
+    use crate::session::TxnStep;
+    let step = TxnStep::of(stmt, engine);
+    let (writes, uncounted) = match step {
+        TxnStep::Commits | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => (0, false),
+        _ => open.unwrap_or((0, false)),
+    };
+    // What takes effect at once is no write of the transaction's.
+    let wrote = matches!(step, TxnStep::Opens | TxnStep::None) && safety::is_write(stmt, engine) && engine.dialect().at_once_verb(stmt).is_none();
+    fold(open.is_some(), stmt, engine).then(|| (writes + usize::from(wrote), uncounted))
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
@@ -1471,6 +1500,19 @@ mod tests {
         // PostgreSQL's DDL is transactional: nothing to ask.
         assert_eq!(eval_in(PLAIN, Postgres, in_txn(), Source::Typed, "ALTER TABLE t ADD c int"), Verdict::Allow);
         // The question.
+        for (verb, said) in [
+            ("SHUTDOWN", "SHUTDOWN stops the server: the open transaction (2 writes) is lost."),
+            ("RESTART", "RESTART stops the server: the open transaction (2 writes) is lost."),
+            ("KILL", "KILL takes effect at once and can’t be rolled back; the open transaction stays open, unless this kills your own connection."),
+            ("SET PERSIST", "SET PERSIST is saved at once and can’t be rolled back; the open transaction stays open."),
+            ("ALTER SYSTEM", "ALTER SYSTEM is saved at once and can’t be rolled back; the open transaction stays open."),
+        ] {
+            assert_eq!(implicit_commit_question(verb, Some((2, false))).as_deref(), Some(said));
+        }
+        // What was open is followed through a script.
+        assert_eq!(open_after(Some((1, false)), "COMMIT", Postgres), None);
+        assert_eq!(open_after(None, "BEGIN", MySql), Some((0, false)));
+        assert_eq!(open_after(Some((2, false)), "UPDATE t SET a = 1", MySql), Some((3, false)));
         assert_eq!(
             implicit_commit_question("ALTER TABLE", Some((2, false))).as_deref(),
             Some("ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first.")

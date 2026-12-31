@@ -973,8 +973,11 @@ impl Transactions {
 /// The pre-run question's title: "ALTER TABLE commits immediately on Oracle
 /// and can’t be rolled back."
 pub fn implicit_commit_title(verb: &str, engine: Engine) -> String {
+    if jnana_db::gate::stops_server(verb) {
+        return format!("{verb} stops the {} server: an open transaction is lost.", engine.label());
+    }
     if jnana_db::gate::leaves_transaction_open(verb) {
-        return format!("{verb} takes effect at once on {} and can’t be rolled back.", engine.label());
+        return format!("{verb} {} on {} and can’t be rolled back.", jnana_db::gate::at_once_words(verb), engine.label());
     }
     format!("{verb} commits immediately on {} and can’t be rolled back.", engine.label())
 }

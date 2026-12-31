@@ -93,7 +93,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
                 match what {
                     jnana_db::Irreversible::Commits(verb) => format!("{verb} commits by itself on {on} and can't be rolled back"),
                     jnana_db::Irreversible::Alone(verb) | jnana_db::Irreversible::Outside(verb) => {
-                        format!("{verb} takes effect at once on {on} and can't be rolled back")
+                        format!("{verb} {} on {on} and can't be rolled back", jnana_db::gate::at_once_words(&verb))
                     }
                 }
             });

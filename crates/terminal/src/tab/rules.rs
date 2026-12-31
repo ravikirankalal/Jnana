@@ -220,8 +220,8 @@ pub fn no_terminator_text(engine: Engine) -> String {
 /// that it can't be rolled back.
 pub(super) fn implicit_commit_text(verb: &str, name: &str, open: Option<(usize, bool)>) -> String {
     jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| {
-        let takes = if jnana_db::gate::leaves_transaction_open(verb) { "takes effect" } else { "commits" };
-        format!("{verb} {takes} at once on {name}; it can’t be rolled back.")
+        let takes = if jnana_db::gate::leaves_transaction_open(verb) { jnana_db::gate::at_once_words(verb) } else { "commits at once" };
+        format!("{verb} {takes} on {name}; it can’t be rolled back.")
     })
 }
 

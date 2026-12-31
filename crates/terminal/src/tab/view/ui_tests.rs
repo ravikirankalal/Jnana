@@ -394,6 +394,21 @@ fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
         (MySql, "purge binary logs before now();", at_once("PURGE BINARY LOGS"), stays("PURGE BINARY LOGS")),
         (MySql, "set global read_only = 1;", at_once("SET GLOBAL"), stays("SET GLOBAL")),
         (Postgres, "vacuum t;", at_once("VACUUM"), "VACUUM can’t run inside a transaction, and one is open: Commit or Roll back first.".to_string()),
+        (MySql, "shutdown;", at_once("SHUTDOWN"), "Allow runs it. SHUTDOWN stops the server: the open transaction (1 write) is lost.".to_string()),
+        (
+            MySql,
+            "set persist max_connections = 200;",
+            "Allow runs it. SET PERSIST is saved at once and can’t be rolled back.".to_string(),
+            "Allow runs it. SET PERSIST is saved at once and can’t be rolled back; the open transaction stays open.".to_string(),
+        ),
+        // The transaction is followed through the script.
+        (Postgres, "commit; vacuum t;", at_once("VACUUM"), at_once("VACUUM")),
+        (
+            MySql,
+            "begin; update t set a = 1;",
+            "Allow runs it. It commits when Qa21Bot sends COMMIT.".to_string(),
+            "Allow runs it. BEGIN commits by itself: it would commit the open transaction (1 write) first.".to_string(),
+        ),
     ] {
         for (is_open, expected) in [(false, idle), (true, open)] {
             cx.update_window(window, |_, window, cx| {

@@ -700,7 +700,14 @@ pub(super) fn say_at_once<'a>(out: &mut Value, engine: jnana_db::Engine, ran: im
         }
     }
     if !verbs.is_empty() {
-        out["at_once"] = json!(format!("{} took effect at once: no ROLLBACK takes it back, and no COMMIT is needed.", verbs.join(", ")));
+        let said: Vec<String> = verbs
+            .iter()
+            .map(|verb| {
+                let did = if jnana_db::gate::at_once_words(verb) == "is saved at once" { "was saved at once" } else { "took effect at once" };
+                format!("{verb} {did}")
+            })
+            .collect();
+        out["at_once"] = json!(format!("{}: no ROLLBACK takes it back, and no COMMIT is needed.", said.join(", ")));
     }
 }
 
