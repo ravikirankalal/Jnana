@@ -153,6 +153,38 @@ pub enum Closing {
     Nothing,
 }
 
+impl CancelUnavailable {
+    /// What is said of a connection `name` that can't stop statements
+    /// (approved `CancelUnavailable`, C1): its title, then its lines.
+    pub fn copy(&self, name: &str) -> (String, Vec<String>) {
+        use CancelUnavailable as U;
+        let title = format!("Cancel isn’t available on {name}");
+        // The tooltip of the toolbar's Cancel.
+        let runs_on = "Press Cancel twice to close the connection instead.".to_string();
+        let lines = match self {
+            U::NoPrivilege { privilege, user } => vec![
+                format!("Stopping a statement on this server needs the {privilege} privilege, and {user} doesn’t have it."),
+                runs_on,
+                "Ask your DBA for the privilege.".to_string(),
+            ],
+            U::SessionIdUnknown { user } => vec![
+                format!(
+                    "Stopping a statement on this server needs the session’s serial number, and {user} can’t read it (DBMS_DEBUG_JDWP isn’t available)."
+                ),
+                runs_on,
+            ],
+            U::ServerTooOld { version } => {
+                vec![format!("Stopping a statement needs Oracle 18c or later; this server is {version}."), runs_on]
+            }
+            U::LaneFailed { message } => vec![
+                "Jnana couldn’t open the extra connection it uses to stop statements. It tries again on the next Cancel.".to_string(),
+                message.clone(),
+            ],
+        };
+        (title, lines)
+    }
+}
+
 /// Why this user's Stop can't reach the server.
 pub(crate) fn cannot(why: &CancelUnavailable) -> String {
     match why {
@@ -611,7 +643,7 @@ impl ControlLane {
         // no rights; who holds it is read where performance_schema allows.
         let metadata = self.engine == Engine::MySql
             && matches!(
-                tokio::time::timeout(BLOCKERS_IO, c.texts(&format!("SELECT STATE FROM information_schema.processlist WHERE ID = {blocked}"))).await,
+                tokio::time::timeout(BLOCKERS_IO, c.texts(&format!("SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = {blocked}"))).await,
                 Ok(Ok(rows)) if rows.iter().flatten().any(|state| state == METADATA_WAIT)
             );
         if metadata {

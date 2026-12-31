@@ -426,6 +426,11 @@ fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
                 });
                 window.render_frame(cx);
                 assert_eq!(window.find("approval-commit-words").label(), Some(expected.as_str()), "{sql} {is_open}");
+                // No Allow where Jnana would refuse the statement.
+                if expected.contains("can’t run inside a transaction") {
+                    tab.update(cx, |t, cx| t.answer_approval(true, cx));
+                    assert_eq!(tab.read(cx).approval_answer(), None, "{sql}: Allow is off");
+                }
                 tab.update(cx, |t, cx| t.answer_approval(false, cx));
             })
             .expect("the test window is open");
@@ -2475,6 +2480,24 @@ fn a_call_s_blocks_never_include_one_the_user_typed_meanwhile(cx: &mut TestAppCo
         let ids = |step| t.call_blocks_since(since, step).iter().map(|b| b.id).collect::<Vec<_>>();
         assert_eq!(ids(Some(5)), vec![3], "only its own block");
         assert_eq!(ids(None), vec![3], "never the user's, even without a step");
+    });
+}
+
+/// `COMMIT; VACUUM`: the COMMIT joins the write's block of an earlier call,
+/// and this call's answer still has it.
+#[gpui_kit::test]
+fn a_call_s_commit_folded_into_an_earlier_write_is_among_its_blocks(cx: &mut TestAppContext) {
+    let (_window, tab) = open_tab(cx);
+    tab.update(cx, |t, _| {
+        let mut write = agent_block(1, Some(4));
+        // Block 2 was this call's COMMIT.
+        write.folded.push(2);
+        t.blocks.push(write);
+        t.blocks.push(agent_block(3, Some(5)));
+        t.next_block = 4;
+        let ids = |since| t.call_blocks_since(since, Some(5)).iter().map(|b| b.id).collect::<Vec<_>>();
+        assert_eq!(ids(1), vec![1, 3], "the folded COMMIT's block and the VACUUM's");
+        assert_eq!(ids(2), vec![3], "a later call doesn't get it again");
     });
 }
 

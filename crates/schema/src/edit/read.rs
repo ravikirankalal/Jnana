@@ -11,6 +11,7 @@ use gpui_kit::{Context, SharedString, Task};
 use jnana_connections::{ForeignKeys, Known};
 use jnana_db::{ForeignKey, MetaError};
 use jnana_db::alter::{Draft, KeyTarget, Offer, RebaseNote, TableSchema};
+use jnana_ui::system::Tone;
 
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
@@ -125,6 +126,9 @@ impl EditSchemaTab {
         // new table has no table to compare with: its name is looked for.
         if !self.is_new_table() {
             self.unfinished = false;
+        }
+        if let Some(after) = self.applying.once_read.take() {
+            self.applying.said = after.map(|words| (Tone::Warning, words));
         }
         cx.emit(EditSchemaEvent::DraftChanged);
         self.run_waiting(changed, cx);

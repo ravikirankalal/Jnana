@@ -47,6 +47,9 @@ struct Shop {
     targets: RefCell<Vec<KeyTarget>>,
     /// What every check answers; nothing in the way, unless set.
     found: RefCell<Option<CheckAnswer>>,
+    /// Cancels asked of the run, and what each is answered.
+    stops: Rc<Cell<usize>>,
+    refusal: RefCell<Option<String>>,
 }
 
 fn ready<T: 'static>(value: T) -> Option<Read<T>> {
@@ -90,7 +93,17 @@ impl Server for Shop {
         let report = Box::pin(async move {
             report.await.unwrap_or(ApplyReport { outcome: ApplyOutcome::Stopped, steps: vec![StepState::NotRun; steps], left_over: None })
         });
-        Running { events, report, stop: Rc::new(|_| true) }
+        let (stops, refusal) = (self.stops.clone(), self.refusal.borrow().clone());
+        let stop = Rc::new(move |_: &mut App| {
+            stops.set(stops.get() + 1);
+            let said: Answer<Option<String>> = Box::pin(std::future::ready(refusal.clone()));
+            Some(said)
+        });
+        Running { events, report, stop }
+    }
+
+    fn cancel_unavailable(&self, _: Uuid, _: &App) -> Option<(String, Vec<String>)> {
+        None
     }
 }
 
@@ -170,6 +183,40 @@ fn setup(cx: &mut TestAppContext) {
 /// public.orders' Edit schema tab, drawn and read.
 fn page(cx: &mut TestAppContext, table: TableSchema, environment: Option<Environment>) -> Page {
     page_of(cx, "orders", table, environment)
+}
+
+/// Esc is the Cancel button, and a Cancel that stopped nothing says so.
+#[gpui_kit::test]
+fn esc_cancels_a_running_change_and_a_refusal_is_said(cx: &mut TestAppContext) {
+    let mut p = page(cx, orders(Rights::Allowed), None);
+    *p.shop.refusal.borrow_mut() = Some("app may not cancel on this server. Press Cancel again to close the connection.".into());
+    p.rename(2, "customer_note");
+    p.click("edit-schema-bar-apply");
+    assert_eq!(p.shop.stops.get(), 0);
+    p.press("escape");
+    assert_eq!(p.shop.stops.get(), 1);
+    assert!(p.said("edit-schema-bar-says").contains("may not cancel on this server"), "{:?}", p.said("edit-schema-bar-says"));
+}
+
+/// "Not known until the table is read" goes once it has been read; a
+/// statement the server may still be running stays said.
+#[gpui_kit::test]
+fn what_is_unknown_is_cleared_by_the_read(cx: &mut TestAppContext) {
+    for (message, after) in [
+        ("The connection was lost.", None),
+        ("The connection was closed. The statement may still run on the server.", Some("The statement may still run on the server")),
+    ] {
+        let mut p = page(cx, orders(Rights::Allowed), None);
+        p.rename(2, "customer_note");
+        p.click("edit-schema-bar-apply");
+        let answer = p.shop.answer.borrow_mut().take().expect("running");
+        let outcome = ApplyOutcome::Unknown { message: message.into() };
+        assert!(answer.send(ApplyReport { outcome, steps: vec![StepState::Unknown], left_over: None }).is_ok());
+        p.frames();
+        let said = if p.there("edit-schema-bar-says") { p.said("edit-schema-bar-says") } else { String::new() };
+        assert!(!said.contains("is not known until"), "{said:?}");
+        assert!(after.is_none_or(|words| said.contains(words)), "{said:?}");
+    }
 }
 
 /// The tab called `name`; an empty name is a new table.

@@ -218,9 +218,9 @@ pub fn no_terminator_text(engine: Engine) -> String {
 /// The gate's line for a statement that commits by itself: db's question
 /// while a transaction is open (it would commit those writes first), else
 /// that it can't be rolled back.
-pub(super) fn implicit_commit_text(verb: &str, name: &str, open: Option<(usize, bool)>) -> String {
+pub(super) fn implicit_commit_text(verb: &str, engine: Engine, name: &str, open: Option<(usize, bool)>) -> String {
     jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| {
-        let takes = if jnana_db::gate::leaves_transaction_open(verb) { jnana_db::gate::at_once_words(verb) } else { "commits at once" };
+        let takes = if jnana_db::gate::commits_when_run(verb, engine) { "commits at once" } else { jnana_db::gate::at_once_words(verb) };
         format!("{verb} {takes} on {name}; it can’t be rolled back.")
     })
 }

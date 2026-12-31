@@ -141,6 +141,9 @@ pub struct UserSession {
     /// statement has answered, so that none is still travelling when Jnana
     /// sends the next thing.
     cancels: tokio::sync::RwLock<()>,
+    /// While a plan's statement is watched on MySQL (`Some`): whether it was
+    /// waiting for a lock right before its cancel went.
+    pub(crate) lock_at_cancel: Mutex<Option<Option<bool>>>,
     /// The transaction to ask the server about before anything else is sent
     /// (MySQL, Oracle), what to tell if it was committed, and Oracle's id
     /// of it.
@@ -331,6 +334,7 @@ impl UserSession {
             last_end: Mutex::new(None),
             answered_run: Mutex::new(None),
             cancels: Default::default(),
+            lock_at_cancel: Default::default(),
             to_settle: Mutex::new(None),
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
@@ -1305,7 +1309,8 @@ impl UserSession {
             // Nothing could tell the server to stop.
             None if stop.as_ref().is_some_and(|r| r.given_up(run).is_some()) => {
                 let why = stop.as_ref().and_then(|r| r.given_up(run));
-                StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, in_txn.is_some(), class != StatementClass::Read))
+                let commits_itself = crate::commits_implicitly(stmt, engine);
+                StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, commits_itself, in_txn.is_some(), class != StatementClass::Read))
             }
             // Oracle's break went out and nothing answered it.
             None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
@@ -2536,9 +2541,13 @@ impl PastLimit<'_> {
 /// The wait for a statement ended because nothing can tell the server to
 /// stop it. `open`: a transaction was open before it; `writes`: the statement
 /// itself could write.
-fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, open: bool, writes: bool) -> String {
+/// `commits_itself`: the statement commits as it runs (DDL on MySQL and
+/// Oracle), and the server may still be at it.
+fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, commits_itself: bool, open: bool, writes: bool) -> String {
     let closed = if commits {
         "The connection was closed. Whether the COMMIT went through is unknown."
+    } else if commits_itself {
+        "The connection was closed. The statement may still run on the server and take effect."
     } else if open {
         "The connection was closed. Changes not yet committed are undone."
     } else if writes {

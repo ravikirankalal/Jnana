@@ -158,14 +158,15 @@ fn an_agent_s_input_without_a_terminator_is_an_error_not_an_empty_ok() {
 #[test]
 fn ddl_in_an_open_transaction_says_it_would_commit_it_first() {
     assert_eq!(
-        implicit_commit_text("ALTER TABLE", "Local Oracle", Some((2, false))),
+        implicit_commit_text("ALTER TABLE", Engine::Oracle, "Local Oracle", Some((2, false))),
         "ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first."
     );
     assert_eq!(
-        implicit_commit_text("ALTER TABLE", "Local Oracle", Some((0, true))),
+        implicit_commit_text("ALTER TABLE", Engine::Oracle, "Local Oracle", Some((0, true))),
         "ALTER TABLE commits by itself: it would commit the open transaction (writes not counted) first."
     );
-    assert_eq!(implicit_commit_text("ALTER TABLE", "Local Oracle", None), "ALTER TABLE commits at once on Local Oracle; it can’t be rolled back.");
+    assert_eq!(implicit_commit_text("ALTER TABLE", Engine::Oracle, "Local Oracle", None), "ALTER TABLE commits at once on Local Oracle; it can’t be rolled back.");
+    assert_eq!(implicit_commit_text("VACUUM", Engine::Postgres, "shop", None), "VACUUM takes effect at once on shop; it can’t be rolled back.");
 }
 
 #[test]

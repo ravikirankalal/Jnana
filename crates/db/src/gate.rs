@@ -122,6 +122,12 @@ pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Opti
     Some(format!("{verb} commits by itself: it would commit the open transaction ({what}) first."))
 }
 
+/// Whether `verb` (of [`takes_effect_at_once`]) commits as it runs. Nothing
+/// of PostgreSQL's does: its `VACUUM` and the like run outside a transaction.
+pub fn commits_when_run(verb: &str, engine: Engine) -> bool {
+    engine != Engine::Postgres && !leaves_transaction_open(verb)
+}
+
 /// The open transaction's writes, in words.
 pub fn writes_words(writes: usize, uncounted: bool) -> String {
     if uncounted { "writes not counted".to_string() } else { format!("{writes} write{}", if writes == 1 { "" } else { "s" }) }

@@ -197,13 +197,18 @@ async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events:
     tokio::pin!(work);
     let mut waiting_since: Option<Instant> = None;
     let mut gave_up = false;
+    // MySQL: a Stop looks once more right before its cancel goes.
+    if s.engine() == Engine::MySql {
+        *s.lock_at_cancel.lock() = Some(None);
+    }
     loop {
         tokio::select! {
             (r, messages) = &mut work => {
                 if !messages.is_empty() {
                     let _ = events.send(ApplyEvent::Said { index, messages });
                 }
-                return (r, gave_up, waiting_since.is_some());
+                let at_cancel = s.lock_at_cancel.lock().take().flatten();
+                return (r, gave_up, at_cancel.unwrap_or(waiting_since.is_some()));
             }
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
@@ -382,7 +387,16 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
             continue;
         };
         // Without its COMMIT a transaction is never kept, lost link or not.
-        if unknown && !plan.all_or_nothing {
+        // A statement that commits itself, whose connection went (a second
+        // Stop closes it), may still be running: never "failed".
+        if !plan.all_or_nothing && !s.actor.usable() {
+            set(report, index, StepState::Unknown);
+            let message = match message.contains("may still run") {
+                true => format!("{message} Read the table again before you apply."),
+                false => format!("{message} The statement may still run on the server: read the table again before you apply."),
+            };
+            report.outcome = ApplyOutcome::Unknown { message };
+        } else if unknown && !plan.all_or_nothing {
             set(report, index, StepState::Unknown);
             report.outcome = ApplyOutcome::Unknown { message };
         } else if stopped() && (engine == Engine::Oracle || engine == Engine::MySql && !waiting) {

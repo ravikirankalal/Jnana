@@ -164,6 +164,23 @@ impl UserSession {
         let backend = self.backend();
         let between_calls = || matches!(&*backend, crate::SessionBackend::Oracle(o) if !o.is_running());
         let still = || self.actor.is_running(run) && !answered() && !between_calls();
+        // A watched DDL: the last look is up to a second old, and the lock
+        // may have been granted since.
+        if self.lock_at_cancel.lock().is_some()
+            && let Some(id) = self.server_session_id()
+        {
+            use crate::control::BlockedBy;
+            let waiting = match self.shared.control.blockers(id).await {
+                BlockedBy::Ids(ids) => Some(!ids.is_empty()),
+                BlockedBy::Waiting => Some(true),
+                BlockedBy::NotBlocked => Some(false),
+                // Not answered: the watch's last look stands.
+                BlockedBy::Unknown(_) => None,
+            };
+            if let Some(seen) = self.lock_at_cancel.lock().as_mut() {
+                *seen = waiting;
+            }
+        }
         match self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await {
             // It ended on the way there: the fetch loop has been told.
             Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),

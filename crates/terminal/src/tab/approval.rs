@@ -352,7 +352,7 @@ impl TerminalTab {
     /// statement that commits by itself (with a transaction open, the
     /// question the person's own prompt asks, and whose changes are in it),
     /// else one that takes effect at once; else it waits for `agent`'s COMMIT.
-    fn allow_words(&self, sql: &str, agent: &str, cx: &App) -> String {
+    fn allow_words(&self, sql: &str, agent: &str, cx: &App) -> (String, bool) {
         use jnana_db::Irreversible::{Alone, Commits, Outside};
         use jnana_db::gate::{at_once_words, implicit_commit_question, open_after, stops_server};
         let settings = self.session().and_then(|s| s.server_settings());
@@ -394,8 +394,16 @@ impl TerminalTab {
             Alone(_) | Outside(_) => 3,
         };
         let at_once = |verb: &str| format!("Allow runs it. {verb} {} and can’t be rolled back.", at_once_words(verb));
+        // Refused inside a transaction: Allow is off, so nothing it would
+        // have done is said.
+        if let Some(verb) = found.iter().find_map(|f| match f {
+            (Outside(verb), Some(_)) => Some(verb),
+            _ => None,
+        }) {
+            return (format!("{verb} can’t run inside a transaction, and one is open: Commit or Roll back first."), true);
+        }
         let Some((what, open)) = found.iter().min_by_key(|f| graver(f)) else {
-            return saves.map_or_else(|| foot_line(false, agent, false), |saves| format!("Allow runs it. {saves}"));
+            return (saves.map_or_else(|| foot_line(false, agent, false), |saves| format!("Allow runs it. {saves}")), false);
         };
         let words = match what {
             Commits(verb) | Alone(verb) => match implicit_commit_question(verb, *open) {
@@ -409,13 +417,13 @@ impl TerminalTab {
                 None if matches!(what, Commits(_)) => foot_line(false, agent, true),
                 None => at_once(verb),
             },
-            Outside(verb) if open.is_some() => format!("{verb} can’t run inside a transaction, and one is open: Commit or Roll back first."),
             Outside(verb) => at_once(verb),
         };
-        match saves {
+        let words = match saves {
             Some(saves) => format!("Allow runs it. {saves} {}", words.strip_prefix("Allow runs it. ").unwrap_or(&words)),
             None => words,
-        }
+        };
+        (words, false)
     }
 
     /// The answers the prompt waiting here offers, in its buttons' words.
@@ -621,6 +629,8 @@ impl TerminalTab {
             return false;
         }
         match self.collab.approval.as_ref() {
+            // Jnana would refuse it with the transaction open.
+            Some(a) if self.allow_words(&a.sql, "", cx).1 => false,
             Some(a) => match (&a.confirm_name, &a.typed) {
                 (Some(name), Some(typed)) => typed.read(cx).value().trim() == name.as_str(),
                 _ => true,
@@ -869,8 +879,10 @@ impl TerminalTab {
         // The card says what allowing does: it doesn't save, unless the
         // statement commits by itself or takes effect at once.
         if !held {
-            let words = self.allow_words(&a.sql, &name, cx);
-            rows.push(div().id("approval-commit-words").text_color(theme.muted_foreground).child(words.clone()).aria_label(words).test_support().into_any_element());
+            let (words, _) = self.allow_words(&a.sql, &name, cx);
+            // With a role, so that a screen reader hears what Allow does.
+            let line = div().id("approval-commit-words").role(gpui_kit::Role::Label).aria_label(words.clone());
+            rows.push(line.text_color(theme.muted_foreground).child(words).test_support().into_any_element());
         }
         if let (Some(typed), Some(want)) = (a.typed.clone(), a.confirm_name.clone()) {
             rows.push(

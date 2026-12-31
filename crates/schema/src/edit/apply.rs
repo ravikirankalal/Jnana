@@ -13,7 +13,7 @@ use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, Change, 
 use jnana_ui::system::{CommitGuard, Tone};
 
 use super::grid::{self, Sheet};
-use super::server::Running;
+use super::server::{Running, StopRun};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
 
@@ -31,7 +31,9 @@ pub(super) struct Run {
     pub states: Vec<StepState>,
     pub phase: Phase,
     pub stopping: bool,
-    stop: Rc<dyn Fn(&mut App) -> bool>,
+    /// What the last Cancel was answered, when it stopped nothing.
+    pub refused: Option<SharedString>,
+    stop: StopRun,
     _task: Task<()>,
 }
 
@@ -42,6 +44,9 @@ pub(super) struct Applying {
     pub last: Option<(AlterPlan, ApplyReport)>,
     /// What is said at the bar after a run or instead of one.
     pub said: Option<(Tone, SharedString)>,
+    /// `said` is that the outcome isn't known until the table is read: what
+    /// it says once it has been, if anything.
+    pub once_read: Option<Option<SharedString>>,
     /// What the server said about each statement of the last run.
     pub heard: Vec<(usize, String)>,
     /// What the server made otherwise than asked.
@@ -69,7 +74,7 @@ impl Applying {
     /// The draft moved on.
     pub(super) fn forget(&mut self) {
         self.last = None;
-        self.said = None;
+        (self.said, self.once_read) = (None, None);
         self.heard.clear();
         self.differs.clear();
         self.guard_open = false;
@@ -282,7 +287,7 @@ impl EditSchemaTab {
             }
         });
         let states = vec![StepState::NotRun; plan.steps.len()];
-        self.applying.run = Some(Run { plan, states, phase: Phase::Queued, stopping: false, stop, _task: task });
+        self.applying.run = Some(Run { plan, states, phase: Phase::Queued, stopping: false, refused: None, stop, _task: task });
         cx.notify();
     }
 
@@ -312,12 +317,25 @@ impl EditSchemaTab {
         }
         let Some(run) = &mut self.applying.run else { return };
         run.stopping = true;
+        run.refused = None;
         let stop = run.stop.clone();
-        if !stop(cx) {
+        let Some(said) = stop(cx) else {
             // Nothing was sent yet: there is no answer to wait for.
             let steps = vec![StepState::NotRun; run.plan.steps.len()];
             self.finish(ApplyReport { outcome: ApplyOutcome::NotStarted(NotStarted::Stopped), steps, left_over: None }, cx);
-        }
+            return cx.notify();
+        };
+        // A Cancel that stopped nothing says so, never "Stopping…" for good.
+        cx.spawn(async move |this, cx| {
+            let Some(words) = said.await else { return };
+            _ = this.update(cx, |this, cx| {
+                if let Some(run) = &mut this.applying.run {
+                    (run.stopping, run.refused) = (false, Some(words.into()));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -401,6 +419,14 @@ impl EditSchemaTab {
             self.unfinished = true;
         }
         self.applying.said = Some((said.0, said.1.into()));
+        // Once the table has been read, "not known until it is read" goes;
+        // a statement the server may still be running stays said.
+        self.applying.once_read = match &report.outcome {
+            ApplyOutcome::Unknown { message } => Some(message.contains("may still run").then(|| {
+                format!("{} was read again. The statement may still run on the server: check before you apply again.", self.title()).into()
+            })),
+            _ => None,
+        };
         if report.outcome != ApplyOutcome::Applied {
             cx.emit(EditSchemaEvent::ShowRuns);
         }

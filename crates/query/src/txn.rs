@@ -976,7 +976,7 @@ pub fn implicit_commit_title(verb: &str, engine: Engine) -> String {
     if jnana_db::gate::stops_server(verb) {
         return format!("{verb} stops the {} server: an open transaction is lost.", engine.label());
     }
-    if jnana_db::gate::leaves_transaction_open(verb) {
+    if !jnana_db::gate::commits_when_run(verb, engine) {
         return format!("{verb} {} on {} and can’t be rolled back.", jnana_db::gate::at_once_words(verb), engine.label());
     }
     format!("{verb} commits immediately on {} and can’t be rolled back.", engine.label())
@@ -1811,6 +1811,8 @@ mod tests {
             implicit_commit_title("ALTER TABLE", Engine::Oracle),
             "ALTER TABLE commits immediately on Oracle and can’t be rolled back."
         );
+        // PostgreSQL's VACUUM commits nothing: the card's words.
+        assert_eq!(implicit_commit_title("VACUUM", Engine::Postgres), "VACUUM takes effect at once on PostgreSQL and can’t be rolled back.");
         // The open transaction is named.
         assert_eq!(
             implicit_commit_body("CREATE TABLE", Some((1, false)), "local"),
