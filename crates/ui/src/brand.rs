@@ -1,16 +1,17 @@
-//! The Jnana mark: three table rows stacked into an isometric cube, the middle
-//! row stopping at half its length with the part the query found lit. The
-//! geometry is the approved one (see `brand/source/build.py` and
-//! `docs/DESIGN.md`, "Brand mark and loading animation"); it is never redrawn
-//! or re-proportioned for small sizes.
+//! The Jnana mark: an isometric cube of three whole faces, its left face split
+//! into two columns, the right column and the right face lit: the column a
+//! query selected, and read as one shape, a J. The geometry is the approved one
+//! (see `brand/source/build.py` and `docs/DESIGN.md`, "Brand mark and loading
+//! animation"); it is never redrawn or re-proportioned for small sizes.
 //!
-//! At rest it is two SVG layers, the ink rows and the lit part (the paths of
-//! `brand/logo/jnana-mark.svg`, `assets/brand/`), each rasterized by GPUI at
-//! twice the size and tinted. `BrandMark::loading` draws it as vector paths
-//! instead (the wide-lined drawings from `mark_travel.rs`), so the lit part
-//! can travel around the cube along the middle row, one turn per two seconds. Repeating animations render their start state when
-//! the platform asks for reduced motion, and the start state is the mark at
-//! rest.
+//! At rest it is two SVG layers, the cube and the selected column (the paths
+//! of `brand/logo/jnana-mark.svg`, `assets/brand/`, written by the brand
+//! build), each rasterized by GPUI at twice the size and tinted.
+//! `BrandMark::loading` draws it as vector paths instead (the wide-lined
+//! drawings from `mark_travel.rs`), so the lit part can travel around the
+//! cube's sides, one turn per two seconds. Repeating animations render their
+//! start state when the platform asks for reduced motion, and the start state
+//! is the mark at rest.
 //!
 //! Not here: the splash or About screens that place it (the app), or the app
 //! icon files (`brand/`).
@@ -24,11 +25,9 @@ use gpui_kit::{
 };
 
 const COS30: f32 = 0.866_025_4;
-const ROW: f32 = 0.30;
-const GAP: f32 = 0.05;
 /// Seam width relative to the cube's height (6 units on a 208-unit cube).
 const SEAM: f32 = 6.0 / 208.0;
-/// Length of the lit part along the middle row's band, in face widths.
+/// Length of the lit part along the sides' band, in face widths.
 const LIT_LEN: f32 = 1.5;
 /// Band position of the lit part's tail in the static mark.
 const REST: f32 = 0.5;
@@ -48,7 +47,7 @@ fn project(x: f32, y: f32, z: f32) -> Pt {
     ((x - y) * COS30, (x + y) * 0.5 - z)
 }
 
-/// The middle row's band: positions 0..1 on the front-left face (y = 1, x = s),
+/// The sides' band: positions 0..1 on the front-left face (y = 1, x = s),
 /// 1..2 on the front-right face (x = 1, y = 2 - s); 2..4 are behind the cube.
 fn band_point(s: f32, z: f32) -> Pt {
     if s <= 1.0 { project(s, 1.0, z) } else { project(1.0, 2.0 - s, z) }
@@ -70,13 +69,8 @@ fn lit_intervals(tail: f32) -> Vec<(f32, f32)> {
 /// tail at band position `tail` (`REST` is the static mark).
 fn faces(tail: f32) -> Vec<(Vec<Pt>, Part)> {
     let mut out = vec![(vec![project(0., 0., 1.), project(1., 0., 1.), project(1., 1., 1.), project(0., 1., 1.)], Part::Ink)];
-    for k in [0usize, 2] {
-        let z0 = k as f32 * (ROW + GAP);
-        let z1 = z0 + ROW;
-        out.push((vec![project(0., 1., z0), project(1., 1., z0), project(1., 1., z1), project(0., 1., z1)], Part::Ink));
-        out.push((vec![project(1., 0., z0), project(1., 1., z0), project(1., 1., z1), project(1., 0., z1)], Part::Ink));
-    }
-    let (z0, z1) = (ROW + GAP, 2.0 * ROW + GAP);
+    // The sides, full height: at rest the lit part's tail makes the split.
+    let (z0, z1) = (0.0, 1.0);
     let lit = lit_intervals(tail);
     for (f0, f1) in [(0.0_f32, 1.0_f32), (1.0, 2.0)] {
         let mut cuts = vec![f0, f1];
@@ -100,7 +94,7 @@ fn faces(tail: f32) -> Vec<(Vec<Pt>, Part)> {
 }
 
 /// Offsets a convex polygon inward by `d`.
-fn inset(poly: &[Pt], d: f32) -> Vec<Pt> {
+pub(crate) fn inset(poly: &[Pt], d: f32) -> Vec<Pt> {
     let n = poly.len();
     let area: f32 = (0..n).map(|i| poly[i].0 * poly[(i + 1) % n].1 - poly[(i + 1) % n].0 * poly[i].1).sum();
     let s = if area > 0.0 { 1.0 } else { -1.0 };
@@ -146,18 +140,18 @@ fn paint_mark(origin: gpui_kit::Point<Pixels>, h: f32, tail: f32, ink: Hsla, lit
     }
 }
 
-/// How wide the mark's lines are at rest. The brand's drawing has thinner
-/// lines where the faces meet than between the rows; the others make every
-/// line alike (board "rail-mark").
+/// How wide the mark's lines are. The brand's drawing has every line 6 wide
+/// on a 208 cube; the rail's are 10.5 wide, so they hold at 28 px (board
+/// "rail-mark"). `Wide` and `Even` differed while the mark had rows; they are
+/// one drawing now.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MarkLines {
     /// The brand file's drawing.
     #[default]
     Brand,
-    /// Every line as wide as the gap between rows; the top face gives up the room.
+    /// Every line 10.5 wide, centred on the cube's edges and the split.
     Wide,
-    /// Every line alike and the three faces equal: the lines sit centred on
-    /// the cube's edges, and the rows give up the room.
+    /// The same drawing as `Wide`.
     Even,
 }
 
@@ -172,8 +166,8 @@ impl MarkLines {
     }
 }
 
-/// How strong the mark's two colours are. The softer ones dull the rows'
-/// ink toward the rail behind it and ease the found part the other way, so
+/// How strong the mark's two colours are. The softer ones dull the cube's
+/// ink toward the rail behind it and ease the selected column the other way, so
 /// the two stay apart. The app's rail uses `Soft` (board "rail-mark").
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MarkShade {
@@ -185,7 +179,7 @@ pub enum MarkShade {
 }
 
 impl MarkShade {
-    /// The rows' ink and the found part, in the current theme.
+    /// The cube's ink and the selected column, in the current theme.
     pub fn colours(self, cx: &App) -> (Hsla, Hsla) {
         let theme = cx.theme();
         // How much of each token is kept over the rail's colour.
@@ -258,14 +252,14 @@ impl BrandMark {
         self
     }
 
-    /// The rows' colour instead of `foreground` (a muted mark). The lit
-    /// strip stays the full accent.
+    /// The cube's colour instead of `foreground` (a muted mark). The
+    /// selected column stays the full accent.
     pub fn ink(mut self, ink: Hsla) -> Self {
         self.ink = Some(ink);
         self
     }
 
-    /// Animate it: the found part circles the cube.
+    /// Animate it: the selected column circles the cube.
     pub fn loading(mut self) -> Self {
         self.loading = true;
         self
@@ -327,10 +321,10 @@ mod tests {
 
     #[test]
     fn the_rest_pose_is_the_static_mark() {
-        // Static mark: top + two full rows (2 faces each) + middle row as
-        // ink half, lit half and lit right face.
+        // Static mark: the top, the left face as two columns (ink, lit) and
+        // the lit right face.
         let f = faces(REST);
-        assert_eq!(f.len(), 1 + 4 + 3);
+        assert_eq!(f.len(), 1 + 2 + 1);
         assert_eq!(f.iter().filter(|(_, p)| *p == Part::Lit).count(), 2);
     }
 
@@ -347,15 +341,9 @@ mod tests {
     /// Every line of a drawing measured from its asset files: for each pair of
     /// facing, parallel edges of two faces, the distance across.
     fn line_widths(layers: [&str; 2]) -> Vec<f32> {
-        use gpui_kit::AssetSource as _;
         let mut faces: Vec<Vec<Pt>> = Vec::new();
         for path in layers {
-            let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
-            for d in std::str::from_utf8(&bytes).expect("text").split(" d=\"").skip(1) {
-                let d = d.split('"').next().expect("closed").trim_end_matches('Z');
-                let numbers: Vec<f32> = d.split(['M', 'L', ' ']).filter_map(|n| n.parse().ok()).collect();
-                faces.push(numbers.chunks(2).map(|p| (p[0], p[1])).collect());
-            }
+            faces.extend(asset_faces(path));
         }
         let edges = |face: &[Pt]| (0..face.len()).map(|i| (face[i], face[(i + 1) % face.len()])).collect::<Vec<_>>();
         let mut widths = Vec::new();
@@ -379,13 +367,11 @@ mod tests {
         widths
     }
 
-    /// The top face's edge, the side rows' slope and the side faces' height,
-    /// in a drawing's own units (the ink file lists the top face first, and
-    /// its last three rows on the left hold the block's two ends).
-    fn faces_measure(lines: MarkLines) -> (f32, f32, f32) {
+    /// The faces of one asset file, in the drawing's own units.
+    fn asset_faces(path: &str) -> Vec<Vec<Pt>> {
         use gpui_kit::AssetSource as _;
-        let bytes = crate::JnanaAssets.load(lines.assets().0).expect("loads").expect("there");
-        let faces: Vec<Vec<Pt>> = std::str::from_utf8(&bytes)
+        let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
+        std::str::from_utf8(&bytes)
             .expect("text")
             .split(" d=\"")
             .skip(1)
@@ -394,33 +380,34 @@ mod tests {
                 let numbers: Vec<f32> = d.split(['M', 'L', ' ']).filter_map(|n| n.parse().ok()).collect();
                 numbers.chunks(2).map(|p| (p[0], p[1])).collect()
             })
-            .collect();
-        let length = |a: Pt, b: Pt| (b.0 - a.0).hypot(b.1 - a.1);
-        let left: Vec<&Vec<Pt>> = faces[1..].iter().filter(|f| f[0].0 < 128.).collect();
-        let row = length(faces[1][0], faces[1][1]);
-        let ys = || left.iter().flat_map(|f| f.iter().filter(|p| p.0 < 41.).map(|p| p.1));
-        let height = ys().fold(f32::MIN, f32::max) - ys().fold(f32::MAX, f32::min);
-        (length(faces[0][0], faces[0][1]), row, height)
+            .collect()
     }
 
-    /// The wide lines take their room from the top face alone, so it comes
-    /// out shorter than the sides; the even drawing makes all three alike.
+    /// Every drawing has one line width and three equal faces: the top's
+    /// edge, the left side's top edge and its height (split or not) are one
+    /// length, since every face gives up the same half line.
     #[test]
-    fn only_the_even_drawing_has_three_equal_faces() {
-        for lines in [MarkLines::Brand, MarkLines::Wide, MarkLines::Even] {
-            let (top, row, height) = faces_measure(lines);
-            eprintln!("{lines:?}: top edge {top:.2}, row slope {row:.2}, side height {height:.2}");
+    fn every_drawing_has_three_equal_faces_and_one_line_width() {
+        let length = |a: Pt, b: Pt| (b.0 - a.0).hypot(b.1 - a.1);
+        for (lines, width) in [(MarkLines::Brand, 6.), (MarkLines::Wide, 10.5), (MarkLines::Even, 10.5)] {
+            let (ink, lit) = lines.assets();
+            let ink_faces = asset_faces(ink);
+            // The ink file lists the top first, then the left column.
+            let (top, column) = (&ink_faces[0], &ink_faces[1]);
+            let right = asset_faces(lit).pop().expect("the right face");
+            let edge = length(top[0], top[1]);
+            let (side, height) = (length(right[0], right[1]), length(right[1], right[2]));
+            eprintln!("{lines:?}: top edge {edge:.2}, right side {side:.2} x {height:.2}, column {:.2} high", length(column[1], column[2]));
+            assert!((edge - side).abs() < 0.02 && (edge - height).abs() < 0.02, "{lines:?}: {edge} {side} {height}");
+            let widths = line_widths([ink, lit]);
+            // Under the top (two pieces on the left, one on the right), the
+            // front edge and the split.
+            assert_eq!(widths.len(), 5, "{lines:?}: {widths:?}");
+            assert!(widths.iter().all(|w| (w - width).abs() < 0.02), "{lines:?}: {widths:?}");
         }
-        let (top, row, height) = faces_measure(MarkLines::Even);
-        assert!((top - row).abs() < 0.02 && (top - height).abs() < 0.02, "{top} {row} {height}");
-        let (top, _, height) = faces_measure(MarkLines::Wide);
-        assert!(height - top > 5., "{top} {height}");
-        let widths = line_widths(<[_; 2]>::from(MarkLines::Even.assets()));
-        assert_eq!(widths.len(), 12, "{widths:?}");
-        assert!(widths.iter().all(|w| (w - 10.5).abs() < 0.02), "{widths:?}");
     }
 
-    /// The two upright lines in the found part (the split, and the front
+    /// The two upright lines by the selected column (the split, and the front
     /// edge) are one width in the drawing, and at the rail's size at 2x (48
     /// device pixels wide) they cover the same pixels in the same shares.
     #[gpui_kit::test]
@@ -437,7 +424,7 @@ mod tests {
             let width = i32::from(layers[0].size(0).width) as usize;
             assert_eq!(width, 96, "{lines:?}");
             let alpha = |x: usize, y: usize| layers.iter().map(|l| l.as_bytes(0).expect("a frame")[(y * width + x) * 4 + 3] as u32).sum::<u32>().min(255);
-            // How much of each of the 48 device pixels is gap, across a row
+            // How much of each of the 48 device pixels is gap, across a line
             // of the raster where both lines run between two faces.
             let gap = |columns: std::ops::Range<usize>, y: usize| {
                 columns.map(|px| 1. - (alpha(px * 2, y) + alpha(px * 2 + 1, y) + alpha(px * 2, y + 1) + alpha(px * 2 + 1, y + 1)) as f32 / 1020.).collect::<Vec<_>>()
@@ -568,24 +555,6 @@ mod tests {
         }
     }
 
-    /// The brand drawing has two line widths; the proposal has one. The
-    /// eight lines are twelve straight segments: two under the top face, the
-    /// front edge in three, the split, and six of row gap (the split halves
-    /// the two on the left).
-    #[test]
-    fn the_proposal_makes_every_line_alike() {
-        let (ink, lit) = MarkLines::Wide.assets();
-        let widths = line_widths([ink, lit]);
-        eprintln!("Wide: {widths:?}");
-        assert_eq!(widths.len(), 12, "{widths:?}");
-        assert!(widths.iter().all(|w| (w - 10.5).abs() < 0.02), "{widths:?}");
-        let (ink, lit) = MarkLines::Brand.assets();
-        let today = line_widths([ink, lit]);
-        eprintln!("Brand: {today:?}");
-        assert_eq!(today.iter().filter(|w| (**w - 6.).abs() < 0.02).count(), 6, "{today:?}");
-        assert_eq!(today.iter().filter(|w| (**w - 10.5).abs() < 0.02).count(), 6, "{today:?}");
-    }
-
     /// At rest it is two layers over one cube-shaped box, and between them
     /// they hold exactly the brand file's paths.
     #[gpui_kit::test]
@@ -611,7 +580,7 @@ mod tests {
         let brand = paths(include_str!("../../../brand/logo/jnana-mark.svg"));
         let mut layers = asset("brand/mark-ink.svg");
         let lit = asset("brand/mark-lit.svg");
-        assert_eq!(lit.len(), 2, "the found part's two faces");
+        assert_eq!(lit.len(), 2, "the selected column and the right face");
         layers.extend(lit);
         layers.sort();
         let mut brand_sorted = brand.clone();

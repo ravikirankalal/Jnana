@@ -1,7 +1,7 @@
 //! MarkConstruction: the Jnana mark drawn large under its construction
 //! lines, to judge the drawing by eye: the three isometric axes, the cube's
-//! hexagon, each row's edges carried across, and the face all three would
-//! share if they were equal (board "rail-mark").
+//! hexagon, the split between the left face's two columns, and the face all
+//! three share (board "rail-mark").
 //!
 //! Not here: the mark itself or which drawing it is (`BrandMark`,
 //! `MarkLines`).
@@ -12,7 +12,6 @@ use gpui_kit::{
     TestSupportExt as _, Window, canvas, div, point, px, rems,
 };
 
-use crate::mark_travel::row_edges;
 use crate::{BrandMark, MarkLines};
 
 /// Points in the drawing's own units: the asset's `viewBox` is
@@ -22,7 +21,7 @@ type Pt = (f32, f32);
 const BOX: (f32, f32, f32, f32) = (37.933, 24., 180.133, 208.);
 /// The hexagon, clockwise from the top.
 const HEXAGON: [Pt; 6] = [(128., 24.), (218.067, 76.), (218.067, 180.), (128., 232.), (37.933, 180.), (37.933, 76.)];
-/// The face all three share when they are equal: the top, the left, the right.
+/// The face all three share: the top, the left, the right (the wide-lined drawing).
 const EQUAL_FACES: [[Pt; 4]; 3] = [
     [(128., 27.46), (209.82, 74.70), (128., 121.94), (46.18, 74.70)],
     [(40.93, 83.79), (122.75, 131.03), (122.75, 225.50), (40.93, 178.27)],
@@ -69,12 +68,8 @@ impl RenderOnce for MarkConstruction {
                 for i in 0..6 {
                     stroke(HEXAGON[i], HEXAGON[(i + 1) % 6], grid);
                 }
-                // Each row edge, carried across both sides along its slope.
-                for y in row_edges(lines) {
-                    let slope = |x: f32| y + (x - 40.93) * 0.577_35;
-                    stroke((37.933, slope(37.933)), (128., slope(128.)), grid);
-                    stroke((218.067, slope(37.933)), (128., slope(128.)), grid);
-                }
+                // The split: halfway across the left face, top to bottom.
+                stroke((82.967, 102.), (82.967, 206.), grid);
                 for corners in EQUAL_FACES {
                     for i in 0..4 {
                         stroke(corners[i], corners[(i + 1) % 4], face);
