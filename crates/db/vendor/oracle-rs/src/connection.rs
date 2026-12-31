@@ -319,6 +319,15 @@ impl OracleStream {
         }
     }
 
+    /// One read, which loses nothing when it is given up (jnana patch 57):
+    /// plain TCP and TLS both keep what hasn't been handed over.
+    async fn read_some(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            OracleStream::Plain(stream) => AsyncReadExt::read(stream, buf).await,
+            OracleStream::Tls(stream) => AsyncReadExt::read(stream, buf).await,
+        }
+    }
+
     async fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
         match self {
             OracleStream::Plain(stream) => stream.write_all(buf).await,
@@ -373,6 +382,9 @@ struct ConnectionInner {
     broke: Arc<AtomicBool>,
     /// The leftover of the last call's break is being read.
     draining: bool,
+    /// The first byte of the next packet, read while waiting to see whether
+    /// one comes (jnana patch 57).
+    early: Option<u8>,
     /// On TLS: what the handshake was made with and the host it named, for
     /// the second one a server may ask (jnana patch 52).
     tls: Option<(TlsConfig, String)>,
@@ -532,6 +544,7 @@ impl ConnectionInner {
             interrupted: Default::default(),
             broke: Default::default(),
             draining: false,
+            early: None,
             tls: None,
         }
     }
@@ -611,6 +624,7 @@ impl ConnectionInner {
         self.unanswered = false;
         self.cursors_to_close.clear();
         self.last_rows.clear();
+        self.early = None;
         if let Some(OracleStream::Plain(tcp)) = self.stream.take() {
             let _ = socket2::SockRef::from(&tcp).shutdown(std::net::Shutdown::Both);
         }
@@ -718,11 +732,18 @@ impl ConnectionInner {
     }
 
     async fn receive(&mut self) -> Result<bytes::Bytes> {
+        let early = self.early.take();
         if let Some(stream) = &mut self.stream {
             // Read packet header first (always 8 bytes)
             // large_sdu only affects how the length field is interpreted, not header size
             let mut header_buf = vec![0u8; PACKET_HEADER_SIZE];
-            stream.read_exact(&mut header_buf).await?;
+            match early {
+                Some(first) => {
+                    header_buf[0] = first;
+                    stream.read_exact(&mut header_buf[1..]).await?;
+                }
+                None => stream.read_exact(&mut header_buf).await?,
+            }
 
             // Parse header to get payload length
             // In large_sdu mode, first 4 bytes are length; otherwise first 2 bytes
@@ -845,6 +866,28 @@ impl ConnectionInner {
         Ok(())
     }
 
+    /// jnana patch 57: a further RESET followed by silence. The server broke
+    /// the call twice (for its error and for the cancel) and withholds the
+    /// error until it has a RESET for each. Where data follows within the
+    /// wait, it wants none, and is not answered.
+    async fn answer_further_reset(&mut self, marker: &[u8]) -> Result<()> {
+        const MARKER_TYPE_RESET: u8 = 2;
+        if marker.len() < PACKET_HEADER_SIZE + 3 || marker[PACKET_HEADER_SIZE + 2] != MARKER_TYPE_RESET {
+            return Ok(());
+        }
+        let Some(stream) = &mut self.stream else { return Ok(()) };
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(FURTHER_RESET_AFTER, stream.read_some(&mut byte)).await {
+            Err(_) => self.send_marker(MARKER_TYPE_RESET).await,
+            Ok(Ok(0)) => Ok(()), // closed: the next read says so
+            Ok(Ok(_)) => {
+                self.early = Some(byte[0]);
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e.into()),
+        }
+    }
+
     /// The server's error after the RESET.
     async fn read_break_error(&mut self) -> Result<bytes::Bytes> {
         // Try to read the error packet (may need to skip additional marker packets first)
@@ -861,6 +904,7 @@ impl ConnectionInner {
                     }
                     // Skip additional marker packets
                     self.answer_second_break(&packet).await?;
+                    self.answer_further_reset(&packet).await?;
                 }
                 Err(_) => {
                     // Connection closed after reset - Oracle Free and some versions
@@ -960,6 +1004,9 @@ pub struct Connection {
 /// call's answer, and how long when that call already met its marker.
 const LEFTOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const LEFTOVER_AFTER_RESET: std::time::Duration = std::time::Duration::from_millis(200);
+/// How long after a further RESET of the server's before it is answered
+/// (jnana patch 57); where data follows it, it follows within 40 ms.
+const FURTHER_RESET_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// How long the first exchange after the urgent-data check may take before
 /// the connection is made again without out-of-band breaks.
@@ -3166,6 +3213,7 @@ impl Connection {
                             if pkt_type == PacketType::Marker as u8 {
                                 // More markers, keep reading
                                 inner.answer_second_break(&pkt).await?;
+                                inner.answer_further_reset(&pkt).await?;
                                 continue;
                             } else if pkt_type == PacketType::Data as u8 {
                                 // Got DATA packet, use this as the response
@@ -5732,6 +5780,8 @@ impl Connection {
 
                                 if current_packet_type == PacketType::Marker as u8 {
                                     // Another marker, continue reading
+                                    inner.answer_second_break(&pkt).await?;
+                                    inner.answer_further_reset(&pkt).await?;
                                     continue;
                                 }
 
@@ -6514,6 +6564,45 @@ mod tests {
         let mut p = (PACKET_HEADER_SIZE as u32 + 3).to_be_bytes().to_vec();
         p.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, kind]);
         p
+    }
+
+    // jnana patch 57: ALTER SYSTEM CANCEL SQL crossing an error's break
+    // (no break of ours went out). Hung without the answer to the second
+    // RESET; unanswered where the error follows it.
+    #[tokio::test]
+    async fn test_a_further_reset_is_answered_only_when_nothing_follows_it() {
+        for answered in [true, false] {
+            let (conn, mut server) = stand_in().await;
+            let served = tokio::spawn(async move {
+                read_request(&mut server).await;
+                server.write_all(&marker(1)).await.unwrap();
+                // The client's RESET.
+                read_request(&mut server).await;
+                server.write_all(&marker(2)).await.unwrap();
+                server.write_all(&marker(2)).await.unwrap();
+                if answered {
+                    // Nothing more until the further RESET is answered.
+                    read_request(&mut server).await;
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                }
+                server.write_all(&answer(&missing_table())).await.unwrap();
+                // Next comes the next statement, no marker: a DATA packet.
+                let mut header = [0u8; PACKET_HEADER_SIZE];
+                server.read_exact(&mut header).await.unwrap();
+                assert_eq!(header[4], PacketType::Data as u8, "answered={answered}");
+                let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+                server.read_exact(&mut vec![0u8; len - PACKET_HEADER_SIZE]).await.unwrap();
+                server.write_all(&answer(&DONE)).await.unwrap();
+                server
+            });
+            let limit = std::time::Duration::from_secs(5);
+            let first = tokio::time::timeout(limit, conn.execute("CREATE TABLE t (a int)", &[])).await.expect("never both waiting");
+            assert!(matches!(first, Err(Error::OracleError { code: 942, .. })), "{first:?}");
+            conn.execute("UPDATE t SET a = 2", &[]).await.unwrap();
+            assert!(!conn.is_closed());
+            served.await.unwrap();
+        }
     }
 
     // jnana patch 56: a cancel's break crossing an error's own.

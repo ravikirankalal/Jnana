@@ -454,3 +454,14 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     RESET. The timer is armed only for a call in flight, sends nothing once
     the break was met, and its marker is not sent twice; a second RESET only
     where a break went out, so an ordinary error reads as before.
+57. **A further RESET followed by silence is answered** (`connection.rs`
+    `answer_further_reset`, `FURTHER_RESET_AFTER`, `ConnectionInner::early`).
+    `ALTER SYSTEM CANCEL SQL` crossing an error makes the server break the
+    call twice and withhold the error until it has a RESET for each; skipping
+    the second left both sides waiting (30 hung sessions in 9,459 rounds, none
+    in 23,910 with this). Answered only after 300 ms with no byte: in the
+    harmless order the error follows within 40 ms and nothing may be sent.
+    Plain and TLS alike: one `read`, which loses nothing when given up, and
+    its byte is handed to the next packet. Not asked of where a break went
+    out, since `CANCEL SQL` sends none. At a dispatcher the server's INTERRUPT
+    marker (3) stays unanswered: the RESET after it is, once.
