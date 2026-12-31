@@ -152,8 +152,11 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
 
     // The same key again merges, never duplicates.
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Found(candidate.clone()), cx)));
+    // By its own key: tests beside this one share the settings folder, and
+    // what they find is loaded here too.
+    let of_this = |p: &&ConnectionProfile| p.origin.as_ref().is_some_and(|o| o.key == candidate.key);
     cx.update(|cx| {
-        let n = ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).count();
+        let n = ProfileStore::global(cx).read(cx).profiles().iter().filter(of_this).count();
         assert_eq!(n, 1);
     });
     cx.update(|cx| {
@@ -169,7 +172,7 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.forget(new, cx)));
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Found(found("reports", 5433)), cx)));
     cx.update(|cx| {
-        let any = ProfileStore::global(cx).read(cx).profiles().iter().any(|p| p.origin.is_some());
+        let any = ProfileStore::global(cx).read(cx).profiles().iter().any(|p| of_this(&p));
         assert!(!any, "a forgotten key stays forgotten");
         Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Finished, cx));
     });

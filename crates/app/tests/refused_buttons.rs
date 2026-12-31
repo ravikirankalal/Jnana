@@ -208,7 +208,12 @@ fn enter_password_after_a_refused_ssh_password_asks_for_it(cx: &mut TestAppConte
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
     let passwords = || tried.lock().clone();
     let ws = ui.workspace.clone();
-    ui.act(cx, |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    // The person's Connect, then its tab: opening a tab alone connects by
+    // itself, which never asks.
+    ui.act(cx, |window, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, Asked::ByPerson, cx));
+        ws.update(cx, |ws, cx| ws.open_connection(id, window, cx));
+    });
     card(&ui, cx);
     ui.click(cx, "ssh-card-other");
     settle(cx, id);

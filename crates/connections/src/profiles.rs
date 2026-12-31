@@ -107,9 +107,6 @@ pub struct ProfileStore {
     store_error: Option<SharedString>,
     /// What the profiles deleted this run were called.
     deleted: Vec<(Uuid, String)>,
-    /// Connections the person has had a password box or a form of open this
-    /// run ([`Self::take_up`]).
-    in_hand: HashSet<Uuid>,
     /// Passwords typed for this run only (the sign-in prompt with "Save it
     /// in the keychain" unticked): used, never written.
     session_passwords: HashSet<Uuid>,
@@ -290,7 +287,6 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         store_error: None,
         told: Default::default(),
         deleted: Vec::new(),
-        in_hand: HashSet::new(),
         groups,
         folded,
         groups_written: None,
@@ -352,10 +348,6 @@ impl ProfileStore {
         }
         if let Some(old) = self.profile(profile.id) {
             let clears = secret_clears(old, &profile);
-            if old.password != profile.password || old.password_source != profile.password_source {
-                self.password_changed.insert(profile.id, std::time::SystemTime::now());
-            }
-            self.secret_clears.extend(clears);
             // A found connection's target corrected: deleting it later must
             // not bring the original back.
             if old.origin.is_some() && jnana_db::found::key(old) != jnana_db::found::key(&profile) {
@@ -366,6 +358,10 @@ impl ProfileStore {
                     }
                 });
             }
+            if old.password != profile.password || old.password_source != profile.password_source {
+                self.password_changed.insert(profile.id, std::time::SystemTime::now());
+            }
+            self.secret_clears.extend(clears);
         }
         // An edit of a merged connection: its merge's Undo would undo the
         // edit too, so it is withdrawn (the toast's Undo then says so).
@@ -759,15 +755,14 @@ impl ProfileStore {
     }
 
     /// Notes that the person has connection `id` in hand (its password box,
-    /// its form): a scan no longer takes it into another, so what they type
-    /// stays with what they see.
-    pub(crate) fn take_up(&mut self, id: Uuid) {
-        self.in_hand.insert(id);
-    }
-
-    /// Whether [`Self::take_up`] was said of `id` this run.
-    pub(crate) fn taken_up(&self, id: Uuid) -> bool {
-        self.in_hand.contains(&id)
+    /// its form): Discovery keeps it (no scan takes it into another, or fills
+    /// its password, after that).
+    pub(crate) fn take_up(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        cx.defer(move |cx| {
+            if let Some(d) = crate::Discovery::try_global(cx) {
+                d.update(cx, |d, _| d.taken_up(id));
+            }
+        });
     }
 
     /// What the profile `id`, deleted this run, was called.

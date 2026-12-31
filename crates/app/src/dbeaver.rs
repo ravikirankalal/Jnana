@@ -30,6 +30,8 @@ pub struct Brought {
     pub scripts: usize,
     /// Statements History gained.
     pub statements: usize,
+    /// Something of it didn't get there: it is to be brought again.
+    pub failed: bool,
 }
 
 /// One import, as Undo import takes it back.
@@ -187,7 +189,7 @@ pub fn bring(conn: Uuid, engine: Engine, scripts: Vec<Script>, cx: &mut App) -> 
 pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, statements: bool, cx: &mut App) -> Task<Brought> {
     let into = match jnana_scripts::Scripts::try_global(cx) {
         Some(s) => s.read(cx).jnana_folder(conn, cx),
-        None => return Task::ready(Brought::default()),
+        None => return Task::ready(Brought { failed: true, ..Brought::default() }),
     };
     let history = StatementLog::global(cx).read(cx).history();
     let history = history.filter(|_| statements);
@@ -222,7 +224,10 @@ fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: Option<&Path>
             match jnana_scripts::import::copy_script(&script.path, &script.relative, into) {
                 Ok(Some(path)) => brought.files.push(path),
                 Ok(None) => {}
-                Err(e) => log::warn!("import: couldn’t copy {}: {e}", script.path.display()),
+                Err(e) => {
+                    brought.failed = true;
+                    log::warn!("import: couldn’t copy {}: {e}", script.path.display());
+                }
             }
         }
         if history.is_none() {
@@ -245,7 +250,10 @@ fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: Option<&Path>
     {
         match history.import_statements(FROM, statements) {
             Ok(n) => brought.statements = n,
-            Err(e) => log::warn!("import: History didn’t take the statements: {e:#}"),
+            Err(e) => {
+                brought.failed = true;
+                log::warn!("import: History didn’t take the statements: {e:#}");
+            }
         }
     }
     brought
@@ -315,7 +323,12 @@ fn auto_bring(id: Uuid, cx: &mut App) {
                     state.found = Some(found.clone());
                     bring_pending(&found, cx);
                 }
-                None => state.pending.clear(),
+                // Not noted: the next scan brings them.
+                None => {
+                    for (id, ..) in std::mem::take(&mut state.pending) {
+                        brought_done(id, false, cx);
+                    }
+                }
             }
         });
     })
@@ -333,12 +346,30 @@ fn bring_pending(found: &Found, cx: &mut App) {
     }
     for (id, key, engine) in pending {
         let at = cx.default_global::<ScannedWorkspace>().by_key.get(&key).copied().or_else(|| the_one_alike(found, &key));
-        if let Some(c) = at.and_then(|at| found.connections.get(at)) {
-            let scripts = scripts_of(found, &c.dbeaver_id);
-            if !scripts.is_empty() {
-                bring(id, engine, scripts, cx).detach();
-            }
+        let Some(c) = at.and_then(|at| found.connections.get(at)) else {
+            brought_done(id, false, cx);
+            continue;
+        };
+        let scripts = scripts_of(found, &c.dbeaver_id);
+        if scripts.is_empty() {
+            brought_done(id, true, cx);
+            continue;
         }
+        let task = bring(id, engine, scripts, cx);
+        // Noted only once they are there: quitting before brings them again,
+        // and what is already there unchanged is left.
+        cx.spawn(async move |cx| {
+            let brought = task.await;
+            _ = cx.update(|cx| brought_done(id, !brought.failed, cx));
+        })
+        .detach();
+    }
+}
+
+/// What was claimed for connection `id` is over: noted when it is all there.
+fn brought_done(id: Uuid, all_there: bool, cx: &mut App) {
+    if let Some(discovery) = Discovery::try_global(cx) {
+        discovery.update(cx, |d, _| d.brought_done(id, all_there));
     }
 }
 
