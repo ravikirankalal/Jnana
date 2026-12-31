@@ -6,7 +6,7 @@
 use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
-use jnana_db::import::dbeaver::{Imported, PlanRow};
+use jnana_db::import::dbeaver::{Imported, PlanRow, Script};
 use jnana_db::{ConnectionProfile, Engine, Environment};
 use uuid::Uuid;
 
@@ -46,6 +46,42 @@ fn settle(ui: &Ui, cx: &mut TestAppContext) {
 
 fn label(ui: &Ui, cx: &mut TestAppContext, id: &'static str) -> String {
     ui.look(cx, |w, _| w.find(id).label().unwrap_or_default().to_string())
+}
+
+/// A bringing cut short before it was noted goes on: what it had copied is
+/// not copied again, though the person has edited it since, and a script that
+/// can't be read is counted and holds up no other.
+#[gpui_kit::test]
+fn what_a_bringing_had_copied_is_not_copied_again(cx: &mut TestAppContext) {
+    let _ui = boot(cx);
+    let mut p = profile().clone();
+    p.id = Uuid::new_v4();
+    p.name = "Shop Scripts".into();
+    let id = p.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    let from = std::env::temp_dir().join(format!("jnana-bring-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&from).expect("DBeaver's folder");
+    std::fs::write(from.join("a.sql"), "select 1;").expect("a script");
+    std::fs::write(from.join("b.sql"), "select 2;").expect("a script");
+    let script = |name: &str| Script { path: from.join(name), relative: name.into(), connection: None, modified: None, bytes: 9 };
+    let bring = |cx: &mut TestAppContext, scripts: Vec<Script>| {
+        let missed: std::rc::Rc<std::cell::Cell<usize>> = Default::default();
+        let said = missed.clone();
+        cx.update(|cx| {
+            let task = jnana::dbeaver::bring(id, Engine::Postgres, scripts, cx);
+            cx.spawn(async move |_| said.set(task.await.missed)).detach();
+        });
+        cx.run_until_parked();
+        missed.get()
+    };
+    assert_eq!(bring(cx, vec![script("gone.sql"), script("a.sql")]), 1);
+    let folder = cx.update(|cx| jnana_scripts::Scripts::global(cx).read(cx).jnana_folder(id, cx));
+    std::fs::write(folder.join("a.sql"), "select 'mine';").expect("edited");
+    assert_eq!(bring(cx, vec![script("a.sql"), script("b.sql")]), 0);
+    let mut names: Vec<String> = std::fs::read_dir(&folder).expect("the folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a.sql", "b.sql"], "no second copy of the edited one");
+    assert_eq!(std::fs::read_to_string(folder.join("a.sql")).expect("a.sql"), "select 'mine';");
 }
 
 #[gpui_kit::test]

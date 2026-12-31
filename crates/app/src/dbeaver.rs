@@ -7,9 +7,11 @@
 //! What an import added is kept until Jnana quits, so Undo import can take
 //! it back: the profiles it made, the files it copied, the statements.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{App, AppContext as _, Global, Task};
 use jnana_connections::{Discovery, DiscoveryEvent, ProfileStore, StatementLog};
 use jnana_db::import::dbeaver::{self, Found, Script, Workspace};
@@ -30,8 +32,8 @@ pub struct Brought {
     pub scripts: usize,
     /// Statements History gained.
     pub statements: usize,
-    /// Something of it didn't get there: it is to be brought again.
-    pub failed: bool,
+    /// Scripts (or their statements) that didn't get there.
+    pub missed: usize,
 }
 
 /// One import, as Undo import takes it back.
@@ -179,26 +181,47 @@ pub fn scripts_of(found: &Found, dbeaver_id: &str) -> Vec<Script> {
 }
 
 /// Copies `scripts` into connection `conn`'s folder and adds
-/// their statements to History (From DBeaver), off the main thread.
+/// their statements to History (From DBeaver), off the main thread. A script
+/// already noted as copied for `conn`, by a bringing cut short, is not copied
+/// again: the person may have edited or deleted it since.
 pub fn bring(conn: Uuid, engine: Engine, scripts: Vec<Script>, cx: &mut App) -> Task<Brought> {
-    bring_with(conn, engine, scripts, true, true, cx)
+    let there = Discovery::try_global(cx).map(|d| d.read(cx).copied(conn)).unwrap_or_default();
+    bring_into(conn, engine, scripts, true, true, there, cx)
 }
 
-/// [`bring`], copying the files only when `copy` and adding the statements
-/// only when `statements` (Import from DBeaver's step 1 switches).
+/// Import from DBeaver's own [`bring`]: all of it, as the person asked,
+/// copying the files only when `copy` and adding the statements only when
+/// `statements` (its step 1 switches).
 pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, statements: bool, cx: &mut App) -> Task<Brought> {
+    bring_into(conn, engine, scripts, copy, statements, HashSet::new(), cx)
+}
+
+fn bring_into(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, statements: bool, there: HashSet<String>, cx: &mut App) -> Task<Brought> {
     let into = match jnana_scripts::Scripts::try_global(cx) {
         Some(s) => s.read(cx).jnana_folder(conn, cx),
-        None => return Task::ready(Brought { failed: true, ..Brought::default() }),
+        None => return Task::ready(Brought { missed: scripts.len(), ..Brought::default() }),
     };
     let history = StatementLog::global(cx).read(cx).history();
     let history = history.filter(|_| statements);
+    // Each file is noted as it lands, so that a quit loses none of the notes.
+    let (landed, mut heard) = futures::channel::mpsc::unbounded::<String>();
     let task = cx.background_spawn(async move {
-        let mut brought = bring_now(conn, engine, &scripts, copy.then_some(into.as_path()), history);
+        let mut brought = bring_now(conn, engine, &scripts, copy.then_some(into.as_path()), history, &there, &landed);
         brought.root = copy.then_some(into);
         brought
     });
     cx.spawn(async move |cx| {
+        while let Some(first) = heard.next().await {
+            let mut scripts = vec![first];
+            while let Some(Some(more)) = heard.next().now_or_never() {
+                scripts.push(more);
+            }
+            _ = cx.update(|cx| {
+                if let Some(discovery) = Discovery::try_global(cx) {
+                    discovery.update(cx, |d, _| d.note_copied(conn, scripts));
+                }
+            });
+        }
         let brought = task.await;
         if !brought.files.is_empty() {
             _ = cx.update(|cx| {
@@ -216,16 +239,29 @@ pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, 
     })
 }
 
-fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: Option<&Path>, history: Option<Arc<jnana_db::History>>) -> Brought {
+fn bring_now(
+    conn: Uuid,
+    engine: Engine,
+    scripts: &[Script],
+    into: Option<&Path>,
+    history: Option<Arc<jnana_db::History>>,
+    there: &HashSet<String>,
+    landed: &futures::channel::mpsc::UnboundedSender<String>,
+) -> Brought {
     let mut brought = Brought { scripts: scripts.len(), ..Brought::default() };
     let mut statements = Vec::new();
     for script in scripts {
-        if let Some(into) = into {
+        let name = script.relative.to_string_lossy().replace(['\n', '\r'], " ");
+        if let Some(into) = into
+            && !there.contains(&name)
+        {
             match jnana_scripts::import::copy_script(&script.path, &script.relative, into) {
-                Ok(Some(path)) => brought.files.push(path),
-                Ok(None) => {}
+                Ok(path) => {
+                    brought.files.extend(path);
+                    let _ = landed.unbounded_send(name);
+                }
                 Err(e) => {
-                    brought.failed = true;
+                    brought.missed += 1;
                     log::warn!("import: couldn’t copy {}: {e}", script.path.display());
                 }
             }
@@ -251,7 +287,7 @@ fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: Option<&Path>
         match history.import_statements(FROM, statements) {
             Ok(n) => brought.statements = n,
             Err(e) => {
-                brought.failed = true;
+                brought.missed += 1;
                 log::warn!("import: History didn’t take the statements: {e:#}");
             }
         }
@@ -356,20 +392,27 @@ fn bring_pending(found: &Found, cx: &mut App) {
             continue;
         }
         let task = bring(id, engine, scripts, cx);
-        // Noted only once they are there: quitting before brings them again,
-        // and what is already there unchanged is left.
+        // Noted once it has run: a quit before notes nothing, and the next
+        // scan goes on. What failed is said on DBeaver's place, once.
         cx.spawn(async move |cx| {
             let brought = task.await;
-            _ = cx.update(|cx| brought_done(id, !brought.failed, cx));
+            _ = cx.update(|cx| {
+                brought_done(id, true, cx);
+                if brought.missed > 0
+                    && let Some(discovery) = Discovery::try_global(cx)
+                {
+                    discovery.update(cx, |d, cx| d.bringing_missed(brought.missed, cx));
+                }
+            });
         })
         .detach();
     }
 }
 
-/// What was claimed for connection `id` is over: noted when it is all there.
-fn brought_done(id: Uuid, all_there: bool, cx: &mut App) {
+/// What was claimed for connection `id` is over ([`Discovery::brought_done`]).
+fn brought_done(id: Uuid, tried: bool, cx: &mut App) {
     if let Some(discovery) = Discovery::try_global(cx) {
-        discovery.update(cx, |d, _| d.brought_done(id, all_there));
+        discovery.update(cx, |d, _| d.brought_done(id, tried));
     }
 }
 

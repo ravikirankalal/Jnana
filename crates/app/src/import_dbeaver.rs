@@ -340,6 +340,9 @@ impl ImportDialog {
             record.connections.push(id);
             if let Some(d) = Discovery::try_global(cx) {
                 d.update(cx, |d, cx| {
+                    // A scan ending meanwhile leaves this one to the import,
+                    // ticked scripts or not.
+                    d.under_way(id);
                     if !matches!(sign_in, SignIn::Untried | SignIn::Trying) && row.existing.is_none() {
                         d.signed_in(id, sign_in.clone(), cx);
                     }
@@ -350,7 +353,20 @@ impl ImportDialog {
             let extra = std::mem::take(&mut unlinked);
             let extra_count = extra.len();
             scripts.extend(extra);
-            tasks.push((imported.len(), crate::dbeaver::bring_with(id, p.engine, scripts, bring.scripts, bring.statements, cx)));
+            let task = crate::dbeaver::bring_with(id, p.engine, scripts, bring.scripts, bring.statements, cx);
+            // Its own task, so that closing the window notes it all the same.
+            let (said, brought) = futures::channel::oneshot::channel();
+            cx.spawn(async move |_, cx| {
+                let outcome = task.await;
+                _ = cx.update(|cx| {
+                    if let Some(d) = Discovery::try_global(cx) {
+                        d.update(cx, |d, _| d.brought_done(id, true));
+                    }
+                });
+                _ = said.send(outcome);
+            })
+            .detach();
+            tasks.push((imported.len(), brought));
             let saved_name = row.existing.and_then(|e| store.read(cx).profile(e).map(|s| s.display_name()));
             imported.push(Imported {
                 id,
@@ -373,13 +389,8 @@ impl ImportDialog {
         }
         let history = StatementLog::global(cx).read(cx).history();
         self._task = Some(cx.spawn(async move |this, cx| {
-            // Noted as brought only once it is all there.
-            let mut all_in = Vec::new();
-            for (ix, task) in tasks {
-                let brought = task.await;
-                if !brought.failed {
-                    all_in.extend(imported.get(ix).map(|row| row.id));
-                }
+            for (ix, brought) in tasks {
+                let brought = brought.await.unwrap_or_default();
                 record.files.extend(brought.files.iter().cloned());
                 record.roots.extend(brought.root.clone());
                 if let Some(row) = imported.get_mut(ix) {
@@ -409,10 +420,7 @@ impl ImportDialog {
             _ = this.update(cx, |this, cx| {
                 // DBeaver is in now: its doors go away.
                 if let Some(d) = Discovery::try_global(cx) {
-                    d.update(cx, |d, cx| {
-                        all_in.into_iter().for_each(|id| d.mark_brought(id));
-                        d.note_dbeaver_workspace(workspace.0, workspace.1, cx)
-                    });
+                    d.update(cx, |d, cx| d.note_dbeaver_workspace(workspace.0, workspace.1, cx));
                 }
                 this.undo = Some(crate::dbeaver::remember(record, cx));
                 // Phase 15e: the import ends with the automatic merge pass,

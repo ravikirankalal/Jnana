@@ -222,6 +222,10 @@ pub struct Discovery {
     brought: HashSet<String>,
     /// Connections whose scripts are being brought now (not yet noted).
     bringing: HashSet<Uuid>,
+    /// Scripts in for a connection whose bringing is not noted yet (kept).
+    copied: HashMap<Uuid, HashSet<String>>,
+    /// Scripts that did not come in this run.
+    missed: usize,
     /// What found connections were before the user changed their target
     /// ([`Self::corrected`]).
     found_by: HashMap<Uuid, String>,
@@ -297,6 +301,8 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             brought: state.brought.clone(),
             found_by: state.found_by.clone(),
             bringing: HashSet::new(),
+            copied: state.copied.clone(),
+            missed: 0,
             shell_history: !state.no_shell_history,
             project_folders: !state.no_project_folders,
             dbeaver_unread: state.dbeaver_unread,
@@ -474,14 +480,51 @@ impl Discovery {
         self.bringing.insert(id)
     }
 
-    /// The bringing for `id` ended. It is noted only when all of it is there:
-    /// one cut short, by quitting or a failure, is brought again by the next
-    /// scan that finds the connection.
-    pub fn brought_done(&mut self, id: Uuid, all_there: bool) {
+    /// Import from DBeaver is bringing for `id`: a scan ending meanwhile
+    /// leaves it to the import.
+    pub fn under_way(&mut self, id: Uuid) {
+        self.bringing.insert(id);
+    }
+
+    /// The bringing for `id` ended. `tried`: it ran, and is noted whatever
+    /// of it failed (trying again at every scan would bring back what the
+    /// person deleted). Not tried (DBeaver couldn't be read), the next scan
+    /// that finds the connection does it; so after a quit, which notes
+    /// nothing.
+    pub fn brought_done(&mut self, id: Uuid, tried: bool) {
         self.bringing.remove(&id);
-        if all_there {
-            self.mark_brought(id);
+        if tried {
+            self.copied.remove(&id);
+            self.brought.insert(id.to_string());
+            self.note_brought();
         }
+    }
+
+    /// The scripts (by their path in DBeaver's folder) copied for `id` by a
+    /// bringing not yet noted as done: not to be copied again, edited or
+    /// deleted since.
+    pub fn copied(&self, id: Uuid) -> HashSet<String> {
+        self.copied.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// Notes that `scripts` are in for `id` ([`Self::copied`]).
+    pub fn note_copied(&mut self, id: Uuid, scripts: Vec<String>) {
+        self.copied.entry(id).or_default().extend(scripts);
+        self.note_brought();
+    }
+
+    /// Says on DBeaver's place that `missed` of its scripts did not come in
+    /// this run, and what brings them.
+    pub fn bringing_missed(&mut self, missed: usize, cx: &mut Context<Self>) {
+        self.missed += missed;
+        let missed = self.missed;
+        let scripts = if missed == 1 { "script" } else { "scripts" };
+        if let Some(place) = self.place_mut("dbeaver") {
+            place.note = Some(format!("{missed} {scripts} couldn’t be brought: Import from DBeaver… brings them"));
+        }
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
     }
 
     /// The connections an older version's note of "brought" could be about,
@@ -583,6 +626,7 @@ impl Discovery {
         self.held.clear();
         self.touched.clear();
         self.arrived.clear();
+        self.missed = 0;
         self.scans += 1;
         let mut rx = {
             // The scanner spawns its readers on the database runtime.
@@ -1174,7 +1218,6 @@ impl Discovery {
             Some(mut p) => {
                 self.touched.insert(p.id);
                 let origin = p.origin.as_mut().expect("a found profile");
-                let had_password = origin.sources.iter().any(|s| s.has_password);
                 let before = origin.sources.len();
                 for s in candidate.sources {
                     if !origin.sources.iter().any(|o| o.place == s.place && o.label == s.label) {
@@ -1186,14 +1229,14 @@ impl Discovery {
                     || origin.history != candidate.history;
                 origin.scripts = origin.scripts.max(candidate.scripts);
                 origin.history = origin.history.max(candidate.history);
-                // A password where the profile had none (never over one, nor
-                // one the person typed or cleared: theirs once they had it in
-                // hand), and only where the way is exactly the same: joined
+                // A password where the profile had none, only for one never
+                // used or had in hand (what the person chose there is
+                // theirs), and only where the way is exactly the same: joined
                 // otherwise, it could go to another server.
                 let password = p.password.is_empty()
                     && !candidate.profile.password.is_empty()
                     && !self.hands.contains(&p.id)
-                    && (p.last_used.is_none() || !had_password)
+                    && p.last_used.is_none()
                     && found::same_target(&p, &candidate.profile);
                 if password {
                     p.password = candidate.profile.password.clone();
@@ -1529,6 +1572,11 @@ impl Discovery {
         for id in hands {
             text.push_str(&format!("hand\t{id}\n"));
         }
+        let mut copied: Vec<(&Uuid, &String)> = self.copied.iter().flat_map(|(id, scripts)| scripts.iter().map(move |s| (id, s))).collect();
+        copied.sort();
+        for (id, script) in copied {
+            text.push_str(&format!("copied\t{id}\t{}\n", script.replace(['\n', '\r'], " ")));
+        }
         for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
             let mut keys: Vec<&String> = set.iter().collect();
             keys.sort();
@@ -1563,6 +1611,7 @@ struct State {
     found_by: HashMap<Uuid, String>,
     undecided: HashMap<Uuid, u64>,
     hands: HashSet<Uuid>,
+    copied: HashMap<Uuid, HashSet<String>>,
     tried: HashMap<String, (Uuid, String)>,
     /// The places of the last run that were not read to their end.
     timed_out: HashSet<String>,
@@ -1574,7 +1623,7 @@ struct State {
 /// Whether every line of the state file is one this version reads.
 fn state_whole(bytes: &[u8]) -> bool {
     const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
-    const STARTS: [&str; 10] = ["forget ", "brought ", "found_by\t", "undecided\t", "hand\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
+    const STARTS: [&str; 11] = ["copied\t", "forget ", "brought ", "found_by\t", "undecided\t", "hand\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
     std::str::from_utf8(bytes).is_ok_and(|text| {
         text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
     })
@@ -1622,6 +1671,12 @@ fn load_state(dir: &std::path::Path) -> State {
                         && let (Ok(id), Ok(as_added)) = (Uuid::parse_str(id), u64::from_str_radix(as_added, 16))
                     {
                         state.undecided.insert(id, as_added);
+                    }
+                } else if let Some(rest) = line.strip_prefix("copied\t") {
+                    if let Some((id, script)) = rest.split_once('\t')
+                        && let Ok(id) = Uuid::parse_str(id)
+                    {
+                        state.copied.entry(id).or_default().insert(script.to_string());
                     }
                 } else if let Some(id) = line.strip_prefix("hand\t") {
                     state.hands.extend(Uuid::parse_str(id));
@@ -2647,6 +2702,44 @@ mod tests {
         });
         scan(cx, &discovery, vec![from("theirs", "dbeaver", "secret")]);
         assert_eq!(of(cx, "theirs"), (String::new(), false));
+        // Used since it was found: it stays as the person uses it.
+        scan(cx, &discovery, vec![from("used", "pg", "")]);
+        cx.update(|cx| {
+            let id = store.read(cx).profiles().iter().find(|p| p.database == "used").map(|p| p.id).expect("found");
+            store.update(cx, |s, cx| s.touch(id, cx));
+        });
+        scan(cx, &discovery, vec![from("used", "dbeaver", "secret")]);
+        assert_eq!(of(cx, "used"), (String::new(), false));
+    }
+
+    /// While Import from DBeaver brings for a connection a scan does not; a
+    /// bringing that ran is noted, failed or not; one cut short keeps what it
+    /// had copied, over a restart.
+    #[gpui_kit::test]
+    fn a_bringing_is_noted_once_it_ran(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let p = candidate("db.example.com").profile;
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.under_way(id);
+                assert!(!d.claim_bringing(id, cx), "the import has it");
+                d.note_copied(id, vec!["reports/a.sql".into()]);
+            })
+        });
+        assert_eq!(load_state(&dir).copied.get(&id).map(|c| c.len()), Some(1), "kept for after a quit");
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.brought_done(id, true);
+                assert!(!d.claim_bringing(id, cx), "noted, not brought at every scan");
+                assert!(d.copied(id).is_empty());
+            })
+        });
     }
 
     /// The test's scripts folders, and how often one was asked for.
