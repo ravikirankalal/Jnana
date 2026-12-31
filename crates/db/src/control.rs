@@ -153,6 +153,8 @@ pub enum Closing {
     /// The statement commits as it runs (DDL on MySQL and Oracle): the
     /// server may go on with it after the connection has closed.
     RunsOn,
+    /// The same, with a transaction open that it commits.
+    RunsOnSaving,
     Nothing,
 }
 
@@ -218,6 +220,7 @@ impl CancelError {
             Closing::Commit => " Whether the COMMIT went through is then unknown.",
             Closing::Undoes => " Changes not yet committed are undone.",
             Closing::RunsOn => " It may still run, and it commits by itself: check before you run it again.",
+            Closing::RunsOnSaving => " It may still run, and it commits by itself, your open changes with it: check before you run it again.",
             Closing::Nothing => "",
         };
         format!("{said} Press {press} again to close the connection.{costs}")
@@ -786,6 +789,15 @@ mod tests {
                 format!("{said} Press Esc again to close the connection. It may still run, and it commits by itself: check before you run it again.")
             );
         }
+    }
+
+    /// With a change open, it says that the statement saves it too, and
+    /// never that a COMMIT nobody typed is unknown.
+    #[test]
+    fn closing_over_it_with_a_change_open_says_it_saves_that_too() {
+        let words = CancelError::Unreached { costs: Closing::RunsOnSaving }.naming("Cancel");
+        assert!(words.ends_with("It may still run, and it commits by itself, your open changes with it: check before you run it again."), "{words}");
+        assert!(!words.contains("COMMIT"), "{words}");
     }
 
     #[test]

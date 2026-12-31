@@ -87,6 +87,13 @@ struct Press {
     key: Option<(&'static str, std::time::Instant)>,
 }
 
+impl Press {
+    /// Whether it follows the one before too closely to be another press.
+    fn repeats(self) -> bool {
+        self.previous.is_some_and(|previous| self.at.saturating_duration_since(previous) < REPEATS_WITHIN)
+    }
+}
+
 /// How long after the words about its cost a second Stop counts, and the
 /// longest gap between presses that is taken for a double click.
 const SECOND_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
@@ -838,7 +845,7 @@ impl RunCancel {
         {
             let told = self.shared.state.lock().told_cannot == Some(run);
             let (Some(press), true) = (press, told) else {
-                return self.stop_keeping_change(&session, run, by).await;
+                return self.stop_keeping_change(&session, run, by, press.is_some_and(Press::repeats)).await;
             };
             self.shared.second_press(run, press).await?;
         }
@@ -857,6 +864,13 @@ impl RunCancel {
             // the person's own press only. An agent's is told so, not Ok.
             if !person && self.shared.stop_unanswered() {
                 return Err(CancelError::PersonOnly(STOP_UNANSWERED.into()));
+            }
+            // PostgreSQL, MySQL: the first may have reached the server before
+            // the statement did. A further Stop sends it again.
+            if let Some(run) = running
+                && session.engine() != crate::Engine::Oracle
+            {
+                return self.send_again(&session, run, person, press.is_some_and(Press::repeats)).await;
             }
             let (Some(press), Some(run)) = (press, running) else { return Ok(()) };
             // Its words come once the break has had its time.
@@ -902,10 +916,30 @@ impl RunCancel {
 }
 
 impl RunCancel {
+    /// A further Stop of a statement still running: the cancel goes again.
+    /// A key held down or a double click is no further Stop. An agent is not
+    /// told `Ok` while nothing has stopped.
+    async fn send_again(&self, session: &Arc<UserSession>, run: RunId, person: bool, repeats: bool) -> Result<(), CancelError> {
+        if repeats {
+            return Ok(());
+        }
+        match session.cancel_running(run).await {
+            Ok(()) if !person => {}
+            Ok(()) | Err(CancelError::NotRunning) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        tokio::select! {
+            () = self.shared.ended(run) => Ok(()),
+            () = tokio::time::sleep(SECOND_AFTER) => {
+                Err(CancelError::PersonOnly("The cancel was sent again, and the statement is still running.".into()))
+            }
+        }
+    }
+
     /// The first Stop of a statement with a change open: the cancel is sent,
     /// and nothing is given up however it goes. One that didn't arrive is
     /// told with what stopping again would cost (only the person may).
-    async fn stop_keeping_change(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>) -> Result<(), CancelError> {
+    async fn stop_keeping_change(&self, session: &Arc<UserSession>, run: RunId, by: Option<CancelledBy>, repeats: bool) -> Result<(), CancelError> {
         let person = !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana));
         let asked = {
             let mut s = self.shared.state.lock();
@@ -918,8 +952,10 @@ impl RunCancel {
             again.then(|| s.broke(run) && (session.cancels_by_break() || s.broke_at(run).is_some_and(|at| now >= at + crate::limits::BREAK_ANSWER.get())))
         };
         match asked {
-            // The request is still on its way.
-            Some(false) => return Ok(()),
+            // The request is on its way, or was taken before the statement
+            // got there.
+            Some(false) if session.engine() == crate::Engine::Oracle => return Ok(()),
+            Some(false) => return self.send_again(session, run, person, repeats).await,
             Some(true) => {}
             None => {
                 let on = session.clone();

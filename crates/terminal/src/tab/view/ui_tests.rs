@@ -459,6 +459,21 @@ fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
     }
 }
 
+/// What an agent's input is refused for before any card: the transaction
+/// it would run in.
+#[gpui_kit::test]
+fn what_would_be_refused_inside_a_transaction_is_known_before_the_card(cx: &mut TestAppContext) {
+    let (_window, tab) = open_tab(cx);
+    tab.update(cx, |t, cx| {
+        t.engine = jnana_db::Engine::Postgres;
+        assert_eq!(t.refused_inside_txn("vacuum t;", cx), None, "none open");
+        assert_eq!(t.refused_inside_txn("update t set a = 1; vacuum t;", cx), Some(("VACUUM".into(), false)));
+        t.simulate_txn_open(true);
+        assert_eq!(t.refused_inside_txn("vacuum t;", cx), Some(("VACUUM".into(), true)));
+        assert_eq!(t.refused_inside_txn("commit; vacuum t;", cx), None);
+    });
+}
+
 /// The card says allowing doesn't commit (no tick: every write waits for
 /// COMMIT); Always allow writes has no key, only its menu item.
 #[gpui_kit::test]

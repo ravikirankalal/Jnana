@@ -969,7 +969,7 @@ fn live_mysql_set_password_and_set_default_role_say_they_committed() {
             let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
             let mariadb = conn.sessions().remove(0).server_info().version.contains("MariaDB");
             let set_password = if mariadb { format!("SET PASSWORD = PASSWORD('{password}')") } else { format!("SET PASSWORD = '{password}'") };
-            let set_role = if mariadb { "SET DEFAULT ROLE NONE".to_string() } else { "SET DEFAULT ROLE NONE TO CURRENT_USER".to_string() };
+            let set_role = if mariadb { "SET DEFAULT ROLE NONE".to_string() } else { format!("SET DEFAULT ROLE NONE TO {}", profile(Engine::MySql).user) };
             for (saved, sql) in [set_password, set_role].into_iter().enumerate() {
                 one(&conn, "START TRANSACTION", 10).await;
                 one(&conn, "INSERT INTO jnana_setp VALUES (1)", 10).await;
@@ -3159,6 +3159,29 @@ async fn lanes_and_cancel(engine: Engine) {
     assert!(lane_cancel, "the early stop's cancel came from the lane");
     conn.close().await;
     admin.close().await;
+}
+
+/// A Stop right behind the statement's start reaches the server before the
+/// statement does, is lost there, and goes again until the statement ends.
+#[test]
+fn live_a_stop_that_overtakes_its_statement_still_stops_it() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+            for micros in (0..40).map(|n| n * 75) {
+                let (handle, done) = conn.s1().start_script(&sleep_sql(engine, 20), 10, RunRequest::default());
+                tokio::time::sleep(Duration::from_micros(micros)).await;
+                step("cancel", handle.cancel()).await.expect("cancel");
+                let started = Instant::now();
+                let _ = step("it ends", done).await;
+                assert!(started.elapsed() < Duration::from_secs(8), "{engine:?} at {micros} us: {:?}", started.elapsed());
+            }
+            conn.close().await;
+        }
+    });
 }
 
 #[test]

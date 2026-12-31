@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Context, SharedString, Task};
 use jnana_connections::{ConnStatus, ConnectionRegistry};
-use jnana_db::Environment;
+use jnana_db::{Environment, PRESS_NOT_COUNTED};
 use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, Change, Effect, NotStarted, StepState};
 use jnana_ui::system::{CommitGuard, Tone};
 
 use super::grid::{self, Sheet};
-use super::server::{Running, StopRun};
+use super::server::{Pressed, Running, StopRun};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 use super::words;
 
@@ -316,10 +316,13 @@ impl EditSchemaTab {
             return cx.notify();
         }
         let Some(run) = &mut self.applying.run else { return };
-        run.stopping = true;
-        run.refused = None;
+        // A press after an explanation changes nothing until it is known to
+        // have counted.
+        if run.refused.is_none() {
+            run.stopping = true;
+        }
         let stop = run.stop.clone();
-        let Some(said) = stop(cx) else {
+        let Some(answer) = stop(cx) else {
             // Nothing was sent yet: there is no answer to wait for.
             let steps = vec![StepState::NotRun; run.plan.steps.len()];
             self.finish(ApplyReport { outcome: ApplyOutcome::NotStarted(NotStarted::Stopped), steps, left_over: None }, cx);
@@ -327,12 +330,22 @@ impl EditSchemaTab {
         };
         // A Cancel that stopped nothing says so, never "Stopping…" for good.
         cx.spawn(async move |this, cx| {
-            let Some(words) = said.await else { return };
+            let pressed = answer.await;
             _ = this.update(cx, |this, cx| {
-                if let Some(run) = &mut this.applying.run {
-                    (run.stopping, run.refused) = (false, Some(words.into()));
-                    cx.notify();
+                let Some(run) = &mut this.applying.run else { return };
+                match pressed {
+                    Pressed::Ignored => return,
+                    Pressed::Stopping => (run.stopping, run.refused) = (true, None),
+                    Pressed::Said(words) => {
+                        // A press that didn't count is added to the cost told.
+                        let words = match &run.refused {
+                            Some(cost) if words.starts_with(PRESS_NOT_COUNTED) && !cost.contains(PRESS_NOT_COUNTED) => format!("{cost} {words}"),
+                            _ => words,
+                        };
+                        (run.stopping, run.refused) = (false, Some(words.into()));
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();

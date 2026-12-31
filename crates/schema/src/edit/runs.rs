@@ -176,7 +176,11 @@ impl EditSchemaTab {
             }
         }
         if step.unbounded_wait {
-            drawn = drawn.warns(Tone::Warning, "Waits until other sessions are done with the table. Stop it any time.");
+            let stop = match self.server.cancel_unavailable(self.connection, cx) {
+                Some(_) => "",
+                None => " Stop it any time.",
+            };
+            drawn = drawn.warns(Tone::Warning, format!("Waits until other sessions are done with the table.{stop}"));
         }
         if let Some(privilege) = &step.lacks {
             drawn = drawn.warns(Tone::Danger, format!("You need the {privilege} privilege for this."));
@@ -201,7 +205,10 @@ impl EditSchemaTab {
             Some(StepState::Stopped) => drawn.state(MarkKind::NotRun),
             Some(StepState::Undone) => drawn.state(MarkKind::RolledBack),
             Some(StepState::Unknown) => {
-                drawn.unknown(format!("It may or may not have run; {} is read again to see.", self.title()))
+                drawn.unknown(match self.reading.done {
+                    true => format!("It may or may not have run: check {} as it is now.", self.title()),
+                    false => format!("It may or may not have run; {} is read again to see.", self.title()),
+                })
             }
             Some(StepState::Failed { message, lock_timeout }) => {
                 let means = match (lock_timeout, found.first()) {

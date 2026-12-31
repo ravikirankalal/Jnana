@@ -8,6 +8,11 @@
 
 use super::*;
 
+/// How often a cancel goes again while its statement still runs, and how
+/// many times ([`UserSession::send_again_while_running`]).
+const CANCEL_AGAIN_EVERY: Duration = Duration::from_secs(1);
+const CANCEL_AGAIN_TIMES: u32 = 5;
+
 /// How long the upkeep waits for a ping while it holds the run lock.
 const PING_HAND_OVER: Duration = Duration::from_secs(1);
 
@@ -178,8 +183,33 @@ impl UserSession {
         match self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await {
             // It ended on the way there: the fetch loop has been told.
             Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),
-            result => result,
+            result => {
+                if result.is_ok() && self.engine() != Engine::Oracle {
+                    self.send_again_while_running(run);
+                }
+                result
+            }
         }
+    }
+
+    /// PostgreSQL, MySQL: a cancel that reaches the server before the
+    /// statement does is lost, and the server says nothing of it. While the
+    /// same statement still runs it goes again every second, under the same
+    /// guard as the first, so it never reaches a later one.
+    fn send_again_while_running(&self, run: session::RunId) {
+        let Some(me) = self.shared.session(self.id) else { return };
+        crate::runtime().spawn(async move {
+            for _ in 0..CANCEL_AGAIN_TIMES {
+                tokio::time::sleep(CANCEL_AGAIN_EVERY).await;
+                let still = || me.actor.is_running(run) && *me.answered_run.lock() != Some(run);
+                if !still() {
+                    break;
+                }
+                let target = me.address.read().clone();
+                // One that doesn't get through leaves the next to try.
+                let _ = me.shared.cancel_with(&target, &me.tracer, &still, &me.cancels).await;
+            }
+        });
     }
 
     /// Has `run`'s fetch loop, where it has one (Oracle: PostgreSQL's and

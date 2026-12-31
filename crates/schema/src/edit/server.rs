@@ -31,9 +31,19 @@ pub(super) struct Running {
 }
 
 /// The user's Stop: `None` while nothing has been sent, so that no report
-/// needs waiting for; else the words of a Stop that stopped nothing (this
-/// user may not cancel, say), once the server is known.
-pub(super) type StopRun = Rc<dyn Fn(&mut App) -> Option<Answer<Option<String>>>>;
+/// needs waiting for; else what became of the press, once that is known.
+pub(super) type StopRun = Rc<dyn Fn(&mut App) -> Option<Answer<Pressed>>>;
+
+/// What became of one press of Stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Pressed {
+    /// It is being stopped.
+    Stopping,
+    /// Nothing stopped yet: why, and what pressing again would do.
+    Said(String),
+    /// A held key or a double click: it changes nothing.
+    Ignored,
+}
 
 /// The reads are `None` while there is no session to read on.
 pub(super) trait Server {
@@ -50,14 +60,14 @@ pub(super) trait Server {
     fn apply(&self, connection: Uuid, plan: AlterPlan, tab: EntityId, title: SharedString, cx: &mut App) -> Running;
 }
 
-/// The words of a Cancel that stopped nothing yet.
-fn stop_words(refused: CancelError) -> Option<String> {
+fn pressed(answer: Result<(), CancelError>) -> Pressed {
     use CancelError as E;
-    match refused {
-        refused @ (E::Refused { .. } | E::Unreached { .. } | E::NotTaken(_) | E::PersonOnly(_) | E::TooSoon { first: true, .. }) => {
-            Some(refused.naming("Cancel"))
+    match answer {
+        Err(E::TooSoon { first: false, .. }) => Pressed::Ignored,
+        Err(refused @ (E::Refused { .. } | E::Unreached { .. } | E::NotTaken(_) | E::PersonOnly(_) | E::TooSoon { .. })) => {
+            Pressed::Said(refused.naming("Cancel"))
         }
-        _ => None,
+        _ => Pressed::Stopping,
     }
 }
 
@@ -146,8 +156,8 @@ impl Server for Live {
             let cancel = stop_cancel.borrow().clone()?;
             let press = jnana_db::StopPress::now();
             let request = jnana_ui::on_tokio(cx, press.carried(async move { cancel.cancel_by(CancelledBy::User).await }));
-            let said: Answer<Option<String>> = Box::pin(async move { request.await.err().and_then(stop_words) });
-            Some(said)
+            let answer: Answer<Pressed> = Box::pin(async move { pressed(request.await) });
+            Some(answer)
         });
         keys.update(cx, |keys, cx| keys.forget(connection, cx));
         Running { events, report, stop }

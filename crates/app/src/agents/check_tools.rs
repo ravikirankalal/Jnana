@@ -102,9 +102,13 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
                         ),
                         None => format!("{verb} commits by itself on {on} and can't be rolled back"),
                     },
-                    jnana_db::Irreversible::Alone(verb) | jnana_db::Irreversible::Outside(verb) => {
-                        format!("{verb} {} on {on} and can't be rolled back", jnana_db::gate::at_once_words(&verb))
-                    }
+                    jnana_db::Irreversible::Alone(verb) | jnana_db::Irreversible::Outside(verb) => match rules.gate.open {
+                        Some((writes, uncounted)) if jnana_db::gate::stops_server(&verb) => format!(
+                            "{verb} stops the server on {on} and can't be rolled back: the open transaction ({}) is lost",
+                            jnana_db::gate::writes_words(writes, uncounted)
+                        ),
+                        _ => format!("{verb} {} on {on} and can't be rolled back", jnana_db::gate::at_once_words(&verb)),
+                    },
                 }
             });
             // Only a statement that commits says nothing of running at once
@@ -604,6 +608,9 @@ mod tests {
             assert!(why.contains("takes effect at once") && why.contains("can't be rolled back"), "{sql}: {why}");
             assert!(!why.contains("COMMIT"), "{sql}: {why}");
         }
+        // SHUTDOWN loses the open write.
+        let why = verdict("SHUTDOWN", mysql(Rules { gate: open(1, false), ..rules(AgentAccess::AskWrites, false, true) })).why.expect("why");
+        assert!(why.contains("SHUTDOWN stops the server on MySQL") && why.contains("the open transaction (1 write) is lost"), "{why}");
     }
 
     /// A PL/SQL block, DO block or procedure call is a write (16 Dec): the

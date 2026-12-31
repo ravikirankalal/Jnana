@@ -182,8 +182,9 @@ pub struct UserSession {
     commit_note: parking_lot::Mutex<Option<String>>,
     /// The statement last sent is one that can change data.
     writing: AtomicBool,
-    /// The statement running now commits as it runs.
-    commits_itself: AtomicBool,
+    /// The statement running now and whether a change was open before it:
+    /// what [`Self::commits_itself`] reads, only where a Stop asks.
+    last_sent: parking_lot::Mutex<(Arc<str>, bool)>,
     /// MySQL: autocommit is off on the session as Jnana set it up for
     /// Confirm commits (at connect, or since [`Self::follow_confirm_commits`]).
     confirm_applied: AtomicBool,
@@ -348,7 +349,7 @@ impl UserSession {
             autocommit_on: parking_lot::Mutex::new(None),
             commit_note: parking_lot::Mutex::new(None),
             writing: AtomicBool::new(false),
-            commits_itself: AtomicBool::new(false),
+            last_sent: parking_lot::Mutex::new(("".into(), false)),
             confirm_applied: AtomicBool::new(shared_confirm_off),
             manual_commit: AtomicBool::new(false),
             output_enabled: AtomicBool::new(false),
@@ -414,10 +415,12 @@ impl UserSession {
     /// What closing the connection now would cost, for what a Stop that
     /// can't reach the server says.
     pub(crate) fn closing_costs(&self) -> control::Closing {
-        if self.is_committing() {
+        // A statement that commits by itself also "is committing" where a
+        // transaction is open, though nobody typed a COMMIT.
+        if self.commits_itself() {
+            if self.is_committing() { control::Closing::RunsOnSaving } else { control::Closing::RunsOn }
+        } else if self.is_committing() {
             control::Closing::Commit
-        } else if self.commits_itself.load(Ordering::Relaxed) {
-            control::Closing::RunsOn
         } else if self.snapshot().txn.is_some() || self.writing.load(Ordering::Relaxed) {
             control::Closing::Undoes
         } else {
@@ -441,7 +444,7 @@ impl UserSession {
         if !self.actor.is_running(run) || said.as_ref().is_some_and(|(held, _, was_kept)| *held == run && (*was_kept || !kept)) {
             return;
         }
-        let words = how.words(limit, self.commits_itself.load(Ordering::Relaxed));
+        let words = how.words(limit, self.commits_itself(), self.is_committing());
         self.tracer.record(Origin::Internal, "-- statement time limit passed: still running", Instant::now(), Err(words.clone()));
         *said = Some((run, words.into(), kept));
     }
@@ -455,7 +458,19 @@ impl UserSession {
     /// What is said where only closing the connection would stop the
     /// statement and that is not Jnana's or an agent's to do.
     pub(crate) fn only_closing_stops(&self) -> String {
-        only_closing_stops(self.commits_itself.load(Ordering::Relaxed))
+        only_closing_stops(self.commits_itself(), self.is_committing())
+    }
+
+    /// Whether the statement last sent commits as it runs, so that the
+    /// server may go on with it: not MariaDB's statements that commit
+    /// nothing, nor what PostgreSQL runs inside the open transaction. Worked
+    /// out when asked, never on a statement's own way.
+    fn commits_itself(&self) -> bool {
+        let (stmt, in_txn) = self.last_sent.lock().clone();
+        let engine = self.engine();
+        crate::commits_implicitly(&stmt, engine)
+            && !(engine == Engine::MySql && crate::commits_nothing_on(&stmt, &self.server_info().version))
+            && !(engine == Engine::Postgres && in_txn)
     }
 
     /// Live tests: leaves what a Stop that lands as a statement ends leaves
@@ -1111,8 +1126,11 @@ impl UserSession {
                 return (StreamOutcome::Error(message), Some(ErrorKind::SessionLost));
             }
         }
-        let ends = is_commit_of(stmt, purpose)
-            || matches!(session::TxnStep::with(stmt, engine, false), session::TxnStep::RollsBack | session::TxnStep::RollsBackAndOpens);
+        // Asked only while something waits to be settled: a statement is not
+        // parsed for it otherwise.
+        let ends = self.to_settle.lock().is_some()
+            && (is_commit_of(stmt, purpose)
+                || matches!(session::TxnStep::with(stmt, engine, false), session::TxnStep::RollsBack | session::TxnStep::RollsBackAndOpens));
         if ends && purpose != session::Purpose::Guard {
             if let Err(unsettled) = self.settle_before_end(is_commit_of(stmt, purpose)).await {
                 return match unsettled {
@@ -1147,7 +1165,9 @@ impl UserSession {
             None
         };
         // MariaDB commits nothing for some of MySQL's committing list.
-        let kept_here = crate::commits_nothing_on(stmt, &self.server_info().version);
+        // Only where there is an open one to keep, so that no other statement
+        // is parsed for it.
+        let kept_here = engine == Engine::MySql && in_txn.is_some() && crate::commits_nothing_on(stmt, &self.server_info().version);
         // Whether it commits the open transaction, known before it is sent:
         // a session that ends under it (lost, closed) then reports the
         // transaction's outcome unknown, never rolled back.
@@ -1163,10 +1183,7 @@ impl UserSession {
         };
         self.writing.store(class != StatementClass::Read, Ordering::Relaxed);
         self.open_before.store(in_txn.is_some(), Ordering::Relaxed);
-        // Not MariaDB's statements that commit nothing, nor what PostgreSQL
-        // runs inside the open transaction.
-        let commits_itself = crate::commits_implicitly(stmt, engine) && !kept_here && !(engine == Engine::Postgres && in_txn.is_some());
-        self.commits_itself.store(commits_itself, Ordering::Relaxed);
+        *self.last_sent.lock() = (stmt.into(), in_txn.is_some());
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
         let closing_guard = closes_guard(purpose, stmt);
@@ -1324,16 +1341,16 @@ impl UserSession {
             // Nothing could tell the server to stop.
             None if stop.as_ref().is_some_and(|r| r.given_up(run).is_some()) => {
                 let why = stop.as_ref().and_then(|r| r.given_up(run));
-                StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, commits_itself, in_txn.is_some(), class != StatementClass::Read))
+                StreamOutcome::Error(cannot_stop_message(why.as_ref(), commits_sent, self.commits_itself(), in_txn.is_some(), class != StatementClass::Read))
             }
             // Oracle's break went out and nothing answered it.
             None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
                 let name = self.profile().display_name();
-                StreamOutcome::Error(closed_over(cancel_unanswered_message(&name), commits_itself, in_txn.is_some() && !commits_sent))
+                StreamOutcome::Error(closed_over(cancel_unanswered_message(&name), self.commits_itself(), commits_sent, in_txn.is_some()))
             }
             None => {
                 let name = self.profile().display_name();
-                StreamOutcome::Error(closed_over(cancel_unreached_message(&name), commits_itself, in_txn.is_some() && !commits_sent))
+                StreamOutcome::Error(closed_over(cancel_unreached_message(&name), self.commits_itself(), commits_sent, in_txn.is_some()))
             }
         };
         // PostgreSQL answers the COMMIT of a failed transaction with the tag
@@ -2528,23 +2545,30 @@ const CHANGES_GONE: &str = " Uncommitted changes are gone.";
 /// Said of a statement that commits by itself, whose connection closes.
 const MAY_STILL_RUN: &str = "It may still run, and it commits by itself: check before you run it again.";
 
+/// The same, with a change open that it commits with its own.
+const MAY_STILL_RUN_SAVING: &str = "It may still run, and it commits by itself, your open changes with it: check before you run it again.";
+
+fn may_still_run(saves: bool) -> &'static str {
+    if saves { MAY_STILL_RUN_SAVING } else { MAY_STILL_RUN }
+}
+
 /// What the end of a given-up wait says: `message`, with what became of an
-/// open change. A statement that commits by itself has committed that
-/// already, and may still be running: that is said in place of "may or may
-/// not have run".
-fn closed_over(message: String, commits_itself: bool, open: bool) -> String {
+/// open change. A statement that commits by itself may still be running:
+/// that is said in place of "may or may not have run". `commits_sent`: it
+/// commits the `open` change.
+fn closed_over(message: String, commits_itself: bool, commits_sent: bool, open: bool) -> String {
     match (commits_itself, message.split_once(" The statement may or may not")) {
-        (true, Some((closed, _))) => format!("{closed} {MAY_STILL_RUN}"),
-        _ if open => format!("{message}{CHANGES_GONE}"),
+        (true, Some((closed, _))) => format!("{closed} {}", may_still_run(commits_sent && open)),
+        _ if open && !commits_sent => format!("{message}{CHANGES_GONE}"),
         _ => message,
     }
 }
 
 /// Why neither Jnana nor an agent stops a statement only closing would stop.
-fn only_closing_stops(commits_itself: bool) -> String {
+fn only_closing_stops(commits_itself: bool, saves: bool) -> String {
     let why = "Jnana can’t stop this statement without closing the connection";
     match commits_itself {
-        true => format!("{why}. {MAY_STILL_RUN}"),
+        true => format!("{why}. {}", may_still_run(saves)),
         false => format!("{why}, which would undo your open change."),
     }
 }
@@ -2561,14 +2585,15 @@ enum PastLimit<'a> {
 }
 
 impl PastLimit<'_> {
-    /// `runs_on`: the statement commits by itself.
-    fn words(&self, limit: Duration, runs_on: bool) -> String {
+    /// `runs_on`: the statement commits by itself. `saves`: and the open
+    /// change with it.
+    fn words(&self, limit: Duration, runs_on: bool, saves: bool) -> String {
         let t = if limit.subsec_millis() == 0 { format!("{} s", limit.as_secs()) } else { format!("{:.1} s", limit.as_secs_f64()) };
         let then = match self {
-            PastLimit::Kept => only_closing_stops(runs_on),
+            PastLimit::Kept => only_closing_stops(runs_on, saves),
             // A Stop can't reach the server either: it closes at once.
             PastLimit::Retrying(why) => {
-                let after = if runs_on { format!(" {MAY_STILL_RUN}") } else { String::new() };
+                let after = if runs_on { format!(" {}", may_still_run(saves)) } else { String::new() };
                 format!(
                     "Jnana couldn’t stop this statement yet and is trying again ({}). Stopping it now closes the connection.{after}",
                     why.trim_end_matches('.')
@@ -2586,10 +2611,16 @@ impl PastLimit<'_> {
 /// `commits_itself`: the statement commits as it runs (DDL on MySQL and
 /// Oracle), and the server may still be at it.
 fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, commits_itself: bool, open: bool, writes: bool) -> String {
-    let closed = if commits {
+    // A statement that commits by itself is `commits` too with a transaction
+    // open: it is asked about first, nobody having typed a COMMIT.
+    let closed = if commits_itself {
+        if commits {
+            "The connection was closed. It may still run, and it commits by itself, your open changes with it: check before you run it again."
+        } else {
+            "The connection was closed. It may still run, and it commits by itself: check before you run it again."
+        }
+    } else if commits {
         "The connection was closed. Whether the COMMIT went through is unknown."
-    } else if commits_itself {
-        "The connection was closed. It may still run, and it commits by itself: check before you run it again."
     } else if open {
         "The connection was closed. Changes not yet committed are undone."
     } else if writes {

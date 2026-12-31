@@ -29,7 +29,7 @@ use jnana_db::{ConnectionProfile, Engine, Environment, MetaError};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::server::{Answer, Read, Running, Server};
+use super::server::{Answer, Pressed, Read, Running, Server};
 use super::tab::{EditSchemaEvent, EditSchemaTab};
 
 const SECONDARY: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
@@ -103,8 +103,14 @@ impl Server for Shop {
         let (stops, refusal) = (self.stops.clone(), self.refusal.borrow().clone());
         let stop = Rc::new(move |_: &mut App| {
             stops.set(stops.get() + 1);
-            let said: Answer<Option<String>> = Box::pin(std::future::ready(refusal.clone()));
-            Some(said)
+            // The first press is told why; those on its heels are ignored.
+            let pressed = match (&refusal, stops.get()) {
+                (Some(words), 1) => Pressed::Said(words.clone()),
+                (Some(_), _) => Pressed::Ignored,
+                (None, _) => Pressed::Stopping,
+            };
+            let answer: Answer<Pressed> = Box::pin(std::future::ready(pressed));
+            Some(answer)
         });
         Running { events, report, stop }
     }
@@ -203,6 +209,11 @@ fn esc_cancels_a_running_change_and_a_refusal_is_said(cx: &mut TestAppContext) {
     p.press("escape");
     assert_eq!(p.shop.stops.get(), 1);
     assert!(p.said("edit-schema-bar-says").contains("may not cancel on this server"), "{:?}", p.said("edit-schema-bar-says"));
+    // More presses at once change nothing.
+    let told = p.said("edit-schema-bar-says");
+    p.press("escape");
+    p.press("escape");
+    assert_eq!(p.said("edit-schema-bar-says"), told);
 }
 
 /// "Not known until the table is read" goes once it has been read; a
@@ -222,6 +233,8 @@ fn what_is_unknown_is_cleared_by_the_read(cx: &mut TestAppContext) {
         p.frames();
         let said = if p.there("edit-schema-bar-says") { p.said("edit-schema-bar-says") } else { String::new() };
         assert!(!said.contains("is not known until"), "{said:?}");
+        let step = p.said("edit-schema-plan-step-0");
+        assert!(!step.contains("is read again to see"), "read by now: {step:?}");
         assert!(after.is_none_or(|words| said.contains(words)), "{said:?}");
     }
 }

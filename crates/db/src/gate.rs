@@ -483,7 +483,7 @@ pub fn evaluate(
     let mut in_txn = state.txn.is_some();
     // The open one is still the one that was open before the script.
     let mut sessions = in_txn;
-    for stmt in statements {
+    for (i, stmt) in statements.iter().enumerate() {
         if let Some(mut r) = refusal_for(mode, engine, source, in_txn, stmt, connection_name) {
             // The script itself opens the one in the way.
             if !sessions
@@ -495,8 +495,12 @@ pub fn evaluate(
             }
             return Verdict::Refuse(r);
         }
-        in_txn = fold(in_txn, stmt, engine, adds_begin);
-        sessions = sessions && in_txn && !ends_txn(stmt, engine);
+        // Nothing follows the last one to be judged by it: a single
+        // statement is not parsed again for that.
+        if i + 1 < statements.len() {
+            in_txn = fold(in_txn, stmt, engine, adds_begin);
+            sessions = sessions && in_txn && !ends_txn(stmt, engine);
+        }
     }
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |r: Reason| {
@@ -515,7 +519,7 @@ pub fn evaluate(
     // Whether a transaction is open before each statement (folded through
     // the script, as for the refusals).
     let mut open_before = state.txn.is_some();
-    for stmt in statements {
+    for (i, stmt) in statements.iter().enumerate() {
         if source == Source::Typed
             && prefs.confirm_unbounded_writes
             && let Some((verb, table)) = unbounded_write_in(stmt, engine, state.settings)
@@ -534,7 +538,9 @@ pub fn evaluate(
         {
             add(Reason::ImplicitCommit { verb, engine });
         }
-        open_before = fold(open_before, stmt, engine, adds_begin);
+        if i + 1 < statements.len() {
+            open_before = fold(open_before, stmt, engine, adds_begin);
+        }
         if source == (Source::Explain { analyze: true }) && !plan::is_read_only(stmt, engine) {
             add(Reason::AnalyzeRuns { verb: verb_of(stmt) });
         }

@@ -355,7 +355,7 @@ impl TerminalTab {
     /// else one that takes effect at once; else it waits for `agent`'s COMMIT.
     fn allow_words(&self, sql: &str, agent: &str, cx: &App) -> (String, bool) {
         use jnana_db::Irreversible::{Alone, Commits, Outside};
-        use jnana_db::gate::{at_once_words, ends_txn, implicit_commit_question, open_after, refused_in_txn, stops_server};
+        use jnana_db::gate::{at_once_words, implicit_commit_question, open_after, stops_server};
         let settings = self.session().and_then(|s| s.server_settings());
         let mut open = match self.block_at(cx).txn {
             crate::prompt::TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
@@ -363,10 +363,6 @@ impl TerminalTab {
         };
         // Each statement with the transaction open before it, as the script
         // leaves it. A BEGIN with none open commits nothing.
-        // The open one is still the one open now; the first statement the
-        // server would refuse inside one, and whether it is that one.
-        let mut sessions = open.is_some();
-        let mut refused = None;
         let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_none_or(|p| p.confirms_commits());
         let mut found = Vec::new();
         // What a COMMIT of the script saves, said before all else.
@@ -383,9 +379,6 @@ impl TerminalTab {
                 }
                 saves = Some(words);
             }
-            if open.is_some() && refused.is_none() {
-                refused = refused_in_txn(&statement, self.engine).map(|verb| (verb, sessions));
-            }
             match jnana_db::irreversible(&statement, self.engine) {
                 Some(Commits(_)) if open.is_none() && !jnana_db::safety::implicit_commit(&statement, self.engine) => {}
                 // Inside a transaction it waits for COMMIT like any write.
@@ -394,7 +387,6 @@ impl TerminalTab {
                 None => {}
             }
             open = open_after(open, &statement, self.engine, confirms);
-            sessions = sessions && open.is_some() && !ends_txn(&statement, self.engine);
         }
         // The gravest first: what commits or loses an open transaction, what
         // the server refuses inside one, what else takes effect at once.
@@ -407,7 +399,7 @@ impl TerminalTab {
         let at_once = |verb: &str| format!("Allow runs it. {verb} {} and can’t be rolled back.", at_once_words(verb));
         // Refused inside a transaction: Allow is off, so nothing it would
         // have done is said.
-        if let Some((verb, sessions)) = refused {
+        if let Some((verb, sessions)) = self.refused_inside_txn(sql, cx) {
             let why = match sessions {
                 true => "and one is open: Commit or Roll back first.",
                 // The script itself would open it.
@@ -437,6 +429,35 @@ impl TerminalTab {
             None => words,
         };
         (words, false)
+    }
+
+    /// The first statement of `sql` the server refuses because a
+    /// transaction is open when it runs, following the script: its verb, and
+    /// whether that transaction is the one open now (else the script's own
+    /// statements open it).
+    pub fn refused_inside_txn(&self, sql: &str, cx: &App) -> Option<(String, bool)> {
+        use jnana_db::gate::{ends_txn, open_after, refused_in_txn};
+        // Only PostgreSQL refuses any.
+        if self.engine != jnana_db::Engine::Postgres {
+            return None;
+        }
+        let settings = self.session().and_then(|s| s.server_settings());
+        let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_none_or(|p| p.confirms_commits());
+        let mut open = match self.block_at(cx).txn {
+            crate::prompt::TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
+            _ => None,
+        };
+        let mut sessions = open.is_some();
+        for statement in jnana_db::sql::split_statements_in(sql, self.engine, settings) {
+            if open.is_some()
+                && let Some(verb) = refused_in_txn(&statement, self.engine)
+            {
+                return Some((verb, sessions));
+            }
+            open = open_after(open, &statement, self.engine, confirms);
+            sessions = sessions && open.is_some() && !ends_txn(&statement, self.engine);
+        }
+        None
     }
 
     /// The answers the prompt waiting here offers, in its buttons' words.
