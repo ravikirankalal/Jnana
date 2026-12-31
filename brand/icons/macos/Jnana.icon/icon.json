@@ -75,12 +75,12 @@
             }
           ],
           "glass": true,
-          "image-name": "Rows.svg",
-          "name": "Rows"
+          "image-name": "Cube.svg",
+          "name": "Cube"
         }
       ],
       "lighting": "individual",
-      "name": "Rows",
+      "name": "Cube",
       "shadow": {
         "kind": "neutral",
         "opacity": 0.5

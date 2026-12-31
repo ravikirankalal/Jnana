@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Build the Jnana brand kit from one approved mark.
 
-The mark ("the found-row stack"): three table rows stacked into an isometric
-cube; the middle row stops at half its length and the part the query found is
-lit. Geometry is fixed (approved): rows 0.30, row gaps 0.05 of the cube's
-height, 6/256 seams. Nothing here changes it; every size is the same drawing.
+The mark (approved 31 Dec 2026, canvas "Jnana icon, simplified", option A):
+an isometric cube of three whole faces. The left face is split into two
+columns at its middle; the right column and the whole right face are lit: the
+column a query selected, and read as one shape, a J. Geometry is fixed: split
+at 0.5, seams 6/208 of the cube's height. Every size is the same drawing.
 
     python3 brand/source/build.py      # needs fonttools, Pillow, node + playwright
 
 Writes SVG masters, then renders PNG/ICO/ICNS through render.mjs.
-The README header, the social preview and brand/web are skipped unless
---product-page is given (see FROZEN_LIGHT below).
 """
 import json, math, os, subprocess, sys
 from fontTools.pens.svgPathPen import SVGPathPen
@@ -21,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BRAND = os.path.dirname(HERE)
 REPO = os.path.dirname(BRAND)
 FONTS = os.path.join(REPO, "crates", "ui", "assets", "fonts")
-VERSION = "0.1.0-alpha.7"
+VERSION = "0.1.0-alpha.30"
 
 # ---------------------------------------------------------------- colour
 LIGHT = dict(name="light", bg="#F7F7F4", surface="#FBFBF9", chrome="#EFEFEA", muted="#E5E5DF",
@@ -32,22 +31,14 @@ DARK = dict(name="dark", bg="#191917", surface="#21211F", chrome="#1E1E1C", mute
             scrim="rgba(8,9,12,0.55)")
 THEMES = (LIGHT, DARK)
 
-# The colours before emerald, for the README header, the social preview and
-# brand/web: not rebuilt: the product page starts from scratch. Their builders
-# run only with --product-page, and then write what is committed.
-FROZEN_LIGHT = dict(LIGHT, lit="#2D56C8", onLit="#FFFFFF")
-FROZEN_DARK = dict(DARK, bg="#17191E", surface="#1E2128", chrome="#1B1E24", muted="#262A32",
-                   border="#2C3039", mutedFg="#9AA0AB", lit="#7D9BF0", onLit="#10131A")
-FROZEN_THEMES = (FROZEN_LIGHT, FROZEN_DARK)
-PRODUCT_PAGE = "--product-page" in sys.argv
 
 # the app's window background (crates/ui/src/themes/jnana.json); newer than Paper
 APP_BG = dict(light="#EDEDE8", dark="#191917")
 
 PALETTE = [  # name, light, dark, role (from docs/DESIGN.md and the approved prototype)
     ("Paper", "#F7F7F4", "#191917", "Background, main surface"),
-    ("Ink", "#1E222B", "#E4E2DC", "Text, the mark's rows"),
-    ("Emerald", "#009E4F", "#009E4F", "Brand accent: the found part, primary actions"),
+    ("Ink", "#1E222B", "#E4E2DC", "Text, the mark's cube"),
+    ("Emerald", "#009E4F", "#009E4F", "Brand accent: the selected column, primary actions"),
     ("Emerald, lines", "#008342", "#009E4F", "The accent as a line or icon: focus ring, borders, underlines"),
     ("Emerald, text", "#006B35", "#00B85C", "The accent as text: links, labels"),
     ("Wash", "#ECECE7", "#252523", "Secondary surfaces: sidebar, gutters"),
@@ -72,27 +63,24 @@ def contrast(a, b):
 
 # ---------------------------------------------------------------- the mark (approved, fixed)
 COS, SIN = math.cos(math.radians(30)), 0.5
-ROW, GAP, SPLIT = 0.30, 0.05, 0.5          # rows, gaps (of cube height), found part = half a row
+SPLIT = 0.5                                 # the left face's two columns meet at its middle
 SEAM = 6 / 208                              # seam width relative to the cube's height
+UNIT = 0.15                                 # clear-space unit x, of the cube's height (31.2 on a 208 cube)
 
 
 def _P(x, y, z):
     return ((x - y) * COS, (x + y) * SIN - z)
 
 
-def _faces(row=None, gap=None):
-    row = ROW if row is None else row; gap = GAP if gap is None else gap
-    out = [([_P(0, 0, 1), _P(1, 0, 1), _P(1, 1, 1), _P(0, 1, 1)], "ink")]  # top
-    for k in range(3):
-        z0 = k * (row + gap); z1 = z0 + row
-        if k == 1:
-            out.append(([_P(0, 1, z0), _P(SPLIT, 1, z0), _P(SPLIT, 1, z1), _P(0, 1, z1)], "ink"))
-            out.append(([_P(SPLIT, 1, z0), _P(1, 1, z0), _P(1, 1, z1), _P(SPLIT, 1, z1)], "lit"))
-            out.append(([_P(1, 0, z0), _P(1, 1, z0), _P(1, 1, z1), _P(1, 0, z1)], "lit"))
-        else:
-            out.append(([_P(0, 1, z0), _P(1, 1, z0), _P(1, 1, z1), _P(0, 1, z1)], "ink"))
-            out.append(([_P(1, 0, z0), _P(1, 1, z0), _P(1, 1, z1), _P(1, 0, z1)], "ink"))
-    return out
+def _faces(split=None):
+    """The visible faces in unit coordinates (the cube spans 2 units of height,
+    centred on 0), each with its role: the top, the left face's two columns,
+    the right face."""
+    split = SPLIT if split is None else split
+    return [([_P(0, 0, 1), _P(1, 0, 1), _P(1, 1, 1), _P(0, 1, 1)], "ink"),
+            ([_P(0, 1, 0), _P(split, 1, 0), _P(split, 1, 1), _P(0, 1, 1)], "ink"),
+            ([_P(split, 1, 0), _P(1, 1, 0), _P(1, 1, 1), _P(split, 1, 1)], "lit"),
+            ([_P(1, 0, 0), _P(1, 1, 0), _P(1, 1, 1), _P(1, 0, 1)], "lit")]
 
 
 def _inset(poly, d):
@@ -116,18 +104,21 @@ def _inset(poly, d):
 MARK_W = 2 * COS / 2   # mark width relative to its height (height = 2 units in projection)
 
 
-def mark(cx, cy, h, ink, lit, cls=False, _row=None, _gap=None):
-    """The mark centred on (cx, cy) with cube height h. Returns SVG path elements.
-    (_row/_gap exist only to draw the "don't" examples in the guide.)"""
+def mark(cx, cy, h, ink, lit, cls=False, _split=None, seam=SEAM, role=None):
+    """The mark centred on (cx, cy) with cube height h. Returns SVG path elements:
+    every face, or those of one role ("ink" or "lit").
+    (_split exists only to draw a "don't" example in the guide.)"""
     k = h / 2.0
     out = []
-    for poly, role in _faces(_row, _gap):
-        pts = _inset([(cx + x * k, cy + y * k) for x, y in poly], SEAM * h / 2)
+    for poly, face_role in _faces(_split):
+        if role and face_role != role:
+            continue
+        pts = _inset([(cx + x * k, cy + y * k) for x, y in poly], seam * h / 2)
         d = "M" + " L".join(f"{x:.2f} {y:.2f}" for x, y in pts) + "Z"
         if cls:
-            out.append(f'<path class="{"l" if role == "lit" else "i"}" d="{d}"/>')
+            out.append(f'<path class="{"l" if face_role == "lit" else "i"}" d="{d}"/>')
         else:
-            out.append(f'<path fill="{lit if role == "lit" else ink}" d="{d}"/>')
+            out.append(f'<path fill="{lit if face_role == "lit" else ink}" d="{d}"/>')
     return "".join(out)
 
 
@@ -209,8 +200,8 @@ def build_marks():
 
 # ---------------------------------------------------------------- 2. wordmark and lockups
 def lockup_h(t, pad=0):
-    H = 208; x = ROW * H / 1.0 / 2 * 2 * 0.5  # one row's height on screen ≈ 0.15 H
-    unit = ROW * H / 2  # 31.2: clear-space unit = one row's face height
+    H = 208
+    unit = UNIT * H  # 31.2: the clear-space unit x
     cap = 0.46 * H; size = cap / SEMI.cap
     gap = 2 * unit
     mw = mark_width(H); tw = SEMI.width("Jnana", size, WORD_TRACK)
@@ -222,7 +213,7 @@ def lockup_h(t, pad=0):
 
 
 def lockup_v(t, pad=0):
-    H = 208; unit = ROW * H / 2
+    H = 208; unit = UNIT * H
     cap = 0.36 * H; size = cap / SEMI.cap
     tw = SEMI.width("Jnana", size, WORD_TRACK)
     gap = 2 * unit
@@ -249,19 +240,41 @@ def build_lockups():
         job(f"logo/jnana-wordmark{sfx}.svg", f"logo/png/jnana-wordmark{sfx}.png", 1000, round(1000 * H / W))
 
 
+# ---------------------------------------------------------------- 2b. the app's mark
+# jnana_ui::BrandMark draws the mark from these files (crates/ui/assets/brand),
+# each a layer filled black that the app tints: the cube ("ink") and the
+# selected column ("lit"). mark-* is the brand drawing; mark-wide-* and
+# mark-even-* are the drawing the app's rail uses, every line 10.5 wide on a
+# 208 cube so that the lines hold at 28 px. (Wide and Even differed while the
+# mark had rows; they are one drawing now and keep their names for the app.)
+WIDE_SEAM = 10.5 / 208
+
+
+def build_app_assets():
+    out = os.path.join(REPO, "crates", "ui", "assets", "brand")
+    w = mark_width(208)
+    head = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{128 - w / 2:.3f} 24 {w:.3f} 208" '
+            f'width="{w:.3f}" height="208">')
+    for prefix, seam in (("mark-", SEAM), ("mark-wide-", WIDE_SEAM), ("mark-even-", WIDE_SEAM)):
+        for role in ("ink", "lit"):
+            paths = mark(128, 128, 208, "#000", "#000", seam=seam, role=role)
+            with open(os.path.join(out, f"{prefix}{role}.svg"), "w") as f:
+                f.write(head + paths + "</svg>\n")
+
+
 # ---------------------------------------------------------------- 3. app icons
 def tile(size, t, radius, inset, mark_h, border=True):
     x = inset; w = size - 2 * inset
     stroke = f' stroke="{LIGHT["border"]}" stroke-width="{size / 512:.2f}"' if border else ""
     body = f'<rect x="{x}" y="{x}" width="{w}" height="{w}" rx="{radius}" fill="{t["bg"]}"{stroke}/>'
-    body += mark(size / 2, size / 2 - size * 0.004, mark_h, t["ink"], t["lit"])
+    body += mark(size / 2, size / 2, mark_h, t["ink"], t["lit"])
     return svg(size, size, body)
 
 
-# The app icon keeps the geometry of phase 21's direction A (canvas "Jnana
-# phase 21: tabs", board AI, chosen by the user on 14 Dec 2026): the glyph at
-# 64 % of the tile (1.32 x the old 470), the Dock's soft shadow, one icon for
-# both Docks. Its colours changed with the accent, from lapis to emerald.
+# The app icon (canvas "Jnana icon, simplified", board "Construction", 31 Dec
+# 2026): on Apple's 1024 grid, the hexagon 600 tall on the 824 body, centred on
+# the tile, its corners on a 300 px circle; the Dock's soft shadow; one icon
+# for both Docks. Its colours changed with the accent, from lapis to emerald.
 # Three tiles (bg the tile, ink the cube, lit the found part), each written to
 # icons/variants/<name>/. MAIN_TILE picks the one the app ships with on macOS,
 # Windows and Linux. It is the green one, picked by the user on 30 Dec 2026.
@@ -273,28 +286,29 @@ ICON_TILES = {
     "dark": dict(bg="#17191E", ink="#E4E2DC", lit="#009E4F"),
 }
 MAIN_TILE = "green"  # "green", "light" or "dark"
+MAC_MARK_H = 600     # the hexagon's height on the 1024 icon
 
 
 def mac_icon_a(colours, size=1024):
-    inset, radius, mark_h = 100, 185, 470 * 1.32
+    inset, radius, mark_h = 100, 185, MAC_MARK_H
     w = size - 2 * inset
     # sRGB: in the default linear RGB, 8 bits shift a dark tile (#17191E renders #16161C)
     shadow = ('<defs><filter id="dock" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">'
               '<feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.28"/></filter></defs>')
     body = shadow + (f'<rect x="{inset}" y="{inset}" width="{w}" height="{w}" rx="{radius}" '
                      f'fill="{colours["bg"]}" filter="url(#dock)"/>')
-    body += mark(size / 2, size / 2 - size * 0.004, mark_h, colours["ink"], colours["lit"])
+    body += mark(size / 2, size / 2, mark_h, colours["ink"], colours["lit"])
     return svg(size, size, body)
 
 
 # The same icon as an Icon Composer document, for macOS 26 and later, which
 # masks, lights and shadows it itself: the artwork is flat, with no tile, corner,
 # shadow or gloss. It is MAIN_TILE's colours in light and in dark (one icon for
-# both, as direction A was); the mono appearances (clear and tinted) have the found part in white
-# and the rows in grey. Dark is spelled out with the same colours because a
+# both); the mono appearances (clear and tinted) have the selected column in white
+# and the cube in grey. Dark is spelled out with the same colours because a
 # colour left unsaid for dark is one macOS derives itself. script/macos-icon.sh
 # compiles it.
-MONO_ROWS, MONO_LIT = "extended-gray:0.65000,1.00000", "extended-gray:1.00000,1.00000"
+MONO_CUBE, MONO_LIT = "extended-gray:0.65000,1.00000", "extended-gray:1.00000,1.00000"
 
 
 def _srgb(hexc):
@@ -306,7 +320,7 @@ def _layer_svg(role):
     """The faces of one role on a 1024 canvas that is the whole tile. The mark
     keeps mac_icon_a's size relative to its 824 tile."""
     size, k = 1024, 1024 / 824
-    cx, cy, h = size / 2, size / 2 - size * 0.004 * k, 470 * 1.32 * k
+    cx, cy, h = size / 2, size / 2, MAC_MARK_H * k
     paths = []
     for poly, face in _faces():
         if face != role:
@@ -343,7 +357,7 @@ def mac_icon_composer():
 
     return {
         "fill-specializations": fills("bg"),
-        "groups": [group("Found", "lit", MONO_LIT, True), group("Rows", "ink", MONO_ROWS, False)],
+        "groups": [group("Found", "lit", MONO_LIT, True), group("Cube", "ink", MONO_CUBE, False)],
         "supported-platforms": {"squares": "shared"},
     }
 
@@ -352,7 +366,7 @@ def build_mac_icon_composer():
     root = "icons/macos/Jnana.icon"
     write(f"{root}/icon.json", json.dumps(mac_icon_composer(), indent=2) + "\n")
     write(f"{root}/Assets/Found.svg", _layer_svg("lit"))
-    write(f"{root}/Assets/Rows.svg", _layer_svg("ink"))
+    write(f"{root}/Assets/Cube.svg", _layer_svg("ink"))
 
 
 def build_icons():
@@ -384,21 +398,22 @@ def build_icons():
 
 # ---------------------------------------------------------------- 4. web
 def build_web():
-    fav = ('<style>.i{fill:#1E222B}.l{fill:#2D56C8}'
-           '@media (prefers-color-scheme:dark){.i{fill:#E4E2DC}.l{fill:#7D9BF0}}</style>' + mark(128, 128, 240, None, None, cls=True))
+    fav = (f'<style>.i{{fill:{LIGHT["ink"]}}}.l{{fill:{LIGHT["lit"]}}}'
+           f'@media (prefers-color-scheme:dark){{.i{{fill:{DARK["ink"]}}}.l{{fill:{DARK["lit"]}}}}}</style>' + mark(128, 128, 240, None, None, cls=True))
     write("web/favicon.svg", svg(256, 256, fav))
-    # favicon.ico is the ink tile of before, not the Windows icon of today
-    write("web/.ico/tile.svg", tile(256, FROZEN_DARK, 44, 8, 150, border=False))
+    # favicon.ico is the app icon's tile (MAIN_TILE)
+    write("web/.ico/tile.svg", tile(256, ICON_TILES[MAIN_TILE], 44, 8, 150, border=False))
     for s in (16, 32, 48):
         job("web/.ico/tile.svg", f"web/.ico/{s}.png", s, s)
-    sq =lambda t, mh: svg(512, 512, f'<rect width="512" height="512" fill="{t["bg"]}"/>' + mark(256, 254, mh, t["ink"], t["lit"]))
-    write("web/apple-touch-icon.svg", sq(FROZEN_LIGHT, 300))
+    sq = lambda t, mh: svg(512, 512, f'<rect width="512" height="512" fill="{t["bg"]}"/>' + mark(256, 256, mh, t["ink"], t["lit"]))
+    main = ICON_TILES[MAIN_TILE]
+    write("web/apple-touch-icon.svg", sq(main, 300))
     job("web/apple-touch-icon.svg", "web/apple-touch-icon.png", 180, 180, False)
-    write("web/icon-maskable.svg", sq(FROZEN_DARK, 250))      # mark inside the 80% safe zone
+    write("web/icon-maskable.svg", sq(main, 250))      # mark inside the 80% safe zone
     for s in (192, 512):
         job("web/icon-maskable.svg", f"web/icon-{s}.png", s, s, False)
     write("web/site.webmanifest", json.dumps({
-        "name": "Jnana", "short_name": "Jnana", "theme_color": FROZEN_DARK["bg"], "background_color": FROZEN_DARK["bg"],
+        "name": "Jnana", "short_name": "Jnana", "theme_color": main["bg"], "background_color": main["bg"],
         "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
                   {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}, indent=2) + "\n")
     write("web/head.html", '<link rel="icon" href="/favicon.ico" sizes="32x32">\n'
@@ -406,7 +421,7 @@ def build_web():
           '<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n'
           '<link rel="manifest" href="/site.webmanifest">\n'
           f'<meta name="theme-color" media="(prefers-color-scheme: light)" content="{LIGHT["bg"]}">\n'
-          f'<meta name="theme-color" media="(prefers-color-scheme: dark)" content="{FROZEN_DARK["bg"]}">\n')
+          f'<meta name="theme-color" media="(prefers-color-scheme: dark)" content="{DARK["bg"]}">\n')
 
 
 # ---------------------------------------------------------------- 5. applications
@@ -415,11 +430,11 @@ ENGINES = "PostgreSQL · MySQL / MariaDB · Oracle"
 
 
 def build_readme_header():
-    for t in FROZEN_THEMES:
+    for t in THEMES:
         sfx = t["name"]
         W, Hh = 1280, 360
         H = 132; cap = 0.46 * H; size = cap / SEMI.cap
-        mw = mark_width(H); gap = ROW * H; tw = SEMI.width("Jnana", size, WORD_TRACK)
+        mw = mark_width(H); gap = 2 * UNIT * H; tw = SEMI.width("Jnana", size, WORD_TRACK)
         x0 = (W - (mw + gap + tw)) / 2; cy = 136
         b = mark(x0 + mw / 2, cy, H, t["ink"], t["lit"])
         b += SEMI.path("Jnana", size, x0 + mw + gap, cy + cap / 2, WORD_TRACK, t["ink"])
@@ -430,7 +445,7 @@ def build_readme_header():
 
 
 def build_social():
-    for t in FROZEN_THEMES:
+    for t in THEMES:
         sfx = t["name"]
         W, Hh = 1280, 640
         b = f'<rect width="{W}" height="{Hh}" fill="{t["bg"]}"/>'
@@ -537,17 +552,15 @@ def render_and_pack():
         v = os.path.join(BRAND, "icons", "variants", name)
         Image.open(os.path.join(v, "png", "jnana-1024.png")).save(os.path.join(v, "Jnana.icns"))
         check_mac_icon(os.path.join(v, "Jnana.icns"))
-    if PRODUCT_PAGE:
-        ico = [Image.open(os.path.join(BRAND, "web", ".ico", f"{s}.png")) for s in (48, 32, 16)]
-        ico[0].save(os.path.join(BRAND, "web", "favicon.ico"), sizes=[i.size for i in ico], append_images=ico[1:])
-        import shutil
-        shutil.rmtree(os.path.join(BRAND, "web", ".ico"))
+    ico = [Image.open(os.path.join(BRAND, "web", ".ico", f"{s}.png")) for s in (48, 32, 16)]
+    ico[0].save(os.path.join(BRAND, "web", "favicon.ico"), sizes=[i.size for i in ico], append_images=ico[1:])
+    import shutil
+    shutil.rmtree(os.path.join(BRAND, "web", ".ico"))
 
 
 if __name__ == "__main__":
-    build_marks(); build_lockups(); build_icons(); build_about_and_first_run()
-    if PRODUCT_PAGE:    # not rebuilt: the product page starts from scratch
-        build_web(); build_readme_header(); build_social()
+    build_marks(); build_lockups(); build_app_assets(); build_icons(); build_about_and_first_run()
+    build_web(); build_readme_header(); build_social()
     palette = build_palette()
     sys.modules.setdefault("build", sys.modules[__name__])
     import motion

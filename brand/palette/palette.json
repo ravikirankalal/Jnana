@@ -10,13 +10,13 @@
       "name": "Ink",
       "light": "#1E222B",
       "dark": "#E4E2DC",
-      "role": "Text, the mark's rows"
+      "role": "Text, the mark's cube"
     },
     {
       "name": "Emerald",
       "light": "#009E4F",
       "dark": "#009E4F",
-      "role": "Brand accent: the found part, primary actions"
+      "role": "Brand accent: the selected column, primary actions"
     },
     {
       "name": "Emerald, lines",

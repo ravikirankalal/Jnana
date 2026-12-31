@@ -4595,8 +4595,8 @@ dependencies = [
  "anyhow",
  "jnana-db",
  "rand 0.10.4",
- "russh",
  "rusqlite",
+ "russh",
  "serde_json",
  "tokio",
 ]
