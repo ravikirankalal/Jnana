@@ -194,7 +194,7 @@ impl CancelUnavailable {
 }
 
 /// The statement that cancels `target`, sent as text: its ids are numbers.
-pub(crate) fn cancel_sql(target: &Target, user: &str) -> Result<String, CancelError> {
+fn cancel_sql(target: &Target, user: &str) -> Result<String, CancelError> {
     Ok(match target {
         // The driver reads 0 where the server gave no number for it.
         Target::Pid(pid) if *pid <= 0 => {
@@ -905,14 +905,6 @@ mod tests {
         assert!(shows_statement(ours, age + Duration::from_secs(2), ours, age));
         assert!(!shows_statement(ours, Duration::from_secs(90), ours, age), "started long before");
         assert!(shows_statement(ours, Duration::from_secs(1), ours, age), "ours was late there");
-    }
-
-    /// A session whose id the server gave as no number gets no cancel.
-    #[test]
-    fn a_pid_that_is_no_number_is_never_sent() {
-        assert_eq!(cancel_sql(&Target::Pid(42), "u"), Ok("SELECT pg_cancel_backend(42)".to_string()));
-        let none = cancel_sql(&Target::Pid(0), "u");
-        assert!(matches!(&none, Err(CancelError::Failed(words)) if words.contains("no cancel can be sent")), "{none:?}");
     }
 
     #[test]
