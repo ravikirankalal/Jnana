@@ -4835,7 +4835,9 @@ impl Connection {
             // connection is alive (ORA-01000, no cursor left to ask with, read
             // as a lost connection and the open transaction went with it),
             // unless the error says the session is over.
-            Err(Error::OracleError { code, .. }) if !session_is_over(code) => Ok(()),
+            // jnana patch 58: code 0 is the driver's own, for a connection
+            // closed with no error sent: not an answer.
+            Err(Error::OracleError { code, .. }) if code != 0 && !session_is_over(code) => Ok(()),
             answer => answer.map(|_| ()),
         }
     }
@@ -5807,29 +5809,15 @@ impl Connection {
                                 // Exit after processing non-marker packet
                                 break;
                             }
-                            Err(_) => {
-                                // Error reading - connection might be closed
-                                // Python comment says "some quit immediately" - meaning some
-                                // servers close the connection after BREAK/RESET handshake.
-                                // For commit/rollback/logoff, treat this as success since
-                                // the operation was processed before the close.
-                                if matches!(function_code,
-                                    FunctionCode::Logoff |
-                                    FunctionCode::Commit |
-                                    FunctionCode::Rollback
-                                ) {
-                                    // The operation succeeded, but the server closed the connection
-                                    // Mark connection as closed for future operations
-                                    inner.state = ConnectionState::Closed;
-                                    return Ok(());
-                                }
-                                // For other functions, this means connection is broken
+                            Err(e) => {
+                                // Some servers close right after the
+                                // handshake. jnana patch 58: only a logoff
+                                // wanted that; anything else wasn't answered.
                                 inner.state = ConnectionState::Closed;
-                                // Don't return error for Ping - treat as success
-                                if function_code == FunctionCode::Ping {
+                                if function_code == FunctionCode::Logoff {
                                     return Ok(());
                                 }
-                                return Ok(()); // Conservative approach - treat as success
+                                return Err(e);
                             }
                         }
                     }
@@ -5837,8 +5825,13 @@ impl Connection {
                     return Ok(());
                 }
             }
-            // For non-BREAK markers, just return success
-            return Ok(());
+            // jnana patch 58: any other marker is no answer to the call, and
+            // the connection isn't known to be alive.
+            inner.state = ConnectionState::Closed;
+            if function_code == FunctionCode::Logoff {
+                return Ok(());
+            }
+            return Err(Error::Protocol("The server answered the call with a marker and nothing else".to_string()));
         }
 
         // DATA packet (type 6)
@@ -6564,6 +6557,30 @@ mod tests {
         let mut p = (PACKET_HEADER_SIZE as u32 + 3).to_be_bytes().to_vec();
         p.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, kind]);
         p
+    }
+
+    // jnana patch 58: a ping (a SELECT from DUAL) answered by markers and a
+    // closed connection is not alive, whichever marker comes first.
+    #[tokio::test]
+    async fn test_a_ping_broken_off_and_closed_is_not_alive() {
+        for first in [1, 2, 3] {
+            for reset in [false, true] {
+                let (conn, mut server) = stand_in().await;
+                let served = tokio::spawn(async move {
+                    read_request(&mut server).await;
+                    server.write_all(&marker(first)).await.unwrap();
+                    // The client's RESET, answered or not; then closed.
+                    read_request(&mut server).await;
+                    if reset {
+                        server.write_all(&marker(2)).await.unwrap();
+                    }
+                });
+                let limit = std::time::Duration::from_secs(10);
+                let pinged = tokio::time::timeout(limit, conn.ping()).await.expect("an end");
+                assert!(pinged.is_err(), "first={first} reset={reset}");
+                served.await.unwrap();
+            }
+        }
     }
 
     // jnana patch 57: ALTER SYSTEM CANCEL SQL crossing an error's break

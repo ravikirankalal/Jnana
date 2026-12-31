@@ -465,3 +465,8 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     its byte is handed to the next packet. Not asked of where a break went
     out, since `CANCEL SQL` sends none. At a dispatcher the server's INTERRUPT
     marker (3) stays unanswered: the RESET after it is, once.
+58. **A connection that closed is not alive** (`connection.rs` `ping`,
+    `send_simple_function_inner`). A ping whose call was broken off and then
+    closed came back as the driver's own error of code 0, which read as the
+    server's answer. On the simple-function path a first marker that isn't a
+    BREAK, or a close during the reset, counts as done for a logoff only.
