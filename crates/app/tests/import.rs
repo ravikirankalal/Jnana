@@ -74,28 +74,6 @@ fn what_a_bringing_had_copied_is_not_copied_again(cx: &mut TestAppContext) {
         cx.run_until_parked();
         missed.get()
     };
-    // Said as missing: a scan drops what is in the folder by hand since, and
-    // what a connection that is gone misses.
-    let discovery = cx.update(|cx| jnana_connections::Discovery::global(cx));
-    let gone = Uuid::new_v4();
-    cx.update(|cx| {
-        discovery.update(cx, |d, cx| {
-            d.bringing_missed(id, vec![("by-hand.sql".into(), from.join("a.sql"))], cx);
-            d.bringing_missed(gone, vec![("c.sql".into(), from.join("a.sql"))], cx);
-        })
-    });
-    let into = cx.update(|cx| jnana_scripts::Scripts::global(cx).read(cx).jnana_folder(id, cx));
-    std::fs::create_dir_all(&into).expect("the folder");
-    std::fs::write(into.join("by-hand.sql"), "select 3;").expect("copied by hand");
-    cx.update(|cx| {
-        discovery.update(cx, |d, cx| {
-            d.begin_simulated(cx);
-            d.apply(jnana_db::found::ScanEvent::Finished, cx);
-        })
-    });
-    cx.run_until_parked();
-    cx.update(|cx| assert_eq!(discovery.read(cx).scripts_missing(), 0));
-    std::fs::remove_file(into.join("by-hand.sql")).expect("removed again");
     assert_eq!(bring(cx, vec![script("gone.sql"), script("a.sql")]), 1);
     let folder = cx.update(|cx| jnana_scripts::Scripts::global(cx).read(cx).jnana_folder(id, cx));
     std::fs::write(folder.join("a.sql"), "select 'mine';").expect("edited");
@@ -104,6 +82,30 @@ fn what_a_bringing_had_copied_is_not_copied_again(cx: &mut TestAppContext) {
     names.sort();
     assert_eq!(names, ["a.sql", "b.sql"], "no second copy of the edited one");
     assert_eq!(std::fs::read_to_string(folder.join("a.sql")).expect("a.sql"), "select 'mine';");
+
+    // Said as missing: a scan drops what is in the folder by hand since, and
+    // what a connection that is gone misses. The scan also merges this
+    // connection into its twin, and the file stays in its own folder.
+    let discovery = cx.update(|cx| jnana_connections::Discovery::global(cx));
+    let gone = Uuid::new_v4();
+    cx.update(|cx| {
+        discovery.update(cx, |d, cx| {
+            d.bringing_missed(id, vec![("by-hand.sql".into(), from.join("a.sql"))], cx);
+            d.bringing_missed(gone, vec![("c.sql".into(), from.join("a.sql"))], cx);
+        })
+    });
+    std::fs::write(folder.join("by-hand.sql"), "select 3;").expect("copied by hand");
+    cx.update(|cx| {
+        discovery.update(cx, |d, cx| {
+            d.begin_simulated(cx);
+            d.apply(jnana_db::found::ScanEvent::Finished, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(jnana_connections::ProfileStore::global(cx).read(cx).profile(id).is_none(), "merged away");
+        assert_eq!(discovery.read(cx).missing_scripts(), Vec::new());
+    });
 }
 
 #[gpui_kit::test]

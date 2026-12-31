@@ -373,9 +373,18 @@ fn drop_answered(cx: &mut App) {
                 d.bringing_missed(now, vec![(name.clone(), file.clone())], cx);
             });
         }
+        // Where its scripts are: the kept one's folders, and the merged one's
+        // own, by the name it had (not listed yet when a scan's merge is
+        // only just made).
+        let folders: Vec<PathBuf> = jnana_scripts::Scripts::try_global(cx)
+            .map(|s| {
+                let s = s.read(cx);
+                let listed = s.folders(now).into_iter().map(|f| f.path);
+                [s.jnana_folder(id, cx), s.jnana_folder(now, cx)].into_iter().chain(listed).collect()
+            })
+            .unwrap_or_default();
         let id = if profile.is_some() { now } else { id };
-        let folder = jnana_scripts::Scripts::try_global(cx).map(|s| s.read(cx).jnana_folder(id, cx));
-        entries.push((id, name, file, profile.zip(folder)));
+        entries.push((id, name, file, profile.map(|p| (p, folders))));
     }
     let answered = cx.background_spawn(async move {
         // Read only where statements are asked about.
@@ -385,8 +394,9 @@ fn drop_answered(cx: &mut App) {
             .filter(|(_, name, file, saved)| match saved {
                 None => true,
                 Some((profile, _)) if name.is_empty() => found.as_ref().is_some_and(|f| !f.incomplete && !has_something_of(f, profile)),
-                Some((_, folder)) => {
-                    folder.join(name).is_file() || std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                Some((_, folders)) => {
+                    folders.iter().any(|folder| folder.join(name).is_file())
+                        || std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 }
             })
             .map(|(id, name, ..)| (id, name))
