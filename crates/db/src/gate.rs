@@ -642,6 +642,10 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
     if engine.dialect().at_once_verb(stmt).is_some() {
         return Guard::None;
     }
+    // XA START is the transaction: a BEGIN before it is refused (XAER_OUTSIDE).
+    if engine == Engine::MySql && matches!(sql::leading_keywords(stmt, 2).as_slice(), [xa, verb] if xa == "XA" && (verb == "START" || verb == "BEGIN")) {
+        return Guard::None;
+    }
     // Neither a BEGIN before it nor a ROLLBACK after it: both empty what it
     // asks for, and it touches no table, so nothing is held by it.
     if reads_diagnostics(stmt, engine) {
@@ -1188,7 +1192,7 @@ mod tests {
         assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
         assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
         assert_eq!(guard_of(CC, Postgres, "VACUUM t"), Guard::None, "can't run in a transaction");
-        for sql in ["SET GLOBAL read_only = 1", "SET PERSIST max_connections = 200", "KILL 7"] {
+        for sql in ["SET GLOBAL read_only = 1", "SET PERSIST max_connections = 200", "KILL 7", "XA START 'x1'", "xa begin 'x1'"] {
             assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}: no transaction holds it");
         }
         // What reads the server's diagnostics gets no BEGIN and no ROLLBACK,

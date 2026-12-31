@@ -385,10 +385,11 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
         if unknown && !plan.all_or_nothing {
             set(report, index, StepState::Unknown);
             report.outcome = ApplyOutcome::Unknown { message };
-        } else if stopped() && engine == Engine::Oracle && !waiting {
-            // A break that lands as the DDL finishes is answered as an error
-            // though the change took effect: only one still waiting for its
-            // lock is known not to have run.
+        } else if stopped() && (engine == Engine::Oracle || engine == Engine::MySql && !waiting) {
+            // A stop that lands as the DDL finishes is answered as an error
+            // though the change took effect. On MySQL only one still waiting
+            // for its lock is known not to have run; on Oracle the last look
+            // is too old to say that.
             set(report, index, StepState::Unknown);
             report.outcome = ApplyOutcome::Unknown { message: STOPPED_UNKNOWN.to_string() };
         } else if stopped() {

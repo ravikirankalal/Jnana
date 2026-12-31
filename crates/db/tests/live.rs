@@ -839,6 +839,44 @@ fn live_a_failed_prepare_transaction_is_rolled_back() {
     });
 }
 
+/// A statement of the committing list that commits nothing (MariaDB's CACHE
+/// INDEX): the same transaction goes on with its write; DDL still commits.
+/// With autocommit off too (confirm commits).
+#[test]
+fn live_mysql_a_listed_statement_that_commits_nothing_keeps_the_transaction() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::MySql).await;
+        apply(&other, "DROP TABLE IF EXISTS jnana_kept, jnana_kept_ddl").await;
+        apply(&other, "CREATE TABLE jnana_kept (a int)").await;
+        for confirm in [false, true] {
+            let mut p = profile(Engine::MySql);
+            p.confirm_commits = confirm;
+            let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+            one(&conn, "START TRANSACTION", 10).await;
+            one(&conn, "INSERT INTO jnana_kept VALUES (1)", 10).await;
+            let open = conn.snapshot().txn.expect("open").id;
+            let r = one(&conn, "CACHE INDEX jnana_kept IN default", 10).await;
+            // Where the server does commit for it (MySQL), it is told so.
+            if let Some(t) = conn.snapshot().txn {
+                assert_eq!((t.id, t.writes.len()), (open, 1), "{r:?}");
+                assert!(!r.note.as_deref().unwrap_or_default().contains("committed"), "{r:?}");
+                step("roll back", conn.rollback(open)).await.expect("rollback");
+                one(&conn, "START TRANSACTION", 10).await;
+                one(&conn, "INSERT INTO jnana_kept VALUES (1)", 10).await;
+            }
+            let r = one(&conn, "CREATE TABLE jnana_kept_ddl (a int)", 10).await;
+            assert!(!conn.in_transaction(), "{r:?}");
+            apply(&other, "DROP TABLE jnana_kept_ddl").await;
+            step("close", conn.close()).await;
+        }
+        apply(&other, "DROP TABLE jnana_kept").await;
+        step("close", other.close()).await;
+    });
+}
+
 /// A Stop that lands on the COMMIT itself proves nothing on MySQL and
 /// MariaDB: whenever it isn't a success, it is told as unknown, never as
 /// rolled back. Swept over delays, so some cancels land inside the COMMIT.

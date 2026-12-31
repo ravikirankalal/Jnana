@@ -342,9 +342,8 @@ async fn lock_held(engine: Engine) {
     assert_eq!(report.outcome, ApplyOutcome::Applied, "{engine:?}: {report:?}");
 }
 
-/// The person's Stop while a change waits is told as cancelled, not failed.
-/// (On Oracle a change waiting for its lock is the same; one stopped as it
-/// runs is told as unknown.)
+/// The person's Stop while a change waits for its lock is told as cancelled,
+/// not failed. (Oracle tells a stopped change as unknown.)
 #[test]
 fn live_a_stopped_change_is_told_as_stopped() {
     each(engines().into_iter().filter(|e| *e != Engine::Oracle).collect(), stopped_change);
@@ -365,7 +364,8 @@ async fn stopped_change(engine: Engine) {
 
     let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
     let (handle, done) = conn.apply_alter(&session, d.plan().expect("a plan"), RunRequest::default(), tx);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Long enough for the run to have seen that it waits.
+    tokio::time::sleep(Duration::from_secs(5)).await;
     step("stop", handle.cancel()).await.expect("stopped");
     let report = step("apply", done).await.expect("the run ran");
     drop(handle);

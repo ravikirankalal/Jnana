@@ -124,12 +124,15 @@ impl Dialect for MyDialect {
             "DROP" if at(1) == "PREPARE" => false,
             "LOCK" | "UNLOCK" => matches!(at(1), "TABLES" | "TABLE"),
             "ANALYZE" | "CHECK" => at(1) == "TABLE" || (matches!(at(1), "NO_WRITE_TO_BINLOG" | "LOCAL") && at(2) == "TABLE"),
-            "FLUSH" | "INSTALL" | "UNINSTALL" => true,
+            "FLUSH" | "INSTALL" | "UNINSTALL" | "CLONE" => true,
+            "IMPORT" => at(1) == "TABLE",
+            // MariaDB's BACKUP STAGE and BACKUP LOCK.
+            "BACKUP" => matches!(at(1), "STAGE" | "LOCK" | "UNLOCK"),
             "START" | "STOP" => matches!(at(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
             "CHANGE" => matches!(at(1), "MASTER" | "REPLICATION"),
             "RESET" => at(1) != "PERSIST",
             "CACHE" | "LOAD" => at(1) == "INDEX",
-            "SET" => at(1) == "PASSWORD",
+            "SET" => at(1) == "PASSWORD" || (at(1) == "DEFAULT" && at(2) == "ROLE"),
             _ => self.classify(stmt) == StatementClass::Ddl,
         }
     }

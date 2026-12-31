@@ -15,6 +15,9 @@ pub(super) const PING: &str = "-- keep-alive ping";
 /// What is said while something waits behind an answer that hasn't come.
 const SILENT: &str = "The server isn’t answering. This will run when it does.";
 
+/// What is said once a sent cancel has brought no answer within its bound.
+const STOP_UNANSWERED: &str = "The cancel was sent; the server may still be rolling back.";
+
 /// The statement given up on and still at the server.
 pub(super) struct Outstanding {
     sql: String,
@@ -112,7 +115,14 @@ impl UserSession {
 
     /// Why a run waits, while the server hasn't answered.
     pub fn server_silent(&self) -> Option<Arc<str>> {
-        ((self.read_unanswered() || self.unanswered_stop().is_some()) && self.actor.usable()).then(|| SILENT.into())
+        if !self.actor.usable() {
+            return None;
+        }
+        // A statement under a cancel runs or rolls back: it is not "waiting".
+        if self.read_unanswered() {
+            return Some(SILENT.into());
+        }
+        self.unanswered_stop().is_some().then(|| STOP_UNANSWERED.into())
     }
 
     /// The run on this session whose Stop has brought no answer within its

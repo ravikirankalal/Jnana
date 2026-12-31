@@ -376,6 +376,7 @@ impl UserSession {
         let mut gave_up = false;
         if let Why::Asked(seen) = why
             && seen.session == self.id
+            && seen.epoch == self.snapshot().epoch
             && seen.txn == self.snapshot().txn.map(|t| t.id)
             && let Some(run) = self.unanswered_stop()
         {
