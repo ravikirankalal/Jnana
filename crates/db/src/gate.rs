@@ -637,6 +637,11 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
     if safety::outside_transaction_verb(stmt, engine).is_some() {
         return Guard::None;
     }
+    // MySQL's SET GLOBAL and PERSIST, KILL and the like: no transaction
+    // holds them, and the server refuses some inside one (read_only, 1192).
+    if engine.dialect().at_once_verb(stmt).is_some() {
+        return Guard::None;
+    }
     // Neither a BEGIN before it nor a ROLLBACK after it: both empty what it
     // asks for, and it touches no table, so nothing is held by it.
     if reads_diagnostics(stmt, engine) {
@@ -1183,6 +1188,9 @@ mod tests {
         assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
         assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
         assert_eq!(guard_of(CC, Postgres, "VACUUM t"), Guard::None, "can't run in a transaction");
+        for sql in ["SET GLOBAL read_only = 1", "SET PERSIST max_connections = 200", "KILL 7"] {
+            assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}: no transaction holds it");
+        }
         // What reads the server's diagnostics gets no BEGIN and no ROLLBACK,
         // which would empty them.
         for sql in ["SHOW WARNINGS", "show errors limit 3;", "SHOW COUNT(*) ERRORS", "SELECT @@error_count, @@session.warning_count", "GET DIAGNOSTICS @n = NUMBER"] {

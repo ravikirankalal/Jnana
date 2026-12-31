@@ -812,6 +812,33 @@ fn live_mysql_diagnostics_after_a_failed_read() {
     });
 }
 
+/// PostgreSQL rolls the transaction back when PREPARE TRANSACTION fails (as
+/// with prepared transactions off, the server's default): told as rolled
+/// back, never as unknown. A server with them on prepares it instead.
+#[test]
+fn live_a_failed_prepare_transaction_is_rolled_back() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Postgres).await;
+        script(&conn, "BEGIN", 0).await;
+        script(&conn, "CREATE TEMP TABLE jnana_prep (a int)", 0).await;
+        let open = conn.snapshot().txn.expect("open").id;
+        let mut events = conn.sessions().remove(0).events();
+        let r = one(&conn, "PREPARE TRANSACTION 'jnana_prep'", 0).await;
+        if matches!(r.outcome, Outcome::Error(_)) {
+            let seen = typed(&drain(&mut events));
+            assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { txn, .. } if *txn == open)), "{seen:?}");
+            assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnEndedUnseen(_))), "{seen:?}");
+            assert!(!conn.in_transaction());
+        } else {
+            one(&conn, "ROLLBACK PREPARED 'jnana_prep'", 0).await;
+        }
+        step("close", conn.close()).await;
+    });
+}
+
 /// A Stop that lands on the COMMIT itself proves nothing on MySQL and
 /// MariaDB: whenever it isn't a success, it is told as unknown, never as
 /// rolled back. Swept over delays, so some cancels land inside the COMMIT.

@@ -36,6 +36,9 @@ const SAY_WAITING: Duration = Duration::from_secs(3);
 /// The plan's lock limit, kept by Jnana where the server doesn't.
 const LOCK_LIMIT: Duration = Duration::from_secs(10);
 
+/// Said of an Oracle statement stopped as it ran.
+const STOPPED_UNKNOWN: &str = "Cancelled, but the server may have finished the statement first.";
+
 /// A statement's state, in the order of `AlterPlan::steps`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepState {
@@ -51,7 +54,7 @@ pub enum StepState {
     /// It ran, then the transaction was rolled back (`all_or_nothing`).
     Undone,
     /// The connection was lost while it ran or before the COMMIT was
-    /// answered.
+    /// answered, or (Oracle) it was stopped as it ran.
     Unknown,
 }
 
@@ -156,7 +159,8 @@ fn same_table(a: &TableSchema, b: &TableSchema) -> bool {
 }
 
 fn stopped() -> bool {
-    !RUN.try_with(|r| r.may_send()).unwrap_or(true)
+    // A Stop, not only a dropped handle: the person's Stop halts the run.
+    RUN.try_with(|r| r.stop_pressed()).unwrap_or(false)
 }
 
 fn lock_timeout(engine: Engine, message: &str) -> bool {
@@ -185,8 +189,9 @@ async fn send(s: &Arc<UserSession>, sql: &str) -> (Executed, Vec<String>) {
 }
 
 /// One step, watched: says when it waits for a lock, and on Oracle cancels it
-/// at the limit. `true`: Jnana cancelled it for the lock.
-async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events: &UnboundedSender<ApplyEvent>) -> (Executed, bool) {
+/// at the limit. The first `true`: Jnana cancelled it for the lock. The
+/// second: it was still waiting for a lock at the last look.
+async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events: &UnboundedSender<ApplyEvent>) -> (Executed, bool, bool) {
     let started = Instant::now();
     let work = send(s, &change.sql);
     tokio::pin!(work);
@@ -198,7 +203,7 @@ async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events:
                 if !messages.is_empty() {
                     let _ = events.send(ApplyEvent::Said { index, messages });
                 }
-                return (r, gave_up);
+                return (r, gave_up, waiting_since.is_some());
             }
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
@@ -278,6 +283,11 @@ async fn apply(
                         let sent: Vec<String> = plan.before.iter().chain(&plan.after).cloned().collect();
                         s.actor.forget_settings(&sent, !pinned);
                     }
+                } else if prepared > 0 {
+                    // The server session is gone, and its limit with it:
+                    // nothing of the change keeps this tab on it.
+                    let sent: Vec<String> = plan.before.iter().chain(&plan.after).cloned().collect();
+                    s.actor.forget_settings(&sent, !pinned);
                 }
             }
             Engine::Oracle => {
@@ -366,7 +376,7 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
             return prepared;
         }
         set(report, index, StepState::Running);
-        let (r, gave_up) = watched(s, step, index, events).await;
+        let (r, gave_up, waiting) = watched(s, step, index, events).await;
         let Some((message, unknown)) = failure(&r) else {
             set(report, index, StepState::Done { elapsed: r.elapsed });
             continue;
@@ -375,6 +385,12 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
         if unknown && !plan.all_or_nothing {
             set(report, index, StepState::Unknown);
             report.outcome = ApplyOutcome::Unknown { message };
+        } else if stopped() && engine == Engine::Oracle && !waiting {
+            // A break that lands as the DDL finishes is answered as an error
+            // though the change took effect: only one still waiting for its
+            // lock is known not to have run.
+            set(report, index, StepState::Unknown);
+            report.outcome = ApplyOutcome::Unknown { message: STOPPED_UNKNOWN.to_string() };
         } else if stopped() {
             set(report, index, StepState::Stopped);
             report.outcome = ApplyOutcome::Stopped;

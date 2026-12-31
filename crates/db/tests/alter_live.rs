@@ -342,6 +342,38 @@ async fn lock_held(engine: Engine) {
     assert_eq!(report.outcome, ApplyOutcome::Applied, "{engine:?}: {report:?}");
 }
 
+/// The person's Stop while a change waits is told as cancelled, not failed.
+/// (On Oracle a change waiting for its lock is the same; one stopped as it
+/// runs is told as unknown.)
+#[test]
+fn live_a_stopped_change_is_told_as_stopped() {
+    each(engines().into_iter().filter(|e| *e != Engine::Oracle).collect(), stopped_change);
+}
+
+async fn stopped_change(engine: Engine) {
+    let (conn, session) = open(engine).await;
+    table(&session, engine, "jnana_alter_s").await;
+    let mut d = Draft::of(read(&conn, engine, "jnana_alter_s").await);
+    let added = d.add_column();
+    d.set_column_name(added, "extra");
+    d.set_column_type(added, "int");
+
+    let other = step("lease", conn.acquire(Borrower(2))).await.expect("a second session");
+    run(&other, "BEGIN").await;
+    run(&other, "UPDATE jnana_alter_s SET qty = 2 WHERE id = 1").await;
+    let txn = other.snapshot().txn.expect("left open").id;
+
+    let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
+    let (handle, done) = conn.apply_alter(&session, d.plan().expect("a plan"), RunRequest::default(), tx);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    step("stop", handle.cancel()).await.expect("stopped");
+    let report = step("apply", done).await.expect("the run ran");
+    drop(handle);
+    assert_eq!(report.outcome, ApplyOutcome::Stopped, "{engine:?}: {report:?}");
+    other.rollback(txn).await.expect("rollback");
+    assert!(read(&conn, engine, "jnana_alter_s").await.column("extra").is_none(), "{engine:?}");
+}
+
 /// MariaDB and MySQL, where the servers answer.
 fn mysql() -> Vec<Engine> {
     only(Engine::MySql)

@@ -1652,7 +1652,10 @@ impl UserSession {
                         || (matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens)
                             && sql::failed_commit_rolled_back(engine, e)))))
             // A deadlock part-way through a CALL's results.
-            || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e));
+            || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e))
+            // PostgreSQL's PREPARE TRANSACTION that failed and left no block:
+            // the server rolled it back.
+            || (engine == Engine::Postgres && failed && !lost && answer.status == Some(b'I') && sql::prepared_as(stmt).is_some());
         // EXPLAIN ANALYZE of a write ran it: its rows are the plan's lines,
         // not rows changed, and how many changed isn't told.
         let explained = class == StatementClass::Write && matches!(sql::first_keyword(&statement).as_str(), "EXPLAIN" | "ANALYZE");

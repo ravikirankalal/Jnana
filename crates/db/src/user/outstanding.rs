@@ -112,7 +112,15 @@ impl UserSession {
 
     /// Why a run waits, while the server hasn't answered.
     pub fn server_silent(&self) -> Option<Arc<str>> {
-        (self.read_unanswered() && self.actor.usable()).then(|| SILENT.into())
+        ((self.read_unanswered() || self.unanswered_stop().is_some()) && self.actor.usable()).then(|| SILENT.into())
+    }
+
+    /// The run on this session whose Stop has brought no answer within its
+    /// bound.
+    pub(super) fn unanswered_stop(&self) -> Option<Arc<crate::run::RunShared>> {
+        let stoppable = self.stoppable.lock().clone();
+        let runs = self.runs.lock();
+        runs.iter().filter_map(std::sync::Weak::upgrade).chain(stoppable).find(|r| r.stop_unanswered())
     }
 
     /// What to say beside a run that is waiting or running on: its time limit

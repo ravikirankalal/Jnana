@@ -313,6 +313,7 @@ impl SessionCore {
     /// `unpin`: nothing of them is left on the server session.
     pub fn forget_settings(&mut self, sent: &[String], unpin: bool) {
         self.settings.retain(|s| !sent.contains(s));
+        self.not_restored.retain(|s| !sent.contains(s));
         if unpin {
             self.state_pin = None;
         }
@@ -1730,6 +1731,16 @@ mod tests {
             // NO CHAIN leaves none.
             assert_eq!(h.user("COMMIT AND NO CHAIN", engine, 0), [SessionEvent::TxnCommitted(c)]);
             assert!(h.core.snapshot().txn.is_none());
+            // PostgreSQL's other spellings chain too.
+            if engine == Engine::Postgres {
+                h.user("BEGIN", engine, 0);
+                let d = h.txn().id;
+                let e = h.user("END AND CHAIN", engine, 0);
+                let f = h.txn().id;
+                assert_eq!(e, [SessionEvent::TxnCommitted(d), SessionEvent::TxnOpened(f)]);
+                let e = h.user("ABORT AND CHAIN", engine, 0);
+                assert_eq!(e, [rolled_back(f, RollbackCause::User, 0, 0), SessionEvent::TxnOpened(h.txn().id)]);
+            }
         }
     }
 

@@ -370,13 +370,31 @@ impl UserSession {
         if self.actor.snapshot().epoch != before && self.actor.usable() {
             return Ok(());
         }
+        // A Stop sent long ago that brought no answer (a session no server
+        // process answers): the person's Reconnect gives the run up, as a
+        // second Stop does, over only what they were asked about.
+        let mut gave_up = false;
+        if let Why::Asked(seen) = why
+            && seen.session == self.id
+            && seen.txn == self.snapshot().txn.map(|t| t.id)
+            && let Some(run) = self.unanswered_stop()
+        {
+            run.give_up_unanswered_stop();
+            gave_up = true;
+            for _ in 0..40 {
+                if self.actor.snapshot().running.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
         // Decided here, after the wait for other reconnects. A session proved
         // gone is found so first.
         self.notice_cut();
         self.lost_with_tunnel();
         let asked = match why {
             // Answered since the person was asked: nothing to give up.
-            Why::Asked(_) if !self.read_unanswered() => return Ok(()),
+            Why::Asked(_) if !gave_up && !self.read_unanswered() => return Ok(()),
             Why::Asked(seen) if seen.open && seen.session == self.id => Some((seen.epoch, seen.txn)),
             _ => None,
         };

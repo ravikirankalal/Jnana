@@ -201,7 +201,7 @@ impl EditSchemaTab {
             Some(StepState::Stopped) => drawn.state(MarkKind::NotRun),
             Some(StepState::Undone) => drawn.state(MarkKind::RolledBack),
             Some(StepState::Unknown) => {
-                drawn.unknown(format!("The connection dropped. It may or may not have run; {} is read again to see.", self.title()))
+                drawn.unknown(format!("It may or may not have run; {} is read again to see.", self.title()))
             }
             Some(StepState::Failed { message, lock_timeout }) => {
                 let means = match (lock_timeout, found.first()) {

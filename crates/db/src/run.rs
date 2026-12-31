@@ -90,6 +90,8 @@ struct Press {
 /// How long after the words about its cost a second Stop counts, and the
 /// longest gap between presses that is taken for a double click.
 const SECOND_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+/// Said to an agent whose Stop was sent long ago and brought nothing.
+const STOP_UNANSWERED: &str = "The cancel was sent and has brought no answer: the statement may still be running. Only the person can close the connection.";
 const REPEATS_WITHIN: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl RunState {
@@ -101,6 +103,12 @@ impl RunState {
     /// Whether the next statement (or opening guard) may be sent.
     pub(crate) fn may_send(&self) -> bool {
         !self.dropped
+    }
+
+    /// Whether the run was asked to stop: a Stop pressed, or its handle
+    /// dropped.
+    pub(crate) fn stop_pressed(&self) -> bool {
+        self.halted || self.dropped
     }
 
     pub(crate) fn start(&mut self) {
@@ -335,8 +343,10 @@ impl RunShared {
         match &r {
             Ok(()) => {
                 self.stop_not_needed(run);
-                // Oracle's break: `Ok` says only that the bytes went out.
-                if session.cancels_by_break() {
+                // Oracle: `Ok` says only that the break's bytes went out, or
+                // that the server took ALTER SYSTEM CANCEL SQL, and behind a
+                // dispatcher the statement may still never answer.
+                if session.engine() == crate::Engine::Oracle {
                     self.state.lock().break_sent(run, std::time::Instant::now());
                 }
             }
@@ -376,6 +386,10 @@ impl RunShared {
 
     pub(crate) fn may_send(&self) -> bool {
         self.state.lock().may_send()
+    }
+
+    pub(crate) fn stop_pressed(&self) -> bool {
+        self.state.lock().stop_pressed()
     }
 
     /// Stop waiting for `run` now because nothing can tell the server to
@@ -443,6 +457,30 @@ impl RunShared {
 
     pub(crate) fn statement_ended(&self) {
         self.state.lock().statement_ended();
+    }
+
+    /// Whether a Stop sent for the statement on the server has brought no
+    /// answer for [`crate::limits::BREAK_ANSWER`].
+    pub(crate) fn stop_unanswered(&self) -> bool {
+        let s = self.state.lock();
+        let at = s.running.filter(|_| !s.finished).and_then(|run| s.broke_at(run));
+        at.is_some_and(|at| at.elapsed() >= crate::limits::BREAK_ANSWER.get())
+    }
+
+    /// The person's Reconnect over such a statement: its wait ends, as at a
+    /// second Stop.
+    pub(crate) fn give_up_unanswered_stop(&self) {
+        let ended = {
+            let mut s = self.state.lock();
+            let ended = s.second_stop(std::time::Instant::now());
+            if ended {
+                s.ended_by = Some(CancelledBy::User);
+            }
+            ended
+        };
+        if ended {
+            self.stop.notify_waiters();
+        }
     }
 
     /// Resolves once statement `run` is no longer the one running.
@@ -819,7 +857,10 @@ impl RunCancel {
         let Some(run) = asked else {
             // Already requested for this statement. A second Stop ends the
             // wait for a break nothing answered, and gives the connection up:
-            // the person's own press only.
+            // the person's own press only. An agent's is told so, not Ok.
+            if !person && self.shared.stop_unanswered() {
+                return Err(CancelError::PersonOnly(STOP_UNANSWERED.into()));
+            }
             let (Some(press), Some(run)) = (press, running) else { return Ok(()) };
             // Its words come once the break has had its time.
             let words = self.shared.state.lock().broke_at(run).map(|at| at + crate::limits::BREAK_ANSWER.get());
@@ -874,7 +915,10 @@ impl RunCancel {
             // Asked before and unanswered: only Oracle's break, which says
             // nothing of whether it arrived.
             let again = s.cancel(true, by).is_none();
-            again.then(|| s.broke(run))
+            // A cancel the server took may take long to be answered: only
+            // past the bound is it unanswered.
+            let now = std::time::Instant::now();
+            again.then(|| s.broke(run) && (session.cancels_by_break() || s.broke_at(run).is_some_and(|at| now >= at + crate::limits::BREAK_ANSWER.get())))
         };
         match asked {
             // The request is still on its way.
@@ -886,7 +930,7 @@ impl RunCancel {
                 let mut request = crate::runtime().spawn(async move { on.cancel_running(run).await });
                 match tokio::time::timeout(CANCEL_DELIVERY, &mut request).await {
                     Ok(Ok(Ok(()))) => {
-                        if session.cancels_by_break() {
+                        if session.engine() == crate::Engine::Oracle {
                             self.shared.state.lock().break_sent(run, std::time::Instant::now());
                         }
                         return Ok(());
