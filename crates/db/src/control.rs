@@ -554,6 +554,12 @@ impl ControlLane {
         tokio::time::timeout(LOOK_BEFORE_STOP, self.conn.lock()).await.ok().map(|conn| conn.is_some())
     }
 
+    /// Once whatever holds the lane has let it go: a request to a server
+    /// that says nothing ends by dropping it.
+    pub(crate) async fn let_go(&self) {
+        drop(self.conn.lock().await);
+    }
+
     /// Opens the lane's session anew where it has none: it failed, or its
     /// ping or a cancel found it dead and emptied it. `true`: opened now. A
     /// server cancelled by break, or not at all, needs none.

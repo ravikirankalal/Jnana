@@ -934,6 +934,46 @@ fn a_press_long_after_the_words_is_a_first_press_again() {
     });
 }
 
+/// A server silent once, the session closed and reconnected: the control
+/// session is back before the next silence, so that one's first Stop says its
+/// words as soon as on a fresh connection.
+#[test]
+fn a_reconnect_opens_the_control_session_again() {
+    run(async {
+        for (engine, sleep, word) in [(Engine::Postgres, "SELECT pg_sleep(60)", "pg_sleep"), (Engine::MySql, "SELECT SLEEP(60)", "SLEEP")] {
+            let (ice, p, _) = silent_relay(engine).await;
+            let conn = open(p).await;
+            let s1 = with_a_change(&conn).await;
+            // Silent: told, then closed; the control session dies meanwhile.
+            *ice.on.lock() = Some(word);
+            let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            within(10, "the second Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("closes");
+            let _ = within(10, "the run ends", done).await;
+            drop(handle);
+            // The server is back.
+            ice.thaw();
+            within(30, "reconnect", s1.reconnect_staged(|_, _| {})).await.expect("reconnects");
+            ran(&s1, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+            assert!(s1.snapshot().txn.is_some(), "{engine:?}: a change is open again");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Silent again.
+            *ice.on.lock() = Some(word);
+            let (handle, _done) = s1.start_script(sleep, 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let pressed = Instant::now();
+            let told = within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            assert!(matches!(&told, Err(jnana_db::CancelError::Unreached { .. })), "{engine:?}: {told:?}");
+            assert!(pressed.elapsed() < Duration::from_millis(4500), "{engine:?}: {:?}", pressed.elapsed());
+            ice.thaw();
+            drop(handle);
+            within(30, "close", conn.close()).await;
+        }
+    });
+}
+
 /// A control session that had died unnoticed says nothing of the server: one
 /// press opens another, and the statement is cancelled with the connection
 /// kept.

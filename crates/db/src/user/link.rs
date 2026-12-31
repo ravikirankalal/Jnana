@@ -620,7 +620,19 @@ impl UserSession {
             let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
             return Err(self.reconnect_silent());
         }
+        self.open_lane_again();
         Ok(())
+    }
+
+    /// After a reconnect the control session is opened again at once, in the
+    /// background, as on the first connect: the one a silent server let die
+    /// was dropped, and a Stop on the new session shouldn't be what opens it.
+    fn open_lane_again(&self) {
+        let (shared, tracer) = (self.shared.clone(), self.tracer.clone());
+        crate::runtime().spawn(async move {
+            shared.control.let_go().await;
+            shared.open_lane(&tracer).await;
+        });
     }
 
     /// How long a reconnect may take: every step's own limit added up, so a
