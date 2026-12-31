@@ -219,7 +219,7 @@ impl CancelError {
             CancelError::Unreached { costs } => ("The server hasn’t taken the cancel.".to_string(), costs),
             CancelError::Unanswered { costs } => (
                 format!(
-                    "The server took the cancel over {} s ago and the statement hasn’t answered; it may still be rolling back.",
+                    "The server took the cancel over {} s ago and the statement hasn’t answered; it may still be rolling back. Closing doesn’t make that faster.",
                     crate::limits::BREAK_ANSWER.get().as_secs()
                 ),
                 costs,

@@ -264,9 +264,12 @@ impl UserSession {
         self.cancel_taken.lock().is_some_and(|(of, first, _)| of == run && first.elapsed() >= limits::BREAK_ANSWER.get())
     }
 
-    /// The control session open before a cancel's time starts to count.
+    /// The control session open before a cancel's time starts to count. Opened
+    /// by a task of its own: a caller that stops waiting doesn't stop it, so
+    /// a slow line's opening is finished for the next one.
     pub(crate) async fn open_lane(&self) -> bool {
-        self.shared.open_lane(&self.tracer).await
+        let (shared, tracer) = (self.shared.clone(), self.tracer.clone());
+        crate::runtime().spawn(async move { shared.open_lane(&tracer).await }).await.unwrap_or(false)
     }
 
     /// Whether the server took a cancel of `run` within `lately` before `at`,

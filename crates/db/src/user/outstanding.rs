@@ -16,7 +16,7 @@ pub(super) const PING: &str = "-- keep-alive ping";
 const SILENT: &str = "The server isn’t answering. This will run when it does.";
 
 /// What is said once a sent cancel has brought no answer within its bound.
-const STOP_UNANSWERED: &str = "The cancel was sent; the server may still be rolling back.";
+const STOP_UNANSWERED: &str = "The cancel was sent; the server may still be rolling back. Closing doesn’t make that faster.";
 
 /// The statement given up on and still at the server.
 pub(super) struct Outstanding {

@@ -7,7 +7,7 @@
 
 /// What is said once Oracle's break has gone unanswered, also of a run.
 pub(crate) const UNANSWERED_BREAK: &str =
-    "The server hasn’t answered the cancel; it may still be rolling back. Esc again stops waiting.";
+    "The server hasn’t answered the cancel; it may still be rolling back. Closing doesn’t make that faster. Esc again stops waiting.";
 
 /// What stands where the person looks after a Stop answered with `now`,
 /// `before` being what stood there: a press that didn't count is added to the

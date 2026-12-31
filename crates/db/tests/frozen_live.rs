@@ -823,6 +823,36 @@ fn a_cancel_taken_long_ago_with_no_answer_has_a_way_out() {
     });
 }
 
+/// A block that swallows the first cancels, the automatic ones too: the Stop
+/// past the bound is told what closing costs and sends one more, which ends
+/// it with the connection and the change kept.
+#[test]
+fn a_late_stop_sends_the_cancel_with_its_words() {
+    run(async {
+        let (_ice, mut p, _) = silent_relay(Engine::Postgres).await;
+        p.keep_alive = None;
+        let conn = open(p).await;
+        let s1 = with_a_change(&conn).await;
+        limits::BREAK_ANSWER.set(Duration::from_secs(8));
+        // One handler for the first cancel and each of the five resends.
+        let block = "DO $$ BEGIN FOR i IN 1..7 LOOP \
+                     BEGIN PERFORM pg_sleep(60); EXCEPTION WHEN query_canceled THEN NULL; END; \
+                     END LOOP; END $$";
+        let (handle, done) = s1.start_script(block, 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
+        within(10, "Stop", stop()).await.expect("the server takes it");
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        let told = within(10, "a late Stop", stop()).await;
+        assert!(matches!(&told, Err(jnana_db::CancelError::Unanswered { .. })), "{told:?}");
+        within(10, "the block ends", done).await.expect("ran");
+        assert!(change_is_open(&s1), "nothing closed");
+        limits::BREAK_ANSWER.set(Duration::from_secs(30));
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
 /// A held key's first repeat comes later than a double click would: it is
 /// still no further Stop, so one cancel goes out for the whole hold.
 #[test]

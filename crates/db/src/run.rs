@@ -57,6 +57,9 @@ pub(crate) struct RunState {
     broke: Option<(RunId, std::time::Instant)>,
     /// A Stop was told that nothing can tell the server to stop `RunId`.
     told_cannot: Option<RunId>,
+    /// A Stop was told that `RunId`'s cancel was taken long ago and nothing
+    /// has answered.
+    told_unanswered: Option<RunId>,
     /// Who asked for the wait to be ended.
     ended_by: Option<CancelledBy>,
     /// The wait for `RunId` was ended for that reason.
@@ -280,6 +283,7 @@ pub(crate) const CANCEL_DELIVERY: std::time::Duration = std::time::Duration::fro
 const LANE_OPENING: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Whether the control session is open, or was opened in [`LANE_OPENING`].
+/// The opening goes on past that for a later press to find.
 async fn lane_open(session: &UserSession) -> bool {
     tokio::time::timeout(LANE_OPENING, session.open_lane()).await.unwrap_or(false)
 }
@@ -875,9 +879,15 @@ impl RunCancel {
             if press.repeats() {
                 return Ok(());
             }
-            if self.shared.state.lock().told_cannot != Some(run) {
+            // The first ones may have been swallowed (a handler in a
+            // procedure): it goes again with whatever this press is told.
+            let on = session.clone();
+            crate::runtime().spawn(async move { on.cancel_running(run).await });
+            // These words first, also where an earlier Stop was told that the
+            // cancel hadn't arrived and it then did.
+            if self.shared.state.lock().told_unanswered != Some(run) {
                 let mut s = self.shared.state.lock();
-                s.told_cannot = Some(run);
+                (s.told_unanswered, s.told_cannot) = (Some(run), Some(run));
                 s.told_at = Some((run, std::time::Instant::now()));
                 return Err(CancelError::Unanswered { costs: session.closing_costs() });
             }
