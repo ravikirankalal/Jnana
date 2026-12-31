@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
 use jnana::dialogs::{EditSection, edit_connection};
 use jnana_connections::{Asked, ConnStatus, ConnectionRegistry, ProfileStore, SshAsks, password_prompt};
 use jnana_db::{SshAuth, SshTunnel};

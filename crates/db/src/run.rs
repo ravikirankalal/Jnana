@@ -373,10 +373,26 @@ impl RunShared {
     /// After a cancel request for `run`: waits for it to reach the server
     /// (the run's answer is then awaited as usual) and stops the wait when
     /// it can't be delivered, at once or after [`CANCEL_DELIVERY`].
-    async fn deliver_cancel(self: &Arc<Self>, session: &UserSession, run: RunId) -> Result<(), CancelError> {
+    /// `confirmed`: the person was told what closing costs and pressed again,
+    /// so no control session is waited for to open.
+    async fn deliver_cancel(self: &Arc<Self>, session: &UserSession, run: RunId, confirmed: bool) -> Result<(), CancelError> {
+        if confirmed && !session.cancels_by_break() && session.lane_is_empty().await {
+            // The wait ends now, as for a cancel that didn't arrive.
+            self.stop_by(run, std::time::Instant::now());
+            return Ok(());
+        }
         let delivery = if lane_open(session).await { CANCEL_DELIVERY } else { std::time::Duration::ZERO };
         self.stop_by(run, std::time::Instant::now() + delivery);
-        let r = session.cancel_running(run).await;
+        let mut r = session.cancel_running(run).await;
+        // The control session itself had died, unnoticed until now: that
+        // says nothing of the server. It is opened anew and asked once more.
+        if matches!(r, Err(CancelError::Failed(_))) && session.engine() != crate::Engine::Oracle && session.lane_is_empty().await {
+            self.stop_not_needed(run);
+            if lane_open(session).await {
+                self.stop_by(run, std::time::Instant::now() + CANCEL_DELIVERY);
+                r = session.cancel_running(run).await;
+            }
+        }
         match &r {
             Ok(()) => {
                 self.stop_not_needed(run);
@@ -668,7 +684,7 @@ impl RunShared {
                 if ask_only {
                     let _ = session.cancel_running(run).await;
                 } else {
-                    let _ = me.deliver_cancel(&session, run).await;
+                    let _ = me.deliver_cancel(&session, run, false).await;
                 }
             });
         }
@@ -872,8 +888,11 @@ impl RunCancel {
         // statement's answer still hasn't come. The person's way out, as for
         // Oracle's break: told what closing costs, the Stop after that
         // closes. A held key is one press, and nothing happens by itself.
+        // Oracle's ALTER SYSTEM with a change open too: a long rollback is
+        // the server at work on the cancel it took, never one that "hasn't
+        // taken" it. With none open, its second Stop ends the wait as ever.
         if let (Some(press), Some(run)) = (press, running)
-            && session.engine() != crate::Engine::Oracle
+            && (session.engine() != crate::Engine::Oracle || session.change_was_open() && !session.cancels_by_break())
             && session.cancel_unanswered(run)
         {
             if press.repeats() {
@@ -903,6 +922,7 @@ impl RunCancel {
         }
         // With a change open, a first Stop closes nothing: where the cancel
         // doesn't arrive, it says what a second one would cost.
+        let mut confirmed = false;
         if let Some(run) = running
             && session.change_was_open()
         {
@@ -911,6 +931,7 @@ impl RunCancel {
                 return self.stop_keeping_change(&session, run, by, press.is_some_and(Press::repeats)).await;
             };
             self.shared.second_press(run, press).await?;
+            confirmed = true;
         }
         let asked = {
             let mut s = self.shared.state.lock();
@@ -957,7 +978,7 @@ impl RunCancel {
         // what it tears down) is still going: that goes on behind.
         let mut request = {
             let (shared, on) = (self.shared.clone(), session.clone());
-            crate::runtime().spawn(async move { shared.deliver_cancel(&on, run).await })
+            crate::runtime().spawn(async move { shared.deliver_cancel(&on, run, confirmed).await })
         };
         let r = tokio::select! {
             r = &mut request => r.unwrap_or_else(|e| Err(CancelError::Failed(e.to_string()))),
@@ -1053,10 +1074,22 @@ impl RunCancel {
                 let on = session.clone();
                 // Not cut off where it takes long: the lane ends its own wait.
                 let mut request = crate::runtime().spawn(async move { on.cancel_running(run).await });
-                let answered = tokio::select! {
+                let mut answered = tokio::select! {
                     r = &mut request => Some(r),
                     () = delivery_window(session) => None,
                 };
+                // The control session itself had died, unnoticed until now:
+                // that says nothing of the server. It is opened anew and
+                // asked once more.
+                if matches!(answered, Some(Ok(Err(CancelError::Failed(_)))))
+                    && session.engine() != crate::Engine::Oracle
+                    && session.lane_is_empty().await
+                    && lane_open(session).await
+                {
+                    let on = session.clone();
+                    request = crate::runtime().spawn(async move { on.cancel_running(run).await });
+                    answered = tokio::time::timeout(CANCEL_DELIVERY, &mut request).await.ok();
+                }
                 match answered {
                     Some(Ok(Ok(()))) => {
                         if session.engine() == crate::Engine::Oracle {

@@ -38,6 +38,9 @@ struct Ice {
     /// The line of a statement with `pg_sleep` in it is dead: what the server
     /// answers on it is held, while every other line goes on.
     mute: AtomicBool,
+    /// The connection the next cancel comes on is cut before it gets through:
+    /// a control session that had died unnoticed.
+    cut_lane: AtomicBool,
 }
 
 impl Ice {
@@ -75,6 +78,9 @@ async fn pass(
             } else if !client && holds("canceling statement") {
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
+        }
+        if client && buf[..n].windows("pg_cancel_backend".len()).any(|c| c == b"pg_cancel_backend") && ice.cut_lane.swap(false, Ordering::SeqCst) {
+            break;
         }
         let needle = *ice.on.lock();
         if client && needle.is_some_and(|w| buf[..n].windows(w.len()).any(|c| c == w.as_bytes())) {
@@ -878,6 +884,52 @@ fn a_held_escape_sends_one_cancel() {
         ice.mute.store(false, Ordering::SeqCst);
         drop(handle);
         within(30, "close", conn.close()).await;
+    });
+}
+
+/// Once told what closing costs, the confirming press closes at once: it
+/// doesn't wait for a control session to open to a server that says nothing.
+#[test]
+fn the_confirming_press_closes_without_waiting_for_a_control_session() {
+    run(async {
+        let (ice, conn, s1, handle, done) = stuck_with_a_change().await;
+        let first = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        assert!(matches!(&first, Err(jnana_db::CancelError::Unreached { .. })), "{first:?}");
+        // The control session has been found dead by now.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let pressed = Instant::now();
+        within(10, "the second Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("closes");
+        within(10, "the run ends", done).await.expect("ran");
+        assert!(pressed.elapsed() < Duration::from_secs(4), "{:?}", pressed.elapsed());
+        assert!(!change_is_open(&s1));
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A control session that had died unnoticed says nothing of the server: one
+/// press opens another, and the statement is cancelled with the connection
+/// kept.
+#[test]
+fn a_dead_control_session_is_opened_again_by_the_one_press() {
+    run(async {
+        for change in [false, true] {
+            let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+            p.keep_alive = None;
+            let conn = open(p).await;
+            let s1 = if change { with_a_change(&conn).await } else { held(&conn).await };
+            let (handle, done) = s1.start_script("SELECT pg_sleep(30)", 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            ice.cut_lane.store(true, Ordering::SeqCst);
+            within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("taken");
+            within(15, "the run ends", done).await.expect("ran");
+            assert!(!ice.cut_lane.load(Ordering::SeqCst), "the control session was cut");
+            assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "change {change}");
+            assert_eq!(s1.snapshot().txn.is_some(), change, "the change is as it was");
+            drop(handle);
+            within(30, "close", conn.close()).await;
+        }
     });
 }
 

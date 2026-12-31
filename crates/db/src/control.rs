@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant};
 
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, Row as _};
 
 use crate::connect::Endpoint;
 use crate::{ConnectionProfile, Engine, Origin, Tracer};
@@ -273,9 +273,13 @@ impl ControlConn {
     /// nothing to signal (PostgreSQL's `pg_cancel_backend` answers false).
     async fn execute(&mut self, sql: &str) -> Result<bool, String> {
         match self {
-            ControlConn::Postgres(c) => sqlx::query_scalar::<_, Option<bool>>(AssertSqlSafe(sql.to_string()))
+            // The simple protocol: one way there and back, not a prepare and
+            // then its run, which on a slow line outlasts the time a cancel
+            // has. What is sent names a pid, a number.
+            ControlConn::Postgres(c) => sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
                 .fetch_one(c)
                 .await
+                .and_then(|row| row.try_get::<Option<bool>, _>(0))
                 .map(|signalled| signalled.unwrap_or(false))
                 .map_err(|e| crate::engine::postgres::driver::describe_error(&e)),
             ControlConn::MySql(c) => {
@@ -288,9 +292,11 @@ impl ControlConn {
     /// The first column of every row of `sql`, as text (`None` for NULL).
     async fn texts(&mut self, sql: &str) -> Result<Vec<Option<String>>, String> {
         match self {
-            ControlConn::Postgres(c) => sqlx::query_scalar::<_, Option<String>>(AssertSqlSafe(sql.to_string()))
+            // The simple protocol too: the look before a resent cancel.
+            ControlConn::Postgres(c) => sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
                 .fetch_all(c)
                 .await
+                .and_then(|rows| rows.iter().map(|row| row.try_get::<Option<String>, _>(0)).collect())
                 .map_err(|e| crate::engine::postgres::driver::describe_error(&e)),
             ControlConn::MySql(c) => sqlx::query_scalar::<_, Option<String>>(AssertSqlSafe(sql.to_string()))
                 .fetch_all(c)
@@ -522,6 +528,11 @@ impl ControlLane {
 
     pub(crate) fn set_path(&self, path: CancelPath) {
         *self.path.write() = path;
+    }
+
+    /// Whether the lane has no session: it failed, or was found dead.
+    pub(crate) async fn is_empty(&self) -> bool {
+        self.conn.lock().await.is_none()
     }
 
     /// Opens the lane's session anew where it has none: it failed, or its

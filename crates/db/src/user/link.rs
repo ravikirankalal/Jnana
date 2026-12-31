@@ -272,6 +272,11 @@ impl UserSession {
         crate::runtime().spawn(async move { shared.open_lane(&tracer).await }).await.unwrap_or(false)
     }
 
+    /// Whether the control session is gone (see [`control::ControlLane`]).
+    pub(crate) async fn lane_is_empty(&self) -> bool {
+        self.shared.control.is_empty().await
+    }
+
     /// Whether the server took a cancel of `run` within `lately` before `at`,
     /// or since: it is there, however many more wait their turn.
     pub(crate) fn cancel_taken_lately(&self, run: session::RunId, at: Instant, lately: Duration) -> bool {

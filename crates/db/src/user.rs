@@ -1355,7 +1355,8 @@ impl UserSession {
             // Oracle's break went out and nothing answered it.
             None if stop.as_ref().is_some_and(|r| r.broke(run)) => {
                 let name = self.profile().display_name();
-                StreamOutcome::Error(closed_over(cancel_unanswered_message(&name), self.commits_itself(), commits_sent, in_txn.is_some()))
+                let words = cancel_unanswered_message(&name, self.cancels_by_break());
+                StreamOutcome::Error(closed_over(words, self.commits_itself(), commits_sent, in_txn.is_some()))
             }
             None => {
                 let name = self.profile().display_name();
@@ -2641,13 +2642,15 @@ fn cannot_stop_message(why: Option<&CancelUnavailable>, commits: bool, commits_i
     format!("{why} {closed}")
 }
 
-/// A statement whose break the server never answered, and the user stopped
-/// waiting. Its outcome is unknown.
-fn cancel_unanswered_message(name: &str) -> String {
-    format!(
-        "No longer waiting: {name} didn’t answer the cancel, so the connection was closed. \
-         The statement may or may not have run; check before you run it again."
-    )
+/// A statement whose cancel went and brought no end to it, and the user
+/// stopped waiting. Its outcome is unknown. `by_break`: Oracle's break, of
+/// which nothing says that it arrived; else the server took the cancel.
+fn cancel_unanswered_message(name: &str, by_break: bool) -> String {
+    let what = match by_break {
+        true => format!("{name} didn’t answer the cancel"),
+        false => format!("{name} took the cancel and the statement didn’t answer"),
+    };
+    format!("No longer waiting: {what}, so the connection was closed. The statement may or may not have run; check before you run it again.")
 }
 
 /// Whether `stmt` only closes what Jnana's own guard opened: the ROLLBACK
