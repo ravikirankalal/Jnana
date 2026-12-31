@@ -107,7 +107,8 @@ The script never removes a quarantine flag. Releases are signed ad hoc
 (required for arm64), not with an Apple Developer ID, which means:
 
 - A zip downloaded in a browser is quarantined, and macOS blocks its first
-  launch (right-click → Open, once per version).
+  launch (System Settings › Privacy & Security › Open Anyway, once per
+  version).
 - Each version has a new code identity, so the first time an updated Jnana
   reads a saved password the Keychain asks once; choose "Always Allow".
 
