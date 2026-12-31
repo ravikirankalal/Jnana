@@ -25,7 +25,7 @@
 //!   The find field's icon and words stand on the rows' mark and name lines, so
 //!   the field reads as the head of the list. No box round the list or the log
 //!   and no rules between rows.
-//! - One idea: the page is the mark, a found row. One row is lit, and the one
+//! - One idea: one thing is selected, as in the mark. One row is lit, and the one
 //!   filled button stands at its end. A row never opens or changes its height.
 //!
 //! Order is by importance: what was found just now, what was used last, what

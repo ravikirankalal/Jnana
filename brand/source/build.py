@@ -275,7 +275,7 @@ def tile(size, t, radius, inset, mark_h, border=True):
 # 2026): on Apple's 1024 grid, the hexagon 600 tall on the 824 body, centred on
 # the tile, its corners on a 300 px circle; the Dock's soft shadow; one icon
 # for both Docks. Its colours changed with the accent, from lapis to emerald.
-# Three tiles (bg the tile, ink the cube, lit the found part), each written to
+# Three tiles (bg the tile, ink the cube, lit the selected column), each written to
 # icons/variants/<name>/. MAIN_TILE picks the one the app ships with on macOS,
 # Windows and Linux. It is the green one, picked by the user on 30 Dec 2026.
 ICON_TILES = {

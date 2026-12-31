@@ -223,7 +223,6 @@ a{{color:var(--lit)}}
 
 <section class="band"><div class="wrap stackv">
 <h2>In use</h2>
-<p class="mut">The README header, the social preview and <code>web/</code> still have the colours from before emerald: they are not rebuilt, because the product page starts from scratch.</p>
 <h3>README header</h3>
 {pair('<img src="applications/readme-header-light.png" alt="Jnana README header, light">', '<img src="applications/readme-header-dark.png" alt="Jnana README header, dark">')}
 <pre>&lt;picture&gt;
